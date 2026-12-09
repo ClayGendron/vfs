@@ -37,7 +37,7 @@ from ulid import ULID
 
 from vfs.authority import owner_for
 from vfs.batching import byte_chunked
-from vfs.models import Change, encoded_at_creation
+from vfs.models import Change, content_digest, encoded_at_creation
 from vfs.ops import VERB_RUNGS
 from vfs.paths import MAX_PATH_LENGTH, ROOT, Path, byte_length
 from vfs.results import ErrorKind, ResultError, Rows, already_exists, classified, refused
@@ -77,6 +77,7 @@ from vfs.storage.backends.database.serialized import (
     serialize,
 )
 from vfs.storage.backends.database.staging import required_refusal
+from vfs.storage.backends.database.versions import mint_copied_versions
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -556,7 +557,17 @@ async def _execute_copy(
         for row in subtree
     ]
     await insert_fs_rows(session, tables.edges, mirror)
-    await _copy_bodies(session, tables, profile, membership_budget, subtree, id_map, now)
+    text_lines, body_hashes = await _copy_bodies(session, tables, profile, membership_budget, subtree, id_map, now)
+    await mint_copied_versions(
+        session,
+        tables,
+        subtree,
+        id_map,
+        authority=authority,
+        now=now,
+        text_lines=text_lines,
+        body_hashes=body_hashes,
+    )
     await bump(session, entry, dest_parent_id)
     own.update(id_map.values())
     return id_map[root_id]
@@ -570,7 +581,7 @@ async def _copy_bodies(
     subtree: list[RowMapping],
     id_map: dict[str, str],
     now: datetime,
-) -> None:
+) -> tuple[dict[str, int], dict[str, str]]:
     """Copy the subtree's bodies under the fresh ids, one bytes-bounded page in flight at a time.
 
     The content-bearing rows are cut by their recorded sizes under the
@@ -583,6 +594,8 @@ async def _copy_bodies(
     bearing = [row for row in subtree if row["kind"] != "directory"]
     observed = {row["entry_id"]: (row["version"], row["content_hash"]) for row in bearing}
     joined = tables.bodies_joined(content=True, data=True)
+    text_lines: dict[str, int] = {}
+    body_hashes: dict[str, str] = {}
     for cut in byte_chunked(bearing, lambda row: cast("int", row["size_bytes"]), BLOB_PAGE_BYTES):
         texts: list[dict[str, object]] = []
         binaries: list[dict[str, object]] = []
@@ -595,9 +608,17 @@ async def _copy_bodies(
             for row in await session.execute(stmt):
                 if (row.version, row.content_hash) != observed[row.entry_id]:
                     raise StaleSnapshot(f"a rival write changed {row.entry_id} under the copy")
+                dest_id = id_map[row.entry_id]
                 if row.content is not None:
-                    texts.append({"entry_id": id_map[row.entry_id], "created_at": now, "content": row.content})
+                    texts.append({"entry_id": dest_id, "created_at": now, "content": row.content})
+                    if row.data is None:
+                        text_lines[dest_id] = len(row.content.splitlines(keepends=True))
+                        if row.content_hash is None:
+                            body_hashes[dest_id] = content_digest(row.content)
                 if row.data is not None:
-                    binaries.append({"entry_id": id_map[row.entry_id], "created_at": now, "data": row.data})
+                    binaries.append({"entry_id": dest_id, "created_at": now, "data": row.data})
+                    if row.content_hash is None:
+                        body_hashes[dest_id] = content_digest(row.data)
         await bulk_insert(session, content, texts)
         await bulk_insert(session, blobs, binaries)
+    return text_lines, body_hashes

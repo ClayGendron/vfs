@@ -40,6 +40,7 @@ from typing import Final, NamedTuple
 from pydantic import BaseModel, ValidationInfo, field_validator, model_validator
 
 from vfs.authority import Authority, Provenance  # noqa: TC001 — Pydantic needs Provenance at runtime
+from vfs.models.media import Source  # noqa: TC001 — Pydantic needs Source at runtime
 from vfs.models.versioning import create_version as create_version_record
 from vfs.models.versioning import reconstruct_version
 from vfs.paths import Path  # noqa: TC001 — Pydantic needs this at runtime for field resolution
@@ -120,6 +121,10 @@ class Version(BaseModel):
     source_identity: str | None = None
     grant_revision: int | None = None
     created_at: datetime | None = None
+    source: Source = "text"
+    body_is_live: bool = False
+    lines_added: int | None = None
+    lines_removed: int | None = None
 
     @field_validator("content", "version_diff")
     @classmethod
@@ -147,6 +152,13 @@ class Version(BaseModel):
         if self.data is not None and not self.is_snapshot:
             msg = "a bytes version is always a snapshot"
             raise ValueError(msg)
+        if self.body_is_live:
+            if not self.is_snapshot:
+                msg = "a live-body version row must have is_snapshot=True"
+                raise ValueError(msg)
+            if self.content is not None or self.version_diff is not None or self.data is not None:
+                msg = "a live-body version row must not carry a stored payload"
+                raise ValueError(msg)
         return self
 
     @classmethod
@@ -195,6 +207,9 @@ class Version(BaseModel):
 
     def stored_payload(self) -> str:
         """Return the snapshot text or diff payload this row stores."""
+        if self.body_is_live:
+            msg = f"Cannot read stored_payload on a live-body version row: {self.file} v{self.number}"
+            raise ValueError(msg)
         payload = self.content if self.is_snapshot else self.version_diff
         if payload is None:
             msg = f"Version row missing stored payload: {self.file} v{self.number}"

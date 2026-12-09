@@ -32,7 +32,7 @@ MODULE_LINE_BASELINE: dict[str, int] = {
     "src/vfs/storage/backends/database/backend.py": 1689,
     "src/vfs/storage/backends/database/rights.py": 1536,
     "src/vfs/storage/backends/database/reads.py": 1047,
-    "src/vfs/storage/backends/database/writes.py": 1435,
+    "src/vfs/storage/backends/database/writes.py": 1431,
     "src/vfs/results/render.py": 1119,
 }
 

@@ -10,7 +10,13 @@ from __future__ import annotations
 
 import pytest
 
-from vfs.models.versioning import _NO_NEWLINE_MARKER, apply_diff, compute_diff, reconstruct_version
+from vfs.models.versioning import (
+    _NO_NEWLINE_MARKER,
+    apply_diff,
+    compute_diff,
+    line_diff_stats,
+    reconstruct_version,
+)
 
 
 def test_compute_diff_of_identical_content_is_empty() -> None:
@@ -54,3 +60,24 @@ def test_reconstruct_replays_diffs_and_later_snapshots() -> None:
     v1, v2, v3 = "one\n", "one\ntwo\n", "three\n"
     assert reconstruct_version([(True, v1), (False, compute_diff(v1, v2))]) == v2
     assert reconstruct_version([(True, v1), (False, compute_diff(v1, v2)), (True, v3)]) == v3
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "expected"),
+    [
+        ("", "", (0, 0)),
+        ("", "hello\n", (1, 0)),
+        ("", "a\nb\nc", (3, 0)),
+        ("a\nb\n", "a\nb\n", (0, 0)),
+        ("a\nb\n", "a\nb\nc\nd\n", (2, 0)),
+        ("a\nb", "a\nb\nc\n", (2, 1)),
+        ("a\nb", "a\nbx", (1, 1)),
+        ("a\nb", "a\nb\n", (1, 1)),
+        ("a\nb\nc\n", "a\nc\n", (0, 1)),
+        ("a\nb\nc\n", "a\nB1\nB2\nc\n", (2, 1)),
+        ("a\nb\n", "", (0, 2)),
+        ("a\r", "a\r\nb\r\n", (2, 1)),
+    ],
+)
+def test_line_diff_stats_counts_added_and_removed_lines(old: str, new: str, expected: tuple[int, int]) -> None:
+    assert line_diff_stats(old, new) == expected

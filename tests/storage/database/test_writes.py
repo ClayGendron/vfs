@@ -194,10 +194,10 @@ class TestWriteMechanics:
         assert len(result.rows) == 100
         await storage._host.settle_statistics()
         # BEGIN + session PRAGMAs + plan select + the stamp watch + one insert
-        # chunk + content insert + parent bump + the stamp hold — O(tables),
-        # never O(entries).
+        # chunk + version mint (revision read + live rows) + content insert +
+        # parent bump + the stamp hold — O(tables), never O(entries).
         own = [statement for statement in statements if not is_statistics_statement(statement)]
-        assert len(own) <= 12, own
+        assert len(own) <= 14, own
         await storage.close()
 
     async def test_write_statement_counts_are_pinned(self, tmp_path) -> None:
@@ -216,19 +216,18 @@ class TestWriteMechanics:
         created = await storage.write(entries=[Entry(path=Path("/pin.txt"), content="a")])
         assert created.success is True
         # The round-trip budget is a contract: fetch, the stamp watch, the
-        # posture rows read for the label, insert, fs mirror insert, content
-        # insert, parent bump, the stamp hold. A fresh row has no body to
-        # clear, so no delete runs.
-        assert len(mutations()) == 8, mutations()
+        # posture rows read for the label, insert, fs mirror insert, version
+        # mint (revision read + live v1 insert), content insert, parent bump,
+        # the stamp hold. A fresh row has no body to clear, so no delete runs.
+        assert len(mutations()) == 10, mutations()
         assert not [s for s in mutations() if s.startswith("DELETE")], mutations()
         statements.clear()
         overwritten = await storage.write(entries=[Entry(path=Path("/pin.txt"), content="b")])
         assert overwritten.success is True
-        # Fetch, guarded update, the version mint (the revision read, the
-        # body read, the version insert), the two body deletes + content
-        # insert — the update is attributed from its own statement, so no
-        # read-back appears.
-        assert len(mutations()) == 8, mutations()
+        # Fetch, guarded update, the version mint (revision read, live-row
+        # lookup, body read, in-place completion update, live v2 insert), the
+        # two body deletes + content insert — no entry read-back appears.
+        assert len(mutations()) == 10, mutations()
         await storage.close()
 
     async def test_a_one_file_keyed_create_adds_three_statements(self, tmp_path) -> None:
@@ -245,7 +244,7 @@ class TestWriteMechanics:
         created = await storage.write(entries=[Entry(path=Path("/pin.txt"), content="a")], request_key="k")
         assert created.success is True
         counted = [s for s in statements if not s.startswith(control) and not is_statistics_statement(s)]
-        assert len(counted) == 11, counted
+        assert len(counted) == 13, counted
         added = [s for s in counted if "vfs_replay" in s]
         assert [s.split()[0] for s in added] == ["SELECT", "INSERT", "INSERT"], added
         assert "vfs_replay_pages" in added[0] and "INTO vfs_replay_pages" in added[2]
@@ -271,7 +270,7 @@ class TestWriteMechanics:
         assert len(own) == 1 and own[0].startswith("SELECT"), own
         versions = storage._host.tables.versions
         async with storage._host.session_factory() as peek:
-            assert (await peek.execute(select(versions.c.entry_id))).all() == []
+            assert (await peek.execute(select(versions.c.version_number, versions.c.body_is_live))).all() == [(1, True)]
         await storage.close()
 
     async def test_an_unchanged_row_keeps_its_index_marks(self, tmp_path) -> None:
@@ -332,19 +331,30 @@ class TestWriteMechanics:
         control = ("BEGIN", "COMMIT", "PRAGMA", "SAVEPOINT", "RELEASE")
         mutations = [(s, p) for s, p in statements if not s.startswith(control)]
         # Snapshot with content, guarded update, the version mint (revision
-        # read, version insert), two body deletes, content insert. When
-        # every target is found no miss probe runs, and the mint keeps the
-        # snapshot's body instead of reading it again: two SELECTs in all.
-        assert len(mutations) == 7, [s for s, _ in mutations]
-        assert len([s for s, _ in mutations if s.startswith("SELECT")]) == 2, [s for s, _ in mutations]
+        # read, live-row lookup, completion update, live v2 insert), two body
+        # deletes, content insert. When every target is found no miss probe
+        # runs, and the mint keeps the snapshot's body instead of reading it
+        # again: three SELECTs in all.
+        assert len(mutations) == 9, [s for s, _ in mutations]
+        assert len([s for s, _ in mutations if s.startswith("SELECT")]) == 3, [s for s, _ in mutations]
         assert not [p for s, p in mutations if s.startswith("SELECT") and p == ("/",)], mutations
-        # The version row is the body the snapshot saw, measured by the one law.
+        # v1 holds the replaced snapshot measured by the one law; v2 is the live-body row.
         versions = storage._host.tables.versions
         async with storage._host.session_factory() as peek:
             kept = (
-                await peek.execute(select(versions.c.version_number, versions.c.content, versions.c.content_hash))
+                await peek.execute(
+                    select(
+                        versions.c.version_number,
+                        versions.c.content,
+                        versions.c.content_hash,
+                        versions.c.body_is_live,
+                    ).order_by(versions.c.version_number)
+                )
             ).all()
-        assert kept == [(1, "xyz", hashlib.sha256(b"xyz").hexdigest())]
+        assert kept == [
+            (1, "xyz", hashlib.sha256(b"xyz").hexdigest(), False),
+            (2, None, hashlib.sha256(b"xzz").hexdigest(), True),
+        ]
         await storage.close()
 
     async def test_entry_rows_are_addressed_in_path_order(self, tmp_path) -> None:
@@ -643,8 +653,8 @@ class TestArbitration:
         # stamp hold that proves the labels, last.
         own = [s for s in statements if not s.startswith(("BEGIN", "SAVEPOINT", "RELEASE"))]
         shapes = [s.split(None, 1)[0] for s in own if not is_statistics_statement(s)]
-        expected = ["SELECT", "SELECT", "SELECT", "INSERT", "INSERT", "INSERT", "INSERT", "INSERT", "INSERT"]
-        expected.extend(["UPDATE", "SELECT"])
+        expected = ["SELECT", "SELECT", "SELECT", "INSERT", "INSERT", "INSERT", "INSERT", "INSERT"]
+        expected.extend(["SELECT", "INSERT", "INSERT", "UPDATE", "SELECT"])
         assert shapes == expected, statements
         assert (await storage.read(path=Path("/bulk/d0/f007.txt"))).rows[0].content == "v7"
         again = await storage.write(entries=[Entry(path=Path("/bulk/d0/f007.txt"), content="y")])
@@ -900,17 +910,22 @@ class TestArbitration:
             ).all()
         assert rows == [(rival_key, 2)]
         assert (await storage.read(path=target)).rows[0].content == "mine"
-        # The clobber replaced the rival's body, so it kept that body as the one version.
+        # The clobber completed the rival's v1 row with its body and opened the new live v2 row.
         versions = host.tables.versions
         async with host.session_factory() as peek:
             kept = (
                 await peek.execute(
-                    select(versions.c.version_number, versions.c.content, versions.c.is_snapshot).where(
-                        versions.c.entry_id == rival_key
+                    select(
+                        versions.c.version_number,
+                        versions.c.content,
+                        versions.c.is_snapshot,
+                        versions.c.body_is_live,
                     )
+                    .where(versions.c.entry_id == rival_key)
+                    .order_by(versions.c.version_number)
                 )
             ).all()
-        assert kept == [(1, "rival", True)]
+        assert kept == [(1, "rival", True, False), (2, None, True, True)]
         await storage.close()
 
     async def test_upsert_clobber_stays_insert_through_apply(self, tmp_path) -> None:
@@ -971,17 +986,22 @@ class TestArbitration:
             ).all()
         assert rows == [(rival_key, 2)]
         assert (await storage.read(path=target)).rows[0].content == "mine"
-        # The clobber replaced the rival's body, so it kept that body as the one version.
+        # The clobber completed the rival's v1 row with its body and opened the new live v2 row.
         versions = host.tables.versions
         async with host.session_factory() as peek:
             kept = (
                 await peek.execute(
-                    select(versions.c.version_number, versions.c.content, versions.c.is_snapshot).where(
-                        versions.c.entry_id == rival_key
+                    select(
+                        versions.c.version_number,
+                        versions.c.content,
+                        versions.c.is_snapshot,
+                        versions.c.body_is_live,
                     )
+                    .where(versions.c.entry_id == rival_key)
+                    .order_by(versions.c.version_number)
                 )
             ).all()
-        assert kept == [(1, "rival", True)]
+        assert kept == [(1, "rival", True, False), (2, None, True, True)]
         await storage.close()
 
     async def test_upsert_layer_adopts_identity_or_classifies_per_rival(self, tmp_path) -> None:
@@ -1788,7 +1808,7 @@ class TestLandingJudgment:
         row = await row_at(storage, "/drop/x.txt")
         assert row is not None
         assert (row["owner_id"], row["version"], row["content"]) == ("bob", 1, "bob")
-        assert await version_count(storage, row["entry_id"]) == 0
+        assert await version_count(storage, row["entry_id"]) == 1
 
     @pytest.mark.parametrize("arm", ["upsert", "catch_retry"])
     async def test_a_create_that_lands_on_the_callers_own_row_absorbs_it(self, monkeypatch, arm) -> None:
@@ -2206,7 +2226,7 @@ class TestRequiredVid:
         )
         assert keyed.success is True, keyed.errors
         assert [statement.split()[0] for statement in _own(statements)] == without
-        assert len(without) == 7
+        assert len(without) == 9
         statements.clear()
         stale = await storage.edit(
             path=Path("/b.txt"), edits=[EditOperation("beta", "gamma")], if_vids={Path("/b.txt"): seen}
@@ -2378,12 +2398,24 @@ class TestAppend:
         statements = _statements_of(storage)
         grown = await storage.write(entries=[_holding("/log", stored)], append=True)
         assert [(o.status, o.version) for o in grown.rows] == [("updated", 2)]
-        # The lock, the snapshot, the guarded update, the revision read, the version that
-        # keeps the old body, two body deletes and the new body. The mint reads nothing.
+        # The lock, the snapshot, the guarded update, the revision read, the live-row
+        # lookup, completing v1, inserting live v2, two body deletes and the new body.
+        # The mint reads no pre-image body.
         own = _own(statements)
         verbs = [statement.split()[0] for statement in own]
-        assert verbs == ["SELECT", "SELECT", "UPDATE", "SELECT", "INSERT", "DELETE", "DELETE", "INSERT"], own
-        assert "vfs_versions" in own[4], own[4]
+        assert verbs == [
+            "SELECT",
+            "SELECT",
+            "UPDATE",
+            "SELECT",
+            "SELECT",
+            "UPDATE",
+            "INSERT",
+            "DELETE",
+            "DELETE",
+            "INSERT",
+        ], own
+        assert "vfs_versions" in own[5] and "vfs_versions" in own[6], own[5:7]
         both = frozenset({"content", "data"})
         row = (await storage.read(path=Path("/log"), columns=both)).one()
         assert (row.data if isinstance(stored, bytes) else row.content) == stored * 2

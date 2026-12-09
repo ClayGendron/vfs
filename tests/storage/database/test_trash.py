@@ -440,7 +440,9 @@ class TestWriteAtADeletedPath:
         assert (await storage.read(path=Path("/f.md"))).rows[0].content == "two"
         assert (await storage.read(path=Path("/.vfs/trash/f.md"))).rows[0].content == "one"
         assert (await storage.stat(path=Path("/"))).rows[0].version == (parent or 0) + 1
-        assert await _versions(storage, "/f.md") == []
+        [created_v1] = await _versions(storage, "/f.md")
+        assert created_v1["version_number"] == 1 and created_v1["body_is_live"] is True
+        assert created_v1["actor"] == "ann" and created_v1["content"] is None
         await storage.close()
 
     async def test_an_edge_overwrite_round_trips_without_its_bearer(
@@ -462,18 +464,20 @@ class TestWriteAtADeletedPath:
         assert result.success is True
         payload = result.to_payload()
         assert Rows[Change].from_payload(payload) == result
-        [before] = await _versions(storage, "/f.md")
+        v1_before, v2_before = await _versions(storage, "/f.md")
         assert Rows[Change].from_payload(json.loads(json.dumps(payload))) == result
-        [after] = await _versions(storage, "/f.md")
-        attribution = {name: before[name] for name in ("actor", "provenance", "source_identity", "subjects")}
+        v1_after, v2_after = await _versions(storage, "/f.md")
+        attribution = {name: v2_before[name] for name in ("actor", "provenance", "source_identity", "subjects")}
         assert attribution == {
             "actor": "worker",
             "provenance": "edge",
             "source_identity": "member-7",
             "subjects": ["member-7"],
         }
-        assert before == after and before["content"] == "one"
-        shown = json.dumps(payload, default=str) + repr(before) + caplog.text
+        assert v1_before == v1_after and v2_before == v2_after
+        assert v1_before["content"] == "one" and v1_before["body_is_live"] is False
+        assert v2_before["content"] is None and v2_before["body_is_live"] is True
+        shown = json.dumps(payload, default=str) + repr(v1_before) + repr(v2_before) + caplog.text
         assert bearer not in shown and "canary-1729" not in shown
         await storage.close()
 
@@ -482,7 +486,11 @@ class TestWriteAtADeletedPath:
         for body in ("one", "two", "three"):
             assert (await storage.write(entries=[Entry(path=Path("/f.md"), content=body)])).success is True
         versions = await _versions(storage, "/f.md")
-        assert [(v["version_number"], v["content"]) for v in versions] == [(1, "one"), (2, "two")]
+        assert [(v["version_number"], v["content"], v["body_is_live"]) for v in versions] == [
+            (1, "one", False),
+            (2, "two", False),
+            (3, None, True),
+        ]
         # A direct storage write naming no authority is trusted code: the
         # system actor, attributed as such, acting for no subject.
         assert all(v["actor"] == "system" and v["provenance"] == "system" and v["subjects"] == [] for v in versions)
@@ -502,20 +510,23 @@ class TestWriteAtADeletedPath:
         column = "data" if isinstance(body, bytes) else "content"
         for _ in range(3):
             assert (await storage.write(entries=[entry(body)])).success is True
-        assert await _versions(storage, "/f") == []
+        [live_v1] = await _versions(storage, "/f")
+        assert live_v1["version_number"] == 1 and live_v1["body_is_live"] is True and live_v1[column] is None
         changed = b"\x00changed" if isinstance(body, bytes) else "changed"
         assert (await storage.write(entries=[entry(changed)])).success is True
-        [version] = await _versions(storage, "/f")
+        version, live_v2 = await _versions(storage, "/f")
         encoded = body if isinstance(body, bytes) else body.encode()
         assert version[column] == body and version["content_hash"] == hashlib.sha256(encoded).hexdigest()
+        assert version["body_is_live"] is False and live_v2["body_is_live"] is True
         await storage.close()
 
     async def test_a_bytes_overwrite_snapshots_the_bytes(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         assert (await storage.write(entries=[Entry(path=Path("/b.bin"), data=b"\x00old")])).success is True
         assert (await storage.write(entries=[Entry(path=Path("/b.bin"), data=b"\x00new")])).success is True
-        [version] = await _versions(storage, "/b.bin")
+        version, live_v2 = await _versions(storage, "/b.bin")
         assert version["data"] == b"\x00old" and version["content"] is None and version["size_bytes"] == 4
+        assert version["body_is_live"] is False and live_v2["body_is_live"] is True and live_v2["data"] is None
         await storage.close()
 
     async def test_a_row_with_no_body_mints_nothing(self, tmp_path) -> None:
@@ -527,15 +538,18 @@ class TestWriteAtADeletedPath:
         async with writer_engine(storage._host.engine).begin() as conn:
             await conn.execute(delete(content))
         assert (await storage.write(entries=[Entry(path=Path("/f.md"), content="two")])).success is True
-        assert await _count(storage, "versions") == 0
+        v1, v2 = await _versions(storage, "/f.md")
+        assert (v1["body_is_live"], v1["content"], v2["body_is_live"], v2["content"]) == (False, None, True, None)
         await storage.close()
 
     async def test_a_create_and_a_directory_mint_nothing(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         await _tree(storage)
+        before = await _count(storage, "versions")
+        assert before == 3  # three files in _tree, zero for directories
         assert (await storage.delete(path=Path("/d"))).success is True
         assert (await storage.restore(path=Path("/d"))).success is True
-        assert await _count(storage, "versions") == 0
+        assert await _count(storage, "versions") == before
         await storage.close()
 
     async def test_a_bulk_overwrite_mints_in_bounded_statements(self, tmp_path) -> None:
@@ -555,7 +569,7 @@ class TestWriteAtADeletedPath:
             assert (await storage.write(entries=changed)).success is True
         finally:
             event.remove(storage._host.engine.sync_engine, "before_cursor_execute", record)
-        assert await _count(storage, "versions") == count
+        assert await _count(storage, "versions") == 2 * count
         host = storage._host
         sample: dict[str, object] = {
             "entry_id": "x" * 26,
@@ -569,6 +583,10 @@ class TestWriteAtADeletedPath:
             "source_identity": None,
             "grant_revision": 0,
             "created_at": None,
+            "source": "text",
+            "body_is_live": True,
+            "lines_added": 1,
+            "lines_removed": 0,
             "content": "x",
             "version_diff": None,
             "data": None,
@@ -598,7 +616,7 @@ class TestWriteAtADeletedPath:
             event.remove(storage._host.engine.sync_engine, "before_cursor_execute", record)
         assert len(reads) == len(paths)
         assert all(statement.count("?") == 1 for statement in reads)
-        assert await _count(storage, "versions") == len(paths)
+        assert await _count(storage, "versions") == 2 * len(paths)
         await storage.close()
 
     async def test_a_new_file_at_a_deleted_path_holds_with_asserts_stripped(self, tmp_path) -> None:
@@ -700,7 +718,7 @@ class TestStaleSnapshotGuards:
         assert rows["/d/f.txt"].deleted_at is not None and rows["/d/f.txt"].root == rows["/d"].id
         assert (await storage.stat(path=Path("/d/f.txt"))).success is False
         assert (await storage.read(path=Path("/.vfs/trash/d/f.txt"))).rows[0].content == "old"
-        assert await _count(storage, "versions") == 0
+        assert await _count(storage, "versions") == 1  # only the original v1 live-body row
         # Retention purges the root's whole set: no child survives its parent.
         assert (await storage.destroy(path=Path("/.vfs/trash"))).success is True
         assert set(await _rows(storage)) == {"/"}
@@ -736,8 +754,13 @@ class TestStaleSnapshotGuards:
         result = await storage.write(entries=both)
         assert result.success is True and [o.status for o in result.rows] == ["updated", "created"]
         assert await _sides(storage, "/gone.md") == (1, 1)
-        assert await _versions(storage, "/gone.md") == []
-        assert [v["content"] for v in await _versions(storage, "/live.md")] == ["one"]
+        assert [(v["version_number"], v["body_is_live"]) for v in await _versions(storage, "/gone.md")] == [(1, True)]
+        assert [
+            (v["version_number"], v["content"], v["body_is_live"]) for v in await _versions(storage, "/live.md")
+        ] == [
+            (1, "one", False),
+            (2, None, True),
+        ]
         await storage.close()
 
 
@@ -831,10 +854,10 @@ class TestDestroy:
             path = Path(f"/d/{name}.txt")
             assert (await storage.write(entries=[Entry(path=path, content="one")])).success is True
             assert (await storage.write(entries=[Entry(path=path, content="two")], authority=ANN)).success is True
-        assert await _count(storage, "versions") == 2 and await _count(storage, "version_subjects") == 2
+        assert await _count(storage, "versions") == 4 and await _count(storage, "version_subjects") == 2
         assert (await storage.delete(path=Path("/d/expired.txt"))).success is True
         assert (await storage.destroy(path=Path("/.vfs/trash"))).success is True
-        assert await _count(storage, "versions") == 1 and await _count(storage, "version_subjects") == 1
+        assert await _count(storage, "versions") == 2 and await _count(storage, "version_subjects") == 1
         assert (await storage.delete(path=Path("/d/destroyed.txt"))).success is True
         assert (await storage.destroy(path=Path("/.vfs/trash/d/destroyed.txt"))).success is True
         assert await _count(storage, "versions") == 0 and await _count(storage, "version_subjects") == 0
@@ -1233,7 +1256,7 @@ class TestScale:
         assert (await fs.write(files, authority=ANN)).success is True
         moved = await counted(lambda: fs.move("/m0", "/m0-moved", authority=system))
         # A directory's move ends with one seek for a live row left beneath its old path.
-        assert (fresh, first_delete, again, second_delete, restore, made, moved) == (15, 10, 15, 10, 11, 14, 19)
+        assert (fresh, first_delete, again, second_delete, restore, made, moved) == (18, 10, 18, 10, 11, 14, 19)
         await fs.close()
 
     async def test_a_batch_of_targets_deletes_and_restores_in_a_flat_number_of_statements(self, tmp_path) -> None:

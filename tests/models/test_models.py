@@ -657,6 +657,48 @@ class TestVersion:
         with pytest.raises(ValidationError, match="file must reference a file"):
             Version(file=Path("/"), number=1, is_snapshot=True, content="x", content_hash="0" * 64)
 
+    def test_version_live_body_shape_validation(self) -> None:
+        live = Version(
+            file=Path("/a.md"),
+            number=1,
+            is_snapshot=True,
+            body_is_live=True,
+            source="text",
+            lines_added=3,
+            lines_removed=0,
+            content_hash="0" * 64,
+        )
+        assert live.body_is_live is True and live.source == "text"
+        assert (live.lines_added, live.lines_removed) == (3, 0)
+        with pytest.raises(ValueError, match="live-body"):
+            live.stored_payload()
+        with pytest.raises(ValidationError, match="live-body"):
+            Version(
+                file=Path("/a.md"),
+                number=1,
+                is_snapshot=True,
+                body_is_live=True,
+                content="x",
+                content_hash="0" * 64,
+            )
+        with pytest.raises(ValidationError, match="live-body"):
+            Version(
+                file=Path("/a.md"),
+                number=1,
+                is_snapshot=True,
+                body_is_live=True,
+                data=b"x",
+                content_hash="0" * 64,
+            )
+        with pytest.raises(ValidationError, match="live-body"):
+            Version(
+                file=Path("/a.md"),
+                number=1,
+                is_snapshot=False,
+                body_is_live=True,
+                content_hash="0" * 64,
+            )
+
 
 # ---------------------------------------------------------------------------
 # Chunk — split derivation and validation

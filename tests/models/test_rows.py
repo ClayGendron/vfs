@@ -246,9 +246,9 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_index_pending"] == ["encoded", "chunked", "indexable", "deleted_at", "id"]
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
 
-    def test_the_schema_format_is_32(self) -> None:
-        # The kept answers' tables, then the executable bit on the entries row: each refuses an older database.
-        assert SCHEMA_FORMAT_VERSION == 32
+    def test_the_schema_format_is_33(self) -> None:
+        # Body-start attribution and diff stats on vfs_versions: refuses an older database.
+        assert SCHEMA_FORMAT_VERSION == 33
 
     def test_the_replay_tables_key_their_answers_and_index_their_expiry(self, tables: VFSTables) -> None:
         """Breaks if a head can name two answers, a page lacks its key, or a reclaim must scan for expiry."""

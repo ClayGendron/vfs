@@ -45,6 +45,39 @@ class VersionRecord:
 # ---------------------------------------------------------------------------
 
 
+def line_diff_stats(old: str, new: str) -> tuple[int, int]:
+    """Return ``(lines_added, lines_removed)`` between two text bodies under line-level diffing.
+
+    Pure creates, clears, identical bodies and clean appends skip ``SequenceMatcher``
+    and match its line counts exactly.
+    """
+    if old == new:
+        return (0, 0)
+    if not old:
+        return (len(new.splitlines(keepends=True)), 0)
+    if not new:
+        return (0, len(old.splitlines(keepends=True)))
+    if new.startswith(old):
+        tail = new[len(old) :]
+        if old.endswith("\n"):
+            return (len(tail.splitlines(keepends=True)), 0)
+        if not old.endswith("\r") and not tail.startswith("\r"):
+            return (len(tail.splitlines(keepends=True)), 1)
+    old_lines = old.splitlines(keepends=True)
+    new_lines = new.splitlines(keepends=True)
+    added = 0
+    removed = 0
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False).get_opcodes():
+        if tag == "insert":
+            added += j2 - j1
+        elif tag == "delete":
+            removed += i2 - i1
+        elif tag == "replace":
+            removed += i2 - i1
+            added += j2 - j1
+    return (added, removed)
+
+
 def compute_diff(old: str, new: str) -> str:
     """Compute a unified diff from *old* to *new*.
 

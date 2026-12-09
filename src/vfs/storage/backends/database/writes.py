@@ -540,16 +540,12 @@ async def _apply(
     ):
         return errors
     await admit_landed(session, tables.entry, profile, membership_budget, creates, minted)
-    # Every row whose body this batch replaces — a guarded update, an
-    # absorb, or a create that clobbered a rival — keeps that body as a version.
-    replaced = [
-        s
-        for s in ordered
-        if s.kind in CONTENT_KINDS and (s.persistence in ("update", "absorb") or s.entry_id not in minted)
-    ]
-    await mint_versions(session, tables, profile, membership_budget, replaced, authority=plan.authority, now=now)
-    page = _BlobPage(BLOB_PAGE_BYTES, _blob_row_size)
+    # Every file whose body this batch creates or replaces records its body-start version row.
     fresh_ids = frozenset(staged.entry_id for staged in fresh)
+    await mint_versions(
+        session, tables, profile, membership_budget, ordered, fresh_ids=fresh_ids, authority=plan.authority, now=now
+    )
+    page = _BlobPage(BLOB_PAGE_BYTES, _blob_row_size)
     await _replace_bodies(session, tables, profile, membership_budget, ordered, now, page, fresh_ids=fresh_ids)
     return await _bump_parents(session, tables.entry, profile, parameter_budget, membership_budget, plan)
 

@@ -37,21 +37,15 @@ async def test_row_copy_survives_integer_renumbering(tmp_path) -> None:
     expected_tree = [(str(o.path), o.kind, o.version) for o in (await src.tree(path=Path("/"))).rows]
     tables = src._host.tables
 
-    # No verb authors the dependent stores yet: seed a version, a chunk,
-    # and an edge keyed by the written entries' identities.
+    # Write creates v1 live-body rows; overwrite to exercise a completed version row too,
+    # then seed a chunk and an edge keyed by the written entries' identities.
+    assert (await src.write(entries=[Entry(path=Path("/projects/docs/a.md"), content="alpha-2")])).success is True
+    await src._host.settle_statistics()
+    expected_tree = [(str(o.path), o.kind, o.version) for o in (await src.tree(path=Path("/"))).rows]
     async with writer_engine(src._host.engine).begin() as conn:
         keys = {
             row.path: row.entry_id for row in await conn.execute(select(tables.entry.c.path, tables.entry.c.entry_id))
         }
-        await conn.execute(
-            insert(tables.versions).values(
-                entry_id=keys["/projects/docs/a.md"],
-                version_number=1,
-                is_snapshot=True,
-                content_hash="hash-a1",
-                content="alpha",
-            )
-        )
         await conn.execute(
             insert(tables.chunks).values(
                 entry_id=keys["/projects/docs/a.md"], chunk_index=0, line_start=1, line_end=1, content="alpha"
@@ -105,7 +99,7 @@ async def test_row_copy_survives_integer_renumbering(tmp_path) -> None:
     listing = await dest.ls(path=Path("/projects"))
     assert {str(o.path) for o in listing.rows} == {"/projects/docs", "/projects/notes.txt"}
     read = await dest.read(path=Path("/projects/docs/a.md"))
-    assert read.rows[0].content == "alpha"
+    assert read.rows[0].content == "alpha-2"
 
     # The dependent stores joined through the copy: version history, chunk
     # rows, and the edge triple all resolve by entry_id alone.
@@ -132,12 +126,13 @@ async def test_row_copy_survives_integer_renumbering(tmp_path) -> None:
         }
         history = (
             await conn.execute(
-                select(versions.c.version_number, versions.c.content)
+                select(versions.c.version_number, versions.c.content, versions.c.body_is_live)
                 .select_from(versions.join(entry, entry.c.entry_id == versions.c.entry_id))
                 .where(entry.c.path == "/projects/docs/a.md")
+                .order_by(versions.c.version_number)
             )
         ).all()
-        assert history == [(1, "alpha")]
+        assert history == [(1, "alpha", False), (2, None, True)]
         pieces = (
             await conn.execute(
                 select(chunks.c.chunk_index, chunks.c.content).select_from(
