@@ -2419,11 +2419,14 @@ pub async fn restore(sh: &mut Shell, saved: Saved) -> Result<bool, Flow> {
     Ok(written)
 }
 
+/// The status of a writer whose reader has gone, as a process ended by `SIGPIPE` exits.
+pub const BROKEN_PIPE: i32 = 141;
+
 /// Write to a descriptor; a broken pipe ends this shell as SIGPIPE would.
 pub async fn write_or_die(sh: &mut Shell, fd: u32, bytes: &[u8]) -> Result<bool, Flow> {
     match sh.write_fd(fd, bytes).await? {
         WriteOutcome::Done => Ok(true),
-        WriteOutcome::Broken => Err(Flow::Exit(141)),
+        WriteOutcome::Broken => Err(Flow::Exit(BROKEN_PIPE)),
         WriteOutcome::BadFd => Ok(false),
     }
 }

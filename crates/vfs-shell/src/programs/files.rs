@@ -4,7 +4,6 @@
 
 use super::{Prog, describe, split_args};
 use crate::machine::files::{list_all, list_page};
-use crate::machine::shell::Fd;
 use crate::machine::{Entry, EntryKind, Flow, HostError, Reply, Request};
 
 async fn list(prog: &mut Prog<'_>, path: &str) -> Result<Result<Vec<Entry>, HostError>, Flow> {
@@ -137,11 +136,11 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         let mut after = None;
         let mut opened = false;
         loop {
-            // Each page is asked only once the reader has taken the last; a reader gone ends `ls`.
+            // Each page after the first is asked only when the reader asks for more.
             prog.out(out.as_bytes()).await?;
             out.clear();
-            if wrote && reader_gone(prog).await {
-                return Err(Flow::Exit(BROKEN_PIPE));
+            if wrote {
+                prog.stdout_wanted().await?;
             }
             let (entries, next) = match list_page(prog.sh, &absolute, after.take()).await? {
                 Ok(page) => page,
@@ -218,18 +217,6 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     }
     prog.out(out.as_bytes()).await?;
     Ok(status)
-}
-
-/// The status of a writer whose reader has gone, as a process ended by `SIGPIPE` exits.
-const BROKEN_PIPE: i32 = 141;
-
-/// Wait until a pipe on standard output has taken every byte written to it: true when its
-/// reader has gone instead. Any other standard output takes its bytes as they are written.
-async fn reader_gone(prog: &mut Prog<'_>) -> bool {
-    match prog.sh.fds.get(&1) {
-        Some(Fd::PipeOut(end)) => end.taken().await,
-        _ => false,
-    }
 }
 
 /// The width of `ls -l`'s kind column: the longer of its two words.

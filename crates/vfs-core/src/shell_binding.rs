@@ -678,7 +678,11 @@ fn decode_reply(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Reply> {
                         .extract()
                         .map(|(kind, size, executable)| (kind, size, executable, None))
                 })
-                .or_else(|_| value.extract().map(|(kind, size)| (kind, size, false, None)))?;
+                .or_else(|_| {
+                    value
+                        .extract()
+                        .map(|(kind, size)| (kind, size, false, None))
+                })?;
             Reply::Stat {
                 kind: kind_of(&kind),
                 size,

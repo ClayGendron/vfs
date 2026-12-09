@@ -18,7 +18,7 @@ mod text;
 use std::collections::BTreeMap;
 
 use crate::machine::exec::Status;
-use crate::machine::exec::{absolute, read_whole, sync_path, write_or_die};
+use crate::machine::exec::{BROKEN_PIPE, absolute, read_whole, sync_path, write_or_die};
 use crate::machine::files::FileReader;
 use crate::machine::shell::Fd;
 use crate::machine::{Ctx, Flow, HostError, Reply, Request, RequestKey, Shell, io};
@@ -134,6 +134,19 @@ impl Prog<'_> {
         }
         write_or_die(self.sh, 1, bytes).await?;
         io::checkpoint(&self.sh.hub).await?;
+        Ok(())
+    }
+
+    /// Wait until standard output asks for more: a pipe's reader parked in a read the pipe cannot
+    /// answer. A reader that has gone ends the program as SIGPIPE does; any other output asks always.
+    pub async fn stdout_wanted(&mut self) -> Result<(), Flow> {
+        let gone = match self.sh.fds.get(&1) {
+            Some(Fd::PipeOut(end)) => end.wanted().await,
+            _ => false,
+        };
+        if gone {
+            return Err(Flow::Exit(BROKEN_PIPE));
+        }
         Ok(())
     }
 
