@@ -189,14 +189,18 @@ impl Prog<'_> {
         };
         match source {
             Fd::Buffer(buffer) => {
+                // Handed out a pipe's worth at a time, so a long here-string ticks per chunk.
                 let mut buffer = buffer.borrow_mut();
-                let rest = buffer.rest().to_vec();
+                let rest = buffer.rest();
                 if rest.is_empty() {
                     return Ok(None);
                 }
-                let count = rest.len();
-                buffer.advance(count);
-                Ok(Some(rest))
+                let chunk = rest
+                    .get(..rest.len().min(io::PIPE_CAPACITY))
+                    .unwrap_or(rest)
+                    .to_vec();
+                buffer.advance(chunk.len());
+                Ok(Some(chunk))
             }
             Fd::FileIn(reader) => {
                 let rest = reader.borrow().rest().to_vec();
