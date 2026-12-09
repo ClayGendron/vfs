@@ -22,6 +22,7 @@ from vfs.shell.invocation import (
     Reads,
     host_error_code,
 )
+from vfs.shell.manuals import SPELLINGS as SPELLINGS
 from vfs.shell.programs import PROGRAMS
 from vfs.shell.unavailable import REFUSED_PROGRAMS, UNKNOWN_PROGRAMS
 
@@ -40,10 +41,6 @@ may stop early, and its open reads it again only at the version it first saw."""
 LINE_FACTS: Final = 100
 """Distinct refusals a line's result keeps; a refusal seen before is kept once, and past this count
 the rest are counted in one rollup, so a loop of refusals leaves a bounded result."""
-
-SPELLINGS: Final[dict[str, str]] = {"trav": "traverse"}
-"""Short names a line may type for a program vfs runs: the program runs as its own name, and no
-verb or operation is named by the short one."""
 
 _BODY: Final = frozenset({"content", "data", "content_hash"})
 """The columns a read asks for: a bytes body comes back only when ``data`` is named, and the hash

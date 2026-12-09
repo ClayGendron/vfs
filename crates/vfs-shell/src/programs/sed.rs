@@ -1763,7 +1763,7 @@ fn usage() -> String {
 fn answered(asked: &Misuse) -> SedOutput {
     let text = match (asked, manuals::entry("sed")) {
         (Misuse::Help, Some(manual)) => manuals::printed(manual),
-        _ => manuals::version("sed"),
+        _ => manuals::version("sed", manuals::DEFAULT_BRAND),
     };
     SedOutput {
         stdout: text.into_bytes(),
@@ -2604,7 +2604,7 @@ mod tests {
         );
         assert_eq!(
             sed_with(&["--version"], "", &[]).stdout,
-            manuals::version("sed").into_bytes()
+            manuals::version("sed", manuals::DEFAULT_BRAND).into_bytes()
         );
     }
 

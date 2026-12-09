@@ -678,7 +678,7 @@ async fn answered(prog: &mut Prog<'_>, args: &[String]) -> Result<Option<i32>, F
 pub async fn answer(prog: &mut Prog<'_>, asked: &Misuse) -> Result<i32, Flow> {
     let text = match asked {
         Misuse::Help => manuals::manual_of(prog.sh, &prog.name).unwrap_or_default(),
-        _ => manuals::version(&prog.name),
+        _ => manuals::version(&prog.name, &prog.sh.brand),
     };
     prog.out(text.as_bytes()).await?;
     Ok(0)

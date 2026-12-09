@@ -32,7 +32,7 @@ use crate::verify::{Matcher, count_batch, hits_batch};
 
 /// Bumped on any change to the seam's shapes or semantics; the Python side
 /// refuses to import on a mismatch rather than guessing.
-const PROTOCOL_VERSION: u32 = 21;
+const PROTOCOL_VERSION: u32 = 22;
 
 static GATE: OnceLock<Mutex<GramExtractor>> = OnceLock::new();
 
@@ -316,10 +316,11 @@ fn shell_manual(name: &str) -> Option<String> {
     shell::manuals::entry(name).map(shell::manuals::printed)
 }
 
-/// What `NAME --version` prints: the shell's own name and version.
+/// What `NAME --version` prints: the shell's configured brand and version.
 #[pyfunction]
-fn shell_version(name: &str) -> String {
-    shell::manuals::version(name)
+#[pyo3(signature = (name, brand = None))]
+fn shell_version(name: &str, brand: Option<&str>) -> String {
+    shell::manuals::version(name, brand.unwrap_or(shell::manuals::DEFAULT_BRAND))
 }
 
 /// Parse GNU `getopt_long` options using the shell crate's own prefix resolver.

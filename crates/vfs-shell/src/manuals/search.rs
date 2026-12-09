@@ -2,9 +2,6 @@
 
 use super::Manual;
 
-pub(super) const STUBS: usize = 0;
-pub(super) const FORMS_RUN: usize = 32;
-
 pub(super) const MANUALS: &[Manual] = &[
     Manual {
         name: "find",
@@ -53,14 +50,6 @@ Example:
         text: r"Usage: grep [OPTION]... PATTERNS [FILE]...
 Print each line of each FILE, or of standard input, that matches.
 
-On vfs, --include, --exclude and --files-from are served with -r or -R
-(--files-from implies -r), spelled with '=', when every FILE is a directory,
-with no --include after an --exclude, with no -c beside --include or
---exclude, with every other option one of -EFGeiynlLcrRhHsqvwx, -mABC or
--NUM with a count in digits, -m above 0, their long forms, --color and
---line-buffered, and a GLOB of characters, '*', '?' and brackets, no '/',
-'**', '{' or '}'. Any other form of them is refused as not supported.
-
 Options:
   -E, --extended-regexp, -G, --basic-regexp  extended, or basic, regexps
   -F, --fixed-strings, --fixed-regexp        PATTERNS are strings, not regexps
@@ -75,7 +64,7 @@ Options:
   -h, --no-filename, -Z, --null              no name, or a NUL after each name
   -r, -R, --recursive, --dereference-recursive
                                              search each directory's files too
-  -m, --max-count=NUM, --files-from[=FILE]   at most NUM lines; FILE: see On vfs
+  -m, --max-count=NUM, --files-from[=FILE]   at most NUM lines; FILE: host index
   -A, --after-context=NUM, -B, --before-context=NUM, -C, --context=NUM
                                              NUM lines after, before or around
   -0, -1, -2, -3, -4, -5, -6, -7, -8, -9     -NUM is the same as -C NUM

@@ -474,3 +474,22 @@ fn every_value_kind_and_fatal_variant_roundtrips_as_structured_wire_data() {
         );
     }
 }
+
+#[test]
+fn start_config_roundtrips_brand_host_manuals_and_spellings() {
+    let config = shell::machine::Config {
+        brand: "acme shell".to_owned(),
+        host_manuals: vec![(
+            "walk".to_owned(),
+            "Usage: walk PATH\nWalk \"quoted\" paths.\n".to_owned(),
+        )],
+        host_spellings: vec![("wk".to_owned(), "walk".to_owned())],
+        ..Default::default()
+    };
+    let encoded = wire::encode_start("help wk", &config);
+    let (source, decoded) = wire::decode_start(&encoded).unwrap();
+    assert_eq!(source, "help wk");
+    assert_eq!(decoded.brand, config.brand);
+    assert_eq!(decoded.host_manuals, config.host_manuals);
+    assert_eq!(decoded.host_spellings, config.host_spellings);
+}

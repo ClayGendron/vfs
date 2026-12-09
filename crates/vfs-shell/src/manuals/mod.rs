@@ -1,13 +1,12 @@
 //! The manual of every name the shell runs, in one table compiled into the module.
 //!
-//! `NAME --help`, `help NAME` and `man NAME` print one text, read from here, so the three
-//! ways agree by construction. Each group of names is a file of its own, holding its
-//! entries in byte order of name, the count of entries still a stub, and the count of
-//! forms the tests run for its entries.
+//! `NAME --help`, `help NAME` and `man NAME` print one text, read from here (or from a
+//! host's configured manuals), so the three ways agree by construction. Each group of
+//! names is a file of its own, holding its entries in byte order of name.
 //!
 //! ```text
 //! $ help sort      # the manual of sort, status 0
-//! $ sort --version # sort (vfs shell) 0.1.0
+//! $ sort --version # sort (shell) 0.1.0
 //! ```
 
 mod bash;
@@ -18,11 +17,13 @@ mod search;
 mod shell;
 mod system;
 mod text;
-mod verbs;
 
 use crate::machine::is_keyword;
 use crate::machine::shell::Shell;
 use crate::machine::{builtin_names, is_builtin};
+
+/// The default brand printed in `NAME --version` when a host sets none.
+pub const DEFAULT_BRAND: &str = "shell";
 
 /// One name's manual. `follows` names the program whose options the name serves a subset
 /// of, such as `GNU sed`, or is empty.
@@ -32,20 +33,10 @@ pub struct Manual {
     pub text: &'static str,
 }
 
-/// The text of an entry whose manual is not written yet; it prints as one line saying so.
-pub const STUB: &str = "";
-
-/// The names of programs being added to the library, whose entries are written before they
-/// are; each is held like any other once it is a name of the library.
-pub const PENDING: &[&str] = &[];
-
-/// Short names a host may mount for a program, each printing that program's manual.
-pub const SPELLINGS: &[(&str, &str)] = &[("trav", "traverse")];
-
 /// Which heading of `help`'s listing a group's names fall under.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
-    /// Names of the line's program table: the library, `man`, and the host's verbs.
+    /// Names of the line's program table: the library and `man`.
     Commands,
     /// bash's builtins, `help` among them.
     Bash,
@@ -55,88 +46,30 @@ pub enum Kind {
     Refused,
 }
 
-/// One file of entries: its name, its kind, its entries, how many are stubs, and how many
-/// forms the tests run for them.
+/// One file of entries: its name, its kind, and its entries.
 pub struct Group {
     pub file: &'static str,
     pub kind: Kind,
     pub manuals: &'static [Manual],
-    pub stubs: usize,
-    pub forms_run: usize,
 }
 
-/// Every group of entries.
+/// Every group of entries shipped by the crate.
 pub const GROUPS: &[Group] = &[
-    group(
-        "text",
-        Kind::Commands,
-        text::MANUALS,
-        text::STUBS,
-        text::FORMS_RUN,
-    ),
-    group(
-        "files",
-        Kind::Commands,
-        files::MANUALS,
-        files::STUBS,
-        files::FORMS_RUN,
-    ),
-    group(
-        "search",
-        Kind::Commands,
-        search::MANUALS,
-        search::STUBS,
-        search::FORMS_RUN,
-    ),
-    group(
-        "system",
-        Kind::Commands,
-        system::MANUALS,
-        system::STUBS,
-        system::FORMS_RUN,
-    ),
-    group(
-        "shell",
-        Kind::Commands,
-        shell::MANUALS,
-        shell::STUBS,
-        shell::FORMS_RUN,
-    ),
-    group(
-        "verbs",
-        Kind::Commands,
-        verbs::MANUALS,
-        verbs::STUBS,
-        verbs::FORMS_RUN,
-    ),
-    group(
-        "bash",
-        Kind::Bash,
-        bash::MANUALS,
-        bash::STUBS,
-        bash::FORMS_RUN,
-    ),
-    group(
-        "keywords",
-        Kind::Keywords,
-        keywords::MANUALS,
-        keywords::STUBS,
-        keywords::FORMS_RUN,
-    ),
-    group(
-        "refused",
-        Kind::Refused,
-        refused::MANUALS,
-        refused::STUBS,
-        refused::FORMS_RUN,
-    ),
+    group("text", Kind::Commands, text::MANUALS),
+    group("files", Kind::Commands, files::MANUALS),
+    group("search", Kind::Commands, search::MANUALS),
+    group("system", Kind::Commands, system::MANUALS),
+    group("shell", Kind::Commands, shell::MANUALS),
+    group("bash", Kind::Bash, bash::MANUALS),
+    group("keywords", Kind::Keywords, keywords::MANUALS),
+    group("refused", Kind::Refused, refused::MANUALS),
 ];
 
 // ---------------------------------------------------------------------------
 // Finding and printing a manual
 // ---------------------------------------------------------------------------
 
-/// The entry of `name`, matched exactly.
+/// The crate-shipped entry of `name`, matched exactly.
 pub fn entry(name: &str) -> Option<&'static Manual> {
     GROUPS
         .iter()
@@ -144,53 +77,39 @@ pub fn entry(name: &str) -> Option<&'static Manual> {
         .find(|manual| manual.name == name)
 }
 
-/// Whether `manual` is a stub.
-pub fn is_stub(manual: &Manual) -> bool {
-    manual.text == STUB
-}
-
 /// The manual of `name` as the line prints it, for a name the line has: a name of its
-/// program table, a builtin of bash, a keyword, or a refused word.
+/// program table, a builtin of bash, a keyword, or a refused word. Host-provided manuals
+/// supply host-only commands and override crate-shipped manuals.
 pub fn manual_of(sh: &Shell, name: &str) -> Option<String> {
     let known = sh.programs.contains_key(name)
         || is_builtin(name)
         || is_keyword(name)
         || names_of(Kind::Keywords).any(|word| word == name)
         || names_of(Kind::Refused).any(|word| word == name);
-    let spelled = SPELLINGS
-        .iter()
-        .find(|(short, _)| *short == name)
-        .map_or(name, |(_, program)| program);
-    known.then(|| entry(spelled)).flatten().map(printed)
+    if !known {
+        return None;
+    }
+    let spelled = sh.host_spellings.get(name).map_or(name, String::as_str);
+    if let Some(text) = sh.host_manuals.get(spelled) {
+        return Some(text.clone());
+    }
+    entry(spelled).map(printed)
 }
 
-/// The text an entry prints: its own, or for a stub one line and the lines of `--help`
-/// and `--version` the name reads.
+/// The text an entry prints.
 pub fn printed(manual: &Manual) -> String {
-    if !is_stub(manual) {
-        return manual.text.to_owned();
-    }
-    let name = manual.name;
-    let mut text = format!("{name}: the manual of {name} is not written yet.\n");
-    match reads(name) {
-        Reads::Both => {
-            text.push_str("\nOptions:\n");
-            text.push_str("      --help     print this manual and exit\n");
-            text.push_str("      --version  print the shell's version and exit\n");
-        }
-        Reads::Help => {
-            text.push_str("\nOptions:\n");
-            text.push_str("      --help     print this manual and exit 2\n");
-        }
-        Reads::Neither => {}
-    }
-    text
+    manual.text.to_owned()
 }
 
-/// What `NAME --version` prints: the shell's own name and version, and for a name that
-/// serves a subset of another program's options, a line saying so.
-pub fn version(name: &str) -> String {
-    let mut text = format!("{name} (vfs shell) {}\n", env!("CARGO_PKG_VERSION"));
+/// What `NAME --version` prints: the shell's configured brand and version, and for a name
+/// that serves a subset of another program's options, a line saying so.
+pub fn version(name: &str, brand: &str) -> String {
+    let brand = if brand.is_empty() {
+        DEFAULT_BRAND
+    } else {
+        brand
+    };
+    let mut text = format!("{name} ({brand}) {}\n", env!("CARGO_PKG_VERSION"));
     if let Some(manual) = entry(name).filter(|manual| !manual.follows.is_empty()) {
         text.push_str(&format!(
             "Serves a subset of the options of {}; '{name} --help' lists them.\n",
@@ -286,19 +205,11 @@ pub fn synopsis(manual: &str) -> Vec<String> {
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-const fn group(
-    file: &'static str,
-    kind: Kind,
-    manuals: &'static [Manual],
-    stubs: usize,
-    forms_run: usize,
-) -> Group {
+const fn group(file: &'static str, kind: Kind, manuals: &'static [Manual]) -> Group {
     Group {
         file,
         kind,
         manuals,
-        stubs,
-        forms_run,
     }
 }
 

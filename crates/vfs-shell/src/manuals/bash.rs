@@ -2,9 +2,6 @@
 
 use super::Manual;
 
-pub(super) const STUBS: usize = 0;
-pub(super) const FORMS_RUN: usize = 203;
-
 pub(super) const MANUALS: &[Manual] = &[
     Manual {
         name: ":",

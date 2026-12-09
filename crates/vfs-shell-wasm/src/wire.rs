@@ -155,6 +155,23 @@ pub fn decode_start(text: &str) -> Result<(String, Config), String> {
             },
         };
     }
+    if let Some(brand) = doc.get("brand").and_then(Json::text) {
+        config.brand = brand.to_owned();
+    }
+    for pair in doc.get("host_manuals").map(Json::list).unwrap_or_default() {
+        if let [Json::Text(k), Json::Text(v)] = pair.list() {
+            config.host_manuals.push((k.clone(), v.clone()));
+        }
+    }
+    for pair in doc
+        .get("host_spellings")
+        .map(Json::list)
+        .unwrap_or_default()
+    {
+        if let [Json::Text(k), Json::Text(v)] = pair.list() {
+            config.host_spellings.push((k.clone(), v.clone()));
+        }
+    }
     Ok((source, config))
 }
 
@@ -504,9 +521,19 @@ pub fn encode_start(source: &str, config: &Config) -> String {
     };
     let programs = named(ProgramKind::Library);
     let host_programs = named(ProgramKind::Host);
+    let host_manuals: Vec<String> = config
+        .host_manuals
+        .iter()
+        .map(|(k, v)| format!("[{},{}]", quote(k), quote(v)))
+        .collect();
+    let host_spellings: Vec<String> = config
+        .host_spellings
+        .iter()
+        .map(|(k, v)| format!("[{},{}]", quote(k), quote(v)))
+        .collect();
     let l = &config.limits;
     format!(
-        "{{\"source\":{},\"env\":[{}],\"cwd\":{},\"name\":{},\"args\":[{}],\"stdin\":\"{}\",\"programs\":[{}],\"host_programs\":[{}],\"pid\":{},\"limits\":{{\"memory_bytes\":{},\"loop_iterations\":{},\"function_depth\":{},\"nesting\":{},\"slice\":{},\"output_bytes\":{},\"verb_calls\":{},\"source_bytes\":{},\"tokens\":{},\"depth\":{},\"pipeline_stages\":{}}}}}",
+        "{{\"source\":{},\"env\":[{}],\"cwd\":{},\"name\":{},\"args\":[{}],\"stdin\":\"{}\",\"programs\":[{}],\"host_programs\":[{}],\"pid\":{},\"brand\":{},\"host_manuals\":[{}],\"host_spellings\":[{}],\"limits\":{{\"memory_bytes\":{},\"loop_iterations\":{},\"function_depth\":{},\"nesting\":{},\"slice\":{},\"output_bytes\":{},\"verb_calls\":{},\"source_bytes\":{},\"tokens\":{},\"depth\":{},\"pipeline_stages\":{}}}}}",
         quote(source),
         pairs.join(","),
         quote(&config.cwd),
@@ -516,6 +543,9 @@ pub fn encode_start(source: &str, config: &Config) -> String {
         programs.join(","),
         host_programs.join(","),
         config.pid,
+        quote(&config.brand),
+        host_manuals.join(","),
+        host_spellings.join(","),
         l.memory_bytes,
         l.loop_iterations,
         l.function_depth,

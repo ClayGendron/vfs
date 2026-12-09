@@ -34,6 +34,7 @@ from vfs.native import extension
 from vfs.ops import RUNGS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, TRAVERSE_METHODS
 from vfs.params import INT_CEILING
 from vfs.shell.invocation import FILES_FROM, Out, Ran, Reads, absolute, cut_short, named_paths, quoted, report
+from vfs.shell.manuals import manual, version
 from vfs.shell.served import find, grep
 
 if TYPE_CHECKING:
@@ -46,9 +47,7 @@ if TYPE_CHECKING:
 
 _VERB_PROGRAMS: Final = ("glob", "search", "traverse", "grant", "revoke", "grants", "edit", "mkedge", "rmedge")
 
-USAGE: Final[dict[str, str]] = {
-    name: (extension().shell_manual(name) or "").splitlines(keepends=True)[0] for name in _VERB_PROGRAMS
-}
+USAGE: Final[dict[str, str]] = {name: (manual(name) or "").splitlines(keepends=True)[0] for name in _VERB_PROGRAMS}
 """Each verb program's usage line, derived from its manual."""
 
 UNREAD_INPUT: Final = "standard input was not read; add --files-from=- to read paths from it"
@@ -311,9 +310,9 @@ def _getopt(
     ]
     tag, payload = extension().shell_parse_options(words, flags, values, long_specs)
     if tag == "help":
-        return Ran(((1, (extension().shell_manual(name) or "").encode()),), 0)
+        return Ran(((1, (manual(name) or "").encode()),), 0)
     if tag == "version":
-        return Ran(((1, extension().shell_version(name).encode()),), 0)
+        return Ran(((1, version(name).encode()),), 0)
     if tag == "misuse":
         return _misuse(name, str(payload))
     pairs, operands = payload

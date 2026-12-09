@@ -154,6 +154,13 @@ fn new_shell(hub: HubRef, source: Rc<str>, config: &Config) -> Result<Shell, Fat
         getopts_char: 0,
         getopts_optind: 1,
         programs: Rc::new(programs),
+        brand: Rc::from(if config.brand.is_empty() {
+            crate::manuals::DEFAULT_BRAND
+        } else {
+            config.brand.as_str()
+        }),
+        host_manuals: Rc::new(config.host_manuals.iter().cloned().collect()),
+        host_spellings: Rc::new(config.host_spellings.iter().cloned().collect()),
         hub,
         dir_stack: Vec::new(),
         umask: 0o022,

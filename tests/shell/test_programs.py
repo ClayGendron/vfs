@@ -11,12 +11,12 @@ import pytest
 from vfs import AsyncVirtualFileSystem
 from vfs.authority import Authority, Principal
 from vfs.models import GrepHit
-from vfs.native import extension
 from vfs.offload import wall_truncation
 from vfs.results import ErrorKind, Outcome, Rows, Run, classified, refused
 from vfs.results.kinds import Severity
 from vfs.shell import host as host_module
 from vfs.shell import invocation as invocation_module
+from vfs.shell import manuals as shell_manuals
 from vfs.shell import programs as programs_module
 from vfs.shell import run_line
 from vfs.shell.host import ENVIRONMENT
@@ -666,11 +666,14 @@ async def test_every_host_builtin_prints_one_manual_three_ways() -> None:
     fs = await _steps()
     for name in [*programs_module.PROGRAMS, "sort"]:
         ways = [await _ran(fs, f"{name} --help"), await _ran(fs, f"help {name}"), await _ran(fs, f"man {name}")]
-        manual = extension().shell_manual(name)
-        assert manual
-        assert ways == [(manual, "", 0)] * 3, name
+        text = shell_manuals.manual(name)
+        assert text
+        assert ways == [(text, "", 0)] * 3, name
         if name in programs_module.USAGE:
-            assert manual.splitlines(keepends=True)[0] == programs_module.USAGE[name]
+            assert text.splitlines(keepends=True)[0] == programs_module.USAGE[name]
+    assert await _ran(fs, "help trav") == (shell_manuals.manual("traverse"), "", 0)
+    assert await _ran(fs, "man trav") == (shell_manuals.manual("traverse"), "", 0)
+    assert "On vfs," in (shell_manuals.manual("grep") or "")
     await fs.close()
 
 
@@ -712,7 +715,7 @@ async def test_a_manual_on_the_vfs_host_calls_no_verb(monkeypatch: pytest.Monkey
         assert result.exit_code == 0 and result.stdout, line
     assert (calls, started) == ([], [])
     result = await run_line(fs, "search --help", AGENT, cwd="/", env=ENVIRONMENT)
-    assert result.stdout == extension().shell_manual("search")
+    assert result.stdout == shell_manuals.manual("search")
     assert (calls, started) == ([], ["search"])
     await fs.close()
 
@@ -720,9 +723,9 @@ async def test_a_manual_on_the_vfs_host_calls_no_verb(monkeypatch: pytest.Monkey
 async def test_version_on_the_vfs_host() -> None:
     fs = await _steps()
     out, err, status = await _ran(fs, "search --version")
-    assert (out, err, status) == (extension().shell_version("search"), "", 0)
+    assert (out, err, status) == (shell_manuals.version("search"), "", 0)
     assert out.startswith("search (vfs shell) ") and out.count("\n") == 1
-    assert (await _ran(fs, "sed --version"))[0] == extension().shell_version("sed")
+    assert (await _ran(fs, "sed --version"))[0] == shell_manuals.version("sed")
     await fs.close()
 
 

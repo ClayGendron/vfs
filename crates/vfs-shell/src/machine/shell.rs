@@ -354,6 +354,9 @@ pub struct Shell {
     /// The `OPTIND` that `getopts_char` belongs to.
     pub getopts_optind: usize,
     pub programs: Rc<BTreeMap<String, ProgramKind>>,
+    pub brand: Rc<str>,
+    pub host_manuals: Rc<BTreeMap<String, String>>,
+    pub host_spellings: Rc<BTreeMap<String, String>>,
     pub hub: HubRef,
     pub dir_stack: Vec<String>,
     /// The mask `umask` sets and prints; the file system, not the shell, gives files their modes.

@@ -120,6 +120,12 @@ pub struct Config {
     /// The value of `$$`, which a host chooses.
     pub pid: u32,
     pub limits: Limits,
+    /// Brand printed in `NAME --version`, e.g. `sort (shell) 0.1.0`.
+    pub brand: String,
+    /// Host-provided manuals (both host-only programs and overrides of library manuals).
+    pub host_manuals: Vec<(String, String)>,
+    /// Host-provided short names mapping an alias to the canonical manual name.
+    pub host_spellings: Vec<(String, String)>,
 }
 
 impl Default for Config {
@@ -133,6 +139,9 @@ impl Default for Config {
             programs: Vec::new(),
             pid: 1000,
             limits: Limits::default(),
+            brand: crate::manuals::DEFAULT_BRAND.to_owned(),
+            host_manuals: Vec::new(),
+            host_spellings: Vec::new(),
         }
     }
 }

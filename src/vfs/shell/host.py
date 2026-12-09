@@ -111,6 +111,7 @@ from vfs.shell.host_components import (
     ProgramRunner,
     RefusalLog,
 )
+from vfs.shell.manuals import HOST_MANUALS, HOST_SPELLINGS, SHELL_BRAND
 from vfs.shell.programs import PROGRAMS
 from vfs.shell.unavailable import (
     NETWORK_REFUSAL as NETWORK_REFUSAL,
@@ -264,6 +265,9 @@ async def run_line(
         pid=PID,
         limits=dict(limits),
         fuel=fuel,
+        brand=SHELL_BRAND,
+        host_manuals=list(HOST_MANUALS),
+        host_spellings=list(HOST_SPELLINGS),
     )
     held = _HELD.get()
     if turns is None or turns in held:
