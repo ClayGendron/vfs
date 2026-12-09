@@ -3,7 +3,7 @@
 //! shares nothing it can change, with a new place in the walk.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::files::{FileReader, FileWriter, ReadBuffer};
@@ -275,6 +275,8 @@ pub struct JobRef {
 pub struct Shell {
     pub vars: Vars,
     pub functions: BTreeMap<String, Rc<FunctionDef>>,
+    /// The functions `readonly -f` froze: never redefined or unset.
+    pub readonly_functions: BTreeSet<String>,
     pub positional: Vec<String>,
     pub arg0: String,
     pub options: Options,

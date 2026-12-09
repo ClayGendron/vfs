@@ -15,18 +15,12 @@ brace-expansion/single-element-sequence
 brace-expansion/step-larger-than-range
 builtin-cd/cd-invalid-option
 builtin-cd/cdable-vars-option
-builtin-declare/declare-F-names-only
 builtin-declare/declare-g-skips-a-local-shadow
-builtin-declare/declare-invalid-identifier
-builtin-declare/export-n-removes-export-flag
 builtin-declare/integer-attribute-on-array-elements
 builtin-declare/lowercase-on-existing-value-applies-on-next-assignment
 builtin-declare/nameref-in-for-loop
 builtin-declare/nameref-self-reference-is-refused
 builtin-declare/nameref-to-array-element
-builtin-declare/readonly-function-cannot-be-redefined
-builtin-declare/readonly-function-cannot-be-unset
-builtin-declare/readonly-p-of-one-name
 builtin-declare/uppercase-on-array-elements
 builtin-printf/float-huge-value
 builtin-printf/float-long-double-precision
@@ -53,7 +47,6 @@ found/default-word-keeps-a-backslash-before-a-letter
 found/extglob-arm-expands-a-variable
 found/here-document-delimited-by-end-of-input
 found/here-document-delimiter-from-an-expansion-is-literal
-functions/declare-capital-f-prints-only-the-name
 functions/local-dash-restores-shell-options
 here-documents/here-string-of-an-array-joins-with-spaces
 here-documents/heredoc-missing-its-delimiter-runs-to-end-of-input

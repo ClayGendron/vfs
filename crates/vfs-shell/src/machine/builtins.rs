@@ -1240,6 +1240,7 @@ async fn declare(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: Vec<Expanded>)
                         'u' => vars::UPPER,
                         'r' => vars::READONLY,
                         'x' => vars::EXPORT,
+                        'n' if name == "export" => vars::EXPORT,
                         'n' => vars::NAMEREF,
                         't' => vars::TRACE,
                         'c' => vars::CAPITALIZE,
@@ -1265,9 +1266,11 @@ async fn declare(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: Vec<Expanded>)
                             return Ok(2);
                         }
                     };
-                    if adding {
+                    // `export -n` takes the export flag away.
+                    if adding && !(name == "export" && flag == 'n') {
                         set_attrs |= bit;
                     } else {
+                        set_attrs &= !bit;
                         clear_attrs |= bit;
                     }
                 }
@@ -1281,8 +1284,16 @@ async fn declare(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: Vec<Expanded>)
         err(sh, "local", "can only be used in a function").await?;
         return Ok(1);
     }
+    // With names, `export -p` and `readonly -p` act on them and print nothing.
+    if print && matches!(name, "export" | "readonly") && !operands.is_empty() {
+        print = false;
+    }
+    if (functions || function_names) && !print && set_attrs != 0 && !operands.is_empty() {
+        return freeze_functions(sh, name, &operands, set_attrs).await;
+    }
     if functions || function_names {
-        return print_functions(sh, &operands, function_names).await;
+        let names_only = function_names && !print && !operands.is_empty();
+        return print_functions(sh, &operands, function_names, names_only).await;
     }
     if operands.is_empty() {
         if print || set_attrs != 0 || matches!(name, "export" | "readonly") {
@@ -1295,6 +1306,10 @@ async fn declare(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: Vec<Expanded>)
         && !global;
     let mut status = 0;
     for operand in operands {
+        let written = match &operand {
+            Expanded::Field(text) => text.clone(),
+            Expanded::Assign(assignment) => assignment.name.clone(),
+        };
         let (var_name, value): (String, Option<Pending>) = match operand {
             Expanded::Assign(assignment) => {
                 let pending = match &assignment.value {
@@ -1323,7 +1338,7 @@ async fn declare(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: Vec<Expanded>)
         let (base, sub) = match parse_target(&var_name) {
             Some(parts) => parts,
             None => {
-                err(sh, name, &format!("`{var_name}': not a valid identifier")).await?;
+                err(sh, name, &format!("`{written}': not a valid identifier")).await?;
                 status = 1;
                 continue;
             }
@@ -1501,7 +1516,29 @@ async fn list_declarations(sh: &mut Shell, name: &str, attrs: u16) -> Status {
     Ok(0)
 }
 
-async fn print_functions(sh: &mut Shell, operands: &[Expanded], names_only: bool) -> Status {
+/// `readonly -f name`: the function can no longer be redefined or unset.
+async fn freeze_functions(sh: &mut Shell, name: &str, operands: &[Expanded], attrs: u16) -> Status {
+    let mut status = 0;
+    for operand in operands {
+        let Expanded::Field(function) = operand else {
+            continue;
+        };
+        if !sh.functions.contains_key(function) {
+            err(sh, name, &format!("{function}: not a function")).await?;
+            status = 1;
+        } else if attrs & vars::READONLY != 0 {
+            sh.readonly_functions.insert(function.clone());
+        }
+    }
+    Ok(status)
+}
+
+async fn print_functions(
+    sh: &mut Shell,
+    operands: &[Expanded],
+    declarations: bool,
+    names_only: bool,
+) -> Status {
     let names: Vec<String> = if operands.is_empty() {
         sh.functions.keys().cloned().collect()
     } else {
@@ -1517,8 +1554,11 @@ async fn print_functions(sh: &mut Shell, operands: &[Expanded], names_only: bool
     for name in names {
         match sh.functions.get(&name).cloned() {
             Some(def) => {
+                let flags = if sh.readonly_functions.contains(&name) { "fr" } else { "f" };
                 let text = if names_only {
-                    format!("declare -f {name}\n")
+                    format!("{name}\n")
+                } else if declarations {
+                    format!("declare -{flags} {name}\n")
                 } else {
                     format!("{}\n", super::deparse::function(&def, &sh.source))
                 };
@@ -1552,6 +1592,11 @@ async fn unset(sh: &mut Shell, args: &[String]) -> Status {
             _ => {}
         }
         if functions && !variables {
+            if sh.readonly_functions.contains(arg) {
+                err(sh, "unset", &format!("{arg}: cannot unset: readonly function")).await?;
+                status = 1;
+                continue;
+            }
             sh.functions.remove(arg);
             continue;
         }
@@ -1623,6 +1668,12 @@ async fn unset(sh: &mut Shell, args: &[String]) -> Status {
                     sh.hub.borrow_mut().release(footprint);
                     sh.vars.unset(&target);
                 } else if !variables && sh.functions.contains_key(&target) {
+                    if sh.readonly_functions.contains(&target) {
+                        let message = format!("{target}: cannot unset: readonly function");
+                        err(sh, "unset", &message).await?;
+                        status = 1;
+                        continue;
+                    }
                     sh.functions.remove(&target);
                 } else {
                     sh.vars.unset(&target);

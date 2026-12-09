@@ -3,7 +3,7 @@
 //! side by side over bounded pipes; a job run with `&` is polled beside the
 //! commands of the list that started it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -119,6 +119,7 @@ fn new_shell(hub: HubRef, source: Rc<str>, config: &Config) -> Result<Shell, Fat
     let mut sh = Shell {
         vars: vars::Vars::default(),
         functions: BTreeMap::new(),
+        readonly_functions: BTreeSet::new(),
         positional: config.args.clone(),
         arg0: config.name.clone(),
         options: Options::new(),
@@ -585,6 +586,11 @@ pub fn exec_command<'b>(ctx: &'b Ctx<'_>, sh: &'b mut Shell, command: &'b Comman
         match command {
             Command::Simple(simple) => exec_simple(ctx, sh, simple, staged).await,
             Command::Function(def) => {
+                if sh.readonly_functions.contains(&def.name) {
+                    let text = format!("bash: line {}: {}: readonly function\n", sh.lineno, def.name);
+                    sh.error_text(&text).await?;
+                    return Ok(1);
+                }
                 sh.functions.insert(def.name.clone(), Rc::clone(def));
                 Ok(0)
             }
