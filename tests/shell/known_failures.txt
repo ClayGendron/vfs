@@ -40,7 +40,6 @@ programs/tail/long-option-lines
 programs/tr/repeat-construct-in-set2
 programs/tr/truncate-set1-with-t
 programs/wc/directory-operand-is-an-error
-quoting/ansi-c-nul-truncates-the-string
 redirections/ambiguous-redirect-message
 redirections/brace-word-that-is-not-a-name-is-an-argument
 redirections/failed-redirect-on-a-special-builtin-in-posix-mode-exits

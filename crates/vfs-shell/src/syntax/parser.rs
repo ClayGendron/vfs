@@ -1955,6 +1955,10 @@ impl<'a> Parser<'a> {
             }
         }
         out.push_str(&String::from_utf8_lossy(&bytes_out));
+        // The value is a C string in bash, so a NUL ends it.
+        if let Some(at) = out.find('\0') {
+            out.truncate(at);
+        }
         self.token(out.len())?;
         Ok(out)
     }
