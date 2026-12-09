@@ -1778,8 +1778,18 @@ pub async fn tr(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         }
     };
     let repeats = second.contains(&'\u{F8FF}');
-    if truncate && !delete && !complement && !repeats && !second.is_empty() {
-        first.truncate(second.len());
+    if truncate && !delete && !repeats && !second.is_empty() {
+        if complement {
+            // The complement in byte order, cut as any SET1 is, then read plainly.
+            first = (0u8..=255)
+                .map(char::from)
+                .filter(|c| !first.contains(c))
+                .take(second.len())
+                .collect();
+            complement = false;
+        } else {
+            first.truncate(second.len());
+        }
     }
     let bytes = prog.stdin_all().await?;
     let text = String::from_utf8_lossy(&bytes);
