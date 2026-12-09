@@ -1,8 +1,8 @@
 //! The manuals of the library's text programs.
 
-use super::{Manual, STUB};
+use super::Manual;
 
-pub(super) const STUBS: usize = 2;
+pub(super) const STUBS: usize = 0;
 pub(super) const FORMS_RUN: usize = 0;
 
 pub(super) const MANUALS: &[Manual] = &[
@@ -142,13 +142,61 @@ Example:
     },
     Manual {
         name: "nl",
-        follows: "",
-        text: STUB,
+        follows: "GNU coreutils nl",
+        text: r"Usage: nl [OPTION]... [FILE]...
+Number the lines of each FILE, or of standard input.
+
+A line \:\:\:, \:\: or \: starts a header, a body or a footer, and
+prints empty. STYLE is a, every line; t, lines not empty; or n, none.
+By default only body lines are numbered, by t. A STYLE of pBRE is
+refused. FORMAT is ln, left; rn, right; or rz, right with zeros.
+
+Options:
+  -b, --body-numbering=STYLE     number body lines by STYLE
+  -h, --header-numbering=STYLE   number header lines by STYLE
+  -f, --footer-numbering=STYLE   number footer lines by STYLE
+  -n, --number-format=FORMAT     place each number by FORMAT; rn by default
+  -w, --number-width=N           make each number N columns wide; 6 by default
+  -s, --number-separator=STRING  put STRING after each number, not a tab
+  -v, --starting-line-number=N   number from N
+  -i, --line-increment=N         add N to the number for each numbered line
+  -p, --no-renumber              go on numbering across sections
+      --help                     print this manual and exit
+      --version                  print the shell's version and exit
+
+  Any option not listed here is refused.
+
+Not served: -d, -l, --join-blank-lines, --section-delimiter.
+
+Exit status: 0 done; 1 a FILE could not be read, or a misuse.
+
+Example:
+  nl -ba -w3 notes.txt
+",
     },
     Manual {
         name: "printenv",
-        follows: "",
-        text: STUB,
+        follows: "GNU coreutils printenv",
+        text: r"Usage: printenv [OPTION]... [VARIABLE]...
+Print the value of each exported VARIABLE, or every exported one.
+
+With no VARIABLE, printenv prints NAME=VALUE for each exported
+variable, by name. A variable that is set and not exported is not
+printed.
+
+Options:
+      --help     print this manual and exit
+      --version  print the shell's version and exit
+
+  Any option not listed here is refused.
+
+Not served: -0, --null.
+
+Exit status: 0 done; 1 a VARIABLE is not exported; 2 a misuse.
+
+Example:
+  printenv PWD
+",
     },
     Manual {
         name: "seq",
