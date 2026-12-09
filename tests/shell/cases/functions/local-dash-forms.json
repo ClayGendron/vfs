@@ -1,0 +1,7 @@
+{
+  "image": "debian@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b",
+  "bash": "5.3.15(1)-release",
+  "status": 0,
+  "stdout": "f=off u=off pipefail=off extglob=off\nf=on u=on pipefail=on extglob=on\nf=on u=off pipefail=on extglob=on\nx=1\nf=off u=off pipefail=off extglob=on\nf=off u=off pipefail=off extglob=on\nf=on u=off pipefail=off extglob=on\n",
+  "stderr": ""
+}

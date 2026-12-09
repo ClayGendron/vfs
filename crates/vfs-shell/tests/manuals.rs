@@ -545,7 +545,11 @@ fn every_listed_form_of_a_builtin_runs_as_its_manual_says() {
     assert_eq!(wrong, Vec::<String>::new());
     for group in GROUPS {
         let count = ran.get(group.file).copied().unwrap_or_default();
-        assert_eq!(count, group.forms_run, "{}: the lines run and FORMS_RUN", group.file);
+        assert_eq!(
+            count, group.forms_run,
+            "{}: the lines run and FORMS_RUN",
+            group.file
+        );
     }
 }
 
@@ -631,7 +635,10 @@ fn every_manual_keeps_the_layout_and_the_budget() {
         let most = if refused { 2 } else { 1 };
         let head = text.split("\n\n").next().unwrap().lines().count();
         let wrapped = head - synopsis_lines(&text);
-        assert!(wrapped <= most && purpose.ends_with('.'), "{name}: {purpose}");
+        assert!(
+            wrapped <= most && purpose.ends_with('.'),
+            "{name}: {purpose}"
+        );
         assert!(refused || purpose.len() <= 68, "{name}: {purpose}");
         let found = parts(name, &text);
         let mut at = 0;

@@ -688,23 +688,59 @@ fn every_library_program_hands_control_back_within_its_slice() {
         "tail -c 1",
     ] {
         let line = format!("printf %08000000d 0 | {program}");
-        let mut machine = Machine::new(&line, config(&host, limits)).unwrap();
-        let mut steps = 0;
-        loop {
-            let step = machine.step(Vec::new());
-            steps += 1;
-            assert!(step.requests.is_empty(), "{line} asked the host");
-            if !matches!(step.status, Status::Running) {
-                assert_eq!(step.status, Status::Done(0), "{line}");
-                break;
-            }
-            assert!(steps < 100_000, "{line} never ended");
-        }
+        let steps = steps_to_end(&line, config(&host, limits));
         if steps <= 1 {
             in_one_step.push(program);
         }
     }
     assert!(in_one_step.is_empty(), "ran in one step: {in_one_step:?}");
+}
+
+#[test]
+fn a_program_reading_a_here_string_hands_control_back_within_its_slice() {
+    let host = world();
+    let limits = Limits {
+        slice: 10,
+        ..Limits::default()
+    };
+    let assign = "x=$(printf %08000000d 0)";
+    let alone = steps_to_end(assign, config(&host, limits));
+    let mut within_the_assignment = Vec::new();
+    for line in [
+        format!("{assign}; cat <<<\"$x\""),
+        format!("{assign}; tr 0 1 <<<\"$x\""),
+        format!("{assign}; sort <<<\"$x\""),
+        format!("{assign}; grep 0 <<<\"$x\""),
+        format!("{assign}; sed s/0/1/ <<<\"$x\""),
+        format!("{assign}; head -c 7000000 <<<\"$x\""),
+        format!("{assign}; tail -c 1 <<<\"$x\""),
+        format!("{assign}; cat <<EOF\n$x\nEOF\n"),
+    ] {
+        let steps = steps_to_end(&line, config(&host, limits));
+        if steps <= alone + 2 {
+            within_the_assignment.push((line.replace(assign, "x=..."), alone, steps));
+        }
+    }
+    assert!(
+        within_the_assignment.is_empty(),
+        "(line, steps of the assignment alone, steps): {within_the_assignment:?}"
+    );
+}
+
+/// The steps a line takes to end over a host that is never asked, and that it ends with 0.
+fn steps_to_end(line: &str, config: Config) -> usize {
+    let mut machine = Machine::new(line, config).unwrap();
+    let mut steps = 0;
+    loop {
+        let step = machine.step(Vec::new());
+        steps += 1;
+        assert!(step.requests.is_empty(), "{line} asked the host");
+        if !matches!(step.status, Status::Running) {
+            assert_eq!(step.status, Status::Done(0), "{line}");
+            return steps;
+        }
+        assert!(steps < 100_000, "{line} never ended");
+    }
 }
 
 #[test]

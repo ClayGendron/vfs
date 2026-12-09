@@ -39,7 +39,7 @@ import time
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeVar, cast
 
 from vfs.deadline import Deadline
 from vfs.native import extension
@@ -57,6 +57,9 @@ if TYPE_CHECKING:
     from vfs.authority import Authority
     from vfs.results import Outcome
     from vfs.shell.invocation import Caller, Router
+
+# Spelled pre-PEP-695: type-parameter syntax is 3.12+, above the floor.
+T = TypeVar("T")
 
 SHELL_NAME: Final = "bash"
 """``$0`` of every line, so its errors read as bash's do."""
@@ -99,6 +102,9 @@ LOWERABLE: Final = BUDGETS - {"module_memory_bytes"}
 
 BUDGET_STATUS: Final = 137
 """The status of a line a budget ended, as the machine's own budgets end one."""
+
+DEADLINE_STATUS: Final = 124
+"""The status of a line its deadline ended, as ``timeout`` exits."""
 
 RAISED: Final = "a line may lower a budget, never raise it: "
 """How the refusal of a ``cli`` call that names a budget above its host's begins."""
@@ -221,8 +227,14 @@ async def run_line(
     failure of the call. ``env`` is the environment the line starts with, and ``limits`` lowers
     or raises the machine's budgets by name, each one of :data:`LIMITS`; an unknown name or a
     value that is no count from 0 to 2**64 fails the call as ``invalid``. ``fuel`` is the
-    instructions the line may execute, and ``deadline`` the instant it must end by,
-    ``DEADLINE_SECONDS`` from the call when not given.
+    instructions the line may execute, a count as ``limits`` takes one, and ``deadline`` the
+    instant it must end by, ``DEADLINE_SECONDS`` from the call when not given.
+
+    The deadline bounds the whole call: the wait for a worker, each slice and each verb. A line
+    whose deadline passed before it started runs nothing; past it, no request is dispatched, and
+    a verb still awaited is cancelled and settles as its storage settles a cancel. Each ends the
+    line ``timeout``, status 124, with what it printed so far. A write that committed before the
+    stop stays committed.
 
     The machine runs inside its WebAssembly module, one slice at a time on the process pool, so
     the event loop never waits on it. A cancelled call cancels the line: the slice running then
@@ -236,6 +248,8 @@ async def run_line(
     if authority.actor.is_system:
         detail = "a line never runs as the system actor; name the caller's authority"
         return refused_line(classified(ErrorKind.invalid, detail=detail))
+    if fuel is not None and not _a_budget(fuel):
+        return refused_line(classified(ErrorKind.invalid, detail="fuel is a count from 0 to 2**64 - 1"))
     start = partial(
         extension().ShellMachine,
         line,
@@ -249,32 +263,37 @@ async def run_line(
         pid=PID,
         limits=dict(limits),
         fuel=fuel,
-        deadline=deadline.remaining(),
     )
     try:
-        machine = await call_offloaded(offload_pool(), start)
+        machine = await _within(deadline, partial(call_offloaded, offload_pool(), partial(_started, start, deadline)))
+    except _DeadlinePassedError:
+        return _timed_out()
     except ValueError as error:
         kind, message, fields = error.args
+        if kind == "timeout":
+            return _timed_out()
         data = _with_caret(line, dict(fields))
         fact = classified(_FAILURE_KIND.get(kind, ErrorKind.internal), detail=message, data=data or None)
         where = f"line {data['line']}: " if "line" in data else ""
         printed = f"{SHELL_NAME}: {where}{message}\n"
         return Run(ops=LINE_OPS, errors=[fact], stdout="", stderr=printed, exit_code=2)
     verb_calls = limits.get("verb_calls", dict(extension().SHELL_BUDGETS)["verb_calls"])
-    host = _Host(fs, authority, verb_calls)
+    host = _Host(fs, authority, verb_calls, deadline)
     stdout = bytearray()
     stderr = bytearray()
     statuses: list[tuple[int, ...]] = []
     replies: list[tuple[str, str, object]] = []
     try:
         while True:
-            output, requests, (state, status, reason), ended = await call_offloaded(
-                offload_pool(), partial(machine.step, replies)
-            )
+            stepped = partial(call_offloaded, offload_pool(), partial(machine.step, replies))
+            output, requests, (state, status, reason), ended = await _within(deadline, stepped)
             statuses.extend(tuple(pipeline) for pipeline in ended)
             for stream, chunk in output:
                 (stdout if stream == 1 else stderr).extend(chunk)
-            replies = [(key, *await host.answer(op, {**args, "key": key})) for key, op, args in requests]
+            replies = [
+                (key, *await _within(deadline, partial(host.answer, op, {**args, "key": key})))
+                for key, op, args in requests
+            ]
             if state != "running":
                 break
     except asyncio.CancelledError:
@@ -283,6 +302,9 @@ async def run_line(
     except _BudgetSpentError:
         machine.cancel()
         state, status, reason = "ended", BUDGET_STATUS, f'Budget("verb_calls", {verb_calls})'
+    except _DeadlinePassedError:
+        machine.cancel()
+        state, status, reason = "ended", DEADLINE_STATUS, "Deadline"
     errors = list(host.evidence)
     if state == "ended":
         errors.append(_ended(reason or ""))
@@ -393,6 +415,34 @@ class _Spent(NamedTuple):
 _BUDGET_REASON: Final = re.compile(r'Budget\("(\w+)", (\d+)\)')
 
 
+def _timed_out() -> Run:
+    """The answer of a line its deadline stopped before the machine was made."""
+    return Run(ops=LINE_OPS, errors=[_ended("Deadline")], exit_code=DEADLINE_STATUS)
+
+
+def _started(start: Callable[..., T], deadline: Deadline) -> T:
+    """Make the machine on a worker, the deadline's time left cut as the worker starts."""
+    return start(deadline=deadline.remaining())
+
+
+async def _within(deadline: Deadline, work: Callable[[], Awaitable[T]]) -> T:
+    """Await ``work()`` unless the deadline has passed, and no longer than the time it leaves.
+
+    Past the deadline ``work`` is cancelled and settles before this raises ``_DeadlinePassedError``;
+    a ``TimeoutError`` of ``work``'s own passes through as it was raised.
+    """
+    if deadline.expired():
+        raise _DeadlinePassedError
+    scope = asyncio.timeout(deadline.remaining())
+    try:
+        async with scope:
+            return await work()
+    except TimeoutError:
+        if scope.expired():
+            raise _DeadlinePassedError from None
+        raise
+
+
 def _ended(reason: str) -> ResultError:
     """The fact for a line a budget, a cancel or a fault ended."""
     spent = _Spent.of(reason)
@@ -442,6 +492,10 @@ class _BudgetSpentError(Exception):
     """The line's verb calls, its programs' included, have reached its budget."""
 
 
+class _DeadlinePassedError(Exception):
+    """The line's deadline passed before a request, a verb or a slice could begin, or while it ran."""
+
+
 class _Reading(NamedTuple):
     """A program that asked for its standard input: the program, its start, and the bytes fed so far."""
 
@@ -453,9 +507,10 @@ class _Reading(NamedTuple):
 class _Host:
     """One line's answers: each request a public verb called as the line's authority."""
 
-    def __init__(self, fs: Router, authority: Authority, verb_calls: int) -> None:
+    def __init__(self, fs: Router, authority: Authority, verb_calls: int, deadline: Deadline | None = None) -> None:
         self._fs = fs
         self._authority = authority
+        self._deadline = deadline or Deadline.never()
         self._verb_budget = verb_calls
         self._verb_calls = 0
         self._bodies: dict[_Seen, bytes] = {}
@@ -473,7 +528,9 @@ class _Host:
         return cast("Router", _Metered(self._fs, self.draw))
 
     def draw(self) -> None:
-        """Count one verb call of the line, or end the line when its budget is spent."""
+        """Count one verb call of the line, or end the line when its deadline has passed or its budget is spent."""
+        if self._deadline.expired():
+            raise _DeadlinePassedError
         if self._verb_calls >= self._verb_budget:
             raise _BudgetSpentError
         self._verb_calls += 1

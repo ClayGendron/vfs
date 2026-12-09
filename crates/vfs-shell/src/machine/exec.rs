@@ -3,7 +3,7 @@
 //! side by side over bounded pipes; a job run with `&` is polled beside the
 //! commands of the list that started it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -119,6 +119,9 @@ fn new_shell(hub: HubRef, source: Rc<str>, config: &Config) -> Result<Shell, Fat
     let mut sh = Shell {
         vars: vars::Vars::default(),
         functions: BTreeMap::new(),
+        readonly_functions: BTreeSet::new(),
+        warned_heredocs: BTreeSet::new(),
+        local_options: Vec::new(),
         positional: config.args.clone(),
         arg0: config.name.clone(),
         options: Options::new(),
@@ -266,9 +269,16 @@ async fn run_item<'a>(
         let and_or = &item.and_or;
         jobs.push(Box::pin(async move {
             let result = exec_and_or(ctx, &mut child, and_or).await;
-            let status = match result {
+            let status = match result.or_else(subshell_status) {
                 Ok(status) => status,
-                Err(flow) => subshell_status(flow).unwrap_or(1),
+                Err(flow) => {
+                    // A fatal stop in a job is the line's: latched first-seen, with no final writes.
+                    if let Flow::Fatal(fatal) = flow {
+                        hub.borrow_mut().fatal.get_or_insert(fatal);
+                    }
+                    child.fds.clear();
+                    return;
+                }
             };
             let _ = flush_all(&mut child).await;
             child.fds.clear();
@@ -579,6 +589,14 @@ pub fn exec_command<'b>(ctx: &'b Ctx<'_>, sh: &'b mut Shell, command: &'b Comman
         match command {
             Command::Simple(simple) => exec_simple(ctx, sh, simple, staged).await,
             Command::Function(def) => {
+                if sh.readonly_functions.contains(&def.name) {
+                    let text = format!(
+                        "bash: line {}: {}: readonly function\n",
+                        sh.lineno, def.name
+                    );
+                    sh.error_text(&text).await?;
+                    return Ok(1);
+                }
                 sh.functions.insert(def.name.clone(), Rc::clone(def));
                 Ok(0)
             }
@@ -840,7 +858,12 @@ fn exec_compound_inner<'b>(
                         }
                     }
                     if matched {
-                        status = exec_list(ctx, sh, &arm.body).await?;
+                        // An empty arm runs nothing, and its status is 0.
+                        status = if arm.body.items.is_empty() {
+                            0
+                        } else {
+                            exec_list(ctx, sh, &arm.body).await?
+                        };
                         match arm.end {
                             CaseEnd::Break => break,
                             CaseEnd::FallThrough => {
@@ -900,7 +923,13 @@ async fn run_for(
         for item in items {
             sh.hub.borrow_mut().count_iteration()?;
             io::checkpoint(&sh.hub).await?;
-            if let Err(flow) = assign_scalar(sh, name, item, false).await {
+            // A nameref loop variable is pointed at each word in turn.
+            let assigned = if sh.vars.get(name).is_some_and(|v| v.has(vars::NAMEREF)) {
+                set_value(sh, name, Value::Scalar(item))
+            } else {
+                assign_scalar(sh, name, item, false).await
+            };
+            if let Err(flow) = assigned {
                 if let Flow::CommandFailed(code) = flow {
                     return Ok(code);
                 }
@@ -1014,6 +1043,15 @@ async fn exec_simple_inner(
         .await?;
         return Err(Flow::Exit(2));
     }
+    // Redirections are expanded before the temporary assignments, as bash orders them.
+    sh.defer_writes = writes_nothing_else(sh, &name, &words, &simple.redirects);
+    let applied = apply_redirects(ctx, sh, &simple.redirects).await;
+    sh.defer_writes = false;
+    let saved = match applied {
+        Ok(Ok(saved)) => saved,
+        Ok(Err(status)) => return Ok(status),
+        Err(flow) => return Err(flow),
+    };
     // Temporary assignments, visible to this command only.
     let temporary = !simple.assignments.is_empty();
     if temporary {
@@ -1021,28 +1059,11 @@ async fn exec_simple_inner(
         for assignment in &simple.assignments {
             if let Err(flow) = perform_assignment(ctx, sh, assignment, true).await {
                 sh.vars.scopes.pop();
+                restore(sh, saved).await?;
                 return Err(flow);
             }
         }
     }
-    sh.defer_writes = writes_nothing_else(sh, &name, &words, &simple.redirects);
-    let applied = apply_redirects(ctx, sh, &simple.redirects).await;
-    sh.defer_writes = false;
-    let saved = match applied {
-        Ok(Ok(saved)) => saved,
-        Ok(Err(status)) => {
-            if temporary {
-                sh.vars.scopes.pop();
-            }
-            return Ok(status);
-        }
-        Err(flow) => {
-            if temporary {
-                sh.vars.scopes.pop();
-            }
-            return Err(flow);
-        }
-    };
     if sh.options.xtrace {
         let mut line: Vec<String> = Vec::new();
         for assignment in &simple.assignments {
@@ -1055,6 +1076,7 @@ async fn exec_simple_inner(
     // The mark is this command's alone: whatever it runs sets its own, and the outer one returns.
     let piped = directly_connected(&saved, staged);
     let outer = std::mem::replace(&mut sh.piped, piped);
+    let last_arg = words.last().cloned();
     let mut result = dispatch(ctx, sh, &name, words, args).await;
     sh.piped = outer;
     if !sh.pending_outputs.is_empty()
@@ -1063,10 +1085,30 @@ async fn exec_simple_inner(
         result = Err(flow);
     }
     let restored = restore(sh, saved).await;
-    if temporary {
-        sh.vars.scopes.pop();
+    if temporary && let Some(scope) = sh.vars.scopes.pop() {
+        // In posix mode a special builtin's temporary assignments stay, as bash keeps them.
+        if sh.options.posix && builtins::is_special(&name) {
+            keep_assignments(sh, scope)?;
+        }
+    }
+    // `$_` is the last argument of the command before.
+    if let Some(last) = last_arg {
+        set_value(sh, "_", Value::Scalar(last))?;
     }
     if restored? { result } else { result.map(|_| 1) }
+}
+
+/// A temporary scope's values, bound where plain assignments would bind them.
+fn keep_assignments(sh: &mut Shell, scope: vars::Scope) -> Result<(), Flow> {
+    for (name, var) in scope.vars {
+        if let Some(Var {
+            value: Some(value), ..
+        }) = var
+        {
+            set_value(sh, &name, value)?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether a simple command's standard input is directly connected: what its own redirections
@@ -1190,14 +1232,26 @@ pub async fn call_function(
     args.next();
     let saved_positional = std::mem::replace(&mut sh.positional, args.collect());
     sh.frames.push((def.name.clone(), sh.lineno));
+    publish_call_stack(sh);
     sh.vars.scopes.push(vars::Scope::default());
     sh.function_depth = sh.function_depth.saturating_add(1);
     let saved_loop = std::mem::replace(&mut sh.loop_depth, 0);
     let result = exec_command(ctx, sh, &def.body).await;
+    while let Some((_, saved)) = sh
+        .local_options
+        .pop_if(|(depth, _)| *depth == sh.function_depth)
+    {
+        for (name, on) in saved {
+            if let Some(flag) = sh.options.set_option(name) {
+                *flag = on;
+            }
+        }
+    }
     sh.loop_depth = saved_loop;
     sh.function_depth = sh.function_depth.saturating_sub(1);
     sh.vars.scopes.pop();
     sh.frames.pop();
+    publish_call_stack(sh);
     sh.positional = saved_positional;
     match result {
         Ok(status) => Ok(status),
@@ -1207,6 +1261,30 @@ pub async fn call_function(
         }
         Err(Flow::Break(_) | Flow::Continue(_)) => Ok(0),
         Err(flow) => Err(flow),
+    }
+}
+
+/// `FUNCNAME` and `BASH_LINENO` as global arrays, innermost call first, unset at top level.
+fn publish_call_stack(sh: &mut Shell) {
+    if sh.frames.is_empty() {
+        sh.vars.global.remove("FUNCNAME");
+        sh.vars.global.remove("BASH_LINENO");
+        return;
+    }
+    let mut names = BTreeMap::new();
+    let mut lines = BTreeMap::new();
+    for (index, (name, line)) in (0_i64..).zip(sh.frames.iter().rev()) {
+        names.insert(index, name.clone());
+        lines.insert(index, line.to_string());
+    }
+    for (var, map) in [("FUNCNAME", names), ("BASH_LINENO", lines)] {
+        sh.vars.global.insert(
+            var.to_owned(),
+            Var {
+                value: Some(Value::Indexed(map)),
+                attrs: vars::INDEXED,
+            },
+        );
     }
 }
 
@@ -1310,6 +1388,13 @@ pub fn resolve_nameref(sh: &Shell, name: &str) -> String {
     current
 }
 
+/// `name[sub]` split, as a nameref's target may name one element.
+pub fn split_element(text: &str) -> Option<(&str, &str)> {
+    let (name, rest) = text.split_once('[')?;
+    let sub = rest.strip_suffix(']')?;
+    is_name(name).then_some((name, sub))
+}
+
 /// The subscript of `name[sub]`, evaluated as the array's kind asks.
 pub async fn subscript(
     ctx: &Ctx<'_>,
@@ -1338,6 +1423,15 @@ async fn perform_assignment(
             match &assignment.index {
                 Some(sub) => {
                     let index = subscript(ctx, sh, &name, sub).await?;
+                    if matches!(&index, Index::Key(key) if key.is_empty()) {
+                        let (start, end) = (sub.span.start as usize, sub.span.end as usize);
+                        let written = sh.source.get(start..end).unwrap_or_default().to_owned();
+                        let line = sh.lineno;
+                        let text =
+                            format!("bash: line {line}: {name}[{written}]: bad array subscript\n");
+                        sh.error_text(&text).await?;
+                        return Err(Flow::Discard(1));
+                    }
                     assign_element(sh, &name, index, value, assignment.append).await
                 }
                 None => {
@@ -1400,6 +1494,7 @@ pub async fn assign_array(
     }
     let is_assoc = sh.vars.get(name).is_some_and(Var::is_assoc);
     if is_assoc {
+        let assoc_attrs = sh.vars.get(name).map_or(0, |v| v.attrs);
         let mut map = match (append, sh.vars.get(name).and_then(|v| v.value.clone())) {
             (true, Some(Value::Assoc(map))) => map,
             _ => AssocMap::new(),
@@ -1410,6 +1505,7 @@ pub async fn assign_array(
                 Some(key) => {
                     let key = expand_single(ctx, sh, key, Mode::Single).await?;
                     let value = expand_single(ctx, sh, &element.value, Mode::Assignment).await?;
+                    let value = case_attr(assoc_attrs, value);
                     let value = if element.append {
                         format!("{}{}", map.get(&key).cloned().unwrap_or_default(), value)
                     } else {
@@ -1421,7 +1517,7 @@ pub async fn assign_array(
                     for field in expand_fields(ctx, sh, &element.value).await? {
                         match pending_key.take() {
                             None => pending_key = Some(field),
-                            Some(key) => map.insert(key, field),
+                            Some(key) => map.insert(key, case_attr(assoc_attrs, field)),
                         }
                     }
                 }
@@ -1439,7 +1535,8 @@ pub async fn assign_array(
         _ => BTreeMap::new(),
     };
     let mut next = map.keys().next_back().map_or(0, |k| k.saturating_add(1));
-    let integer = sh.vars.get(name).is_some_and(|v| v.has(vars::INTEGER));
+    let attrs = sh.vars.get(name).map_or(0, |v| v.attrs);
+    let mut bound: Vec<(i64, String, bool)> = Vec::new();
     for element in elements {
         match &element.key {
             Some(key) => {
@@ -1448,31 +1545,67 @@ pub async fn assign_array(
                 if index < 0 {
                     index = next.saturating_add(index);
                 }
-                let mut value = expand_single(ctx, sh, &element.value, Mode::Assignment).await?;
-                if integer {
-                    value = eval_arith(ctx, sh, &value).await?.to_string();
-                }
-                if element.append {
-                    value = format!("{}{}", map.get(&index).cloned().unwrap_or_default(), value);
-                }
-                map.insert(index, value);
+                let value = expand_single(ctx, sh, &element.value, Mode::Assignment).await?;
+                bound.push((index, value, element.append));
                 next = index.saturating_add(1);
             }
             None => {
                 for field in expand_fields(ctx, sh, &element.value).await? {
-                    let value = if integer {
-                        eval_arith(ctx, sh, &field).await?.to_string()
-                    } else {
-                        field
-                    };
-                    map.insert(next, value);
+                    bound.push((next, field, false));
                     next = next.saturating_add(1);
                 }
             }
         }
     }
+    if attrs & vars::INTEGER != 0 {
+        return bind_integers(ctx, sh, name, map, bound).await;
+    }
+    for (index, value, append) in bound {
+        let mut value = case_attr(attrs, value);
+        if append {
+            value = format!("{}{}", map.get(&index).cloned().unwrap_or_default(), value);
+        }
+        map.insert(index, value);
+    }
     set_value(sh, name, Value::Indexed(map))?;
     Ok(())
+}
+
+/// An integer array's elements, each evaluated once those before it are in place,
+/// so `(1+1 'a[0]+10')` sees its own first element.
+async fn bind_integers(
+    ctx: &Ctx<'_>,
+    sh: &mut Shell,
+    name: &str,
+    map: BTreeMap<i64, String>,
+    bound: Vec<(i64, String, bool)>,
+) -> Result<(), Flow> {
+    let original = sh
+        .vars
+        .get_mut(name)
+        .and_then(|var| var.value.replace(Value::Indexed(map)));
+    let mut result = Ok(());
+    for (index, text, append) in bound {
+        let computed = match eval_arith(ctx, sh, &text).await {
+            Ok(computed) => computed,
+            Err(flow) => {
+                result = Err(flow);
+                break;
+            }
+        };
+        if let Some(Value::Indexed(live)) = sh.vars.get_mut(name).and_then(|var| var.value.as_mut())
+        {
+            let value = integer_element(live.get(&index), computed, append);
+            live.insert(index, value);
+        }
+    }
+    let live = sh.vars.get_mut(name).and_then(|var| {
+        let live = var.value.take();
+        var.value = original;
+        live
+    });
+    result?;
+    set_value(sh, name, live.unwrap_or(Value::Indexed(BTreeMap::new())))
 }
 
 async fn readonly_error(sh: &mut Shell, name: &str) -> Result<bool, Flow> {
@@ -1507,6 +1640,14 @@ pub async fn assign_scalar(
     append: bool,
 ) -> Result<(), Flow> {
     let name = resolve_nameref(sh, name);
+    if let Some((base, sub)) = split_element(&name) {
+        let index = if sh.vars.get(base).is_some_and(Var::is_assoc) {
+            Index::Key(sub.to_owned())
+        } else {
+            Index::Number(super::arith::evaluate(sh, sub).unwrap_or(0))
+        };
+        return assign_element(sh, base, index, value, append).await;
+    }
     if !is_name(&name) {
         sh.error_text(&format!(
             "bash: line {}: `{}': not a valid identifier\n",
@@ -1556,20 +1697,7 @@ pub async fn assign_scalar(
     } else if append {
         value = format!("{}{}", sh.get_var(&name).unwrap_or_default(), value);
     }
-    if attrs & vars::LOWER != 0 {
-        value = value.to_lowercase();
-    } else if attrs & vars::UPPER != 0 {
-        value = value.to_uppercase();
-    } else if attrs & vars::CAPITALIZE != 0 {
-        let mut chars = value.chars();
-        value = match chars.next() {
-            Some(first) => first
-                .to_uppercase()
-                .chain(chars.flat_map(char::to_lowercase))
-                .collect(),
-            None => String::new(),
-        };
-    }
+    value = case_attr(attrs, value);
     let existing = sh.vars.get(&name).and_then(|v| v.value.clone());
     match existing {
         Some(Value::Indexed(mut map)) => {
@@ -1590,6 +1718,38 @@ pub async fn assign_scalar(
     Ok(())
 }
 
+/// A value as the `-l`, `-u` and `-c` attributes keep it.
+fn case_attr(attrs: u16, value: String) -> String {
+    if attrs & vars::LOWER != 0 {
+        value.to_lowercase()
+    } else if attrs & vars::UPPER != 0 {
+        value.to_uppercase()
+    } else if attrs & vars::CAPITALIZE != 0 {
+        let mut chars = value.chars();
+        match chars.next() {
+            Some(first) => first
+                .to_uppercase()
+                .chain(chars.flat_map(char::to_lowercase))
+                .collect(),
+            None => String::new(),
+        }
+    } else {
+        value
+    }
+}
+
+/// An integer element's new text: its value, added to the current one for `+=`.
+fn integer_element(current: Option<&String>, computed: i64, append: bool) -> String {
+    let base = if append {
+        current
+            .and_then(|text| text.parse::<i64>().ok())
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    base.wrapping_add(computed).to_string()
+}
+
 pub async fn assign_element(
     sh: &mut Shell,
     name: &str,
@@ -1603,9 +1763,11 @@ pub async fn assign_element(
     let attrs = sh.vars.get(name).map_or(0, |v| v.attrs);
     let existing = sh.vars.get(name).and_then(|v| v.value.clone());
     let mut value = value;
-    if attrs & vars::INTEGER != 0 {
-        value = match super::arith::evaluate(sh, &value) {
-            Ok(v) => v.to_string(),
+    let integer = attrs & vars::INTEGER != 0;
+    let mut computed = 0;
+    if integer {
+        computed = match super::arith::evaluate(sh, &value) {
+            Ok(v) => v,
             Err(super::arith::ArithFailure::Error(message)) => {
                 sh.error_text(&format!("bash: line {}: {}\n", sh.lineno, message))
                     .await?;
@@ -1618,15 +1780,14 @@ pub async fn assign_element(
             }
             Err(super::arith::ArithFailure::Flow(flow)) => return Err(flow),
         };
+        value = computed.to_string();
     }
-    if attrs & vars::LOWER != 0 {
-        value = value.to_lowercase();
-    } else if attrs & vars::UPPER != 0 {
-        value = value.to_uppercase();
-    }
+    value = case_attr(attrs, value);
     match (existing, index) {
         (Some(Value::Assoc(mut map)), Index::Key(key)) => {
-            let value = if append {
+            let value = if integer {
+                integer_element(map.get(&key), computed, append)
+            } else if append {
                 format!("{}{}", map.get(&key).cloned().unwrap_or_default(), value)
             } else {
                 value
@@ -1655,7 +1816,9 @@ pub async fn assign_element(
             } else {
                 n
             };
-            let value = if append {
+            let value = if integer {
+                integer_element(map.get(&key), computed, append)
+            } else if append {
                 format!("{}{}", map.get(&key).cloned().unwrap_or_default(), value)
             } else {
                 value
@@ -1681,7 +1844,11 @@ pub async fn capture(ctx: &Ctx<'_>, sh: &mut Shell, list: &List) -> Result<Strin
     if let Some(path) = read_file_shortcut(list) {
         let path = expand_single(ctx, sh, path, Mode::Single).await?;
         let absolute = absolute(sh, &path);
-        return match read_whole(sh, &absolute).await? {
+        let read = read_whole(sh, &absolute).await?;
+        let status = i32::from(read.is_err());
+        sh.last_status = status;
+        sh.hub.borrow_mut().last_sub_status = Some(status);
+        return match read {
             Ok(bytes) => Ok(trim_newlines(String::from_utf8_lossy(&bytes).into_owned())),
             Err(error) => {
                 sh.error_text(&format!(
@@ -1772,6 +1939,112 @@ pub async fn capture(ctx: &Ctx<'_>, sh: &mut Shell, list: &List) -> Result<Strin
         .await?;
     }
     Ok(trim_newlines(text))
+}
+
+/// `${ list; }` and `${| list; }`: `list` runs in this shell, as a function body runs, so its
+/// assignments stay, `local` and `return` work, and its status becomes the status.
+pub async fn function_sub(
+    ctx: &Ctx<'_>,
+    sh: &mut Shell,
+    value: bool,
+    list: &List,
+) -> Result<String, Flow> {
+    nest(ctx, sh)?;
+    let mut scope = vars::Scope::default();
+    if value {
+        scope.vars.insert("REPLY".to_owned(), None);
+    }
+    sh.vars.scopes.push(scope);
+    sh.function_depth = sh.function_depth.saturating_add(1);
+    let outcome = if value {
+        let status = exec_list(ctx, sh, list).await;
+        let reply = sh.get_var("REPLY").unwrap_or_default();
+        status.map(|status| (status, reply))
+    } else {
+        run_for_output(ctx, sh, list).await
+    };
+    sh.function_depth = sh.function_depth.saturating_sub(1);
+    sh.vars.scopes.pop();
+    sh.nesting = sh.nesting.saturating_sub(1);
+    let (status, text) = match outcome {
+        Ok(done) => done,
+        Err(Flow::Return(status)) => (status, String::new()),
+        Err(flow) => return Err(flow),
+    };
+    sh.last_status = status;
+    sh.hub.borrow_mut().last_sub_status = Some(status);
+    Ok(if value { text } else { trim_newlines(text) })
+}
+
+/// Run `list` in this shell with its standard output read into the text it returns.
+async fn run_for_output(ctx: &Ctx<'_>, sh: &mut Shell, list: &List) -> Result<(i32, String), Flow> {
+    let (reader, writer) = io::pipe(&sh.hub);
+    let saved = sh.fds.insert(1, Fd::PipeOut(writer));
+    let hub = sh.hub.clone();
+    let (status, bytes) = {
+        let run = Box::pin(async {
+            let status = match exec_list(ctx, sh, list).await {
+                Err(Flow::Return(status)) => Ok(status),
+                other => other,
+            };
+            let flushed = flush_all(sh).await;
+            match saved {
+                Some(fd) => sh.fds.insert(1, fd),
+                None => sh.fds.remove(&1),
+            };
+            flushed?;
+            status
+        });
+        let read = Box::pin(async {
+            let mut bytes = Vec::new();
+            loop {
+                let chunk = reader.read(io::PIPE_CAPACITY).await;
+                if chunk.is_empty() {
+                    break;
+                }
+                hub.borrow_mut().charge(chunk.len())?;
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok::<Vec<u8>, Fatal>(bytes)
+        });
+        join_two(run, read).await
+    };
+    let status = status.unwrap_or(Ok(0));
+    let bytes = bytes.unwrap_or(Ok(Vec::new()))?;
+    hub.borrow_mut().release(bytes.len());
+    Ok((status?, String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// Poll two futures to their ends together; each output is `Some` once it has ended.
+async fn join_two<A: Future, B: Future>(
+    first: Pin<Box<A>>,
+    second: Pin<Box<B>>,
+) -> (Option<A::Output>, Option<B::Output>) {
+    let mut first = Some(first);
+    let mut second = Some(second);
+    let mut a = None;
+    let mut b = None;
+    std::future::poll_fn(|cx| {
+        if let Some(task) = first.as_mut()
+            && let Poll::Ready(result) = task.as_mut().poll(cx)
+        {
+            a = Some(result);
+            first = None;
+        }
+        if let Some(task) = second.as_mut()
+            && let Poll::Ready(result) = task.as_mut().poll(cx)
+        {
+            b = Some(result);
+            second = None;
+        }
+        if first.is_none() && second.is_none() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    (a, b)
 }
 
 fn trim_newlines(mut text: String) -> String {
@@ -2219,6 +2492,11 @@ async fn apply_one(
             let Some(doc) = ctx.script.heredocs.get(*index) else {
                 return Ok(Err("bad here-document".to_owned()));
             };
+            if let Some(warning) = &doc.missing_delimiter
+                && sh.warned_heredocs.insert(*index)
+            {
+                sh.error_text(&format!("bash: {warning}\n")).await?;
+            }
             let text = if doc.quoted {
                 doc.body.static_text().unwrap_or_default()
             } else {

@@ -195,14 +195,18 @@ impl Prog<'_> {
         };
         match source {
             Fd::Buffer(buffer) => {
+                // Handed out a pipe's worth at a time, so a long here-string ticks per chunk.
                 let mut buffer = buffer.borrow_mut();
-                let rest = buffer.rest().to_vec();
+                let rest = buffer.rest();
                 if rest.is_empty() {
                     return Ok(None);
                 }
-                let count = rest.len();
-                buffer.advance(count);
-                Ok(Some(rest))
+                let chunk = rest
+                    .get(..rest.len().min(io::PIPE_CAPACITY))
+                    .unwrap_or(rest)
+                    .to_vec();
+                buffer.advance(chunk.len());
+                Ok(Some(chunk))
             }
             Fd::FileIn(reader) => {
                 let rest = reader.borrow().rest().to_vec();
@@ -573,6 +577,47 @@ pub async fn answer(prog: &mut Prog<'_>, asked: &Misuse) -> Result<i32, Flow> {
     };
     prog.out(text.as_bytes()).await?;
     Ok(0)
+}
+
+/// The status GNU's programs exit with when an option's argument is not one of its words.
+pub const ARGUMENT_STATUS: i32 = 1;
+
+/// The word `value` names among `groups`, as GNU's argmatch reads an option's argument:
+/// exactly, or by a prefix whose words all stand in one group, named by its first word.
+pub fn argument(
+    option: &str,
+    value: &str,
+    groups: &[&[&'static str]],
+) -> Result<&'static str, Misuse> {
+    let named = |test: &dyn Fn(&str) -> bool| -> Vec<&'static str> {
+        groups
+            .iter()
+            .filter(|words| words.iter().any(|word| test(word)))
+            .filter_map(|words| words.first().copied())
+            .collect()
+    };
+    let exact = named(&|word| word == value);
+    let found = if exact.is_empty() {
+        named(&|word| !value.is_empty() && word.starts_with(value))
+    } else {
+        exact
+    };
+    let problem = match found.as_slice() {
+        [one] => return Ok(one),
+        [] => "invalid",
+        _ => "ambiguous",
+    };
+    let mut text = format!(
+        "{problem} argument \u{2018}{value}\u{2019} for \u{2018}--{option}\u{2019}\nValid arguments are:"
+    );
+    for words in groups {
+        let quoted: Vec<String> = words
+            .iter()
+            .map(|w| format!("\u{2018}{w}\u{2019}"))
+            .collect();
+        text.push_str(&format!("\n  - {}", quoted.join(", ")));
+    }
+    Err(Misuse::Usage(text))
 }
 
 /// Print a misuse as GNU's program prints it, and its status.
