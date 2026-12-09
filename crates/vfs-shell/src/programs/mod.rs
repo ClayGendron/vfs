@@ -386,7 +386,8 @@ pub fn getopt(args: &[String], forms: &Forms) -> Result<Parsed, Misuse> {
             let option = resolve(arg, name, forms.long)?;
             // A later `--help` and `--version` for every program are answered here.
             let Some(letter) = option.letter else {
-                return Err(Misuse::Unserved(format!("--{}", option.name)));
+                let given = inline.map(|value| format!("={value}")).unwrap_or_default();
+                return Err(Misuse::Unserved(format!("--{}{given}", option.name)));
             };
             let value = match (option.takes, inline) {
                 (false, None) => String::new(),
