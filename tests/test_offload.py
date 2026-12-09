@@ -931,6 +931,8 @@ def thread_name():
 
 parent_pool = offload.offload_pool()
 assert parent_pool.submit(thread_name).result(timeout=30).startswith("vfs-offload")
+parent_shell = offload.shell_pool()
+assert parent_shell.submit(thread_name).result(timeout=30).startswith("vfs-shell")
 held, release = threading.Event(), threading.Event()
 
 def hold():
@@ -945,25 +947,27 @@ pid = os.fork()
 if pid == 0:
     code = 3
     try:
-        if offload._pool is not None or offload._lock.locked():
+        if offload._pool is not None or offload._shell_pool is not None or offload._lock.locked():
             code = 1
         else:
-            child_pool = offload.offload_pool()
+            child_pool, child_shell = offload.offload_pool(), offload.shell_pool()
             name = child_pool.submit(thread_name).result(timeout=30)
-            code = 0 if child_pool is not parent_pool and name.startswith("vfs-offload") else 2
+            shell_name = child_shell.submit(thread_name).result(timeout=30)
+            fresh = child_pool is not parent_pool and child_shell is not parent_shell
+            code = 0 if fresh and name.startswith("vfs-offload") and shell_name.startswith("vfs-shell") else 2
     finally:
         os._exit(code)
 release.set()
 holder.join()
 _, status = os.waitpid(pid, 0)
-kept = offload.offload_pool() is parent_pool
+kept = offload.offload_pool() is parent_pool and offload.shell_pool() is parent_shell
 print(json.dumps({"child_exit": os.waitstatus_to_exitcode(status), "parent_kept_its_pool": kept}))
 """
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="the platform has no fork to guard")
 def test_a_forked_child_mints_its_own_pool() -> None:
-    """Guards: the fork hook removed, or one that keeps the inherited executor or the inherited lock."""
+    """Guards: the fork hook removed, or one that keeps an inherited executor (the shell's too) or the lock."""
     run = subprocess.run([sys.executable, "-c", _FORK_SCRIPT], capture_output=True, text=True, check=False, timeout=120)
     assert run.returncode == 0, run.stderr[-800:]
     assert json.loads(run.stdout) == {"child_exit": 0, "parent_kept_its_pool": True}

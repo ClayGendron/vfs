@@ -3,7 +3,7 @@
 //! shares nothing it can change, with a new place in the walk.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::files::{FileReader, FileWriter, ReadBuffer};
@@ -275,6 +275,12 @@ pub struct JobRef {
 pub struct Shell {
     pub vars: Vars,
     pub functions: BTreeMap<String, Rc<FunctionDef>>,
+    /// The functions `readonly -f` froze: never redefined or unset.
+    pub readonly_functions: BTreeSet<String>,
+    /// The here-documents whose missing delimiter has been warned of, by index.
+    pub warned_heredocs: BTreeSet<usize>,
+    /// `local -`: the set options a function call saved, by its depth, restored when it returns.
+    pub local_options: Vec<(u32, Vec<(&'static str, bool)>)>,
     pub positional: Vec<String>,
     pub arg0: String,
     pub options: Options,

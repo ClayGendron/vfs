@@ -729,7 +729,7 @@ def test_a_line_count_is_the_newline_bytes_of_a_file(tmp_path: Path) -> None:
 
 
 def test_the_clock_the_deadline_and_the_cadence_have_one_home() -> None:
-    """One module reads the clock for a deadline, one makes the pool, and no cadence or float deadline is left."""
+    """One module reads the clock for a deadline, one makes the pools, and no cadence or float deadline is left."""
     sources = {str(path.relative_to(SRC)): path.read_text() for path in sorted(SRC.rglob("*.py"))}
     word = {name for name, text in sources.items() if re.search(r"\bmonotonic\b", text)}
     imported = {name for name, text in sources.items() if re.search(r"^from time import monotonic", text, re.M)}
@@ -738,7 +738,7 @@ def test_the_clock_the_deadline_and_the_cadence_have_one_home() -> None:
     errors += _line_hits(sources, r"deadline: float", "src/vfs", "takes its deadline as a float")
     errors += _line_hits(sources, r"_PER_CHECK|_past\(", "src/vfs", "keeps a cadence or a clock check of its own")
     pools = _line_hits(sources, r"ThreadPoolExecutor\(", "src/vfs", "makes a thread pool")
-    if [hit.partition(":")[0] for hit in pools] != ["src/vfs/offload.py"]:
+    if {hit.partition(":")[0] for hit in pools} != {"src/vfs/offload.py"}:
         errors += pools or ["src/vfs/offload.py makes no thread pool"]
     hops = _line_hits(sources, r"to_thread|run_in_executor", "src/vfs", "hops off the process pool")
     if [hit.partition(":")[0] for hit in hops] != ["src/vfs/embedding/provider.py"]:
