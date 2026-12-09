@@ -80,6 +80,7 @@ _KIND_TO_EXC: dict[ErrorKind, type[VFSError]] = {
     ErrorKind.permission_denied: WriteConflictError,
     ErrorKind.read_only: WriteConflictError,
     ErrorKind.invalid: ValidationError,
+    ErrorKind.syntax: ValidationError,
     ErrorKind.unsupported: ValidationError,
     ErrorKind.unrecognized: ValidationError,
 }

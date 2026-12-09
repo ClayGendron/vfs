@@ -411,6 +411,7 @@ async def _graph() -> AsyncVirtualFileSystem:
         ("traverse meet /g/a.md /g/c.md", "traverse", "/g/a.md\n/g/c.md\n/g/b.md\n", 0),
         ("glob '*.py' /g", "glob", "", 1),
         ("traverse outbound /g/a.md", "traverse", "/g/a.md\n/g/b.md\n", 0),
+        ("trav outbound /g/a.md", "traverse", "/g/a.md\n/g/b.md\n", 0),
         ("traverse -d 2 outbound /g/a.md", "traverse", "/g/a.md\n/g/b.md\n/g/c.md\n", 0),
         ("traverse -d 2 -t links outbound /g/a.md", "traverse", "/g/a.md\n/g/b.md\n", 0),
         ("traverse -e -d 2 outbound /g/a.md", "traverse", "/g/a.md\tlinks\t/g/b.md\n/g/b.md\tcites\t/g/c.md\n", 0),

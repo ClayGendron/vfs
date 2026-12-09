@@ -2,8 +2,11 @@
 //! the host writes, the module reads back as the same reply.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use shell::machine::{Entry, EntryKind, HostError, Reply, Request, RequestKey, WriteMode};
-use shell_wasm::wire;
+use shell::machine::{
+    Entry, EntryKind, HostError, Reply, Request, RequestKey, StartError, WriteMode,
+};
+use shell::syntax::{ParseError, Position, SyntaxError};
+use shell_wasm::wire::{self, StartField};
 
 fn key(ordinal: u32) -> RequestKey {
     RequestKey {
@@ -210,4 +213,82 @@ fn a_steps_statuses_read_back_as_themselves() {
     assert_eq!(read.statuses, step.statuses);
     assert_eq!(read.status, wire::WireStatus::Done(3));
     assert_eq!(read.memory, 7);
+}
+
+#[test]
+fn every_host_error_reads_back_as_itself() {
+    let every = [
+        HostError::NotFound,
+        HostError::NotADirectory,
+        HostError::IsADirectory,
+        HostError::Exists,
+        HostError::NotEmpty,
+        HostError::PermissionDenied,
+        HostError::Invalid,
+        HostError::Unsupported,
+        HostError::Io,
+        HostError::Busy,
+    ];
+    for error in every {
+        // A variant added to the enum and not to this list fails to compile here.
+        match error {
+            HostError::NotFound
+            | HostError::NotADirectory
+            | HostError::IsADirectory
+            | HostError::Exists
+            | HostError::NotEmpty
+            | HostError::PermissionDenied
+            | HostError::Invalid
+            | HostError::Unsupported
+            | HostError::Io
+            | HostError::Busy => {}
+        }
+    }
+    let replies: Vec<(RequestKey, Reply)> = (0u32..)
+        .zip(every)
+        .map(|(ordinal, error)| (key(ordinal), Reply::Error(error)))
+        .collect();
+    let text = wire::encode_replies(&replies);
+    assert_eq!(wire::decode_replies(&text).unwrap(), replies, "{text}");
+    assert_eq!(HostError::Io.message(), "Input/output error");
+    assert_eq!(HostError::Busy.message(), "Device or resource busy");
+}
+
+#[test]
+fn every_start_refusal_reads_back_with_exactly_its_fields() {
+    let at = Position {
+        line: 2,
+        column: 6,
+        offset: 13,
+    };
+    let count = |name: &str, n: u64| (name.to_owned(), StartField::Count(n));
+    let place = vec![count("line", 2), count("column", 6), count("offset", 13)];
+    let syntax = StartError::Parse(ParseError::Syntax(SyntaxError {
+        at,
+        message: "unexpected EOF while looking for matching `''".to_owned(),
+        expected: &["'"],
+        incomplete: true,
+    }));
+    let mut syntax_fields = place.clone();
+    syntax_fields.push((
+        "expected".to_owned(),
+        StartField::Texts(vec!["'".to_owned()]),
+    ));
+    syntax_fields.push(("incomplete".to_owned(), StartField::Flag(true)));
+    let refused = StartError::Parse(ParseError::Refused(at, "eval", "dynamic evaluation"));
+    let mut refused_fields = place;
+    refused_fields.push(("construct".to_owned(), StartField::Text("eval".to_owned())));
+    refused_fields.push((
+        "reason".to_owned(),
+        StartField::Text("dynamic evaluation".to_owned()),
+    ));
+    let cases = [
+        (syntax, "syntax", syntax_fields),
+        (refused, "refused", refused_fields),
+        (StartError::Budget("source", 10), "budget", Vec::new()),
+    ];
+    for (error, kind, fields) in cases {
+        let refusal = wire::decode_started(&wire::encode_start_error(&error)).unwrap_err();
+        assert_eq!((refusal.kind.as_str(), refusal.fields), (kind, fields));
+    }
 }

@@ -20,7 +20,7 @@ use pyo3::types::{PyBytes, PyDict};
 use shell::machine::{
     Config, Entry, EntryKind, HostError, Limits, ProgramKind, Reply, Request, Stream, WriteMode,
 };
-use shell_wasm::wire::{self, WireStatus};
+use shell_wasm::wire::{self, StartField, WireStatus};
 use wasmtime::{
     Caller, Engine, Linker, Memory, Module, ResourceLimiter, Store, Trap, TypedFunc, UpdateDeadline,
 };
@@ -86,7 +86,9 @@ pub struct ShellMachine {
 #[pymethods]
 impl ShellMachine {
     /// Parse `source` and make a machine ready to run it. A line that does not
-    /// parse raises `ValueError(kind, message, line, column)`; `fuel` is the
+    /// parse raises `ValueError(kind, message, fields)`, `fields` a dict of what its kind
+    /// carries (its place, what was expected, a refused construct), empty for a line that
+    /// never started for a budget or a fault; `fuel` is the
     /// line's instructions and `deadline` the seconds it may run in all; `host_programs` are
     /// the program names the host resolves at each start, as `programs` are the library's.
     #[new]
@@ -156,14 +158,22 @@ impl ShellMachine {
                 } else {
                     "internal"
                 };
-                PyValueError::new_err((kind, message, 0u32, 0u32))
+                PyValueError::new_err((kind, message, PyDict::new(py).unbind()))
             })?;
         if let Err(refusal) = wire::decode_started(&answer) {
+            let fields = PyDict::new(py);
+            for (name, field) in refusal.fields {
+                match field {
+                    StartField::Count(count) => fields.set_item(name, count)?,
+                    StartField::Flag(flag) => fields.set_item(name, flag)?,
+                    StartField::Text(text) => fields.set_item(name, text)?,
+                    StartField::Texts(texts) => fields.set_item(name, texts)?,
+                }
+            }
             return Err(PyValueError::new_err((
                 refusal.kind,
                 refusal.message,
-                refusal.line,
-                refusal.column,
+                fields.unbind(),
             )));
         }
         let used = instance.fuel_used();
@@ -645,6 +655,8 @@ fn error_of(name: &str) -> HostError {
         "not_empty" => HostError::NotEmpty,
         "permission_denied" => HostError::PermissionDenied,
         "unsupported" => HostError::Unsupported,
+        "io" => HostError::Io,
+        "busy" => HostError::Busy,
         _ => HostError::Invalid,
     }
 }

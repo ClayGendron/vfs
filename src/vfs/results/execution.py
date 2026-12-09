@@ -10,6 +10,7 @@ included, so a caller reads ``exit_code`` without asking what came back:
 
 from __future__ import annotations
 
+import unicodedata
 from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn
 
 from pydantic import Field
@@ -21,6 +22,8 @@ from vfs.results.render import fit_output
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+
+    from vfs.result_errors import ResultError
 
 NOT_RUN: Final = 126
 """The status of a thing found and not run: refused for rights, unsupported, closed or unavailable."""
@@ -108,6 +111,9 @@ class Run(Outcome):
 
         It prints what bash prints: no word for an empty answer and no
         mark on a directory. A bad *projection* raises, as on any answer.
+        Under a line that did not parse, two more lines follow the facts:
+        the source line around the place, then a ``^`` under it, as
+        :func:`caret_lines` draws them; a budget never cuts them.
 
         *budget* keeps the printed lines that fit, each whole with its
         newline, then one marker line,
@@ -160,10 +166,31 @@ def fit_run(run: Run, *, budget: int | None, max_errors: int | None) -> FittedRu
     errors = run._errors_rolled_beyond(max_errors).errors
     hint = LINE_HINT if run.op == "cli" else None
     output = run.stdout + run.stderr
+    block = next((lines for lines in map(caret_lines, run.errors) if lines is not None), None)
+    if block is not None and budget is not None:
+        budget = max(0, budget - len(block) - 1)
     fitted = fit_output(output, errors, budget=budget, hint=hint)
+    text = fitted.text if block is None else f"{fitted.text}\n{block}"
     stdout = run.stdout[: fitted.shown]
     stderr = run.stderr[: max(0, fitted.shown - len(run.stdout))]
-    return FittedRun(fitted.text, stdout, stderr, len(output) - fitted.shown, fitted.rows_remaining, hint)
+    return FittedRun(text, stdout, stderr, len(output) - fitted.shown, fitted.rows_remaining, hint)
+
+
+def caret_lines(fact: ResultError) -> str | None:
+    """The two lines that show where a line did not parse: ``data["text"]``, then a ``^`` under
+    ``data["caret"]``; ``None`` for a fact without both.
+
+    A control character but a tab is shown as its ``\\xNN`` escape, so the text cannot move the
+    cursor of whoever reads it. Under the caret, a tab stays a tab and an escape counts four
+    columns, so a terminal that expands tabs puts the ``^`` under the place.
+    """
+    data = fact.data or {}
+    text, caret = data.get("text"), data.get("caret")
+    if not isinstance(text, str) or type(caret) is not int:
+        return None
+    shown = "".join(map(_shown, text))
+    prefix = "".join("\t" if char == "\t" else " " * len(_shown(char)) for char in text[:caret])
+    return f"{shown}\n{prefix}^"
 
 
 # ---------------------------------------------------------------------------
@@ -222,6 +249,13 @@ def run_of(answer: Outcome) -> Run:
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _shown(char: str) -> str:
+    """``char`` as the caret's text shows it: a control character but a tab as its escape."""
+    if char != "\t" and unicodedata.category(char) == "Cc":
+        return f"\\x{ord(char):02x}"
+    return char
 
 
 def _failed_status(answer: Outcome) -> int:

@@ -11,7 +11,7 @@ use super::ast::{
     ParamOp, Pipeline, RedirFd, RedirOp, RedirTarget, Redirect, ReplaceKind, Script, SimpleCommand,
     Span, Stage, Word, WordPart,
 };
-use super::{ParseError, ParseLimits, Position};
+use super::{ParseError, ParseLimits, Position, SyntaxError};
 
 type Parsed<T> = Result<T, ParseError>;
 
@@ -46,6 +46,33 @@ pub const REFUSED: &[(&str, &str)] = &[
     ),
 ];
 
+/// What a syntax error may name as wanted: a token as bash spells it, or a class of text in
+/// angle brackets, which no token of bash can be.
+pub const EXPECTED: &[&str] = &[
+    "fi",
+    "then",
+    "do",
+    "done",
+    "esac",
+    "in",
+    "}",
+    ")",
+    "]]",
+    "]",
+    "))",
+    ";",
+    "=",
+    "'",
+    "\"",
+    "`",
+    "<command>",
+    "<compound command>",
+    "<word>",
+    "<name>",
+    "<pattern>",
+    "<end of command>",
+];
+
 /// Builtins whose `name=value` arguments are assignments.
 const DECLARATIONS: &[&str] = &["declare", "typeset", "local", "export", "readonly"];
 
@@ -58,10 +85,11 @@ pub fn parse(source: &str, limits: &ParseLimits) -> Parsed<Script> {
         return Err(ParseError::Budget("source", limits.source_bytes as u64));
     }
     let mut parser = Parser::new(source, 0, limits, 0);
+    parser.whole = true;
     let body = parser.parse_list()?;
     parser.skip_blanks_and_newlines()?;
     if !parser.at_end() {
-        return Err(parser.unexpected());
+        return Err(parser.unexpected(&["<end of command>"]));
     }
     parser.finish_heredocs()?;
     let line_starts = line_starts(source);
@@ -139,6 +167,8 @@ struct Parser<'a> {
     pending: Vec<PendingDoc>,
     heredocs: Vec<DocSlot>,
     line_starts: Vec<u32>,
+    /// Whether this parser reads the whole line, not a piece of it read on its own.
+    whole: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -155,6 +185,7 @@ impl<'a> Parser<'a> {
             pending: Vec::new(),
             heredocs: Vec::new(),
             line_starts: line_starts(src),
+            whole: false,
         }
     }
 
@@ -257,24 +288,43 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn error(&self, message: String) -> ParseError {
-        ParseError::Syntax(self.position(), message)
+    /// A syntax error at the cursor; it is incomplete when the whole line ended there.
+    fn error(&self, message: String, expected: &'static [&'static str]) -> ParseError {
+        ParseError::Syntax(SyntaxError {
+            at: self.position(),
+            message,
+            expected,
+            incomplete: self.whole && self.at_end(),
+        })
     }
 
-    fn unexpected(&self) -> ParseError {
+    fn unexpected(&self, expected: &'static [&'static str]) -> ParseError {
         match self.token_text() {
-            None => self.error("syntax error: unexpected end of file".to_owned()),
-            Some(token) if token == "\n" => {
-                self.error("syntax error near unexpected token `newline'".to_owned())
-            }
-            Some(token) => self.error(format!("syntax error near unexpected token `{token}'")),
+            None => self.error("syntax error: unexpected end of file".to_owned(), expected),
+            Some(token) if token == "\n" => self.error(
+                "syntax error near unexpected token `newline'".to_owned(),
+                expected,
+            ),
+            Some(token) => self.error(
+                format!("syntax error near unexpected token `{token}'"),
+                expected,
+            ),
         }
     }
 
     fn eof_looking_for(&self, what: char) -> ParseError {
-        self.error(format!(
-            "unexpected EOF while looking for matching `{what}'"
-        ))
+        let expected: &'static [&'static str] = match what {
+            '\'' => &["'"],
+            '"' => &["\""],
+            '`' => &["`"],
+            ')' => &[")"],
+            ']' => &["]"],
+            _ => &["}"],
+        };
+        self.error(
+            format!("unexpected EOF while looking for matching `{what}'"),
+            expected,
+        )
     }
 
     /// The token at the cursor, as an error message names it.
@@ -455,7 +505,7 @@ impl<'a> Parser<'a> {
     fn parse_compound_list(&mut self) -> Parsed<List> {
         let list = self.parse_list()?;
         if list.items.is_empty() {
-            return Err(self.unexpected());
+            return Err(self.unexpected(&["<command>"]));
         }
         Ok(list)
     }
@@ -494,12 +544,12 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn expect_reserved(&mut self, word: &str) -> Parsed<()> {
+    fn expect_reserved(&mut self, word: &'static str) -> Parsed<()> {
         self.skip_blanks_and_newlines()?;
         if self.eat_reserved(word)? {
             Ok(())
         } else {
-            Err(self.unexpected())
+            Err(self.unexpected(reserved_expected(word)))
         }
     }
 
@@ -548,13 +598,13 @@ impl<'a> Parser<'a> {
         loop {
             self.skip_blanks();
             if !stages.is_empty() && self.reserved("!") {
-                return Err(self.unexpected());
+                return Err(self.unexpected(&["<command>"]));
             }
             let Some(command) = self.parse_command()? else {
                 if stages.is_empty() && (negated || timed.is_some()) && self.at_pipeline_end() {
                     break;
                 }
-                return Err(self.unexpected());
+                return Err(self.unexpected(&["<command>"]));
             };
             self.skip_blanks();
             let mut stage = Stage {
@@ -629,7 +679,7 @@ impl<'a> Parser<'a> {
             let expr = self.parse_cond_or()?;
             self.skip_blanks_and_newlines()?;
             if !self.eat_reserved("]]")? {
-                return Err(self.unexpected());
+                return Err(self.unexpected(&["]]"]));
             }
             Some(CompoundCommand::Cond(expr, self.span_from(start)))
         } else if self.starts_with("((") {
@@ -706,10 +756,10 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.peek() == Some(b'(') {
-                return Err(self.unexpected());
+                return Err(self.unexpected(&["<word>"]));
             }
             let Some(word) = self.read_word(WordMode::Normal)? else {
-                return Err(self.unexpected());
+                return Err(self.unexpected(&["<word>"]));
             };
             if words.is_empty()
                 && let Some(name) = word.static_text()
@@ -728,7 +778,7 @@ impl<'a> Parser<'a> {
             words.push(Arg::Word(word));
         }
         if assignments.is_empty() && words.is_empty() && redirects.is_empty() {
-            return Err(self.unexpected());
+            return Err(self.unexpected(&["<command>"]));
         }
         Ok(Command::Simple(SimpleCommand {
             assignments,
@@ -776,7 +826,7 @@ impl<'a> Parser<'a> {
             } else if self.eat_reserved("fi")? {
                 break;
             } else {
-                return Err(self.unexpected());
+                return Err(self.unexpected(&["fi"]));
             }
         }
         Ok(CompoundCommand::If {
@@ -817,7 +867,7 @@ impl<'a> Parser<'a> {
             let test = self.read_arith_clause(b';')?;
             let step = self.read_arith_clause(b')')?;
             if !self.eat(")") {
-                return Err(self.unexpected());
+                return Err(self.unexpected(&["))"]));
             }
             self.skip_blanks();
             if self.peek() == Some(b';') {
@@ -856,7 +906,7 @@ impl<'a> Parser<'a> {
     fn parse_for_head(&mut self) -> Parsed<(String, Option<Vec<Word>>)> {
         self.skip_blanks();
         let Some(word) = self.read_word(WordMode::Normal)? else {
-            return Err(self.unexpected());
+            return Err(self.unexpected(&["<name>"]));
         };
         // Bash judges the name when the loop runs, so a bad one is kept here.
         let name = word.static_text().unwrap_or_default();
@@ -880,7 +930,7 @@ impl<'a> Parser<'a> {
                 }
                 match self.read_word(WordMode::Normal)? {
                     Some(word) => list.push(word),
-                    None => return Err(self.unexpected()),
+                    None => return Err(self.unexpected(&["<word>"])),
                 }
             }
             words = Some(list);
@@ -893,11 +943,11 @@ impl<'a> Parser<'a> {
     fn parse_case(&mut self) -> Parsed<CompoundCommand> {
         self.skip_blanks();
         let Some(word) = self.read_word(WordMode::Normal)? else {
-            return Err(self.unexpected());
+            return Err(self.unexpected(&["<word>"]));
         };
         self.skip_blanks_and_newlines()?;
         if !self.eat_reserved("in")? {
-            return Err(self.unexpected());
+            return Err(self.unexpected(&["in"]));
         }
         let mut arms = Vec::new();
         loop {
@@ -912,7 +962,7 @@ impl<'a> Parser<'a> {
             loop {
                 self.skip_blanks();
                 let Some(pattern) = self.read_word(WordMode::Normal)? else {
-                    return Err(self.unexpected());
+                    return Err(self.unexpected(&["<pattern>"]));
                 };
                 patterns.push(pattern);
                 self.skip_blanks();
@@ -924,7 +974,7 @@ impl<'a> Parser<'a> {
                     self.bump(1);
                     break;
                 }
-                return Err(self.unexpected());
+                return Err(self.unexpected(&[")"]));
             }
             let body = self.parse_list()?;
             self.skip_blanks_and_newlines()?;
@@ -937,7 +987,7 @@ impl<'a> Parser<'a> {
             } else if self.reserved("esac") {
                 CaseEnd::Break
             } else {
-                return Err(self.unexpected());
+                return Err(self.unexpected(&["esac"]));
             };
             arms.push(CaseArm {
                 patterns,
@@ -954,7 +1004,7 @@ impl<'a> Parser<'a> {
         let body = self.parse_compound_list()?;
         self.skip_blanks_and_newlines()?;
         if !self.eat(")") {
-            return Err(self.unexpected());
+            return Err(self.unexpected(&[")"]));
         }
         Ok(CompoundCommand::Subshell(body))
     }
@@ -1001,7 +1051,7 @@ impl<'a> Parser<'a> {
         let parts = self.read_inner(Inner::Arith, &[end], false)?;
         let span = self.span_from(start);
         if self.peek() != Some(end) {
-            return Err(self.unexpected());
+            return Err(self.unexpected(if end == b';' { &[";"] } else { &["))"] }));
         }
         self.bump(1);
         let word = Word { parts, span };
@@ -1048,7 +1098,7 @@ impl<'a> Parser<'a> {
     fn parse_function_keyword(&mut self, start: u32, start_pos: usize) -> Parsed<Command> {
         self.skip_blanks();
         let Some(word) = self.read_word(WordMode::Normal)? else {
-            return Err(self.unexpected());
+            return Err(self.unexpected(&["<name>"]));
         };
         let name = word.static_text().unwrap_or_default();
         self.skip_blanks();
@@ -1056,7 +1106,7 @@ impl<'a> Parser<'a> {
             self.bump(1);
             self.skip_blanks();
             if !self.eat(")") {
-                return Err(self.unexpected());
+                return Err(self.unexpected(&[")"]));
             }
         }
         self.parse_function_body(name, start, start_pos)
@@ -1070,10 +1120,10 @@ impl<'a> Parser<'a> {
     ) -> Parsed<Command> {
         self.skip_blanks_and_newlines()?;
         let Some(body) = self.parse_command()? else {
-            return Err(self.unexpected());
+            return Err(self.unexpected(&["<compound command>"]));
         };
         if !matches!(body, Command::Compound(..)) {
-            return Err(self.unexpected());
+            return Err(self.unexpected(&["<compound command>"]));
         }
         let text = self.text(start_pos, self.pos);
         Ok(Command::Function(Rc::new(FunctionDef {
@@ -1146,12 +1196,12 @@ impl<'a> Parser<'a> {
             let inner = self.parse_cond_or()?;
             self.skip_blanks_and_newlines()?;
             if !self.eat(")") {
-                return Err(self.unexpected());
+                return Err(self.unexpected(&[")"]));
             }
             return Ok(inner);
         }
         if self.reserved("]]") || self.at_end() {
-            return Err(self.unexpected());
+            return Err(self.unexpected(&["<word>"]));
         }
         let first = self.read_cond_word()?;
         self.skip_blanks();
@@ -1163,9 +1213,10 @@ impl<'a> Parser<'a> {
                 || self.peek() == Some(b')')
             {
                 let token = self.token_text().unwrap_or_default();
-                return Err(self.error(format!(
-                    "unexpected argument `{token}' to conditional unary operator"
-                )));
+                return Err(self.error(
+                    format!("unexpected argument `{token}' to conditional unary operator"),
+                    &["<word>"],
+                ));
             }
             let operand = self.read_cond_word()?;
             return Ok(CondExpr::Unary(op, operand));
@@ -1207,10 +1258,11 @@ impl<'a> Parser<'a> {
 
     fn unexpected_cond(&self) -> ParseError {
         match self.token_text() {
-            Some(token) => self.error(format!(
-                "syntax error in conditional expression: unexpected token `{token}'"
-            )),
-            None => self.error("unexpected EOF while looking for `]]'".to_owned()),
+            Some(token) => self.error(
+                format!("syntax error in conditional expression: unexpected token `{token}'"),
+                &["<word>"],
+            ),
+            None => self.error("unexpected EOF while looking for `]]'".to_owned(), &["]]"]),
         }
     }
 
@@ -1296,12 +1348,12 @@ impl<'a> Parser<'a> {
         } else if self.eat("&>") {
             RedirOp::WriteBoth
         } else {
-            return Err(self.unexpected());
+            return Err(self.unexpected(&["<word>"]));
         };
         self.token(2)?;
         self.skip_blanks();
         let Some(word) = self.read_word(WordMode::Normal)? else {
-            return Err(self.unexpected());
+            return Err(self.unexpected(&["<word>"]));
         };
         Ok(Redirect {
             fd,
@@ -1315,7 +1367,7 @@ impl<'a> Parser<'a> {
         self.token(2)?;
         self.skip_blanks();
         let Some(word) = self.read_word(WordMode::Normal)? else {
-            return Err(self.unexpected());
+            return Err(self.unexpected(&["<word>"]));
         };
         let quoted = word.has_quotes();
         let delimiter = delimiter_text(&word);
@@ -1410,12 +1462,12 @@ impl<'a> Parser<'a> {
                 span: self.span_from(sub_start),
             });
             if !self.eat("]") {
-                return Err(self.unexpected());
+                return Err(self.unexpected(&["]"]));
             }
         }
         let append = self.eat("+");
         if !self.eat("=") {
-            return Err(self.unexpected());
+            return Err(self.unexpected(&["="]));
         }
         self.token(name.len())?;
         let value = if self.peek() == Some(b'(') {
@@ -1480,7 +1532,7 @@ impl<'a> Parser<'a> {
                 }
             }
             let Some(value) = self.read_word(WordMode::Normal)? else {
-                return Err(self.unexpected());
+                return Err(self.unexpected(&["<word>"]));
             };
             elements.push(ArrayElement {
                 key: None,
@@ -1723,12 +1775,16 @@ impl<'a> Parser<'a> {
         let list = sub.parse_list()?;
         sub.skip_blanks_and_newlines()?;
         if !sub.at_end() {
-            return Err(sub.unexpected());
+            return Err(sub.unexpected(&["<end of command>"]));
         }
         sub.finish_heredocs()?;
         self.absorb(&sub);
         if !sub.heredocs.is_empty() {
-            return Err(self.error("here-document inside backquotes is not supported".to_owned()));
+            return Err(ParseError::Refused(
+                self.position(),
+                "a here-document inside backquotes",
+                "a backquote's body cannot hold a here-document; write it as $( ... )",
+            ));
         }
         Ok(list)
     }
@@ -1823,7 +1879,7 @@ impl<'a> Parser<'a> {
             if self.at_end() {
                 return Err(self.eof_looking_for(')'));
             }
-            return Err(self.unexpected());
+            return Err(self.unexpected(&[")"]));
         }
         self.leave();
         Ok(WordPart::CommandSub(Box::new(list), self.span_from(start)))
@@ -2443,4 +2499,15 @@ fn is_binary_test(op: &str) -> bool {
             | "-nt"
             | "-ot"
     )
+}
+
+/// What `expect_reserved` names as wanted for `word`.
+fn reserved_expected(word: &str) -> &'static [&'static str] {
+    match word {
+        "then" => &["then"],
+        "fi" => &["fi"],
+        "do" => &["do"],
+        "done" => &["done"],
+        _ => &["}"],
+    }
 }

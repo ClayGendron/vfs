@@ -32,6 +32,22 @@ Each open of a file is one `read` of its whole body, judged under the caller's r
 
 A write vfs refuses ends its writer: nothing more is sent to that file, and the command fails with status 1. A refusal found only as the line ends, as through `{fd}>`, is printed and fails the line with status 1.
 
+A refused verb reads as the error a Unix tool would see:
+
+| vfs refused it as | The line prints |
+|---|---|
+| `not_found` | `No such file or directory` |
+| `exists` | `File exists` |
+| `not_empty` | `Directory not empty` |
+| `wrong_kind` | `Is a directory` or `Not a directory` |
+| `permission_denied`, `unauthenticated`, `read_only` | `Permission denied` |
+| `unsupported` | `Operation not supported` |
+| `busy` | `Device or resource busy` |
+| `unavailable` and every kind beneath it: the store or its backend failed, a body failed its check, a commit did not answer | `Input/output error` |
+| any other kind | `Invalid argument` |
+
+A kind beneath one in the table reads as that one. The status stays the command's own, 1 for a failed redirection or `cat`. A write that answers `unavailable.in_doubt` may have landed: the line prints `Input/output error`, and the warning on the result says the write is in doubt, so read the file before you write it again. `rm -rf` of a mount point, or of a directory that holds one, prints `rm: cannot remove '/mnt': Device or resource busy`, exits 1 and removes nothing.
+
 The interpreter runs inside a WebAssembly module, in a runtime linked into vfs. The runtime is the wall around the line. It counts every instruction the line executes, holds the module's memory under a hard limit, and ends the line when its deadline passes or its call is cancelled. A fault inside the interpreter ends that line with an error; the process goes on. Each line runs in a fresh instance, one slice at a time on vfs's worker pool, so the event loop keeps serving other calls while a line computes.
 
 ## The Result
@@ -57,7 +73,29 @@ The call fails when the line did not run to its end: it did not parse, it holds 
 | `fuel_used` | The instructions the line executed. |
 | `ops` | Always `("cli",)`. |
 
-`str(result)` prints the line's standard output, then its standard error, then its facts. `result.to_str(budget=N)` keeps the printed lines that fit, then one marker line, then every fact.
+`str(result)` prints the line's standard output, then its standard error, then its facts, then, under a line that did not parse, the place and a caret. `result.to_str(budget=N)` keeps the printed lines that fit, then one marker line, then every fact, then the caret's two lines.
+
+A line that does not parse fails with one `vfs.invalid.syntax` fact, exit status 2 and no statuses, and its standard error is the line bash prints. The fact's `data` says where and what:
+
+| Key | What it holds |
+|---|---|
+| `line`, `column`, `offset` | The place: the line from 1, the byte within the line from 1, the byte within the whole text from 0. |
+| `expected` | What the parser wanted there, a list: a token as bash spells it (`fi`, `do`, `)`, `'`, ...), or a class in angle brackets: `<command>`, `<compound command>`, `<word>`, `<name>`, `<pattern>`, `<end of command>`. |
+| `incomplete` | `true` when the text ran out with a construct still open, where bash would read more: an unclosed quote, `ls \|`, an `if` with no `fi`. |
+| `text`, `caret` | The source line around the place, at most 80 characters, and the place's index in it. |
+
+```text
+>>> print(fs.cli("echo )", authority=alice))
+bash: line 1: syntax error near unexpected token `)'
+
+ERROR: Does not parse: syntax error near unexpected token `)' — Fix the line where the caret points; the parser names what it expected there. (retry: never)
+echo )
+     ^
+```
+
+A control character in the shown text is written as its `\xNN` escape. A refused word fails as `vfs.unsupported` with the place, and `data["construct"]` and `data["reason"]` name the word and why. A budget spent before the line starts fails as `vfs.budget_exhausted` with no place, and prints `bash: source budget of 1048576 exceeded`.
+
+A budget that ends a running line prints one line on standard error, `bash: the line stopped at its verb_calls budget of 100`, and its fact's `data` holds the budget's name and size, `{"budget": "verb_calls", "limit": 100}`, so a caller can raise it by the right amount. What the line wrote before it stopped stays written.
 
 `cli` is no mount's operation. It is not in `capabilities()`, and a mount's `deny_ops` refuses to name it. Each verb inside the line is judged and masked as its own operation, so a mount's mask holds inside a line as it holds outside one.
 
@@ -135,6 +173,10 @@ vfs runs these builtins itself. Each is one call of its verb, as the caller. Eac
 
 `glob`, `search` and `traverse` print absolute paths, and exit 0 when they print something, 1 when they find nothing and 2 on trouble, as `grep` does.
 
+A warning the verb returned is printed on standard error once, as `name: warning: reason`, and kept on the result: that binaries in scope are still pending a rendering, for one. It does not change the exit status, since the rows printed are the verb's answer.
+
+`trav` is a short name for `traverse`: it runs `traverse`, as the caller, and names no verb of its own. A function named `trav` runs in its place.
+
 ### Steps
 
 A line finds things in steps. Each step prints paths, one a line, and the next step reads them when it is told to, with `--files-from=-`. A step never reads a list it was not told to read.
@@ -199,7 +241,14 @@ The interpreter asks vfs for every other name, and vfs answers in one of two way
 | Name | What happens |
 |---|---|
 | `curl`, `wget` | Refused, exit 126: the line prints that network access is not available. |
-| `git`, `sudo`, `python3`, `python`, `perl`, and any other name | Exit 127, `command not found`. For the first five, a hint follows at what does the work here. |
+| `git`, `sudo`, `python3`, `python`, `perl` | Exit 127, `command not found`, and a hint at what does the work here. |
+| `awk` | Exit 127, `command not found; use cut, sed, or a while read loop`. |
+| `rev`, `comm`, `paste`, `column`, `readlink`, `realpath`, `ln`, `du`, `df`, `yes`, `md5sum`, `sha256sum`, `base64`, `man`, `less` | Exit 127, `command not found`, and a hint where one exists: `less` says `use head or tail`, `du` that `wc -c` counts a file's bytes; one with no substitute says `not a program in this shell`. |
+| Host tools: `uv`, `cargo`, `npm`, `npx`, `pip`, `make`, `gh`, `docker`, `psql`, `ssh`, `ps`, `top`, `su`, `chown`, `mount`, `id`, `clear`, and others of their kind | Exit 127, `command not found`, and a hint that says why the program has no place inside a line. |
+| `destroy`, `scrub` | Exit 127: permanent removal and storage maintenance are not done inside a shell line. |
+| any other name | Exit 127, `command not found`. |
+
+Each name with a hint also leaves one `vfs.unrecognized` warning on the result, naming the program, so a caller can tell a program vfs does not run from a typo. A function of the same name runs in its place.
 
 ## Exit Statuses
 

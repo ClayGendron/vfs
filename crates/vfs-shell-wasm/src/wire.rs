@@ -5,7 +5,7 @@ use shell::machine::{
     Config, Entry, EntryKind, HostError, Limits, ProgramKind, Reply, Request, RequestKey,
     StartError, Status, Step, Stream, WriteMode,
 };
-use shell::syntax::ParseError;
+use shell::syntax::{ParseError, Position};
 
 /// Nesting a document may have; deeper input is refused, never recursed into.
 const DEPTH: u32 = 32;
@@ -164,6 +164,8 @@ fn error_of(name: &str) -> HostError {
         "not_empty" => HostError::NotEmpty,
         "permission_denied" => HostError::PermissionDenied,
         "unsupported" => HostError::Unsupported,
+        "io" => HostError::Io,
+        "busy" => HostError::Busy,
         _ => HostError::Invalid,
     }
 }
@@ -383,27 +385,69 @@ pub fn encode_request(key: &RequestKey, request: &Request) -> String {
 
 /// Why a line could not start, as the module answers `start`.
 pub fn encode_start_error(error: &StartError) -> String {
-    let (kind, message, line, column) = match error {
-        StartError::Parse(ParseError::Syntax(at, message)) => {
-            ("syntax", message.clone(), at.line, at.column)
+    let (kind, message, fields) = start_fields(error);
+    let mut pairs = vec![
+        format!("\"kind\":\"{kind}\""),
+        format!("\"message\":{}", quote(&message)),
+    ];
+    for (name, field) in &fields {
+        let value = match field {
+            StartField::Count(count) => count.to_string(),
+            StartField::Flag(flag) => flag.to_string(),
+            StartField::Text(text) => quote(text),
+            StartField::Texts(texts) => {
+                let quoted: Vec<String> = texts.iter().map(|t| quote(t)).collect();
+                format!("[{}]", quoted.join(","))
+            }
+        };
+        pairs.push(format!("{}:{value}", quote(name)));
+    }
+    format!("{{\"error\":{{{}}}}}", pairs.join(","))
+}
+
+/// One field of a start error beside its kind and message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartField {
+    Count(u64),
+    Flag(bool),
+    Text(String),
+    Texts(Vec<String>),
+}
+
+/// A start error's kind, message and the fields it carries: a place for a syntax error or a
+/// refusal, what was expected and whether the text ended too soon for a syntax error, the
+/// construct and reason for a refusal, and none for a budget, which has no place.
+fn start_fields(error: &StartError) -> (&'static str, String, Vec<(String, StartField)>) {
+    let place = |at: &Position| {
+        vec![
+            ("line".to_owned(), StartField::Count(u64::from(at.line))),
+            ("column".to_owned(), StartField::Count(u64::from(at.column))),
+            ("offset".to_owned(), StartField::Count(u64::from(at.offset))),
+        ]
+    };
+    match error {
+        StartError::Parse(ParseError::Syntax(syntax)) => {
+            let mut fields = place(&syntax.at);
+            let expected = syntax.expected.iter().map(|e| (*e).to_owned()).collect();
+            fields.push(("expected".to_owned(), StartField::Texts(expected)));
+            fields.push(("incomplete".to_owned(), StartField::Flag(syntax.incomplete)));
+            ("syntax", syntax.message.clone(), fields)
         }
-        StartError::Parse(ParseError::Refused(at, construct, reason)) => (
-            "refused",
-            format!("{construct}: {reason}"),
-            at.line,
-            at.column,
-        ),
+        StartError::Parse(ParseError::Refused(at, construct, reason)) => {
+            let mut fields = place(at);
+            fields.push((
+                "construct".to_owned(),
+                StartField::Text((*construct).to_owned()),
+            ));
+            fields.push(("reason".to_owned(), StartField::Text((*reason).to_owned())));
+            ("refused", format!("{construct}: {reason}"), fields)
+        }
         StartError::Parse(ParseError::Budget(which, limit)) | StartError::Budget(which, limit) => (
             "budget",
             format!("{which} budget of {limit} exceeded"),
-            0,
-            0,
+            Vec::new(),
         ),
-    };
-    format!(
-        "{{\"error\":{{\"kind\":\"{kind}\",\"message\":{},\"line\":{line},\"column\":{column}}}}}",
-        quote(&message)
-    )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -668,13 +712,12 @@ pub fn decode_request(item: &Json) -> Option<(RequestKey, Request)> {
     Some((key, request))
 }
 
-/// Why `start` refused a line: its kind, message, line and column.
+/// Why `start` refused a line: its kind, its message and the fields its kind carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartRefusal {
     pub kind: String,
     pub message: String,
-    pub line: u32,
-    pub column: u32,
+    pub fields: Vec<(String, StartField)>,
 }
 
 /// Read what `start` left in the buffer: started, or why not.
@@ -682,27 +725,47 @@ pub fn decode_started(text: &str) -> Result<(), StartRefusal> {
     let refusal = |kind: &str, message: String| StartRefusal {
         kind: kind.to_owned(),
         message,
-        line: 0,
-        column: 0,
+        fields: Vec::new(),
     };
     let doc = parse(text).map_err(|message| refusal("internal", message))?;
     match doc.get("error") {
         None => Ok(()),
         Some(Json::Text(message)) => Err(refusal("internal", message.clone())),
-        Some(error) => Err(StartRefusal {
-            kind: error
-                .get("kind")
-                .and_then(Json::text)
-                .unwrap_or("internal")
-                .to_owned(),
-            message: error
-                .get("message")
-                .and_then(Json::text)
-                .unwrap_or_default()
-                .to_owned(),
-            line: u32::try_from(error.u64_or("line", 0)).unwrap_or(0),
-            column: u32::try_from(error.u64_or("column", 0)).unwrap_or(0),
-        }),
+        Some(error) => {
+            let mut fields = Vec::new();
+            if let Json::Object(pairs) = error {
+                for (name, value) in pairs {
+                    let field = match value {
+                        Json::Number(n) => StartField::Count(n.max(0.0) as u64),
+                        Json::Bool(flag) => StartField::Flag(*flag),
+                        Json::Text(text) if name != "kind" && name != "message" => {
+                            StartField::Text(text.clone())
+                        }
+                        Json::List(items) => StartField::Texts(
+                            items
+                                .iter()
+                                .filter_map(|item| item.text().map(str::to_owned))
+                                .collect(),
+                        ),
+                        _ => continue,
+                    };
+                    fields.push((name.clone(), field));
+                }
+            }
+            Err(StartRefusal {
+                kind: error
+                    .get("kind")
+                    .and_then(Json::text)
+                    .unwrap_or("internal")
+                    .to_owned(),
+                message: error
+                    .get("message")
+                    .and_then(Json::text)
+                    .unwrap_or_default()
+                    .to_owned(),
+                fields,
+            })
+        }
     }
 }
 
@@ -723,6 +786,8 @@ fn error_name(error: HostError) -> &'static str {
         HostError::PermissionDenied => "permission_denied",
         HostError::Unsupported => "unsupported",
         HostError::Invalid => "invalid",
+        HostError::Io => "io",
+        HostError::Busy => "busy",
     }
 }
 

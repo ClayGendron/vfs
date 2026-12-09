@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+import re
 import time
 from collections.abc import Mapping
 from functools import partial
@@ -42,10 +43,11 @@ from vfs.deadline import Deadline
 from vfs.native import extension
 from vfs.offload import call_offloaded, offload_pool
 from vfs.paths import Path
-from vfs.results import ErrorKind, ResultError, Run, Severity, classified
+from vfs.results import ErrorKind, ResultError, Run, Severity, classified, kind_family
 from vfs.shell import invocation
 from vfs.shell.invocation import Invocation, Ran, Reads
 from vfs.shell.programs import PROGRAMS
+from vfs.shell.unavailable import UNAVAILABLE_PROGRAMS
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -124,8 +126,12 @@ _HOST_ERROR: Final[dict[str, str]] = {
     ErrorKind.unauthenticated: "permission_denied",
     ErrorKind.read_only: "permission_denied",
     ErrorKind.unsupported: "unsupported",
+    ErrorKind.busy: "busy",
+    ErrorKind.unavailable: "io",
 }
-"""The host error a router refusal reads as; ``wrong_kind`` reads by the kind it names."""
+"""The host error a router refusal reads as, by its kind or else its nearest parent in this table, so
+every kind of the ``unavailable`` family reads as ``Input/output error``; ``wrong_kind`` reads by
+the kind it names."""
 
 NETWORK_REFUSAL: Final = (
     "network access is not available inside vfs; read a file with cat, or find one with grep or search"
@@ -141,15 +147,25 @@ UNKNOWN_PROGRAMS: Final[dict[str, str]] = {
     "python3": "command not found; vfs runs no interpreter inside a line",
     "python": "command not found; vfs runs no interpreter inside a line",
     "perl": "command not found; sed -i edits a file in place",
+    **UNAVAILABLE_PROGRAMS,
 }
-"""Names vfs never runs, each with a hint at what does the work here; the command exits 127."""
+"""Names vfs never runs, each with a hint at what does the work here; the command exits 127, and the line
+keeps one ``unrecognized`` warning naming the program."""
+
+SPELLINGS: Final[dict[str, str]] = {"trav": "traverse"}
+"""Short names a line may type for a program vfs runs: the program runs as its own name, and no
+verb or operation is named by the short one."""
 
 LINE_FACTS: Final = 100
 """Distinct refusals a line's result keeps; a refusal seen before is kept once, and past this count
 the rest are counted in one rollup, so a loop of refusals leaves a bounded result."""
 
+CARET_WINDOW: Final = 80
+"""Characters of the source line a syntax error keeps as ``text`` around its place; a longer line
+is cut to this many, with the place inside them."""
+
 _FAILURE_KIND: Final[dict[str, ErrorKind]] = {
-    "syntax": ErrorKind.invalid,
+    "syntax": ErrorKind.syntax,
     "refused": ErrorKind.unsupported,
     "budget": ErrorKind.budget_exhausted,
 }
@@ -217,7 +233,7 @@ async def run_line(
         args=[],
         stdin=stdin,
         programs=library_programs(),
-        host_programs=list(PROGRAMS),
+        host_programs=[*PROGRAMS, *SPELLINGS],
         pid=PID,
         limits=dict(limits),
         fuel=fuel,
@@ -226,13 +242,11 @@ async def run_line(
     try:
         machine = await call_offloaded(offload_pool(), start)
     except ValueError as error:
-        kind, message, line_number, column = error.args
-        fact = classified(
-            _FAILURE_KIND.get(kind, ErrorKind.internal),
-            detail=message,
-            data={"line": line_number, "column": column},
-        )
-        printed = f"{SHELL_NAME}: line {line_number}: {message}\n"
+        kind, message, fields = error.args
+        data = _with_caret(line, dict(fields))
+        fact = classified(_FAILURE_KIND.get(kind, ErrorKind.internal), detail=message, data=data or None)
+        where = f"line {data['line']}: " if "line" in data else ""
+        printed = f"{SHELL_NAME}: {where}{message}\n"
         return Run(ops=LINE_OPS, errors=[fact], stdout="", stderr=printed, exit_code=2)
     verb_calls = limits.get("verb_calls", dict(extension().SHELL_BUDGETS)["verb_calls"])
     host = _Host(fs, authority, verb_calls)
@@ -260,6 +274,7 @@ async def run_line(
     errors = list(host.evidence)
     if state == "ended":
         errors.append(_ended(reason or ""))
+        stderr.extend(budget_sentence(reason or "").encode())
     return Run(
         ops=LINE_OPS,
         errors=errors,
@@ -340,8 +355,37 @@ def _unbudgeted(given: object, names: frozenset[str]) -> str | None:
     return f"no such budget, or no count: {', '.join(map(str, refused))}; the budgets are {', '.join(sorted(names))}"
 
 
+def budget_sentence(reason: str) -> str:
+    """What a line a budget ended prints on standard error, naming the budget and its size: one line in
+    the form of the shell's own diagnostics. Empty when ``reason`` is no budget."""
+    spent = _Spent.of(reason)
+    return "" if spent is None else f"{SHELL_NAME}: {spent.sentence}\n"
+
+
+class _Spent(NamedTuple):
+    """The budget a line's terminal reason names, ``Budget("verb_calls", 1)``, and its size."""
+
+    budget: str
+    limit: int
+
+    @classmethod
+    def of(cls, reason: str) -> _Spent | None:
+        matched = _BUDGET_REASON.fullmatch(reason)
+        return None if matched is None else cls(matched[1], int(matched[2]))
+
+    @property
+    def sentence(self) -> str:
+        return f"the line stopped at its {self.budget} budget of {self.limit}"
+
+
+_BUDGET_REASON: Final = re.compile(r'Budget\("(\w+)", (\d+)\)')
+
+
 def _ended(reason: str) -> ResultError:
     """The fact for a line a budget, a cancel or a fault ended."""
+    spent = _Spent.of(reason)
+    if spent is not None:
+        return classified(ErrorKind.budget_exhausted, detail=spent.sentence, data=spent._asdict())
     if reason.startswith("Budget"):
         return classified(ErrorKind.budget_exhausted, detail=reason)
     if reason.startswith("Cancelled"):
@@ -538,11 +582,12 @@ class _Host:
 
     async def _start(self, args: dict[str, Any]) -> tuple[str, object]:
         """Resolve a program name: vfs's own program, run now, the library's, a refusal, or not found."""
-        name = args["name"]
+        name = SPELLINGS.get(args["name"], args["name"])
         if name in REFUSED_PROGRAMS:
             self.keep(classified(ErrorKind.unsupported, detail=f"{name}: {REFUSED_PROGRAMS[name]}"))
             return "refused", (126, REFUSED_PROGRAMS[name])
         if name in UNKNOWN_PROGRAMS:
+            self.keep(classified(ErrorKind.unrecognized, detail=f"{name}: {UNKNOWN_PROGRAMS[name]}"))
             return "refused", (127, UNKNOWN_PROGRAMS[name])
         program = PROGRAMS.get(name)
         if program is None:
@@ -628,7 +673,30 @@ class _Host:
         if fact.kind == ErrorKind.wrong_kind:
             named = (fact.data or {}).get("kind")
             return "error", "is_a_directory" if named == "directory" else "not_a_directory"
-        return "error", _HOST_ERROR.get(fact.kind, "invalid")
+        return "error", _host_error(fact.kind)
+
+
+def _host_error(kind: str) -> str:
+    """The host error for a refusal of ``kind``: its row, else its nearest parent's, else ``invalid``."""
+    value = str(kind_family(kind) or kind)
+    while value not in _HOST_ERROR and "." in value:
+        value = value.rsplit(".", 1)[0]
+    return _HOST_ERROR.get(value, "invalid")
+
+
+def _with_caret(source: str, fields: dict[str, Any]) -> dict[str, Any]:
+    """``fields`` of a start failure, and for one with a place, the ``text`` of its line around the
+    place, at most :data:`CARET_WINDOW` characters, and the ``caret``, the place's index in it."""
+    offset = fields.get("offset")
+    if type(offset) is not int:
+        return fields
+    encoded = source.encode()
+    start = encoded.rfind(b"\n", 0, offset) + 1
+    end = encoded.find(b"\n", offset)
+    line = encoded[start : len(encoded) if end < 0 else end].decode(errors="replace")
+    index = len(encoded[start:offset].decode(errors="replace"))
+    first = max(0, min(index - CARET_WINDOW // 2, len(line) - CARET_WINDOW))
+    return {**fields, "text": line[first : first + CARET_WINDOW], "caret": index - first}
 
 
 def _body(data: bytes) -> dict[str, Any]:
