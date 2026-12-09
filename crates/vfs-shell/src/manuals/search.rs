@@ -71,7 +71,7 @@ Options:
   -h, --no-filename                          never prefix the name
   -r, -R, --recursive, --dereference-recursive
                                              search each directory's files too
-  -m, --max-count=NUM, --files-from[=FILE]   stop at NUM lines; FILE: see above
+  -m, --max-count=NUM, --files-from[=FILE]   at most NUM lines; FILE: see On vfs
   -A, --after-context=NUM, -B, --before-context=NUM, -C, --context=NUM
                                              NUM lines after, before or around
   -0, -1, -2, -3, -4, -5, -6, -7, -8, -9     -NUM is the same as -C NUM
@@ -177,8 +177,7 @@ reads empty standard input.
 
 Options:
   -n, --max-args=N       run COMMAND with at most N items
-  -I R, --replace[=R]    run COMMAND once an input line, with
-                         R, or {} with no R, made that line
+  -I R, --replace[=R]    run COMMAND once a line, R (or {}) replaced by it
   -0, --null             items end in a NUL byte
   -d, --delimiter=DELIM  items end in DELIM, one character
   -r, --no-run-if-empty  do not run COMMAND with no item
