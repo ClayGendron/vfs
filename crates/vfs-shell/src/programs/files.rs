@@ -7,6 +7,7 @@ use super::{
     ARGUMENT_STATUS, Forms, Prog, argument, describe, getopt, long, misuse, optional, unserved,
     usage,
 };
+use crate::machine::exec::sync_path;
 use crate::machine::files::{list_all, list_page};
 use crate::machine::shell::Fd;
 use crate::machine::{Entry, EntryKind, Flow, HostError, Reply, Request};
@@ -29,6 +30,24 @@ fn basename(path: &str) -> &str {
         .rsplit('/')
         .next()
         .unwrap_or(path)
+}
+
+/// The kind and size of what stands at `path`: `None` where nothing stands, and the host's error
+/// where it could not look, which is never read as absence.
+async fn lookup(
+    prog: &mut Prog<'_>,
+    path: &str,
+) -> Result<Result<Option<(EntryKind, u64)>, HostError>, Flow> {
+    let absolute = prog.abs(path);
+    sync_path(prog.sh, &absolute).await?;
+    Ok(
+        match prog.request(Request::Stat { path: absolute }).await? {
+            Reply::Stat { kind, size, .. } => Ok(Some((kind, size))),
+            Reply::Error(HostError::NotFound) => Ok(None),
+            Reply::Error(error) => Err(error),
+            _ => Ok(None),
+        },
+    )
 }
 
 async fn done_or(prog: &mut Prog<'_>, request: Request) -> Result<Result<(), HostError>, Flow> {
@@ -741,19 +760,46 @@ async fn copy_or_move(prog: &mut Prog<'_>, args: &[String], moving: bool) -> Res
             (sources, destination)
         }
     };
-    let destination_kind = prog.stat(&destination).await?.map(|(kind, _, _)| kind);
+    // An empty destination names no file; resolved, it would name the working directory.
+    let destination_kind = if destination.is_empty() {
+        None
+    } else {
+        prog.stat(&destination).await?.map(|(kind, _, _)| kind)
+    };
     let into_dir = destination_kind == Some(EntryKind::Directory);
     if sources.len() > 1 && !into_dir {
         let message = match destination_kind {
             None => format!("target '{destination}': No such file or directory"),
-            Some(_) => format!("target '{destination}' is not a directory"),
+            Some(_) => format!(
+                "target '{destination}': {}",
+                describe(HostError::NotADirectory)
+            ),
         };
         prog.err(&message).await?;
         return Ok(1);
     }
     let mut status = 0;
     for source in sources {
-        let Some((kind, _, _)) = prog.stat(&source).await? else {
+        let target = if into_dir {
+            join(&destination, basename(&source))
+        } else {
+            destination.clone()
+        };
+        if moving && (dot_or_dot_dot(&source).is_some() || prog.abs(&source) == "/") {
+            prog.err(&format!(
+                "cannot move '{source}' to '{target}': {}",
+                describe(HostError::Busy)
+            ))
+            .await?;
+            status = 1;
+            continue;
+        }
+        let found = if source.is_empty() {
+            None
+        } else {
+            prog.stat(&source).await?
+        };
+        let Some((kind, _, _)) = found else {
             prog.err(&format!(
                 "cannot stat '{}': {}",
                 source,
@@ -769,12 +815,27 @@ async fn copy_or_move(prog: &mut Prog<'_>, args: &[String], moving: bool) -> Res
             status = 1;
             continue;
         }
-        let target = if into_dir {
-            join(&destination, basename(&source))
+        let occupant = if target.is_empty() {
+            None
         } else {
-            destination.clone()
+            prog.stat(&target).await?.map(|(kind, _, _)| kind)
         };
-        if no_clobber && prog.stat(&target).await?.is_some() {
+        let refused = match occupant {
+            Some(occupant) if !(moving && no_clobber) => {
+                clash(prog, &source, kind, &target, occupant, moving).await?
+            }
+            _ => None,
+        };
+        let refused = match refused {
+            Some(message) => Some(message),
+            None => refused_target(prog, &source, kind, &target, moving).await?,
+        };
+        if let Some(message) = refused {
+            prog.err(&message).await?;
+            status = 1;
+            continue;
+        }
+        if no_clobber && occupant.is_some() {
             if refuse_existing {
                 prog.err(&format!("not replacing '{target}'")).await?;
                 status = 1;
@@ -825,6 +886,66 @@ async fn copy_or_move(prog: &mut Prog<'_>, args: &[String], moving: bool) -> Res
         }
     }
     Ok(status)
+}
+
+/// GNU's words for a target no transfer may reach whatever stands there: an empty name, which
+/// would resolve to the working directory, and a directory's own subtree.
+async fn refused_target(
+    prog: &mut Prog<'_>,
+    source: &str,
+    kind: EntryKind,
+    target: &str,
+    moving: bool,
+) -> Result<Option<String>, Flow> {
+    let directory = kind == EntryKind::Directory;
+    if target.is_empty() {
+        let busy = describe(HostError::Busy);
+        let missing = describe(HostError::NotFound);
+        return Ok(Some(match (moving, directory) {
+            (true, true) => format!("cannot move '{source}' to '': {busy}"),
+            (true, false) => format!("cannot overwrite directory '' with non-directory '{source}'"),
+            (false, true) => format!("cannot create directory '': {missing}"),
+            (false, false) => format!("cannot create regular file '': {missing}"),
+        }));
+    }
+    let (from, to) = (prog.abs(source), prog.abs(target));
+    let inside = format!("{}/", from.trim_end_matches('/'));
+    if !directory || from == to || !to.starts_with(&inside) {
+        return Ok(None);
+    }
+    Ok(Some(if moving {
+        format!("cannot move '{source}' to a subdirectory of itself, '{target}'")
+    } else {
+        format!("cannot copy a directory, '{source}', into itself, '{target}'")
+    }))
+}
+
+/// GNU's words for a target whose occupant this transfer may not replace: a directory and a
+/// file never replace one another, and a moved directory replaces only an empty one.
+async fn clash(
+    prog: &mut Prog<'_>,
+    source: &str,
+    kind: EntryKind,
+    target: &str,
+    occupant: EntryKind,
+    moving: bool,
+) -> Result<Option<String>, Flow> {
+    Ok(match (kind, occupant) {
+        (EntryKind::Directory, EntryKind::File) => Some(format!(
+            "cannot overwrite non-directory '{target}' with directory '{source}'"
+        )),
+        (EntryKind::File, EntryKind::Directory) => Some(format!(
+            "cannot overwrite directory '{target}' with non-directory '{source}'"
+        )),
+        (EntryKind::Directory, EntryKind::Directory) if moving => match list(prog, target).await? {
+            Ok(entries) if !entries.is_empty() => Some(format!(
+                "cannot overwrite '{target}': {}",
+                describe(HostError::NotEmpty)
+            )),
+            _ => None,
+        },
+        _ => None,
+    })
 }
 
 pub async fn cp(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
@@ -945,17 +1066,43 @@ pub async fn rm(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             status = 1;
             continue;
         }
-        let Some((kind, size, _)) = prog.stat(&operand).await? else {
-            if !force {
-                prog.err(&format!(
-                    "cannot remove '{}': {}",
-                    operand,
-                    describe(HostError::NotFound)
-                ))
+        if recursive && prog.abs(&operand) == "/" {
+            let shown = if operand == "//" {
+                "'//' (same as '/')".to_owned()
+            } else if operand.bytes().all(|byte| byte == b'/') {
+                "'/'".to_owned()
+            } else {
+                format!("'{operand}' (same as '/')")
+            };
+            prog.err(&format!(
+                "it is dangerous to operate recursively on {shown}"
+            ))
+            .await?;
+            prog.err("use --no-preserve-root to override this failsafe")
                 .await?;
-                status = 1;
-            }
+            status = 1;
             continue;
+        }
+        let (kind, size) = match lookup(prog, &operand).await? {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                if !force {
+                    prog.err(&format!(
+                        "cannot remove '{}': {}",
+                        operand,
+                        describe(HostError::NotFound)
+                    ))
+                    .await?;
+                    status = 1;
+                }
+                continue;
+            }
+            Err(error) => {
+                prog.err(&format!("cannot remove '{}': {}", operand, describe(error)))
+                    .await?;
+                status = 1;
+                continue;
+            }
         };
         if kind == EntryKind::Directory && recursive && ask == Ask::Always {
             if walk(prog, operand, verbose).await? == Walked::Failed {
@@ -1069,14 +1216,21 @@ fn walk<'a, 's: 'a>(
                 let child = join(&shown, &entry.name);
                 let walked = match entry.kind {
                     EntryKind::Directory => walk(prog, child, verbose).await?,
-                    EntryKind::File => {
-                        let size = prog.stat(&child).await?.map_or(0, |(_, size, _)| size);
-                        if confirm(prog, &prompt(&child, EntryKind::File, size)).await? {
-                            remove(prog, &child, EntryKind::File, false, verbose).await?
-                        } else {
-                            Walked::Kept
+                    EntryKind::File => match lookup(prog, &child).await? {
+                        Ok(found) => {
+                            let size = found.map_or(0, |(_, size)| size);
+                            if confirm(prog, &prompt(&child, EntryKind::File, size)).await? {
+                                remove(prog, &child, EntryKind::File, false, verbose).await?
+                            } else {
+                                Walked::Kept
+                            }
                         }
-                    }
+                        Err(error) => {
+                            prog.err(&format!("cannot remove '{}': {}", child, describe(error)))
+                                .await?;
+                            Walked::Failed
+                        }
+                    },
                 };
                 failed |= walked == Walked::Failed;
                 skipped |= walked == Walked::Skipped;
