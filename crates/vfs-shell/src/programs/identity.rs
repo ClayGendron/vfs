@@ -31,10 +31,10 @@ pub const MACHINE: &str = "wasm32";
 /// The user ID GNU's `whoami` names when it finds no name.
 const USER_ID: u32 = 1000;
 
-const WHOAMI: Forms = Forms {
+pub(super) const WHOAMI: Forms = Forms {
     flags: "",
     valued: "",
-    long: &[unserved("help"), unserved("version")],
+    long: &[],
     unserved: "",
     numbers: false,
     stops: false,
@@ -63,7 +63,7 @@ pub async fn whoami(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     }
 }
 
-const HOSTNAME: Forms = Forms {
+pub(super) const HOSTNAME: Forms = Forms {
     flags: "sf",
     valued: "",
     long: &[
@@ -78,8 +78,6 @@ const HOSTNAME: Forms = Forms {
         unserved("all-fqdns"),
         unserved("nis"),
         unserved("boot"),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "adFiIAybVh",
     numbers: false,
@@ -116,7 +114,7 @@ async fn host_value(prog: &mut Prog<'_>, name: &str) -> Result<Option<String>, F
     })
 }
 
-const UNAME: Forms = Forms {
+pub(super) const UNAME: Forms = Forms {
     flags: "snrvmpioa",
     valued: "",
     long: &[
@@ -129,8 +127,6 @@ const UNAME: Forms = Forms {
         long("processor", 'p', false),
         long("hardware-platform", 'i', false),
         long("operating-system", 'o', false),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "",
     numbers: false,

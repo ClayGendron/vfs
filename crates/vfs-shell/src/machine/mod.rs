@@ -7,7 +7,7 @@
 mod arith;
 pub(crate) mod bounds;
 mod builtins;
-pub(crate) use builtins::read_answer;
+pub(crate) use builtins::{builtin_names, is_builtin, is_keyword, read_answer};
 pub(crate) mod children;
 mod deparse;
 pub(crate) mod exec;

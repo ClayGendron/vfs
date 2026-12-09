@@ -36,7 +36,7 @@ const WITHOUT_BIT: u32 = 0o644;
 const UMASK: u32 = 0o022;
 
 /// `chmod`'s options in GNU's order; those it knows and this one does not serve are refused.
-const CHMOD: Forms = Forms {
+pub(super) const CHMOD: Forms = Forms {
     flags: "f",
     valued: "",
     long: &[
@@ -50,10 +50,8 @@ const CHMOD: Forms = Forms {
         unserved("reference"),
         long("silent", 'f', false),
         unserved("verbose"),
-        unserved("help"),
-        unserved("version"),
     ],
-    unserved: "Rcv",
+    unserved: "Rcvh",
     numbers: false,
     stops: false,
     attached: "",
@@ -112,8 +110,6 @@ impl Mode {
         }
     }
 
-    /// GNU's ten characters: the kind, then one triplet three times, since every class of caller
-    /// is shown the same; `x` is the stored bit for a file and set for a directory.
     /// The mode as GNU's `%a` counts it: the triplet's digit in each of the three places.
     pub fn octal(self) -> u32 {
         let digit = self
@@ -124,9 +120,11 @@ impl Mode {
             .filter(|(letter, _)| *letter != '-')
             .map(|(_, value)| value)
             .sum::<u32>();
-        digit * 0o111
+        digit.saturating_mul(0o111)
     }
 
+    /// GNU's ten characters: the kind, then one triplet three times, since every class of caller
+    /// is shown the same; `x` is the stored bit for a file and set for a directory.
     pub fn letters(self) -> String {
         let (first, executes) = match self.kind {
             EntryKind::Directory => ('d', true),

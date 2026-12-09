@@ -4,8 +4,8 @@
 
 use super::modes::{Mode, effect};
 use super::{
-    ARGUMENT_STATUS, Forms, Prog, argument, describe, getopt, long, misuse, optional, unserved,
-    usage,
+    ARGUMENT_STATUS, Forms, Misuse, Prog, answer, argument, describe, getopt, long, misuse,
+    optional, unserved, usage,
 };
 use crate::machine::exec::sync_path;
 use crate::machine::files::{list_all, list_page};
@@ -69,7 +69,7 @@ const WHEN: &[&[&str]] = &[
 
 /// `-1`, `-C`, `-x`, `-h`, `-N`, `-U`, `-f` and `--color` change nothing a pipe shows, so
 /// they are taken and change nothing here.
-const LS: Forms = Forms {
+pub(super) const LS: Forms = Forms {
     flags: "aARdrFpl1CxhNUf",
     valued: "",
     long: &[
@@ -115,10 +115,8 @@ const LS: Forms = Forms {
         unserved("block-size"),
         unserved("context"),
         unserved("author"),
-        unserved("help"),
-        unserved("version"),
     ],
-    unserved: "",
+    unserved: "St",
     numbers: false,
     stops: false,
     attached: "",
@@ -373,6 +371,8 @@ struct FindParser<'a> {
     tokens: &'a [String],
     pos: usize,
     has_action: bool,
+    /// `-help` or `-version` met as a primary: answered before any file is read.
+    asked: Option<Misuse>,
 }
 
 impl FindParser<'_> {
@@ -435,6 +435,11 @@ impl FindParser<'_> {
                     return Err("invalid expression; I was expecting to find a ')' somewhere but did not see one.".to_owned());
                 }
                 inner
+            }
+            "-help" | "--help" | "-version" | "--version" => {
+                let help = token.ends_with("help");
+                self.asked = Some(if help { Misuse::Help } else { Misuse::Version });
+                return Err(String::new());
             }
             "-name" => Expr::Name(value("-name")?, false),
             "-iname" => Expr::Name(value("-iname")?, true),
@@ -569,6 +574,7 @@ pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         tokens: &tokens,
         pos: 0,
         has_action: false,
+        asked: None,
     };
     let expr = if tokens.is_empty() {
         Expr::True
@@ -582,6 +588,10 @@ pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                 ))
                 .await?;
                 return Ok(1);
+            }
+            Err(_) if parser.asked.is_some() => {
+                let asked = parser.asked.take().unwrap_or(Misuse::Help);
+                return answer(prog, &asked).await;
             }
             Err(message) => {
                 prog.err(&message).await?;
@@ -663,7 +673,7 @@ pub async fn find(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
 const UPDATE: &[&[&str]] = &[&["all"], &["none"], &["none-fail"], &["older"]];
 
 /// `-f`, `-p`, `-P`, `-L`, `-d` and `-u` are taken and change nothing here.
-const CP: Forms = Forms {
+pub(super) const CP: Forms = Forms {
     flags: "rRanvfipPLdu",
     valued: "t",
     long: &[
@@ -695,10 +705,8 @@ const CP: Forms = Forms {
         optional("update", 'u'),
         long("verbose", 'v', false),
         unserved("context"),
-        unserved("help"),
-        unserved("version"),
     ],
-    unserved: "",
+    unserved: "Tl",
     numbers: false,
     stops: false,
     attached: "",
@@ -706,7 +714,7 @@ const CP: Forms = Forms {
 };
 
 /// `-u` is taken and changes nothing here.
-const MV: Forms = Forms {
+pub(super) const MV: Forms = Forms {
     flags: "fnuvi",
     valued: "t",
     long: &[
@@ -724,10 +732,8 @@ const MV: Forms = Forms {
         long("target-directory", 't', true),
         optional("update", 'u'),
         long("verbose", 'v', false),
-        unserved("help"),
-        unserved("version"),
     ],
-    unserved: "",
+    unserved: "T",
     numbers: false,
     stops: false,
     attached: "",
@@ -1142,7 +1148,7 @@ enum Walked {
 }
 
 /// `--interactive[=WHEN]` stands for no short letter, so it reads as `W`.
-const RM: Forms = Forms {
+pub(super) const RM: Forms = Forms {
     flags: "dfirvIR",
     valued: "",
     long: &[
@@ -1154,8 +1160,6 @@ const RM: Forms = Forms {
         unserved("preserve-root"),
         long("recursive", 'r', false),
         long("verbose", 'v', false),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "",
     numbers: false,
@@ -1411,7 +1415,7 @@ fn walk<'a, 's: 'a>(
 }
 
 /// `-m MODE` is taken and its mode is not applied: a directory here has no mode bits.
-const MKDIR: Forms = Forms {
+pub(super) const MKDIR: Forms = Forms {
     flags: "pv",
     valued: "m",
     long: &[
@@ -1419,8 +1423,6 @@ const MKDIR: Forms = Forms {
         long("parents", 'p', false),
         long("verbose", 'v', false),
         unserved("context"),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "",
     numbers: false,
@@ -1498,7 +1500,7 @@ async fn file_ancestor(prog: &mut Prog<'_>, operand: &str) -> Result<Option<Stri
 }
 
 /// `-a`, `-m`, `-f` and `-h` are taken and change nothing here: a file here keeps one time.
-const TOUCH: Forms = Forms {
+pub(super) const TOUCH: Forms = Forms {
     flags: "acfhm",
     valued: "",
     long: &[
@@ -1507,10 +1509,8 @@ const TOUCH: Forms = Forms {
         unserved("date"),
         unserved("reference"),
         long("no-dereference", 'h', false),
-        unserved("help"),
-        unserved("version"),
     ],
-    unserved: "",
+    unserved: "drt",
     numbers: false,
     stops: false,
     attached: "",

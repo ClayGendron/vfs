@@ -195,8 +195,6 @@ fn each_unserved_option_is_refused_by_its_spelling() {
         "--reference=run",
         "--preserve-root",
         "--no-preserve-root",
-        "--help",
-        "--version",
     ] {
         let mut host = host();
         let outcome = run_on(&mut host, &format!("chmod {option} +x plain"));
