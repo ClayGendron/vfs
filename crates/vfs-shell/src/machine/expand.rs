@@ -2054,7 +2054,11 @@ fn join_display(base: &str, name: &str) -> String {
     }
 }
 
+/// `name` under `base`, with `.` and `..` resolved, since the host names no path through them.
 pub fn join_abs(base: &str, name: &str) -> String {
+    if name == "." || name == ".." {
+        return super::exec::normalize(&format!("{base}/{name}"));
+    }
     if base.ends_with('/') {
         format!("{base}{name}")
     } else {

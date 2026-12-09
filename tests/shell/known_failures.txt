@@ -13,7 +13,6 @@ conditionals/extended-patterns-work-inside-double-brackets
 filename-expansion/backslash-in-an-unquoted-variable-pattern
 filename-expansion/compgen-g-lists-matches
 filename-expansion/extglob-not-enabled-is-a-syntax-error
-filename-expansion/glob-after-a-dot-slash-prefix
 found/default-word-keeps-a-backslash-before-a-letter
 found/extglob-arm-expands-a-variable
 found/here-document-delimiter-from-an-expansion-is-literal
