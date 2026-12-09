@@ -10,6 +10,7 @@
 
 mod files;
 mod grep;
+mod man;
 mod modes;
 mod pure;
 pub mod sed;
@@ -22,10 +23,11 @@ use crate::machine::exec::{absolute, read_whole, sync_path, write_or_die};
 use crate::machine::files::FileReader;
 use crate::machine::shell::Fd;
 use crate::machine::{Ctx, Flow, HostError, Reply, Request, RequestKey, Shell, io};
+use crate::manuals;
 
 /// Every program name the library implements.
 pub const NAMES: &[&str] = &[
-    "basename", "cat", "chmod", "cp", "cut", "dirname", "env", "find", "grep", "head", "ls",
+    "basename", "cat", "chmod", "cp", "cut", "dirname", "env", "find", "grep", "head", "ls", "man",
     "mkdir", "mv", "nl", "printenv", "rm", "sed", "seq", "sort", "tail", "tee", "touch", "tr",
     "uniq", "wc", "which",
 ];
@@ -43,6 +45,9 @@ pub async fn run(
         sh,
         name: name.to_owned(),
     };
+    if let Some(status) = answered(&mut prog, &args).await? {
+        return Ok(Some(status));
+    }
     let status = match name {
         "cat" => text::cat(&mut prog, &args).await?,
         "head" => text::head(&mut prog, &args).await?,
@@ -70,6 +75,7 @@ pub async fn run(
         "printenv" => pure::printenv(&mut prog, &args).await?,
         "env" => pure::env(&mut prog, &args).await?,
         "which" => pure::which(&mut prog, &args).await?,
+        "man" => man::man(&mut prog, &args).await?,
         _ => return Ok(None),
     };
     Ok(Some(status))
@@ -359,6 +365,10 @@ pub struct Forms {
 }
 
 pub enum Misuse {
+    /// `--help` read as an option: the program prints its manual.
+    Help,
+    /// `--version` read as an option: the program prints the shell's version.
+    Version,
     Invalid(char),
     /// A message GNU follows with its `Try` line.
     Usage(String),
@@ -369,6 +379,8 @@ impl Misuse {
     /// The line GNU's program prints for this misuse, less its name.
     pub fn text(&self) -> String {
         match self {
+            Misuse::Help => "--help".to_owned(),
+            Misuse::Version => "--version".to_owned(),
             Misuse::Invalid(letter) => format!("invalid option -- '{letter}'"),
             Misuse::Usage(message) => message.clone(),
             Misuse::Unserved(form) => format!("option '{form}' is not supported"),
@@ -395,7 +407,12 @@ pub fn getopt(args: &[String], forms: &Forms) -> Result<Parsed, Misuse> {
                 None => (text, None),
             };
             let option = resolve(arg, name, forms.long)?;
-            // A later `--help` and `--version` for every program are answered here.
+            if inline.is_none() && std::ptr::eq(option, &ANSWERED[0]) {
+                return Err(Misuse::Help);
+            }
+            if inline.is_none() && std::ptr::eq(option, &ANSWERED[1]) {
+                return Err(Misuse::Version);
+            }
             let Some(letter) = option.letter else {
                 let given = inline.map(|value| format!("={value}")).unwrap_or_default();
                 return Err(Misuse::Unserved(format!("--{}{given}", option.name)));
@@ -462,11 +479,11 @@ pub fn getopt(args: &[String], forms: &Forms) -> Result<Parsed, Misuse> {
 /// prefix of names that stand for one served option is no ambiguity, and GNU's list of
 /// possibilities leaves out a name that stands for the same option as the first.
 pub fn resolve<'f>(arg: &str, name: &str, table: &'f [Long]) -> Result<&'f Long, Misuse> {
-    if let Some(exact) = table.iter().find(|option| option.name == name) {
+    let every = || table.iter().chain(ANSWERED.iter());
+    if let Some(exact) = every().find(|option| option.name == name) {
         return Ok(exact);
     }
-    let candidates: Vec<&Long> = table
-        .iter()
+    let candidates: Vec<&Long> = every()
         .filter(|option| option.name.starts_with(name))
         .collect();
     let Some((first, others)) = candidates.split_first() else {
@@ -486,9 +503,82 @@ pub fn resolve<'f>(arg: &str, name: &str, table: &'f [Long]) -> Result<&'f Long,
     )))
 }
 
+/// The two long forms every program reads: `--help` and `--version`, each taking no value.
+/// A `--help=x` is refused as an option that takes no argument.
+pub static ANSWERED: [Long; 2] = [
+    Long {
+        name: "help",
+        letter: Some('\u{0}'),
+        takes: false,
+        optional: false,
+    },
+    Long {
+        name: "version",
+        letter: Some('\u{1}'),
+        takes: false,
+        optional: false,
+    },
+];
+
+/// The option table the one reader reads `name`'s words by, or `None` for a name it does not
+/// read: `find` and `man` parse their own words.
+pub fn declared(name: &str) -> Option<&'static Forms> {
+    Some(match name {
+        "basename" => &pure::BASENAME,
+        "cat" => &text::CAT,
+        "chmod" => &modes::CHMOD,
+        "cp" => &files::CP,
+        "cut" => &text::CUT,
+        "dirname" => &pure::DIRNAME,
+        "env" => &pure::ENV,
+        "grep" => &grep::GREP,
+        "head" => &text::HEAD,
+        "ls" => &files::LS,
+        "mkdir" => &files::MKDIR,
+        "mv" => &files::MV,
+        "nl" => &pure::NL,
+        "printenv" => &pure::PRINTENV,
+        "rm" => &files::RM,
+        "sed" => &sed::SED,
+        "seq" => &pure::SEQ,
+        "sort" => &text::SORT,
+        "tail" => &text::TAIL,
+        "tee" => &text::TEE,
+        "touch" => &files::TOUCH,
+        "tr" => &text::TR,
+        "uniq" => &text::UNIQ,
+        "wc" => &text::WC,
+        "which" => &pure::WHICH,
+        _ => return None,
+    })
+}
+
+/// Answer `--help` or `--version` where the program's reader meets it, before the program
+/// reads an operand: its manual or the shell's version on standard output, and status 0.
+async fn answered(prog: &mut Prog<'_>, args: &[String]) -> Result<Option<i32>, Flow> {
+    let Some(forms) = declared(&prog.name) else {
+        return Ok(None);
+    };
+    match getopt(args, forms) {
+        Err(asked @ (Misuse::Help | Misuse::Version)) => Ok(Some(answer(prog, &asked).await?)),
+        _ => Ok(None),
+    }
+}
+
+/// Print the manual for `Help` or the version for anything else, and status 0.
+pub async fn answer(prog: &mut Prog<'_>, asked: &Misuse) -> Result<i32, Flow> {
+    let text = match asked {
+        Misuse::Help => manuals::manual_of(prog.sh, &prog.name).unwrap_or_default(),
+        _ => manuals::version(&prog.name),
+    };
+    prog.out(text.as_bytes()).await?;
+    Ok(0)
+}
+
 /// Print a misuse as GNU's program prints it, and its status.
 pub async fn misuse(prog: &mut Prog<'_>, forms: &Forms, misuse: Misuse) -> Result<i32, Flow> {
     match misuse {
+        Misuse::Help | Misuse::Version => answer(prog, &misuse).await,
         Misuse::Unserved(_) => {
             prog.err(&misuse.text()).await?;
             Ok(forms.status)

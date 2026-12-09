@@ -41,7 +41,7 @@ fn strip_newline(line: &[u8]) -> &[u8] {
 // ---------------------------------------------------------------------------
 
 /// `-u` is taken and changes nothing here.
-const CAT: Forms = Forms {
+pub(super) const CAT: Forms = Forms {
     flags: "AbeEnstTuv",
     valued: "",
     long: &[
@@ -52,8 +52,6 @@ const CAT: Forms = Forms {
         long("show-ends", 'E', false),
         long("show-tabs", 'T', false),
         long("show-all", 'A', false),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "",
     numbers: false,
@@ -209,7 +207,7 @@ fn parse_size(text: &str) -> Option<u64> {
     digits.parse::<u64>().ok()?.checked_mul(multiplier)
 }
 
-const HEAD: Forms = Forms {
+pub(super) const HEAD: Forms = Forms {
     flags: "qv",
     valued: "cn",
     long: &[
@@ -219,8 +217,6 @@ const HEAD: Forms = Forms {
         long("silent", 'q', false),
         long("verbose", 'v', false),
         unserved("zero-terminated"),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "",
     numbers: false,
@@ -230,7 +226,7 @@ const HEAD: Forms = Forms {
 };
 
 /// `-f`, `-F` and `--follow` are taken: a file here does not grow while it is read.
-const TAIL: Forms = Forms {
+pub(super) const TAIL: Forms = Forms {
     flags: "qvfF",
     valued: "cn",
     long: &[
@@ -246,8 +242,6 @@ const TAIL: Forms = Forms {
         long("verbose", 'v', false),
         unserved("zero-terminated"),
         unserved("debug"),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "",
     numbers: false,
@@ -546,7 +540,7 @@ fn count(bytes: &[u8]) -> Counts {
     counts
 }
 
-const WC: Forms = Forms {
+pub(super) const WC: Forms = Forms {
     flags: "lwcmL",
     valued: "",
     long: &[
@@ -558,8 +552,6 @@ const WC: Forms = Forms {
         long("max-line-length", 'L', false),
         long("words", 'w', false),
         unserved("total"),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "",
     numbers: false,
@@ -726,7 +718,7 @@ fn selected(ranges: &[(usize, Option<usize>)], position: usize) -> bool {
 
 /// `-n` is taken and changes nothing here. `--complement` and `--output-delimiter` have no
 /// short letter and read as `C` and `O`.
-const CUT: Forms = Forms {
+pub(super) const CUT: Forms = Forms {
     flags: "sn",
     valued: "bcdf",
     long: &[
@@ -740,8 +732,6 @@ const CUT: Forms = Forms {
         unserved("zero-terminated"),
         unserved("whitespace-delimited"),
         unserved("no-partial"),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "",
     numbers: false,
@@ -1145,7 +1135,7 @@ fn version_compare(a: &str, b: &str) -> Ordering {
 }
 
 /// `-S` and `-T` take their value and change nothing here.
-const SORT: Forms = Forms {
+pub(super) const SORT: Forms = Forms {
     flags: "nghrfbdVMuscCz",
     valued: "ktoST",
     long: &[
@@ -1177,8 +1167,6 @@ const SORT: Forms = Forms {
         long("unique", 'u', false),
         long("zero-terminated", 'z', false),
         unserved("parallel"),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "",
     numbers: false,
@@ -1361,7 +1349,7 @@ pub async fn sort(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
 // ---------------------------------------------------------------------------
 
 /// `--all-repeated` takes `-D`'s place; its METHOD is not served and is not read.
-const UNIQ: Forms = Forms {
+pub(super) const UNIQ: Forms = Forms {
     flags: "cdDui",
     valued: "fsw",
     long: &[
@@ -1375,8 +1363,6 @@ const UNIQ: Forms = Forms {
         long("skip-chars", 's', true),
         long("check-chars", 'w', true),
         unserved("zero-terminated"),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "",
     numbers: false,
@@ -1612,7 +1598,7 @@ fn tr_set(text: &str) -> Result<Vec<char>, String> {
 }
 
 /// GNU's `tr` ends its options at the first set.
-const TR: Forms = Forms {
+pub(super) const TR: Forms = Forms {
     flags: "cCdst",
     valued: "",
     long: &[
@@ -1620,8 +1606,6 @@ const TR: Forms = Forms {
         long("delete", 'd', false),
         long("squeeze-repeats", 's', false),
         long("truncate-set1", 't', false),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "",
     numbers: false,
@@ -1775,15 +1759,13 @@ pub async fn tr(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
 // ---------------------------------------------------------------------------
 
 /// `-i`, `-p` and `--output-error` are taken and change nothing here.
-const TEE: Forms = Forms {
+pub(super) const TEE: Forms = Forms {
     flags: "aip",
     valued: "",
     long: &[
         long("append", 'a', false),
         long("ignore-interrupts", 'i', false),
-        optional("output-error", 'p'),
-        unserved("help"),
-        unserved("version"),
+        unserved("output-error"),
     ],
     unserved: "",
     numbers: false,
