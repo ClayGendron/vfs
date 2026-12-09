@@ -1356,12 +1356,6 @@ fn special_var(sh: &Shell, name: &str) -> Option<String> {
     match name {
         "LINENO" => Some(sh.lineno.to_string()),
         "BASHPID" => Some(sh.bash_pid.to_string()),
-        "FUNCNAME" => {
-            if sh.frames.is_empty() {
-                return None;
-            }
-            sh.frames.last().map(|(name, _)| name.clone())
-        }
         "BASH_SUBSHELL" => Some(sh.subshell.to_string()),
         "SHELLOPTS" => Some(shellopts(sh)),
         "BASHOPTS" => Some(bashopts(sh)),

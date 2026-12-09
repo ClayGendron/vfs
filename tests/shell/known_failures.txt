@@ -71,10 +71,6 @@ found/extglob-arm-expands-a-variable
 found/here-document-delimited-by-end-of-input
 found/here-document-delimiter-from-an-expansion-is-literal
 functions/declare-capital-f-prints-only-the-name
-functions/funcname-array-is-the-call-stack
-functions/funcname-during-recursion
-functions/funcname-is-unset-at-top-level
-functions/funcname-names-the-current-function
 functions/local-dash-restores-shell-options
 here-documents/here-string-of-an-array-joins-with-spaces
 here-documents/heredoc-missing-its-delimiter-runs-to-end-of-input
@@ -84,9 +80,6 @@ options/xtrace-for-loop-and-if
 parameter-expansion/assign-default-to-readonly-fails
 parameter-expansion/assign-default-to-whole-array-fails
 parameter-expansion/negative-array-index-out-of-range
-parameters/bash-lineno-gives-the-call-line
-parameters/funcname-holds-the-call-stack
-parameters/funcname-in-recursion
 parameters/readonly-assignment-in-subshell-status
 parameters/temporary-assignment-persists-in-posix-mode
 parameters/underscore-is-the-last-argument

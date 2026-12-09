@@ -1196,6 +1196,7 @@ pub async fn call_function(
     args.next();
     let saved_positional = std::mem::replace(&mut sh.positional, args.collect());
     sh.frames.push((def.name.clone(), sh.lineno));
+    publish_call_stack(sh);
     sh.vars.scopes.push(vars::Scope::default());
     sh.function_depth = sh.function_depth.saturating_add(1);
     let saved_loop = std::mem::replace(&mut sh.loop_depth, 0);
@@ -1204,6 +1205,7 @@ pub async fn call_function(
     sh.function_depth = sh.function_depth.saturating_sub(1);
     sh.vars.scopes.pop();
     sh.frames.pop();
+    publish_call_stack(sh);
     sh.positional = saved_positional;
     match result {
         Ok(status) => Ok(status),
@@ -1213,6 +1215,30 @@ pub async fn call_function(
         }
         Err(Flow::Break(_) | Flow::Continue(_)) => Ok(0),
         Err(flow) => Err(flow),
+    }
+}
+
+/// `FUNCNAME` and `BASH_LINENO` as global arrays, innermost call first, unset at top level.
+fn publish_call_stack(sh: &mut Shell) {
+    if sh.frames.is_empty() {
+        sh.vars.global.remove("FUNCNAME");
+        sh.vars.global.remove("BASH_LINENO");
+        return;
+    }
+    let mut names = BTreeMap::new();
+    let mut lines = BTreeMap::new();
+    for (index, (name, line)) in (0_i64..).zip(sh.frames.iter().rev()) {
+        names.insert(index, name.clone());
+        lines.insert(index, line.to_string());
+    }
+    for (var, map) in [("FUNCNAME", names), ("BASH_LINENO", lines)] {
+        sh.vars.global.insert(
+            var.to_owned(),
+            Var {
+                value: Some(Value::Indexed(map)),
+                attrs: vars::INDEXED,
+            },
+        );
     }
 }
 
