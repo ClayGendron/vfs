@@ -109,3 +109,13 @@ kf-fix, K1: fixed. A command with no name, of redirections, assignments or an em
 kf-fix, K2: fixed. The value a `cdable_vars` name holds is taken as a directory name only: it is resolved against the working directory, no `CDPATH` and no `-` apply to it, and a failure names the operand as typed. The recorded case `builtin-cd/cdable-vars-value-is-a-directory-name-only` holds the three forms and was seen failing first.
 
 kf-fix, the `echo` under `nullglob`: not reproduced. `shopt -s nullglob; echo [zz]` prints the empty line bash prints; the recorded case `filename-expansion/nullglob-removes-every-argument-of-echo` passed on its first run and stays as a pin.
+
+text-fixes, T1: fixed. The field-skip loop of `uniq -f` stops once the rest of the line is empty, so its work is bounded by the line's length; `-s` and `-w` already stopped at the end of the line. The recorded case `uniq/skip-and-check-counts-must-be-numbers` now holds `-f` and `-s` with a count past 64 bits. The counted fuel test was not added: on the reference host a loop inside a library program draws on no budget, so a law could not end such a line; on the vfs host the module's fuel and the line's deadline end it. A step budget for library programs on the reference host is left as work of its own.
+
+text-fixes, T2: fixed. A count takes leading blanks and one `+`, as `xstrtoumax` reads it; anything after the digits is still refused. Recorded case `uniq/counts-take-a-plus-and-leading-blanks`, seen failing first.
+
+text-fixes, T3: fixed. Under `-c -t`, SET1 is complemented in byte order and then cut to the length of SET2. Recorded case `tr/complement-truncate-keeps-set1`, seen failing first.
+
+text-fixes, T4: not built. `tr -t` with a `[c*]` repeat in SET2 stays under the listed failure `programs/tr/repeat-construct-in-set2`.
+
+text-fixes, T5: fixed. `sort` refuses `-c` beside `-C` in any spelling, a second operand with a check, and two key kinds at once among `-g`, `-h`, `-M`, `-n` and `-d` or `-V`, each in GNU's words with status 2, on the global options and on each key's own. Recorded case `sort/incompatible-options-are-refused`; it was not run between its recording and the fix, so its red is the review's own run of the unfixed program.
