@@ -167,7 +167,11 @@ fn resolve<'f>(arg: &str, name: &str, table: &'f [Long]) -> Result<&'f Long, Mis
 }
 
 /// Print a misuse as GNU's program prints it, and its status.
-pub(super) async fn misuse(prog: &mut Prog<'_>, forms: &Forms, misuse: Misuse) -> Result<i32, Flow> {
+pub(super) async fn misuse(
+    prog: &mut Prog<'_>,
+    forms: &Forms,
+    misuse: Misuse,
+) -> Result<i32, Flow> {
     match misuse {
         Misuse::Invalid(letter) => {
             let message = format!("invalid option -- '{letter}'");

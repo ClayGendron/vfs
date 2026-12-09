@@ -200,7 +200,11 @@ pub async fn file(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             .await?;
         return Ok(USAGE);
     }
-    let width = operands.iter().map(|o| o.chars().count()).max().unwrap_or(0);
+    let width = operands
+        .iter()
+        .map(|o| o.chars().count())
+        .max()
+        .unwrap_or(0);
     for operand in &operands {
         let described = match prog.stat(operand).await? {
             None => format!("cannot open `{operand}' (No such file or directory)"),
@@ -320,11 +324,8 @@ pub async fn tree(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut directories = 0u64;
     let mut files = 0u64;
     for root in operands {
-        prog.out(format!("{root}").as_bytes()).await?;
-        if !matches!(
-            prog.stat(&root).await?,
-            Some((EntryKind::Directory, _, _))
-        ) {
+        prog.out(root.as_bytes()).await?;
+        if !matches!(prog.stat(&root).await?, Some((EntryKind::Directory, _, _))) {
             prog.out(b" [error opening dir]\n").await?;
             continue;
         }

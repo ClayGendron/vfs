@@ -61,9 +61,15 @@ fn rg_searches_the_tree_below_the_working_directory_without_a_heading() {
         stdout("rg -n TODO"),
         "src/lib.rs:2:// TODO later\nsrc/main.py:2:# TODO fix\n"
     );
-    assert_eq!(stdout("rg -n TODO ."), "./src/lib.rs:2:// TODO later\n./src/main.py:2:# TODO fix\n");
+    assert_eq!(
+        stdout("rg -n TODO ."),
+        "./src/lib.rs:2:// TODO later\n./src/main.py:2:# TODO fix\n"
+    );
     assert_eq!(stdout("rg -n TODO src/main.py"), "2:# TODO fix\n");
-    assert_eq!(stdout("rg -N TODO src"), "src/lib.rs:// TODO later\nsrc/main.py:# TODO fix\n");
+    assert_eq!(
+        stdout("rg -N TODO src"),
+        "src/lib.rs:// TODO later\nsrc/main.py:# TODO fix\n"
+    );
 }
 
 #[test]
@@ -92,7 +98,10 @@ fn rg_case_and_pattern_forms() {
 fn rg_lists_and_counts_by_file() {
     assert_eq!(stdout("rg -l TODO"), "src/lib.rs\nsrc/main.py\n");
     assert_eq!(stdout("rg -c TODO"), "src/lib.rs:1\nsrc/main.py:1\n");
-    assert_eq!(stdout("rg --files src"), "src/deep/x.py\nsrc/lib.rs\nsrc/main.py\n");
+    assert_eq!(
+        stdout("rg --files src"),
+        "src/deep/x.py\nsrc/lib.rs\nsrc/main.py\n"
+    );
     assert_eq!(
         stdout("rg --files"),
         "a.txt\nbin.dat\nsrc/deep/x.py\nsrc/lib.rs\nsrc/main.py\n"
@@ -103,15 +112,24 @@ fn rg_lists_and_counts_by_file() {
 fn rg_filters_by_glob_and_type_and_skips_hidden_files() {
     assert_eq!(stdout("rg -l -g '*.py' TODO"), "src/main.py\n");
     assert_eq!(stdout("rg -l --glob '!*.py' TODO"), "src/lib.rs\n");
-    assert_eq!(stdout("rg -l -t py -i todo"), "src/deep/x.py\nsrc/main.py\n");
+    assert_eq!(
+        stdout("rg -l -t py -i todo"),
+        "src/deep/x.py\nsrc/main.py\n"
+    );
     assert_eq!(stdout("rg -l -t rust TODO"), "src/lib.rs\n");
     assert_eq!(stdout("rg -l -T py TODO"), "src/lib.rs\n");
-    assert_eq!(stdout("rg -l -g '*.{rs,py}' TODO"), "src/lib.rs\nsrc/main.py\n");
+    assert_eq!(
+        stdout("rg -l -g '*.{rs,py}' TODO"),
+        "src/lib.rs\nsrc/main.py\n"
+    );
     assert_eq!(
         stdout("rg -l --hidden TODO"),
         ".hidden/h.txt\nsrc/lib.rs\nsrc/main.py\n"
     );
-    assert_eq!(stdout("rg -l --max-depth 1 -i todo src"), "src/lib.rs\nsrc/main.py\n");
+    assert_eq!(
+        stdout("rg -l --max-depth 1 -i todo src"),
+        "src/lib.rs\nsrc/main.py\n"
+    );
 }
 
 #[test]
@@ -124,7 +142,10 @@ fn rg_context_lines_use_a_dash_and_groups_a_separator() {
         stdout("rg -n -B 1 TODO src"),
         "src/lib.rs-1-fn main() {}\nsrc/lib.rs:2:// TODO later\n--\nsrc/main.py-1-import os\nsrc/main.py:2:# TODO fix\n"
     );
-    assert_eq!(stdout("rg -C 5 -n beta a.txt"), "1-alpha\n2:beta\n3:Alpha beta\n");
+    assert_eq!(
+        stdout("rg -C 5 -n beta a.txt"),
+        "1-alpha\n2:beta\n3:Alpha beta\n"
+    );
 }
 
 #[test]
@@ -145,9 +166,15 @@ fn rg_reports_errors_and_misuse_with_status_two() {
         "rg: ripgrep requires at least one pattern to execute a search\n"
     );
     let (_, stderr, status) = out("rg --bogus x");
-    assert_eq!((stderr.as_str(), status), ("rg: unrecognized flag --bogus\n", 2));
+    assert_eq!(
+        (stderr.as_str(), status),
+        ("rg: unrecognized flag --bogus\n", 2)
+    );
     let (_, stderr, status) = out("rg -P x");
-    assert_eq!((stderr.as_str(), status), ("rg: flag -P is not supported\n", 2));
+    assert_eq!(
+        (stderr.as_str(), status),
+        ("rg: flag -P is not supported\n", 2)
+    );
     let (stdout, _, status) = out("rg -q TODO");
     assert_eq!((stdout.as_str(), status), ("", 0));
 }
@@ -173,7 +200,10 @@ fn date_prints_the_host_clock_in_gnu_forms() {
     assert_eq!(stdout("date +%s"), "1700000000\n");
     assert_eq!(stdout("date '+%Y-%m-%d %H:%M:%S'"), "2023-11-14 22:13:20\n");
     assert_eq!(stdout("date +%F_%T"), "2023-11-14_22:13:20\n");
-    assert_eq!(stdout("date '+%a %b %e %j %Z %%'"), "Tue Nov 14 318 UTC %\n");
+    assert_eq!(
+        stdout("date '+%a %b %e %j %Z %%'"),
+        "Tue Nov 14 318 UTC %\n"
+    );
     assert_eq!(stdout("date -I"), "2023-11-14\n");
     assert_eq!(stdout("date -Iseconds"), "2023-11-14T22:13:20+00:00\n");
     assert_eq!(stdout("date -u +%Y%m%d"), "20231114\n");
@@ -318,7 +348,10 @@ fn xargs_runs_each_batch_as_a_command_word() {
         stdout("printf 'x y\\nz\\n' | xargs -I {} echo [{}]"),
         "[x y]\n[z]\n"
     );
-    assert_eq!(stdout("printf 'a b\\0c\\0' | xargs -0 -n 1 echo"), "a b\nc\n");
+    assert_eq!(
+        stdout("printf 'a b\\0c\\0' | xargs -0 -n 1 echo"),
+        "a b\nc\n"
+    );
     assert_eq!(stdout("printf 'a,b' | xargs -d , -n 1 echo"), "a\nb\n");
     assert_eq!(stdout("printf '' | xargs echo none"), "none\n");
     assert_eq!(stdout("printf '' | xargs -r echo none"), "");
@@ -329,18 +362,27 @@ fn xargs_runs_each_batch_as_a_command_word() {
 #[test]
 fn xargs_reports_a_failed_child_and_a_missing_command() {
     let (stdout, stderr, status) = out("echo a | xargs -t echo");
-    assert_eq!((stdout.as_str(), stderr.as_str(), status), ("a\n", "echo a\n", 0));
+    assert_eq!(
+        (stdout.as_str(), stderr.as_str(), status),
+        ("a\n", "echo a\n", 0)
+    );
     assert_eq!(out("echo a b | xargs -n 1 false").2, 123);
     let (_, stderr, status) = out("echo a | xargs nosuch");
     assert_eq!(status, 127);
-    assert_eq!(stderr, "xargs: failed to run command ‘nosuch’: No such file or directory\n");
+    assert_eq!(
+        stderr,
+        "xargs: failed to run command ‘nosuch’: No such file or directory\n"
+    );
     assert_eq!(out("f() { :; }; echo a | xargs f").2, 127);
 }
 
 #[test]
 fn env_runs_a_command_with_its_assignments() {
     assert_eq!(stdout("env X=1 printenv X"), "1\n");
-    assert_eq!(stdout("X=0; env X=2 Y=3 printenv X Y; echo $X"), "2\n3\n0\n");
+    assert_eq!(
+        stdout("X=0; env X=2 Y=3 printenv X Y; echo $X"),
+        "2\n3\n0\n"
+    );
     assert_eq!(stdout("env echo hi"), "hi\n");
     assert_eq!(stdout("env -- echo hi"), "hi\n");
     let (_, stderr, status) = out("env nosuch");
@@ -354,11 +396,17 @@ fn env_runs_a_command_with_its_assignments() {
 
 #[test]
 fn stat_prints_formats_from_the_hosts_stat() {
-    assert_eq!(stdout("stat -c '%n %s %F' a.txt src"), "a.txt 22 regular file\nsrc 4096 directory\n");
+    assert_eq!(
+        stdout("stat -c '%n %s %F' a.txt src"),
+        "a.txt 22 regular file\nsrc 4096 directory\n"
+    );
     assert_eq!(stdout("stat --format=%s a.txt"), "22\n");
     let (_, stderr, status) = out("stat nope");
     assert_eq!(status, 1);
-    assert_eq!(stderr, "stat: cannot statx 'nope': No such file or directory\n");
+    assert_eq!(
+        stderr,
+        "stat: cannot statx 'nope': No such file or directory\n"
+    );
     let text = stdout("stat a.txt");
     assert!(text.starts_with("  File: a.txt\n  Size: 22 "), "{text}");
 }
@@ -382,7 +430,10 @@ fn tree_draws_the_directory() {
         stdout("tree src"),
         "src\n├── deep\n│   └── x.py\n├── lib.rs\n└── main.py\n\n1 directory, 3 files\n"
     );
-    assert_eq!(stdout("tree -L 1 src"), "src\n├── deep\n├── lib.rs\n└── main.py\n\n1 directory, 2 files\n");
+    assert_eq!(
+        stdout("tree -L 1 src"),
+        "src\n├── deep\n├── lib.rs\n└── main.py\n\n1 directory, 2 files\n"
+    );
     assert_eq!(stdout("tree -d src"), "src\n└── deep\n\n1 directory\n");
     assert_eq!(stdout("tree --noreport src/deep"), "src/deep\n└── x.py\n");
 }

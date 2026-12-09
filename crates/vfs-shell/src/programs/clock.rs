@@ -24,6 +24,11 @@ use crate::machine::{Flow, Reply, Request};
 /// GNU's status for a misuse of either.
 const USAGE: i32 = 1;
 const SECONDS_A_DAY: i64 = 86_400;
+/// The furthest instant `date` prints, about 31 million years from 1970: its calendar arithmetic
+/// then fits an `i64` at every step.
+const LARGEST: i64 = 1_000_000_000_000_000;
+/// The furthest year a date string may name, for the same reason.
+const LARGEST_YEAR: i64 = 1_000_000_000;
 const DAYS: [&str; 7] = [
     "Sunday",
     "Monday",
@@ -76,7 +81,8 @@ pub async fn date(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
                 None => return invalid_iso(prog, inline.as_deref().unwrap_or_default()).await,
             },
             "-r" | "--reference" | "-s" | "--set" | "-f" | "--file" => {
-                prog.err(&format!("option '{name}' is not supported")).await?;
+                prog.err(&format!("option '{name}' is not supported"))
+                    .await?;
                 return Ok(USAGE);
             }
             _ if arg.starts_with("-d") && arg.len() > 2 => {
@@ -129,6 +135,10 @@ pub async fn date(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             }
         },
     };
+    if !(-LARGEST..=LARGEST).contains(&at) {
+        prog.err(&format!("time {at} is out of range")).await?;
+        return Ok(USAGE);
+    }
     let spelled = format.unwrap_or_else(|| "%a %b %e %H:%M:%S %Z %Y".to_owned());
     let mut text = strftime(&spelled, at);
     text.push('\n');
@@ -139,7 +149,8 @@ pub async fn date(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
 async fn invalid_iso(prog: &mut Prog<'_>, wanted: &str) -> Result<i32, Flow> {
     prog.err(&format!("invalid argument ‘{wanted}’ for ‘--iso-8601’"))
         .await?;
-    let text = "Valid arguments are:\n  - ‘hours’\n  - ‘minutes’\n  - ‘date’\n  - ‘seconds’\n  - ‘ns’\n";
+    let text =
+        "Valid arguments are:\n  - ‘hours’\n  - ‘minutes’\n  - ‘date’\n  - ‘seconds’\n  - ‘ns’\n";
     prog.sh.error_text(text).await?;
     let hint = format!("Try '{} --help' for more information.\n", prog.name);
     prog.sh.error_text(&hint).await?;
@@ -194,6 +205,8 @@ pub fn parse_date(text: &str, now: i64) -> Option<i64> {
 }
 
 /// `YYYY-MM-DD`, then perhaps `HH:MM[:SS]` after a space or a `T`, then perhaps `Z`.
+// Every field is bounded before it is used: the year by `LARGEST_YEAR`, the rest by the calendar.
+#[allow(clippy::arithmetic_side_effects)]
 fn calendar(text: &str) -> Option<i64> {
     let text = text.strip_suffix('Z').unwrap_or(text);
     let (day, time) = match text.split_once(['T', ' ']) {
@@ -204,7 +217,11 @@ fn calendar(text: &str) -> Option<i64> {
     let year: i64 = parts.next()?.parse().ok()?;
     let month: i64 = parts.next()?.parse().ok()?;
     let date: i64 = parts.next()?.parse().ok()?;
-    if parts.next().is_some() || !(1..=12).contains(&month) || date < 1 {
+    if parts.next().is_some()
+        || !(1..=12).contains(&month)
+        || date < 1
+        || !(-LARGEST_YEAR..=LARGEST_YEAR).contains(&year)
+    {
         return None;
     }
     if date > days_in_month(year, month) {
@@ -259,7 +276,9 @@ fn relative(lower: &str, now: i64) -> Option<i64> {
     any.then_some(at)
 }
 
-/// `at` printed by a `strftime` format, in UTC.
+/// `at` printed by a `strftime` format, in UTC; `at` is within `LARGEST`.
+// Calendar arithmetic on an instant within `LARGEST`: every intermediate fits an i64 by far.
+#[allow(clippy::arithmetic_side_effects)]
 pub fn strftime(format: &str, at: i64) -> String {
     let days = at.div_euclid(SECONDS_A_DAY);
     let second_of_day = at.rem_euclid(SECONDS_A_DAY);
@@ -330,7 +349,9 @@ pub fn strftime(format: &str, at: i64) -> String {
     out
 }
 
-/// Days since 1970-01-01 of a date of the proleptic Gregorian calendar.
+/// Days since 1970-01-01 of a date of the proleptic Gregorian calendar, its year within
+/// `LARGEST_YEAR`.
+#[allow(clippy::arithmetic_side_effects)]
 fn days_from_civil(year: i64, month: i64, date: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
@@ -341,7 +362,8 @@ fn days_from_civil(year: i64, month: i64, date: i64) -> i64 {
     era * 146_097 + day_of_era - 719_468
 }
 
-/// The date of a count of days since 1970-01-01.
+/// The date of a count of days since 1970-01-01, within `LARGEST` seconds of it.
+#[allow(clippy::arithmetic_side_effects)]
 fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let shifted = days + 719_468;
     let era = shifted.div_euclid(146_097);
@@ -381,7 +403,10 @@ pub async fn sleep(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     }
     for operand in operands {
         let Some(each) = interval(operand) else {
-            if operand.starts_with('-') && operand.len() > 1 && interval(operand.get(1..).unwrap_or_default()).is_none() {
+            if operand.starts_with('-')
+                && operand.len() > 1
+                && interval(operand.get(1..).unwrap_or_default()).is_none()
+            {
                 let letter = operand.chars().nth(1).unwrap_or('-');
                 return usage(prog, &format!("invalid option -- '{letter}'"), USAGE).await;
             }
@@ -462,7 +487,10 @@ mod tests {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(-1), (1969, 12, 31));
         assert_eq!(civil_from_days(days_from_civil(2000, 2, 29)), (2000, 2, 29));
-        assert_eq!(strftime("%F %T %j %u", 951_782_400), "2000-02-29 00:00:00 060 2");
+        assert_eq!(
+            strftime("%F %T %j %u", 951_782_400),
+            "2000-02-29 00:00:00 060 2"
+        );
         assert_eq!(parse_date("2024-02-30", 0), None);
         assert_eq!(parse_date("3 hours", 0), Some(10_800));
         assert_eq!(interval("1.5m"), Some(90_000));

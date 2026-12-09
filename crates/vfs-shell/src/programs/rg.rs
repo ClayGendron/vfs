@@ -245,7 +245,8 @@ pub async fn rg(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             },
             't' | 'T' => {
                 let Some((_, list)) = TYPES.iter().find(|(name, _)| *name == value) else {
-                    prog.err(&format!("unrecognized file type: {value}")).await?;
+                    prog.err(&format!("unrecognized file type: {value}"))
+                        .await?;
                     return Ok(TROUBLE);
                 };
                 let compiled = list.iter().map(|glob| compile(glob));
@@ -289,7 +290,11 @@ pub async fn rg(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         match prog.stat(operand).await? {
             Some((EntryKind::Directory, _, _)) => {
                 walked = true;
-                let shown = if explicit { operand.clone() } else { String::new() };
+                let shown = if explicit {
+                    operand.clone()
+                } else {
+                    String::new()
+                };
                 walk(prog, &options, &filter, operand, &shown, &mut targets).await?;
             }
             Some(_) => targets.push(Target {
@@ -367,7 +372,14 @@ pub async fn rg(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             }
             continue;
         }
-        let text = render(&options, &target, show_name, &found, binary, &mut printed_group);
+        let text = render(
+            &options,
+            &target,
+            show_name,
+            &found,
+            binary,
+            &mut printed_group,
+        );
         prog.out(text.as_bytes()).await?;
     }
     if status_error && !(options.quiet && any) {
@@ -487,7 +499,10 @@ fn matched(patterns: &[Pattern], relative: &str) -> bool {
 /// The patterns one `-g` glob stands for: each `{a,b}` alternative, and a leading `**/` as none.
 fn globs(glob: &str) -> Vec<Pattern> {
     let mut spelled = vec![glob.to_owned()];
-    while let Some(index) = spelled.iter().position(|g| g.contains('{') && g.contains('}')) {
+    while let Some(index) = spelled
+        .iter()
+        .position(|g| g.contains('{') && g.contains('}'))
+    {
         let text = spelled.remove(index);
         let (Some(open), Some(close)) = (text.find('{'), text.find('}')) else {
             spelled.push(text);
@@ -685,8 +700,8 @@ fn matches_of(
             at.and_then(|i| chars.get(i))
                 .is_some_and(|c| c.is_alphanumeric() || *c == '_')
         };
-        let accept = !options.word
-            || (end > start && !word(start.checked_sub(1)) && !word(Some(end)));
+        let accept =
+            !options.word || (end > start && !word(start.checked_sub(1)) && !word(Some(end)));
         if accept && end > start || accept && !options.only {
             found.push((start, end));
         }

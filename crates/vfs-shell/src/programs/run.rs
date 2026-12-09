@@ -235,7 +235,9 @@ pub async fn xargs(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Resul
     let mut status = 0;
     for words in batches {
         if verbose {
-            prog.sh.error_text(&format!("{}\n", words.join(" "))).await?;
+            prog.sh
+                .error_text(&format!("{}\n", words.join(" ")))
+                .await?;
         }
         let name = words.first().cloned().unwrap_or_default();
         match children::run(ctx, prog.sh, words, Some(Fd::Null), &[]).await? {
@@ -254,7 +256,14 @@ pub async fn xargs(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Resul
             }
             Child::Ran(_) => status = CHILD_FAILED,
         }
-        if prog.sh.hub.borrow().bounds.iter().any(|(_, reached)| *reached) {
+        if prog
+            .sh
+            .hub
+            .borrow()
+            .bounds
+            .iter()
+            .any(|(_, reached)| *reached)
+        {
             break;
         }
     }
@@ -282,10 +291,7 @@ fn delimiter(text: &str) -> Option<u8> {
 fn items(input: &[u8], split: Split, lines: bool) -> Result<Vec<String>, &'static str> {
     let text = String::from_utf8_lossy(input);
     if let Split::Delimiter(byte) = split {
-        let mut items: Vec<String> = text
-            .split(char::from(byte))
-            .map(str::to_owned)
-            .collect();
+        let mut items: Vec<String> = text.split(char::from(byte)).map(str::to_owned).collect();
         if items.last().is_some_and(String::is_empty) {
             items.pop();
         }
@@ -434,10 +440,7 @@ pub async fn env(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Result<
         && first == "--"
     {
         rest = tail;
-    } else if rest
-        .first()
-        .is_some_and(|first| first.starts_with('-'))
-    {
+    } else if rest.first().is_some_and(|first| first.starts_with('-')) {
         return pure::env(prog, args).await;
     }
     let mut exports: Vec<(String, String)> = Vec::new();

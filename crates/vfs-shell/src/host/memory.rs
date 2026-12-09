@@ -549,7 +549,11 @@ impl MemoryHost {
                     let moved = i64::try_from(self.waited / 1000).unwrap_or(i64::MAX);
                     Ok(Reply::Text(FIXED_TIME.saturating_add(moved).to_string()))
                 }
-                "user" => self.user.clone().map(Reply::Text).ok_or(HostError::Unsupported),
+                "user" => self
+                    .user
+                    .clone()
+                    .map(Reply::Text)
+                    .ok_or(HostError::Unsupported),
                 "random" => {
                     self.random = self
                         .random
