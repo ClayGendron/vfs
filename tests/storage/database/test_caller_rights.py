@@ -19,8 +19,9 @@ from tests.support.database_helpers import begin_as_writer
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import recorded
 from vfs.authority import Authority, Principal
-from vfs.models import Entry
+from vfs.models import Entry, EntryRow
 from vfs.paths import Path
+from vfs.storage.backends.database.caller_rights import Stamping
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.labels import mark_relabel
 from vfs.storage.backends.database.revision import bump_revision
@@ -29,7 +30,6 @@ from vfs.storage.backends.memory import InMemoryStorage
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-    from vfs.models import EntryRow
     from vfs.results import Rows
     from vfs.storage.backends.database import DatabaseStorage
     from vfs.storage.grants import GrantLevel
@@ -318,3 +318,14 @@ async def test_the_range_settings_run_for_a_partial_view_only_whether_or_not_the
             ("system", False): 0,
             ("system", True): 0,
         }
+
+
+def test_a_row_the_stamping_view_never_judged_shows_no_w() -> None:
+    # Every file under a stamping view is judged as it is read; one that was not shows neither right.
+    view = object.__new__(Stamping)
+    view._judged = {}
+    file = view.stamp(EntryRow(path=Path("/f"), kind="file"))
+    directory = view.stamp(EntryRow(path=Path("/d"), kind="directory"))
+    assert (file.can_read, file.can_write) == (False, False)
+    assert (directory.can_read, directory.can_write) == (True, False)
+    assert {"can_read", "can_write"} <= file.populated

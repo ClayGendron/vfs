@@ -39,6 +39,9 @@ pub const STUB: &str = "";
 /// are; each is held like any other once it is a name of the library.
 pub const PENDING: &[&str] = &[];
 
+/// Short names a host may mount for a program, each printing that program's manual.
+pub const SPELLINGS: &[(&str, &str)] = &[("trav", "traverse")];
+
 /// Which heading of `help`'s listing a group's names fall under.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -154,7 +157,11 @@ pub fn manual_of(sh: &Shell, name: &str) -> Option<String> {
         || is_keyword(name)
         || names_of(Kind::Keywords).any(|word| word == name)
         || names_of(Kind::Refused).any(|word| word == name);
-    known.then(|| entry(name)).flatten().map(printed)
+    let spelled = SPELLINGS
+        .iter()
+        .find(|(short, _)| *short == name)
+        .map_or(name, |(_, program)| program);
+    known.then(|| entry(spelled)).flatten().map(printed)
 }
 
 /// The text an entry prints: its own, or for a stub one line and the lines of `--help`

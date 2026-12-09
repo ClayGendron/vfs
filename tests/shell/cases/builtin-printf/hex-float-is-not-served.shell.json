@@ -1,0 +1,5 @@
+{
+  "status": 0,
+  "stdout": "status=1\nstatus=1\nstatus=1\nstatus=1\nstatus=1\nstatus=1\nstatus=1\nstatus=1\nstatus=1\n",
+  "stderr": "bash: line 5: printf: `a': invalid format character\nbash: line 5: printf: `a': invalid format character\nbash: line 5: printf: `a': invalid format character\nbash: line 5: printf: `a': invalid format character\nbash: line 5: printf: `a': invalid format character\nbash: line 5: printf: `a': invalid format character\nbash: line 5: printf: `a': invalid format character\nbash: line 5: printf: `a': invalid format character\nbash: line 7: printf: `A': invalid format character\n"
+}

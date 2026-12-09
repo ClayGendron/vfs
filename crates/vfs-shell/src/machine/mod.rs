@@ -207,14 +207,18 @@ pub enum Request {
         path: String,
         recursive: bool,
     },
+    /// `replace` is set only where the program saw a file at `to` and its options accepted
+    /// replacing it; an unmarked transfer onto a file is refused `Exists`.
     Copy {
         from: String,
         to: String,
         recursive: bool,
+        replace: bool,
     },
     Move {
         from: String,
         to: String,
+        replace: bool,
     },
     /// Set or clear a file's executable bit. A directory answers `Done` and changes nothing.
     Chmod {

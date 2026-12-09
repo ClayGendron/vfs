@@ -152,6 +152,9 @@ pub async fn run(
         "mapfile" | "readarray" => mapfile(ctx, sh, name, &rest).await,
         "cd" => cd(sh, &rest).await,
         "pwd" => {
+            if options(sh, name, &PWD_OPTIONS, &rest).await?.is_none() {
+                return Ok(2);
+            }
             let cwd = sh.cwd.clone();
             out(sh, &format!("{cwd}\n")).await?;
             Ok(0)
@@ -219,25 +222,6 @@ pub async fn run(
             Err(Flow::Exit(status & 0xff))
         }
         "break" | "continue" => {
-            let count = match rest.first() {
-                Some(text) => match text.parse::<i64>() {
-                    Ok(n) if n >= 1 => u32::try_from(n).unwrap_or(u32::MAX),
-                    // Bash says the count is out of range, and leaves the loop as `break 1` would.
-                    Ok(_) => {
-                        err(sh, name, &format!("{text}: loop count out of range")).await?;
-                        if sh.loop_depth == 0 {
-                            return Ok(1);
-                        }
-                        sh.break_status = Some(1);
-                        return Err(Flow::Break(1));
-                    }
-                    Err(_) => {
-                        err(sh, name, &format!("{text}: numeric argument required")).await?;
-                        return Err(Flow::Exit(128));
-                    }
-                },
-                None => 1,
-            };
             if sh.loop_depth == 0 {
                 err(
                     sh,
@@ -247,6 +231,22 @@ pub async fn run(
                 .await?;
                 return Ok(0);
             }
+            let count = match rest.first() {
+                Some(text) => match text.parse::<i64>() {
+                    Ok(n) if n >= 1 => u32::try_from(n).unwrap_or(u32::MAX),
+                    // Bash says the count is out of range, and leaves the loop as `break 1` would.
+                    Ok(_) => {
+                        err(sh, name, &format!("{text}: loop count out of range")).await?;
+                        sh.break_status = Some(1);
+                        return Err(Flow::Break(1));
+                    }
+                    Err(_) => {
+                        err(sh, name, &format!("{text}: numeric argument required")).await?;
+                        return Err(Flow::Exit(2));
+                    }
+                },
+                None => 1,
+            };
             let count = count.min(sh.loop_depth);
             Err(if name == "break" {
                 Flow::Break(count)
@@ -266,6 +266,9 @@ pub async fn run(
         "type" => type_builtin(sh, &rest).await,
         "command" => command(ctx, sh, &rest).await,
         "builtin" => {
+            let Some((_, rest)) = options(sh, name, &BUILTIN_OPTIONS, &rest).await? else {
+                return Ok(2);
+            };
             let Some(target) = rest.first().cloned() else {
                 return Ok(0);
             };
@@ -285,14 +288,18 @@ pub async fn run(
             err(sh, "kill", "signals are not supported").await?;
             Ok(1)
         }
-        "hash" => Ok(0),
-        "umask" => {
-            if rest.is_empty() {
-                out(sh, "0022\n").await?;
-            }
-            Ok(0)
-        }
+        "hash" => Ok(
+            if options(sh, name, &HASH_OPTIONS, &rest).await?.is_some() {
+                0
+            } else {
+                2
+            },
+        ),
+        "umask" => umask(sh, &rest).await,
         "times" => {
+            if options(sh, name, &TIMES_OPTIONS, &rest).await?.is_none() {
+                return Ok(2);
+            }
             out(sh, "0m0.000s 0m0.000s\n0m0.000s 0m0.000s\n").await?;
             Ok(0)
         }
@@ -302,65 +309,32 @@ pub async fn run(
             match depth {
                 None => match frames.last() {
                     Some((_, line)) => {
-                        out(sh, &format!("{line} NULL\n")).await?;
+                        // A call from the top level has no file name, as bash's has none.
+                        let file = if frames.len() > 1 { "bash" } else { "NULL" };
+                        out(sh, &format!("{line} {file}\n")).await?;
                         Ok(0)
                     }
                     None => Ok(1),
                 },
                 Some(n) => {
                     let index = frames.len().checked_sub(n.saturating_add(1));
-                    match index.and_then(|i| frames.get(i)) {
-                        Some((_, line)) => {
-                            let caller = index
-                                .and_then(|i| i.checked_sub(1))
-                                .and_then(|i| frames.get(i))
-                                .map_or("main".to_owned(), |(name, _)| name.clone());
+                    let caller = index
+                        .and_then(|i| i.checked_sub(1))
+                        .and_then(|i| frames.get(i));
+                    // A frame called from the top level is not answered, as bash's `-c` has none.
+                    match (index.and_then(|i| frames.get(i)), caller) {
+                        (Some((_, line)), Some((caller, _))) => {
                             out(sh, &format!("{line} {caller} bash\n")).await?;
                             Ok(0)
                         }
-                        None => Ok(1),
+                        _ => Ok(1),
                     }
                 }
             }
         }
-        "dirs" => {
-            let mut stack = vec![tilde(sh, &sh.cwd.clone())];
-            for dir in sh.dir_stack.clone().iter().rev() {
-                stack.push(tilde(sh, dir));
-            }
-            out(sh, &format!("{}\n", stack.join(" "))).await?;
-            Ok(0)
-        }
-        "pushd" => {
-            let Some(target) = rest.first().cloned() else {
-                err(sh, "pushd", "no other directory").await?;
-                return Ok(1);
-            };
-            let previous = sh.cwd.clone();
-            let status = cd(sh, &[target]).await?;
-            if status == 0 {
-                sh.dir_stack.push(previous);
-                let mut stack = vec![tilde(sh, &sh.cwd.clone())];
-                for dir in sh.dir_stack.clone().iter().rev() {
-                    stack.push(tilde(sh, dir));
-                }
-                out(sh, &format!("{}\n", stack.join(" "))).await?;
-            }
-            Ok(status)
-        }
-        "popd" => {
-            let Some(target) = sh.dir_stack.pop() else {
-                err(sh, "popd", "directory stack empty").await?;
-                return Ok(1);
-            };
-            let status = cd(sh, &[target]).await?;
-            let mut stack = vec![tilde(sh, &sh.cwd.clone())];
-            for dir in sh.dir_stack.clone().iter().rev() {
-                stack.push(tilde(sh, dir));
-            }
-            out(sh, &format!("{}\n", stack.join(" "))).await?;
-            Ok(status)
-        }
+        "dirs" => dirs(sh, &rest).await,
+        "pushd" => pushd(sh, &rest).await,
+        "popd" => popd(sh, &rest).await,
         "enable" | "bind" | "complete" | "compgen" | "compopt" | "history" | "fc" | "ulimit"
         | "logout" => {
             err(sh, name, "not supported in this shell").await?;
@@ -375,6 +349,110 @@ pub async fn run(
             Err(Flow::Exit(2))
         }
     }
+}
+
+/// `umask [-p] [-S] [MODE]`: set the shell's mask from an octal or symbolic MODE, or print it.
+/// The mask is the shell's own: the file system gives each file its mode.
+async fn umask(sh: &mut Shell, args: &[String]) -> Status {
+    let Some((flags, operands)) = options(sh, "umask", &UMASK_OPTIONS, args).await? else {
+        return Ok(2);
+    };
+    let Some(mode) = operands.first() else {
+        let mask = sh.umask;
+        let symbolic = flags.iter().any(|f| f == "-S");
+        let shown = if symbolic {
+            let perm = !mask & 0o777;
+            let class = |shift: u32| {
+                let bits = (perm >> shift) & 0o7;
+                [(4, 'r'), (2, 'w'), (1, 'x')]
+                    .iter()
+                    .filter(|(bit, _)| bits & bit != 0)
+                    .map(|(_, c)| *c)
+                    .collect::<String>()
+            };
+            format!("u={},g={},o={}", class(6), class(3), class(0))
+        } else {
+            format!("{mask:04o}")
+        };
+        let text = match (flags.iter().any(|f| f == "-p"), symbolic) {
+            (true, true) => format!("umask -S {shown}\n"),
+            (true, false) => format!("umask {shown}\n"),
+            _ => format!("{shown}\n"),
+        };
+        out(sh, &text).await?;
+        return Ok(0);
+    };
+    let parsed = if mode.starts_with(|c: char| c.is_ascii_digit()) {
+        u32::from_str_radix(mode, 8)
+            .ok()
+            .filter(|m| *m <= 0o7777)
+            .map(|m| m & 0o777)
+            .ok_or_else(|| format!("{mode}: octal number out of range"))
+    } else {
+        symbolic_mask(sh.umask, mode)
+    };
+    match parsed {
+        Ok(mask) => {
+            sh.umask = mask;
+            Ok(0)
+        }
+        Err(message) => {
+            err(sh, "umask", &message).await?;
+            Ok(1)
+        }
+    }
+}
+
+/// Apply a symbolic MODE such as `u=rwx,g-w` to the permissions a mask leaves, and give the
+/// mask back; an unknown character is named in bash's words.
+fn symbolic_mask(mask: u32, mode: &str) -> Result<u32, String> {
+    let mut perm = !mask & 0o777;
+    for clause in mode.split(',') {
+        let mut chars = clause.chars().peekable();
+        let mut who = 0u32;
+        while let Some(c) = chars.peek().copied() {
+            let bits = match c {
+                'u' => 0o700,
+                'g' => 0o070,
+                'o' => 0o007,
+                'a' => 0o777,
+                _ => break,
+            };
+            who |= bits;
+            chars.next();
+        }
+        if who == 0 {
+            who = 0o777;
+        }
+        let mut applied = false;
+        while let Some(op) = chars.next() {
+            if !matches!(op, '+' | '-' | '=') {
+                return Err(format!("`{op}': invalid symbolic mode operator"));
+            }
+            let mut bits = 0u32;
+            while let Some(c) = chars.peek().copied() {
+                bits |= match c {
+                    'r' => 0o444,
+                    'w' => 0o222,
+                    'x' => 0o111,
+                    '+' | '-' | '=' => break,
+                    other => return Err(format!("`{other}': invalid symbolic mode character")),
+                };
+                chars.next();
+            }
+            let bits = bits & who;
+            perm = match op {
+                '+' => perm | bits,
+                '-' => perm & !bits,
+                _ => (perm & !who) | bits,
+            };
+            applied = true;
+        }
+        if !applied {
+            return Err("`': invalid symbolic mode operator".to_owned());
+        }
+    }
+    Ok(!perm & 0o777)
 }
 
 /// `help [-dms] [NAME]...`: the manual of each NAME, or with no NAME the names that have one.
@@ -814,7 +892,7 @@ async fn read(sh: &mut Shell, args: &[String]) -> Status {
                 };
                 match flag {
                     'r' => raw = true,
-                    's' | 'e' => {}
+                    's' | 'e' | 'E' => {}
                     'a' => {
                         array = value();
                         break;
@@ -1042,7 +1120,344 @@ async fn err_usage(sh: &mut Shell, name: &str, usage: &str) -> Result<(), Flow> 
     Ok(())
 }
 
+/// The options a builtin of bash reads: its letters, those of them that take a value, and
+/// bash's usage line for it after the builtin's name.
+struct OptionTable {
+    letters: &'static str,
+    valued: &'static str,
+    usage: &'static str,
+}
+
+const PWD_OPTIONS: OptionTable = OptionTable {
+    letters: "LP",
+    valued: "",
+    usage: "[-LP]",
+};
+const CD_OPTIONS: OptionTable = OptionTable {
+    letters: "LPe",
+    valued: "",
+    usage: "[-L|[-P [-e]]] [-@] [dir]",
+};
+const UNSET_OPTIONS: OptionTable = OptionTable {
+    letters: "fvn",
+    valued: "",
+    usage: "[-f] [-v] [-n] [name ...]",
+};
+const GETOPTS_OPTIONS: OptionTable = OptionTable {
+    letters: "",
+    valued: "",
+    usage: "optstring name [arg ...]",
+};
+const TIMES_OPTIONS: OptionTable = OptionTable {
+    letters: "",
+    valued: "",
+    usage: "",
+};
+const HASH_OPTIONS: OptionTable = OptionTable {
+    letters: "dlrt",
+    valued: "p",
+    usage: "[-lr] [-p pathname] [-dt] [name ...]",
+};
+const WAIT_OPTIONS: OptionTable = OptionTable {
+    letters: "nf",
+    valued: "p",
+    usage: "[-fn] [-p var] [id ...]",
+};
+const COMMAND_OPTIONS: OptionTable = OptionTable {
+    letters: "pvV",
+    valued: "",
+    usage: "[-pVv] command [arg ...]",
+};
+const BUILTIN_OPTIONS: OptionTable = OptionTable {
+    letters: "",
+    valued: "",
+    usage: "[shell-builtin [arg ...]]",
+};
+const MAPFILE_OPTIONS: OptionTable = OptionTable {
+    letters: "t",
+    valued: "dnOsuCc",
+    usage: "[-d delim] [-n count] [-O origin] [-s count] [-t] [-u fd] [-C callback] [-c quantum] [array]",
+};
+const UMASK_OPTIONS: OptionTable = OptionTable {
+    letters: "pS",
+    valued: "",
+    usage: "[-p] [-S] [mode]",
+};
+const SHOPT_OPTIONS: OptionTable = OptionTable {
+    letters: "pqsuo",
+    valued: "",
+    usage: "[-pqsu] [-o] [optname ...]",
+};
+
+// ---------------------------------------------------------------------------
+// The directory stack
+// ---------------------------------------------------------------------------
+
+/// The directory stack as bash numbers it: the working directory, then the saved ones.
+fn stack_of(sh: &Shell) -> Vec<String> {
+    let mut stack = vec![sh.cwd.clone()];
+    stack.extend(sh.dir_stack.iter().rev().cloned());
+    stack
+}
+
+/// Keep every entry of `stack` but the first, which is the working directory.
+fn keep_stack(sh: &mut Shell, stack: &[String]) {
+    sh.dir_stack = stack.iter().skip(1).rev().cloned().collect();
+}
+
+/// The entry `+N` counts from the left and `-N` from the right, or `None` for another word;
+/// `Some(None)` is an index past the stack.
+fn stack_index(word: &str, len: usize) -> Option<Option<usize>> {
+    let (sign, digits) = (word.get(..1)?, word.get(1..)?);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n = digits.parse::<usize>().ok().filter(|n| *n < len);
+    Some(match sign {
+        "+" => n,
+        "-" => n.and_then(|n| len.checked_sub(n)?.checked_sub(1)),
+        _ => return None,
+    })
+}
+
+async fn print_stack(sh: &mut Shell) -> Result<(), Flow> {
+    let shown: Vec<String> = stack_of(sh).iter().map(|d| tilde(sh, d)).collect();
+    out(sh, &format!("{}\n", shown.join(" "))).await
+}
+
+async fn stack_range(sh: &mut Shell, name: &str, word: &str) -> Status {
+    err(
+        sh,
+        name,
+        &format!("{word}: directory stack index out of range"),
+    )
+    .await?;
+    Ok(1)
+}
+
+/// `dirs [-clpv] [+N | -N]`: print the stack, one entry of it, or clear it.
+async fn dirs(sh: &mut Shell, args: &[String]) -> Status {
+    if refuses_number(
+        sh,
+        "dirs",
+        args,
+        &["-c", "-l", "-p", "-v"],
+        "[-clpv] [+N] [-N]",
+    )
+    .await?
+    {
+        return Ok(2);
+    }
+    let has = |flag: &str| args.iter().any(|a| a == flag);
+    if has("-c") {
+        sh.dir_stack.clear();
+        return Ok(0);
+    }
+    let stack = stack_of(sh);
+    let long = has("-l");
+    let show = |sh: &Shell, dir: &String| if long { dir.clone() } else { tilde(sh, dir) };
+    if let Some(word) = args.iter().find(|a| stack_index(a, usize::MAX).is_some()) {
+        let Some(entry) = stack_index(word, stack.len())
+            .flatten()
+            .and_then(|i| stack.get(i))
+        else {
+            return stack_range(sh, "dirs", word.trim_start_matches('+')).await;
+        };
+        let text = format!("{}\n", show(sh, entry));
+        out(sh, &text).await?;
+        return Ok(0);
+    }
+    let shown: Vec<String> = stack.iter().map(|d| show(sh, d)).collect();
+    let text = if has("-v") {
+        (0..)
+            .zip(&shown)
+            .map(|(i, d): (usize, _)| format!("{i:2}  {d}\n"))
+            .collect()
+    } else if has("-p") {
+        shown.iter().map(|d| format!("{d}\n")).collect()
+    } else {
+        format!("{}\n", shown.join(" "))
+    };
+    out(sh, &text).await?;
+    Ok(0)
+}
+
+/// `pushd [-n] [DIR | +N | -N]`: save the working directory and change to DIR, rotate the
+/// stack to its N-th entry, or with no word swap the first two entries.
+async fn pushd(sh: &mut Shell, args: &[String]) -> Status {
+    let first = args.get(..1).unwrap_or_default();
+    if refuses_number(sh, "pushd", first, &["-n"], "[-n] [+N | -N | dir]").await? {
+        return Ok(2);
+    }
+    let no_cd = first.iter().any(|a| a == "-n");
+    let word = args.get(usize::from(no_cd)).cloned();
+    let mut stack = stack_of(sh);
+    let index = match &word {
+        Some(word) => match stack_index(word, stack.len()) {
+            Some(Some(index)) => Some(index),
+            Some(None) => return stack_range(sh, "pushd", word).await,
+            None => None,
+        },
+        None if stack.len() < 2 => {
+            err(sh, "pushd", "no other directory").await?;
+            return Ok(1);
+        }
+        None => {
+            stack.swap(0, 1);
+            Some(0)
+        }
+    };
+    let status = match (index, word) {
+        (Some(index), _) => {
+            stack.rotate_left(index);
+            let top = stack.first().cloned().unwrap_or_default();
+            let status = cd(sh, &[top]).await?;
+            if status == 0 {
+                keep_stack(sh, &stack);
+            }
+            status
+        }
+        (None, Some(dir)) if no_cd => {
+            sh.dir_stack.push(dir);
+            0
+        }
+        (None, Some(dir)) => {
+            let previous = sh.cwd.clone();
+            let status = cd(sh, &[dir]).await?;
+            if status == 0 {
+                sh.dir_stack.push(previous);
+            }
+            status
+        }
+        (None, None) => 1,
+    };
+    if status == 0 {
+        print_stack(sh).await?;
+    }
+    Ok(status)
+}
+
+/// `popd [-n] [+N | -N]`: take the first entry off the stack and change to the next, or take
+/// off the N-th entry; `-n` takes off the second and stays.
+async fn popd(sh: &mut Shell, args: &[String]) -> Status {
+    if refuses_number(sh, "popd", args, &["-n"], "[-n] [+N | -N]").await? {
+        return Ok(2);
+    }
+    if sh.dir_stack.is_empty() {
+        err(sh, "popd", "directory stack empty").await?;
+        return Ok(1);
+    }
+    let mut stack = stack_of(sh);
+    let no_cd = args.iter().any(|a| a == "-n");
+    let index = match args.iter().find(|a| stack_index(a, usize::MAX).is_some()) {
+        Some(word) => match stack_index(word, stack.len()).flatten() {
+            Some(index) => index,
+            None => return stack_range(sh, "popd", word).await,
+        },
+        None => usize::from(no_cd),
+    };
+    let mut status = 0;
+    if index == 0 {
+        stack.remove(0);
+        let top = stack.first().cloned().unwrap_or_default();
+        status = cd(sh, &[top]).await?;
+    } else {
+        stack.remove(index);
+    }
+    keep_stack(sh, &stack);
+    print_stack(sh).await?;
+    Ok(status)
+}
+
+/// Refuse a word of the directory stack's builtins that begins with `-` or `+` and is neither
+/// a served option nor `+N` or `-N`, as bash does: `NAME: WORD: invalid number` and the usage.
+async fn refuses_number(
+    sh: &mut Shell,
+    name: &str,
+    words: &[String],
+    served: &[&str],
+    usage: &str,
+) -> Result<bool, Flow> {
+    let bad = words.iter().find(|word| {
+        let digits = word.get(1..).unwrap_or_default();
+        (word.starts_with('-') || word.starts_with('+'))
+            && word.len() > 1
+            && !served.contains(&word.as_str())
+            && !digits.bytes().all(|b| b.is_ascii_digit())
+    });
+    let Some(bad) = bad.cloned() else {
+        return Ok(false);
+    };
+    err(sh, name, &format!("{bad}: invalid number")).await?;
+    err_usage(sh, name, &format!("{name} {usage}")).await?;
+    Ok(true)
+}
+
+/// Read the options before the first operand or `--` as bash's builtins do, a cluster letter
+/// by letter. The options come back one to a word with each value its own word, beside the
+/// operands; an unknown letter is refused with bash's message and usage, and gives `None`.
+async fn options(
+    sh: &mut Shell,
+    name: &str,
+    table: &OptionTable,
+    args: &[String],
+) -> Result<Option<(Vec<String>, Vec<String>)>, Flow> {
+    let mut words = Vec::new();
+    let mut index = 0usize;
+    while let Some(word) = args.get(index) {
+        if word == "--" {
+            index = index.saturating_add(1);
+            break;
+        }
+        if !word.starts_with('-') || word == "-" {
+            break;
+        }
+        index = index.saturating_add(1);
+        for (at, letter) in word.char_indices().skip(1) {
+            if table.valued.contains(letter) {
+                let tail = word
+                    .get(at..)
+                    .and_then(|t| t.strip_prefix(letter))
+                    .unwrap_or_default();
+                let value = if !tail.is_empty() {
+                    tail.to_owned()
+                } else if let Some(next) = args.get(index) {
+                    index = index.saturating_add(1);
+                    next.clone()
+                } else {
+                    err(sh, name, &format!("-{letter}: option requires an argument")).await?;
+                    refuse_usage(sh, name, table).await?;
+                    return Ok(None);
+                };
+                words.push(format!("-{letter}"));
+                words.push(value);
+                break;
+            }
+            if !table.letters.contains(letter) {
+                err(sh, name, &format!("-{letter}: invalid option")).await?;
+                refuse_usage(sh, name, table).await?;
+                return Ok(None);
+            }
+            words.push(format!("-{letter}"));
+        }
+    }
+    Ok(Some((
+        words,
+        args.get(index..).unwrap_or_default().to_vec(),
+    )))
+}
+
+async fn refuse_usage(sh: &mut Shell, name: &str, table: &OptionTable) -> Result<(), Flow> {
+    let usage = format!("{name} {}", table.usage);
+    err_usage(sh, name, usage.trim_end()).await
+}
+
 async fn mapfile(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: &[String]) -> Status {
+    let Some((mut args, operands)) = options(sh, name, &MAPFILE_OPTIONS, args).await? else {
+        return Ok(2);
+    };
+    args.extend(operands);
+    let args = args.as_slice();
     let mut trim = false;
     let mut count: Option<usize> = None;
     let mut skip = 0usize;
@@ -1180,24 +1595,10 @@ async fn is_directory(sh: &mut Shell, path: &str) -> Result<Option<bool>, Flow> 
 }
 
 async fn cd(sh: &mut Shell, args: &[String]) -> Status {
-    let options = args
-        .iter()
-        .take_while(|a| a.starts_with('-') && a.len() > 1 && a.as_str() != "--");
-    if let Some(bad) = options
-        .flat_map(|a| a.chars().skip(1))
-        .find(|c| !matches!(c, 'L' | 'P' | 'e' | '@'))
-    {
-        err(sh, "cd", &format!("-{bad}: invalid option")).await?;
-        err_usage(sh, "cd", "cd [-L|[-P [-e]]] [-@] [dir]").await?;
+    let Some((_, operands)) = options(sh, "cd", &CD_OPTIONS, args).await? else {
         return Ok(2);
-    }
-    let mut rest: Vec<&String> = args
-        .iter()
-        .filter(|a| !matches!(a.as_str(), "-L" | "-P" | "-e" | "-@"))
-        .collect();
-    if rest.first().is_some_and(|a| a.as_str() == "--") {
-        rest.remove(0);
-    }
+    };
+    let rest: Vec<&String> = operands.iter().collect();
     if rest.len() > 1 {
         err(sh, "cd", "too many arguments").await?;
         return Ok(2);
@@ -1335,6 +1736,12 @@ async fn declare(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: Vec<Expanded>)
         "readonly" => set_attrs |= vars::READONLY,
         _ => {}
     }
+    // Export and readonly serve only their own letters of declare's, as bash's do.
+    let served = match name {
+        "export" => Some(("fnp", "[-fn] [name[=value] ...] or export -p [-f]")),
+        "readonly" => Some(("aAfp", "[-aAf] [name[=value] ...] or readonly -p")),
+        _ => None,
+    };
     for arg in args {
         if let Expanded::Field(text) = &arg {
             if !options_done && text == "--" {
@@ -1344,6 +1751,13 @@ async fn declare(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: Vec<Expanded>)
             if !options_done && (text.starts_with('-') || text.starts_with('+')) && text.len() > 1 {
                 let adding = text.starts_with('-');
                 for flag in text.chars().skip(1) {
+                    if let Some((letters, usage)) = served
+                        && !letters.contains(flag)
+                    {
+                        err(sh, name, &format!("-{flag}: invalid option")).await?;
+                        err_usage(sh, name, &format!("{name} {usage}")).await?;
+                        return Ok(2);
+                    }
                     let bit = match flag {
                         'a' => vars::INDEXED,
                         'A' => vars::ASSOC,
@@ -1747,6 +2161,11 @@ async fn print_functions(
 }
 
 async fn unset(sh: &mut Shell, args: &[String]) -> Status {
+    let Some((mut args, operands)) = options(sh, "unset", &UNSET_OPTIONS, args).await? else {
+        return Ok(2);
+    };
+    args.extend(operands);
+    let args = args.as_slice();
     let mut functions = false;
     let mut variables = false;
     let mut nameref = false;
@@ -1861,7 +2280,8 @@ async fn unset(sh: &mut Shell, args: &[String]) -> Status {
                 }
             }
             None => {
-                if !arg.contains('-') {
+                // Without -v bash tries such a NAME as a function, which is no error.
+                if variables {
                     err(sh, "unset", &format!("`{arg}': not a valid identifier")).await?;
                     status = 1;
                 }
@@ -1901,6 +2321,11 @@ async fn shift(sh: &mut Shell, args: &[String]) -> Status {
 }
 
 async fn getopts(sh: &mut Shell, args: &[String]) -> Status {
+    let Some((mut args, operands)) = options(sh, "getopts", &GETOPTS_OPTIONS, args).await? else {
+        return Ok(2);
+    };
+    args.extend(operands);
+    let args = args.as_slice();
     let (Some(spec), Some(name)) = (args.first().cloned(), args.get(1).cloned()) else {
         err(sh, "getopts", "usage: getopts optstring name [arg ...]").await?;
         return Ok(2);
@@ -2122,6 +2547,11 @@ async fn list_set_options(sh: &mut Shell, verbose: bool) -> Result<(), Flow> {
 }
 
 async fn shopt(sh: &mut Shell, args: &[String]) -> Status {
+    let Some((mut args, operands)) = options(sh, "shopt", &SHOPT_OPTIONS, args).await? else {
+        return Ok(2);
+    };
+    args.extend(operands);
+    let args = args.as_slice();
     let mut set_on = None;
     let mut quiet = false;
     let mut print = false;
@@ -2156,7 +2586,7 @@ async fn shopt(sh: &mut Shell, args: &[String]) -> Status {
                                 let text = if print {
                                     format!("set {}o {}\n", if on { "-" } else { "+" }, name)
                                 } else {
-                                    format!("{:<15}\t{}\n", name, if on { "on" } else { "off" })
+                                    format!("{:<20}\t{}\n", name, if on { "on" } else { "off" })
                                 };
                                 out(sh, &text).await?;
                             }
@@ -2344,6 +2774,11 @@ async fn type_builtin(sh: &mut Shell, args: &[String]) -> Status {
 }
 
 async fn command(ctx: &Ctx<'_>, sh: &mut Shell, args: &[String]) -> Status {
+    let Some((mut args, operands)) = options(sh, "command", &COMMAND_OPTIONS, args).await? else {
+        return Ok(2);
+    };
+    args.extend(operands);
+    let args = args.as_slice();
     let mut describe = None;
     let mut index = 0;
     while let Some(arg) = args.get(index) {
@@ -2411,6 +2846,11 @@ async fn command(ctx: &Ctx<'_>, sh: &mut Shell, args: &[String]) -> Status {
 }
 
 async fn wait(sh: &mut Shell, args: &[String]) -> Status {
+    let Some((mut args, operands)) = options(sh, "wait", &WAIT_OPTIONS, args).await? else {
+        return Ok(2);
+    };
+    args.extend(operands);
+    let args = args.as_slice();
     let mut targets = Vec::new();
     let mut any = false;
     let mut store: Option<String> = None;
@@ -2504,6 +2944,7 @@ async fn wait(sh: &mut Shell, args: &[String]) -> Status {
         sh.jobs.clear();
         return Ok(0);
     }
+    sh.jobs.retain(|job| !pids.contains(&job.pid));
     Ok(status)
 }
 

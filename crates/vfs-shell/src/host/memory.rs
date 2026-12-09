@@ -555,13 +555,16 @@ impl MemoryHost {
                 from,
                 to,
                 recursive,
+                replace,
             } => {
                 self.parent_ok(to)?;
                 match self.nodes.get(from).cloned() {
                     None => Err(HostError::NotFound),
                     Some(file @ Node::File { .. }) => {
-                        if self.nodes.get(to) == Some(&Node::Directory) {
-                            return Err(HostError::IsADirectory);
+                        match self.nodes.get(to) {
+                            Some(Node::Directory) => return Err(HostError::IsADirectory),
+                            Some(Node::File { .. }) if !*replace => return Err(HostError::Exists),
+                            _ => {}
                         }
                         self.copy_onto(to, file);
                         Ok(Reply::Done)
@@ -596,10 +599,13 @@ impl MemoryHost {
                     }
                 }
             }
-            Request::Move { from, to } => {
+            Request::Move { from, to, replace } => {
                 self.parent_ok(to)?;
                 if !self.nodes.contains_key(from) {
                     return Err(HostError::NotFound);
+                }
+                if !*replace && matches!(self.nodes.get(to), Some(Node::File { .. })) {
+                    return Err(HostError::Exists);
                 }
                 if to.starts_with(&format!("{from}/")) {
                     return Err(HostError::Invalid);
