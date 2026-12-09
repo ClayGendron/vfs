@@ -18,7 +18,19 @@ Decided 2026-12-09: a destination ending in `/` must be a directory before any t
 
 Two orders differ from GNU 9.12 and are kept, since both keep the tree and exit 1: `cp -i a e` with `e/a` a directory reports the kind clash at once, where GNU first asks `overwrite 'e/a'?`; `mv d .` reports `cannot overwrite './d': Directory not empty`, where GNU reports that `'d' and './d' are the same file`.
 
-What the vfs host answers where the memory host differs, run on 2026-12-09 in `tests/shell/test_occupied_targets.py` on the in-memory storage and SQLite: a replacement the shell lets through, a plain `cp a b` or `mv a b`, an accepted `cp -i` or `mv -i`, is refused by the verb with `File exists`, status 1, and the target keeps its bytes, where the memory host and GNU replace it. `cp -r d e` onto an existing `e/d` is refused whole with `cannot create regular file 'e/d': File exists`, where the memory host and GNU merge. No form lost data on either storage.
+Decided 2026-12-09: on the vfs host, `cp a b` and `mv a b` onto an existing file replace it, as bash does, because `cp template target` and `mv file.tmp file` are among the forms agents type most and a refusal with `File exists` makes the shell fail on them. The verbs keep their contract, `copy` and `move` never replace; the shell's `cp` and `mv` replace, built from verbs that do.
+
+Decided 2026-12-09: the replacement is the host's alone, with no change to what the machine sends. The machine sends `copy` or `move` only once the replacement is accepted (`-n` passed over, `-i` answered). When the verb refuses with `exists`, `src/vfs/shell/host.py` reads the source's body as the caller and writes it over the target as the caller, a plain replacing `write`, which is what `cp` does on a file system: the target keeps its identity and gains a version. The body stays in the host and never enters the module's memory.
+
+Decided 2026-12-09: `mv` onto an existing file is that write, then a `delete` of the source. A failure after the write leaves both files, never neither, and is reported in `mv`'s words with the verb's reason and status 1. The target is never deleted first.
+
+Decided 2026-12-09: `cp` leaves the target's executable bit as it was, as GNU keeps an existing destination's mode; `mv` gives the target the source's bit, as a rename carries the mode. `write` takes the bit, so a replacement is one `read` and one `write` after the refused transfer, and a move adds one `delete`: three calls for `cp`, four for `mv`.
+
+Decided 2026-12-09: only a file onto a file is replaced. A source the read finds is no file keeps the transfer's `exists` refusal; any other refusal of the read, the write or the delete is reported in the program's words with that verb's reason. A directory onto an existing directory stays refused whole on the vfs host; merging it is left.
+
+Decided 2026-12-09: each call of a replacement draws on the line's `verb_calls` budget and is judged against the caller's rights like any other; none is made with more authority than the caller's.
+
+What the vfs host answers where the memory host differs, run on 2026-12-09 in `tests/shell/test_occupied_targets.py` on the in-memory storage and SQLite: `cp -r d e` onto an existing `e/d` is refused whole with `cannot create regular file 'e/d': File exists`, where the memory host and GNU merge. A file onto a file is replaced as on the memory host. No form lost data on either storage.
 
 Draft implementation contract from the November 22, 2026 review of `cbda2721`.
 

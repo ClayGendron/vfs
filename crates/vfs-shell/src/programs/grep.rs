@@ -54,7 +54,7 @@ const SYNOPSIS: &str = "Usage: grep [OPTION]... PATTERNS [FILE]...\n";
 
 /// `-I`, `-a`, `-U`, `--color` and `--line-buffered` are taken and change nothing here.
 /// `--files-from`, which GNU's grep has not, reads as `P` and is answered in words.
-const GREP: Forms = Forms {
+pub(super) const GREP: Forms = Forms {
     flags: "0123456789EFGiyvclLnorRwxqshHbIaUZ",
     valued: "efmABC",
     long: &[
@@ -81,7 +81,6 @@ const GREP: Forms = Forms {
         long("files-with-matches", 'l', false),
         long("files-without-match", 'L', false),
         unserved("group-separator"),
-        unserved("help"),
         unserved("include"),
         long("ignore-case", 'i', false),
         unserved("no-ignore-case"),
@@ -104,7 +103,6 @@ const GREP: Forms = Forms {
         long("silent", 'q', false),
         long("text", 'a', false),
         long("binary", 'U', false),
-        unserved("version"),
         long("with-filename", 'H', false),
         long("word-regexp", 'w', false),
         optional("files-from", 'P'),

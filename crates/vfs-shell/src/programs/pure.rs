@@ -81,15 +81,13 @@ impl Sink {
 // basename and dirname
 // ---------------------------------------------------------------------------
 
-const BASENAME: Forms = Forms {
+pub(super) const BASENAME: Forms = Forms {
     flags: "az",
     valued: "s",
     long: &[
         long("multiple", 'a', false),
         long("suffix", 's', true),
         long("zero", 'z', false),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "",
     numbers: false,
@@ -152,14 +150,10 @@ pub fn base_of(name: &str, suffix: &str) -> String {
     }
 }
 
-const DIRNAME: Forms = Forms {
+pub(super) const DIRNAME: Forms = Forms {
     flags: "z",
     valued: "",
-    long: &[
-        long("zero", 'z', false),
-        unserved("help"),
-        unserved("version"),
-    ],
+    long: &[long("zero", 'z', false)],
     unserved: "",
     numbers: false,
     stops: false,
@@ -202,15 +196,13 @@ pub fn dir_of(name: &str) -> &str {
 // seq
 // ---------------------------------------------------------------------------
 
-const SEQ: Forms = Forms {
+pub(super) const SEQ: Forms = Forms {
     flags: "w",
     valued: "s",
     long: &[
         unserved("format"),
         long("separator", 's', true),
         long("equal-width", 'w', false),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "f",
     numbers: true,
@@ -322,7 +314,7 @@ fn padded(value: i128, width: usize) -> String {
 // nl
 // ---------------------------------------------------------------------------
 
-const NL: Forms = Forms {
+pub(super) const NL: Forms = Forms {
     flags: "p",
     valued: "bhfnwsvi",
     long: &[
@@ -337,8 +329,6 @@ const NL: Forms = Forms {
         long("number-width", 'w', true),
         long("number-format", 'n', true),
         unserved("section-delimiter"),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "dl",
     numbers: false,
@@ -600,10 +590,10 @@ fn width(value: &str) -> Result<u64, (String, bool)> {
 // printenv, env and which
 // ---------------------------------------------------------------------------
 
-const PRINTENV: Forms = Forms {
+pub(super) const PRINTENV: Forms = Forms {
     flags: "",
     valued: "",
-    long: &[unserved("null"), unserved("help"), unserved("version")],
+    long: &[unserved("null")],
     unserved: "0",
     numbers: false,
     stops: false,
@@ -641,7 +631,7 @@ async fn print_exported(prog: &mut Prog<'_>, names: &[String]) -> Result<i32, Fl
     Ok(status)
 }
 
-const ENV: Forms = Forms {
+pub(super) const ENV: Forms = Forms {
     flags: "",
     valued: "",
     long: &[
@@ -651,12 +641,10 @@ const ENV: Forms = Forms {
         unserved("chdir"),
         unserved("split-string"),
         unserved("debug"),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "i0uCSv",
     numbers: false,
-    stops: false,
+    stops: true,
     attached: "",
     status: ENV_FAILED,
 };
@@ -673,7 +661,7 @@ pub async fn env(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     }
 }
 
-const WHICH: Forms = Forms {
+pub(super) const WHICH: Forms = Forms {
     flags: "",
     valued: "",
     long: &[],

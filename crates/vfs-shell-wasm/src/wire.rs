@@ -198,6 +198,8 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
                 kind: kind_of(item.get("kind").and_then(Json::text).unwrap_or_default()),
                 size: item.u64_or("size", 0),
                 executable: matches!(item.get("executable"), Some(Json::Bool(true))),
+                readable: matches!(item.get("readable"), Some(Json::Bool(true))),
+                writable: matches!(item.get("writable"), Some(Json::Bool(true))),
                 // Microseconds since the epoch are exact in a JSON number until the year 2255.
                 modified: item
                     .get("modified")
@@ -215,6 +217,8 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
                             name: e.get("name")?.text()?.to_owned(),
                             kind: kind_of(e.get("kind").and_then(Json::text).unwrap_or_default()),
                             executable: matches!(e.get("executable"), Some(Json::Bool(true))),
+                            readable: matches!(e.get("readable"), Some(Json::Bool(true))),
+                            writable: matches!(e.get("writable"), Some(Json::Bool(true))),
                         })
                     })
                     .collect(),
@@ -526,9 +530,11 @@ pub fn encode_replies(replies: &[(RequestKey, Reply)]) -> String {
                     kind,
                     size,
                     executable,
+                    readable,
+                    writable,
                     modified,
                 } => format!(
-                    "{{\"key\":{key},\"reply\":\"stat\",\"kind\":\"{}\",\"size\":{size},\"executable\":{executable},\"modified\":{}}}",
+                    "{{\"key\":{key},\"reply\":\"stat\",\"kind\":\"{}\",\"size\":{size},\"executable\":{executable},\"readable\":{readable},\"writable\":{writable},\"modified\":{}}}",
                     kind_name(*kind),
                     modified.map_or_else(|| "null".to_owned(), |m| m.to_string())
                 ),
@@ -537,10 +543,12 @@ pub fn encode_replies(replies: &[(RequestKey, Reply)]) -> String {
                         .iter()
                         .map(|e| {
                             format!(
-                                "{{\"name\":{},\"kind\":\"{}\",\"executable\":{}}}",
+                                "{{\"name\":{},\"kind\":\"{}\",\"executable\":{},\"readable\":{},\"writable\":{}}}",
                                 quote(&e.name),
                                 kind_name(e.kind),
-                                e.executable
+                                e.executable,
+                                e.readable,
+                                e.writable
                             )
                         })
                         .collect();

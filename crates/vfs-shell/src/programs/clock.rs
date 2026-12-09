@@ -59,7 +59,7 @@ const MONTHS: [&str; 12] = [
 // ---------------------------------------------------------------------------
 
 /// `date`'s options, GNU's long names in GNU's order; `-r`, `-s` and `-f` are not served.
-const DATE: Forms = Forms {
+pub(super) const DATE: Forms = Forms {
     flags: "Ru",
     valued: "d",
     long: DATE_LONG,
@@ -84,8 +84,6 @@ const DATE_LONG: &[Long] = &[
     long("uct", 'u', false),
     long("utc", 'u', false),
     long("universal", 'u', false),
-    unserved("help"),
-    unserved("version"),
 ];
 
 pub async fn date(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
@@ -547,10 +545,10 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 // ---------------------------------------------------------------------------
 
 /// `sleep` takes no option; GNU's reads one after an operand too, so `-1` is no interval.
-const SLEEP: Forms = Forms {
+pub(super) const SLEEP: Forms = Forms {
     flags: "",
     valued: "",
-    long: &[unserved("help"), unserved("version")],
+    long: &[],
     unserved: "",
     numbers: false,
     stops: false,

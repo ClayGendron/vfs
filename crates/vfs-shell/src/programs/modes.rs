@@ -12,7 +12,7 @@
 
 use super::{Forms, Prog, describe, getopt, long, misuse, unserved};
 use crate::machine::exec::sync_path;
-use crate::machine::{Flow, HostError, Reply, Request};
+use crate::machine::{Entry, EntryKind, Flow, HostError, Reply, Request};
 
 /// The bits a mode may name: the setuid, setgid and sticky bits and the nine permission bits.
 const MODE_BITS: u32 = 0o7777;
@@ -36,7 +36,7 @@ const WITHOUT_BIT: u32 = 0o644;
 const UMASK: u32 = 0o022;
 
 /// `chmod`'s options in GNU's order; those it knows and this one does not serve are refused.
-const CHMOD: Forms = Forms {
+pub(super) const CHMOD: Forms = Forms {
     flags: "f",
     valued: "",
     long: &[
@@ -50,10 +50,8 @@ const CHMOD: Forms = Forms {
         unserved("reference"),
         long("silent", 'f', false),
         unserved("verbose"),
-        unserved("help"),
-        unserved("version"),
     ],
-    unserved: "Rcv",
+    unserved: "Rcvh",
     numbers: false,
     stops: false,
     attached: "",
@@ -91,6 +89,56 @@ pub enum Effect {
     Set(bool),
     /// The mode leaves the bit as it was.
     Keep,
+}
+
+/// What a name's mode is made of: its kind, its one stored bit, and what the caller may do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mode {
+    pub kind: EntryKind,
+    pub executable: bool,
+    pub readable: bool,
+    pub writable: bool,
+}
+
+impl Mode {
+    pub fn of_entry(entry: &Entry) -> Mode {
+        Mode {
+            kind: entry.kind,
+            executable: entry.executable,
+            readable: entry.readable,
+            writable: entry.writable,
+        }
+    }
+
+    /// The mode as GNU's `%a` counts it: the triplet's digit in each of the three places.
+    pub fn octal(self) -> u32 {
+        let digit = self
+            .letters()
+            .chars()
+            .skip(1)
+            .zip([4, 2, 1])
+            .filter(|(letter, _)| *letter != '-')
+            .map(|(_, value)| value)
+            .sum::<u32>();
+        digit.saturating_mul(0o111)
+    }
+
+    /// GNU's ten characters: the kind, then one triplet three times, since every class of caller
+    /// is shown the same; `x` is the stored bit for a file and set for a directory.
+    pub fn letters(self) -> String {
+        let (first, executes) = match self.kind {
+            EntryKind::Directory => ('d', true),
+            EntryKind::File => ('-', self.executable),
+        };
+        let triplet = [
+            if self.readable { 'r' } else { '-' },
+            if self.writable { 'w' } else { '-' },
+            if executes { 'x' } else { '-' },
+        ];
+        std::iter::once(first)
+            .chain(triplet.iter().copied().cycle().take(9))
+            .collect()
+    }
 }
 
 // ---------------------------------------------------------------------------

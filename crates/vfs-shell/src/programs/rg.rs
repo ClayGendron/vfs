@@ -48,9 +48,9 @@ const SORT: char = '\u{6}';
 const WITHOUT_MATCH: char = '\u{7}';
 const NO_MESSAGES: char = '\u{8}';
 
-const RG: Forms = Forms {
-    flags: "FiSswxvnNHIlcoq.uLa\u{1}\u{2}\u{3}\u{4}\u{7}\u{8}",
-    valued: "emABCgtTdjM\u{5}\u{6}",
+pub(super) const RG: Forms = Forms {
+    flags: "FiSswxvnNHIlcoq.uLa",
+    valued: "emABCgtTdjM",
     long: &[
         long("regexp", 'e', true),
         long("fixed-strings", 'F', false),
@@ -395,6 +395,7 @@ pub async fn rg(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
 /// Print a misuse as ripgrep does, status 2.
 async fn refuse(prog: &mut Prog<'_>, args: &[String], misuse: Misuse) -> Result<i32, Flow> {
     let message = match misuse {
+        Misuse::Help | Misuse::Version => return super::answer(prog, &misuse).await,
         Misuse::Invalid(letter) => format!("unrecognized flag -{letter}"),
         Misuse::Unserved(form) => format!("flag {form} is not supported"),
         Misuse::Usage(text) => {
