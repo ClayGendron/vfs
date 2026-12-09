@@ -62,6 +62,9 @@ pub struct MemoryHost {
     running: BTreeMap<RequestKey, (HostProgram, Vec<String>, Vec<u8>)>,
     /// The most bytes one read answers with, to move chunk boundaries.
     pub read_chunk: Option<u64>,
+    /// The most children one listing answers with, to make a line list in pages; `None` answers
+    /// every child at once. A page's key is the path of its last child.
+    pub list_page: Option<usize>,
     /// Answer each step's requests last first, to move arrival order.
     pub reverse_replies: bool,
     /// Refuse the write to a path that has had this many writes before it, as a rights change
@@ -92,6 +95,7 @@ impl MemoryHost {
             handed_back: BTreeSet::new(),
             running: BTreeMap::new(),
             read_chunk: None,
+            list_page: None,
             reverse_replies: false,
             refuse_write: None,
             keeps_no_bit: false,
@@ -239,6 +243,24 @@ impl MemoryHost {
             Some(Node::File { .. }) => Err(HostError::NotADirectory),
             None => Err(HostError::NotFound),
         }
+    }
+
+    /// The children of `path` after the child whose path is `after`, at most `list_page` of them.
+    fn page(&self, path: &str, after: Option<&str>) -> Reply {
+        let mut entries = self.children(path);
+        let prefix = path.trim_end_matches('/');
+        let full = |entry: &Entry| format!("{prefix}/{}", entry.name);
+        if let Some(after) = after {
+            entries.retain(|entry| full(entry).as_str() > after);
+        }
+        let next = match self.list_page {
+            Some(size) if entries.len() > size => {
+                entries.truncate(size);
+                entries.last().map(full)
+            }
+            _ => None,
+        };
+        Reply::Entries { entries, next }
     }
 
     fn children(&self, path: &str) -> Vec<Entry> {
@@ -430,8 +452,8 @@ impl MemoryHost {
                     None => Err(HostError::NotFound),
                 }
             }
-            Request::List { path } => match self.nodes.get(path) {
-                Some(Node::Directory) => Ok(Reply::Entries(self.children(path))),
+            Request::List { path, after } => match self.nodes.get(path) {
+                Some(Node::Directory) => Ok(self.page(path, after.as_deref())),
                 Some(Node::File { .. }) => Err(HostError::NotADirectory),
                 None => Err(HostError::NotFound),
             },

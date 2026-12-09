@@ -191,8 +191,11 @@ pub enum Request {
     Stat {
         path: String,
     },
+    /// One page of a directory's children: those after the key `after`, the `next` of the page
+    /// before, or the first page when it is `None`. The key is the host's, handed back as given.
     List {
         path: String,
+        after: Option<String>,
     },
     Mkdir {
         path: String,
@@ -288,7 +291,12 @@ pub enum Reply {
         /// Whether the file carries the executable bit; false for a directory and for a bare row.
         executable: bool,
     },
-    Entries(Vec<Entry>),
+    /// To a `List`: one page of children in byte order of name, and the key of the next page
+    /// while more may follow. Every key a host gives is greater, bytewise, than the one asked with.
+    Entries {
+        entries: Vec<Entry>,
+        next: Option<String>,
+    },
     Text(String),
     Error(HostError),
     /// To a `Start`: run the library's program of that name.

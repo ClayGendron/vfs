@@ -58,6 +58,11 @@ pub struct Hub {
     pub statuses: Vec<Vec<i32>>,
     /// Refused writes whose writer ended before anyone said so, with their paths, so the line can.
     pub refusals: Vec<(String, super::HostError)>,
+    /// The most bytes any pipe held after a write, and whether a write found a pipe full.
+    #[cfg(test)]
+    pub pipe_peak: usize,
+    #[cfg(test)]
+    pub pipe_blocked: bool,
 }
 
 pub type HubRef = Rc<RefCell<Hub>>;
@@ -91,6 +96,10 @@ impl Hub {
             probe: None,
             statuses: Vec::new(),
             refusals: Vec::new(),
+            #[cfg(test)]
+            pipe_peak: 0,
+            #[cfg(test)]
+            pipe_blocked: false,
         }
     }
 
@@ -350,6 +359,30 @@ impl WriteEnd {
         }
         Ok(Written::All)
     }
+
+    /// Wait until the reader has taken every byte written: true when it has gone instead.
+    pub fn taken(&self) -> Taken<'_> {
+        Taken { end: self }
+    }
+}
+
+pub struct Taken<'a> {
+    end: &'a WriteEnd,
+}
+
+impl Future for Taken<'_> {
+    type Output = bool;
+
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<bool> {
+        let state = self.end.pipe.borrow();
+        if state.readers == 0 {
+            return Poll::Ready(true);
+        }
+        if state.buffer.is_empty() {
+            return Poll::Ready(false);
+        }
+        Poll::Pending
+    }
 }
 
 struct PipeWrite<'a> {
@@ -367,6 +400,10 @@ impl Future for PipeWrite<'_> {
         }
         let room = PIPE_CAPACITY.saturating_sub(state.buffer.len());
         if room == 0 {
+            #[cfg(test)]
+            {
+                state.hub.borrow_mut().pipe_blocked = true;
+            }
             return Poll::Pending;
         }
         let count = room.min(self.bytes.len());
@@ -378,6 +415,10 @@ impl Future for PipeWrite<'_> {
         }
         hub.progress = true;
         state.buffer.extend(chunk.iter().copied());
+        #[cfg(test)]
+        {
+            hub.pipe_peak = hub.pipe_peak.max(state.buffer.len());
+        }
         Poll::Ready(Ok(Some(count)))
     }
 }

@@ -668,6 +668,11 @@ fn decode_reply(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Reply> {
             }
         }
         "entries" => {
+            // A page is `(entries, next)`; a bare list of entries is the whole listing.
+            let (value, next) = match value.extract::<(Bound<'_, PyAny>, Option<String>)>() {
+                Ok((entries, next)) => (entries, next),
+                Err(_) => (value.clone(), None),
+            };
             let mut entries = Vec::new();
             for item in value.try_iter()? {
                 let item = item?;
@@ -680,7 +685,7 @@ fn decode_reply(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Reply> {
                     executable,
                 });
             }
-            Reply::Entries(entries)
+            Reply::Entries { entries, next }
         }
         "text" => Reply::Text(value.extract()?),
         "error" => Reply::Error(error_of(&value.extract::<String>()?)),
@@ -743,8 +748,9 @@ fn encode_request<'py>(
             args.set_item("path", path)?;
             "stat"
         }
-        Request::List { path } => {
+        Request::List { path, after } => {
             args.set_item("path", path)?;
+            args.set_item("after", after)?;
             "list"
         }
         Request::Mkdir { path, parents } => {

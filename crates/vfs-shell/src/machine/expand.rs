@@ -2006,20 +2006,7 @@ pub fn join_abs(base: &str, name: &str) -> String {
 
 async fn list_dir(sh: &mut Shell, path: &str) -> Result<Vec<Entry>, Flow> {
     // A file a redirection opened exists from that moment, as in bash, so it is written first.
-    super::exec::sync_path(sh, path).await?;
-    let key = sh.key();
-    let reply = io::host_call(
-        &sh.hub,
-        key,
-        Request::List {
-            path: path.to_owned(),
-        },
-    )
-    .await?;
-    Ok(match reply {
-        Reply::Entries(entries) => entries,
-        _ => Vec::new(),
-    })
+    Ok(super::files::list_all(sh, path).await?.unwrap_or_default())
 }
 
 async fn is_dir(sh: &mut Shell, path: &str) -> Result<bool, Flow> {

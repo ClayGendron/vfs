@@ -3,18 +3,13 @@
 //! them serves these programs unchanged.
 
 use super::{Prog, describe, split_args};
+use crate::machine::files::{list_all, list_page};
+use crate::machine::shell::Fd;
 use crate::machine::{Entry, EntryKind, Flow, HostError, Reply, Request};
 
 async fn list(prog: &mut Prog<'_>, path: &str) -> Result<Result<Vec<Entry>, HostError>, Flow> {
     let absolute = prog.abs(path);
-    crate::machine::exec::sync_path(prog.sh, &absolute).await?;
-    Ok(
-        match prog.request(Request::List { path: absolute }).await? {
-            Reply::Entries(entries) => Ok(entries),
-            Reply::Error(error) => Err(error),
-            _ => Err(HostError::Invalid),
-        },
-    )
+    list_all(prog.sh, &absolute).await
 }
 
 fn join(base: &str, name: &str) -> String {
@@ -129,49 +124,85 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     }
     let headers = recursive || operands.len() > 1;
     let mut first = files.is_empty();
+    let mut wrote = !out.is_empty();
     let mut queue: Vec<String> = dirs;
     while !queue.is_empty() {
         let dir = queue.remove(0);
-        let entries = match list(prog, &dir).await? {
-            Ok(entries) => entries,
-            Err(error) => {
-                prog.err(&format!(
-                    "cannot open directory '{}': {}",
-                    dir,
-                    describe(error)
-                ))
-                .await?;
-                status = 2;
-                continue;
+        let absolute = prog.abs(&dir);
+        crate::machine::exec::sync_path(prog.sh, &absolute).await?;
+        // `.` and `..` are printed at their byte place among the names, which may come before them.
+        let mut dots: Vec<&str> = if all { vec![".", ".."] } else { Vec::new() };
+        let mut held = Vec::new();
+        let mut subdirs = Vec::new();
+        let mut after = None;
+        let mut opened = false;
+        loop {
+            // Each page is asked only once the reader has taken the last; a reader gone ends `ls`.
+            prog.out(out.as_bytes()).await?;
+            out.clear();
+            if wrote && reader_gone(prog).await {
+                return Err(Flow::Exit(BROKEN_PIPE));
             }
-        };
-        let mut names: Vec<(String, EntryKind, bool)> = entries
-            .into_iter()
-            .filter(|e| all || almost || !e.name.starts_with('.'))
-            .map(|e| (e.name, e.kind, e.executable))
-            .collect();
-        if all {
-            names.push((".".to_owned(), EntryKind::Directory, false));
-            names.push(("..".to_owned(), EntryKind::Directory, false));
-        }
-        names.sort_by(|a, b| a.0.cmp(&b.0));
-        if reverse {
-            names.reverse();
-        }
-        if headers {
-            if !first {
+            let (entries, next) = match list_page(prog.sh, &absolute, after.take()).await? {
+                Ok(page) => page,
+                Err(error) => {
+                    let what = if opened { "reading directory" } else { "cannot open directory" };
+                    prog.err(&format!("{what} '{dir}': {}", describe(error))).await?;
+                    status = 2;
+                    break;
+                }
+            };
+            if !opened {
+                opened = true;
+                if headers {
+                    if !first {
+                        out.push('\n');
+                    }
+                    out.push_str(&format!("{dir}:\n"));
+                }
+                first = false;
+            }
+            for entry in entries {
+                if !(all || almost || !entry.name.starts_with('.')) {
+                    continue;
+                }
+                if recursive && entry.kind == EntryKind::Directory {
+                    subdirs.push(join(&dir, &entry.name));
+                }
+                if reverse {
+                    held.push((entry.name, entry.kind, entry.executable));
+                    continue;
+                }
+                while let Some(dot) = dots.first().filter(|dot| **dot < entry.name.as_str()) {
+                    out.push_str(&decorate(dot, EntryKind::Directory, false));
+                    out.push('\n');
+                    dots.remove(0);
+                }
+                out.push_str(&decorate(&entry.name, entry.kind, entry.executable));
                 out.push('\n');
             }
-            out.push_str(&format!("{dir}:\n"));
+            wrote = wrote || !out.is_empty();
+            match next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
         }
-        first = false;
-        let mut subdirs = Vec::new();
-        for (name, kind, executable) in &names {
+        if !opened {
+            continue;
+        }
+        // A reversed listing begins with its last name, so it holds the whole directory first.
+        held.extend(dots.drain(..).map(|dot| (dot.to_owned(), EntryKind::Directory, false)));
+        held.sort_by(|a, b| a.0.cmp(&b.0));
+        if reverse {
+            held.reverse();
+        }
+        for (name, kind, executable) in &held {
             out.push_str(&decorate(name, *kind, *executable));
             out.push('\n');
-            if recursive && *kind == EntryKind::Directory && name != "." && name != ".." {
-                subdirs.push(join(&dir, name));
-            }
+        }
+        wrote = wrote || !out.is_empty();
+        if reverse {
+            subdirs.reverse();
         }
         for (offset, subdir) in subdirs.into_iter().enumerate() {
             queue.insert(offset, subdir);
@@ -179,6 +210,18 @@ pub async fn ls(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     }
     prog.out(out.as_bytes()).await?;
     Ok(status)
+}
+
+/// The status of a writer whose reader has gone, as a process ended by `SIGPIPE` exits.
+const BROKEN_PIPE: i32 = 141;
+
+/// Wait until a pipe on standard output has taken every byte written to it: true when its
+/// reader has gone instead. Any other standard output takes its bytes as they are written.
+async fn reader_gone(prog: &mut Prog<'_>) -> bool {
+    match prog.sh.fds.get(&1) {
+        Some(Fd::PipeOut(end)) => end.taken().await,
+        _ => false,
+    }
 }
 
 /// The width of `ls -l`'s kind column: the longer of its two words.

@@ -197,8 +197,9 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
                 size: item.u64_or("size", 0),
                 executable: matches!(item.get("executable"), Some(Json::Bool(true))),
             },
-            "entries" => Reply::Entries(
-                item.get("entries")
+            "entries" => Reply::Entries {
+                entries: item
+                    .get("entries")
                     .map(Json::list)
                     .unwrap_or_default()
                     .iter()
@@ -210,7 +211,8 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
                         })
                     })
                     .collect(),
-            ),
+                next: item.get("next").and_then(Json::text).map(str::to_owned),
+            },
             "text" => Reply::Text(
                 item.get("text")
                     .and_then(Json::text)
@@ -320,9 +322,11 @@ pub fn encode_request(key: &RequestKey, request: &Request) -> String {
         Request::Stat { path } => {
             format!("{{\"key\":{key},\"op\":\"stat\",\"path\":{}}}", quote(path))
         }
-        Request::List { path } => {
-            format!("{{\"key\":{key},\"op\":\"list\",\"path\":{}}}", quote(path))
-        }
+        Request::List { path, after } => format!(
+            "{{\"key\":{key},\"op\":\"list\",\"path\":{},\"after\":{}}}",
+            quote(path),
+            after.as_deref().map_or_else(|| "null".to_owned(), quote)
+        ),
         Request::Mkdir { path, parents } => {
             format!(
                 "{{\"key\":{key},\"op\":\"mkdir\",\"path\":{},\"parents\":{parents}}}",
@@ -474,7 +478,7 @@ pub fn encode_replies(replies: &[(RequestKey, Reply)]) -> String {
                     "{{\"key\":{key},\"reply\":\"stat\",\"kind\":\"{}\",\"size\":{size},\"executable\":{executable}}}",
                     kind_name(*kind)
                 ),
-                Reply::Entries(entries) => {
+                Reply::Entries { entries, next } => {
                     let listed: Vec<String> = entries
                         .iter()
                         .map(|e| {
@@ -487,8 +491,9 @@ pub fn encode_replies(replies: &[(RequestKey, Reply)]) -> String {
                         })
                         .collect();
                     format!(
-                        "{{\"key\":{key},\"reply\":\"entries\",\"entries\":[{}]}}",
-                        listed.join(",")
+                        "{{\"key\":{key},\"reply\":\"entries\",\"entries\":[{}],\"next\":{}}}",
+                        listed.join(","),
+                        next.as_deref().map_or_else(|| "null".to_owned(), quote)
                     )
                 }
                 Reply::Text(text) => format!(
@@ -621,6 +626,7 @@ pub fn decode_request(item: &Json) -> Option<(RequestKey, Request)> {
         },
         "list" => Request::List {
             path: text("path")?,
+            after: item.get("after").and_then(Json::text).map(str::to_owned),
         },
         "mkdir" => Request::Mkdir {
             path: text("path")?,

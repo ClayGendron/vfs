@@ -3,7 +3,8 @@
 
 use super::{Prog, describe};
 use crate::machine::regex::{Regex, Spent, bre_to_ere};
-use crate::machine::{EntryKind, Flow, Reply, Request};
+use crate::machine::files::list_all;
+use crate::machine::{EntryKind, Flow};
 
 #[derive(Default)]
 struct Options {
@@ -355,10 +356,9 @@ async fn walk(
     let mut stack = vec![(root.to_owned(), shown_root.to_owned())];
     while let Some((dir, shown)) = stack.pop() {
         let absolute = prog.abs(&dir);
-        crate::machine::exec::sync_path(prog.sh, &absolute).await?;
-        let entries = match prog.request(Request::List { path: absolute }).await? {
-            Reply::Entries(entries) => entries,
-            _ => continue,
+        let entries = match list_all(prog.sh, &absolute).await? {
+            Ok(entries) => entries,
+            Err(_) => continue,
         };
         let mut subdirs = Vec::new();
         for entry in entries {
