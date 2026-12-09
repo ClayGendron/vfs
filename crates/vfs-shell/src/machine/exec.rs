@@ -2237,7 +2237,7 @@ pub async fn flush_all(sh: &mut Shell) -> Result<(), Fatal> {
 
 /// Write out bytes held for `path` before it is read.
 pub async fn sync_path(sh: &mut Shell, path: &str) -> Result<(), Fatal> {
-    for writer in files::dirty_writers(&sh.hub, Some(path)) {
+    for writer in files::dirty_writers(&sh.hub, path) {
         let key = sh.key();
         FileWriter::flush(&writer, &sh.hub, key).await?;
     }

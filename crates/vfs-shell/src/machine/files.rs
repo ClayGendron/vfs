@@ -313,21 +313,16 @@ pub fn owned_dirty_writers(hub: &HubRef, task: &[u32]) -> Vec<Rc<RefCell<FileWri
         .collect()
 }
 
-/// The writers holding bytes for `path`, or for any path when `path` is `None`.
-pub fn dirty_writers(hub: &HubRef, path: Option<&str>) -> Vec<Rc<RefCell<FileWriter>>> {
+/// The writers holding bytes for `path`, or for a path under it.
+pub fn dirty_writers(hub: &HubRef, path: &str) -> Vec<Rc<RefCell<FileWriter>>> {
+    let under = format!("{}/", path.trim_end_matches('/'));
     hub.borrow()
         .writers
         .iter()
         .filter_map(Weak::upgrade)
         .filter(|writer| {
             writer.try_borrow().is_ok_and(|this| {
-                this.is_dirty()
-                    && path.is_none_or(|path| {
-                        this.path == path
-                            || this
-                                .path
-                                .starts_with(&format!("{}/", path.trim_end_matches('/')))
-                    })
+                this.is_dirty() && (this.path == path || this.path.starts_with(&under))
             })
         })
         .collect()
