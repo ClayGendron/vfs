@@ -139,6 +139,11 @@ def test_only_a_budget_has_a_sentence(reason: str) -> None:
     assert host_module.budget_sentence(reason) == ""
 
 
+def test_a_budget_reason_the_host_cannot_read_is_still_a_budget() -> None:
+    fact = host_module._ended("Budget(nothing)")
+    assert (fact.kind, fact.data) == (ErrorKind.budget_exhausted, None)
+
+
 # ---------------------------------------------------------------------------
 # A read program prints the warnings its verb returned
 # ---------------------------------------------------------------------------
@@ -282,6 +287,23 @@ async def test_a_syntax_error_crosses_the_wire_with_its_fields() -> None:
         assert back.errors[0].data == result.errors[0].data
 
 
+async def test_a_budget_and_a_roll_keep_the_caret() -> None:
+    failed = await AsyncVirtualFileSystem().cli("echo )", authority=ADA)
+    warnings = [classified(ErrorKind.not_found, Path(f"/w{n}"), severity=Severity.warning) for n in range(5)]
+    run = Run(
+        ops=("cli",),
+        stdout="".join(f"line {n}\n" for n in range(2_000)),
+        errors=[*warnings, failed.errors[0]],
+        exit_code=2,
+    )
+    for text in (run.to_str(budget=2_000), run.to_str(max_errors=1)):
+        assert text.endswith("\necho )\n     ^")
+    budgeted = run.to_str(budget=2_000)
+    assert len(budgeted) <= 2_000
+    assert sum(line.startswith("[output truncated: ") for line in budgeted.splitlines()) == 1
+    assert len(run.errors) == 6
+
+
 def test_the_syntax_kind_is_a_child_of_invalid() -> None:
     assert ErrorKind.syntax == "vfs.invalid.syntax"
     assert kind_family("vfs.invalid.syntax") == ErrorKind.syntax
@@ -294,7 +316,23 @@ def test_the_syntax_kind_is_a_child_of_invalid() -> None:
 # A program the shell does not run explains itself; trav is traverse
 # ---------------------------------------------------------------------------
 
-THE_FIFTEEN = "rev comm paste column readlink realpath ln du df yes md5sum sha256sum base64 man less".split()
+THE_FIFTEEN = [
+    "rev",
+    "comm",
+    "paste",
+    "column",
+    "readlink",
+    "realpath",
+    "ln",
+    "du",
+    "df",
+    "yes",
+    "md5sum",
+    "sha256sum",
+    "base64",
+    "man",
+    "less",
+]
 
 
 async def test_awk_and_the_fifteen_answer_127_and_awk_names_its_substitutes() -> None:

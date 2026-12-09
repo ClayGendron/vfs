@@ -84,11 +84,11 @@ A line that does not parse fails with one `vfs.invalid.syntax` fact, exit status
 | `incomplete` | `true` when the text ran out with a construct still open, where bash would read more: an unclosed quote, `ls \|`, an `if` with no `fi`. |
 | `text`, `caret` | The source line around the place, at most 80 characters, and the place's index in it. |
 
-```
+```text
 >>> print(fs.cli("echo )", authority=alice))
 bash: line 1: syntax error near unexpected token `)'
 
-[vfs.invalid.syntax] Does not parse: syntax error near unexpected token `)'
+ERROR: Does not parse: syntax error near unexpected token `)' — Fix the line where the caret points; the parser names what it expected there. (retry: never)
 echo )
      ^
 ```

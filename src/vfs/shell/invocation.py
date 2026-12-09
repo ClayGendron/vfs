@@ -270,13 +270,14 @@ def report(
     are then not all there are and a program that dropped it would print a part as the whole.
     ``cuts`` says what such a warning means to the program, as :data:`Cuts` reads. Any other
     warning prints as ``name: warning: reason`` and is no trouble: the rows are the answer, and
-    the warning says what the verb could not look at. A line printed once is not printed again.
+    the warning says what the verb could not look at. A note of any other severity is not printed.
+    A line printed once is not printed again.
     """
     printed: set[str] = set()
     trouble = False
     for fact in result.errors:
         cut = cut_short(fact)
-        if cut and fact.severity != "error" and cuts == "limit":
+        if fact.severity not in ("error", "warning") or (cut and cuts == "limit"):
             continue
         caller.keep(fact)
         where = typed.get(str(fact.path), str(fact.path)) if fact.path is not None else None
