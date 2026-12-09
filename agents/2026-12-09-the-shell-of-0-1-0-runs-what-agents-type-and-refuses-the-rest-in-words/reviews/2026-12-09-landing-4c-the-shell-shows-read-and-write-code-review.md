@@ -6,6 +6,15 @@ What was run, each with a deadline: `uv run pytest tests/shell/test_caller_right
 
 Method: the five lenses in order (contract, scale, test, ownership, adversarial), each finding put through refutation, then the security lens in guidance mode. The box was 45 minutes, from 10:31 EST; the review finished inside it, at about 10:45. EXECUTED means run in this review; READ means the file cited was read.
 
+## Disposition
+
+- H1, accepted and fixed on `wt/rights-fix`. The storage's stamping moved to `src/vfs/storage/backends/database/caller_rights.py`: a `Stamping` subclass of `Visibility` keeps each row's two rights as `reads` judges it, `stamped()` sets them on the answer in `_viewed`, and `view_for()` builds the view, so `reads.py` and `rights.py` are back to their integration-branch text. The router's lowering moved to `src/vfs/caller_rights.py`, a new rung between `vfs.listing` and `vfs.base` in `LAYERS`, and the permission layers of a path became `MountListing.permission_layers`, so the router's helper reads the mount listing alone. `base.py` holds 3357 lines and `backend.py` 1684; both entries were lowered to those counts, and no entry was raised. `tests/lint` passes, 58 of 58.
+- The `prepare` note: `Visibility.prepare` is restored unchanged; the stamping view alone skips the range settings when its rights are whole, so a call that does not name the fields runs the plain view and issues what it issued before. `test_the_range_settings_run_for_a_partial_view_only_whether_or_not_the_fields_are_named` pins it on SQLite with a setting SQLite records, so the pin no longer needs the Postgres leg.
+- M1, accepted and fixed: `_world` gains `/p/d-own`, a directory ann made under an `add` grant since revoked, expected `(True, False)`; with the owner passed to the `add` compile, `test_ls_and_stat_show_each_rung_as_the_gate_judges_it` and `test_each_field_agrees_with_what_a_write_then_does` fail, and pass once the backup is restored.
+- M2, accepted and fixed: `test_a_road_directory_shows_no_w_and_a_create_beneath_it_is_refused` asserts `(True, False)` on carol's road directory `/h/deep` through `stat` and `ls` and a refused create beneath it; with the road stamp set to `(True, True)` it fails, and passes once the backup is restored.
+- L1, accepted and fixed: the shell page says a list-only file is shown `----------` and such a directory `dr-xr-xr-x`, and that `ls -la` asks one `stat` more per directory listed.
+- L2, accepted and fixed: the comment in the `"stat"` arm of `decode_reply` is two lines.
+
 ## Verdict
 
 Does not land yet: the change turns `tests/lint` red by growing four modules the allowlist holds at exact line counts (H1); the behaviour itself agreed with the gate in every probe, and two of the spec's rules are unpinned by any test (M1, M2).

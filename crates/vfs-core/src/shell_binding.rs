@@ -729,9 +729,8 @@ fn decode_reply(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Reply> {
         }
         "done" => Reply::Done,
         "stat" => {
-            // A two-field reply, from a host that keeps no bit, reads as a file without it, a
-            // reply without a fourth field as one whose time the host does not keep, and one
-            // without the fifth and sixth as one the caller may neither read nor write.
+            // Four fields lack the rights (neither is held), three the time too (not kept), and
+            // two the bit too (a host that keeps none).
             type Facts = (String, u64, bool, Option<i64>, bool, bool);
             let (kind, size, executable, modified, readable, writable): Facts = value
                 .extract()
