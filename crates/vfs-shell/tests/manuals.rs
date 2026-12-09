@@ -91,7 +91,7 @@ const LIBRARY: &[(&str, &[&str])] = &[
             "chmod", "cp", "file", "ls", "mkdir", "mv", "rm", "rmdir", "stat", "touch", "tree",
         ],
     ),
-    ("search", &["find", "grep", "rg", "sed", "xargs"]),
+    ("search", &["find", "grep", "sed", "xargs"]),
     (
         "system",
         &[
@@ -654,7 +654,7 @@ fn every_manual_keeps_the_layout_and_the_budget() {
             assert!(next >= at, "{name}: {part} out of order in {found:?}");
             at = next;
         }
-        let (bytes, count) = if name == "grep" || name == "rg" {
+        let (bytes, count) = if name == "grep" {
             (3072, 42)
         } else {
             (2048, 36)

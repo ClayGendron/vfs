@@ -1,8 +1,8 @@
 //! The library programs at the edges the corpus cannot record: what `find`
 //! refuses in words, the modified times a host gives (`find -newer`, `stat
 //! %y`, `date -r`), which the corpus forbids, `timeout -v` past its interval,
-//! which needs a wait, and `tree` on a missing operand, since `tree` is not
-//! in the recorder's image.
+//! which needs a wait, `tree` on a missing operand, since `tree` is not
+//! in the recorder's image, and `rg`, which is not a program here.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -285,28 +285,38 @@ fn tree_reports_a_missing_operand_with_status_two() {
 }
 
 // ---------------------------------------------------------------------------
-// rg
+// rg is not a program
 // ---------------------------------------------------------------------------
 
 #[test]
-fn rg_refuses_its_byte_offset_and_null_in_words() {
-    for (form, shown) in [
-        ("-b", "-b"),
-        ("--byte-offset", "--byte-offset"),
-        ("-0", "-0"),
-        ("--null", "--null"),
+fn rg_answers_as_any_name_that_is_not_a_program() {
+    for form in [
+        "{} needle",
+        "{} --help",
+        "type {}",
+        "command -v {}",
+        "which {}",
+        "man {}",
+        "help {}",
     ] {
-        let (stdout, stderr, status) = out(&format!("rg {form} old"));
-        assert_eq!(
-            (stdout.as_str(), stderr.as_str(), status),
-            (
-                "",
-                format!("rg: flag {shown} is not supported\n").as_str(),
-                2
-            ),
-            "{form}"
+        let rg = out(&form.replace("{}", "rg"));
+        let absent = out(&form.replace("{}", "zzabsent"));
+        let as_absent = (
+            rg.0.replace("rg", "zzabsent"),
+            rg.1.replace("rg", "zzabsent"),
+            rg.2,
         );
+        assert_eq!(as_absent, absent, "{form}");
+        assert_ne!(rg.2, 0, "{form}");
     }
+    assert_eq!(
+        out("rg needle"),
+        (
+            String::new(),
+            "bash: line 1: rg: command not found\n".to_owned(),
+            127
+        )
+    );
 }
 
 // ---------------------------------------------------------------------------

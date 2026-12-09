@@ -433,6 +433,11 @@ async def test_awk_and_the_fifteen_answer_127_and_awk_names_its_substitutes() ->
     assert len(result.stderr.splitlines()) == len(names)
 
 
+def test_rg_is_not_found_and_names_grep_r_which_searches_through_the_index() -> None:
+    assert UNAVAILABLE_PROGRAMS["rg"] == "command not found; use grep -r, which searches a tree through the index"
+    assert host_module.UNKNOWN_PROGRAMS["rg"] == UNAVAILABLE_PROGRAMS["rg"]
+
+
 async def test_each_unavailable_program_prints_its_hint_and_leaves_one_warning() -> None:
     fs = AsyncVirtualFileSystem()
     names = sorted(UNAVAILABLE_PROGRAMS)

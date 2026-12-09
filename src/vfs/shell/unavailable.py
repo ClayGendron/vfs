@@ -24,6 +24,7 @@ _LINKS: Final = "vfs keeps no links: a path names its file, and cp copies one"
 
 _HINTS: Final[dict[str, str]] = {
     "awk": "use cut, sed, or a while read loop",
+    "rg": "use grep -r, which searches a tree through the index",
     "rev": NOT_A_PROGRAM,
     "comm": NOT_A_PROGRAM,
     "paste": NOT_A_PROGRAM,
