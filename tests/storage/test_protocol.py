@@ -136,6 +136,9 @@ class Everything(PatternSearcher):
     async def remove_member(self, **kwargs: Any) -> Grants:
         return answer_of("remove_member")
 
+    async def versions(self, **kwargs: Any) -> Any:
+        return answer_of("versions")
+
 
 # ----------------------------------------------------------------------
 # storage_ops — capability self-derivation

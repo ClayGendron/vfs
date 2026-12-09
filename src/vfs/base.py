@@ -83,6 +83,16 @@ from vfs.mounts import (
     set_mount_posture,
     validate_deny_ops,
     validate_posture,
+    version_read_refusal,
+)
+from vfs.mounts import (
+    closed_error as _closed,
+)
+from vfs.mounts import (
+    gated_rel as _gated,
+)
+from vfs.mounts import (
+    invalid_path_error as _invalid_path,
 )
 from vfs.offload import judge_rows, measured_entry, offload_pool, wall_truncation
 from vfs.ops import (
@@ -98,9 +108,7 @@ from vfs.params import param_violation
 from vfs.paths import (
     ROOT,
     TRASH_ROOT,
-    TRASH_TARGET_VERBS,
     Path,
-    address_of,
     check_target_path,
     resolve_path,
 )
@@ -147,7 +155,7 @@ if TYPE_CHECKING:
 
     from vfs.mounts import AskStorage
     from vfs.ops import Op
-    from vfs.paths import ObjectKind, ResolvedPath
+    from vfs.paths import ObjectKind
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.vid import Vid, VidOrAbsent
 
@@ -865,6 +873,7 @@ class AsyncVirtualFileSystem(Kernel):
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
+        version: int | None = None,
     ) -> Rows[EntryRow]:
         """Read the content of one file, or of each file in ``paths``.
 
@@ -882,13 +891,18 @@ class AsyncVirtualFileSystem(Kernel):
         ``size_bytes``, ``content_hash`` and ``version`` describe the whole body. A storage that cuts in its engine
         moves only the slice, unchecked against the hash; any other serves one whole read, checked, then cut.
 
+        ``version`` reads one file at an earlier body-start version (or its current revision), verified against
+        its recorded hash. It takes ``path`` alone, with neither ``paths`` nor ``range``.
+
         The call returns a :class:`Rows` with a row for each file that was read. A path that holds
         nothing, or nothing the caller may see, is refused with ``not_found``. A directory is ``wrong_kind``.
         """
         asked: dict[str, Any] = {"columns": columns, "authority": authority, "range": range}
-        if (wrong := self._gate_params("read", path=path, paths=paths, **asked)) is not None:
+        if (wrong := self._gate_params("read", path=path, paths=paths, version=version, **asked)) is not None:
             return refused("read", wrong)
         asked["range"] = None if range is None else ByteRange(*range)
+        if version is not None:
+            asked["version"] = version
         return await self._route_single("read", Rows[EntryRow], path, paths, **asked)
 
     async def stat(
@@ -2195,6 +2209,8 @@ class AsyncVirtualFileSystem(Kernel):
             if (unkept := replay_refusal((terminal.mount,))) is not None:
                 return refused(op, unkept, answer=answer)
             kwargs["request_key"] = request_key
+        if kwargs.get("version") is not None and (unversioned := version_read_refusal(terminal.mount)) is not None:
+            return refused(op, unversioned, answer=answer)
         ask = None
         if cursor is not None:
             if (problem := cursor.refusal(terminal.mount.path, terminal.rel)) is not None:
@@ -3227,29 +3243,3 @@ class AsyncVirtualFileSystem(Kernel):
         if row_cap is None or len(result.rows) <= row_cap:
             return result
         return result.model_copy(update={"rows": result.rows[:row_cap]})
-
-
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
-
-
-def _closed() -> ResultError:
-    """The ``backend_unavailable`` error of a verb called after ``close()``."""
-    return classified(ErrorKind.backend_unavailable, detail="the filesystem is closed")
-
-
-def _invalid_path(resolved: ResolvedPath, raw: str) -> ResultError:
-    """The ``invalid`` error of a path that did not pass the path check, in the path check's words.
-
-    ``raw`` is the path as the caller wrote it. The error names it at ``path`` whenever it resolves
-    at all, so a batch can tell which entry was refused.
-    """
-    detail, data = resolved.error or "the path did not resolve", {"raw": str(raw)}
-    return classified(ErrorKind.invalid, resolve_path(raw).path, detail=detail, data=data)
-
-
-def _gated(op: Op, rel: Path) -> Path:
-    """The path inside a mount the gate judges: a trash path's stored path, for a verb that names one."""
-    beneath = str(rel).startswith(TRASH_ROOT + "/") and op in TRASH_TARGET_VERBS
-    return Path._brand(address_of(str(rel)).stored) if beneath else rel

@@ -144,3 +144,76 @@ async def test_versions_shell_builtin_rejects_bad_limit(bad_n: str) -> None:
     res = await fs.cli(f"versions -n {bad_n} /a.md", authority=ALICE)
     assert res.exit_code == 2
     await fs.close()
+
+
+async def test_read_version_routes_and_gates_capabilities_and_traits() -> None:
+    root = InMemoryStorage()
+    docs = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=root)
+    await fs.add_mount(docs, path="/docs")
+
+    assert (await fs.write(path="/docs/a.md", content="first\n", authority=ALICE)).success
+    assert (await fs.write(path="/docs/a.md", content="second\n", authority=BOB)).success
+
+    # Nested mount path rebasing on AsyncVirtualFileSystem and AsyncSession.
+    r1 = await fs.read("/docs/a.md", version=1, authority=ALICE)
+    assert r1.success is True and r1.one().path == Path("/docs/a.md")
+    assert r1.one().version == 1 and r1.one().content == "first\n"
+
+    sess = fs.session(authority=ALICE)
+    sr1 = await sess.read("/docs/a.md", version=1)
+    assert sr1.success is True and sr1.one().content == "first\n"
+
+    # Storage lacking "versions" capability returns vfs.unsupported with zero storage calls.
+    class _NoCapStorage(InMemoryStorage):
+        def __init__(self) -> None:
+            super().__init__()
+            self.read_calls = 0
+
+        def capabilities(self) -> frozenset:  # type: ignore[override]
+            return super().capabilities() - {"versions"}
+
+        async def read(self, *args, **kwargs):  # type: ignore[override]
+            self.read_calls += 1
+            return await super().read(*args, **kwargs)
+
+    # Storage lacking read_version: verified trait returns vfs.unsupported with zero storage calls,
+    # while ordinary read(version=None) still succeeds without receiving a `version` keyword.
+    class _NoTraitStorage(InMemoryStorage):
+        def __init__(self) -> None:
+            super().__init__()
+            self.seen_kwargs: list[dict] = []
+
+        def traits(self) -> dict[str, str]:  # type: ignore[override]
+            return {k: v for k, v in super().traits().items() if k != "read_version"}
+
+        async def read(self, **kwargs):  # type: ignore[override]
+            self.seen_kwargs.append(dict(kwargs))
+            return await super().read(**kwargs)
+
+    nocap = _NoCapStorage()
+    notrait = _NoTraitStorage()
+    await fs.add_mount(nocap, path="/nocap")
+    await fs.add_mount(notrait, path="/notrait")
+    assert (await fs.write(path="/notrait/f.md", content="live\n", authority=ALICE)).success
+
+    ref_cap = await fs.read("/nocap/f.md", version=1, authority=ALICE)
+    assert ref_cap.success is False and ref_cap.errors[0].kind == ErrorKind.unsupported
+    assert nocap.read_calls == 0
+
+    ref_trait = await fs.read("/notrait/f.md", version=1, authority=ALICE)
+    assert ref_trait.success is False and ref_trait.errors[0].kind == ErrorKind.unsupported
+    assert notrait.seen_kwargs == []
+
+    plain = await fs.read("/notrait/f.md", authority=ALICE)
+    assert plain.success is True and plain.one().content == "live\n"
+    assert "version" not in notrait.seen_kwargs[0]
+    await fs.close()
+
+
+def test_sync_faces_expose_read_version() -> None:
+    with VirtualFileSystem() as sfs:
+        assert sfs.write(path="/a.md", content="one\n", authority=ALICE).success
+        assert sfs.write(path="/a.md", content="two\n", authority=BOB).success
+        assert sfs.read("/a.md", version=1, authority=ALICE).one().content == "one\n"
+        assert sfs.session(authority=ALICE).read("/a.md", version=1).one().content == "one\n"

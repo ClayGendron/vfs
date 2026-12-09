@@ -21,7 +21,6 @@ is unknown is never run again: it answers ``vfs.unavailable.in_doubt``, and the 
 
 from __future__ import annotations
 
-import asyncio
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
@@ -52,7 +51,7 @@ from vfs.results import (
 )
 from vfs.results.grants import RelabelReport
 from vfs.storage.backends.database.addressing import addressed_by
-from vfs.storage.backends.database.authorized import admit_destinations, fenced, opening, remember
+from vfs.storage.backends.database.authorized import fenced, gate_transfer, opening, remember
 from vfs.storage.backends.database.commits import CommitInDoubt, commit
 from vfs.storage.backends.database.descent import ROOT
 from vfs.storage.backends.database.dialects import (
@@ -61,13 +60,13 @@ from vfs.storage.backends.database.dialects import (
     topology_execution_options,
     write_execution_options,
 )
-from vfs.storage.backends.database.drivers import record_place_of
+from vfs.storage.backends.database.drivers import declared_traits, record_place_of
 from vfs.storage.backends.database.edges import mkedge_rows, rmedge_rows
 from vfs.storage.backends.database.embed import (
     EMBED_CONCURRENCY,
     EMBED_TIMEOUT_SECONDS,
     ann_indexed,
-    unit_vector,
+    embed_query_cached,
     vector_leg_for,
 )
 from vfs.storage.backends.database.engine import EngineHost
@@ -104,8 +103,9 @@ from vfs.storage.backends.database.search import VectorLeg, search_rows
 from vfs.storage.backends.database.topology import transfer_rows
 from vfs.storage.backends.database.trash import delete_rows, destroy_rows, restore_rows
 from vfs.storage.backends.database.traverse import GraphRequest, Site, traverse_rows
+from vfs.storage.backends.database.version_reads import read_version_rows
 from vfs.storage.backends.database.writes import append_rows, edit_rows, measured_entries, mkdir_rows, write_rows
-from vfs.storage.protocol import HOLDS, storage_ops, targets_of
+from vfs.storage.protocol import HOLDS, PublicVersionTarget, VersionTarget, storage_ops, targets_of
 from vfs.storage.ranking import Ranker
 from vfs.vid import ABSENT
 
@@ -302,22 +302,7 @@ class DatabaseStorage:
         return storage_ops(self) - withheld
 
     def traits(self) -> Mapping[str, str]:
-        declared = {
-            "version_encoding": "per_entry64",
-            "arbitration": self._host.profile.arbitration,
-            "grep_tier": "indexed",
-            "grep_staleness": "overlay",
-            "search_signals": "hybrid" if self._host.embedder is not None else "lexical",
-            "search_staleness": "overlay",
-            "listing_cursor": "keyset",
-            "vid": "entry_version",
-            "read_check": "content_hash",
-            "read_range": "engine" if self._host.profile.body_slice is not None else None,
-            "durability": self._host.durability,  # read at first touch: absent before it, in memory and on the floor
-            "atomic_unit": "call" if self._host.tuned else None,  # only a tuned engine's rollback is proven
-            "replay": "keyed" if self._replays.keeps else None,
-        }
-        return {key: value for key, value in declared.items() if value is not None}
+        return declared_traits(self._host, keeps_replays=self._replays.keeps)
 
     # -------------------------------------------------------------------
     # Read family
@@ -331,7 +316,12 @@ class DatabaseStorage:
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
         range: ByteRange | None = None,
+        version: int | None = None,
     ) -> Rows[EntryRow]:
+        if version is not None:
+            if paths is not None or range is not None or path is None:
+                return refused("read", classified(ErrorKind.invalid, detail="read version takes one path and no range"))
+            return await self.read_versions(targets=[PublicVersionTarget(path, version, columns)], authority=authority)
         targets, host, check = targets_of(path, paths), self._host, BodyCheck(offload_pool())
         return await self._viewed(
             "read",
@@ -348,6 +338,31 @@ class DatabaseStorage:
                 mint=host.mint,
                 check=check,
                 span=range,
+            ),
+            Rows[EntryRow],
+        )
+
+    async def read_versions(
+        self,
+        *,
+        targets: Sequence[VersionTarget | PublicVersionTarget],
+        authority: Authority | None = None,
+    ) -> Rows[EntryRow]:
+        host, check = self._host, BodyCheck(offload_pool())
+        return await self._viewed(
+            "read",
+            authority,
+            [str(t.path) for t in targets],
+            lambda s, v: read_version_rows(
+                s,
+                host.tables,
+                host.profile,
+                host.parameter_budget,
+                host.membership_budget,
+                targets,
+                v,
+                mint=host.mint,
+                check=check,
             ),
             Rows[EntryRow],
         )
@@ -708,17 +723,9 @@ class DatabaseStorage:
         return ann_indexed(self._host)
 
     async def _embed_query(self, provider: EmbeddingProvider, query: str) -> list[float]:
-        """The query's unit vector, memoised per space under the search wall budget."""
-        key = (provider.model_id, query)
-        cached = self._query_vectors.get(key)
-        if cached is not None:
-            self._query_vectors.move_to_end(key)
-            return cached
-        vector = unit_vector(await asyncio.wait_for(provider.embed_query(query), self._search_wall_seconds))
-        self._query_vectors[key] = vector
-        while len(self._query_vectors) > QUERY_VECTOR_CACHE:
-            self._query_vectors.popitem(last=False)
-        return vector
+        return await embed_query_cached(
+            self._query_vectors, provider, query, wall_seconds=self._search_wall_seconds, limit=QUERY_VECTOR_CACHE
+        )
 
     # -------------------------------------------------------------------
     # Mutation core — write / edit / mkdir and the topology verbs
@@ -1560,22 +1567,14 @@ class DatabaseStorage:
     ) -> Rows[Change]:
         """Move or copy under the gate: a moved source is modified and a copied one read, whole
         subtrees included; every destination is a creation."""
-        needs = VERB_RUNGS[op]
-        passing: Rung = needs.primary if op == "move" else needs.passing or needs.primary
+        needs, host = VERB_RUNGS[op], self._host
 
         async def gate(session: AsyncSession) -> list[ResultError]:
             checks = await self._gate(session, authority, needs)
             if isinstance(checks, ResultError):
                 return [checks]
-            sources = [pair.src for pair in operations]
-            refusals = await checks.targets(session, sources, "modify" if op == "move" else "read")
-            refusals += await checks.targets(
-                session, [pair.dest for pair in operations if pair.dest != pair.src], "create"
-            )
-            refusals = refusals or await checks.subtrees(session, sources, passing)
-            return refusals or await admit_destinations(session, self._host, checks, op, operations)
+            return await gate_transfer(session, host, checks, op, operations)
 
-        host = self._host
         return await self._execute_topology(
             op,
             lambda session: transfer_rows(

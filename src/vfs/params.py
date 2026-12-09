@@ -212,6 +212,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         _PATHS,
         _COLUMNS,
         ParamSpec("range", "range", minimum=0, maximum=INT_CEILING, doc="(offset, length) in bytes of each body"),
+        ParamSpec("version", "int", minimum=1, maximum=INT_CEILING, doc="read one file at a body-start version"),
         _AUTHORITY,
     ),
     "stat": (
@@ -540,7 +541,11 @@ _RESTORE_VID_FORMS: Final = "restore takes if_vid with path, and if_vids with pa
 _MOVE_VID_FORMS: Final = "move takes if_vid with src and dest, and if_vids with moves"
 
 RULES: Final[dict[Op, tuple[ShapeRule, ...]]] = {
-    "read": (_ONE_TARGET,),
+    "read": (
+        _ONE_TARGET,
+        ShapeRule((("version",), ("paths",)), exactly_one=False, msg_both="read version takes one path, not paths"),
+        ShapeRule((("version",), ("range",)), exactly_one=False, msg_both="read version takes no range"),
+    ),
     "stat": (_ONE_TARGET,),
     "versions": (
         _ONE_TARGET,

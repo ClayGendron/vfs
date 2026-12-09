@@ -294,9 +294,18 @@ class VirtualFileSystem(Kernel):
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
+        version: int | None = None,
     ) -> Rows[EntryRow]:
         return self._result(
-            "read", Rows[EntryRow], self._fs.read, path, paths, columns=columns, authority=authority, range=range
+            "read",
+            Rows[EntryRow],
+            self._fs.read,
+            path,
+            paths,
+            columns=columns,
+            authority=authority,
+            range=range,
+            version=version,
         )
 
     def stat(

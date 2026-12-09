@@ -1,6 +1,6 @@
 # Any prior version of a file reads back whole through `read(path, *, version=N)` and passes its recorded hash
 
-A draft, written on 2026-12-09 and checked against `dev` at `c6a16bb41`. It is not reviewed, and nothing of this spec is built. It is the third small spec of piece 1 in [this work directory](overview.md), serving [roadmap story K8](../../context/standards/roadmap.md) and updating [the 2026-11-25 prior-version read draft](../2026-11-25-any-prior-version-of-a-file-is-read-back-whole-and-verified-by-its-hash/spec.md) and decision 5 of [the rewind spec](../2026-11-22-a-rewind-puts-a-sessions-files-back/spec.md) to today's typed answers (`#122`). It builds on [01-body-start-attribution-and-diff-stats.md](01-body-start-attribution-and-diff-stats.md) and [02-versions-listing.md](02-versions-listing.md).
+Built on 2026-12-09 on branch `a-files-history-is-complete-and-a-write-is-safe`. It is the third small spec of piece 1 in [this work directory](overview.md), serving [roadmap story K8](../../context/standards/roadmap.md) and updating [the 2026-11-25 prior-version read draft](../2026-11-25-any-prior-version-of-a-file-is-read-back-whole-and-verified-by-its-hash/spec.md) and decision 5 of [the rewind spec](../2026-11-22-a-rewind-puts-a-sessions-files-back/spec.md) to today's typed answers (`#122`). It builds on [01-body-start-attribution-and-diff-stats.md](01-body-start-attribution-and-diff-stats.md) and [02-versions-listing.md](02-versions-listing.md).
 
 ## The outcome wanted
 

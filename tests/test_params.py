@@ -141,7 +141,7 @@ def test_every_int_channel_enforces_the_shared_ceiling() -> None:
             assert at_max is None or spec.name not in at_max, (op, spec.name, at_max)
             over = param_violation(op, {spec.name: INT_CEILING + 1})
             assert over is not None and spec.name in over and str(INT_CEILING) in over
-    assert swept == 12
+    assert swept == 13
 
 
 def test_violation_messages_name_the_parameter() -> None:
@@ -526,3 +526,27 @@ def test_bad_read_ranges_refuse_before_dispatch(params: dict[str, object]) -> No
 @pytest.mark.parametrize("value", [(0, 0), [INT_CEILING, INT_CEILING], (3, 4)])
 def test_good_read_ranges_pass(value: object) -> None:
     assert param_violation("read", {"path": "/a", "range": value, "columns": frozenset({"data", "size_bytes"})}) is None
+
+
+async def test_read_version_param_validation() -> None:
+    assert param_violation("read", {"path": "/a"}) is None
+    assert param_violation("read", {"path": "/a", "version": None}) is None
+    assert param_violation("read", {"path": "/a", "version": 1}) is None
+    assert param_violation("read", {"path": "/a", "version": INT_CEILING}) is None
+    for bad in (
+        {"path": "/a", "version": 0},
+        {"path": "/a", "version": -1},
+        {"path": "/a", "version": INT_CEILING + 1},
+        {"path": "/a", "version": True},
+        {"path": "/a", "version": "1"},
+        {"paths": ["/a"], "version": 1},
+        {"paths": [], "version": 1},
+        {"path": "/a", "range": (0, 4), "version": 1},
+    ):
+        assert param_violation("read", bad) is not None, bad
+    fs = RecorderFS()
+    assert (await fs.read("/a", version=0)).errors[0].kind is ErrorKind.invalid
+    assert (await fs.read(paths=["/a"], version=1)).errors[0].kind is ErrorKind.invalid
+    assert (await fs.read(paths=[], version=1)).errors[0].kind is ErrorKind.invalid
+    assert (await fs.read("/a", range=(0, 4), version=1)).errors[0].kind is ErrorKind.invalid
+    assert fs.calls == []

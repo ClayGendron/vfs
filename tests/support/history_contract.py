@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import event
+from sqlalchemy import event, update
 
 from tests.support.statements import is_statistics_statement
 from tests.support.storage_contract import needs
@@ -184,3 +184,153 @@ class HistoryContract:
             (2, "bob", "bytes", None, None),
             (1, "alice", "text", 3, 0),
         ]
+
+    @needs("versions", "read", "write", "move")
+    async def test_read_version_returns_exact_body_across_moves_and_source_switches(self, storage: Any) -> None:
+        p1, p2, p3 = Path("/doc.md"), Path("/doc-moved.md"), Path("/doc-final.md")
+        assert (await storage.write(entries=[Entry(path=p1, content="first")], authority=ALICE)).success
+        assert (await storage.move(operations=[ResolvedPair(p1, p2)], authority=BOB)).success
+        # After move (entry.version == 2), both v1 (body_is_live=True) and v2 (current head) return "first".
+        live_v1 = await storage.read(path=p2, version=1, authority=ALICE)
+        live_v2 = await storage.read(path=p2, version=2, authority=ALICE)
+        assert live_v1.success is True and live_v1.one().version == 1 and live_v1.one().content == "first"
+        assert live_v2.success is True and live_v2.one().version == 2 and live_v2.one().content == "first"
+
+        assert (await storage.write(entries=[Entry(path=p2, content="third")], authority=BOB)).success
+        assert (await storage.move(operations=[ResolvedPair(p2, p3)], authority=ALICE)).success
+        assert (await storage.write(entries=[Entry(path=p3, data=b"\x00\xff")], authority=BOB)).success
+
+        r1 = await storage.read(path=p3, version=1, authority=ALICE)
+        assert r1.success is True
+        row1 = r1.one()
+        assert (row1.path, row1.kind, row1.version, row1.source, row1.content) == (p3, "file", 1, "text", "first")
+        assert row1.vid is not None and row1.content_hash is not None and row1.size_bytes == 5
+        assert row1.created_at is not None and "data" not in row1.populated
+
+        # Metadata gaps miss with "no version N".
+        r2 = await storage.read(path=p3, version=2, authority=ALICE)
+        assert (
+            r2.success is False and r2.errors[0].kind == ErrorKind.not_found and "no version 2" in r2.errors[0].message
+        )
+        r4 = await storage.read(path=p3, version=4, authority=ALICE)
+        assert (
+            r4.success is False and r4.errors[0].kind == ErrorKind.not_found and "no version 4" in r4.errors[0].message
+        )
+
+        r3 = await storage.read(path=p3, version=3, authority=ALICE)
+        assert r3.success is True and r3.one().version == 3 and r3.one().content == "third"
+
+        # Bytes version returns raw data by default (no content).
+        r5 = await storage.read(path=p3, version=5, authority=ALICE)
+        assert r5.success is True and r5.one().version == 5 and r5.one().source == "bytes"
+        assert r5.one().data == b"\x00\xff" and "content" not in r5.one().populated
+
+        # Empty text and empty bytes versions round-trip cleanly; non-existent future version misses.
+        empty_t, empty_b = Path("/empty.txt"), Path("/empty.bin")
+        assert (await storage.write(entries=[Entry(path=empty_t, content="")], authority=ALICE)).success
+        assert (await storage.write(entries=[Entry(path=empty_t, content="later")], authority=BOB)).success
+        assert (await storage.write(entries=[Entry(path=empty_b, data=b"")], authority=ALICE)).success
+        assert (await storage.write(entries=[Entry(path=empty_b, data=b"x")], authority=BOB)).success
+        et = await storage.read(path=empty_t, version=1, authority=ALICE)
+        eb = await storage.read(path=empty_b, version=1, authority=ALICE)
+        assert et.success is True and et.one().content == ""
+        assert eb.success is True and eb.one().data == b""
+
+        r99 = await storage.read(path=p3, version=99, authority=ALICE)
+        assert r99.success is False and r99.errors[0].kind == ErrorKind.not_found
+        assert "no version 99" in r99.errors[0].message
+
+    @needs("versions", "read", "write", "mkdir", "delete", "grant", "revoke", "set_posture")
+    async def test_read_version_rights_isolation(self, storage: Any) -> None:
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+        assert (await storage.mkdir(path=Path("/sec"), authority=SYSTEM)).success
+        assert (await storage.write(entries=[Entry(path=Path("/sec/a.md"), content="v1")], authority=SYSTEM)).success
+        assert (await storage.write(entries=[Entry(path=Path("/sec/a.md"), content="v2")], authority=SYSTEM)).success
+
+        # Hidden vs absent identical not_found; anonymous unauthenticated.
+        hidden = await storage.read(path=Path("/sec/a.md"), version=1, authority=BOB)
+        absent = await storage.read(path=Path("/sec/missing.md"), version=1, authority=BOB)
+        assert hidden.success is False and absent.success is False
+        assert hidden.errors[0].kind == ErrorKind.not_found == absent.errors[0].kind
+        assert (await storage.read(path=Path("/sec/a.md"), version=1, authority=ANON)).errors[
+            0
+        ].kind == ErrorKind.unauthenticated
+
+        # List-only gets permission_denied; zero version/body SQL issued.
+        assert (await storage.grant(path=Path("/sec"), principal="bob", level="list", authority=SYSTEM)).success
+        stmts = _sql_spy(storage)
+        denied = await storage.read(path=Path("/sec/a.md"), version=1, authority=BOB)
+        assert denied.success is False and denied.errors[0].kind == ErrorKind.permission_denied
+        assert not any("vfs_versions" in s or "vfs_content" in s or "vfs_blobs" in s for s in stmts)
+
+        # Read admits, directory is wrong_kind, revoking read refuses previously valid version.
+        assert (await storage.grant(path=Path("/sec"), principal="bob", level="read", authority=SYSTEM)).success
+        assert (await storage.read(path=Path("/sec/a.md"), version=1, authority=BOB)).one().content == "v1"
+        assert (await storage.read(path=Path("/sec"), version=1, authority=BOB)).errors[0].kind == ErrorKind.wrong_kind
+        assert (await storage.revoke(path=Path("/sec"), principal="bob", authority=SYSTEM)).success
+        assert (await storage.read(path=Path("/sec/a.md"), version=1, authority=BOB)).errors[
+            0
+        ].kind == ErrorKind.not_found
+
+        # Deleted file and trash path return not_found.
+        assert (await storage.grant(path=Path("/sec"), principal="bob", level="read", authority=SYSTEM)).success
+        assert (await storage.delete(path=Path("/sec/a.md"), authority=SYSTEM)).success
+        assert (await storage.read(path=Path("/sec/a.md"), version=1, authority=BOB)).errors[
+            0
+        ].kind == ErrorKind.not_found
+        assert (await storage.read(path=Path("/.vfs/trash/sec/a.md"), version=1, authority=BOB)).errors[
+            0
+        ].kind == ErrorKind.not_found
+
+    @needs("versions", "read", "write")
+    async def test_read_version_confirms_integrity_faults_without_leaking_bytes(self, storage: Any) -> None:
+        host = getattr(storage, "_host", None)
+        if host is None:
+            return
+        t_path, b_path, live_path = Path("/t.txt"), Path("/b.bin"), Path("/live.txt")
+        assert (await storage.write(entries=[Entry(path=t_path, content="good-v1")], authority=ALICE)).success
+        assert (await storage.write(entries=[Entry(path=t_path, content="good-v2")], authority=BOB)).success
+        assert (await storage.write(entries=[Entry(path=b_path, data=b"\x01\x02")], authority=ALICE)).success
+        assert (await storage.write(entries=[Entry(path=b_path, data=b"\x03\x04")], authority=BOB)).success
+        assert (await storage.write(entries=[Entry(path=live_path, content="live-ok")], authority=ALICE)).success
+
+        tables = host.tables
+        async with host.engine.begin() as conn:
+            await conn.execute(
+                update(tables.versions)
+                .where(tables.versions.c.version_number == 1, tables.versions.c.content == "good-v1")
+                .values(content="TAMPERED-SECRET")
+            )
+            await conn.execute(
+                update(tables.versions)
+                .where(tables.versions.c.version_number == 1, tables.versions.c.data == b"\x01\x02")
+                .values(data=b"\xff\xfe")
+            )
+            await conn.execute(
+                update(tables.content).where(tables.content.c.content == "live-ok").values(content="LIVE-TAMPERED")
+            )
+
+        for target, ver, cols in (
+            (t_path, 1, None),
+            (t_path, 1, frozenset({"version"})),
+            (b_path, 1, None),
+            (live_path, 1, None),
+        ):
+            res = await storage.read(path=target, version=ver, columns=cols, authority=ALICE)
+            assert res.success is False and res.rows == ()
+            assert len(res.errors) == 1
+            err = res.errors[0]
+            assert err.kind == ErrorKind.integrity and err.retryable is False
+            assert err.data["reason"] == "mismatch" and err.data["version"] == ver and err.data["vid"] is not None
+            assert "TAMPERED" not in err.message and "LIVE-TAMPERED" not in err.message
+
+        # Missing payload on a completed row reports reason="missing".
+        async with host.engine.begin() as conn:
+            await conn.execute(
+                update(tables.versions)
+                .where(tables.versions.c.version_number == 1, tables.versions.c.content == "TAMPERED-SECRET")
+                .values(content=None)
+            )
+        missing = await storage.read(path=t_path, version=1, authority=ALICE)
+        assert missing.success is False and missing.rows == ()
+        assert missing.errors[0].kind == ErrorKind.integrity and missing.errors[0].data["reason"] == "missing"

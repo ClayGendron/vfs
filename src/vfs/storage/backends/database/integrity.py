@@ -52,6 +52,7 @@ REASON_DETAILS: Final[dict[str, str]] = {
     "mismatch": "the body does not match its recorded hash",
     "missing": "the body is missing",
     "unhashed": "no hash is recorded for the body",
+    "chain": "the stored version chain is invalid",
 }
 
 _UNDECODABLE_TEXT: Final = "the stored text is not UTF-8"
@@ -96,14 +97,23 @@ class BodyCheck:
         self._executor = executor
         self._seen: set[Finding] = set()
 
-    async def screen(self, passed: Sequence[tuple[str, RowMapping]], mint: VidMint) -> Screened:
+    async def screen(
+        self,
+        passed: Sequence[tuple[str, RowMapping]],
+        mint: VidMint,
+        *,
+        pre_findings: Sequence[Finding] = (),
+    ) -> Screened:
         """Check each body *passed* serves; raise :class:`StaleSnapshot` when any finding is new.
 
         *passed* holds the targets past every refusal, with their rows,
-        in target order; a target named twice is hashed once.
+        in target order; a target named twice is hashed once. *pre_findings*
+        carries faults already detected before hashing (such as an invalid
+        version chain or a live-head hash disagreement) into the same
+        two-attempt confirmation gate.
         """
         rows = dict(passed)
-        findings: dict[str, Finding] = {}
+        findings: dict[str, Finding] = {f.target: f for f in pre_findings}
         hashed: dict[str, tuple[str | bytes, bool]] = {}
         fields: dict[str, str] = {}
         renderings: dict[str, bytes] = {}

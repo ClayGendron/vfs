@@ -477,3 +477,20 @@ async def _least_inside(
         for path in (await session.execute(union_all(*arms))).scalars():
             least = path if least is None or path < least else least
     return least
+
+
+async def gate_transfer(
+    session: AsyncSession,
+    host: EngineHost,
+    checks: WriteGate,
+    op: str,
+    operations: Sequence[ResolvedPair],
+) -> list[ResultError]:
+    """Authorize a move or copy batch: sources, destinations, subtrees, and mapped destinations."""
+    needs = VERB_RUNGS[cast("Any", op)]
+    passing = needs.primary if op == "move" else needs.passing or needs.primary
+    sources = [pair.src for pair in operations]
+    refusals = await checks.targets(session, sources, "modify" if op == "move" else "read")
+    refusals += await checks.targets(session, [pair.dest for pair in operations if pair.dest != pair.src], "create")
+    refusals = refusals or await checks.subtrees(session, sources, passing)
+    return refusals or await admit_destinations(session, host, checks, op, operations)

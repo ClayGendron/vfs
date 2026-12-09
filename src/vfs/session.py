@@ -99,8 +99,11 @@ class AsyncSession:
         *,
         columns: frozenset[str] | None = None,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
+        version: int | None = None,
     ) -> Rows[EntryRow]:
-        return await self._fs.read(path, paths, columns=columns, authority=self._authority, range=range)
+        return await self._fs.read(
+            path, paths, columns=columns, authority=self._authority, range=range, version=version
+        )
 
     async def stat(
         self,

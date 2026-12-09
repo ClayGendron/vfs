@@ -56,6 +56,7 @@ from vfs.storage.backends.database.pages import covered_chunk_page
 from vfs.storage.backends.database.search import VectorLeg
 
 if TYPE_CHECKING:
+    from collections import OrderedDict
     from collections.abc import Awaitable, Callable, Iterator, Sequence
 
     from sqlalchemy import Select
@@ -668,3 +669,24 @@ async def vector_leg_for(
     ann = profile.vector_distance == "ann" and indexed and filled and (not scoped or profile.ann_honours_scope)
     prelude = PGVECTOR_ITERATIVE_SCAN if ann else None
     return VectorLeg(embedded, provider.model_id, "native_ann" if ann else "native_exact", prelude), []
+
+
+async def embed_query_cached(
+    cache: OrderedDict[tuple[str, str], list[float]],
+    provider: EmbeddingProvider,
+    query: str,
+    *,
+    wall_seconds: float,
+    limit: int,
+) -> list[float]:
+    """Return *query*'s unit vector, memoised per space under *wall_seconds*."""
+    key = (provider.model_id, query)
+    cached = cache.get(key)
+    if cached is not None:
+        cache.move_to_end(key)
+        return cached
+    vector = unit_vector(await asyncio.wait_for(provider.embed_query(query), wall_seconds))
+    cache[key] = vector
+    while len(cache) > limit:
+        cache.popitem(last=False)
+    return vector

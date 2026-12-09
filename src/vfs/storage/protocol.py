@@ -91,7 +91,7 @@ if TYPE_CHECKING:
     from vfs.results import Grants, Graph, Maintenance, Outcome, Ranking, Rows, Run, Versions
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
-    from vfs.vid import VidOrAbsent
+    from vfs.vid import Vid, VidOrAbsent
 
 
 # Declared operating-quality traits — how a backend serves its verbs, not
@@ -109,6 +109,8 @@ TraitKey = Literal[
     "vid",
     "read_check",
     "read_range",
+    "versions",
+    "read_version",
     "atomic_unit",
     "replay",
 ]
@@ -126,6 +128,8 @@ TRAIT_VALUES: Final[dict[str, frozenset[str]]] = {
     "vid": frozenset({"entry_version"}),
     "read_check": frozenset({"content_hash"}),
     "read_range": frozenset({"engine"}),
+    "versions": frozenset({"kept"}),
+    "read_version": frozenset({"verified"}),
     "atomic_unit": frozenset({"call", "mount", "row"}),
     "replay": frozenset({"keyed"}),
 }
@@ -191,6 +195,35 @@ class ResolvedPair(NamedTuple):
     dest: Path
 
 
+class VersionTarget(NamedTuple):
+    """Private version-read target for rewind and replay: floor-seeks ``<= version`` and checks ``vid``."""
+
+    path: Path
+    version: int
+    vid: Vid
+    holding: str | None = None
+
+
+class PublicVersionTarget(NamedTuple):
+    """Public version-read target passed by ``read(path, *, version=N)``."""
+
+    path: Path
+    version: int
+    columns: frozenset[str] | None = None
+
+
+@runtime_checkable
+class SupportsVersions(Protocol):
+    """Private verified version-body reader serving ``read(version=N)``, rewind, and replay."""
+
+    async def read_versions(
+        self,
+        *,
+        targets: Sequence[VersionTarget | PublicVersionTarget],
+        authority: Authority | None = None,
+    ) -> Rows[EntryRow]: ...
+
+
 # ---------------------------------------------------------------------------
 # Op-family protocols
 # ---------------------------------------------------------------------------
@@ -243,6 +276,7 @@ class SupportsRead(Protocol):
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
         range: ByteRange | None = None,
+        version: int | None = None,
     ) -> Rows[EntryRow]: ...
 
     async def stat(
