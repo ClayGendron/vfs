@@ -127,6 +127,12 @@ LISTING_PAGE: Final = 1_000
 ``ls`` after the key ``next_after`` gave the last, so the host holds one page at a time, a plain
 ``ls`` holds one in the machine, and ``ls | head`` stops after the page its reader needed."""
 
+STAT_COLUMNS: Final = frozenset({"path", "kind", "size_bytes", "executable", "updated_at", "can_read", "can_write"})
+"""What a ``Stat`` request reads of a row: its kind, size, bit and time, and what the caller may do with it."""
+
+LIST_COLUMNS: Final = frozenset({"path", "kind", "executable", "can_read", "can_write"})
+"""What a ``List`` request reads of each child: its name, kind and bit, and what the caller may do with it."""
+
 MICROSECOND: Final = timedelta(microseconds=1)
 """The unit of the time a ``stat`` reply carries, counted from the epoch in UTC, for ``-nt`` and ``-ot``."""
 
@@ -630,23 +636,32 @@ class _Host:
             self._held -= len(self._bodies.pop(next(iter(self._bodies))))
 
     async def _stat(self, path: str) -> tuple[str, object]:
-        result = await self._fs.stat(path, authority=self._authority)
+        result = await self._fs.stat(path, columns=STAT_COLUMNS, authority=self._authority)
         refusal = self._refusal(result, keep=False)
         if refusal is not None:
             return refusal
         row = result.rows[0]
         kind = _KIND_OF.get(row.kind or "", "file")
-        return "stat", (kind, row.size_bytes or 0, row.executable is True, _micros(row.updated_at))
+        facts = (kind, row.size_bytes or 0, row.executable is True, _micros(row.updated_at))
+        return "stat", (*facts, row.can_read is True, row.can_write is True)
 
     async def _list(self, path: str, after: str | None) -> tuple[str, object]:
         """One page of ``path``'s children after the key ``after``, judged as the caller, and the key
         of the next page while more may follow."""
-        result = await self._fs.ls(path, after=after, limit=LISTING_PAGE, authority=self._authority)
+        result = await self._fs.ls(
+            path, after=after, limit=LISTING_PAGE, columns=LIST_COLUMNS, authority=self._authority
+        )
         refusal = self._refusal(result)
         if refusal is not None:
             return refusal
         entries = [
-            (str(row.path).rsplit("/", 1)[-1], _KIND_OF.get(row.kind or "", "file"), row.executable is True)
+            (
+                str(row.path).rsplit("/", 1)[-1],
+                _KIND_OF.get(row.kind or "", "file"),
+                row.executable is True,
+                row.can_read is True,
+                row.can_write is True,
+            )
             for row in result.rows
         ]
         return "entries", (entries, None if result.next_after is None else str(result.next_after))

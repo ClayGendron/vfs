@@ -128,7 +128,7 @@ These builtins run inside the shell and print what GNU coreutils, grep, sed and 
 
 Each of these programs reads its options as GNU's getopt does. Flags may be clustered, as `-rn`. A value may be attached or the next word, as `-n5` or `-n 5`. `--` ends the options. A long option may be shortened to any unique prefix, and a prefix of several prints GNU's `option '--X' is ambiguous; possibilities:` and their names. A misuse prints GNU's words and exits with that program's status: 2 for `ls`, `grep`, `sort`, `printenv` and `which`, 125 for `env`, and 1 for the rest. A long option GNU's program knows and the shell does not serve prints `option '--X' is not supported`. A short one prints the same in `basename`, `dirname`, `seq`, `nl`, `printenv`, `env`, `which` and `chmod`, and GNU's `invalid option` in the rest. `head` and `tail` read GNU's legacy count, as `head -5` or `tail +3`, only as the first argument. `grep -NUM` is a context of NUM lines. `seq` and `tr` end their options at the first operand, as GNU's do. `seq` takes decimal integers that fit 64 bits, and says so for any other number, an infinity included. `env` with no argument prints what `printenv` prints and runs no command.
 
-`ls -l` prints each entry's kind, `file` or `directory`, in a column of nine characters, then its name. It asks what a plain `ls` asks: one `stat` and one `ls`, never one call per entry. It prints no mode, size, owner or time yet. `ls -F` and `ls --classify` mark a directory with `/` and a file with the executable bit with `*`, as GNU does; `ls -p` marks only directories.
+`ls -l` prints each entry's mode in GNU's ten characters, then its kind, `file` or `directory`, in a column of nine characters, then its name: `-rw-rw-rw- file      notes.md`. It asks what a plain `ls` asks: one `stat` and one `ls`, never one call per entry; with `-a` it asks one `stat` more, of the parent, for the mode of `..`. It prints no size, owner or time yet. The mode is described under *Modes* below. `ls -F` and `ls --classify` mark a directory with `/` and a file with the executable bit with `*`, as GNU does; `ls -p` marks only directories.
 
 ### `chmod` and `test -x`
 
@@ -137,6 +137,20 @@ A file keeps one mode bit, the executable bit. `chmod` sets and clears it, one c
 `chmod -f`, `--silent` and `--quiet` silence the message for each file and still exit 1 when one failed. `-R`, `-c`, `-v`, `--reference`, `--preserve-root`, `--no-preserve-root`, `--help` and `--version` print `option '-R' is not supported`, with their own spelling, and exit 1. A missing file prints `cannot access`; a file the caller may not change prints `Operation not permitted`; a mount whose storage keeps no bit prints `Operation not supported`. A directory operand succeeds and changes nothing. A mode written as an option, such as `chmod -x f`, is the mode, as with GNU; GNU's warning when the umask kept such a mode from applying in full is never printed.
 
 `test -x`, `[ -x ]` and `[[ -x ]]` are true for a file with the bit and for any directory. A caller who may only list a file sees no bit, so `test -x` is false for it.
+
+### Modes
+
+A mode is shown from what the caller may do at the moment of asking, never from stored bits. vfs stores no read or write bits: grants decide who may read and write. So the three triplets of a mode are always the same, as on a mount with no permission bits, and two callers may see different modes for one file.
+
+| Letter | On a file | On a directory |
+|---|---|---|
+| `r` | a `read` of it by the caller would pass | always: the caller may list it |
+| `w` | an overwrite by the caller would pass: `contribute`, or the caller owns it | a fresh name directly beneath it may be created: `add` there, never by owning the directory |
+| `x` | the file carries the executable bit | always: who may list a directory may enter it |
+
+`w` is never shown on a read-only mount, a mount that masks `write`, a path a permission map keeps read-only, or anything under `/.vfs`, the trash included. An append needs only `add`, so `>>` can work on a file shown without `w`. A row the caller may only list is shown `----------`. One gap is known: a posture or a permission-map rule that closes a single name beneath a directory is not seen, so the directory shows `w` and a create at that one name is refused.
+
+`test -r`, `test -w`, `[ -r ]`, `[ -w ]`, `[[ -r ]]` and `[[ -w ]]` answer the same `r` and `w` from one `stat`. `-O` and `-G` are true for anything that exists, for now.
 
 `-nt` and `-ot` compare the time each file last changed, its `updated_at` from a `stat` as the caller, to the microsecond. Equal times are neither newer nor older. A file that exists is newer than one that does not, as in bash, and two files that do not exist are neither.
 

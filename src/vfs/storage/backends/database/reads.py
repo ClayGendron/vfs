@@ -39,6 +39,7 @@ from sqlalchemy import LargeBinary, and_, cast, or_, select, type_coerce
 
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.models import CONTENT_KINDS, EntryRow
+from vfs.models.entry import CALLER_FIELDS
 from vfs.models.rows import ULIDBytes, vid_at
 from vfs.offload import judge_rows, wall_truncation
 from vfs.paths import (
@@ -93,7 +94,7 @@ from vfs.storage.backends.database.slices import SQL_INT_MAX, content_slice, dat
 from vfs.storage.slicing import text_window
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Awaitable, Callable, Sequence
     from concurrent.futures import Executor
 
     from sqlalchemy import ColumnElement, FromClause, Table
@@ -123,10 +124,6 @@ BODY_FIELDS: Final[frozenset[str]] = frozenset({"content", "data"})
 # Entry-row fields worked out from a fetched row, with no column of their own: the
 # vid is minted from the entry id, selected as its stored bytes, and the version.
 DERIVED_FIELDS: Final[frozenset[str]] = frozenset({"vid"})
-
-# What the caller may do with a row, worked out from its rights columns for
-# ``stat`` and ``ls`` alone, and only when a projection names them.
-CALLER_FIELDS: Final[frozenset[str]] = frozenset({"can_read", "can_write"})
 
 # Identity fields every entry row carries regardless of projection.
 ALWAYS_ON_FIELDS: Final[frozenset[str]] = frozenset({"path", "kind", "version", "vid"})
@@ -288,7 +285,7 @@ def observe_for(view: Visibility | None, mapping: RowMapping, fetched: frozenset
         row = bare_observation(reported_path(mapping), mapping["kind"])
     if view is None or not view.stamps:
         return row
-    return with_caller_rights(row, view.caller_rights(mapping, mapping["kind"]))
+    return with_caller_rights(row, view.caller_rights(mapping))
 
 
 def names_caller_fields(columns: frozenset[str] | None) -> bool:
@@ -303,12 +300,20 @@ def with_caller_rights(row: EntryRow, rights: tuple[bool, bool]) -> EntryRow:
     return row.model_copy(update=update)
 
 
-def stamp_directories(rows: Sequence[EntryRow]) -> list[EntryRow]:
-    """*rows*, each directory not yet stamped shown as listed and not writable: it carries no rights columns."""
-    return [
+async def stamped(rows: Awaitable[Rows[EntryRow]], view: Visibility | None) -> Rows[EntryRow]:
+    """*rows* once read, each directory a stamping view did not judge shown as listed and not writable.
+
+    Such a row carries no rights columns: a road directory, or a head the
+    verb supplies itself. The gate refuses every create beneath a road.
+    """
+    result = await rows
+    if view is None or not view.stamps:
+        return result
+    shown = [
         with_caller_rights(row, (True, False)) if row.kind == "directory" and "can_read" not in row.populated else row
-        for row in rows
+        for row in result.rows
     ]
+    return result.model_copy(update={"rows": shown})
 
 
 def observe(mapping: RowMapping, fetched: frozenset[str], mint: VidMint) -> EntryRow:

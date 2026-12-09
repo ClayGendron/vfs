@@ -84,7 +84,15 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 ## Disposition
 
-Awaits the answers.
+All eleven findings are accepted, and the spec answers each in its section "Answers to the review of 2026-12-09".
+
+- H1: accepted. A directory's `can_write` is the `add` compile's `admits` with no owner, which honours the holes; pinned against a real create with a lowering committed and its relabel not run, on every engine leg.
+- H2: accepted. A directory row with no rights columns carries `can_read=True` and `can_write=False`; the storage stamps road and head rows, the router the rows it supplies.
+- H3: accepted. The fields are `CALLER_FIELDS`, outside every default projection, filled by `stat` and `ls` alone.
+- M1: accepted. The router's lowering applies the reserved-space refusal; the trash view's rows are in the test. `/.vfs` itself answers `not_found` on a fresh storage, so its head is not in the test.
+- M2: accepted, with one change: a row hidden from a named caller always carries everyone's level `none`, so the leak test varies the hidden row's owner and a third caller's grant on it.
+- M3: accepted. The router tests are in `tests/base/test_caller_rights.py`, beside the router's other tests; `tests/test_permissions.py` holds no router.
+- L1 to L5: accepted as written.
 
 ## Verdict
 

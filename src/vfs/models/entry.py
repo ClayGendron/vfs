@@ -754,10 +754,13 @@ class EdgeChange(EdgeRow):
     status: Literal["created", "updated", "deleted"]
 
 
+CALLER_FIELDS: Final[frozenset[str]] = frozenset({"can_read", "can_write"})
+"""What the caller may do with a row: stored nowhere, filled by ``stat`` and ``ls`` when a projection names them."""
+
 # Mirror/query partition of an entry row's fields. The drift test pins every
 # mirror to its owning model's field type; query fields exist on no model.
 ENTRY_ROW_QUERY_FIELDS: Final[frozenset[str]] = frozenset(
-    {"vid", "range_start", "range_length", "populated", "can_read", "can_write"}
+    {"vid", "range_start", "range_length", "populated"} | CALLER_FIELDS
 )
 ENTRY_ROW_MIRROR_FIELDS: Final[frozenset[str]] = frozenset(EntryRow.model_fields) - ENTRY_ROW_QUERY_FIELDS
 

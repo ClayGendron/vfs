@@ -70,7 +70,7 @@ from vfs.storage.backends.database.reads import (
     effective_columns,
     glob_rows,
     names_caller_fields,
-    stamp_directories,
+    stamped,
 )
 from vfs.storage.backends.database.replays import ReplayStore, checked_replay_hours
 from vfs.storage.backends.database.revision import bump_revision
@@ -356,8 +356,11 @@ class DatabaseStorage:
             "stat",
             authority,
             [str(target) for target in targets],
-            lambda session, view: stat_rows(
-                session, host.tables, host.profile, host.membership_budget, targets, columns, view, mint=host.mint
+            lambda session, view: stamped(
+                stat_rows(
+                    session, host.tables, host.profile, host.membership_budget, targets, columns, view, mint=host.mint
+                ),
+                view,
             ),
             Rows[EntryRow],
             stamps=names_caller_fields(columns),
@@ -381,17 +384,20 @@ class DatabaseStorage:
             "ls",
             authority,
             [str(target) for target in targets],
-            lambda session, view: ls_rows(
-                session,
-                host.tables,
-                host.profile,
-                host.membership_budget,
-                targets,
-                columns,
+            lambda session, view: stamped(
+                ls_rows(
+                    session,
+                    host.tables,
+                    host.profile,
+                    host.membership_budget,
+                    targets,
+                    columns,
+                    view,
+                    after=after,
+                    limit=limit,
+                    mint=host.mint,
+                ),
                 view,
-                after=after,
-                limit=limit,
-                mint=host.mint,
             ),
             Rows[EntryRow],
             stamps=names_caller_fields(columns),
@@ -1381,9 +1387,8 @@ class DatabaseStorage:
         """A read verb's *answer*: its body run under the call's view — ``None`` when the view is the whole mount.
 
         With *stamps* the call asked what the caller may do with each row,
-        so a view is built even over the whole mount, every row it judges
-        carries ``can_read`` and ``can_write``, and a directory with no
-        rights columns is shown as listed and not writable.
+        so a view is built even over the whole mount, and the view stamps
+        ``can_read`` and ``can_write`` on every row it judges.
 
         *addressed* is every path the call names — its targets, or each
         pattern's literal prefix — where an anonymous caller is judged
@@ -1428,10 +1433,7 @@ class DatabaseStorage:
                 stamps=stamps,
             )
             await view.prepare(session)
-            built = await build(session, view)
-            if stamps and isinstance(built, Rows):
-                return built.model_copy(update={"rows": stamp_directories(built.rows)})
-            return built
+            return await build(session, view)
 
         return await self._execute_as(op, run, answer)
 

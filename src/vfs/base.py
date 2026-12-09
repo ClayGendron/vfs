@@ -62,6 +62,7 @@ from vfs.fanout import planned_scope, scope_argument, scope_skips
 from vfs.kernel_store.store import KernelStore, KernelStoreUnavailable, store_for_root
 from vfs.listing import SCOPED_REFINE_GUIDANCE, MountListing, PathFilters, gather_settled, skip_record
 from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
+from vfs.models.entry import CALLER_FIELDS
 from vfs.mounts import (
     EdgeLocation,
     Kernel,
@@ -923,7 +924,8 @@ class AsyncVirtualFileSystem(Kernel):
         wrong = self._gate_params("stat", path=path, paths=paths, columns=columns, authority=authority)
         if wrong is not None:
             return refused("stat", wrong)
-        return await self._route_single("stat", Rows[EntryRow], path, paths, columns=columns, authority=authority)
+        stated = await self._route_single("stat", Rows[EntryRow], path, paths, columns=columns, authority=authority)
+        return self._caller_rights(stated, columns)
 
     async def ls(
         self,
@@ -963,6 +965,7 @@ class AsyncVirtualFileSystem(Kernel):
         listed = await self._route_single(
             "ls", Rows[EntryRow], path, paths, cursor=cursor, columns=columns, authority=authority
         )
+        listed = self._caller_rights(listed, columns)
         return listed if cursor is None else cursor.page(listed)
 
     async def tree(
@@ -3059,6 +3062,35 @@ class AsyncVirtualFileSystem(Kernel):
             if err is not None:
                 return err
         return None
+
+    def _caller_rights(self, result: Rows[EntryRow], columns: frozenset[str] | None) -> Rows[EntryRow]:
+        """*result* with ``can_write`` lowered where this router's gate refuses a write, when ``columns`` asks.
+
+        A storage judges a row by the caller's grants alone; the router refuses a write on a mount that
+        does not serve it, in the reserved space and where a permission map says read. A directory row
+        no storage judged, one this router supplies, is shown as listed and not writable.
+        """
+        if columns is None or not columns & CALLER_FIELDS:
+            return result
+        rows = [self._judged_row(row) for row in result.rows]
+        return result.model_copy(update={"rows": rows})
+
+    def _judged_row(self, row: EntryRow) -> EntryRow:
+        """One row's ``can_write`` as the router's write gate would leave it."""
+        if "can_read" not in row.populated:
+            if row.kind != "directory":
+                return row
+            shown = {"can_read": True, "can_write": False, "populated": row.populated | CALLER_FIELDS}
+            return row.model_copy(update=shown)
+        if not row.can_write:
+            return row
+        terminal = self._resolve_terminal(row.path)
+        refused_here = (
+            "write" not in terminal.mount.caps
+            or not check_target_path(terminal.rel, verb="write")[0]
+            or check_writable_composed(self._permission_layers(row.path), "write") is not None
+        )
+        return row.model_copy(update={"can_write": False}) if refused_here else row
 
     def _permission_layers(self, full: Path) -> list[PermissionLayer]:
         """Return the permission maps that govern ``full``, with the map of ``/`` first.

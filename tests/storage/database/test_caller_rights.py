@@ -228,14 +228,14 @@ async def test_a_hidden_rows_owner_and_grants_change_nothing_a_list_or_road_call
             await _grant(storage, "/h/deep/under/own", "dave", dave)
             await _grant(storage, "/h/named", "ann", "list")
             await _grant(storage, "/h/deep/under/row", "carol", "read")
-            seen = []
+            seen: list[list[str]] = []
             for who in (ANN, Authority.of(Principal("carol"))):
-                for result in (
+                results = (
                     await storage.ls(path=Path("/h"), columns=CALLER, authority=who),
                     await storage.stat(path=Path("/h/deep"), columns=CALLER, authority=who),
                     await storage.ls(path=Path("/h/deep"), columns=CALLER, authority=who),
-                ):
-                    seen.append(sorted(row.model_dump_json() for row in result.rows))
+                )
+                seen.extend(sorted(row.model_dump_json() for row in result.rows) for result in results)
             return seen
 
     assert await shown(BOB, "read") == await shown(SYSTEM, "read_write")
@@ -253,7 +253,7 @@ async def test_a_thousand_row_page_issues_the_same_statements_with_the_fields(en
     async with _leg(env_var) as storage:
         entries = [Entry(path=Path(f"/d/f{i:04d}.txt"), content=f"{i}") for i in range(PAGE)]
         assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
-        grants = [("/d", "ann", "list"), ("/", "bob", "read")]
+        grants: list[tuple[str, str, GrantLevel]] = [("/d", "ann", "list"), ("/", "bob", "read")]
         grants += [(f"/d/f{i:04d}.txt", "ann", "read") for i in range(0, PAGE, 10)]
         grants += [(f"/d/f{i:04d}.txt", "bob", "contribute") for i in range(0, PAGE, 10)]
         for path, who, level in grants:
