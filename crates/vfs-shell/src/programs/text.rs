@@ -1494,6 +1494,9 @@ pub async fn uniq(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let key = |line: &str| -> String {
         let mut rest = line;
         for _ in 0..skip_fields {
+            if rest.is_empty() {
+                break;
+            }
             rest = rest.trim_start_matches([' ', '\t']);
             rest = rest.trim_start_matches(|c: char| c != ' ' && c != '\t');
         }
