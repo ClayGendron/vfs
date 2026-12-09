@@ -37,13 +37,14 @@ import random
 import re
 import time
 from collections.abc import Mapping
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeVar, cast
 
 from vfs.deadline import Deadline
 from vfs.native import extension
-from vfs.offload import call_offloaded, offload_pool
+from vfs.offload import SHELL_WORKERS, call_offloaded, shell_pool
 from vfs.paths import Path
 from vfs.results import ErrorKind, ResultError, Run, Severity, classified, kind_family
 from vfs.shell import invocation
@@ -96,6 +97,17 @@ BUDGETS: Final = LIMITS | {"fuel"}
 unset keeps its default, which the extension reports as ``SHELL_BUDGETS``. ``verb_calls`` counts every
 request a line sends but a clock reading and a builtin's next output, and every verb a builtin the host
 runs calls, against one count; the call past it is never made, and the line ends 137, ``budget_exhausted``."""
+
+RUNNING_LINES: Final = 4 * SHELL_WORKERS
+"""How many lines one router runs at once unless its host says otherwise: four a core. A line spends most of
+its life awaiting verbs on the loop, not holding a worker, so more lines than workers is right; the figure is a
+starting point, which a counted measurement at the reference deployment replaces."""
+
+HOST_BUDGETS: Final = BUDGETS | {"lines"}
+"""The budgets a host sets on its router by name: :data:`BUDGETS`, and ``lines``, how many lines the router
+runs at once, :data:`RUNNING_LINES` by default and a count from 1. A line past it waits for its turn, in
+arrival order, under its own deadline. No ``cli`` call names ``lines``: one caller's line does not choose
+how many others run."""
 
 LOWERABLE: Final = BUDGETS - {"module_memory_bytes"}
 """The budgets a ``cli`` call may lower: a module too small to start fails as a fault, not as a budget."""
@@ -196,6 +208,9 @@ _FAILURE_KIND: Final[dict[str, ErrorKind]] = {
 LINE_OPS: Final = ("cli",)
 """The ``ops`` of a line's answer: the call that made it, which is no routed op."""
 
+# The turns the running task's lines hold, so a line run from inside one of them takes no second turn.
+_HELD: ContextVar[tuple[asyncio.Semaphore, ...]] = ContextVar("vfs.shell.held_turns", default=())
+
 
 def library_programs() -> list[str]:
     """The library's programs the machine runs itself: every one the host does not resolve."""
@@ -218,6 +233,7 @@ async def run_line(
     limits: Mapping[str, int] | None = None,
     fuel: int | None = None,
     deadline: Deadline | None = None,
+    turns: asyncio.Semaphore | None = None,
 ) -> Run:
     """Run ``line`` as ``authority`` and return its output, its exit status and its evidence.
 
@@ -230,14 +246,20 @@ async def run_line(
     instructions the line may execute, a count as ``limits`` takes one, and ``deadline`` the
     instant it must end by, ``DEADLINE_SECONDS`` from the call when not given.
 
-    The deadline bounds the whole call: the wait for a worker, each slice and each verb. A line
-    whose deadline passed before it started runs nothing; past it, no request is dispatched, and
+    ``turns`` bounds how many lines run at once, as a router's ``lines`` budget does: the line takes
+    one before its machine is made and gives it back however it ends. While it waits it holds no
+    worker and no machine and sends nothing, and the wait spends its deadline, never its fuel or its
+    verb calls. A line run from inside a line that holds the same ``turns`` takes no second one.
+
+    The deadline bounds the whole call: the wait for a turn, the wait for a worker, each slice and
+    each verb. A line whose deadline passed before it started runs nothing; past it, no request is dispatched, and
     a verb still awaited is cancelled and settles as its storage settles a cancel. Each ends the
     line ``timeout``, status 124, with what it printed so far. A write that committed before the
     stop stays committed.
 
-    The machine runs inside its WebAssembly module, one slice at a time on the process pool, so
-    the event loop never waits on it. A cancelled call cancels the line: the slice running then
+    The machine runs inside its WebAssembly module, one slice at a time on the shell's pool
+    (:func:`vfs.offload.shell_pool`), so the event loop never waits on it and no verb's hop waits
+    behind it. A cancelled call cancels the line: the slice running then
     ends within one tick of the runtime's clock.
     """
     deadline = deadline if deadline is not None else Deadline.after(DEADLINE_SECONDS)
@@ -264,8 +286,32 @@ async def run_line(
         limits=dict(limits),
         fuel=fuel,
     )
+    held = _HELD.get()
+    if turns is None or turns in held:
+        return await _driven(fs, line, authority, start, limits, deadline)
     try:
-        machine = await _within(deadline, partial(call_offloaded, offload_pool(), partial(_started, start, deadline)))
+        await _within(deadline, turns.acquire)
+    except _DeadlinePassedError:
+        return _timed_out()
+    token = _HELD.set((*held, turns))
+    try:
+        return await _driven(fs, line, authority, start, limits, deadline)
+    finally:
+        _HELD.reset(token)
+        turns.release()
+
+
+async def _driven(
+    fs: Router,
+    line: str,
+    authority: Authority,
+    start: Callable[..., Any],
+    limits: Mapping[str, int],
+    deadline: Deadline,
+) -> Run:
+    """Make the machine on a worker of the shell's pool and drive it to its end, under ``deadline``."""
+    try:
+        machine = await _within(deadline, partial(call_offloaded, shell_pool(), partial(_started, start, deadline)))
     except _DeadlinePassedError:
         return _timed_out()
     except ValueError as error:
@@ -285,7 +331,7 @@ async def run_line(
     replies: list[tuple[str, str, object]] = []
     try:
         while True:
-            stepped = partial(call_offloaded, offload_pool(), partial(machine.step, replies))
+            stepped = partial(call_offloaded, shell_pool(), partial(machine.step, replies))
             output, requests, (state, status, reason), ended = await _within(deadline, stepped)
             statuses.extend(tuple(pipeline) for pipeline in ended)
             for stream, chunk in output:
@@ -326,16 +372,18 @@ async def run_line(
 
 
 def host_budgets(given: Mapping[str, int] | None = None) -> dict[str, int]:
-    """Every budget of :data:`BUDGETS` for the lines of one router: ``given`` where it names one, else its default.
+    """Every budget of :data:`HOST_BUDGETS` for one router: ``given`` where it names one, else its default.
 
-    A host may set a budget above or below its default. A name outside :data:`BUDGETS`, or a value that
-    is no integer from 0 to 2**64 (a bool is none), raises ``ValueError`` naming it.
+    A host may set a budget above or below its default. A name outside :data:`HOST_BUDGETS`, a value that
+    is no integer from 0 to 2**64 (a bool is none), or ``lines`` of 0 raises ``ValueError`` naming it.
     """
     given = {} if given is None else given
-    detail = _unbudgeted(given, BUDGETS)
+    detail = _unbudgeted(given, HOST_BUDGETS)
     if detail is not None:
         raise ValueError(detail)
-    return {**dict(extension().SHELL_BUDGETS), **given}
+    if given.get("lines") == 0:
+        raise ValueError("lines is a count from 1: a router that runs no line would answer every cli call 124")
+    return {**dict(extension().SHELL_BUDGETS), "lines": RUNNING_LINES, **given}
 
 
 async def run_cli(
@@ -347,12 +395,14 @@ async def run_cli(
     limits: Mapping[str, int] | None = None,
     cwd: str = "/",
     stdin: bytes = b"",
+    turns: asyncio.Semaphore | None = None,
 ) -> Run:
     """A ``cli`` call: ``line`` under the host's ``budgets``, each that ``limits`` names lowered to its value.
 
-    ``limits`` may name a budget of :data:`LOWERABLE` at its host's value or below. Any other name, a value
-    that is no count, a ``limits`` that is no mapping, or a value above the host's fails the call as
-    ``invalid`` with exit status 2, before the line starts or asks anything.
+    ``limits`` may name a budget of :data:`LOWERABLE` at its host's value or below. Any other name, ``lines``
+    included, a value that is no count, a ``limits`` that is no mapping, or a value above the host's fails
+    the call as ``invalid`` with exit status 2, before the line starts or asks anything. ``turns`` is the
+    router's bound on its running lines, as :func:`run_line` takes it.
     """
     limits = {} if limits is None else limits
     detail = _unbudgeted(limits, LOWERABLE)
@@ -363,9 +413,9 @@ async def run_cli(
     if raised:
         detail = RAISED + ", ".join(f"{name} {asked[name]} is above {budgets[name]}" for name in raised)
         return refused_line(classified(ErrorKind.invalid, detail=detail))
-    chosen = {**budgets, **asked}
+    chosen = {name: value for name, value in {**budgets, **asked}.items() if name != "lines"}
     fuel = chosen.pop("fuel")
-    return await run_line(fs, line, authority, cwd=cwd, stdin=stdin, limits=chosen, fuel=fuel)
+    return await run_line(fs, line, authority, cwd=cwd, stdin=stdin, limits=chosen, fuel=fuel, turns=turns)
 
 
 # ---------------------------------------------------------------------------

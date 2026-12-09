@@ -1,6 +1,6 @@
 # A router bounds the lines it runs at once, and runs their slices on a pool of their own
 
-A draft, split on 2026-12-04 from [the line's verb budget](../2026-11-21-a-line-has-a-verb-budget-and-cli-tightens-it/spec.md), whose decisions 4 and 5 it carries; that spec's first landing built decisions 1 to 3. Made buildable on 2026-12-09; it is not reviewed. Status on 2026-12-09: being built on the branch `wt/pool`.
+A draft, split on 2026-12-04 from [the line's verb budget](../2026-11-21-a-line-has-a-verb-budget-and-cli-tightens-it/spec.md), whose decisions 4 and 5 it carries; that spec's first landing built decisions 1 to 3. Made buildable on 2026-12-09; it is not reviewed. Status on 2026-12-09: built on the branch `wt/pool` from `ef54e115`. Built: decisions 1 to 12, every test of the section "Tests", and the budgets table, the router's docstring and the cancellation page. Not built: the per-caller bound of "Known limit", and a counted measurement of the default at the reference deployment. Not checked: Postgres and SQLite engine legs, since the bound adds no statement and a waiting line sends none.
 
 ## The outcome wanted
 
@@ -35,6 +35,8 @@ The verb budget and the host-level budgets of [the first landing](../2026-11-21-
 One caller may hold every turn of a router: a caller who sends `lines` lines at once makes every other caller's line wait for one of them to end, up to its own deadline. The bound protects the process, not one caller from another. The future direction is a per-caller bound beside the router's, keyed by the authority's principal; it is not built.
 
 A router used from two event loops at once is not supported by the bound: the semaphore binds to the first loop that waits on it.
+
+A task that a verb starts from inside a line inherits that line's held turn through its context, so a line such a task runs later takes no turn of that router. No storage in the tree starts a task that runs `cli`.
 
 ## What is known
 

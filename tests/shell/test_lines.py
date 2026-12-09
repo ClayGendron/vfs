@@ -121,26 +121,29 @@ async def test_waiting_lines_take_their_turns_in_arrival_order_and_spend_nothing
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fs = AsyncVirtualFileSystem()
-    alone = await run_line(fs, "echo hi", ADA)
+    # The fewest verb calls a lone ``cat /x`` ends within: a waited line given exactly these must end too.
+    calls = 0
+    while (await run_line(fs, "cat /x", ADA, limits={"verb_calls": calls})).exit_code == 137:
+        calls += 1
+    alone = await run_line(fs, "cat /x", ADA, limits={"verb_calls": calls})
     gate = _Gate(monkeypatch)
     turns = asyncio.Semaphore(1)
     order: list[str] = []
 
-    async def line(name: str, source: str) -> Run:
-        result = await run_line(fs, source, ADA, turns=turns, limits={"verb_calls": 1})
+    async def line(name: str) -> Run:
+        result = await run_line(fs, "cat /x", ADA, turns=turns, limits={"verb_calls": calls})
         order.append(name)
         return result
 
-    first = asyncio.create_task(line("first", "cat /x"))
+    first = asyncio.create_task(line("first"))
     await _until(lambda: gate.inside == 1)
-    waiting = [asyncio.create_task(line(name, "echo hi")) for name in ("b", "c", "d")]
+    waiting = [asyncio.create_task(line(name)) for name in ("b", "c", "d")]
     await asyncio.sleep(0)
     gate.open.set()
-    held = await first
-    results = await asyncio.gather(*waiting)
+    results = [await first, *await asyncio.gather(*waiting)]
     assert order == ["first", "b", "c", "d"]
-    assert held.exit_code not in {124, 137}, "a verb call before the wait was not drawn by it"
-    assert [result.fuel_used for result in results] == [alone.fuel_used] * 3, "the wait spends no fuel"
+    seen = [(result.exit_code, result.stderr, result.fuel_used) for result in results]
+    assert seen == [(alone.exit_code, alone.stderr, alone.fuel_used)] * 4, "the wait spends no fuel and no verb call"
 
 
 # ---------------------------------------------------------------------------
@@ -226,7 +229,7 @@ def test_lines_defaults_to_four_a_core_and_is_a_host_budget_only() -> None:
     assert host_module.RUNNING_LINES == 4 * SHELL_WORKERS
     assert host_module.host_budgets()["lines"] == host_module.RUNNING_LINES
     assert host_module.host_budgets({"lines": 3})["lines"] == 3
-    assert host_module.HOST_BUDGETS == host_module.BUDGETS | {"lines"}
+    assert host_module.BUDGETS | {"lines"} == host_module.HOST_BUDGETS
     assert "lines" not in host_module.LOWERABLE
 
 

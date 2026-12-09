@@ -967,7 +967,7 @@ print(json.dumps({"child_exit": os.waitstatus_to_exitcode(status), "parent_kept_
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="the platform has no fork to guard")
 def test_a_forked_child_mints_its_own_pool() -> None:
-    """Guards: the fork hook removed, or one that keeps an inherited executor, the shell's included, or the inherited lock."""
+    """Guards: the fork hook removed, or one that keeps an inherited executor (the shell's too) or the lock."""
     run = subprocess.run([sys.executable, "-c", _FORK_SCRIPT], capture_output=True, text=True, check=False, timeout=120)
     assert run.returncode == 0, run.stderr[-800:]
     assert json.loads(run.stdout) == {"child_exit": 0, "parent_kept_its_pool": True}
