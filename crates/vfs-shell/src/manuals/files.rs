@@ -3,7 +3,7 @@
 use super::{Manual, STUB};
 
 pub(super) const STUBS: usize = 3;
-pub(super) const FORMS_RUN: usize = 190;
+pub(super) const FORMS_RUN: usize = 0;
 
 pub(super) const MANUALS: &[Manual] = &[
     Manual {
