@@ -35,7 +35,15 @@ fn world() -> MemoryHost {
 /// Run `source` in `/w` with `stdin`, answering a request `fails` picks with an input/output
 /// error and every other one from the memory host.
 fn run(source: &str, stdin: &[u8], fails: impl Fn(&Request) -> bool) -> (Ran, MemoryHost) {
-    let mut host = world();
+    run_on(world(), source, stdin, fails)
+}
+
+fn run_on(
+    mut host: MemoryHost,
+    source: &str,
+    stdin: &[u8],
+    fails: impl Fn(&Request) -> bool,
+) -> (Ran, MemoryHost) {
     let mut config = host.config();
     config.cwd = "/w".to_owned();
     config.stdin = stdin.to_vec();
@@ -192,7 +200,104 @@ fn cp_r_keeps_a_directory_that_stands_where_the_tree_has_a_file() {
 fn mkdir_p_makes_nothing_beneath_a_file() {
     let (ran, host) = run("mkdir -p x.txt/sub/deeper; echo st=$?", b"", |_| false);
     assert_eq!(ran.stdout, "st=1\n", "{}", ran.stderr);
-    assert!(ran.stderr.contains("Not a directory"), "{}", ran.stderr);
+    assert_eq!(
+        ran.stderr,
+        "mkdir: cannot create directory \u{2018}x.txt\u{2019}: Not a directory\n"
+    );
     assert_eq!(host.file("/w/x.txt"), Some(&b"x\n"[..]));
     assert!(!host.exists("/w/x.txt/sub"));
+}
+
+// ---------------------------------------------------------------------------
+// cp and mv never read a failed look at a target as absence or as an empty directory
+// ---------------------------------------------------------------------------
+
+fn transfers(ran: &Ran) -> usize {
+    ran.requests
+        .iter()
+        .filter(|request| matches!(request, Request::Copy { .. } | Request::Move { .. }))
+        .count()
+}
+
+#[test]
+fn mv_refuses_a_directory_occupant_it_could_not_list() {
+    let (ran, host) = run(
+        "mkdir -p e/tree/kept; mv tree e; echo st=$?",
+        b"",
+        |request| matches!(request, Request::List { path, .. } if path == "/w/e/tree"),
+    );
+    assert_eq!(ran.stdout, "st=1\n");
+    assert_eq!(
+        ran.stderr,
+        "mv: cannot overwrite 'e/tree': Input/output error\n"
+    );
+    assert_eq!(transfers(&ran), 0);
+    assert!(host.exists("/w/e/tree/kept"));
+    assert!(host.exists("/w/tree/a.txt"));
+}
+
+#[test]
+fn cp_n_refuses_a_destination_it_could_not_look_at() {
+    let (ran, host) = run(
+        "cp -n x.txt tree/a.txt; echo st=$?",
+        b"",
+        stat_of("/w/tree/a.txt"),
+    );
+    assert_eq!(ran.stdout, "st=1\n");
+    assert_eq!(
+        ran.stderr,
+        "cp: cannot stat 'tree/a.txt': Input/output error\n"
+    );
+    assert_eq!(transfers(&ran), 0);
+    assert_eq!(host.file("/w/tree/a.txt"), Some(&b"alpha\n"[..]));
+}
+
+#[test]
+fn mv_i_refuses_an_occupant_it_could_not_look_at() {
+    let (ran, host) = run(
+        "echo old > tree/x.txt; mv -i x.txt tree; echo st=$?",
+        b"y\n",
+        stat_of("/w/tree/x.txt"),
+    );
+    assert_eq!(ran.stdout, "st=1\n");
+    assert_eq!(
+        ran.stderr,
+        "mv: cannot stat 'tree/x.txt': Input/output error\n"
+    );
+    assert_eq!(transfers(&ran), 0);
+    assert_eq!(host.file("/w/tree/x.txt"), Some(&b"old\n"[..]));
+}
+
+#[test]
+fn mv_t_refuses_a_target_directory_it_could_not_look_at() {
+    let (ran, host) = run("mv -t tree x.txt; echo st=$?", b"", stat_of("/w/tree"));
+    assert_eq!(ran.stdout, "st=1\n");
+    assert_eq!(
+        ran.stderr,
+        "mv: target directory 'tree': Input/output error\n"
+    );
+    assert_eq!(transfers(&ran), 0);
+    assert!(host.exists("/w/x.txt"));
+}
+
+#[test]
+fn mv_learns_an_occupant_is_not_empty_from_one_page() {
+    let mut host = world();
+    host.add_dir("/w/e/tree");
+    for name in ["1", "2", "3", "4"] {
+        host.add_file(&format!("/w/e/tree/{name}"), b"");
+    }
+    host.list_page = Some(1);
+    let (ran, _) = run_on(host, "mv tree e; echo st=$?", b"", |_| false);
+    assert_eq!(ran.stdout, "st=1\n");
+    assert_eq!(
+        ran.stderr,
+        "mv: cannot overwrite 'e/tree': Directory not empty\n"
+    );
+    let pages = ran
+        .requests
+        .iter()
+        .filter(|request| matches!(request, Request::List { path, .. } if path == "/w/e/tree"))
+        .count();
+    assert_eq!(pages, 1);
 }
