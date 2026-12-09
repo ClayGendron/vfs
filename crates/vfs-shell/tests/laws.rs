@@ -769,3 +769,57 @@ fn a_lastpipe_stage_that_stops_reading_ends_its_writer() {
         assert_eq!(outcome.status, 0, "{line}");
     }
 }
+
+#[test]
+fn grep_q_and_m_stop_reading_a_pipe_at_their_answer() {
+    for (line, stdout) in [
+        ("seq 1 200000 | grep -q 5; echo ${PIPESTATUS[@]}", "141 0\n"),
+        (
+            "seq 1 200000 | grep -m1 5; echo ${PIPESTATUS[@]}",
+            "5\n141 0\n",
+        ),
+        (
+            "seq 1 200000 | grep -m2 5; echo ${PIPESTATUS[@]}",
+            "5\n15\n141 0\n",
+        ),
+        ("seq 1 10 | grep -q 5; echo ${PIPESTATUS[@]}", "0 0\n"),
+    ] {
+        let outcome = run(line, Limits::default(), |_| {});
+        assert_eq!(outcome.ended, None, "{line}");
+        assert_eq!(String::from_utf8(outcome.stdout).unwrap(), stdout, "{line}");
+    }
+}
+
+#[test]
+fn grep_q_reads_a_bounded_number_of_chunks_whatever_its_writer_has_left() {
+    // With a slice of 1 each chunk read is a step, so the steps count the chunks.
+    let host = world();
+    let limits = Limits {
+        slice: 1,
+        ..Limits::default()
+    };
+    for line in [
+        "seq 1 1000000000000 | grep -q 5",
+        "seq 1 1000000000000 | grep -m3 5 >/dev/null",
+        "seq 1 1000000000000 | grep -m2 -A1 -c 5 >/dev/null",
+    ] {
+        let steps = steps_to_end(line, config(&host, limits));
+        assert!(steps < 20, "{line} took {steps} steps");
+    }
+}
+
+#[test]
+fn grep_m_matches_a_line_that_spans_two_chunks_whole() {
+    let x = "x=$(printf %070000d 0); f() { echo a; echo \"${x}5\"; echo b5; }";
+    for (line, stdout) in [
+        (format!("{x}; f | grep -m1 5 | wc -c"), "70002\n"),
+        (format!("{x}; f | grep -m1 -c 5"), "1\n"),
+        (format!("{x}; f | grep -m2 -o 5"), "5\n5\n"),
+        ("printf '1\\n25' | grep -m1 5".to_owned(), "25\n"),
+        ("printf '1\\n25' | grep -q 5; echo $?".to_owned(), "0\n"),
+    ] {
+        let outcome = run(&line, Limits::default(), |_| {});
+        assert_eq!(outcome.ended, None, "{line}");
+        assert_eq!(String::from_utf8(outcome.stdout).unwrap(), stdout, "{line}");
+    }
+}
