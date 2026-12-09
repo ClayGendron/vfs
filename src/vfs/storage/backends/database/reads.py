@@ -39,7 +39,6 @@ from sqlalchemy import LargeBinary, and_, cast, or_, select, type_coerce
 
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.models import CONTENT_KINDS, EntryRow
-from vfs.models.entry import CALLER_FIELDS
 from vfs.models.rows import ULIDBytes, vid_at
 from vfs.offload import judge_rows, wall_truncation
 from vfs.paths import (
@@ -94,7 +93,7 @@ from vfs.storage.backends.database.slices import SQL_INT_MAX, content_slice, dat
 from vfs.storage.slicing import text_window
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Callable, Sequence
     from concurrent.futures import Executor
 
     from sqlalchemy import ColumnElement, FromClause, Table
@@ -275,45 +274,10 @@ async def screen(
 
 
 def observe_for(view: Visibility | None, mapping: RowMapping, fetched: frozenset[str], mint: VidMint) -> EntryRow:
-    """The row whole when *view* reads it (or there is no view), else bare: path and kind, no ``deleted_at``.
-
-    A view that stamps adds what the caller may do with the row, :data:`CALLER_FIELDS`.
-    """
+    """The row whole when *view* reads it (or there is no view), else bare: path and kind, no ``deleted_at``."""
     if view is None or view.reads(mapping):
-        row = observe(mapping, fetched, mint)
-    else:
-        row = bare_observation(reported_path(mapping), mapping["kind"])
-    if view is None or not view.stamps:
-        return row
-    return with_caller_rights(row, view.caller_rights(mapping))
-
-
-def names_caller_fields(columns: frozenset[str] | None) -> bool:
-    """Whether a projection asks what the caller may do with each row."""
-    return columns is not None and bool(columns & CALLER_FIELDS)
-
-
-def with_caller_rights(row: EntryRow, rights: tuple[bool, bool]) -> EntryRow:
-    """*row* with ``can_read`` and ``can_write`` set from *rights* and named in its mask."""
-    can_read, can_write = rights
-    update = {"can_read": can_read, "can_write": can_write, "populated": row.populated | CALLER_FIELDS}
-    return row.model_copy(update=update)
-
-
-async def stamped(rows: Awaitable[Rows[EntryRow]], view: Visibility | None) -> Rows[EntryRow]:
-    """*rows* once read, each directory a stamping view did not judge shown as listed and not writable.
-
-    Such a row carries no rights columns: a road directory, or a head the
-    verb supplies itself. The gate refuses every create beneath a road.
-    """
-    result = await rows
-    if view is None or not view.stamps:
-        return result
-    shown = [
-        with_caller_rights(row, (True, False)) if row.kind == "directory" and "can_read" not in row.populated else row
-        for row in result.rows
-    ]
-    return result.model_copy(update={"rows": shown})
+        return observe(mapping, fetched, mint)
+    return bare_observation(reported_path(mapping), mapping["kind"])
 
 
 def observe(mapping: RowMapping, fetched: frozenset[str], mint: VidMint) -> EntryRow:

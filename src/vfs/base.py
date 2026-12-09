@@ -55,6 +55,7 @@ from typing import TYPE_CHECKING, Any, Final, Generic, Literal, NamedTuple, asse
 from pydantic import ValidationError
 
 from vfs.authority import Authority, caller_for, owner_refusal, runs_anonymous, warn_if_system_default
+from vfs.caller_rights import shown_rights
 from vfs.cursor import Cursor
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.exceptions import MountError, raise_lone_or_group
@@ -62,7 +63,6 @@ from vfs.fanout import planned_scope, scope_argument, scope_skips
 from vfs.kernel_store.store import KernelStore, KernelStoreUnavailable, store_for_root
 from vfs.listing import SCOPED_REFINE_GUIDANCE, MountListing, PathFilters, gather_settled, skip_record
 from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
-from vfs.models.entry import CALLER_FIELDS
 from vfs.mounts import (
     EdgeLocation,
     Kernel,
@@ -925,7 +925,7 @@ class AsyncVirtualFileSystem(Kernel):
         if wrong is not None:
             return refused("stat", wrong)
         stated = await self._route_single("stat", Rows[EntryRow], path, paths, columns=columns, authority=authority)
-        return self._caller_rights(stated, columns)
+        return shown_rights(stated, columns, self._listing)
 
     async def ls(
         self,
@@ -965,7 +965,7 @@ class AsyncVirtualFileSystem(Kernel):
         listed = await self._route_single(
             "ls", Rows[EntryRow], path, paths, cursor=cursor, columns=columns, authority=authority
         )
-        listed = self._caller_rights(listed, columns)
+        listed = shown_rights(listed, columns, self._listing)
         return listed if cursor is None else cursor.page(listed)
 
     async def tree(
@@ -3063,48 +3063,9 @@ class AsyncVirtualFileSystem(Kernel):
                 return err
         return None
 
-    def _caller_rights(self, result: Rows[EntryRow], columns: frozenset[str] | None) -> Rows[EntryRow]:
-        """*result* with ``can_write`` lowered where this router's gate refuses a write, when ``columns`` asks.
-
-        A storage judges a row by the caller's grants alone; the router refuses a write on a mount that
-        does not serve it, in the reserved space and where a permission map says read. A directory row
-        no storage judged, one this router supplies, is shown as listed and not writable.
-        """
-        if columns is None or not columns & CALLER_FIELDS:
-            return result
-        rows = [self._judged_row(row) for row in result.rows]
-        return result.model_copy(update={"rows": rows})
-
-    def _judged_row(self, row: EntryRow) -> EntryRow:
-        """One row's ``can_write`` as the router's write gate would leave it."""
-        if "can_read" not in row.populated:
-            if row.kind != "directory":
-                return row
-            shown = {"can_read": True, "can_write": False, "populated": row.populated | CALLER_FIELDS}
-            return row.model_copy(update=shown)
-        if not row.can_write:
-            return row
-        terminal = self._resolve_terminal(row.path)
-        refused_here = (
-            "write" not in terminal.mount.caps
-            or not check_target_path(terminal.rel, verb="write")[0]
-            or check_writable_composed(self._permission_layers(row.path), "write") is not None
-        )
-        return row.model_copy(update={"can_write": False}) if refused_here else row
-
     def _permission_layers(self, full: Path) -> list[PermissionLayer]:
-        """Return the permission maps that govern ``full``, with the map of ``/`` first.
-
-        Every :term:`mount` at or above ``full`` that has a map contributes it, with the path as that
-        mount's storage sees it. Each map can only tighten what the maps above it allow.
-        """
-        return [
-            PermissionLayer(
-                permission_map=mount.permissions, rel=full.without_mount(mount.path), mount_prefix=mount.path
-            )
-            for mount in self._listing.governing(full)
-            if mount.permissions is not None
-        ]
+        """Return the permission maps that govern ``full`` in the table as it is now, the map of ``/`` first."""
+        return self._listing.permission_layers(full)
 
     async def _require_mount_rights(
         self, change: str, mount_path: Path, authority: Authority | None

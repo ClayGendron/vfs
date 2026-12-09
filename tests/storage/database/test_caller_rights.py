@@ -9,6 +9,7 @@ statements with them and without them; and each field agrees with what the gate 
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -20,6 +21,7 @@ from tests.support.statements import recorded
 from vfs.authority import Authority, Principal
 from vfs.models import Entry
 from vfs.paths import Path
+from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.labels import mark_relabel
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.memory import InMemoryStorage
@@ -268,3 +270,30 @@ async def test_a_thousand_row_page_issues_the_same_statements_with_the_fields(en
                 counts.append(len(statements))
             # The first pair warms the rights cache; the second is the steady state.
             assert counts[2] == counts[3], (who, counts)
+
+
+async def test_the_range_settings_run_for_a_partial_view_only_whether_or_not_the_fields_are_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Postgres's ``SET LOCAL jit = off``, spelled so SQLite records it: a whole view builds no range branch.
+    async with _leg(None) as storage:
+        await _world(storage)
+        await _grant(storage, "/", "bob", "read")
+        setting = "PRAGMA query_only = 0"
+        pinned = replace(storage._host.profile, range_settings=(setting,))
+        monkeypatch.setattr(EngineHost, "profile", property(lambda _self: pinned))
+        plain = frozenset({"path", "kind", "executable"})
+        issued: dict[tuple[str, bool], int] = {}
+        for name, who in (("ann", ANN), ("bob", BOB), ("system", SYSTEM)):
+            for columns in (plain, CALLER):
+                statements = recorded(storage)
+                assert (await storage.ls(path=Path("/p"), columns=columns, authority=who)).success is True
+                issued[name, columns is CALLER] = statements.count(setting)
+        assert issued == {
+            ("ann", False): 1,
+            ("ann", True): 1,
+            ("bob", False): 0,
+            ("bob", True): 0,
+            ("system", False): 0,
+            ("system", True): 0,
+        }

@@ -42,6 +42,7 @@ from vfs.results import A, ErrorKind, Grants, Graph, Outcome, Ranking, ResultErr
 from vfs.results.grants import RelabelReport
 from vfs.storage.backends.database.addressing import addressed_by
 from vfs.storage.backends.database.authorized import admit_destinations, fenced, opening, remember
+from vfs.storage.backends.database.caller_rights import names_caller_fields, stamped, view_for
 from vfs.storage.backends.database.commits import CommitInDoubt, commit
 from vfs.storage.backends.database.descent import ROOT
 from vfs.storage.backends.database.dialects import (
@@ -65,13 +66,7 @@ from vfs.storage.backends.database.listings import ls_rows, tree_rows
 from vfs.storage.backends.database.maintenance import MaintenanceContext, rebuild, refresh
 from vfs.storage.backends.database.modes import chmod_rows
 from vfs.storage.backends.database.point_reads import read_rows, stat_rows
-from vfs.storage.backends.database.reads import (
-    admit_scope,
-    effective_columns,
-    glob_rows,
-    names_caller_fields,
-    stamped,
-)
+from vfs.storage.backends.database.reads import admit_scope, effective_columns, glob_rows
 from vfs.storage.backends.database.replays import ReplayStore, checked_replay_hours
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.rights import (
@@ -356,11 +351,8 @@ class DatabaseStorage:
             "stat",
             authority,
             [str(target) for target in targets],
-            lambda session, view: stamped(
-                stat_rows(
-                    session, host.tables, host.profile, host.membership_budget, targets, columns, view, mint=host.mint
-                ),
-                view,
+            lambda session, view: stat_rows(
+                session, host.tables, host.profile, host.membership_budget, targets, columns, view, mint=host.mint
             ),
             Rows[EntryRow],
             stamps=names_caller_fields(columns),
@@ -384,20 +376,17 @@ class DatabaseStorage:
             "ls",
             authority,
             [str(target) for target in targets],
-            lambda session, view: stamped(
-                ls_rows(
-                    session,
-                    host.tables,
-                    host.profile,
-                    host.membership_budget,
-                    targets,
-                    columns,
-                    view,
-                    after=after,
-                    limit=limit,
-                    mint=host.mint,
-                ),
+            lambda session, view: ls_rows(
+                session,
+                host.tables,
+                host.profile,
+                host.membership_budget,
+                targets,
+                columns,
                 view,
+                after=after,
+                limit=limit,
+                mint=host.mint,
             ),
             Rows[EntryRow],
             stamps=names_caller_fields(columns),
@@ -1386,10 +1375,6 @@ class DatabaseStorage:
     ) -> A:
         """A read verb's *answer*: its body run under the call's view — ``None`` when the view is the whole mount.
 
-        With *stamps* the call asked what the caller may do with each row,
-        so a view is built even over the whole mount, and the view stamps
-        ``can_read`` and ``can_write`` on every row it judges.
-
         *addressed* is every path the call names — its targets, or each
         pattern's literal prefix — where an anonymous caller is judged
         against the posture rows at the verb's rung before any row is
@@ -1421,19 +1406,9 @@ class DatabaseStorage:
                 return refused(op, *refusals, answer=answer)
             if resolution.at("read").whole and not stamps:
                 return await build(session, None)
-            view = Visibility(
-                resolution,
-                rung,
-                host.tables,
-                host.profile,
-                host.membership_budget,
-                host.parameter_budget,
-                road=not who.is_anonymous,
-                owner=None if who.is_system else who.owner_subject,
-                stamps=stamps,
-            )
+            view = view_for(resolution, rung, host, who, stamps=stamps)
             await view.prepare(session)
-            return await build(session, view)
+            return stamped(await build(session, view), view)
 
         return await self._execute_as(op, run, answer)
 
