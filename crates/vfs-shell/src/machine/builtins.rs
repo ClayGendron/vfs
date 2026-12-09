@@ -1098,6 +1098,17 @@ async fn is_directory(sh: &mut Shell, path: &str) -> Result<Option<bool>, Flow> 
 }
 
 async fn cd(sh: &mut Shell, args: &[String]) -> Status {
+    let options = args
+        .iter()
+        .take_while(|a| a.starts_with('-') && a.len() > 1 && a.as_str() != "--");
+    if let Some(bad) = options
+        .flat_map(|a| a.chars().skip(1))
+        .find(|c| !matches!(c, 'L' | 'P' | 'e' | '@'))
+    {
+        err(sh, "cd", &format!("-{bad}: invalid option")).await?;
+        err_usage(sh, "cd", "cd [-L|[-P [-e]]] [-@] [dir]").await?;
+        return Ok(2);
+    }
     let mut rest: Vec<&String> = args
         .iter()
         .filter(|a| !matches!(a.as_str(), "-L" | "-P" | "-e" | "-@"))
@@ -1177,6 +1188,18 @@ async fn cd(sh: &mut Shell, args: &[String]) -> Status {
                     return Ok(1);
                 }
                 None => {
+                    // With `cdable_vars`, a name that is no directory names a variable holding one.
+                    if sh.options.shopt("cdable_vars")
+                        && is_name(&target)
+                        && let Some(value) = sh.get_var(&target)
+                    {
+                        let status = Box::pin(cd(sh, &[value])).await?;
+                        if status == 0 {
+                            let pwd = sh.get_var("PWD").unwrap_or_default();
+                            out(sh, &format!("{pwd}\n")).await?;
+                        }
+                        return Ok(status);
+                    }
                     err(sh, "cd", &format!("{target}: No such file or directory")).await?;
                     return Ok(1);
                 }
@@ -2099,6 +2122,7 @@ async fn type_builtin(sh: &mut Shell, args: &[String]) -> Status {
     let mut all = false;
     let mut quiet = false;
     let mut path_forced = false;
+    let mut no_functions = false;
     let mut names = Vec::new();
     for arg in args {
         match arg.as_str() {
@@ -2106,7 +2130,7 @@ async fn type_builtin(sh: &mut Shell, args: &[String]) -> Status {
             "-a" => all = true,
             "-p" => (terse, quiet) = (false, true),
             "-P" => (terse, quiet, path_forced) = (false, true, true),
-            "-f" => {}
+            "-f" => no_functions = true,
             other => names.push(other.to_owned()),
         }
     }
@@ -2132,6 +2156,7 @@ async fn type_builtin(sh: &mut Shell, args: &[String]) -> Status {
         }
         if let Some(def) = sh.functions.get(&name).cloned()
             && !path_forced
+            && !no_functions
         {
             if !quiet {
                 let text = if terse {
@@ -2192,7 +2217,7 @@ async fn command(ctx: &Ctx<'_>, sh: &mut Shell, args: &[String]) -> Status {
     let rest: Vec<String> = args.get(index..).unwrap_or_default().to_vec();
     if let Some(verbose) = describe {
         let source = sh.source.clone();
-        let mut status = 0;
+        let mut found = rest.is_empty();
         for name in &rest {
             let line = if sh.functions.contains_key(name) {
                 if verbose {
@@ -2222,12 +2247,13 @@ async fn command(ctx: &Ctx<'_>, sh: &mut Shell, args: &[String]) -> Status {
                 if verbose {
                     err(sh, "command", &format!("{name}: not found")).await?;
                 }
-                status = 1;
                 continue;
             };
+            found = true;
             out(sh, &line).await?;
         }
-        return Ok(status);
+        // One name found is success, as bash counts it.
+        return Ok(i32::from(!found));
     }
     let Some(name) = rest.first().cloned() else {
         return Ok(0);
