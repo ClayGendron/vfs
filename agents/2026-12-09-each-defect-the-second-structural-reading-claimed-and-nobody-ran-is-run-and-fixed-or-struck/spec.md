@@ -23,8 +23,8 @@ Each claim is either a failing test and its fix, or a line in this spec saying w
 
 ## Decisions
 
-1. **Each row is run before it is believed.** A claim made by reading a seam is a hypothesis: of the twelve defects the reading tabled, eight were confirmed and one (`chmod` under a constant umask) showed no effect on the vfs host.
-2. **A confirmed row is fixed where it is small and behaviour-keeping, and becomes a spec of its own where it is not.**
+1. **Each row is run before it is believed.** A claim made by reading a seam is a hypothesis: each row in the table above is verified on this branch before pull request 127 is ready.
+2. **Every confirmed row is fixed on this branch**, and any row that proves not to be a defect is struck with its measurement recorded in this spec.
 3. **The rows about the two hosts differing belong to the law tests in `crates/vfs-shell/tests/laws.rs`**: a difference between the memory host and the vfs host is a law not yet written.
 
 ## Tests

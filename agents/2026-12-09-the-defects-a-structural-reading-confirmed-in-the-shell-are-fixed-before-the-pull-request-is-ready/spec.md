@@ -24,22 +24,22 @@ Each confirmed defect has a test that failed before its fix and passes after, th
 | 6 | The manuals of `cp` and `mv` (`crates/vfs-shell/src/manuals/files.rs`, about lines 56 and 186) say `-f, --force, -i, --interactive` are "accepted and has no effect". `cp -i` prompts and refuses on no answer. The manual of `find` (`manuals/search.rs`) omits `-iwholename`, which is served. The manual of `date` (`manuals/system.rs`) omits `%P` and `%r`, which are served. | EXECUTED: `echo n \| cp -i a b` prints `cp: overwrite 'b'?` and exits 1; `find --help` has no `iwholename` and `find /t -iwholename '*A.TXT'` finds the file; `date --help` has neither conversion | Open |
 | 7 | A refused or unknown program named as the child of `timeout`, `env` or `xargs` never reaches the host: `crates/vfs-shell/src/machine/children.rs` (about line 48) checks `sh.programs.contains_key(&name)` first. `curl x` prints `bash: line 1: curl: network access is not available inside vfs; read a file with cat, or find one with grep or search` and exits 126; `timeout 5 curl x` prints `timeout: failed to run command ‘curl’: No such file or directory` and exits 127; `env git status` and `echo a \| xargs rg` the same. | EXECUTED | Open |
 | 8 | `PROTOCOL_VERSION` is 19 in `crates/vfs-core/src/python.rs:35` and `EXPECTED_PROTOCOL` in `src/vfs/native.py`, though this branch added `shell_manual` and `shell_version` to the extension. The number exists so that a stale extension refuses to import; a stale extension was met during this work and ran old Rust under new Python without a word. | READ | Open |
-| 9 | `chmod` computes under `const UMASK: u32 = 0o022` (`crates/vfs-shell/src/programs/modes.rs:36`) while the shell has a `umask` builtin. On the vfs host `umask 000; chmod +w f; stat -c %a f` printed 666, so no effect was seen there. | READ; EXECUTED on the vfs host only | Open, to check on the memory host |
+| 9 | `chmod` computes under `const UMASK: u32 = 0o022` (`crates/vfs-shell/src/programs/modes.rs:36`) while the shell has a working `umask` builtin (`Shell.umask`). Testing `umask 000; chmod +w f` on the vfs host showed no effect only because vfs stores the execute bit and not write bits; `umask 0111; chmod +x f` reproduces the bug because `chmod` ignores `Shell.umask` and sets execute anyway. | READ; reproducer derived from `modes.rs:36` and vfs mode semantics | Open |
 
 ## The problem
 
-Items 1, 2, 6 and 7 are new on the branch and are what a caller types. Items 3 and 5 are older and worse in kind: a truncated read that exits 0, and a law that passes without testing. A pull request marked ready with these known is not ready.
+Items 1, 2, 6 and 7 are new on the branch and are what a caller types. Items 3, 4, 5 and 9 are older and worse in kind: a truncated read that exits 0, a double-release on OOM, a law that passes without testing, and `chmod` ignoring `umask`. A pull request marked ready with these known is not ready.
 
 ## Decisions
 
 1. **A word after `--` is an operand of every builtin, and a builtin's reader hands back flags and operands apart.** Built for the five. Reason: bash's answer; a caller that cannot join the two cannot read an operand as a flag.
 2. **A count typed to the served `grep` is read by its digits before it is converted.** Built.
-3. **A host error on a later read is reported as an error on the first read is: the program prints it in its own name and exits non-zero.** Reason: a truncated answer that looks whole is the worst answer a read can give.
+3. **A host error on a later read is reported as an error on the first read is: the program prints it in its own name and exits non-zero. Memory is charged for the incoming chunk before the previous chunk is released.** Reason: a truncated answer that looks whole is the worst answer a read can give, and releasing before charging causes a double-release on OOM.
 4. **The memory host serves at most `read_chunk` bytes a read, and the law runs for real.** If the law then fails, the failure is fixed where small and written as a spec where not.
 5. **Each manual says what its program does**: `cp -i` and `mv -i` prompt, `-f` is said as it acts, `find -iwholename` and `date %P` and `%r` are listed. Where a small honest check exists (every predicate `find` serves is in its manual, every conversion `date` serves is in its manual) it is added to `crates/vfs-shell/tests/manuals.rs`; no checker of prose is built.
-6. **A child name goes to the host as a name typed alone does.** A name the host refuses with a reason prints that reason and exits with that status, in the wrapper's name where GNU names the wrapper; a name nobody knows keeps GNU's words and 127. If this needs a new request across the wire or more than about 60 lines of Rust, it is not built here and its facts go to the failure-hint spec.
+6. **A child name goes to the host as a name typed alone does.** A name the host refuses with a reason prints that reason and exits with the host's status (`126` for refused programs such as `curl`, `127` for known-absent tools such as `git` and `rg`); a name nobody knows keeps GNU's words and `127`.
 7. **The protocol number moves to 20 on both sides, with the test that pins it.**
-8. **`chmod` reads the shell's mask if the `umask` builtin can change it; if the builtin only prints a constant, nothing changes and this spec says so.**
+8. **`chmod` reads `prog.sh.umask` instead of a hardcoded `0o022`.** Reason: `umask` is a working builtin that mutates `Shell.umask`, and POSIX symbolic `chmod` without a `who` prefix masks by the active process umask.
 
 ## How the work was left
 
@@ -55,17 +55,17 @@ What a build of the rest needs to know:
 
 ## Tests
 
-- Item 3: a Rust test in which the memory host fails a later read of a file; `cat` prints the error and exits non-zero. A Python test in which a file changes between two reads of one open.
+- Item 3 and 4: a Rust test in which the memory host fails a later read of a file (`cat` prints the error and exits non-zero) and a Rust test where `charge` fails on refill (no double-release underflow); a Python test in which a file changes between two reads of one open.
 - Item 5: the law in `laws.rs` fails when a program's output is made to depend on the chunk size.
 - Item 6: the manual tests, and the two added checks.
-- Item 7: `timeout 5 curl x`, `env git status` and `echo a | xargs rg` print the host's words and exit 126; `timeout 5 nosuchprog` keeps GNU's words and 127.
+- Item 7: `timeout 5 curl x` prints the host's refusal and exits 126; `env git status` and `echo a | xargs rg` print the host's hint and exit 127; `timeout 5 nosuchprog` keeps GNU's words and 127.
 - Item 8: the test that pins the number.
-- Item 9: `umask 000; chmod +w f` on the memory host against GNU.
+- Item 9: `umask 0111; chmod +x f` does not set the execute bit on either host, and `umask 000; chmod +w f` on the memory host matches GNU.
 
 ## Scope
 
-In: `crates/vfs-shell/src/machine/{files,children,builtins}.rs`, `crates/vfs-shell/src/host/memory.rs`, `crates/vfs-shell/src/manuals/{files,search,system}.rs`, `crates/vfs-shell/src/programs/modes.rs`, `crates/vfs-core/src/python.rs`, `src/vfs/native.py`, their tests. Out: every structural move of the two readings, each in a spec of its own; the claims nobody ran, in [their spec](../2026-12-09-each-defect-the-second-structural-reading-claimed-and-nobody-ran-is-run-and-fixed-or-struck/spec.md).
+In: `crates/vfs-shell/src/machine/{files,children,builtins}.rs`, `crates/vfs-shell/src/host/memory.rs`, `crates/vfs-shell/src/manuals/{files,search,system}.rs`, `crates/vfs-shell/src/programs/modes.rs`, `crates/vfs-core/src/python.rs`, `src/vfs/native.py`, their tests. The structural moves and unverified claims are specified in their own specs and land on this same branch before pull request 127 is ready.
 
 ## One line
 
-Nine confirmed defects, two fixed and unreviewed, seven open; the pull request is a draft until all nine land.
+Nine confirmed defects, two fixed and unreviewed, seven open; all nine land on pull request 127 together with the structural specs.

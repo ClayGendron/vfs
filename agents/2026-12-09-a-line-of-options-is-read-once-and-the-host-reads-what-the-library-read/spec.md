@@ -1,6 +1,6 @@
 # A line of options is read once, and the host reads what the library read
 
-A draft, written on 2026-12-09. It is not reviewed, and nothing is built. It was checked against the work branch at `39bc44e7`. It was found by two structural readings of the shell of 0.1.0 ([the first](../2026-12-09-the-shell-of-0-1-0-runs-what-agents-type-and-refuses-the-rest-in-words/reviews/2026-12-09-the-structure-of-the-shell-structural-review.md), [the second](../2026-12-09-the-shell-of-0-1-0-runs-what-agents-type-and-refuses-the-rest-in-words/reviews/2026-12-09-a-second-reading-of-the-structure-of-the-shell-structural-review.md)) and is not needed for 0.1.0. Both readings rank it first among the structural moves.
+A draft, written on 2026-12-09 and aligned with the design decisions for pull request 127. It was checked against the work branch at `e8942dfc`. It was found by two structural readings of the shell of 0.1.0 ([the first](../2026-12-09-the-shell-of-0-1-0-runs-what-agents-type-and-refuses-the-rest-in-words/reviews/2026-12-09-the-structure-of-the-shell-structural-review.md), [the second](../2026-12-09-the-shell-of-0-1-0-runs-what-agents-type-and-refuses-the-rest-in-words/reviews/2026-12-09-a-second-reading-of-the-structure-of-the-shell-structural-review.md)) and lands on pull request 127 before merge. Both readings rank it first among the structural moves.
 
 ## The outcome wanted
 
@@ -29,16 +29,12 @@ Two readers of one grammar are held equal by parity tests and by review. Each di
 
 ## Decisions
 
-1. **The extension exports the reader: given a program's name and its words, it returns the option pairs and the operands, or the misuse.** Given a table of flags, valued flags and long names it does the same for a host program. Reason: one grammar, read by the code that already owns it.
-2. **`_grep_form` starts from the parsed pairs.** `_GREP_LIBRARY_LONG`, `_GREP_LONG_SAME`, `_grep_long_name` and the cluster loop go. What stays is the host's choice per option: served, walked or ignored.
-3. **`programs._getopt` becomes a call of the same reader, and the verb programs resolve a long name by prefix.** This is the one change a caller sees, and it is GNU's behaviour.
-4. **`USAGE` is derived from `shell_manual(name)`, and its parity test goes.**
-5. **`find`'s expression is read by the library's parser through the same export.** The host receives the tests as data and decides which the index serves.
-
-## Choices to confirm
-
-- Whether `xargs`, `timeout` and `man` move onto `Forms` in this spec or with [a command of the shell is one row and one file](../2026-12-09-a-command-of-the-shell-is-one-row-and-one-file/spec.md). This spec takes the second: it changes no library program.
-- Whether the library reads a line's options once in the dispatcher and hands the parsed value to the program. The second reading counts two reads for most programs and up to four for `sed`. This spec leaves it to the row-and-file spec, since it changes every program's signature.
+1. **The extension exports the Rust option and search parsers (`parse_grep`, `parse_find`, and option parsing for declared tables).** Given a program's name and its words, the native seam returns the parsed structure or the misuse. Reason: one grammar, read by the code that already owns it.
+2. **`_grep_form` consumes the Rust-parsed grep structure.** `_GREP_LIBRARY_LONG`, `_GREP_LONG_SAME`, `_grep_long_name` and the cluster loop go. What stays is the host's choice per option: served, walked or ignored.
+3. **`programs._getopt` calls the same native option reader, and the verb programs resolve a long name by prefix.** This is the one change a caller sees, and it is GNU's behaviour.
+4. **`USAGE` is derived from `shell_manual(name)` (or host config), and its parity test goes.**
+5. **`find`'s expression is parsed by the library's `find` parser through the same export.** The host receives the parsed predicates and options as data and decides which the index serves.
+6. **Single-pass parsing in the Rust dispatcher and migration of `xargs`, `timeout` and `man` onto the shared descriptor and reader land together with [a command of the shell is one row and one file](../2026-12-09-a-command-of-the-shell-is-one-row-and-one-file/spec.md) on this same branch.**
 
 ## Cost
 
