@@ -1,6 +1,6 @@
 # The shell page's corpus counts match the corpus, and the program-tier cases run on the vfs host
 
-A draft, written on 2026-12-06 while the executable-bit spec was built on the branch `a-file-carries-its-executable-bit`. Nothing is built.
+A draft, written on 2026-12-06 while the executable-bit spec was built on the branch `a-file-carries-its-executable-bit`. Built on 2026-12-09: the page's counts are held to the corpus by a test, and one command rewrites them. The program-tier cases on the vfs host stay sampled as they were; that half is decided, not built.
 
 ## The facts
 
@@ -12,7 +12,7 @@ A draft, written on 2026-12-06 while the executable-bit spec was built on the br
 - The page's two counts are read from the corpus, by a test that fails when they drift, or the page states no number.
 - Every program-tier case runs on the vfs host in some test, sampled if the cost asks for it, so a program whose vfs host answer differs from the reference host's is caught.
 
-## The choices left
+## Decisions
 
-- A count on the page held by a test, or the sentence rewritten without numbers.
-- Every program-tier case on the vfs host, or a sample, and whether it is marked `slow`.
+1. Decided 2026-12-09: the count stays on the page and a test holds it. `scripts/shell_page_counts.py` reads four numbers from the tree: the case scripts under `tests/shell/cases`, those under `found/`, the names in `tests/shell/known_failures.txt`, and the cases that pass, which is the first less the third because the corpus test keeps the list exact. `tests/shell/test_page_counts.py` borrows the script and fails when the paragraph "How Closely It Follows Bash" states other numbers. `uv run python scripts/shell_page_counts.py --fix` rewrites them, and the failure message names that command. The reason: a number a reader can check is worth more than a sentence without one, and the test costs a file walk.
+2. Decided 2026-12-09: the program-tier cases on the vfs host stay as they are today, `grep` and `find` in `tests/shell/test_programs.py` and a sample of the language tier in `tests/shell/test_host.py`. The reason: it is the cheaper side, and every program-tier case already runs on the reference host in the corpus test.

@@ -1,0 +1,7 @@
+{
+  "image": "debian@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b",
+  "bash": "5.3.15(1)-release",
+  "status": 0,
+  "stdout": "f\ndeclare -fr f\npf status=0\nunset status=1 f-body\nbash: line 11: readonly: nosuch: not a function\nmissing status=1\nq=4\ndeclare -x q=\"4\"\n",
+  "stderr": "bash: line 9: unset: f: cannot unset: readonly function\n"
+}
