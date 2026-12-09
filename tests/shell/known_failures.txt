@@ -4,7 +4,6 @@ arithmetic/obsolete-bracket-form
 arithmetic/out-of-range-negative-subscript
 arrays/associative-empty-key
 arrays/associative-integer-attribute
-arrays/declare-p-of-special-characters
 arrays/mapfile-with-a-callback
 arrays/nameref-to-an-element
 arrays/negative-index-out-of-range-read
@@ -20,7 +19,6 @@ builtin-cd/cdable-vars-option
 builtin-declare/declare-F-names-only
 builtin-declare/declare-g-skips-a-local-shadow
 builtin-declare/declare-invalid-identifier
-builtin-declare/declare-p-quotes-newline
 builtin-declare/export-n-removes-export-flag
 builtin-declare/integer-attribute-on-array-elements
 builtin-declare/lowercase-on-existing-value-applies-on-next-assignment
@@ -36,7 +34,6 @@ builtin-getopts/getopts-missing-argument-message
 builtin-getopts/getopts-opterr-zero-suppresses-messages
 builtin-mapfile/associative-array-is-refused
 builtin-mapfile/callback-with-quantum
-builtin-mapfile/d-without-t-keeps-delimiter
 builtin-mapfile/invalid-array-name
 builtin-mapfile/invalid-count
 builtin-mapfile/readonly-array
@@ -95,7 +92,6 @@ programs/tr/repeat-construct-in-set2
 programs/tr/truncate-set1-with-t
 programs/wc/directory-operand-is-an-error
 quoting/ansi-c-nul-truncates-the-string
-quoting/declare-p-quotes-the-value
 quoting/tilde-is-not-expanded-in-quotes
 redirections/ambiguous-redirect-message
 redirections/brace-word-that-is-not-a-name-is-an-argument
