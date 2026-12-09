@@ -6,6 +6,9 @@ mod support;
 
 use shell::syntax::{EXPECTED, ParseError, ParseLimits, SyntaxError, parse};
 
+/// A malformed line and what its error names: line, column, offset, expected, incomplete.
+type Row = (&'static str, u32, u32, u32, &'static [&'static str], bool);
+
 fn syntax_error(source: &str) -> SyntaxError {
     match parse(source, &ParseLimits::default()) {
         Err(ParseError::Syntax(error)) => error,
@@ -15,7 +18,7 @@ fn syntax_error(source: &str) -> SyntaxError {
 
 #[test]
 fn each_malformed_line_names_its_place_what_was_expected_and_whether_it_ended_too_soon() {
-    let table: &[(&str, u32, u32, u32, &[&str], bool)] = &[
+    let table: &[Row] = &[
         ("echo hi\necho 'x", 2, 8, 15, &["'"], true),
         ("echo 'abc", 1, 10, 9, &["'"], true),
         ("echo \"x", 1, 8, 7, &["\""], true),
