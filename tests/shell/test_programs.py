@@ -226,7 +226,8 @@ SERVED_LINES = (
     ("grep -rni -C1 M ctx", False),
     ("grep -rw m ctx", False),
     ("grep -rm 99999999999 m ctx", False),
-    ("grep -rB 99999999999 m ctx", False),
+    ("grep -rB 4294967295 m ctx", False),
+    ("grep -r99999999999 m ctx", False),
     ("grep -r --word-regexp -n m ctx", False),
     ("grep -rwF m ctx", False),
 )
@@ -278,6 +279,7 @@ LIBRARY_LINES = (
     "grep -rm x m ctx",
     "grep -rm +1 m ctx",
     "grep -rA x m ctx",
+    "grep -rB 4294967296 m ctx",
     "grep -rC +1 m ctx",
     "grep -r -A m",
     "grep -r --context m ctx",

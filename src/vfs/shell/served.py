@@ -60,7 +60,7 @@ from vfs.shell.invocation import (
     report,
 )
 from vfs.shell.patterns import case_folds_alike, fnmatch_safe, glob_safe, verb_regex
-from vfs.storage.backends.database.scope import SCAN_TIER_BUDGET
+from vfs.storage.backends import SCAN_TIER_BUDGET
 
 if TYPE_CHECKING:
     from vfs.models import EntryRow, GrepHit
@@ -114,6 +114,9 @@ _GREP_LONG_WALKED: Final[dict[str, str]] = {
 }
 
 _GREP_VALUED: Final = frozenset("mABC")
+
+_LIBRARY_COUNT: Final = 2**32 - 1
+"""The largest context the library reads; it reads a larger ``-A``, ``-B`` or ``-C`` as none."""
 """The short options of ``grep`` a served form may carry that take a count: ``-m`` and the context."""
 
 _GREP_LONG: Final[dict[str, str]] = {
@@ -443,7 +446,7 @@ def _grep_form(words: list[str]) -> _GrepForm | _Walks | Ran | None:
                         return None
                     value = words[index]
                     index += 1
-                counts.append((_GREP_LONG_VALUED[name], _count(value)))
+                counts.append((_GREP_LONG_VALUED[name], _count(value, context=name != "max-count")))
                 continue
             if equals or name not in _GREP_LONG:
                 return None
@@ -472,7 +475,7 @@ def _grep_form(words: list[str]) -> _GrepForm | _Walks | Ran | None:
                     walked = walked or "f"
                     patterns.append(value)
                 else:
-                    counts.append((letter, _count(value)))
+                    counts.append((letter, _count(value, context=letter != "m")))
                 break
             if letter in _GREP_WALKED:
                 walked = walked or letter
@@ -771,10 +774,10 @@ def _held(names: list[str], *, which: bool = False) -> str:
     return f"{joined}, which {verb}" if which else f"{joined} {verb}"
 
 
-def _count(value: str) -> int:
+def _count(value: str, *, context: bool = False) -> int:
     """A count typed to ``grep`` in decimal digits, held at the verb's ceiling, which no body reaches; ``-1`` where
-    it is not written in digits."""
-    if not (value.isascii() and value.isdigit()):
+    it is not in digits, or is a context the library reads as none, past its 32-bit count."""
+    if not (value.isascii() and value.isdigit()) or (context and int(value) > _LIBRARY_COUNT):
         return -1
     return min(int(value), INT_CEILING)
 
