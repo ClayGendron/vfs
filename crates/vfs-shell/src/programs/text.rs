@@ -1426,8 +1426,11 @@ const UNIQ: Forms = Forms {
     status: 1,
 };
 
-/// A count of `uniq`'s: decimal digits, a count too large for a `usize` read as the largest.
+/// A count of `uniq`'s: blanks, an optional `+` and decimal digits, as GNU reads one; a
+/// count too large for a `usize` is read as the largest.
 fn uniq_count(text: &str) -> Option<usize> {
+    let text = text.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
+    let text = text.strip_prefix('+').unwrap_or(text);
     if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
