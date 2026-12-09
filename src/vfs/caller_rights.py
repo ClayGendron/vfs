@@ -51,7 +51,8 @@ def _judged_row(row: EntryRow, listing: MountListing) -> EntryRow:
         return row.model_copy(update=shown)
     if not row.can_write:
         return row
-    holder = listing.governing(row.path)[-1]
+    holder = listing.holder(row.path)
+    assert holder is not None, "a routed row lies under a mount"
     refused = (
         "write" not in holder.caps
         or not check_target_path(row.path.without_mount(holder.path), verb="write")[0]

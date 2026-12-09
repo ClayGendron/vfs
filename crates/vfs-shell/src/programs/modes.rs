@@ -110,8 +110,6 @@ impl Mode {
         }
     }
 
-    /// GNU's ten characters: the kind, then one triplet three times, since every class of caller
-    /// is shown the same; `x` is the stored bit for a file and set for a directory.
     /// The mode as GNU's `%a` counts it: the triplet's digit in each of the three places.
     pub fn octal(self) -> u32 {
         let digit = self
@@ -122,9 +120,11 @@ impl Mode {
             .filter(|(letter, _)| *letter != '-')
             .map(|(_, value)| value)
             .sum::<u32>();
-        digit * 0o111
+        digit.saturating_mul(0o111)
     }
 
+    /// GNU's ten characters: the kind, then one triplet three times, since every class of caller
+    /// is shown the same; `x` is the stored bit for a file and set for a directory.
     pub fn letters(self) -> String {
         let (first, executes) = match self.kind {
             EntryKind::Directory => ('d', true),
