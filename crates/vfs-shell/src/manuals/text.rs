@@ -84,7 +84,7 @@ Options:
 
   Any option not listed here is refused.
 
-Not served: --zero-terminated, --whitespace-delimited, --no-partial.
+Not served: -z, --zero-terminated, --whitespace-delimited, --no-partial.
 
 Exit status: 0 done; 1 a FILE could not be read, or a misuse.
 
@@ -132,7 +132,7 @@ Options:
 
   Any option not listed here is refused.
 
-Not served: --zero-terminated.
+Not served: -z, --zero-terminated.
 
 Exit status: 0 done; 1 a FILE could not be read, or a misuse.
 
@@ -239,7 +239,7 @@ Options:
 
   Any option not listed here is refused.
 
-Not served: --max-unchanged-stats, --pid, --retry, --sleep-interval,
+Not served: -z, --max-unchanged-stats, --pid, --retry, --sleep-interval,
   --zero-terminated, --debug.
 
 Exit status: 0 done; 1 a FILE could not be read, or a misuse.
@@ -260,12 +260,13 @@ Options:
   -a, --append             append to each FILE, do not replace it
   -i, --ignore-interrupts  accepted and has no effect
   -p                       accepted and has no effect
+      --output-error[=MODE]
+                           accepted and has no effect; MODE is warn,
+                           warn-nopipe, exit or exit-nopipe
       --help               print this manual and exit
       --version            print the shell's version and exit
 
   Any option not listed here is refused.
-
-Not served: --output-error.
 
 Exit status: 0 done; 1 a FILE could not be written, or a misuse.
 

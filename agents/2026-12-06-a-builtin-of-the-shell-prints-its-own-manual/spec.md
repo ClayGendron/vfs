@@ -262,7 +262,7 @@ The glossary gains no term.
 - Decided 2026-12-09: `USAGE["traverse"]` is `Usage: traverse [OPTION]... [--files-from=FILE] METHOD [START]...`, since the old line passed 80 columns and line 1 of a manual is the usage line.
 - Decided 2026-12-09: a keyword or refused word is found by `help` when its name has an entry in `keywords.rs` or `refused.rs`, so `help ((` finds `((`, which bash's `KEYWORDS` list does not hold.
 - Decided 2026-12-09: a refused word's purpose may wrap onto a second line, each line at most 80 columns; the purpose is the lines after the synopsis up to the first blank line, joined by a space, and tests 6 and 12 read it so.
-- Decided 2026-12-09: each group file's `FORMS_RUN` is the number of lines test 5 runs for that file's entries: one for each option form of the block but `--help` and `--version`, one for each `Not served` form, and one `-Z` for a manual with the fixed line; test 5 holds each file's count to its constant.
+- Decided 2026-12-09: each group file's `FORMS_RUN` is the number of lines test 5 runs for that file's entries: one for each option form of the block, `--help` and `--version` among them, one for each `Not served` form, and one `-Z` for a manual with the fixed line; test 5 holds each file's count to its constant.
 - Decided 2026-12-09: `help -s` or `-m` with no NAME prints the listing, as `help` alone; `-d` with no NAME prints the long listing.
 
 ## Answers to the fourth review

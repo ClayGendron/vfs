@@ -473,8 +473,15 @@ const VALUES: &[(&str, &str)] = &[
 
 /// The value a form's value name stands for, read from the options line it is on.
 fn value_of(manual: &str, form: &str) -> String {
-    for line in manual.lines() {
+    let block = manual
+        .lines()
+        .skip_while(|line| *line != "Options:")
+        .take_while(|line| !line.is_empty());
+    for line in block {
         let body = line.trim_start();
+        if line.len() - body.len() > 6 || !body.starts_with('-') {
+            continue;
+        }
         let forms = body.split("  ").next().unwrap_or_default();
         for spelled in forms.split(", ") {
             let (name, value) = match spelled.split_once(['=', ' ', '[']) {
@@ -517,9 +524,6 @@ fn every_listed_form_of_a_builtin_runs_as_its_manual_says() {
         }
         let found = listed(entry.text);
         for form in found.forms.keys() {
-            if form == "--help" || form == "--version" {
-                continue;
-            }
             let value = value_of(entry.text, form);
             let (_, stderr, _) = texts(&line(form, &value));
             *ran.entry(group.file).or_default() += 1;

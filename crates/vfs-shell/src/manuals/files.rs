@@ -23,8 +23,8 @@ Options:
 
   Any option not listed here is refused.
 
-Not served: -R, -c, -v, --changes, --dereference, --recursive, --no-dereference,
-  --no-preserve-root, --preserve-root, --reference, --verbose.
+Not served: -R, -c, -h, -v, --changes, --dereference, --recursive,
+  --no-dereference, --no-preserve-root, --preserve-root, --reference, --verbose.
 
 Exit status: 0 done; 1 a FILE could not be changed, or a misuse.
 
@@ -63,8 +63,8 @@ Options:
 
   Any option not listed here is refused.
 
-Not served: --attributes-only, --backup, --copy-contents, --debug, --link,
-  --no-preserve, --no-target-directory, --one-file-system, --parents,
+Not served: -T, -l, --attributes-only, --backup, --copy-contents, --debug,
+  --link, --no-preserve, --no-target-directory, --one-file-system, --parents,
   --keep-directory-symlink, --remove-destination, --sparse, --reflink,
   --strip-trailing-slashes, --suffix, --symbolic-link, --context.
 
@@ -106,13 +106,13 @@ Options:
 
   Any option not listed here is refused.
 
-Not served: --escape, --dired, --full-time, --group-directories-first, --inode,
-  --kibibytes, --numeric-uid-gid, --no-group, --hide-control-chars, --size,
-  --width, --ignore-backups, --file-type, --si, --dereference-command-line,
-  --dereference-command-line-symlink-to-dir, --hide, --ignore,
-  --indicator-style, --dereference, --quote-name, --quoting-style, --format,
-  --show-control-chars, --sort, --tabsize, --time, --time-style, --zero,
-  --hyperlink, --block-size, --context, --author.
+Not served: -S, -t, --escape, --dired, --full-time, --group-directories-first,
+  --inode, --kibibytes, --numeric-uid-gid, --no-group, --hide-control-chars,
+  --size, --width, --ignore-backups, --file-type, --si,
+  --dereference-command-line, --dereference-command-line-symlink-to-dir, --hide,
+  --ignore, --indicator-style, --dereference, --quote-name, --quoting-style,
+  --format, --show-control-chars, --sort, --tabsize, --time, --time-style,
+  --zero, --hyperlink, --block-size, --context, --author.
 
 Exit status: 0 done; 2 a FILE not found, or a misuse.
 
@@ -166,7 +166,7 @@ Options:
 
   Any option not listed here is refused.
 
-Not served: --backup, --context, --debug, --exchange, --no-copy,
+Not served: -T, --backup, --context, --debug, --exchange, --no-copy,
   --no-target-directory, --strip-trailing-slashes, --suffix.
 
 Exit status: 0 done; 1 a SOURCE could not be moved, or a misuse.

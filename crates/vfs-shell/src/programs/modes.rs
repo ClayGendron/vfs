@@ -51,7 +51,7 @@ pub(super) const CHMOD: Forms = Forms {
         long("silent", 'f', false),
         unserved("verbose"),
     ],
-    unserved: "Rcv",
+    unserved: "Rcvh",
     numbers: false,
     stops: false,
     attached: "",
