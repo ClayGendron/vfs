@@ -209,7 +209,7 @@ async def test_an_include_after_an_exclude_is_the_librarys() -> None:
         fs, "grep -r --exclude='a*' --include='*.md' alpha docs", AGENT, cwd="/work", env=ENVIRONMENT
     )
     await fs.close()
-    assert "unrecognized option" in result.stderr
+    assert result.stderr == "grep: option '--exclude=a*' is not supported\n"
 
 
 async def test_a_recursive_grep_over_two_hundred_files_is_one_grep_call(monkeypatch: pytest.MonkeyPatch) -> None:
