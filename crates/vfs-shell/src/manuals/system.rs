@@ -20,6 +20,7 @@ UNIT seconds, minutes, hours, days or weeks.
 
 Options:
   -d, --date=STRING          print the time STRING names, not now
+  -r, --reference=FILE       print the time FILE was last modified
   -I[FMT], --iso-8601[=FMT]  print in ISO 8601; FMT is date, the default,
                              hours, minutes, seconds or ns
   -R, --rfc-email, --rfc-2822, --rfc-822
@@ -31,8 +32,7 @@ Options:
 
   Any option not listed here is refused.
 
-Not served: -f, -r, -s, --debug, --file, --reference, --resolution, --rfc-3339,
-  --set.
+Not served: -f, -s, --debug, --file, --resolution, --rfc-3339, --set.
 
 Exit status: 0 done; 1 an invalid date, or a misuse.
 
@@ -130,9 +130,9 @@ DURATION. COMMAND is a builtin or a program, never a function.
 Options:
       --preserve-status      exit 143, not 124, when DURATION passes
   -k, --kill-after=DURATION  accepted and has no effect
-  -s, --signal=SIGNAL        accepted and has no effect
+  -s, --signal=SIGNAL        the signal -v names
       --foreground           accepted and has no effect
-  -v, --verbose              accepted and has no effect
+  -v, --verbose              say when DURATION passes
       --help                 print this manual and exit
       --version              print the shell's version and exit
 
@@ -194,7 +194,7 @@ Options:
 
 Not served: -a, -s.
 
-Exit status: 0 no NAME given; 1 a NAME given; 2 a misuse.
+Exit status: 1 always, as no NAME has a file; 2 a misuse.
 
 Example:
   type grep   # grep is a shell builtin

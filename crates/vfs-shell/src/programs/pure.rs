@@ -677,7 +677,8 @@ pub(super) const WHICH: Forms = Forms {
 /// 1 when any NAME was given, 0 when none was.
 pub async fn which(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     match getopt(args, &WHICH) {
-        Ok((_, names)) => Ok(i32::from(!names.is_empty())),
+        // No name has a file, and GNU's which with none to look up also exits 1.
+        Ok(_) => Ok(1),
         Err(error) => misuse(prog, &WHICH, error).await,
     }
 }

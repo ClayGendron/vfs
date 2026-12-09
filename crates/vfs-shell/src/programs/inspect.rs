@@ -6,9 +6,10 @@
 //! sequences `%n` (the name), `%N` (the name, quoted where a shell needs it), `%s` (the size),
 //! `%F` (`regular file`, `regular empty file` or `directory`), `%A` (the mode
 //! `ls -l` prints), `%a` (its octal digits) and `%%`; with no format it prints
-//! the name, the size and the kind. A time or an owner is not carried by the
-//! host's `Stat`, and `%y %Y %x %X %z %Z %U %G %u %g %i %h %b` are refused as
-//! not supported, as are `-f` and `-t`. A
+//! the name, the size and the kind. `%y` and `%Y` print the modified time the
+//! host's `Stat` gives, `-` and `0` where it keeps none, as GNU prints a birth
+//! time it does not know. No other time and no owner is carried, and `%x %X %z
+//! %Z %U %G %u %g %i %h %b` are refused as not supported, as are `-f` and `-t`. A
 //! directory's size is what the host gives, not GNU's block of 4096.
 //!
 //! `file [-b] [--mime-type] FILE...` names `directory`, `empty`, `ASCII
@@ -23,9 +24,11 @@
 //! order, a name starting with `.` left out unless `-a`, and reports the
 //! directories below the roots and the files. A pattern is a glob of names,
 //! `|` between alternatives; `-I` leaves out what matches, `-P` keeps the
-//! files that match.
+//! files that match. A root that is missing prints `  [error opening dir]` and
+//! makes the status 2; a file named as a root prints the same and counts as a file.
 
 use super::Prog;
+use super::clock::{file_time, split_micros};
 use super::modes::Mode;
 use super::{Forms, getopt, long, misuse, unserved, usage};
 use crate::machine::files::list_all;
@@ -83,7 +86,7 @@ pub async fn stat(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     }
     let mut status = 0;
     for operand in operands {
-        let Some((mode, size)) = prog.stat_mode(&operand).await? else {
+        let Some(entry) = prog.stat_entry(&operand).await? else {
             prog.err(&format!(
                 "cannot statx '{operand}': No such file or directory"
             ))
@@ -91,13 +94,23 @@ pub async fn stat(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             status = 1;
             continue;
         };
+        let (mode, size) = (entry.mode, entry.size);
         let kind_name = match mode.kind {
             EntryKind::Directory => "directory",
             EntryKind::File if size == 0 => "regular empty file",
             EntryKind::File => "regular file",
         };
         let text = match &format {
-            Some(spelled) => render_stat(spelled, &operand, size, kind_name, mode),
+            Some(spelled) => {
+                let facts = Facts {
+                    name: &operand,
+                    size,
+                    kind: kind_name,
+                    mode,
+                    modified: entry.modified,
+                };
+                render_stat(spelled, &facts)
+            }
             None => format!("  File: {operand}\n  Size: {size:<10}\t{kind_name}\n"),
         };
         prog.out(text.as_bytes()).await?;
@@ -111,7 +124,7 @@ fn unserved_sequence(format: &str) -> Option<char> {
     while let Some(ch) = chars.next() {
         if ch == '%' {
             match chars.next() {
-                Some('n' | 'N' | 's' | 'F' | 'A' | 'a' | '%') | None => {}
+                Some('n' | 'N' | 's' | 'F' | 'A' | 'a' | 'y' | 'Y' | '%') | None => {}
                 Some(other) => return Some(other),
             }
         }
@@ -119,7 +132,23 @@ fn unserved_sequence(format: &str) -> Option<char> {
     None
 }
 
-fn render_stat(format: &str, name: &str, size: u64, kind: &str, mode: Mode) -> String {
+/// What `stat` prints of one file.
+struct Facts<'a> {
+    name: &'a str,
+    size: u64,
+    kind: &'a str,
+    mode: Mode,
+    modified: Option<i64>,
+}
+
+fn render_stat(format: &str, facts: &Facts<'_>) -> String {
+    let Facts {
+        name,
+        size,
+        kind,
+        mode,
+        modified,
+    } = facts;
     let mut out = String::new();
     let mut chars = format.chars();
     while let Some(ch) = chars.next() {
@@ -133,6 +162,13 @@ fn render_stat(format: &str, name: &str, size: u64, kind: &str, mode: Mode) -> S
             Some('s') => out.push_str(&size.to_string()),
             Some('F') => out.push_str(kind),
             Some('A') => out.push_str(&mode.letters()),
+            // A time the host does not keep prints as GNU prints a birth time it does not know.
+            Some('y') => out.push_str(&modified.map_or_else(|| "-".to_owned(), file_time)),
+            Some('Y') => out.push_str(
+                &modified
+                    .map_or(0, |micros| split_micros(micros).0)
+                    .to_string(),
+            ),
             Some('a') => out.push_str(&format!("{:o}", mode.octal())),
             Some('%') => out.push('%'),
             Some(other) => {
@@ -328,11 +364,21 @@ pub async fn tree(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     }
     let mut directories = 0u64;
     let mut files = 0u64;
+    let mut errors = false;
     for root in operands {
         prog.out(root.as_bytes()).await?;
-        if !matches!(prog.stat(&root).await?, Some((EntryKind::Directory, _, _))) {
-            prog.out(b" [error opening dir]\n").await?;
-            continue;
+        // As tree's own source: a missing root is an error, and a file root counts as a file.
+        match prog.stat(&root).await? {
+            Some((EntryKind::Directory, _, _)) => {}
+            found => {
+                prog.out(b"  [error opening dir]\n").await?;
+                if found.is_some() {
+                    files = files.saturating_add(1);
+                } else {
+                    errors = true;
+                }
+                continue;
+            }
         }
         prog.out(b"\n").await?;
         let mut stack = vec![Level {
@@ -385,7 +431,7 @@ pub async fn tree(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         text.push('\n');
         prog.out(text.as_bytes()).await?;
     }
-    Ok(0)
+    Ok(if errors { 2 } else { 0 })
 }
 
 /// The entries of a directory `tree` draws, in name order.

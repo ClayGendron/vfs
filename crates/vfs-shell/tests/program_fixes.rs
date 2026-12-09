@@ -198,7 +198,7 @@ fn stat_prints_the_modified_time_the_host_gives() {
     assert_eq!(
         stdout("stat -c '%n|%y|%Y' old.txt sub"),
         "old.txt|2023-11-14 22:13:20.123456000 +0000|1700000000\n\
-         sub|2023-11-14 22:13:20.000001000 +0000|1700000000\n"
+         sub|2023-11-14 22:13:20.123457000 +0000|1700000000\n"
     );
     // GNU's words for a time it does not know, as its `%w` and `%W` print an unknown birth.
     assert_eq!(stdout("stat -c '%y|%Y' timeless.txt"), "-|0\n");

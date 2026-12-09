@@ -157,13 +157,13 @@ pub async fn xargs(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Resul
                                 max_args = Some(count);
                             }
                             Err(_) => {
-                                let message = format!("invalid number ‘{text}’ for -n option");
+                                let message = format!("invalid number \"{text}\" for -n option");
                                 return xargs_misuse(prog, &message).await;
                             }
                         },
                         'P' => {
                             if text.parse::<u64>().is_err() {
-                                let message = format!("invalid number ‘{text}’ for -P option");
+                                let message = format!("invalid number \"{text}\" for -P option");
                                 return xargs_misuse(prog, &message).await;
                             }
                         }
@@ -201,14 +201,18 @@ pub async fn xargs(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Resul
         command.push("echo".to_owned());
     }
     let input = prog.stdin_all().await?;
-    let items = match items(&input, split, replace.is_some()) {
-        Ok(items) => items,
-        Err(quote) => {
+    // As GNU's, the items before an unmatched quote still run, and the status is then 1.
+    let (items, unmatched) = match items(&input, split, replace.is_some()) {
+        Ok(items) => (items, false),
+        Err((quote, items)) => {
             prog.err(&format!(
                 "unmatched {quote} quote; by default quotes are special to xargs unless you use the -0 option"
             ))
             .await?;
-            return Ok(XARGS_USAGE);
+            if items.is_empty() {
+                return Ok(XARGS_USAGE);
+            }
+            (items, true)
         }
     };
     let fixed: usize = command.iter().map(|w| w.len().saturating_add(1)).sum();
@@ -283,7 +287,7 @@ pub async fn xargs(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Resul
             break;
         }
     }
-    Ok(status)
+    Ok(if unmatched { XARGS_USAGE } else { status })
 }
 
 async fn xargs_misuse(prog: &mut Prog<'_>, message: &str) -> Result<i32, Flow> {
@@ -305,7 +309,12 @@ fn delimiter(text: &str) -> Option<u8> {
 /// The items of `xargs`'s input. In a line mode (`-I`) each line is one item, its leading
 /// blanks dropped and its other blanks kept; quotes and backslashes are read in both modes. An
 /// unfinished quote is the quote that is open.
-fn items(input: &[u8], split: Split, lines: bool) -> Result<Vec<String>, &'static str> {
+/// The items of the input, or the quote left unmatched and the items before it.
+fn items(
+    input: &[u8],
+    split: Split,
+    lines: bool,
+) -> Result<Vec<String>, (&'static str, Vec<String>)> {
     let text = String::from_utf8_lossy(input);
     if let Split::Delimiter(byte) = split {
         let mut items: Vec<String> = text.split(char::from(byte)).map(str::to_owned).collect();
@@ -333,7 +342,8 @@ fn items(input: &[u8], split: Split, lines: bool) -> Result<Vec<String>, &'stati
                     match chars.next() {
                         Some(c) if c == ch => break,
                         Some('\n') | None => {
-                            return Err(if ch == '\'' { "single" } else { "double" });
+                            let quote = if ch == '\'' { "single" } else { "double" };
+                            return Err((quote, items));
                         }
                         Some(c) => current.push(c),
                     }
@@ -363,6 +373,8 @@ fn items(input: &[u8], split: Split, lines: bool) -> Result<Vec<String>, &'stati
 
 pub async fn timeout(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut preserve = false;
+    let mut verbose = false;
+    let mut signal = "TERM".to_owned();
     let mut index = 0usize;
     while let Some(arg) = args.get(index) {
         if arg == "--" {
@@ -376,13 +388,22 @@ pub async fn timeout(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Res
         let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
         match name {
             "--preserve-status" => preserve = true,
-            "--foreground" | "-v" | "--verbose" => {}
-            "-s" | "-k" => index = index.saturating_add(1),
-            "--signal" | "--kill-after" if !arg.contains('=') => {
+            "--foreground" => {}
+            "-v" | "--verbose" => verbose = true,
+            "-s" | "--signal" if !arg.contains('=') => {
+                signal = signal_name(args.get(index).map_or("", String::as_str));
                 index = index.saturating_add(1);
             }
-            "--signal" | "--kill-after" => {}
-            _ if (arg.starts_with("-s") || arg.starts_with("-k")) && arg.len() > 2 => {}
+            "--signal" => signal = signal_name(arg.split_once('=').map_or("", |(_, v)| v)),
+            "-k" => index = index.saturating_add(1),
+            "--kill-after" if !arg.contains('=') => {
+                index = index.saturating_add(1);
+            }
+            "--kill-after" => {}
+            _ if arg.starts_with("-s") && arg.len() > 2 => {
+                signal = signal_name(arg.get(2..).unwrap_or_default());
+            }
+            _ if arg.starts_with("-k") && arg.len() > 2 => {}
             _ if arg.starts_with("--") => {
                 return timeout_misuse(prog, &format!("unrecognized option '{arg}'")).await;
             }
@@ -429,9 +450,35 @@ pub async fn timeout(ctx: &Ctx<'_>, prog: &mut Prog<'_>, args: &[String]) -> Res
             .await?;
             Ok(NOT_RUNNABLE)
         }
-        Child::Ran(_) if reached => Ok(if preserve { KILLED_BY_TERM } else { TIMED_OUT }),
+        Child::Ran(_) if reached => {
+            if verbose {
+                let name = command.first().cloned().unwrap_or_default();
+                prog.err(&format!("sending signal {signal} to command ‘{name}’"))
+                    .await?;
+            }
+            Ok(if preserve { KILLED_BY_TERM } else { TIMED_OUT })
+        }
         Child::Ran(status) => Ok(status),
     }
+}
+
+/// A signal as `timeout -v` names it: upper case, no `SIG`, a number by its name.
+fn signal_name(given: &str) -> String {
+    let upper = given.to_ascii_uppercase();
+    let bare = upper.strip_prefix("SIG").unwrap_or(&upper);
+    let named = match bare {
+        "1" => "HUP",
+        "2" => "INT",
+        "3" => "QUIT",
+        "6" => "ABRT",
+        "9" => "KILL",
+        "10" => "USR1",
+        "12" => "USR2",
+        "14" => "ALRM",
+        "15" => "TERM",
+        other => other,
+    };
+    named.to_owned()
 }
 
 async fn timeout_misuse(prog: &mut Prog<'_>, message: &str) -> Result<i32, Flow> {

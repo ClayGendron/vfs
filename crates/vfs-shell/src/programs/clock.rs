@@ -13,7 +13,8 @@
 //! `yesterday`, `tomorrow`, `YYYY-MM-DD` with an optional `HH:MM[:SS]` after
 //! a space or a `T` and an optional `Z`, or `[+-]N UNIT [ago]` with a unit of
 //! seconds, minutes, hours, days or weeks. Every time is UTC: the line's `TZ`
-//! is UTC. `-r FILE` and `-s` are not supported.
+//! is UTC. `-r FILE`, `--reference=FILE` prints the file's modified time, and
+//! refuses a file whose host keeps none. `-s` is not supported.
 //!
 //! `sleep NUMBER[SUFFIX]...` serves `s`, `m`, `h` and `d`, decimal numbers and
 //! `inf`, summing its operands as GNU's does; it takes no option. Inside `timeout`, a wait ends
@@ -58,12 +59,12 @@ const MONTHS: [&str; 12] = [
 // date
 // ---------------------------------------------------------------------------
 
-/// `date`'s options, GNU's long names in GNU's order; `-r`, `-s` and `-f` are not served.
+/// `date`'s options, GNU's long names in GNU's order; `-s` and `-f` are not served.
 pub(super) const DATE: Forms = Forms {
     flags: "Ru",
-    valued: "d",
+    valued: "dr",
     long: DATE_LONG,
-    unserved: "frs",
+    unserved: "fs",
     numbers: false,
     stops: false,
     attached: "I",
@@ -74,7 +75,7 @@ const DATE_LONG: &[Long] = &[
     unserved("debug"),
     unserved("file"),
     optional("iso-8601", 'I'),
-    unserved("reference"),
+    long("reference", 'r', true),
     unserved("resolution"),
     long("rfc-email", 'R', false),
     long("rfc-822", 'R', false),
@@ -93,9 +94,11 @@ pub async fn date(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     };
     let mut format: Option<String> = None;
     let mut given: Option<String> = None;
+    let mut reference: Option<String> = None;
     for (letter, value) in options {
         match letter {
             'd' => given = Some(value),
+            'r' => reference = Some(value),
             'R' => format = Some("%a, %d %b %Y %H:%M:%S %z".to_owned()),
             'I' => {
                 let wanted = if value.is_empty() { "date" } else { &value };
@@ -115,26 +118,47 @@ pub async fn date(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             }
         }
     }
-    let Some(now) = host_time(prog).await? else {
-        prog.err("the clock is not available").await?;
-        return Ok(USAGE);
-    };
-    let at = match given {
-        None => now,
-        Some(text) => match parse_date(&text, now) {
-            Some(at) => at,
-            None => {
-                prog.err(&format!("invalid date ‘{text}’")).await?;
-                return Ok(USAGE);
-            }
-        },
+    if given.is_some() && reference.is_some() {
+        let message = "the options to specify dates for printing are mutually exclusive";
+        return usage(prog, message, USAGE).await;
+    }
+    let mut nanos = 0;
+    let at = if let Some(file) = reference {
+        let Some(entry) = prog.stat_entry(&file).await? else {
+            prog.err(&format!("{file}: No such file or directory"))
+                .await?;
+            return Ok(USAGE);
+        };
+        let Some(micros) = entry.modified else {
+            prog.err(&format!("the host keeps no modified time for {file}"))
+                .await?;
+            return Ok(USAGE);
+        };
+        let (seconds, fraction) = split_micros(micros);
+        nanos = fraction;
+        seconds
+    } else {
+        let Some(now) = host_time(prog).await? else {
+            prog.err("the clock is not available").await?;
+            return Ok(USAGE);
+        };
+        match given {
+            None => now,
+            Some(text) => match parse_date(&text, now) {
+                Some(at) => at,
+                None => {
+                    prog.err(&format!("invalid date ‘{text}’")).await?;
+                    return Ok(USAGE);
+                }
+            },
+        }
     };
     if !(-LARGEST..=LARGEST).contains(&at) {
         prog.err(&format!("time {at} is out of range")).await?;
         return Ok(USAGE);
     }
     let spelled = format.unwrap_or_else(|| "%a %b %e %H:%M:%S %Z %Y".to_owned());
-    let mut text = match strftime(&spelled, at) {
+    let mut text = match strftime_nanos(&spelled, at, nanos) {
         Ok(text) => text,
         Err(message) => {
             prog.err(&message).await?;
@@ -144,6 +168,21 @@ pub async fn date(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     text.push('\n');
     prog.out(text.as_bytes()).await?;
     Ok(0)
+}
+
+/// A modified time in microseconds as whole seconds and the nanoseconds past them.
+pub fn split_micros(micros: i64) -> (i64, u32) {
+    let fraction = micros.rem_euclid(1_000_000).saturating_mul(1_000);
+    (
+        micros.div_euclid(1_000_000),
+        u32::try_from(fraction).unwrap_or(0),
+    )
+}
+
+/// A modified time as GNU's `stat` prints `%y`: the date, the time to the nanosecond, the zone.
+pub fn file_time(micros: i64) -> String {
+    let (seconds, nanos) = split_micros(micros);
+    strftime_nanos("%Y-%m-%d %H:%M:%S.%N %z", seconds, nanos).unwrap_or_default()
 }
 
 async fn invalid_iso(prog: &mut Prog<'_>, wanted: &str) -> Result<i32, Flow> {
@@ -282,6 +321,11 @@ fn relative(lower: &str, now: i64) -> Option<i64> {
 // Calendar arithmetic on an instant within `LARGEST`: every intermediate fits an i64 by far.
 #[allow(clippy::arithmetic_side_effects)]
 pub fn strftime(format: &str, at: i64) -> Result<String, String> {
+    strftime_nanos(format, at, 0)
+}
+
+/// [`strftime`] of an instant with a fraction of a second, which `%N` prints.
+pub fn strftime_nanos(format: &str, at: i64, nanos: u32) -> Result<String, String> {
     let days = at.div_euclid(SECONDS_A_DAY);
     let second_of_day = at.rem_euclid(SECONDS_A_DAY);
     let (year, month, date) = civil_from_days(days);
@@ -326,7 +370,7 @@ pub fn strftime(format: &str, at: i64) -> Result<String, String> {
             Some('q') => Piece::Number((month + 2) / 3, 1, '0'),
             Some('u') => Piece::Number(if weekday == 0 { 7 } else { weekday }, 1, '0'),
             Some('w') => Piece::Number(weekday, 1, '0'),
-            Some('N') => Piece::Fraction,
+            Some('N') => Piece::Fraction(nanos),
             Some('p') => Piece::Text(noon.to_owned()),
             Some('P') => Piece::Text(noon.to_ascii_lowercase()),
             Some('a') => Piece::Text(day_name.get(..3).unwrap_or(day_name).to_owned()),
@@ -378,7 +422,7 @@ enum Piece {
     Number(i64, usize, char),
     Text(String),
     Whole(String),
-    Fraction,
+    Fraction(u32),
     Literal,
 }
 
@@ -460,11 +504,15 @@ impl<'f> Directive<'f> {
                     text
                 }
             }
-            Piece::Fraction => {
+            Piece::Fraction(nanos) => {
                 if self.pad.is_some() || self.upper {
                     return Err(self.unserved());
                 }
-                "0".repeat(self.width.unwrap_or(9))
+                // A width under nine keeps the leading digits, as GNU's `%3N` prints milliseconds.
+                let width = self.width.unwrap_or(9);
+                let mut digits: String = format!("{nanos:09}").chars().take(width).collect();
+                digits.push_str(&"0".repeat(width.saturating_sub(digits.len())));
+                digits
             }
             Piece::Text(text) => {
                 let text = if self.upper {
