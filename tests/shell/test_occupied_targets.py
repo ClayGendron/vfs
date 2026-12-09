@@ -9,7 +9,7 @@ occupied target keeps its bytes.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import pytest
 
@@ -72,6 +72,11 @@ async def _bytes(fs: AsyncVirtualFileSystem, path: str) -> bytes | None:
     return row.data if row.data is not None else (row.content or "").encode()
 
 
+async def _is_bytes(fs: AsyncVirtualFileSystem, path: str) -> bool:
+    read = await fs.read(path, columns=frozenset({"content", "data"}), authority=SYSTEM)
+    return read.rows[0].data is not None
+
+
 async def _executable(fs: AsyncVirtualFileSystem, path: str) -> bool:
     return (await fs.stat(path, authority=SYSTEM)).rows[0].executable is True
 
@@ -117,16 +122,34 @@ async def test_cp_onto_a_file_writes_a_new_version_of_it(engine: str, tmp_path: 
         assert after == before + 1
 
 
+BODIES = [
+    pytest.param(bytes(range(256)) * 4, id="every-byte"),
+    pytest.param(b"a\x00b", id="nul"),
+    pytest.param(b"abc\n", id="utf8-bytes"),
+]
+
+
 @pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("verb", ["cp", "mv"])
-async def test_a_binary_body_lands_byte_for_byte(engine: str, verb: str, tmp_path: Path) -> None:
-    body = bytes(range(256)) * 4
+@pytest.mark.parametrize("body", BODIES)
+async def test_a_bytes_row_lands_byte_for_byte_and_stays_bytes(
+    engine: str, verb: str, body: bytes, tmp_path: Path
+) -> None:
     async with _seeded(engine, tmp_path) as fs:
         assert (await fs.write(path="/w/bin", data=body, authority=SYSTEM)).success
         result = await fs.cli(f"{verb} bin b; echo st=$?", cwd="/w", authority=ADA)
         assert (result.stdout, result.stderr) == ("st=0\n", "")
         assert await _bytes(fs, "/w/b") == body
         assert await _bytes(fs, "/w/bin") == (body if verb == "cp" else None)
+        assert await _is_bytes(fs, "/w/b")
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("verb", ["cp", "mv"])
+async def test_a_text_row_stays_text(engine: str, verb: str, tmp_path: Path) -> None:
+    async with _seeded(engine, tmp_path) as fs:
+        assert (await fs.cli(f"{verb} a b", cwd="/w", authority=ADA)).exit_code == 0
+        assert not await _is_bytes(fs, "/w/b")
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -229,3 +252,62 @@ async def test_a_refused_step_of_a_replacement_is_reported_and_leaves_both_files
         assert (result.stdout, result.stderr) == ("st=1\n", words)
         assert await _bytes(fs, "/w/a") == b"new\n"
         assert await _bytes(fs, "/w/b") == target
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    ("line", "source_right", "words"),
+    [
+        ("cp /src/a /dst/b", "read", "cp: cannot create regular file '/dst/b': Permission denied\n"),
+        ("mv /src/a /dst/b", "read_write", "mv: cannot move '/src/a' to '/dst/b': Permission denied\n"),
+    ],
+)
+async def test_a_replacement_is_judged_as_the_caller_where_the_transfer_reaches_the_target(
+    engine: str, line: str, source_right: Literal["read", "read_write"], words: str, tmp_path: Path
+) -> None:
+    async with _seeded(engine, tmp_path) as fs:
+        assert (await fs.write(path="/src/a", content="src-a\n", parents=True, authority=SYSTEM)).success
+        assert (await fs.write(path="/dst/b", content="dst-b\n", parents=True, authority=SYSTEM)).success
+        assert (await fs.revoke("/", "ada", authority=SYSTEM)).success
+        assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        assert (await fs.grant("/src", "ada", source_right, authority=SYSTEM)).success
+        assert (await fs.grant("/dst", "ada", "add", authority=SYSTEM)).success
+        result = await fs.cli(f"{line}; echo st=$?", authority=ADA)
+        assert (result.stdout, result.stderr) == ("st=1\n", words)
+        assert await _bytes(fs, "/src/a") == b"src-a\n"
+        assert await _bytes(fs, "/dst/b") == b"dst-b\n"
+
+
+# ---------------------------------------------------------------------------
+# A target that appears after the machine looked is kept: only a marked transfer replaces
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    ("line", "stdin", "words"),
+    [
+        pytest.param("cp -n a c", b"", "cp: cannot create regular file 'c': File exists\n", id="cp-n"),
+        pytest.param("mv -n a c", b"", "mv: cannot move 'a' to 'c': File exists\n", id="mv-n"),
+        pytest.param("cp -i a c", b"n\n", "cp: cannot create regular file 'c': File exists\n", id="cp-i-no"),
+        pytest.param("cp a c", b"", "cp: cannot create regular file 'c': File exists\n", id="cp"),
+        pytest.param("mv a c", b"", "mv: cannot move 'a' to 'c': File exists\n", id="mv"),
+    ],
+)
+async def test_a_target_that_appears_after_the_look_is_kept(
+    engine: str, line: str, stdin: bytes, words: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _seeded(engine, tmp_path) as fs:
+        for name in ("copy", "move"):
+            real = getattr(fs, name)
+
+            async def appearing(*args: Any, _real: Any = real, **kwargs: Any) -> Any:
+                assert (await fs.write(path="/w/c", content="appeared\n", authority=SYSTEM)).success
+                return await _real(*args, **kwargs)
+
+            monkeypatch.setattr(fs, name, appearing)
+        result = await fs.cli(f"{line}; echo st=$?", stdin=stdin, cwd="/w", authority=ADA)
+        monkeypatch.undo()
+        assert (result.stdout, result.stderr) == ("st=1\n", words)
+        assert await _bytes(fs, "/w/c") == b"appeared\n"
+        assert await _bytes(fs, "/w/a") == b"new\n"

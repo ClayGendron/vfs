@@ -857,8 +857,9 @@ class _Host:
         elif op in ("copy", "move"):
             transfer = fs.copy if op == "copy" else fs.move
             result = await transfer(args["source"], args["target"], authority=who)
-            if not result.success and result.failures[0].kind == ErrorKind.exists:
-                return await self._replace(args["source"], args["target"], result, moving=op == "move")
+            # Only a transfer the machine marked, a file it saw at the target and accepted, replaces.
+            if not result.success and result.failures[0].kind == ErrorKind.exists and args.get("replace"):
+                return await self._replace(args["source"], args["target"], moving=op == "move")
         elif op == "chmod":
             result = await fs.chmod(args["path"], executable=args["executable"], authority=who)
             # A directory keeps no bit, as on a mount with no permission bits: its operand succeeds.
@@ -873,22 +874,21 @@ class _Host:
             return "error", "unsupported"
         return self._refusal(result) or ("done", None)
 
-    async def _replace(self, source: str, target: str, refused: Outcome, *, moving: bool) -> tuple[str, object]:
-        """A file copied or moved onto a file: its body read and written over the target as the
-        caller, since the transfer verbs never replace, and for a move the source deleted after.
-        The target keeps its bit under ``cp`` and takes the source's under ``mv``, as GNU does; a
-        source that is no file keeps the transfer's own refusal."""
+    async def _replace(self, source: str, target: str, *, moving: bool) -> tuple[str, object]:
+        """A file copied or moved onto a file: its row read and written over the target as the
+        caller, as it was read, since the transfer verbs never replace, and for a move the source
+        deleted after. The target keeps its bit under ``cp`` and takes the source's under ``mv``, as
+        GNU does. The whole body is held in the host once, as a ``cat`` of the file holds it, and is
+        not counted against the reading bound; a replacing transfer in the storage would move none."""
         fs, who = self.fs, self._authority
         read = await fs.read(source, columns=_REPLACING, authority=who)
-        if not read.success and read.failures[0].kind == ErrorKind.wrong_kind:
-            return self._refusal(refused) or ("error", "exists")
         refusal = self._refusal(read)
         if refusal is not None:
             return refusal
         row = read.rows[0]
-        body = row.data if row.data is not None else (row.content or "").encode()
+        body: dict[str, Any] = {"data": row.data} if row.data is not None else {"content": row.content or ""}
         executable = row.executable is True if moving else None
-        written = await fs.write(path=target, **_body(body), executable=executable, authority=who)
+        written = await fs.write(path=target, **body, executable=executable, authority=who)
         refusal = self._refusal(written)
         if refusal is not None or not moving:
             return refusal or ("done", None)
