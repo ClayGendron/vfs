@@ -1,0 +1,7 @@
+{
+  "image": "debian@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b",
+  "bash": "5.3.15(1)-release",
+  "status": 0,
+  "stdout": "status=1\nstatus=1\nstatus=1\nstatus=1\nstatus=1\nstatus=1\nb\ndata\ndocs\nempty.txt\nlogs\nsrc\nwith space.txt\nb\n",
+  "stderr": "cp: cannot stat 'b/': Not a directory\nmv: cannot stat 'b/': Not a directory\ncp: cannot create regular file 'nope/': Not a directory\nmv: cannot move 'empty.txt' to 'nope/': Not a directory\nmv: target directory '': No such file or directory\ncp: target directory '': No such file or directory\n"
+}
