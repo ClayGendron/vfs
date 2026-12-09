@@ -78,10 +78,23 @@ Guidance mode. The change adds one destructive verb, `rmdir`, which reaches the 
 - The patterns standard: the option reader and a `Forms` table for `rmdir`, as every program; `stat_entry` replaces a tuple with a named `Stat` struct.
 - Tooling: `cargo clippy -D warnings` clean; `ruff check` and `ruff format --check` clean on the touched Python file; comments at most two lines in the lines read; no spec number in code; imports at the top.
 
+## Disposition
+
+1. Fixed, and widened to every program. An empty operand now answers `NotFound` in one place: `Prog::abs` keeps an empty operand empty, and `io::host_call` answers any request naming an empty path `NotFound` without asking the host (`Request::names_empty_path` in `crates/vfs-shell/src/machine/mod.rs`).
+Probed against the oracle: `rm`, `rm -r`, `rm -rf`, `mkdir`, `mkdir -p`, `touch`, `rmdir`, `chmod`, `cp` either side, `mv '' a`, `cat`, `ls`, `stat`, `find`, `grep`, `head`, `wc`, `test -e`, `test -d`, `[ -f ]`, `> ''`, `< ''` and `cd ''`.
+Before the fix, these read, made or changed the working directory: `mkdir -p ''` (status 0), `touch ''` (status 0), `chmod +x ''` (status 0), `rmdir ''` (removed an empty working directory), `cat ''`, `ls ''`, `stat ''`, `find ''`, `grep x ''`, `head ''` and `wc ''` (each read the working directory).
+`mkdir ''` printed `File exists` in place of `No such file or directory`. `rm`, `rm -r`, `rm -rf`, `cp`, `mv '' a`, the test operators, the redirections and `cd ''` already answered as bash and GNU do. `rm -rf ''` never removed anything.
+GNU's own words are kept where they differ: `cat: '': No such file or directory`, and `wc: invalid zero-length file name`.
+Recorded cases: `programs/empty-operand/file-programs-refuse-an-empty-operand`, `programs/empty-operand/reading-programs-refuse-an-empty-operand` and `programs/empty-operand/empty-name-in-redirections-and-cd`. Pinned by `program_fixes::an_empty_operand_never_names_the_working_directory`, which also checks that no request names an empty path.
+2. Fixed. `timeout -s` reads the name or number against Linux's signal table (0 to 64, names with or without `SIG`, in any case). A signal it does not know prints GNU's `‘X’: invalid signal` and the `Try` line, runs nothing, and exits 125.
+On expiry, `-s KILL` and `-s 9` exit 137, and `--preserve-status` exits 128 and the signal's number, as the oracle does. Pinned by `program_fixes::timeout_refuses_a_signal_linux_does_not_know_and_reports_kill_as_the_command_died_of_it`.
+3. Fixed. The hint is printed only when one `stat` finds that the stray word names an entry. It follows any predicate that takes a value (`-type`, `-size` and `-newer` among them), as the oracle shows. Recorded as `programs/find/unquoted-pattern-hint-needs-an-entry`.
+4. Fixed, in two lines. After the last name of an absolute operand, `-p` tries `/` once, and the root answers busy with status 1. Pinned by `program_fixes::rmdir_p_on_an_absolute_operand_tries_the_root_last`.
+5. Fixed. A last name of `..` answers `Directory not empty`; `.` stays `Invalid argument`. Recorded as `programs/cp-mv-rm-mkdir-touch/rmdir-p-reaches-the-root-and-dot-dot`.
+6. Left. GNU quotes an odd name the same way in every program, so the quoting of a name that holds a single quote belongs to a follow-up spec covering all programs at once.
+7. Fixed. `grep`'s `search` builds the line starts only under `-b`.
+8. No change to the cost. The shell page now says that `-size` and `-newer` each ask one `stat` of every entry visited, directories included, and `find`'s manual says the two tests stat each entry.
+
 ## Verdict
 
 Does not land yet: the Medium stands, `rmdir ''` removes an empty working directory with status 0 where GNU refuses it with `No such file or directory` and status 1; it closes with an empty operand answered as not found and a recorded case. The Lows can land as they are or be fixed beside it.
-
-## Disposition
-
-To be filled in by the author, one line per finding.
