@@ -657,14 +657,21 @@ fn decode_reply(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Reply> {
         }
         "done" => Reply::Done,
         "stat" => {
-            // A two-field reply, from a host that keeps no bit, reads as a file without it.
-            let (kind, size, executable): (String, u64, bool) = value
+            // A two-field reply, from a host that keeps no bit, reads as a file without it, and a
+            // reply without a fourth field as one whose time the host does not keep.
+            let (kind, size, executable, modified): (String, u64, bool, Option<i64>) = value
                 .extract()
-                .or_else(|_| value.extract().map(|(kind, size)| (kind, size, false)))?;
+                .or_else(|_| {
+                    value
+                        .extract()
+                        .map(|(kind, size, executable)| (kind, size, executable, None))
+                })
+                .or_else(|_| value.extract().map(|(kind, size)| (kind, size, false, None)))?;
             Reply::Stat {
                 kind: kind_of(&kind),
                 size,
                 executable,
+                modified,
             }
         }
         "entries" => {

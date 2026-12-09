@@ -75,6 +75,8 @@ pub struct MemoryHost {
     pub keeps_no_bit: bool,
     /// How many writes each path has been asked for.
     writes: BTreeMap<String, usize>,
+    /// When each path last changed, where a test set it; a stat of any other path gives no time.
+    modified: BTreeMap<String, i64>,
 }
 
 impl Default for MemoryHost {
@@ -100,6 +102,7 @@ impl MemoryHost {
             refuse_write: None,
             keeps_no_bit: false,
             writes: BTreeMap::new(),
+            modified: BTreeMap::new(),
         }
     }
 
@@ -122,6 +125,11 @@ impl MemoryHost {
     /// Answer a start of `name` by handing it back to the library's program of that name.
     pub fn hand_back_program(&mut self, name: &str) {
         self.handed_back.insert(name.to_owned());
+    }
+
+    /// Say when `path` last changed, in microseconds since the epoch, for `-nt` and `-ot`.
+    pub fn set_modified(&mut self, path: &str, micros: i64) {
+        self.modified.insert(path.to_owned(), micros);
     }
 
     /// Add a directory and its parents.
@@ -429,11 +437,13 @@ impl MemoryHost {
                     kind: EntryKind::File,
                     size: data.len() as u64,
                     executable: *executable,
+                    modified: self.modified.get(path).copied(),
                 }),
                 Some(Node::Directory) => Ok(Reply::Stat {
                     kind: EntryKind::Directory,
                     size: 4096,
                     executable: false,
+                    modified: self.modified.get(path).copied(),
                 }),
                 None => Err(HostError::NotFound),
             },

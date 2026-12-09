@@ -14,7 +14,8 @@ construct or a spent parse budget fails the call and touches nothing.
 Each open of a file is one ``read`` of its whole body, judged as the caller
 at that moment, so a second ``cat`` of a file sees an edit or a revoke made in
 between. The body is held only while its open reads it, and every chunk of
-one open comes from the version that open saw.
+one open comes from the version that open saw. A directory is listed a page
+of :data:`LISTING_PAGE` rows at a time, each page an ``ls`` judged afresh.
 
 Every command word of the shell is a builtin, at no path: a builtin of bash,
 a builtin of the shell's library, or one the host resolves. ``type grep``
@@ -35,6 +36,7 @@ import asyncio
 import random
 import time
 from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
@@ -111,6 +113,16 @@ READING_BYTES: Final = 128 << 20
 """Bytes of the bodies open files hold at once. Each open of a file is one ``read`` of its whole body,
 held until the open reads its end; past this, the body read least recently gives way, since a reader
 may stop early, and its open reads it again only at the version it first saw."""
+
+LISTING_PAGE: Final = 1_000
+"""Rows one listing request answers with. A directory of more children is listed in pages, each one
+``ls`` after the key ``next_after`` gave the last, so the host and the machine hold one page at a
+time and ``ls | head`` stops after the page its reader needed."""
+
+MICROSECOND: Final = timedelta(microseconds=1)
+"""The unit of the time a ``stat`` reply carries, counted from the epoch in UTC, for ``-nt`` and ``-ot``."""
+
+_EPOCH: Final = datetime.fromtimestamp(0, UTC)
 
 _BODY: Final = frozenset({"content", "data", "content_hash"})
 """The columns a read asks for: a bytes body comes back only when ``data`` is named, and the hash
@@ -456,7 +468,7 @@ class _Host:
         if op == "stat":
             return await self._stat(args["path"])
         if op == "list":
-            return await self._list(args["path"])
+            return await self._list(args["path"], args.get("after"))
         if op == "value":
             return _value(args["name"])
         if op == "start":
@@ -523,10 +535,12 @@ class _Host:
             return refusal
         row = result.rows[0]
         kind = _KIND_OF.get(row.kind or "", "file")
-        return "stat", (kind, row.size_bytes or 0, row.executable is True)
+        return "stat", (kind, row.size_bytes or 0, row.executable is True, _micros(row.updated_at))
 
-    async def _list(self, path: str) -> tuple[str, object]:
-        result = await self._fs.ls(path, authority=self._authority)
+    async def _list(self, path: str, after: str | None) -> tuple[str, object]:
+        """One page of ``path``'s children after the key ``after``, judged as the caller, and the key
+        of the next page while more may follow."""
+        result = await self._fs.ls(path, after=after, limit=LISTING_PAGE, authority=self._authority)
         refusal = self._refusal(result)
         if refusal is not None:
             return refusal
@@ -534,7 +548,7 @@ class _Host:
             (str(row.path).rsplit("/", 1)[-1], _KIND_OF.get(row.kind or "", "file"), row.executable is True)
             for row in result.rows
         ]
-        return "entries", entries
+        return "entries", (entries, None if result.next_after is None else str(result.next_after))
 
     async def _start(self, args: dict[str, Any]) -> tuple[str, object]:
         """Resolve a program name: vfs's own program, run now, the library's, a refusal, or not found."""
@@ -629,6 +643,13 @@ class _Host:
             named = (fact.data or {}).get("kind")
             return "error", "is_a_directory" if named == "directory" else "not_a_directory"
         return "error", _HOST_ERROR.get(fact.kind, "invalid")
+
+
+def _micros(stamp: datetime | None) -> int | None:
+    """``stamp`` in microseconds since the epoch; a time stored without a zone is UTC."""
+    if stamp is None:
+        return None
+    return ((stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)) - _EPOCH) // MICROSECOND
 
 
 def _body(data: bytes) -> dict[str, Any]:

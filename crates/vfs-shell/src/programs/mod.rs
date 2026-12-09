@@ -165,6 +165,7 @@ impl Prog<'_> {
                     kind,
                     size,
                     executable,
+                    ..
                 } => Some((kind, size, executable)),
                 _ => None,
             },

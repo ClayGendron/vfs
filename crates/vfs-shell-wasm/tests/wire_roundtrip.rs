@@ -115,6 +115,7 @@ fn every_reply_reads_back_as_itself() {
                 kind: EntryKind::Directory,
                 size: 7,
                 executable: false,
+                modified: None,
             },
         ),
         (
@@ -148,6 +149,7 @@ fn every_reply_reads_back_as_itself() {
                 kind: EntryKind::File,
                 size: 3,
                 executable: true,
+                modified: Some(1_765_000_000_123_456),
             },
         ),
         (key(4), Reply::Text("t".to_owned())),
@@ -198,6 +200,7 @@ fn a_reply_without_the_bit_or_a_key_reads_as_a_file_without_it_and_a_last_page()
                     kind: EntryKind::File,
                     size: 3,
                     executable: false,
+                    modified: None,
                 },
             ),
             (

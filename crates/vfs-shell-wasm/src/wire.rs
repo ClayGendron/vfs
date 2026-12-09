@@ -196,6 +196,8 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
                 kind: kind_of(item.get("kind").and_then(Json::text).unwrap_or_default()),
                 size: item.u64_or("size", 0),
                 executable: matches!(item.get("executable"), Some(Json::Bool(true))),
+                // Microseconds since the epoch are exact in a JSON number until the year 2255.
+                modified: item.get("modified").and_then(Json::number).map(|n| n as i64),
             },
             "entries" => Reply::Entries {
                 entries: item
@@ -474,9 +476,11 @@ pub fn encode_replies(replies: &[(RequestKey, Reply)]) -> String {
                     kind,
                     size,
                     executable,
+                    modified,
                 } => format!(
-                    "{{\"key\":{key},\"reply\":\"stat\",\"kind\":\"{}\",\"size\":{size},\"executable\":{executable}}}",
-                    kind_name(*kind)
+                    "{{\"key\":{key},\"reply\":\"stat\",\"kind\":\"{}\",\"size\":{size},\"executable\":{executable},\"modified\":{}}}",
+                    kind_name(*kind),
+                    modified.map_or_else(|| "null".to_owned(), |m| m.to_string())
                 ),
                 Reply::Entries { entries, next } => {
                     let listed: Vec<String> = entries
