@@ -54,4 +54,8 @@ Ran: `background_writes` (7 passed) and `corpus` (2 passed) in release; a throwa
 
 ## Disposition
 
-Awaits the author.
+- High, the in-flight wait unpinned: fixed in `51ceae8b`. `crates/vfs-shell/tests/background_writes.rs` gains `a_reader_of_a_file_whose_first_write_is_in_flight_waits_and_sends_no_second_write` (`echo x > f & test -e g; cat f; wait; cat f`) and `a_reader_of_two_files_whose_writes_are_in_flight_reads_each_once_written` (the two-file form). Each asserts the file's bytes, one `Write` per path with bytes, and the second `cat`'s output. Under the mutant `let _ = Landed(Rc::clone(writer));` both fail with `f` empty and the other eight pass; the file was restored from a backup copy and checked clean against git (EXECUTED).
+- Medium, decision 2 unpinned: fixed in `a698923e`. `a_job_that_ends_sends_no_bytes_another_job_holds` runs `{ echo a; test -e z; echo b; } > f & test -e y & wait` and asserts `f` holds `a` and `b` in two `Write` requests, the opening's and the group's end. Under the revert of `flush_all` to every dirty writer it fails with three requests, the sibling's end sending the group's held line early, and the other nine pass; restored from a backup copy (EXECUTED). Decision 2's effect is on when and in how many requests a job's bytes are sent, not on what a file holds; the spec now says so, and its claim that each test failed before the fix is restated as holding for the two halves together.
+- Low, the dead `None` arm: fixed in `55452e30`. `files::dirty_writers` takes `path: &str`, its doc line reads "The writers holding bytes for `path`, or for a path under it.", and `sync_path` passes the path.
+- The two notes predate this landing and are listed in the spec's "Left as it is"; no code changes for them.
+- After the fixes: `cargo test --release -p vfs-shell --test background_writes --test corpus --test laws` passes (10, 2 and 31 tests), with clippy and `cargo fmt --check` clean on the shell crates.
