@@ -254,8 +254,11 @@ fn cp_n_refuses_a_destination_it_could_not_look_at() {
 
 #[test]
 fn mv_i_refuses_an_occupant_it_could_not_look_at() {
-    let (ran, host) = run(
-        "echo old > tree/x.txt; mv -i x.txt tree; echo st=$?",
+    let mut host = world();
+    host.add_file("/w/tree/x.txt", b"old\n");
+    let (ran, host) = run_on(
+        host,
+        "mv -i x.txt tree; echo st=$?",
         b"y\n",
         stat_of("/w/tree/x.txt"),
     );
