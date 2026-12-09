@@ -35,12 +35,28 @@ library reads no list, so a line that names one is never handed back once it is 
 
 from __future__ import annotations
 
+import unicodedata
 from fnmatch import fnmatchcase
+from functools import partial
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 from vfs.params import INT_CEILING
-from vfs.shell.invocation import FILES_FROM, Out, Ran, Reads, absolute, gathered, named_paths, quoted, reason
+from vfs.result_errors import ErrorKind
+from vfs.results import classified
+from vfs.shell.invocation import (
+    FILES_FROM,
+    Out,
+    Ran,
+    Reads,
+    absolute,
+    gathered,
+    named_paths,
+    quoted,
+    reason,
+    report,
+)
 from vfs.shell.patterns import case_folds_alike, fnmatch_safe, glob_safe, verb_regex
+from vfs.storage.backends.database.scope import SCAN_TIER_BUDGET
 
 if TYPE_CHECKING:
     from vfs.models import EntryRow, GrepHit
@@ -68,10 +84,30 @@ _GREP_FLAGS: Final[dict[str, str]] = {
     "H": "with_name",
     "s": "silent",
     "q": "quiet",
+    "w": "word",
     "v": "invert",
     "x": "line",
 }
 """The short options of ``grep`` a served form may carry, each by what it sets."""
+
+_GREP_WALKED: Final[dict[str, str]] = {
+    "o": ", or use -n to print the matching lines",
+    "b": "",
+    "Z": "",
+    "a": "",
+    "I": "",
+    "U": "",
+    "f": ", or give each pattern with -e",
+}
+"""The short options the library reads and the index does not serve, each with what to type instead."""
+
+_GREP_LONG_WALKED: Final[dict[str, str]] = {
+    "only-matching": "o",
+    "byte-offset": "b",
+    "null": "Z",
+    "text": "a",
+    "binary": "U",
+}
 
 _GREP_VALUED: Final = frozenset("mABC")
 """The short options of ``grep`` a served form may carry that take a count: ``-m`` and the context."""
@@ -94,6 +130,7 @@ _GREP_LONG: Final[dict[str, str]] = {
     "silent": "q",
     "invert-match": "v",
     "line-regexp": "x",
+    "word-regexp": "w",
 }
 
 _GREP_LONG_VALUED: Final[dict[str, str]] = {
@@ -104,6 +141,14 @@ _GREP_LONG_VALUED: Final[dict[str, str]] = {
 }
 
 _GREP_IGNORED: Final = frozenset({"color", "colour", "line-buffered"})
+
+SCAN_BOUND: Final = SCAN_TIER_BUDGET
+"""The most files beneath its roots a ``grep`` may read every body of in one call: the verb's own
+scan budget, so a line the verb would cut short is told so before it starts."""
+
+WALK_BOUND: Final = 1_000
+"""The most entries beneath its roots a line may hand to the library's walk. A walk is one verb call
+for each directory and each file, so this is the number of calls one line may spend to find a few lines."""
 
 _GREP_LIST_TWICE: Final = (
     f"grep: option '--{FILES_FROM}' given more than once\n{GREP_USAGE}Try 'grep --help' for more information.\n"
@@ -131,6 +176,15 @@ class _GrepForm(NamedTuple):
     max_count: int | None = None
 
 
+class _Walks(NamedTuple):
+    """A recursive line the index does not serve and the library walks: what is not served, what
+    to type instead, and the paths the walk starts from."""
+
+    what: str
+    advice: str
+    operands: tuple[str, ...]
+
+
 class _GrepRoot(NamedTuple):
     """One root of a served ``grep``: its path, the name its files print under, and its kind."""
 
@@ -150,9 +204,13 @@ async def grep(caller: Caller, asked: Invocation) -> Ran | Reads | None:
     form = _grep_form(asked.words)
     if form is None or isinstance(form, Ran):
         return form
+    if isinstance(form, _Walks):
+        return await _walk_gate(caller, "grep", asked.cwd, form)
     translated = _grep_pattern(form)
-    if translated is None:
-        return None
+    if isinstance(translated, _Walks):
+        if form.files_from is not None:
+            return None
+        return await _walk_gate(caller, "grep", asked.cwd, translated)
     listing = form.files_from is not None
     named = await named_paths(caller, "grep", asked, form.operands, form.files_from)
     if isinstance(named, (Ran, Reads)):
@@ -176,35 +234,61 @@ async def grep(caller: Caller, asked: Invocation) -> Ran | Reads | None:
     found: dict[str, GrepHit] = {}
     every: list[EntryRow] = []
     facts: list[ResultError] = []
+    dirs = tuple(dict.fromkeys(root.path for root in roots if root.directory))
+    names = [root.shown or "." for root in roots if root.directory]
     if roots:
+        invert = "invert" in form.options
+        if invert and dirs and await _more_than(caller, dirs, "file", SCAN_BOUND):
+            return _refused(
+                caller,
+                "grep",
+                f"-v reads every file beneath {_held(names, which=True)} more than {SCAN_BOUND:,}; "
+                "name a smaller directory",
+                2,
+            )
         one = len(form.patterns) == 1 and form.dialect == "fixed" and "line" not in form.options
         lines = mode == "lines"
-        result = await caller.fs.grep(
+        ask = partial(
+            caller.fs.grep,
             form.patterns[0] if one else translated.regex,
             paths=tuple(dict.fromkeys(root.path for root in roots)),
             globs=form.includes,
             globs_not=form.excludes,
             case_mode="insensitive" if "ignore_case" in form.options else "sensitive",
             fixed_strings=one,
-            invert_match="invert" in form.options,
+            word_regexp="word" in form.options,
+            invert_match=invert,
             before_context=form.before if lines else 0,
             after_context=form.after if lines else 0,
             output_mode=mode,
             max_count=form.max_count if mode != "files" else None,
-            allow_scan=True,
             authority=caller.authority,
         )
-        if not listing and (not result.success or result.errors):
-            return None
+        result = await ask(allow_scan=invert)
+        if any(fact.kind == ErrorKind.unindexable_pattern for fact in result.errors):
+            if dirs and await _more_than(caller, dirs, "file", SCAN_BOUND):
+                shown = " ".join(form.patterns)
+                said = (
+                    f"'{shown}' has no run of 3 characters the index can look up, and {_held(names)} more than "
+                    f"{SCAN_BOUND:,} files; add a literal of 3 or more characters, or name a smaller directory"
+                )
+                return _refused(caller, "grep", said, 2)
+            result = await ask(allow_scan=True)
         facts.extend(fact for fact in result.errors if fact.severity != "info")
         found = {str(row.path): row for row in result.rows}
-        dirs = tuple(dict.fromkeys(root.path for root in roots if root.directory))
         if listed_beneath and dirs:
-            beneath = await caller.fs.glob("*", paths=dirs, kind=None, max_count=None, authority=caller.authority)
-            if not listing and (not beneath.success or beneath.errors):
-                return None
+            beneath = await caller.fs.glob(
+                "*", paths=dirs, kind="file", max_count=SCAN_BOUND + 1, authority=caller.authority
+            )
+            if len(beneath.rows) > SCAN_BOUND:
+                flag = "-c" if mode == "count" else "-L"
+                said = (
+                    f"{flag} prints a line for every file beneath {_held(names, which=True)} more than {SCAN_BOUND:,}; "
+                    "use -l for the files that match, or name a smaller directory"
+                )
+                return _refused(caller, "grep", said, 2)
             facts.extend(fact for fact in beneath.errors if fact.severity != "info")
-            every = [row for row in beneath.rows if row.kind != "directory"]
+            every = list(beneath.rows)
     selected = _grep_print(out, form, roots, mode, found, every if listed_beneath else None)
     if quiet and selected:
         return out.done(0)
@@ -296,9 +380,10 @@ def _grep_print(
     return selected
 
 
-def _grep_form(words: list[str]) -> _GrepForm | Ran | None:
-    """Read a ``grep`` line the way GNU's getopt does: ``None`` when any part is not served, and
-    the misuse of a list named twice. A list named with ``--files-from=FILE`` implies ``-r``."""
+def _grep_form(words: list[str]) -> _GrepForm | _Walks | Ran | None:
+    """Read a ``grep`` line the way GNU's getopt does: ``None`` when the library must read it, a walk
+    for a recursive line with an option the library reads and the index does not, and the misuse of
+    a list named twice. A list named with ``--files-from=FILE`` implies ``-r``."""
     options: set[str] = set()
     dialect: Dialect = "basic"
     with_name: bool | None = None
@@ -309,6 +394,7 @@ def _grep_form(words: list[str]) -> _GrepForm | Ran | None:
     files_from: str | None = None
     counts: list[tuple[str, int]] = []
     digits: str | None = None
+    walked: str | None = None
     index = 0
     done = False
     while index < len(words):
@@ -331,6 +417,9 @@ def _grep_form(words: list[str]) -> _GrepForm | Ran | None:
                 if files_from is not None:
                     return Ran(((2, _GREP_LIST_TWICE.encode()),), 2)
                 files_from = value
+                continue
+            if name in _GREP_LONG_WALKED:
+                walked = walked or _GREP_LONG_WALKED[name]
                 continue
             if name in ("regexp", "include", "exclude"):
                 if not equals:
@@ -367,7 +456,7 @@ def _grep_form(words: list[str]) -> _GrepForm | Ran | None:
                 counts.append(("C", _count(digits)))
                 continue
             digits = None
-            if letter == "e" or letter in _GREP_VALUED:
+            if letter == "e" or letter == "f" or letter in _GREP_VALUED:
                 value = letters[at:] if at < len(letters) else (words[index] if index < len(words) else None)
                 if value is None:
                     return None
@@ -375,9 +464,15 @@ def _grep_form(words: list[str]) -> _GrepForm | Ran | None:
                     index += 1
                 if letter == "e":
                     patterns.extend(value.split("\n"))
+                elif letter == "f":
+                    walked = walked or "f"
+                    patterns.append(value)
                 else:
                     counts.append((letter, _count(value)))
                 break
+            if letter in _GREP_WALKED:
+                walked = walked or letter
+                continue
             setting = _GREP_FLAGS.get(letter)
             if setting is None:
                 return None
@@ -392,8 +487,6 @@ def _grep_form(words: list[str]) -> _GrepForm | Ran | None:
     if "recursive" not in options and files_from is None:
         return None
     before, after, max_count = _grep_counts(counts)
-    if before < 0 or after < 0 or (max_count is not None and max_count < 1):
-        return None
     if not patterns:
         if not operands:
             return None
@@ -404,6 +497,13 @@ def _grep_form(words: list[str]) -> _GrepForm | Ran | None:
         return None
     if "-" in operands:
         return None
+    if walked is None and (before < 0 or after < 0 or (max_count is not None and max_count < 1)):
+        walked = "m" if max_count == 0 else "count"
+    if walked is not None:
+        if files_from is not None or includes or excludes:
+            return None
+        what = {"m": "-m 0", "count": "a count not written in decimal digits"}.get(walked, f"-{walked}")
+        return _Walks(what, _GREP_WALKED.get(walked, ""), tuple(operands))
     return _GrepForm(
         tuple(patterns),
         dialect,
@@ -416,6 +516,27 @@ def _grep_form(words: list[str]) -> _GrepForm | Ran | None:
         before,
         after,
         max_count,
+    )
+
+
+def _grep_unread(pattern: str, operands: tuple[str, ...]) -> _Walks:
+    """The walk of a pattern the verb's language cannot hold, naming its construct where it is known."""
+    if "\\<" in pattern or "\\>" in pattern or "\\b" in pattern:
+        return _Walks("a word edge such as \\<", ", or use -w", operands)
+    if "[[:" in pattern:
+        return _Walks("a class such as [[:digit:]]", ", or write a bracket range such as [0-9]", operands)
+    return _Walks(f"the pattern '{pattern}'", "", operands)
+
+
+def _word_edged(literal: str | None) -> bool:
+    """Whether ``-w`` of ``literal`` is served: plain text whose first and last characters are a
+    letter, a decimal digit or ``_``, where the verb's word edge and the library's agree but beside
+    a mark or a digit like ``²``."""
+    if not literal:
+        return False
+    return all(
+        ch == "_" or unicodedata.category(ch)[0] == "L" or unicodedata.category(ch) == "Nd"
+        for ch in (literal[0], literal[-1])
     )
 
 
@@ -434,15 +555,19 @@ def _grep_counts(counts: list[tuple[str, int]]) -> tuple[int, int, int | None]:
     return before, after, max_count
 
 
-def _grep_pattern(form: _GrepForm) -> Translated | None:
-    """The form's patterns as one pattern of the verb's language, or ``None`` when one is not served."""
+def _grep_pattern(form: _GrepForm) -> Translated | _Walks:
+    """The form's patterns as one pattern of the verb's language, or the walk of a pattern not served."""
+    if "word" in form.options and ("line" in form.options or len(form.patterns) > 1):
+        return _Walks("-w with -x or more than one pattern", ", or use -e once", form.operands)
     parts: list[Translated] = []
     for pattern in form.patterns:
         translated = verb_regex(pattern, form.dialect)
         if translated is None:
-            return None
+            return _grep_unread(pattern, form.operands)
         if "ignore_case" in form.options and not case_folds_alike(pattern):
-            return None
+            return _Walks(f"-i with the pattern '{pattern}'", ", or write both cases in brackets", form.operands)
+        if "word" in form.options and not _word_edged(translated.literal):
+            return _Walks(f"-w with the pattern '{pattern}'", ", or use -w with a plain word", form.operands)
         if "line" in form.options:
             translated = translated._replace(regex=f"^(?:{translated.regex})$", literal=None)
         parts.append(translated)
@@ -480,6 +605,17 @@ class _FindTest(NamedTuple):
     nocase: bool = False
 
 
+_FIND_WALKED_ALONE: Final = frozenset(
+    {"!", "-not", "-o", "-or", "(", "-empty", "-prune", "-quit", "-depth", "-d", "-false", "-print", "-print0"}
+)
+"""The tests and operators of ``find`` with no value that the library walks for and ``glob`` cannot judge."""
+
+_FIND_WALKED: Final = frozenset(
+    {"-size", "-newer", "-type", "-name", "-iname", "-path", "-wholename", "-ipath", "-maxdepth", "-mindepth"}
+)
+"""The tests of ``find`` with a value the library walks for, where ``glob`` cannot judge that value."""
+
+
 async def find(caller: Caller, asked: Invocation) -> Ran | None:
     """``find`` served by one call of the ``glob`` verb for each directory it starts from, or ``None``."""
     words, cwd = asked.words, asked.cwd
@@ -491,6 +627,9 @@ async def find(caller: Caller, asked: Invocation) -> Ran | None:
     read = _find_expression(words[split:])
     if read is None:
         return None
+    if isinstance(read, str):
+        walks = _Walks(read, ", or select by -name first", tuple(starts))
+        return await _walk_gate(caller, "find", cwd, walks)
     tests, mindepth, maxdepth = read
     names = [test.value for test in tests if test.reads == "name" and not test.nocase]
     pattern = next((name for name in names if glob_safe(name)), "*")
@@ -511,7 +650,9 @@ async def find(caller: Caller, asked: Invocation) -> Ran | None:
                 pattern, paths=(path,), kind=kind, max_count=None, authority=caller.authority
             )
             if not listing.success or listing.errors:
-                return None
+                report(caller, out, "find", listing, {path: start})
+                status = 1
+                continue
             beneath = sorted(
                 (tuple(_relative(path, str(row.path)).split("/")), row.kind == "directory")
                 for row in listing.rows
@@ -528,8 +669,9 @@ async def find(caller: Caller, asked: Invocation) -> Ran | None:
     return out.done(status)
 
 
-def _find_expression(tokens: list[str]) -> tuple[list[_FindTest], int, int | None] | None:
-    """A ``find`` expression of tests joined by and, its global depth options first, or ``None``."""
+def _find_expression(tokens: list[str]) -> tuple[list[_FindTest], int, int | None] | str | None:
+    """A ``find`` expression of tests joined by and, its global depth options first; the first test
+    the library walks for and the index does not serve; or ``None`` for the library to read."""
     mindepth, maxdepth = 0, None
     index = 0
     while index < len(tokens) and tokens[index] in ("-maxdepth", "-mindepth"):
@@ -555,6 +697,8 @@ def _find_expression(tokens: list[str]) -> tuple[list[_FindTest], int, int | Non
         if token == "-true":
             joined = False
             continue
+        if token in _FIND_WALKED_ALONE:
+            return token
         value = tokens[index] if index < len(tokens) else None
         index += 1
         if value is None:
@@ -565,7 +709,7 @@ def _find_expression(tokens: list[str]) -> tuple[list[_FindTest], int, int | Non
         elif token == "-type" and value in ("f", "d"):
             tests.append(_FindTest("type", value))
         else:
-            return None
+            return token if token in _FIND_WALKED else None
         joined = False
     if joined and tokens[index - 1 : index] in (["-a"], ["-and"]):
         return None
@@ -585,6 +729,42 @@ def _find_passes(test: _FindTest, shown: str, directory: bool) -> bool:
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+async def _walk_gate(caller: Caller, program: str, cwd: str, walks: _Walks) -> Ran | None:
+    """``None`` hands a recursive line to the library's walk when its roots hold at most
+    :data:`WALK_BOUND` entries; over it, the line is refused in words that say what to type."""
+    typed = walks.operands or (".",)
+    paths = tuple(dict.fromkeys(absolute(cwd, one) for one in typed))
+    if not await _more_than(caller, paths, None, WALK_BOUND):
+        return None
+    said = (
+        f"{walks.what} is not served from the index, and {_held(list(typed))} more than {WALK_BOUND:,} "
+        f"entries; name a smaller directory{walks.advice}"
+    )
+    return _refused(caller, program, said, 2 if program == "grep" else 1)
+
+
+async def _more_than(caller: Caller, roots: tuple[str, ...], kind: ObjectKind | None, bound: int) -> bool:
+    """Whether more than ``bound`` entries of ``kind`` lie beneath ``roots``, by one ``glob`` capped
+    just past the bound, as the caller: a caller who sees part of a root is counted on that part."""
+    found = await caller.fs.glob(
+        "*", paths=roots, kind=kind, max_count=bound + 1 + len(roots), authority=caller.authority
+    )
+    return sum(1 for row in found.rows if any(_under(root, str(row.path)) for root in roots)) > bound
+
+
+def _refused(caller: Caller, program: str, said: str, status: int) -> Ran:
+    """A line refused before it reads, kept as a fact of the line and said on one line."""
+    caller.keep(classified(ErrorKind.budget_exhausted, detail=said))
+    return Ran(((2, f"{program}: {said}\n".encode()),), status)
+
+
+def _held(names: list[str], *, which: bool = False) -> str:
+    """The roots a refusal names, with the verb that agrees with them: ``ROOT holds``, or ``ROOT, which holds``."""
+    joined = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+    verb = "holds" if len(names) == 1 else "hold"
+    return f"{joined}, which {verb}" if which else f"{joined} {verb}"
 
 
 def _count(value: str) -> int:
