@@ -126,3 +126,13 @@ The tests are in `tests/storage/test_cancelled_call.py`, and beside the code in 
 ## Not covered
 
 A database server is outside what this page promises. Cancellation has not been run on one. What a cancelled write has done there is read in the drivers' source, and whether a connection thrown away there can hold a lock is not known.
+
+## A shell line's deadline
+
+A shell line's deadline is a cancellation of the verb the line is waiting on. `run_line`, in `shell/host.py`, awaits each slice and each verb inside `asyncio.timeout`, with the time its deadline leaves. When that time runs out, the timeout cancels the line's own task, and the verb's attempt settles as this page says: on SQLite the attempt is marked and waited for, on Postgres it is cancelled in place. Only then does the timeout become the line's end, `timeout` with status 124.
+
+So the deadline is when the line stops starting work, not when the call returns. A database's cleanup can run a little past it. A write that reached its commit has landed, and the line still reports 124. No verb is retried, and nothing is left running in the background.
+
+The line checks its deadline before each slice and before each request, a verb a program of the host calls included. A request of a batch that has not begun when the deadline passes is never sent.
+
+A cancellation of the caller is not the deadline. It reaches the verb the same way, and the caller is raised the cancellation it was cancelled with.
