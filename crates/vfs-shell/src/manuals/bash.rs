@@ -3,7 +3,7 @@
 use super::Manual;
 
 pub(super) const STUBS: usize = 0;
-pub(super) const FORMS_RUN: usize = 193;
+pub(super) const FORMS_RUN: usize = 202;
 
 pub(super) const MANUALS: &[Manual] = &[
     Manual {
@@ -185,16 +185,22 @@ Example:
     Manual {
         name: "dirs",
         follows: "",
-        text: r#"Usage: dirs [ARG]...
+        text: r#"Usage: dirs [-clpv] [+N | -N]
 Print the directory stack: the working directory, then the stack.
 
-Every argument is ignored, -c, -l, -p, -v, +N and -N among them. A
-directory under HOME is printed with '~'.
++N prints the N-th entry from the left, counting from 0, and -N the
+N-th from the right. A directory under HOME is printed with '~'.
 
 Options:
+  -c                     clear the stack
+  -l                     print each directory in full, without '~'
+  -p                     print one directory to a line
+  -v                     print one directory to a line, after its index
       --help             print this manual and exit 2
 
-Exit status: 0.
+  Any option not listed here is refused.
+
+Exit status: 0; 1 an index past the stack; 2 an invalid option.
 
 Example:
   pushd /w/src >/dev/null; dirs
@@ -413,16 +419,20 @@ Example:
     Manual {
         name: "popd",
         follows: "",
-        text: r#"Usage: popd [ARG]...
-Take the top directory off the stack and change to it.
+        text: r#"Usage: popd [-n] [+N | -N]
+Take the top directory off the stack and change to the next one.
 
-Every argument is ignored, -n, +N and -N among them. The stack is
-printed after the change.
++N takes off the N-th entry from the left, counting from 0, and -N the
+N-th from the right. The stack is printed after the change.
 
 Options:
+  -n                     take off the second entry and stay
       --help             print this manual and exit 2
 
-Exit status: 0; 1 when the stack is empty or the directory is gone.
+  Any option not listed here is refused.
+
+Exit status: 0; 1 when the stack is empty, the directory is gone or the
+index is past the stack; 2 an invalid option.
 
 Example:
   pushd /w/src >/dev/null; popd
@@ -453,16 +463,21 @@ Example:
     Manual {
         name: "pushd",
         follows: "",
-        text: r#"Usage: pushd DIR
+        text: r#"Usage: pushd [-n] [DIR | +N | -N]
 Put the working directory on the stack and change to DIR.
 
-Only DIR is read: -n, +N and -N are read as a DIR, and pushd with no
-DIR fails. The stack is printed after the change.
++N turns the stack until its N-th entry from the left, counting from 0,
+is first, and changes to it; -N counts from the right. With no word the
+first two entries swap. The stack is printed after the change.
 
 Options:
+  -n                     put DIR on the stack and stay
       --help             print this manual and exit 2
 
-Exit status: 0; 1 no DIR, or no such directory.
+  Any option not listed here is refused.
+
+Exit status: 0; 1 no other directory, no such directory or an index past
+the stack; 2 an invalid option.
 
 Example:
   pushd /w/src >/dev/null; ls; popd >/dev/null

@@ -332,62 +332,9 @@ pub async fn run(
                 }
             }
         }
-        "dirs" => {
-            if refuses_number(
-                sh,
-                name,
-                &rest,
-                &["-c", "-l", "-p", "-v"],
-                "[-clpv] [+N] [-N]",
-            )
-            .await?
-            {
-                return Ok(2);
-            }
-            let mut stack = vec![tilde(sh, &sh.cwd.clone())];
-            for dir in sh.dir_stack.clone().iter().rev() {
-                stack.push(tilde(sh, dir));
-            }
-            out(sh, &format!("{}\n", stack.join(" "))).await?;
-            Ok(0)
-        }
-        "pushd" => {
-            let first = rest.get(..1).unwrap_or_default();
-            if refuses_number(sh, name, first, &["-n"], "[-n] [+N | -N | dir]").await? {
-                return Ok(2);
-            }
-            let Some(target) = rest.first().cloned() else {
-                err(sh, "pushd", "no other directory").await?;
-                return Ok(1);
-            };
-            let previous = sh.cwd.clone();
-            let status = cd(sh, &[target]).await?;
-            if status == 0 {
-                sh.dir_stack.push(previous);
-                let mut stack = vec![tilde(sh, &sh.cwd.clone())];
-                for dir in sh.dir_stack.clone().iter().rev() {
-                    stack.push(tilde(sh, dir));
-                }
-                out(sh, &format!("{}\n", stack.join(" "))).await?;
-            }
-            Ok(status)
-        }
-        "popd" => {
-            if refuses_number(sh, name, &rest, &["-n"], "[-n] [+N | -N]").await? {
-                return Ok(2);
-            }
-            let Some(target) = sh.dir_stack.pop() else {
-                err(sh, "popd", "directory stack empty").await?;
-                return Ok(1);
-            };
-            let status = cd(sh, &[target]).await?;
-            let mut stack = vec![tilde(sh, &sh.cwd.clone())];
-            for dir in sh.dir_stack.clone().iter().rev() {
-                stack.push(tilde(sh, dir));
-            }
-            out(sh, &format!("{}\n", stack.join(" "))).await?;
-            Ok(status)
-        }
+        "dirs" => dirs(sh, &rest).await,
+        "pushd" => pushd(sh, &rest).await,
+        "popd" => popd(sh, &rest).await,
         "enable" | "bind" | "complete" | "compgen" | "compopt" | "history" | "fc" | "ulimit"
         | "logout" => {
             err(sh, name, "not supported in this shell").await?;
@@ -1241,6 +1188,186 @@ const SHOPT_OPTIONS: OptionTable = OptionTable {
     valued: "",
     usage: "[-pqsu] [-o] [optname ...]",
 };
+
+// ---------------------------------------------------------------------------
+// The directory stack
+// ---------------------------------------------------------------------------
+
+/// The directory stack as bash numbers it: the working directory, then the saved ones.
+fn stack_of(sh: &Shell) -> Vec<String> {
+    let mut stack = vec![sh.cwd.clone()];
+    stack.extend(sh.dir_stack.iter().rev().cloned());
+    stack
+}
+
+/// Keep every entry of `stack` but the first, which is the working directory.
+fn keep_stack(sh: &mut Shell, stack: &[String]) {
+    sh.dir_stack = stack.iter().skip(1).rev().cloned().collect();
+}
+
+/// The entry `+N` counts from the left and `-N` from the right, or `None` for another word;
+/// `Some(None)` is an index past the stack.
+fn stack_index(word: &str, len: usize) -> Option<Option<usize>> {
+    let (sign, digits) = (word.get(..1)?, word.get(1..)?);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n = digits.parse::<usize>().ok().filter(|n| *n < len);
+    Some(match sign {
+        "+" => n,
+        "-" => n.and_then(|n| len.checked_sub(n)?.checked_sub(1)),
+        _ => return None,
+    })
+}
+
+async fn print_stack(sh: &mut Shell) -> Result<(), Flow> {
+    let shown: Vec<String> = stack_of(sh).iter().map(|d| tilde(sh, d)).collect();
+    out(sh, &format!("{}\n", shown.join(" "))).await
+}
+
+async fn stack_range(sh: &mut Shell, name: &str, word: &str) -> Status {
+    err(
+        sh,
+        name,
+        &format!("{word}: directory stack index out of range"),
+    )
+    .await?;
+    Ok(1)
+}
+
+/// `dirs [-clpv] [+N | -N]`: print the stack, one entry of it, or clear it.
+async fn dirs(sh: &mut Shell, args: &[String]) -> Status {
+    if refuses_number(
+        sh,
+        "dirs",
+        args,
+        &["-c", "-l", "-p", "-v"],
+        "[-clpv] [+N] [-N]",
+    )
+    .await?
+    {
+        return Ok(2);
+    }
+    let has = |flag: &str| args.iter().any(|a| a == flag);
+    if has("-c") {
+        sh.dir_stack.clear();
+        return Ok(0);
+    }
+    let stack = stack_of(sh);
+    let long = has("-l");
+    let show = |sh: &Shell, dir: &String| if long { dir.clone() } else { tilde(sh, dir) };
+    if let Some(word) = args.iter().find(|a| stack_index(a, usize::MAX).is_some()) {
+        let Some(entry) = stack_index(word, stack.len())
+            .flatten()
+            .and_then(|i| stack.get(i))
+        else {
+            return stack_range(sh, "dirs", word.trim_start_matches('+')).await;
+        };
+        let text = format!("{}\n", show(sh, entry));
+        out(sh, &text).await?;
+        return Ok(0);
+    }
+    let shown: Vec<String> = stack.iter().map(|d| show(sh, d)).collect();
+    let text = if has("-v") {
+        (0..)
+            .zip(&shown)
+            .map(|(i, d): (usize, _)| format!("{i:2}  {d}\n"))
+            .collect()
+    } else if has("-p") {
+        shown.iter().map(|d| format!("{d}\n")).collect()
+    } else {
+        format!("{}\n", shown.join(" "))
+    };
+    out(sh, &text).await?;
+    Ok(0)
+}
+
+/// `pushd [-n] [DIR | +N | -N]`: save the working directory and change to DIR, rotate the
+/// stack to its N-th entry, or with no word swap the first two entries.
+async fn pushd(sh: &mut Shell, args: &[String]) -> Status {
+    let first = args.get(..1).unwrap_or_default();
+    if refuses_number(sh, "pushd", first, &["-n"], "[-n] [+N | -N | dir]").await? {
+        return Ok(2);
+    }
+    let no_cd = first.iter().any(|a| a == "-n");
+    let word = args.get(usize::from(no_cd)).cloned();
+    let mut stack = stack_of(sh);
+    let index = match &word {
+        Some(word) => match stack_index(word, stack.len()) {
+            Some(Some(index)) => Some(index),
+            Some(None) => return stack_range(sh, "pushd", word).await,
+            None => None,
+        },
+        None if stack.len() < 2 => {
+            err(sh, "pushd", "no other directory").await?;
+            return Ok(1);
+        }
+        None => {
+            stack.swap(0, 1);
+            Some(0)
+        }
+    };
+    let status = match (index, word) {
+        (Some(index), _) => {
+            stack.rotate_left(index);
+            let top = stack.first().cloned().unwrap_or_default();
+            let status = cd(sh, &[top]).await?;
+            if status == 0 {
+                keep_stack(sh, &stack);
+            }
+            status
+        }
+        (None, Some(dir)) if no_cd => {
+            sh.dir_stack.push(dir);
+            0
+        }
+        (None, Some(dir)) => {
+            let previous = sh.cwd.clone();
+            let status = cd(sh, &[dir]).await?;
+            if status == 0 {
+                sh.dir_stack.push(previous);
+            }
+            status
+        }
+        (None, None) => 1,
+    };
+    if status == 0 {
+        print_stack(sh).await?;
+    }
+    Ok(status)
+}
+
+/// `popd [-n] [+N | -N]`: take the first entry off the stack and change to the next, or take
+/// off the N-th entry; `-n` takes off the second and stays.
+async fn popd(sh: &mut Shell, args: &[String]) -> Status {
+    if refuses_number(sh, "popd", args, &["-n"], "[-n] [+N | -N]").await? {
+        return Ok(2);
+    }
+    if sh.dir_stack.is_empty() {
+        err(sh, "popd", "directory stack empty").await?;
+        return Ok(1);
+    }
+    let mut stack = stack_of(sh);
+    let no_cd = args.iter().any(|a| a == "-n");
+    let index = match args.iter().find(|a| stack_index(a, usize::MAX).is_some()) {
+        Some(word) => match stack_index(word, stack.len()).flatten() {
+            Some(index) => index,
+            None => return stack_range(sh, "popd", word).await,
+        },
+        None => usize::from(no_cd),
+    };
+    let mut status = 0;
+    if index == 0 {
+        stack.remove(0);
+        let top = stack.first().cloned().unwrap_or_default();
+        status = cd(sh, &[top]).await?;
+    } else {
+        stack.remove(index);
+    }
+    keep_stack(sh, &stack);
+    print_stack(sh).await?;
+    Ok(status)
+}
 
 /// Refuse a word of the directory stack's builtins that begins with `-` or `+` and is neither
 /// a served option nor `+N` or `-N`, as bash does: `NAME: WORD: invalid number` and the usage.
