@@ -100,8 +100,10 @@ def snap_text(window: bytes, base: int, offset: int, length: int) -> Snapped:
 
 
 async def read_through(storage: SupportsRead, authority: Authority, kwargs: Mapping[str, Any]) -> Rows[EntryRow]:
-    """Read from *storage*: a declared engine cut gets the range, any other storage one ordinary read, then the cut."""
+    """Read from *storage*: strip ``verify`` without ``read_check``, and cut ranges when ``read_range`` is absent."""
     asked = dict(kwargs)
+    if asked.get("verify") is False and not (isinstance(storage, SupportsTraits) and "read_check" in storage.traits()):
+        asked.pop("verify")
     span = asked.pop("range", None)
     if span is None:
         return await storage.read(authority=authority, **asked)

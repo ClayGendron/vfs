@@ -255,6 +255,7 @@ pub enum HostError {
     Exists,
     NotEmpty,
     PermissionDenied,
+    Io,
     Invalid,
     Unsupported,
 }
@@ -269,6 +270,7 @@ impl HostError {
             HostError::Exists => "File exists",
             HostError::NotEmpty => "Directory not empty",
             HostError::PermissionDenied => "Permission denied",
+            HostError::Io => "Input/output error",
             HostError::Invalid => "Invalid argument",
             HostError::Unsupported => "Operation not supported",
         }

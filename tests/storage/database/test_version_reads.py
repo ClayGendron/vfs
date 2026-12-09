@@ -13,7 +13,7 @@ from tests.support.statements import is_statistics_statement
 from vfs.authority import Authority, Principal
 from vfs.models import Entry, content_digest
 from vfs.paths import Path
-from vfs.results import ErrorKind
+from vfs.results import ErrorKind, Severity
 from vfs.storage import PublicVersionTarget, ResolvedPair, SupportsVersions, VersionTarget
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import version_reads as version_reads_module
@@ -475,4 +475,99 @@ async def test_fetch_version_meta_batches_queries_and_uses_indexed_plans(tmp_pat
     assert "JOIN LATERAL" in compiled_pg
     assert "_target_v" in compiled_pg
     assert "LIMIT" in compiled_pg
+    await storage.close()
+
+
+async def test_read_version_salvage_serves_damaged_snapshot_and_live_head_with_warning(tmp_path: FsPath) -> None:
+    """read(path, version=N, verify=False) salvages mismatch/unhashed/invalid-UTF-8 and refuses missing/chain."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    await storage.first_touch()
+    tables = storage._host.tables
+
+    assert (await storage.write(entries=[Entry(path=Path("/s.txt"), content="v1")], authority=ALICE)).success
+    assert (await storage.write(entries=[Entry(path=Path("/s.txt"), content="v2")], authority=ALICE)).success
+    assert (await storage.write(entries=[Entry(path=Path("/s.txt"), content="v3")], authority=ALICE)).success
+    assert (await storage.write(entries=[Entry(path=Path("/unh.txt"), content="u1")], authority=ALICE)).success
+    assert (await storage.write(entries=[Entry(path=Path("/dis.txt"), content="d1")], authority=ALICE)).success
+    assert (await storage.write(entries=[Entry(path=Path("/miss.txt"), content="m1")], authority=ALICE)).success
+    assert (await storage.write(entries=[Entry(path=Path("/miss.txt"), content="m2")], authority=ALICE)).success
+    assert (await storage.write(entries=[Entry(path=Path("/chain.txt"), content="c1")], authority=ALICE)).success
+    assert (await storage.write(entries=[Entry(path=Path("/chain.txt"), content="c2")], authority=ALICE)).success
+
+    bad_utf8 = b"hist_caf\xff"
+    async with writer_engine(storage._host.engine).begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE vfs_versions SET content = :raw "
+                "WHERE version_number = 1 AND entry_id = (SELECT entry_id FROM vfs_entries WHERE path = '/s.txt')"
+            ),
+            {"raw": bad_utf8},
+        )
+        await conn.execute(
+            text(
+                "UPDATE vfs_versions SET content = :raw, content_hash = :h "
+                "WHERE version_number = 2 AND entry_id = (SELECT entry_id FROM vfs_entries WHERE path = '/s.txt')"
+            ),
+            {"raw": bad_utf8, "h": content_digest(bad_utf8)},
+        )
+        await conn.execute(update(tables.entry).where(tables.entry.c.path == "/unh.txt").values(content_hash=None))
+        await conn.execute(update(tables.entry).where(tables.entry.c.path == "/dis.txt").values(content_hash="0" * 64))
+        miss_eid = (
+            await conn.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/miss.txt"))
+        ).scalar_one()
+        await conn.execute(
+            update(tables.versions)
+            .where(tables.versions.c.entry_id == miss_eid, tables.versions.c.version_number == 1)
+            .values(content=None)
+        )
+        chain_eid = (
+            await conn.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/chain.txt"))
+        ).scalar_one()
+        await conn.execute(
+            update(tables.versions)
+            .where(tables.versions.c.entry_id == chain_eid, tables.versions.c.version_number == 1)
+            .values(is_snapshot=False, content=None, version_diff="diff")
+        )
+
+    # 1. Historical mismatched invalid UTF-8 -> U+FFFD text + integrity warning.
+    s1 = await storage.read(path=Path("/s.txt"), version=1, verify=False, authority=ALICE)
+    assert s1.success is True and s1.one().content == "hist_caf\ufffd"
+    assert (s1.errors[0].kind, s1.errors[0].severity) == (ErrorKind.integrity, Severity.warning)
+    assert s1.errors[0].data is not None and s1.errors[0].data["reason"] == "mismatch"
+
+    # 2. Historical restamped invalid UTF-8 -> U+FFFD text + unavailable warning.
+    s2 = await storage.read(path=Path("/s.txt"), version=2, verify=False, authority=ALICE)
+    assert s2.success is True and s2.one().content == "hist_caf\ufffd"
+    assert (s2.errors[0].kind, s2.errors[0].severity, s2.errors[0].retryable) == (
+        ErrorKind.unavailable,
+        Severity.warning,
+        False,
+    )
+
+    # 3. Healthy live head with verify=False -> zero warnings.
+    s3 = await storage.read(path=Path("/s.txt"), version=3, verify=False, authority=ALICE)
+    assert s3.success is True and s3.one().content == "v3" and s3.errors == []
+
+    # 4. Live head unhashed -> salvaged body + unhashed warning.
+    unh = await storage.read(path=Path("/unh.txt"), version=1, verify=False, authority=ALICE)
+    assert unh.success is True and unh.one().content == "u1"
+    assert (unh.errors[0].kind, unh.errors[0].severity) == (ErrorKind.integrity, Severity.warning)
+    assert unh.errors[0].data is not None and unh.errors[0].data["reason"] == "unhashed"
+
+    # 5. Live head hash disagreement -> salvaged body + mismatch warning.
+    dis = await storage.read(path=Path("/dis.txt"), version=1, verify=False, authority=ALICE)
+    assert dis.success is True and dis.one().content == "d1"
+    assert (dis.errors[0].kind, dis.errors[0].severity) == (ErrorKind.integrity, Severity.warning)
+    assert dis.errors[0].data is not None and dis.errors[0].data["reason"] == "mismatch"
+
+    # 6. Historical missing body and broken chain remain refused (Severity.error, no row).
+    miss = await storage.read(path=Path("/miss.txt"), version=1, verify=False, authority=ALICE)
+    assert miss.success is False and miss.rows == ()
+    assert (miss.errors[0].kind, miss.errors[0].severity) == (ErrorKind.integrity, Severity.error)
+    assert miss.errors[0].data is not None and miss.errors[0].data["reason"] == "missing"
+
+    chain = await storage.read(path=Path("/chain.txt"), version=1, verify=False, authority=ALICE)
+    assert chain.success is False and chain.rows == ()
+    assert (chain.errors[0].kind, chain.errors[0].severity) == (ErrorKind.integrity, Severity.error)
+    assert chain.errors[0].data is not None and chain.errors[0].data["reason"] == "chain"
     await storage.close()

@@ -644,6 +644,7 @@ fn error_of(name: &str) -> HostError {
         "exists" => HostError::Exists,
         "not_empty" => HostError::NotEmpty,
         "permission_denied" => HostError::PermissionDenied,
+        "io" => HostError::Io,
         "unsupported" => HostError::Unsupported,
         _ => HostError::Invalid,
     }

@@ -71,11 +71,20 @@ class Session:
         paths: Sequence[str] | None = None,
         *,
         columns: frozenset[str] | None = None,
+        verify: bool = True,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
         version: int | None = None,
     ) -> Rows[EntryRow]:
         return self._result(
-            "read", Rows[EntryRow], self._session.read, path, paths, columns=columns, range=range, version=version
+            "read",
+            Rows[EntryRow],
+            self._session.read,
+            path,
+            paths,
+            columns=columns,
+            verify=verify,
+            range=range,
+            version=version,
         )
 
     def stat(

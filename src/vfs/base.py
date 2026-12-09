@@ -872,35 +872,33 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
+        verify: bool = True,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
         version: int | None = None,
     ) -> Rows[EntryRow]:
-        """Read the content of one file, or of each file in ``paths``.
+        """Read one file (``path``) or many (``paths``); never both. Each path routes to its :term:`mount`.
 
-        Pass ``path``, or pass ``paths``, such as the ``paths`` of an earlier answer, and never both.
-        Each path of ``paths`` goes to the :term:`mount` that holds it, and the mounts are asked at the
-        same time. ``columns`` names the fields of a row to return. With none, the verb's
-        usual fields are returned.
+        ``columns`` narrows the returned fields. On a mount declaring ``read_check``, every whole body is checked
+        against its recorded hash across two snapshots; a ``mismatch``, ``missing`` body, or ``unhashed`` row is
+        refused as ``vfs.unavailable.integrity`` (never retryable), while a bytes rendering has no hash of its own.
+        ``verify=False`` salvages a confirmed ``mismatch`` or ``unhashed`` body with an ``integrity`` warning (decoding
+        invalid UTF-8 text with U+FFFD replacement), still refusing ``missing`` bodies and broken version chains; on
+        mounts without ``read_check``, bodies are served unchecked regardless of ``verify``.
 
-        ``range=(offset, length)`` reads only the bytes ``[offset, offset + length)`` of each body, counted
-        from zero, and ``columns`` then names exactly one of ``content`` and ``data``. Raw ``data`` is served
-        as those bytes, cut short at the end. Text ``content`` is served as the whole UTF-8 characters they
-        touch, so each edge moves out by at most three bytes: ``range=(2, 1)`` of ``"a😀z"`` serves ``"😀"``.
-        Each served row carries ``range_start`` and ``range_length``, the bytes it holds; a read from past
-        the end serves an empty body at ``offset``, and the next page starts at ``range_start + range_length``.
-        ``size_bytes``, ``content_hash`` and ``version`` describe the whole body. A storage that cuts in its engine
-        moves only the slice, unchecked against the hash; any other serves one whole read, checked, then cut.
-
-        ``version`` reads one file at an earlier body-start version (or its current revision), verified against
-        its recorded hash. It takes ``path`` alone, with neither ``paths`` nor ``range``.
-
-        The call returns a :class:`Rows` with a row for each file that was read. A path that holds
-        nothing, or nothing the caller may see, is refused with ``not_found``. A directory is ``wrong_kind``.
+        ``range=(offset, length)`` reads bytes ``[offset, offset + length)`` with ``columns`` naming one of ``content``
+        or ``data``, stamping ``range_start`` and ``range_length``; text edges snap out to UTF-8 boundaries. An engine
+        cut moves only the slice unchecked; any other storage reads whole, checks, then cuts. ``version`` reads one
+        file at an earlier body-start version (or live head) with neither ``paths`` nor ``range``. Returns
+        :class:`Rows`; missing or hidden paths answer ``not_found``, directories answer ``wrong_kind``.
         """
         asked: dict[str, Any] = {"columns": columns, "authority": authority, "range": range}
-        if (wrong := self._gate_params("read", path=path, paths=paths, version=version, **asked)) is not None:
+        if (
+            wrong := self._gate_params("read", path=path, paths=paths, verify=verify, version=version, **asked)
+        ) is not None:
             return refused("read", wrong)
         asked["range"] = None if range is None else ByteRange(*range)
+        if not verify:
+            asked["verify"] = False
         if version is not None:
             asked["version"] = version
         return await self._route_single("read", Rows[EntryRow], path, paths, **asked)
@@ -1760,9 +1758,8 @@ class AsyncVirtualFileSystem(Kernel):
         true, it reads every file for that pattern. A storage that always reads every file ignores
         ``allow_scan``. An index an upgrade has made stale answers ``unavailable`` until ``rebuild`` has run.
 
-        To look inside what an earlier answer found, pass its ``paths`` as ``paths``. The call is an
-        ordinary one: a pattern the index cannot serve still needs ``allow_scan``. An empty ``paths``
-        is a hand-off of nothing, and the call answers no row; ``None`` reaches every mount.
+        To look inside what an earlier answer found, pass its ``paths`` as ``paths``. An empty ``paths``
+        answers no row; ``None`` reaches every mount. A grep hit is not a verified read; call :meth:`read` to verify.
 
         The call returns a :class:`Rows`. A root that is not there is an error for that root, beside
         the rows of the roots that are. Each stage runs within a time budget. A stage that reaches it

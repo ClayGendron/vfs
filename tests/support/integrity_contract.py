@@ -20,7 +20,7 @@ from vfs import offload as offload_module
 from vfs.authority import Authority, Principal
 from vfs.models import Entry
 from vfs.paths import TRASH_ROOT, Path
-from vfs.results import ErrorKind
+from vfs.results import ErrorKind, Severity
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import integrity as integrity_module
 from vfs.storage.backends.database import seams
@@ -163,6 +163,76 @@ class IntegrityContract:
         refused = sorted({"/dt.txt", "/db.bin"} - set(want))
         assert (served, sorted(str(error.path) for error in _integrity(result))) == (want, refused)
         assert _kinds(result) == [ErrorKind.integrity] * len(refused)
+
+    # -- the salvage read ---------------------------------------------------
+
+    async def test_the_salvage_read_serves_a_damaged_body_with_a_warning(self, storage: DatabaseStorage) -> None:
+        recorded_hash = await _seeded(storage, "/m.txt", "original text")
+        await _seeded(storage, "/u.txt", "unhashed text")
+        await _seeded(storage, "/ok.txt", "healthy text")
+        assert (await storage.write(entries=[Entry(path=Path("/b.bin"), data=b"\x00good")])).success is True
+        await plant_rewrite(storage, "/m.txt", PLANTED)
+        await plant_null_hash(storage, "/u.txt")
+        await plant_blob_rewrite(storage, "/b.bin", b"\x00rotten")
+
+        # Healthy file read with verify=False serves cleanly with zero warnings.
+        clean = await storage.read(path=Path("/ok.txt"), verify=False)
+        assert clean.success is True and clean.one().content == "healthy text" and clean.errors == []
+
+        # Batch of mismatch + unhashed + healthy serves all rows with two integrity warnings.
+        batch = await storage.read(paths=[Path("/m.txt"), Path("/u.txt"), Path("/ok.txt")], verify=False)
+        assert batch.success is True
+        assert [(str(r.path), r.content) for r in batch.rows] == [
+            ("/m.txt", PLANTED),
+            ("/u.txt", "unhashed text"),
+            ("/ok.txt", "healthy text"),
+        ]
+        by_path = {str(e.path): e for e in batch.errors}
+        assert set(by_path) == {"/m.txt", "/u.txt"}
+        m_err, u_err = by_path["/m.txt"], by_path["/u.txt"]
+        assert (m_err.kind, m_err.severity, m_err.retryable) == (ErrorKind.integrity, Severity.warning, False)
+        assert _data(m_err)["reason"] == "mismatch" and _data(m_err)["expected_hash"] == recorded_hash
+        assert _data(m_err)["actual_hash"] == _sha(PLANTED)
+        assert PLANTED not in m_err.message
+        assert (u_err.kind, u_err.severity, u_err.retryable) == (ErrorKind.integrity, Severity.warning, False)
+        assert (_data(u_err)["reason"], _data(u_err)["expected_hash"], _data(u_err)["actual_hash"]) == (
+            "unhashed",
+            None,
+            None,
+        )
+
+        # Bytes file salvage serves raw damaged bytes alongside one integrity warning.
+        salvaged_bin = await storage.read(path=Path("/b.bin"), columns=frozenset({"path", "data"}), verify=False)
+        assert salvaged_bin.success is True and salvaged_bin.one().data == b"\x00rotten"
+        (b_err,) = salvaged_bin.errors
+        assert (b_err.kind, b_err.severity, _data(b_err)["body"]) == (ErrorKind.integrity, Severity.warning, "data")
+
+        # Trash view salvage works through the same path.
+        assert (await storage.delete(path=Path("/m.txt"))).success is True
+        trashed = await storage.read(path=Path(f"{TRASH_ROOT}/m.txt"), verify=False)
+        assert trashed.success is True and trashed.one().content == PLANTED
+        (t_err,) = trashed.errors
+        assert (t_err.kind, t_err.severity, str(t_err.path)) == (
+            ErrorKind.integrity,
+            Severity.warning,
+            f"{TRASH_ROOT}/m.txt",
+        )
+
+    async def test_the_salvage_read_refuses_a_missing_body(self, storage: DatabaseStorage) -> None:
+        await _seeded(storage, "/t.txt", "text")
+        assert (await storage.write(entries=[Entry(path=Path("/b.bin"), data=b"\x00bytes")])).success is True
+        await plant_delete(storage, "/t.txt", "content")
+        await plant_delete(storage, "/b.bin", "blobs")
+        for path, columns in (("/t.txt", None), ("/b.bin", frozenset({"path", "data"}))):
+            result = await storage.read(path=Path(path), columns=columns, verify=False)
+            assert result.success is False and result.rows == ()
+            (error,) = result.errors
+            assert (error.kind, error.severity, error.retryable, _data(error)["reason"]) == (
+                ErrorKind.integrity,
+                Severity.error,
+                False,
+                "missing",
+            )
 
     async def test_a_text_file_read_for_its_data_alone_checks_nothing(
         self, storage: DatabaseStorage, counts: dict[str, int]

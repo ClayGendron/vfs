@@ -293,6 +293,7 @@ class VirtualFileSystem(Kernel):
         *,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
+        verify: bool = True,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
         version: int | None = None,
     ) -> Rows[EntryRow]:
@@ -304,6 +305,7 @@ class VirtualFileSystem(Kernel):
             paths,
             columns=columns,
             authority=authority,
+            verify=verify,
             range=range,
             version=version,
         )

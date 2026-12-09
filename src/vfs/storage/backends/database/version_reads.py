@@ -56,6 +56,9 @@ class _ToFetch(NamedTuple):
     entry_id: str
     vid: Vid
     vrow: RowMapping
+    expected_hash: str | None
+    salvage: bool
+    live_disagree: str | None
 
 
 async def read_version_rows(
@@ -83,6 +86,7 @@ async def read_version_rows(
 
     by_index: dict[int, EntryRow] = {}
     all_findings: list[Finding] = []
+    salvaged_findings: set[int] = set()
     to_fetch: list[_ToFetch] = []
     for item in admitted:
         vrow = meta_by_index.get(item.index)
@@ -91,6 +95,7 @@ async def read_version_rows(
             continue
         vid = vid_at(mint, item.entry_id, item.target.version)
         body_field = "content" if vrow["source"] == "text" else "data"
+        salvage = isinstance(item.target, PublicVersionTarget) and not item.target.verify
         if not vrow["is_snapshot"]:
             if isinstance(item.target, PublicVersionTarget):
                 all_findings.append(
@@ -103,12 +108,12 @@ async def read_version_rows(
                     classified(ErrorKind.not_found, item.target.path, detail="this version is not stored whole")
                 )
             continue
+        expected_hash: str | None = vrow["content_hash"]
+        live_disagree: str | None = None
         if vrow["body_is_live"] and item.entry_hash != vrow["content_hash"]:
             if item.entry_hash is None:
-                all_findings.append(
-                    Finding(str(item.target.path), vid, item.target.version, None, "unhashed", None, body_field)
-                )
-            else:
+                expected_hash = None
+            elif not salvage:
                 all_findings.append(
                     Finding(
                         str(item.target.path),
@@ -120,7 +125,9 @@ async def read_version_rows(
                         body_field,
                     )
                 )
-            continue
+                continue
+            else:
+                live_disagree = item.entry_hash
         if (
             isinstance(item.target, VersionTarget)
             and item.target.holding is not None
@@ -128,11 +135,14 @@ async def read_version_rows(
         ):
             by_index[item.index] = _build_row(item.target, vid, vrow, body=None, include_body=False)
             continue
-        to_fetch.append(_ToFetch(item.index, item.target, item.entry_id, vid, vrow))
+        to_fetch.append(
+            _ToFetch(item.index, item.target, item.entry_id, vid, vrow, expected_hash, salvage, live_disagree)
+        )
 
     for page in byte_chunked(to_fetch, lambda item: int(item.vrow["size_bytes"]), BLOB_PAGE_BYTES):
         bodies = await _fetch_page_bodies(session, tables, profile, parameter_budget, membership_budget, page)
         page_items: list[tuple[int, str, RowMapping]] = []
+        page_salvaged: set[int] = set()
         synthetics: dict[int, tuple[_ToFetch, str, RowMapping]] = {}
         for item in page:
             body_field = "content" if item.vrow["source"] == "text" else "data"
@@ -143,23 +153,44 @@ async def read_version_rows(
                     "entry_id": item.entry_id,
                     "version": item.target.version,
                     "source": item.vrow["source"],
-                    "content_hash": item.vrow["content_hash"],
+                    "content_hash": item.expected_hash,
                     body_field: body,
                 },
             )
             page_items.append((item.index, str(item.target.path), synthetic))
+            if item.salvage:
+                page_salvaged.add(item.index)
             synthetics[item.index] = (item, body_field, synthetic)
-        checked = await check.check_items(page_items, mint)
+        checked = await check.check_items(page_items, mint, salvaged=frozenset(page_salvaged))
+        base_offset = len(all_findings)
         all_findings.extend(checked.findings)
+        salvaged_findings |= {base_offset + idx for idx in checked.salvaged_findings}
         errors.extend(checked.errors)
+        page_finding_keys = {(f.target, f.vid, f.version) for f in checked.findings}
         for item_id, (item, body_field, synthetic) in synthetics.items():
             if item_id in checked.refused:
                 continue
+            if (
+                item.live_disagree is not None
+                and (str(item.target.path), item.vid, item.target.version) not in page_finding_keys
+            ):
+                salvaged_findings.add(len(all_findings))
+                all_findings.append(
+                    Finding(
+                        str(item.target.path),
+                        item.vid,
+                        item.target.version,
+                        item.vrow["content_hash"],
+                        "mismatch",
+                        item.live_disagree,
+                        body_field,
+                    )
+                )
             served_body = checked.served.get(item_id, synthetic)[body_field]
             by_index[item.index] = _build_row(item.target, item.vid, item.vrow, body=served_body, include_body=True)
 
     if all_findings:
-        errors.extend(await check.confirm(all_findings))
+        errors.extend(await check.confirm(all_findings, salvaged=frozenset(salvaged_findings)))
 
     return _ordered_answer(targets, by_index, errors)
 

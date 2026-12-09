@@ -57,6 +57,7 @@ REASON_DETAILS: Final[dict[str, str]] = {
 
 _UNDECODABLE_TEXT: Final = "the stored text is not UTF-8"
 _UNDECODABLE_RENDERING: Final = "the stored rendering is not UTF-8"
+_SALVAGEABLE: Final = frozenset({"mismatch", "unhashed"})
 
 
 class Finding(NamedTuple):
@@ -84,6 +85,7 @@ class CheckedItems(NamedTuple):
 
     refused: frozenset[int]
     findings: list[Finding]
+    salvaged_findings: frozenset[int]
     errors: list[ResultError]
     served: dict[int, RowMapping]
 
@@ -102,8 +104,9 @@ class _Digested(NamedTuple):
 class BodyCheck:
     """One read call's check, kept across the redrive so a finding is reported only on its second sighting."""
 
-    def __init__(self, executor: Executor) -> None:
+    def __init__(self, executor: Executor, *, salvage: bool = False) -> None:
         self._executor = executor
+        self._salvage = salvage
         self._seen: set[Finding] = set()
 
     async def screen(self, passed: Sequence[tuple[str, RowMapping]], mint: VidMint) -> Screened:
@@ -116,6 +119,7 @@ class BodyCheck:
         findings: dict[str, Finding] = {}
         hashed: dict[str, tuple[str | bytes, bool]] = {}
         fields: dict[str, str] = {}
+        unhashed_text: dict[str, bytes] = {}
         renderings: dict[str, bytes] = {}
         for target, mapping in rows.items():
             if mapping.get("source") == "bytes" and isinstance(mapping.get("content"), bytes):
@@ -127,30 +131,57 @@ class BodyCheck:
             if body is None or recorded is None:
                 reason = "missing" if body is None else "unhashed"
                 findings[target] = _finding(mint, target, mapping, reason, None, field)
+                if self._salvage and reason == "unhashed" and field == "content" and isinstance(body, bytes):
+                    unhashed_text[target] = body
             else:
                 hashed[target], fields[target] = (body, field == "content"), field
-        items = [(body, decode, True) for body, decode in hashed.values()]
-        items += [(body, True, False) for body in renderings.values()]
+        items = [(body, decode, True, self._salvage) for body, decode in hashed.values()]
+        items += [(body, True, False, True) for body in unhashed_text.values()]
+        items += [(body, True, False, False) for body in renderings.values()]
         digested = await offloaded_per_call(self._executor, items, _digested, size=_size)
-        checked = dict(zip(hashed, digested[: len(hashed)], strict=True))
-        rendered = dict(zip(renderings, digested[len(hashed) :], strict=True))
+        n_hashed = len(hashed)
+        n_unhashed = len(unhashed_text)
+        checked = dict(zip(hashed, digested[:n_hashed], strict=True))
+        decoded_unhashed = dict(zip(unhashed_text, digested[n_hashed : n_hashed + n_unhashed], strict=True))
+        rendered = dict(zip(renderings, digested[n_hashed + n_unhashed :], strict=True))
         refused: set[str] = set()
         errors: list[ResultError] = []
-        served: dict[str, RowMapping] = {}
+        served: dict[str, RowMapping] = {
+            target: _with_content(rows[target], outcome.text) for target, outcome in decoded_unhashed.items()
+        }
         for target in hashed:
             outcome, mapping = checked[target], rows[target]
             if outcome.digest != mapping["content_hash"]:
                 findings[target] = _finding(mint, target, mapping, "mismatch", outcome.digest, fields[target])
+                if self._salvage and outcome.text is not None:
+                    served[target] = _with_content(mapping, outcome.text)
             elif not outcome.decodes:
-                refused.add(target)
-                errors.append(
-                    classified(ErrorKind.unavailable, Path._brand(target), retryable=False, detail=_UNDECODABLE_TEXT)
-                )
+                if self._salvage:
+                    served[target] = _with_content(mapping, outcome.text)
+                    errors.append(
+                        classified(
+                            ErrorKind.unavailable,
+                            Path._brand(target),
+                            severity=Severity.warning,
+                            retryable=False,
+                            detail=_UNDECODABLE_TEXT,
+                        )
+                    )
+                else:
+                    refused.add(target)
+                    errors.append(
+                        classified(
+                            ErrorKind.unavailable, Path._brand(target), retryable=False, detail=_UNDECODABLE_TEXT
+                        )
+                    )
             elif outcome.text is not None:
                 served[target] = _with_content(mapping, outcome.text)
         confirmed = await self.confirm(list(findings.values()))
+        refused |= {
+            target for target, finding in findings.items() if not (self._salvage and finding.reason in _SALVAGEABLE)
+        }
         for target in renderings:
-            if target in findings:
+            if target in refused:
                 continue
             outcome = rendered[target]
             served[target] = _with_content(served.get(target, rows[target]), outcome.text)
@@ -159,11 +190,16 @@ class BodyCheck:
                 errors.append(
                     classified(ErrorKind.unavailable, Path._brand(target), severity=Severity.warning, detail=detail)
                 )
-        refused |= set(findings)
         errors.extend(confirmed)
         return Screened(frozenset(refused), errors, served)
 
-    async def check_items(self, items: Sequence[tuple[int, str, RowMapping]], mint: VidMint) -> CheckedItems:
+    async def check_items(
+        self,
+        items: Sequence[tuple[int, str, RowMapping]],
+        mint: VidMint,
+        *,
+        salvaged: frozenset[int] = frozenset(),
+    ) -> CheckedItems:
         """Hash and decode each ``(item_id, target, mapping)`` without path deduplication or raising.
 
         Callers that span multiple body pages or duplicate paths at
@@ -171,42 +207,85 @@ class BodyCheck:
         :meth:`confirm` once per attempt.
         """
         findings: list[Finding] = []
-        hashed: dict[int, tuple[str, RowMapping, str | bytes, str]] = {}
+        salvaged_findings: set[int] = set()
+        hashed: dict[int, tuple[str, RowMapping, str | bytes, str, bool]] = {}
+        unhashed_text: dict[int, tuple[RowMapping, bytes]] = {}
         refused: set[int] = set()
         errors: list[ResultError] = []
         served: dict[int, RowMapping] = {}
         for item_id, target, mapping in items:
+            is_salvage = self._salvage or item_id in salvaged
             field = "content" if mapping["source"] == "text" else "data"
             body, recorded = mapping[field], mapping["content_hash"]
             if body is None or recorded is None:
                 reason = "missing" if body is None else "unhashed"
+                if is_salvage and reason in _SALVAGEABLE:
+                    salvaged_findings.add(len(findings))
+                    if field == "content" and isinstance(body, bytes):
+                        unhashed_text[item_id] = (mapping, body)
+                else:
+                    refused.add(item_id)
                 findings.append(_finding(mint, target, mapping, reason, None, field))
-                refused.add(item_id)
             else:
-                hashed[item_id] = (target, mapping, body, field)
-        work = [(body, field == "content", True) for _, _, body, field in hashed.values()]
+                hashed[item_id] = (target, mapping, body, field, is_salvage)
+        work = [(body, field == "content", True, is_salvage) for _, _, body, field, is_salvage in hashed.values()]
+        work += [(body, True, False, True) for _, body in unhashed_text.values()]
         digested = await offloaded_per_call(self._executor, work, _digested, size=_size)
-        for (item_id, (target, mapping, _body, field)), outcome in zip(hashed.items(), digested, strict=True):
+        n_hashed = len(hashed)
+        for (item_id, (mapping, _body)), outcome in zip(unhashed_text.items(), digested[n_hashed:], strict=True):
+            served[item_id] = _with_content(mapping, outcome.text)
+        for (item_id, (target, mapping, _body, field, is_salvage)), outcome in zip(
+            hashed.items(), digested[:n_hashed], strict=True
+        ):
             if outcome.digest != mapping["content_hash"]:
+                if is_salvage:
+                    salvaged_findings.add(len(findings))
+                    if outcome.text is not None:
+                        served[item_id] = _with_content(mapping, outcome.text)
+                else:
+                    refused.add(item_id)
                 findings.append(_finding(mint, target, mapping, "mismatch", outcome.digest, field))
-                refused.add(item_id)
             elif not outcome.decodes:
-                refused.add(item_id)
-                errors.append(
-                    classified(ErrorKind.unavailable, Path._brand(target), retryable=False, detail=_UNDECODABLE_TEXT)
-                )
+                if is_salvage:
+                    served[item_id] = _with_content(mapping, outcome.text)
+                    errors.append(
+                        classified(
+                            ErrorKind.unavailable,
+                            Path._brand(target),
+                            severity=Severity.warning,
+                            retryable=False,
+                            detail=_UNDECODABLE_TEXT,
+                        )
+                    )
+                else:
+                    refused.add(item_id)
+                    errors.append(
+                        classified(
+                            ErrorKind.unavailable, Path._brand(target), retryable=False, detail=_UNDECODABLE_TEXT
+                        )
+                    )
             elif outcome.text is not None:
                 served[item_id] = _with_content(mapping, outcome.text)
-        return CheckedItems(frozenset(refused), findings, errors, served)
+        return CheckedItems(frozenset(refused), findings, frozenset(salvaged_findings), errors, served)
 
-    async def confirm(self, findings: Sequence[Finding]) -> list[ResultError]:
-        """Raise :class:`StaleSnapshot` when any finding is new; return refusals once all are confirmed."""
+    async def confirm(
+        self, findings: Sequence[Finding], *, salvaged: frozenset[int] = frozenset()
+    ) -> list[ResultError]:
+        """Raise :class:`StaleSnapshot` when any finding is new; return refusals or warnings once confirmed."""
         unseen = set(findings) - self._seen
         if unseen:
             self._seen |= unseen
             await seam("read:before-confirm")
             raise StaleSnapshot("a body failed its hash; confirming")
-        return [_refusal(finding) for finding in findings]
+        return [
+            _refusal(
+                finding,
+                severity=Severity.warning
+                if (self._salvage or idx in salvaged) and finding.reason in _SALVAGEABLE
+                else Severity.error,
+            )
+            for idx, finding in enumerate(findings)
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -228,19 +307,19 @@ def _checked_field(mapping: RowMapping) -> str | None:
     return None
 
 
-def _digested(item: tuple[str | bytes, bool, bool]) -> _Digested:
+def _digested(item: tuple[str | bytes, bool, bool, bool]) -> _Digested:
     """The body's digest, when it is hashed, and for text that arrived as bytes its strict decode, taken after."""
-    body, decode, hashes = item
+    body, decode, hashes, salvage = item
     digest = content_digest(body) if hashes else None
     if not (decode and isinstance(body, bytes)):
         return _Digested(digest, None, True)
     try:
         return _Digested(digest, body.decode(), True)
     except UnicodeDecodeError:
-        return _Digested(digest, None, False)
+        return _Digested(digest, body.decode(errors="replace") if salvage else None, False)
 
 
-def _size(item: tuple[str | bytes, bool, bool]) -> int:
+def _size(item: tuple[str | bytes, bool, bool, bool]) -> int:
     return len(item[0])
 
 
@@ -248,7 +327,7 @@ def _with_content(mapping: RowMapping, text: str | None) -> RowMapping:
     return cast("RowMapping", {**mapping, "content": text})
 
 
-def _refusal(finding: Finding) -> ResultError:
+def _refusal(finding: Finding, *, severity: Severity = Severity.error) -> ResultError:
     data: dict[str, Any] = {
         "reason": finding.reason,
         "expected_hash": finding.expected,
@@ -260,6 +339,7 @@ def _refusal(finding: Finding) -> ResultError:
     return classified(
         ErrorKind.integrity,
         Path._brand(finding.target),
+        severity=severity,
         retryable=False,
         detail=REASON_DETAILS[finding.reason],
         data=data,

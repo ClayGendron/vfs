@@ -137,6 +137,7 @@ fn every_reply_reads_back_as_itself() {
         ),
         (key(4), Reply::Text("t".to_owned())),
         (key(5), Reply::Error(HostError::NotEmpty)),
+        (key(12), Reply::Error(HostError::Io)),
         (key(6), Reply::Library),
         (key(7), Reply::Started { input: true }),
         (key(11), Reply::Started { input: false }),

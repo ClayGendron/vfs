@@ -123,6 +123,8 @@ _HOST_ERROR: Final[dict[str, str]] = {
     ErrorKind.permission_denied: "permission_denied",
     ErrorKind.unauthenticated: "permission_denied",
     ErrorKind.read_only: "permission_denied",
+    ErrorKind.integrity: "io",
+    ErrorKind.unavailable: "io",
     ErrorKind.unsupported: "unsupported",
 }
 """The host error a router refusal reads as; ``wrong_kind`` reads by the kind it names."""

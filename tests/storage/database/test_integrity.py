@@ -15,9 +15,17 @@ from sqlalchemy import select, text, update
 from sqlalchemy.dialects import postgresql, sqlite
 
 from tests.support.database_helpers import _url
-from tests.support.integrity_contract import _data, plant_blob_rewrite, plant_hash, plant_rendering, plant_rewrite
+from tests.support.integrity_contract import (
+    _data,
+    plant_blob_rewrite,
+    plant_hash,
+    plant_null_hash,
+    plant_rendering,
+    plant_rewrite,
+)
 from tests.support.statements import recorded
 from vfs import offload as offload_module
+from vfs.authority import Authority, Principal
 from vfs.models import Entry
 from vfs.models.rows import build_vfs_tables
 from vfs.offload import offload_pool
@@ -245,6 +253,71 @@ async def test_a_ten_thousand_path_read_adds_no_statement_and_one_hop(
     damaged = await storage.read(paths=paths)
     assert (len(damaged.rows), len(damaged.errors)) == (9_999, 1)
     assert (len(statements.verbs()), len(hops)) == (22, 2)
+
+
+async def test_salvage_read_decodes_invalid_utf8_with_replacement_and_leaks_nothing(storage: DatabaseStorage) -> None:
+    """Under verify=False on SQLite, invalid UTF-8 decodes with U+FFFD for mismatch, unhashed, and restamped rows."""
+    assert (await storage.write(entries=[Entry(path=Path("/m.txt"), content="good")])).success is True
+    assert (await storage.write(entries=[Entry(path=Path("/u.txt"), content="good")])).success is True
+    assert (await storage.write(entries=[Entry(path=Path("/r.txt"), content="good")])).success is True
+    assert (await storage.write(entries=[Entry(path=Path("/b.bin"), data=b"\x00good")])).success is True
+    await plant_rendering(storage, "/b.bin", "rendered text")
+
+    await _plant_text_bytes(storage, "/m.txt", NOT_UTF8)
+    await _plant_text_bytes(storage, "/u.txt", NOT_UTF8)
+    await plant_null_hash(storage, "/u.txt")
+    await _plant_text_bytes(storage, "/r.txt", NOT_UTF8)
+    await plant_hash(storage, "/r.txt", hashlib.sha256(NOT_UTF8).hexdigest())
+    await plant_blob_rewrite(storage, "/b.bin", b"\x00bad")
+
+    m_res = await storage.read(path=Path("/m.txt"), verify=False)
+    assert m_res.success is True and m_res.one().content == "caf\ufffd"
+    (m_err,) = m_res.errors
+    assert (m_err.kind, m_err.severity, m_err.retryable) == (ErrorKind.integrity, Severity.warning, False)
+    assert m_err.data is not None and m_err.data["reason"] == "mismatch" and "caf" not in m_err.message
+
+    u_res = await storage.read(path=Path("/u.txt"), verify=False)
+    assert u_res.success is True and u_res.one().content == "caf\ufffd"
+    (u_err,) = u_res.errors
+    assert (u_err.kind, u_err.severity, u_err.retryable) == (ErrorKind.integrity, Severity.warning, False)
+    assert u_err.data is not None and u_err.data["reason"] == "unhashed" and "caf" not in u_err.message
+
+    r_res = await storage.read(path=Path("/r.txt"), verify=False)
+    assert r_res.success is True and r_res.one().content == "caf\ufffd"
+    (r_err,) = r_res.errors
+    assert (r_err.kind, r_err.severity, r_err.retryable) == (ErrorKind.unavailable, Severity.warning, False)
+    assert "not UTF-8" in r_err.message and "caf" not in r_err.message
+
+    # Salvaging a bytes row with its rendering projected decodes the rendering cleanly too.
+    b_res = await storage.read(path=Path("/b.bin"), columns=frozenset({"path", "content", "data"}), verify=False)
+    assert b_res.success is True and b_res.one().content == "rendered text" and b_res.one().data == b"\x00bad"
+    (b_err,) = b_res.errors
+    assert (b_err.kind, b_err.severity) == (ErrorKind.integrity, Severity.warning)
+
+
+async def test_salvage_read_discloses_nothing_without_read_permission(
+    storage: DatabaseStorage, hashes: list[int]
+) -> None:
+    """Unauthorized salvage returns the same not_found / permission_denied refusal with zero hashes."""
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=Authority.system())).success is True
+    assert (
+        await storage.write(entries=[Entry(path=Path("/hidden.txt"), content="ok")], authority=Authority.system())
+    ).success
+    assert (
+        await storage.write(entries=[Entry(path=Path("/listed.txt"), content="ok")], authority=Authority.system())
+    ).success
+    assert (
+        await storage.grant(path=Path("/listed.txt"), principal="bob", level="list", authority=Authority.system())
+    ).success
+    await plant_rewrite(storage, "/hidden.txt", "rotten")
+    await plant_rewrite(storage, "/listed.txt", "rotten")
+
+    bob = Authority.of(Principal("bob"))
+    hidden = await storage.read(path=Path("/hidden.txt"), verify=False, authority=bob)
+    listed = await storage.read(path=Path("/listed.txt"), verify=False, authority=bob)
+    assert hidden.rows == () and hidden.errors[0].kind == ErrorKind.not_found
+    assert listed.rows == () and listed.errors[0].kind == ErrorKind.permission_denied
+    assert hashes == []
 
 
 # ---------------------------------------------------------------------------

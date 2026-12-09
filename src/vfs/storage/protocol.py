@@ -210,6 +210,7 @@ class PublicVersionTarget(NamedTuple):
     path: Path
     version: int
     columns: frozenset[str] | None = None
+    verify: bool = True
 
 
 @runtime_checkable
@@ -257,8 +258,11 @@ class SupportsRead(Protocol):
     page, so a storage that cannot page never sees the two arguments.
 
     A backend that declares the ``read_check`` trait never serves from
-    ``read`` a whole body that fails its recorded hash: it reports the
-    failure as ``vfs.unavailable.integrity`` at the path the caller named.
+    ``read`` a whole body that fails its recorded hash unless ``verify``
+    is false: it reports the failure as ``vfs.unavailable.integrity`` at
+    the path the caller named, or serves a mismatched or unhashed body
+    with that warning under ``verify=False``. A backend that does not
+    declare ``read_check`` is never sent ``verify``.
 
     The kernel passes ``range`` only to a storage that declares the
     ``read_range`` trait as ``engine``, which then serves each body's
@@ -275,6 +279,7 @@ class SupportsRead(Protocol):
         paths: Sequence[Path] | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
+        verify: bool = True,
         range: ByteRange | None = None,
         version: int | None = None,
     ) -> Rows[EntryRow]: ...
@@ -754,9 +759,10 @@ class SupportsTraits(Protocol):
     :class:`vfs.vid.VidMint` over any identity that is its own.
 
     ``read_check``, declared as ``content_hash``, promises that a read
-    that serves a whole body with a recorded hash checks it, and refuses
-    one that fails as ``integrity`` once a second read agrees. A backend
-    that does not declare it serves its bodies unchecked.
+    that serves a whole body with a recorded hash checks it, refuses one
+    that fails as ``integrity`` once a second read agrees, and serves a
+    mismatched or unhashed body with that warning under ``verify=False``.
+    A backend that does not declare it serves its bodies unchecked.
 
     ``replay``, declared as ``keyed``, promises that the backend takes a
     keyword-only ``request_key`` on each method of ``KEYED_OPS`` it serves,

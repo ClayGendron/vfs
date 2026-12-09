@@ -304,9 +304,7 @@ class DatabaseStorage:
     def traits(self) -> Mapping[str, str]:
         return declared_traits(self._host, keeps_replays=self._replays.keeps)
 
-    # -------------------------------------------------------------------
-    # Read family
-    # -------------------------------------------------------------------
+    # --- Read family ---
 
     async def read(
         self,
@@ -315,14 +313,16 @@ class DatabaseStorage:
         paths: Sequence[Path] | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
+        verify: bool = True,
         range: ByteRange | None = None,
         version: int | None = None,
     ) -> Rows[EntryRow]:
         if version is not None:
             if paths is not None or range is not None or path is None:
                 return refused("read", classified(ErrorKind.invalid, detail="read version takes one path and no range"))
-            return await self.read_versions(targets=[PublicVersionTarget(path, version, columns)], authority=authority)
-        targets, host, check = targets_of(path, paths), self._host, BodyCheck(offload_pool())
+            target = PublicVersionTarget(path, version, columns, verify=verify)
+            return await self.read_versions(targets=[target], authority=authority)
+        targets, host, check = targets_of(path, paths), self._host, BodyCheck(offload_pool(), salvage=not verify)
         return await self._viewed(
             "read",
             authority,

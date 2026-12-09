@@ -325,7 +325,8 @@ KIND_CONTRACTS: dict[ErrorKind, KindContract] = {
     ErrorKind.integrity: KindContract(
         "Integrity check failed",
         RetryClass.never,
-        "The stored body is damaged; do not retry. Overwrite the file from a trusted copy.",
+        "The stored body is damaged; do not retry. Overwrite the file from a trusted copy, "
+        "or read it with verify=False to salvage what is stored.",
         "the entry whose body failed its check",
     ),
     ErrorKind.in_doubt: KindContract(
