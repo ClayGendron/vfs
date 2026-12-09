@@ -523,16 +523,20 @@ fn search(regex: &Regex, options: &Options, bytes: &[u8], name: &str, show_name:
     let mut last_printed: Option<usize> = None;
     let mut after_left = 0usize;
     let context = options.after > 0 || options.before > 0;
-    // Where each line starts in the bytes, for `-b`.
-    let starts: Vec<usize> = std::iter::once(0)
-        .chain(
-            bytes
-                .iter()
-                .enumerate()
-                .filter(|(_, byte)| **byte == b'\n')
-                .map(|(at, _)| at.saturating_add(1)),
-        )
-        .collect();
+    // Where each line starts in the bytes, built only for `-b`.
+    let starts: Vec<usize> = if options.byte_offset {
+        std::iter::once(0)
+            .chain(
+                bytes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, byte)| **byte == b'\n')
+                    .map(|(at, _)| at.saturating_add(1)),
+            )
+            .collect()
+    } else {
+        Vec::new()
+    };
     let prefix = |number: usize, separator: char, within: usize| -> String {
         let mut p = String::new();
         if show_name {

@@ -356,3 +356,19 @@ fn timeout_refuses_a_signal_linux_does_not_know_and_reports_kill_as_the_command_
     assert_eq!(out("timeout --preserve-status -s INT 1 sleep 5").2, 130);
     assert_eq!(out("timeout --preserve-status 1 sleep 5").2, 143);
 }
+
+#[test]
+fn rmdir_p_on_an_absolute_operand_tries_the_root_last() {
+    let mut host = host();
+    host.add_dir("/q/a/b");
+    let outcome = run_on(&mut host, "rmdir -p /q/a/b");
+    assert_eq!(
+        (String::from_utf8(outcome.stderr).unwrap(), outcome.status),
+        (
+            "rmdir: failed to remove directory '/': Device or resource busy\n".to_owned(),
+            1
+        )
+    );
+    let after = run_on(&mut host, "ls -d /q");
+    assert_eq!(after.status, 2);
+}
