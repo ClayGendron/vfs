@@ -1953,7 +1953,7 @@ async fn glob(
                 let mut stack = vec![(shown.clone(), abs.clone())];
                 if !is_last {
                     next.push((shown.clone(), abs.clone()));
-                } else if !shown.is_empty() && shown != "/" {
+                } else if !shown.is_empty() && shown != "/" && is_dir(sh, &abs).await? {
                     // A last `**` under a directory names that directory too, as `dir/`.
                     next.push((format!("{shown}/"), abs.clone()));
                 }
