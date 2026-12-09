@@ -1275,10 +1275,10 @@ async fn cd(sh: &mut Shell, args: &[String]) -> Status {
                         && is_name(&target)
                         && let Some(value) = sh.get_var(&target)
                     {
-                        let status = Box::pin(cd(sh, &[value])).await?;
+                        let status = Box::pin(cd(sh, std::slice::from_ref(&value))).await?;
                         if status == 0 {
-                            let pwd = sh.get_var("PWD").unwrap_or_default();
-                            out(sh, &format!("{pwd}\n")).await?;
+                            // bash prints the value the variable held, not the path it resolved to.
+                            out(sh, &format!("{value}\n")).await?;
                         }
                         return Ok(status);
                     }

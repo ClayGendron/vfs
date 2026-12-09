@@ -1,8 +1,8 @@
 //! The manuals of the library's file programs.
 
-use super::{Manual, STUB};
+use super::Manual;
 
-pub(super) const STUBS: usize = 3;
+pub(super) const STUBS: usize = 0;
 pub(super) const FORMS_RUN: usize = 0;
 
 pub(super) const MANUALS: &[Manual] = &[
@@ -77,7 +77,32 @@ Example:
     Manual {
         name: "file",
         follows: "",
-        text: STUB,
+        text: r"Usage: file [OPTION]... FILE...
+Name the kind of each FILE from its bytes.
+
+A kind is directory, empty, ASCII text, Unicode text, UTF-8 text, or
+data for bytes that are not text; text may end in ', with CRLF line
+terminators' or ', with no line terminators'. A FILE that cannot be
+opened prints cannot open and the reason.
+
+Options:
+  -b, --brief      print the kind alone, with no name before it
+      --mime-type  print inode/directory, inode/x-empty, text/plain or
+                   application/octet-stream
+      --help       print this manual and exit
+      --version    print the shell's version and exit
+
+  Any option not listed here is refused.
+
+Not served: -0, -c, -C, -d, -e, -E, -f, -F, -h, -i, -k, -l, -L, -m, -n, -N,
+  -p, -P, -r, -s, -S, -z, -Z, --files-from, --mime, --mime-encoding,
+  --separator.
+
+Exit status: 0 done, even for a FILE that cannot be opened; 1 a misuse.
+
+Example:
+  file -b notes.txt
+",
     },
     Manual {
         name: "ls",
@@ -209,7 +234,30 @@ Example:
     Manual {
         name: "stat",
         follows: "",
-        text: STUB,
+        text: r"Usage: stat [OPTION]... FILE...
+Print the name, size and kind of each FILE.
+
+FORMAT takes %n, the name; %N, the name quoted; %s, the size in bytes;
+%F, the kind; and %%. The host keeps no times, owners or modes, so any
+other sequence, such as %y or %a, is refused. A directory's size is the
+one the host gives.
+
+Options:
+  -c, --format=FORMAT  print FORMAT and a newline for each FILE
+      --printf=FORMAT  print FORMAT for each FILE, reading \n, \t and \\
+  -L, --dereference    accepted and has no effect
+      --help           print this manual and exit
+      --version        print the shell's version and exit
+
+  Any option not listed here is refused.
+
+Not served: -f, -t, --cached, --file-system, --terse.
+
+Exit status: 0 done; 1 a FILE not found, or a misuse.
+
+Example:
+  stat -c '%s %n' notes.txt
+",
     },
     Manual {
         name: "touch",
@@ -239,6 +287,34 @@ Example:
     Manual {
         name: "tree",
         follows: "",
-        text: STUB,
+        text: r"Usage: tree [OPTION]... [DIRECTORY]...
+Draw each DIRECTORY, or ., and all it holds, as a tree of names.
+
+Names are drawn in byte order; a name that begins with . is left out
+unless -a. A last line counts the directories and the files below each
+DIRECTORY. A PATTERN is a glob of names, with | between alternatives.
+
+Options:
+  -a              draw the names that begin with ., too
+  -d              draw directories only
+  -I PATTERN      leave out each name that matches PATTERN
+  -L LEVEL        draw at most LEVEL levels below each DIRECTORY
+  -P PATTERN      draw only the files that match PATTERN, and directories
+      --noreport  leave out the last line
+      --help      print this manual and exit
+      --version   print the shell's version and exit
+
+  Any option not listed here is refused.
+
+Not served: -A, -c, -C, -D, -f, -F, -g, -h, -H, -i, -J, -l, -n, -N, -o, -p,
+  -q, -Q, -r, -R, -s, -S, -t, -T, -u, -U, -v, -x, -X, --dirsfirst, --du,
+  --filelimit.
+
+Exit status: 0 done, even for a DIRECTORY that cannot be opened; 1 a
+misuse.
+
+Example:
+  tree -L 2 docs
+",
     },
 ];

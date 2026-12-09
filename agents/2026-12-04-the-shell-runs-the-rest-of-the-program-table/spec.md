@@ -1,6 +1,6 @@
 # The shell runs the rest of the program table
 
-A draft, written on 2026-12-04 when `agents/2026-11-21-the-shell-runs-the-standing-program-table/spec.md` was cut to its first landing. It is not reviewed, and nothing is built.
+A draft, written on 2026-12-04 when `agents/2026-11-21-the-shell-runs-the-standing-program-table/spec.md` was cut to its first landing, and amended and built on 2026-12-09. Built: `rg`, `date`, `sleep`, `timeout`, `whoami`, `hostname`, `uname`, `xargs`, `env` running a command, `stat`, `file` and `tree`, a `Wait` request on every host, and the `user` value on both hosts. Not built: `ls -l`'s columns (decision 7, moved to a later landing with the mode column), `date -r` and `stat`'s time sequences (no row time reaches the machine), and the streaming of `xargs`'s input. Not reviewed.
 
 ## The outcome wanted
 
@@ -22,54 +22,47 @@ The programs of the table in `context/specifications/archive/167-the-shell-pipel
 
 ### 1. Host values come only through the `value` request, from the vfs host, never from the real machine.
 
-A line stays a function of its replies, and nothing may leak the server's host name, user, environment or clock beyond what the vfs host chooses to give. The vfs host gains these names: `user` (the principal the line was admitted as, `anonymous` for none), `hostname` (the constant `vfs`), `uname` (the constants `Linux`, `vfs`, and nothing else of the server); `time` stays. The reference host answers each with a fixed value.
+A line stays a function of its replies, and nothing may leak the server's host name, user, environment or clock beyond what the vfs host chooses to give. Decided 2026-12-09: the hosts gain three value names. `user`: the vfs host answers the admitted actor's `sub`, so the anonymous principal prints `anon`; the reference host answers `agent`. `hostname` and `system`: the vfs host answers `vfs` for both, the reference host `reference`. The names come from the host, not from constants of the machine, because the machine's source names no host (`crates/vfs-shell/tests/source_rules.rs`). `time` stays.
 
 ### 2. What each program prints.
 
-- `date`: from `time`, in UTC (`TZ=UTC` is the line's environment), GNU's default form `Thu Dec  4 10:00:00 UTC 2026`; `+FORMAT` with `%Y %m %d %H %M %S %s %F %T %a %b %e %j %Z %%`; `-u`; `-d @N`. When the host refuses `time`: `date: the clock is not available`, status 1.
+- `date`: from `time`, in UTC, GNU's default form `Tue Nov 14 22:13:20 UTC 2023`; `+FORMAT` with `%a %A %b %B %c %C %d %D %e %F %h %H %I %j %k %l %m %M %n %N %p %R %s %S %t %T %u %w %x %X %y %Y %z %:z %Z %%`; `-u`; `-d` with `@N`, `now`, `today`, `yesterday`, `tomorrow`, `YYYY-MM-DD [HH:MM[:SS]]` and `N UNIT [ago]`; `-I[FMT]`; `-R`. When the host refuses `time`: `date: the clock is not available`, status 1. Decided 2026-12-09: `-r FILE` is refused as not supported, since the `Stat` reply carries no `updated_at`; carrying it is the same four-layer wire change as decision 7 and lands with it. `TZ` other than UTC is not read: every time is UTC.
 - `whoami`: `user`. When refused: `whoami: cannot find name for user ID 1000`, GNU's text, status 1.
-- `hostname`: `hostname`; refused: `localhost`.
-- `uname` with `-s -n -r -m -o -a`: `Linux`, the host name, `vfs`, `x86_64`, `GNU/Linux`; refused values print `unknown`.
+- `hostname`: the `hostname` value, `vfs` on the vfs host; `localhost` when refused. An operand is refused with GNU's `you must be root to change the host name`, status 1.
+- Decided 2026-12-09: `uname -s` and `-o` print the `system` value, `-n` the `hostname` value (each `vfs` on the vfs host, `unknown` when refused), `-r` the shell crate's version (`0.1.0`), `-v` `shell`, `-m` `wasm32`, and `-p` and `-i` `unknown`, left out of `-a` as GNU leaves them. `uname -s` does not claim to be Linux: a script that branches on `Linux` would then run Linux-only commands that do not exist here.
 
-### 3. `sleep` ends at once, charging nothing, bounded by the line's deadline.
+### 3. `sleep` asks its host to wait, and the line's deadline bounds the wait.
 
-The tree has no waiting primitive: the machine runs in slices on a shared process pool (`run_line`'s docstring), and a real wait would hold a pool worker for its length. At about 20 verb calls a second at peak in the reference deployment, a worker held for a `sleep 5` stalls about 100 calls behind it, and a read never waits on anything but its own work. So `sleep N` validates its operand as GNU does (`invalid time interval ‘X’`, status 1) and returns 0 at once. The option not taken is a timer the host answers after N seconds without holding a worker; it is worth building only once a line can observe another writer's effect between two of its own calls.
+Decided 2026-12-09, replacing "ends at once": the machine had no way to wait on its host, and a machine that busy-reads `time` would hold a pool worker for the wait. So the smallest honest design is a request that waits: `Request::Wait { millis }`, answered `Done`, counted as no verb call. The vfs host waits with `asyncio.sleep` on the event loop, holding no pool worker and no machine; a wait that reaches the line's deadline stops there and the line ends with status 124 and a `timeout` fact, so no `sleep` outlives its call. The reference host answers at once and moves its clock by the wait, so `time` after `sleep 2` is two seconds later and tests never wait. `sleep` takes GNU's operands: decimal numbers with `s`, `m`, `h`, `d`, `inf`, summed. At about 20 verb calls a second at peak, a waiting line costs a coroutine, not a worker.
 
-### 4. `timeout DURATION COMMAND` runs the command under the line's own deadline.
+### 4. `timeout DURATION COMMAND` bounds what the command waits on the host's clock.
 
-The command runs as `env` runs one (decision 5); `timeout` exits 124 only when the line's deadline ends the command, which the line then reports as its own `timeout`.
+Decided 2026-12-09: the machine counts the milliseconds a line has waited, and `timeout` sets a bound at that count plus its duration. A `sleep` inside the command waits at most to the innermost bound and marks it reached; `xargs` stops starting commands once a bound is reached; `timeout` then exits 124 (143 with `--preserve-status`). A command's verb calls and work are not on the host's clock and are bounded only by the line's deadline, which ends the whole line with 124. Its own misuse exits 125 and a command not found 127, as GNU's. `-s`, `-k`, `--foreground` and `-v` are accepted.
 
-### 5. `env NAME=VALUE... COMMAND` and `xargs` run a command the way the line runs one.
+### 5. `env NAME=VALUE... COMMAND`, `timeout` and `xargs` run a command the way the machine runs a utility.
 
-Each runs a builtin, a function or a library or host program by name, with the assignments exported to it. `xargs` serves `-n`, `-I`, `-0`, `-d`, `-r`, `-t`; each command it runs is bounded by the line's loop budget.
+Decided 2026-12-09: `machine/children.rs` runs an argument vector in a fork of the caller's shell: a builtin, a library program or a host program by its first word, never a function, as GNU's utilities cannot run a function. The vector is never parsed as shell text. A name nothing answers to is reported by the program that asked: `xargs: failed to run command ‘X’`, `env: ‘X’`, `timeout: failed to run command ‘X’`, each 127, GNU's texts from the pinned image. `xargs` serves `-n`, `-I`, `-0`, `-d`, `-r`, `-t` and `-P` (accepted, serial), default command `echo`, 128 KiB of arguments a batch, empty input for each child, status 123 for a failed child, 124 for a child exiting 255, 127 for a missing command. Decided 2026-12-09: `xargs` reads its whole input before the first child, charged to the line's memory, not the streaming planner of `agents/2026-11-25-xargs-and-find-exec-dispatch-through-the-runner-so-no-program-runs-another/spec.md`; the program-context boundary and `find -exec` of that spec are not built.
 
-### 6. `stat`, `file` and `tree` print from `stat` and `ls`; `rg` is served as `grep -r` is.
+### 6. `stat`, `file` and `tree` print from `stat`, `ls` and the bytes; `rg` is the library's own search.
 
-`stat -c` with `%n %s %F`; `file` prints `directory`, `empty` or `ASCII text`/`data` from the first bytes; `tree -L -a -d`. `rg` maps to the host's served `grep -r` and hands back to the library otherwise.
+`stat -c` with `%n %N %s %F %%`, and a short default form of the name, size and kind; a time, owner or mode sequence is refused, since none is carried. `file` names `directory`, `empty`, `ASCII text`, `Unicode text, UTF-8 text` or `data` from the bytes, `-b`, `--mime-type`. `tree -L -a -d -I -P --noreport`. Decided 2026-12-09: `rg` is a library program with ripgrep's flags and its non-terminal output grammar (no heading, no line numbers unless `-n`, `PATH:` when more than one file can be searched), over the same matcher as the library's `grep`, not mapped to the host's served `grep -r`: the served form prints GNU's grammar, and mapping one into the other is a later cost question. It skips hidden names and reads no ignore file.
 
 ### 7. `ls -l` prints every column the `ls` verb returns.
 
-The `List` reply's `Entry` gains the size, `updated_at`, `owner_id` and `version` the verb's rows already carry, in the machine, the WebAssembly wire, the native binding and the vfs host's `_list`. The columns are placed where the executable-bit draft's decision 4 puts them once that draft is reviewed; until then, the roadmap's order `kind size_bytes updated_at owner_id version name`. `ls -l` still asks one `List` per directory and nothing per row.
+Not in this landing (2026-12-09): a later landing builds the long format together with the mode column.
 
 ## Tests
 
-- A recorded corpus case for each form whose output is a function of the script (`timeout 5 true`, `env X=1 printenv X`, `xargs`, `stat -c %n`, `file`, `tree`, `rg`); `date`, `sleep`, `hostname`, `uname` and `ls -l` are pinned by Rust tests over the reference host's fixed values, since the corpus forbids them.
-- A Python test that `whoami` prints the admitted principal and that no value names the server's user, host name or clock beyond `time`.
-- A counted test that `ls -l` asks one `List` per directory.
+- `crates/vfs-shell/tests/rest_programs.rs` over the reference host: `rg` (expected text from ripgrep's documented non-terminal output, since ripgrep is not in the recorder's image), `date`, `sleep`, `timeout`, `whoami`, `hostname`, `uname`, and the forms of `xargs`, `env`, `stat`, `file` and `tree` the corpus does not reach. `file` and `tree` are not in the image either.
+- Recorded cases: `programs/xargs/{batches-and-replacement, statuses, runs-programs-over-files}`, `programs/env/runs-a-command`, `programs/timeout/runs-a-command`, `programs/stat/format-name-size-kind`.
+- `tests/shell/test_host_values.py`: `whoami` prints the admitted principal, no value names the server, `sleep` waits on the host with no verb call, a wait past the deadline ends the line at the deadline with 124, and `timeout` bounds the wait it asks for; the host's `sleep` is replaced so no test waits.
+- `crates/vfs-shell/tests/measured_corpus.rs`: the weighted floor rises from 72 to 75; the line of `sleep` and `date` still names `docker`.
+- `crates/vfs-shell-wasm/tests/wire_roundtrip.rs`: the `Wait` request round-trips.
 
 ## Scope
 
-The crate's library, the `value` names of both hosts, the `List` wire in four places.
-
-## Not checked
-
-The cost of carrying four more columns per row in a listing of a directory of thousands of entries, against the line's memory budget.
-
-## Choices to confirm
-
-- The constants `hostname` and `uname` print (`vfs`, `Linux`).
-- The column order of `ls -l`, with the executable-bit draft.
+The crate's library (new files `programs/{rg,clock,identity,run,inspect}.rs`), `machine/children.rs`, the `Wait` request in the machine, the WebAssembly wire, the native binding and both hosts, and the `user` value on both hosts.
 
 ## One line
 
-The rest of the program table runs from values the vfs host gives, `sleep` never holds a worker, and `ls -l` prints every column the verb returns.
+The rest of the program table runs from values the vfs host gives, and `sleep` waits on the host, never in the machine, bounded by the line's deadline.
