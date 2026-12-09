@@ -575,6 +575,7 @@ pub fn declared(name: &str) -> Option<&'static Forms> {
         "mv" => &files::MV,
         "nl" => &pure::NL,
         "printenv" => &pure::PRINTENV,
+        "rg" => &rg::RG,
         "rm" => &files::RM,
         "sed" => &sed::SED,
         "seq" => &pure::SEQ,

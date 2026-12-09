@@ -101,7 +101,7 @@ Example:
 
 ### The library programs and the host verbs
 
-4. **Decided 2026-12-09: one manual for `grep`, and the forms only the vfs host serves are marked in it.** The library refuses `--include`, `--exclude` and `--files-from`; the vfs host serves them in one shape and hands every other form back to the library (`served.py:259` to `:353`, READ). `grep`'s manual lists the three as option lines whose text begins `on vfs, ` and holds this paragraph as its description, whose words are fixed here and checked against `_grep_form`, `_grep_pattern`, `glob_safe` and `case_folds_alike` at `0f5a92e2` (READ):
+4. **Decided 2026-12-09: one manual for `grep`, and the forms only the vfs host serves are marked in it.** The library refuses `--include`, `--exclude` and `--files-from`; the vfs host serves them in one shape and hands every other form back to the library (`served.py:259` to `:353`, READ). Amended 2026-12-09, as built: `grep`'s manual lists `--files-from` as an option line that points to the paragraph, leaves `--include` and `--exclude` in its `Not served` list, which is the library's table, and holds this paragraph as its description, whose words are fixed here and checked against `_grep_form`, `_grep_pattern`, `glob_safe` and `case_folds_alike` at `0f5a92e2` (READ):
 
 ```text
 On vfs, --include, --exclude and --files-from are served with -r or -R
@@ -149,7 +149,7 @@ other form of them is refused as an unrecognized option.
 
 ### The budget
 
-16. **Decided 2026-12-09: a manual is at most 2,048 bytes and 36 lines, and `help` alone at most 2,048 bytes.** At about four bytes a token, a manual costs an agent at most about 500 tokens, and `sort`'s, the example under decision 2, is about 1,500 bytes and 33 lines. `grep`, whose option list is long and whose paragraph is decision 4's, is the one entry allowed 3,072 bytes and 40 lines; test 6 names it. A manual that would pass the budget keeps every form its reader serves and declares, and is shortened in its prose.
+16. **Decided 2026-12-09: a manual is at most 2,048 bytes and 36 lines, and `help` alone at most 2,048 bytes.** At about four bytes a token, a manual costs an agent at most about 500 tokens, and `sort`'s, the example under decision 2, is about 1,500 bytes and 33 lines. `grep`, whose option list is long and whose paragraph is decision 4's, and `rg`, whose option list is as long, are the two entries allowed 3,072 bytes and 42 lines; test 6 names them. Amended 2026-12-09: both keep their exit status line, which a caller branches on, and drop their example to fit. A manual that would pass the budget keeps every form its reader serves and declares, and is shortened in its prose.
 
 ## The build in three parts
 

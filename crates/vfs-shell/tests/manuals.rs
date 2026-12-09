@@ -651,8 +651,8 @@ fn every_manual_keeps_the_layout_and_the_budget() {
             assert!(next >= at, "{name}: {part} out of order in {found:?}");
             at = next;
         }
-        let (bytes, count) = if name == "grep" {
-            (3072, 40)
+        let (bytes, count) = if name == "grep" || name == "rg" {
+            (3072, 42)
         } else {
             (2048, 36)
         };

@@ -86,6 +86,8 @@ Options:
 Not served: --perl-regexp, --binary-files, --devices, --directories, --exclude,
   --exclude-from, --exclude-dir, --group-separator, --include, --no-ignore-case,
   --initial-tab, --label, --no-group-separator, --null, --null-data.
+
+Exit status: 0 a line matched; 1 no line matched; 2 an error.
 ",
     },
     Manual {
@@ -125,6 +127,8 @@ Options:
 
 Not served: -P, -r, -f, -U, -z, -0, -p, --pcre2, --replace, --file, --multiline,
   --null, --pretty, --json, --type-list, --search-zip.
+
+Exit status: 0 a line matched; 1 no line matched; 2 an error.
 ",
     },
     Manual {

@@ -37,7 +37,7 @@ pub const STUB: &str = "";
 
 /// The names of programs being added to the library, whose entries are written before they
 /// are; each is held like any other once it is a name of the library.
-pub const PENDING: &[&str] = &["rg", "xargs"];
+pub const PENDING: &[&str] = &[];
 
 /// Which heading of `help`'s listing a group's names fall under.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
