@@ -637,3 +637,67 @@ fn a_program_writing_into_a_pipe_hands_control_back_within_its_slice() {
         Status::Ended(Fatal::Cancelled, _)
     ));
 }
+
+#[test]
+fn every_library_program_hands_control_back_within_its_slice() {
+    let host = world();
+    let limits = Limits {
+        slice: 100,
+        ..Limits::default()
+    };
+    let mut in_one_step = Vec::new();
+    for program in [
+        "cat",
+        "tr 0 1",
+        "sort",
+        "grep 0",
+        "sed s/0/1/",
+        "head -c 7000000",
+        "tail -c 1",
+    ] {
+        let line = format!("printf %08000000d 0 | {program}");
+        let mut machine = Machine::new(&line, config(&host, limits)).unwrap();
+        let mut steps = 0;
+        loop {
+            let step = machine.step(Vec::new());
+            steps += 1;
+            assert!(step.requests.is_empty(), "{line} asked the host");
+            if !matches!(step.status, Status::Running) {
+                assert_eq!(step.status, Status::Done(0), "{line}");
+                break;
+            }
+            assert!(steps < 100_000, "{line} never ended");
+        }
+        if steps <= 1 {
+            in_one_step.push(program);
+        }
+    }
+    assert!(in_one_step.is_empty(), "ran in one step: {in_one_step:?}");
+}
+
+#[test]
+fn a_lastpipe_stage_that_stops_reading_ends_its_writer() {
+    for (line, stdout) in [
+        (
+            "shopt -s lastpipe; seq 1 200000 | head -1; echo ${PIPESTATUS[@]}",
+            "1\n141 0\n",
+        ),
+        (
+            "shopt -s lastpipe; seq 1 200000 | true; echo ${PIPESTATUS[@]}",
+            "141 0\n",
+        ),
+        (
+            "shopt -s lastpipe; seq 1 200000 | while read l; do :; done; echo ${PIPESTATUS[@]}",
+            "0 0\n",
+        ),
+        (
+            "shopt -s lastpipe; seq 1 200000 | { read a; x=$a; }; echo ${PIPESTATUS[@]} $x",
+            "141 0 1\n",
+        ),
+    ] {
+        let outcome = run(line, Limits::default(), |_| {});
+        assert_eq!(outcome.ended, None, "{line}");
+        assert_eq!(String::from_utf8(outcome.stdout).unwrap(), stdout, "{line}");
+        assert_eq!(outcome.status, 0, "{line}");
+    }
+}
