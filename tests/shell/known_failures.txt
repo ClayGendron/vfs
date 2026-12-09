@@ -1,7 +1,6 @@
 # Every corpus case that does not yet pass. The corpus test fails when an unlisted case fails
 # and when a listed case passes; `scripts/shell_score.sh --write` rewrites this file.
 arithmetic/obsolete-bracket-form
-arrays/associative-empty-key
 arrays/octal-looking-subscripts
 brace-expansion/brace-expansion-in-declare-argument
 brace-expansion/dollar-before-brace-list

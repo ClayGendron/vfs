@@ -1395,6 +1395,14 @@ async fn perform_assignment(
             match &assignment.index {
                 Some(sub) => {
                     let index = subscript(ctx, sh, &name, sub).await?;
+                    if matches!(&index, Index::Key(key) if key.is_empty()) {
+                        let (start, end) = (sub.span.start as usize, sub.span.end as usize);
+                        let written = sh.source.get(start..end).unwrap_or_default().to_owned();
+                        let line = sh.lineno;
+                        let text = format!("bash: line {line}: {name}[{written}]: bad array subscript\n");
+                        sh.error_text(&text).await?;
+                        return Err(Flow::Discard(1));
+                    }
                     assign_element(sh, &name, index, value, assignment.append).await
                 }
                 None => {
