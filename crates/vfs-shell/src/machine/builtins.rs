@@ -1952,16 +1952,41 @@ async fn type_builtin(sh: &mut Shell, args: &[String]) -> Status {
     let mut quiet = false;
     let mut path_forced = false;
     let mut names = Vec::new();
-    for arg in args {
-        match arg.as_str() {
-            "-t" => (terse, quiet) = (true, false),
-            "-a" => all = true,
-            "-p" => (terse, quiet) = (false, true),
-            "-P" => (terse, quiet, path_forced) = (false, true, true),
-            "-f" => {}
-            other => names.push(other.to_owned()),
+    // Options come first and a cluster is read flag by flag; `-type`, `-path`, `-all` are bash's.
+    let mut rest = args.iter();
+    for arg in rest.by_ref() {
+        let letters = match arg.as_str() {
+            "--" => "",
+            "-type" => "t",
+            "-path" => "p",
+            "-all" => "a",
+            word => match word.strip_prefix('-').filter(|l| !l.is_empty()) {
+                Some(letters) => letters,
+                None => {
+                    names.push(word.to_owned());
+                    break;
+                }
+            },
+        };
+        if letters.is_empty() {
+            break;
+        }
+        for letter in letters.chars() {
+            match letter {
+                't' => (terse, quiet) = (true, false),
+                'a' => all = true,
+                'p' => (terse, quiet) = (false, true),
+                'P' => (terse, quiet, path_forced) = (false, true, true),
+                'f' => {}
+                other => {
+                    err(sh, "type", &format!("-{other}: invalid option")).await?;
+                    err_usage(sh, "type", "type [-afptP] name [name ...]").await?;
+                    return Ok(2);
+                }
+            }
         }
     }
+    names.extend(rest.cloned());
     let mut status = 0;
     for name in names {
         let mut found = false;

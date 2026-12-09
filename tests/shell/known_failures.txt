@@ -95,9 +95,7 @@ process-substitution/output-process-substitution-as-function-argument
 process-substitution/output-process-substitution-with-wait
 process-substitution/output-process-substitution-writes-a-file
 programs/grep/include-glob-with-recursive
-programs/head/long-option-lines
 programs/sort/quiet-check-with-capital-c
-programs/tail/long-option-lines
 programs/tr/repeat-construct-in-set2
 programs/tr/truncate-set1-with-t
 programs/wc/directory-operand-is-an-error

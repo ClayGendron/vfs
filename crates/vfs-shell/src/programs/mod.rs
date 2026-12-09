@@ -300,23 +300,209 @@ impl Prog<'_> {
     }
 }
 
-/// Split options from operands, GNU style: options may follow operands until `--`.
-pub fn split_args(args: &[String]) -> (Vec<String>, Vec<String>) {
-    let mut options = Vec::new();
-    let mut operands = Vec::new();
-    let mut done = false;
-    for arg in args {
-        if done {
-            operands.push(arg.clone());
-        } else if arg == "--" {
-            done = true;
-        } else if arg.starts_with('-') && arg.len() > 1 {
-            options.push(arg.clone());
-        } else {
-            operands.push(arg.clone());
+// ---------------------------------------------------------------------------
+// Options
+// ---------------------------------------------------------------------------
+
+/// A long option: its name, the short letter it stands for (none when this library does not
+/// serve it), whether it takes a value, and whether that value may only follow an `=`.
+/// Listed in GNU's order, which its messages follow.
+pub struct Long {
+    pub name: &'static str,
+    pub letter: Option<char>,
+    pub takes: bool,
+    pub optional: bool,
+}
+
+pub const fn long(name: &'static str, letter: char, takes: bool) -> Long {
+    Long {
+        name,
+        letter: Some(letter),
+        takes,
+        optional: false,
+    }
+}
+
+/// A long option whose value is optional and given only as `--name=VALUE`.
+pub const fn optional(name: &'static str, letter: char) -> Long {
+    Long {
+        name,
+        letter: Some(letter),
+        takes: true,
+        optional: true,
+    }
+}
+
+pub const fn unserved(name: &'static str) -> Long {
+    Long {
+        name,
+        letter: None,
+        takes: false,
+        optional: false,
+    }
+}
+
+/// What a program takes: short flags, short options with a value, long names, the short forms
+/// GNU's program knows that this one does not serve, and the status of a misuse.
+pub struct Forms {
+    pub flags: &'static str,
+    pub valued: &'static str,
+    pub long: &'static [Long],
+    pub unserved: &'static str,
+    /// `seq` reads `-1` as a number, not an option.
+    pub numbers: bool,
+    /// Options end at the first operand, as GNU's `+` optstring ends them.
+    pub stops: bool,
+    /// Short options whose value is optional and only ever attached, as `sed -i[SUFFIX]`.
+    pub attached: &'static str,
+    pub status: i32,
+}
+
+pub enum Misuse {
+    Invalid(char),
+    /// A message GNU follows with its `Try` line.
+    Usage(String),
+    Unserved(String),
+}
+
+impl Misuse {
+    /// The line GNU's program prints for this misuse, less its name.
+    pub fn text(&self) -> String {
+        match self {
+            Misuse::Invalid(letter) => format!("invalid option -- '{letter}'"),
+            Misuse::Usage(message) => message.clone(),
+            Misuse::Unserved(form) => format!("option '{form}' is not supported"),
         }
     }
-    (options, operands)
+}
+
+pub type Parsed = (Vec<(char, String)>, Vec<String>);
+
+/// Read `args` as GNU's getopt_long reads them: clustered flags, a value attached or in the
+/// next word, `--` ending options, and a long option by any unique prefix.
+pub fn getopt(args: &[String], forms: &Forms) -> Result<Parsed, Misuse> {
+    let mut options = Vec::new();
+    let mut operands = Vec::new();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if arg == "--" {
+            operands.extend(rest.by_ref().cloned());
+            break;
+        }
+        if let Some(text) = arg.strip_prefix("--") {
+            let (name, inline) = match text.split_once('=') {
+                Some((name, value)) => (name, Some(value.to_owned())),
+                None => (text, None),
+            };
+            let option = resolve(arg, name, forms.long)?;
+            // A later `--help` and `--version` for every program are answered here.
+            let Some(letter) = option.letter else {
+                let given = inline.map(|value| format!("={value}")).unwrap_or_default();
+                return Err(Misuse::Unserved(format!("--{}{given}", option.name)));
+            };
+            let value = match (option.takes, inline) {
+                (false, None) => String::new(),
+                (false, Some(_)) => {
+                    return Err(Misuse::Usage(format!(
+                        "option '--{}' doesn't allow an argument",
+                        option.name
+                    )));
+                }
+                (true, Some(value)) => value,
+                (true, None) if option.optional => String::new(),
+                (true, None) => rest.next().cloned().ok_or_else(|| {
+                    Misuse::Usage(format!("option '--{}' requires an argument", option.name))
+                })?,
+            };
+            options.push((letter, value));
+            continue;
+        }
+        let numeric = forms.numbers
+            && arg
+                .chars()
+                .nth(1)
+                .is_some_and(|c| c.is_ascii_digit() || c == '.');
+        let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty() && !numeric) else {
+            operands.push(arg.clone());
+            if forms.stops {
+                operands.extend(rest.by_ref().cloned());
+                break;
+            }
+            continue;
+        };
+        for (at, letter) in cluster.char_indices() {
+            if forms.unserved.contains(letter) {
+                return Err(Misuse::Unserved(format!("-{letter}")));
+            }
+            let attached = cluster.get(at.saturating_add(letter.len_utf8())..);
+            if forms.attached.contains(letter) {
+                options.push((letter, attached.unwrap_or_default().to_owned()));
+                break;
+            }
+            if forms.valued.contains(letter) {
+                let value = match attached.filter(|text| !text.is_empty()) {
+                    Some(text) => text.to_owned(),
+                    None => rest.next().cloned().ok_or_else(|| {
+                        Misuse::Usage(format!("option requires an argument -- '{letter}'"))
+                    })?,
+                };
+                options.push((letter, value));
+                break;
+            }
+            if !forms.flags.contains(letter) {
+                return Err(Misuse::Invalid(letter));
+            }
+            options.push((letter, String::new()));
+        }
+    }
+    Ok((options, operands))
+}
+
+/// The long option `name` names exactly or by a unique prefix, as getopt_long resolves it: a
+/// prefix of names that stand for one served option is no ambiguity, and GNU's list of
+/// possibilities leaves out a name that stands for the same option as the first.
+pub fn resolve<'f>(arg: &str, name: &str, table: &'f [Long]) -> Result<&'f Long, Misuse> {
+    if let Some(exact) = table.iter().find(|option| option.name == name) {
+        return Ok(exact);
+    }
+    let candidates: Vec<&Long> = table
+        .iter()
+        .filter(|option| option.name.starts_with(name))
+        .collect();
+    let Some((first, others)) = candidates.split_first() else {
+        return Err(Misuse::Usage(format!("unrecognized option '{arg}'")));
+    };
+    let differing: Vec<&&Long> = others.iter().filter(|o| !same(first, o)).collect();
+    if differing.is_empty() {
+        return Ok(first);
+    }
+    let names: Vec<String> = std::iter::once(first)
+        .chain(differing)
+        .map(|o| format!("'--{}'", o.name))
+        .collect();
+    Err(Misuse::Usage(format!(
+        "option '{arg}' is ambiguous; possibilities: {}",
+        names.join(" ")
+    )))
+}
+
+/// Print a misuse as GNU's program prints it, and its status.
+pub async fn misuse(prog: &mut Prog<'_>, forms: &Forms, misuse: Misuse) -> Result<i32, Flow> {
+    match misuse {
+        Misuse::Unserved(_) => {
+            prog.err(&misuse.text()).await?;
+            Ok(forms.status)
+        }
+        _ => usage(prog, &misuse.text(), forms.status).await,
+    }
+}
+
+/// `name: message`, then GNU's pointer to `--help`, and `status`.
+pub async fn usage(prog: &mut Prog<'_>, message: &str, status: i32) -> Result<i32, Flow> {
+    prog.err(message).await?;
+    let hint = format!("Try '{} --help' for more information.\n", prog.name);
+    prog.sh.error_text(&hint).await?;
+    Ok(status)
 }
 
 /// The text a GNU tool prints for a host error on a path.
@@ -397,4 +583,12 @@ async fn sed_input(prog: &mut Prog<'_>, name: &str) -> Result<Result<Vec<u8>, St
         Some((crate::machine::EntryKind::Directory, _, _)) => Err("Is a directory".to_owned()),
         _ => prog.file(name).await?.map_err(|e| describe(e).to_owned()),
     })
+}
+
+/// Two long options getopt_long takes for one: the same served letter and the same value rule.
+fn same(one: &Long, other: &Long) -> bool {
+    one.letter.is_some()
+        && one.letter == other.letter
+        && one.takes == other.takes
+        && one.optional == other.optional
 }

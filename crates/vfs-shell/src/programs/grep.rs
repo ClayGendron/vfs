@@ -1,7 +1,7 @@
 //! GNU `grep`: basic, extended or fixed patterns over files, standard input
 //! or, with `-r`, directory trees walked through the machine's requests.
 
-use super::{Prog, describe};
+use super::{Forms, Misuse, Prog, describe, getopt, long, optional, unserved};
 use crate::machine::files::list_all;
 use crate::machine::regex::{Regex, Spent, bre_to_ere};
 use crate::machine::{EntryKind, Flow};
@@ -48,145 +48,149 @@ fn escape_fixed(text: &str) -> String {
     out
 }
 
+/// How GNU's grep is called, printed before the `Try` line of a misuse.
+const SYNOPSIS: &str = "Usage: grep [OPTION]... PATTERNS [FILE]...\n";
+
+/// `-I`, `-a`, `-U`, `--color` and `--line-buffered` are taken and change nothing here.
+/// `--files-from`, which GNU's grep has not, reads as `P` and is answered in words.
+const GREP: Forms = Forms {
+    flags: "0123456789EFGiyvclLnorRwxqshHbIaU",
+    valued: "efmABC",
+    long: &[
+        long("basic-regexp", 'G', false),
+        long("extended-regexp", 'E', false),
+        long("fixed-regexp", 'F', false),
+        long("fixed-strings", 'F', false),
+        unserved("perl-regexp"),
+        long("after-context", 'A', true),
+        long("before-context", 'B', true),
+        unserved("binary-files"),
+        long("byte-offset", 'b', false),
+        long("context", 'C', true),
+        optional("color", 'K'),
+        optional("colour", 'K'),
+        long("count", 'c', false),
+        unserved("devices"),
+        unserved("directories"),
+        long("dereference-recursive", 'R', false),
+        unserved("exclude"),
+        unserved("exclude-from"),
+        unserved("exclude-dir"),
+        long("file", 'f', true),
+        long("files-with-matches", 'l', false),
+        long("files-without-match", 'L', false),
+        unserved("group-separator"),
+        unserved("help"),
+        unserved("include"),
+        long("ignore-case", 'i', false),
+        unserved("no-ignore-case"),
+        unserved("initial-tab"),
+        unserved("label"),
+        long("line-buffered", 'J', false),
+        long("line-number", 'n', false),
+        long("line-regexp", 'x', false),
+        long("max-count", 'm', true),
+        long("no-filename", 'h', false),
+        unserved("no-group-separator"),
+        long("no-messages", 's', false),
+        unserved("null"),
+        unserved("null-data"),
+        long("only-matching", 'o', false),
+        long("quiet", 'q', false),
+        long("recursive", 'r', false),
+        long("regexp", 'e', true),
+        long("invert-match", 'v', false),
+        long("silent", 'q', false),
+        long("text", 'a', false),
+        long("binary", 'U', false),
+        unserved("version"),
+        long("with-filename", 'H', false),
+        long("word-regexp", 'w', false),
+        optional("files-from", 'P'),
+    ],
+    unserved: "",
+    numbers: false,
+    stops: false,
+    attached: "",
+    status: 2,
+};
+
 pub async fn grep(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
     let mut options = Options::default();
     let mut patterns: Vec<String> = Vec::new();
     let mut pattern_given = false;
-    let mut operands = Vec::new();
-    let mut index = 0usize;
-    let mut done = false;
-    while let Some(arg) = args.get(index) {
-        index = index.saturating_add(1);
-        if done || !arg.starts_with('-') || arg == "-" {
-            operands.push(arg.clone());
+    let (parsed, mut operands) = match getopt(args, &GREP) {
+        Ok(parsed) => parsed,
+        Err(error) => return grep_misuse(prog, error).await,
+    };
+    // Adjacent digits are one context count, as GNU's `-NUM`.
+    let mut context: Option<String> = None;
+    for (flag, value) in parsed {
+        if flag.is_ascii_digit() {
+            let mut digits = context.take().unwrap_or_default();
+            digits.push(flag);
+            let n: usize = digits.parse().unwrap_or(usize::MAX);
+            (options.after, options.before) = (n, n);
+            context = Some(digits);
             continue;
         }
-        if arg == "--" {
-            done = true;
-            continue;
-        }
-        if let Some(long) = arg.strip_prefix("--") {
-            let (name, value) = match long.split_once('=') {
-                Some((n, v)) => (n, Some(v.to_owned())),
-                None => (long, None),
-            };
-            match name {
-                "extended-regexp" => options.extended = true,
-                "fixed-strings" => options.fixed = true,
-                "basic-regexp" => options.extended = false,
-                "ignore-case" => options.ignore_case = true,
-                "invert-match" => options.invert = true,
-                "count" => options.count = true,
-                "files-with-matches" => options.files_with = true,
-                "files-without-match" => options.files_without = true,
-                "line-number" => options.number = true,
-                "only-matching" => options.only = true,
-                "recursive" | "dereference-recursive" => options.recursive = true,
-                "word-regexp" => options.word = true,
-                "line-regexp" => options.line = true,
-                "quiet" | "silent" => options.quiet = true,
-                "no-messages" => options.silent = true,
-                "with-filename" => options.with_name = Some(true),
-                "no-filename" => options.with_name = Some(false),
-                "regexp" => {
-                    patterns.extend(value.unwrap_or_default().split('\n').map(str::to_owned));
+        context = None;
+        match flag {
+            'E' => options.extended = true,
+            'F' => options.fixed = true,
+            'G' => options.extended = false,
+            'i' | 'y' => options.ignore_case = true,
+            'v' => options.invert = true,
+            'c' => options.count = true,
+            'l' => options.files_with = true,
+            'L' => options.files_without = true,
+            'n' => options.number = true,
+            'o' => options.only = true,
+            'r' | 'R' => options.recursive = true,
+            'w' => options.word = true,
+            'x' => options.line = true,
+            'q' => options.quiet = true,
+            's' => options.silent = true,
+            'h' => options.with_name = Some(false),
+            'H' => options.with_name = Some(true),
+            'b' => options.byte_offset = true,
+            'e' => {
+                patterns.extend(value.split('\n').map(str::to_owned));
+                pattern_given = true;
+            }
+            'f' => match prog.file(&value).await? {
+                Ok(bytes) => {
+                    let text = String::from_utf8_lossy(&bytes).into_owned();
+                    patterns.extend(text.lines().map(str::to_owned));
                     pattern_given = true;
                 }
-                "max-count" => options.max = value.and_then(|v| v.parse().ok()),
-                "color" | "colour" | "line-buffered" => {}
-                // Only a host's indexed grep reads a list of paths; this one says which forms do.
-                "files-from" => {
-                    prog.err(FILES_FROM_UNSERVED).await?;
+                Err(error) => {
+                    prog.err(&format!("{}: {}", value, describe(error))).await?;
                     return Ok(2);
                 }
-                _ => {
-                    prog.err(&format!("unrecognized option '{arg}'")).await?;
-                    prog.sh.error_text("Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.\n").await?;
-                    return Ok(2);
+            },
+            'm' => options.max = value.parse().ok(),
+            'A' | 'B' | 'C' => {
+                let n: usize = value.parse().unwrap_or(0);
+                if flag != 'B' {
+                    options.after = n;
+                }
+                if flag != 'A' {
+                    options.before = n;
                 }
             }
-            continue;
-        }
-        let flags = arg.get(1..).unwrap_or_default();
-        for (at, flag) in flags.char_indices() {
-            let rest = flags
-                .get(at.saturating_add(1)..)
-                .unwrap_or_default()
-                .to_owned();
-            let mut value = || {
-                if rest.is_empty() {
-                    let v = args.get(index).cloned();
-                    index = index.saturating_add(1);
-                    v
-                } else {
-                    Some(rest.clone())
-                }
-            };
-            match flag {
-                'E' => options.extended = true,
-                'F' => options.fixed = true,
-                'G' => options.extended = false,
-                'i' | 'y' => options.ignore_case = true,
-                'v' => options.invert = true,
-                'c' => options.count = true,
-                'l' => options.files_with = true,
-                'L' => options.files_without = true,
-                'n' => options.number = true,
-                'o' => options.only = true,
-                'r' | 'R' => options.recursive = true,
-                'w' => options.word = true,
-                'x' => options.line = true,
-                'q' => options.quiet = true,
-                's' => options.silent = true,
-                'h' => options.with_name = Some(false),
-                'H' => options.with_name = Some(true),
-                'b' => options.byte_offset = true,
-                'I' | 'a' | 'U' => {}
-                'e' => {
-                    patterns.extend(value().unwrap_or_default().split('\n').map(str::to_owned));
-                    pattern_given = true;
-                    break;
-                }
-                'f' => {
-                    let file = value().unwrap_or_default();
-                    match prog.file(&file).await? {
-                        Ok(bytes) => {
-                            let text = String::from_utf8_lossy(&bytes).into_owned();
-                            patterns.extend(text.lines().map(str::to_owned));
-                        }
-                        Err(error) => {
-                            prog.err(&format!("{}: {}", file, describe(error))).await?;
-                            return Ok(2);
-                        }
-                    }
-                    pattern_given = true;
-                    break;
-                }
-                'm' => {
-                    options.max = value().and_then(|v| v.parse().ok());
-                    break;
-                }
-                'A' | 'B' | 'C' => {
-                    let n: usize = value().and_then(|v| v.parse().ok()).unwrap_or(0);
-                    if flag != 'B' {
-                        options.after = n;
-                    }
-                    if flag != 'A' {
-                        options.before = n;
-                    }
-                    break;
-                }
-                other => {
-                    prog.err(&format!("invalid option -- '{other}'")).await?;
-                    prog.sh.error_text("Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.\n").await?;
-                    return Ok(2);
-                }
+            // Only a host's indexed grep reads a list of paths; this one says which forms do.
+            'P' => {
+                prog.err(FILES_FROM_UNSERVED).await?;
+                return Ok(2);
             }
+            _ => {}
         }
     }
     if !pattern_given {
         if operands.is_empty() {
-            prog.sh.error_text("Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.\n").await?;
+            let hint = format!("{SYNOPSIS}Try 'grep --help' for more information.\n");
+            prog.sh.error_text(&hint).await?;
             return Ok(2);
         }
         let first = operands.remove(0);
@@ -522,4 +526,14 @@ fn search(regex: &Regex, options: &Options, bytes: &[u8], name: &str, show_name:
         output: out,
         spent,
     }
+}
+
+/// Print a misuse as GNU's grep prints it: its line, its synopsis and the `Try` line, status 2.
+async fn grep_misuse(prog: &mut Prog<'_>, error: Misuse) -> Result<i32, Flow> {
+    prog.err(&error.text()).await?;
+    if !matches!(error, Misuse::Unserved(_)) {
+        let hint = format!("{SYNOPSIS}Try 'grep --help' for more information.\n");
+        prog.sh.error_text(&hint).await?;
+    }
+    Ok(GREP.status)
 }
