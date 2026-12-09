@@ -1439,6 +1439,7 @@ pub async fn assign_array(
     }
     let is_assoc = sh.vars.get(name).is_some_and(Var::is_assoc);
     if is_assoc {
+        let assoc_attrs = sh.vars.get(name).map_or(0, |v| v.attrs);
         let mut map = match (append, sh.vars.get(name).and_then(|v| v.value.clone())) {
             (true, Some(Value::Assoc(map))) => map,
             _ => AssocMap::new(),
@@ -1449,6 +1450,7 @@ pub async fn assign_array(
                 Some(key) => {
                     let key = expand_single(ctx, sh, key, Mode::Single).await?;
                     let value = expand_single(ctx, sh, &element.value, Mode::Assignment).await?;
+                    let value = case_attr(assoc_attrs, value);
                     let value = if element.append {
                         format!("{}{}", map.get(&key).cloned().unwrap_or_default(), value)
                     } else {
@@ -1460,7 +1462,7 @@ pub async fn assign_array(
                     for field in expand_fields(ctx, sh, &element.value).await? {
                         match pending_key.take() {
                             None => pending_key = Some(field),
-                            Some(key) => map.insert(key, field),
+                            Some(key) => map.insert(key, case_attr(assoc_attrs, field)),
                         }
                     }
                 }
@@ -1478,7 +1480,8 @@ pub async fn assign_array(
         _ => BTreeMap::new(),
     };
     let mut next = map.keys().next_back().map_or(0, |k| k.saturating_add(1));
-    let integer = sh.vars.get(name).is_some_and(|v| v.has(vars::INTEGER));
+    let attrs = sh.vars.get(name).map_or(0, |v| v.attrs);
+    let mut bound: Vec<(i64, String, bool)> = Vec::new();
     for element in elements {
         match &element.key {
             Some(key) => {
@@ -1487,31 +1490,64 @@ pub async fn assign_array(
                 if index < 0 {
                     index = next.saturating_add(index);
                 }
-                let mut value = expand_single(ctx, sh, &element.value, Mode::Assignment).await?;
-                if integer {
-                    value = eval_arith(ctx, sh, &value).await?.to_string();
-                }
-                if element.append {
-                    value = format!("{}{}", map.get(&index).cloned().unwrap_or_default(), value);
-                }
-                map.insert(index, value);
+                let value = expand_single(ctx, sh, &element.value, Mode::Assignment).await?;
+                bound.push((index, value, element.append));
                 next = index.saturating_add(1);
             }
             None => {
                 for field in expand_fields(ctx, sh, &element.value).await? {
-                    let value = if integer {
-                        eval_arith(ctx, sh, &field).await?.to_string()
-                    } else {
-                        field
-                    };
-                    map.insert(next, value);
+                    bound.push((next, field, false));
                     next = next.saturating_add(1);
                 }
             }
         }
     }
+    if attrs & vars::INTEGER != 0 {
+        return bind_integers(ctx, sh, name, map, bound).await;
+    }
+    for (index, value, append) in bound {
+        let mut value = case_attr(attrs, value);
+        if append {
+            value = format!("{}{}", map.get(&index).cloned().unwrap_or_default(), value);
+        }
+        map.insert(index, value);
+    }
     set_value(sh, name, Value::Indexed(map))?;
     Ok(())
+}
+
+/// An integer array's elements, each evaluated once those before it are in place,
+/// so `(1+1 'a[0]+10')` sees its own first element.
+async fn bind_integers(
+    ctx: &Ctx<'_>,
+    sh: &mut Shell,
+    name: &str,
+    map: BTreeMap<i64, String>,
+    bound: Vec<(i64, String, bool)>,
+) -> Result<(), Flow> {
+    let original = sh.vars.get_mut(name).and_then(|var| var.value.replace(Value::Indexed(map)));
+    let mut result = Ok(());
+    for (index, text, append) in bound {
+        let computed = match eval_arith(ctx, sh, &text).await {
+            Ok(computed) => computed,
+            Err(flow) => {
+                result = Err(flow);
+                break;
+            }
+        };
+        if let Some(Value::Indexed(live)) = sh.vars.get_mut(name).and_then(|var| var.value.as_mut())
+        {
+            let value = integer_element(live.get(&index), computed, append);
+            live.insert(index, value);
+        }
+    }
+    let live = sh.vars.get_mut(name).and_then(|var| {
+        let live = var.value.take();
+        var.value = original;
+        live
+    });
+    result?;
+    set_value(sh, name, live.unwrap_or(Value::Indexed(BTreeMap::new())))
 }
 
 async fn readonly_error(sh: &mut Shell, name: &str) -> Result<bool, Flow> {
@@ -1595,20 +1631,7 @@ pub async fn assign_scalar(
     } else if append {
         value = format!("{}{}", sh.get_var(&name).unwrap_or_default(), value);
     }
-    if attrs & vars::LOWER != 0 {
-        value = value.to_lowercase();
-    } else if attrs & vars::UPPER != 0 {
-        value = value.to_uppercase();
-    } else if attrs & vars::CAPITALIZE != 0 {
-        let mut chars = value.chars();
-        value = match chars.next() {
-            Some(first) => first
-                .to_uppercase()
-                .chain(chars.flat_map(char::to_lowercase))
-                .collect(),
-            None => String::new(),
-        };
-    }
+    value = case_attr(attrs, value);
     let existing = sh.vars.get(&name).and_then(|v| v.value.clone());
     match existing {
         Some(Value::Indexed(mut map)) => {
@@ -1629,6 +1652,36 @@ pub async fn assign_scalar(
     Ok(())
 }
 
+/// A value as the `-l`, `-u` and `-c` attributes keep it.
+fn case_attr(attrs: u16, value: String) -> String {
+    if attrs & vars::LOWER != 0 {
+        value.to_lowercase()
+    } else if attrs & vars::UPPER != 0 {
+        value.to_uppercase()
+    } else if attrs & vars::CAPITALIZE != 0 {
+        let mut chars = value.chars();
+        match chars.next() {
+            Some(first) => first
+                .to_uppercase()
+                .chain(chars.flat_map(char::to_lowercase))
+                .collect(),
+            None => String::new(),
+        }
+    } else {
+        value
+    }
+}
+
+/// An integer element's new text: its value, added to the current one for `+=`.
+fn integer_element(current: Option<&String>, computed: i64, append: bool) -> String {
+    let base = if append {
+        current.and_then(|text| text.parse::<i64>().ok()).unwrap_or(0)
+    } else {
+        0
+    };
+    base.wrapping_add(computed).to_string()
+}
+
 pub async fn assign_element(
     sh: &mut Shell,
     name: &str,
@@ -1642,9 +1695,11 @@ pub async fn assign_element(
     let attrs = sh.vars.get(name).map_or(0, |v| v.attrs);
     let existing = sh.vars.get(name).and_then(|v| v.value.clone());
     let mut value = value;
-    if attrs & vars::INTEGER != 0 {
-        value = match super::arith::evaluate(sh, &value) {
-            Ok(v) => v.to_string(),
+    let integer = attrs & vars::INTEGER != 0;
+    let mut computed = 0;
+    if integer {
+        computed = match super::arith::evaluate(sh, &value) {
+            Ok(v) => v,
             Err(super::arith::ArithFailure::Error(message)) => {
                 sh.error_text(&format!("bash: line {}: {}\n", sh.lineno, message))
                     .await?;
@@ -1657,15 +1712,14 @@ pub async fn assign_element(
             }
             Err(super::arith::ArithFailure::Flow(flow)) => return Err(flow),
         };
+        value = computed.to_string();
     }
-    if attrs & vars::LOWER != 0 {
-        value = value.to_lowercase();
-    } else if attrs & vars::UPPER != 0 {
-        value = value.to_uppercase();
-    }
+    value = case_attr(attrs, value);
     match (existing, index) {
         (Some(Value::Assoc(mut map)), Index::Key(key)) => {
-            let value = if append {
+            let value = if integer {
+                integer_element(map.get(&key), computed, append)
+            } else if append {
                 format!("{}{}", map.get(&key).cloned().unwrap_or_default(), value)
             } else {
                 value
@@ -1694,7 +1748,9 @@ pub async fn assign_element(
             } else {
                 n
             };
-            let value = if append {
+            let value = if integer {
+                integer_element(map.get(&key), computed, append)
+            } else if append {
                 format!("{}{}", map.get(&key).cloned().unwrap_or_default(), value)
             } else {
                 value

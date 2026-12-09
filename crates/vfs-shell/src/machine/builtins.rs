@@ -1432,16 +1432,6 @@ async fn declare(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: Vec<Expanded>)
             {
                 var.value = Some(Value::Indexed(BTreeMap::from([(0, text)])));
             }
-            if (set_attrs & vars::LOWER != 0 || set_attrs & vars::UPPER != 0)
-                && let Some(Value::Scalar(text)) = &var.value
-            {
-                let changed = if set_attrs & vars::LOWER != 0 {
-                    text.to_lowercase()
-                } else {
-                    text.to_uppercase()
-                };
-                var.value = Some(Value::Scalar(changed));
-            }
         }
         match value {
             Some(Pending::Scalar(text, append, index)) => {
