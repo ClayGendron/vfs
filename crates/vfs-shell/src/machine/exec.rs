@@ -511,32 +511,22 @@ async fn run_stages(ctx: &Ctx<'_>, sh: &mut Shell, pipeline: &Pipeline) -> Statu
             sh.fds.insert(0, Fd::PipeIn(input));
             sh.stage_input = true;
         }
-        let (results, done) = {
-            let mut main = Some(exec_command(ctx, sh, &stage.command));
-            let mut joined = join_all(tasks);
-            let mut done: Option<Status> = None;
-            let mut finished: Option<Vec<Status>> = None;
+        let mut joined = join_all(tasks);
+        let mut finished: Option<Vec<Status>> = None;
+        let done = {
+            let mut main = exec_command(ctx, sh, &stage.command);
             std::future::poll_fn(|cx| {
-                if let Some(task) = main.as_mut()
-                    && let Poll::Ready(result) = task.as_mut().poll(cx)
-                {
-                    done = Some(result);
-                    main = None;
-                }
                 if finished.is_none()
                     && let Poll::Ready(results) = Pin::new(&mut joined).poll(cx)
                 {
                     finished = Some(results);
                 }
-                if main.is_none() && finished.is_some() {
-                    Poll::Ready(())
-                } else {
-                    Poll::Pending
-                }
+                main.as_mut().poll(cx)
             })
-            .await;
-            (finished.unwrap_or_default(), done)
+            .await
         };
+        // The read end is dropped as the last stage ends, so a writer with more to write ends
+        // with 141, as when the last stage is a child shell.
         match saved {
             Some(fd) => {
                 sh.fds.insert(0, fd);
@@ -545,7 +535,11 @@ async fn run_stages(ctx: &Ctx<'_>, sh: &mut Shell, pipeline: &Pipeline) -> Statu
                 sh.fds.remove(&0);
             }
         }
-        lastpipe_status = done;
+        let results = match finished {
+            Some(results) => results,
+            None => joined.await,
+        };
+        lastpipe_status = Some(done);
         return finish_pipeline(sh, results, lastpipe_status);
     }
     let results = join_all(tasks).await;

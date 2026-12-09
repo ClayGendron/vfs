@@ -1094,12 +1094,21 @@ where
                     None => Vec::new(),
                 };
                 let ampersand = sh.options.shopt("patsub_replacement");
+                let nocase = sh.options.shopt("nocasematch");
                 let empty_pattern = pattern.parts.is_empty();
                 Ok(map_got(sh, got, quoted, |text| {
                     if empty_pattern && matches!(which, ReplaceKind::First | ReplaceKind::All) {
                         return text.to_owned();
                     }
-                    replace(text, &compiled, *which, &replacement, ampersand, &mut 0)
+                    replace(
+                        text,
+                        &compiled,
+                        *which,
+                        &replacement,
+                        ampersand,
+                        nocase,
+                        &mut 0,
+                    )
                 }))
             }
             ParamOp::Case {
@@ -1417,11 +1426,15 @@ fn replace(
     which: ReplaceKind,
     replacement: &[PatChar],
     ampersand: bool,
+    nocase: bool,
     steps: &mut u64,
 ) -> String {
     let chars: Vec<char> = text.chars().collect();
     let len = chars.len();
-    let options = MatchOptions::default();
+    let options = MatchOptions {
+        nocase,
+        ..MatchOptions::default()
+    };
     let render = |matched: &[char]| -> String {
         let mut out = String::new();
         let mut index = 0;
@@ -1445,7 +1458,7 @@ fn replace(
         out
     };
     match which {
-        ReplaceKind::Prefix => match pattern.cut(&chars, true, true, false, steps) {
+        ReplaceKind::Prefix => match pattern.cut(&chars, true, true, nocase, steps) {
             Some(cut) => {
                 let mut out = render(chars.get(..cut).unwrap_or_default());
                 out.extend(chars.get(cut..).unwrap_or_default());
@@ -1453,7 +1466,7 @@ fn replace(
             }
             None => text.to_owned(),
         },
-        ReplaceKind::Suffix => match pattern.cut(&chars, false, true, false, steps) {
+        ReplaceKind::Suffix => match pattern.cut(&chars, false, true, nocase, steps) {
             Some(cut) => {
                 let from = len.saturating_sub(cut);
                 let mut out: String = chars.get(..from).unwrap_or_default().iter().collect();
@@ -1471,7 +1484,7 @@ fn replace(
             let mut out = String::new();
             let mut start = 0;
             while start <= len {
-                let Some((from, end)) = pattern.find(&chars, start, false, steps) else {
+                let Some((from, end)) = pattern.find(&chars, start, nocase, steps) else {
                     break;
                 };
                 out.extend(chars.get(start..from).unwrap_or_default());
@@ -2121,7 +2134,10 @@ mod tests {
         for (name, source, which) in forms {
             let pattern = compiled(source);
             let counts = doubled(a_run, |text, steps| {
-                assert_eq!(replace(text, &pattern, which, &dash, false, steps), text);
+                assert_eq!(
+                    replace(text, &pattern, which, &dash, false, false, steps),
+                    text
+                );
             });
             assert_linear(name, counts);
         }
@@ -2134,7 +2150,7 @@ mod tests {
         let counts = doubled(
             |n| "ab".repeat(n),
             |text, steps| {
-                let out = replace(text, &pattern, ReplaceKind::All, &dash, false, steps);
+                let out = replace(text, &pattern, ReplaceKind::All, &dash, false, false, steps);
                 assert_eq!(out, text.replace('b', "-"));
             },
         );

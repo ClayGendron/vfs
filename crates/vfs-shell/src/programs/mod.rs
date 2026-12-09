@@ -132,7 +132,9 @@ impl Prog<'_> {
         if bytes.is_empty() {
             return Ok(());
         }
-        write_or_die(self.sh, 1, bytes).await.map(|_| ())
+        write_or_die(self.sh, 1, bytes).await?;
+        io::checkpoint(&self.sh.hub).await?;
+        Ok(())
     }
 
     /// Write `name: message` and a newline to standard error.
@@ -171,8 +173,16 @@ impl Prog<'_> {
         )
     }
 
-    /// The next chunk of standard input, or `None` at its end.
+    /// The next chunk of standard input, or `None` at its end; each chunk ticks the slice.
     pub async fn stdin_chunk(&mut self) -> Result<Option<Vec<u8>>, Flow> {
+        let chunk = self.next_stdin_chunk().await?;
+        if chunk.is_some() {
+            io::checkpoint(&self.sh.hub).await?;
+        }
+        Ok(chunk)
+    }
+
+    async fn next_stdin_chunk(&mut self) -> Result<Option<Vec<u8>>, Flow> {
         let Some(source) = self.sh.fds.get(&0).cloned() else {
             return Ok(None);
         };

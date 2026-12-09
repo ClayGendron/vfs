@@ -1,6 +1,6 @@
 # Every library program returns to its slice
 
-A draft, written on 2026-12-04 from the code review of the standing program table (`context/reviews/2026-12-04-the-shell-runs-the-standing-program-table-code-review.md`, H2). It is not reviewed, and nothing is built.
+A spec written on 2026-12-04 from the code review of the standing program table (`context/reviews/2026-12-04-the-shell-runs-the-standing-program-table-code-review.md`, H2). Built on 2026-12-09: `Prog::out` checkpoints after each write and `Prog::stdin_chunk` after each chunk it returns, in `crates/vfs-shell/src/programs/mod.rs`. The law `every_library_program_hands_control_back_within_its_slice` in `crates/vfs-shell/tests/laws.rs` drives 8,000,000 bytes from `printf` into `cat`, `tr`, `sort`, `grep`, `sed`, `head` and `tail` with a slice of 100 and asserts more than one step for each; before the change all seven ran in one step. Run: `cargo test --release -p vfs-shell -p vfs-shell-wasm`, the corpus and `known_failures.txt` unchanged.
 
 ## The outcome wanted
 
@@ -36,9 +36,11 @@ No program of the shell's library runs more than a bounded amount of work betwee
 
 `crates/vfs-shell/src/programs/mod.rs` (`Prog::out`, `Prog::stdin_chunk`), and the laws.
 
-## Not checked
+## Checked
 
-Whether a checkpoint per chunk changes the request keys a line asks; it should not, since a checkpoint asks nothing.
+A checkpoint per chunk changes no request key a line asks: `two_runs_of_one_line_ask_equal_key_lists` and `the_order_replies_arrive_in_changes_nothing` pass unchanged, and the corpus passes with `known_failures.txt` unchanged.
+
+Decided 2026-12-09: the law moves 8 MB, not 3 MB. A pipe chunk is 64 KiB, so 3 MB is about 90 checkpoints, under a slice of 100.
 
 ## One line
 

@@ -37,6 +37,20 @@ fn run(source: &str, limits: Limits, setup: impl Fn(&mut MemoryHost)) -> Outcome
     host.run(source, config)
 }
 
+// A debug build's frames carry 50 nested shell functions, and the regex walk's `SEARCH_DEPTH`
+// of 4,000 frames, past the default 2 MiB stack.
+const STACK: usize = 16 * 1024 * 1024;
+
+/// Run `body` on a thread of `STACK` bytes, so a debug build passes as a release build does.
+fn on_a_named_stack(body: fn()) {
+    std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(body)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 const LINE: &str = "for f in *.txt; do wc -l < \"$f\"; done | sort -n; cat a.txt | head -2 | tr a-z A-Z; \
     while read -r w; do echo \"[$w]\"; done < b.txt; x=$(grep -c a a.txt); echo $x > out.txt; cat out.txt";
 
@@ -218,6 +232,10 @@ fn a_spent_verb_budget_ends_every_job_of_the_line() {
 
 #[test]
 fn the_function_budget_admits_its_count_and_refuses_one_more() {
+    on_a_named_stack(the_function_budget_admits_its_count);
+}
+
+fn the_function_budget_admits_its_count() {
     let limits = Limits {
         function_depth: 50,
         ..Limits::default()
@@ -290,6 +308,10 @@ fn a_width_or_precision_past_the_formatters_limit_is_written_not_a_panic() {
 
 #[test]
 fn a_regex_search_that_spends_its_budget_fails_and_never_answers_no_match() {
+    on_a_named_stack(a_regex_search_that_spends_its_budget);
+}
+
+fn a_regex_search_that_spends_its_budget() {
     // Past the program limit an expression is walked, and the walk can spend its budget.
     let line = "x=$(printf 'a%.0s' {1..5000}); [[ $x =~ ((a{255}){255}){2} ]]; echo $?; echo $x > big; grep -cE '((a{255}){255}){2}' big; echo $?";
     let outcome = run(line, Limits::default(), |_| {});
@@ -636,4 +658,68 @@ fn a_program_writing_into_a_pipe_hands_control_back_within_its_slice() {
         machine.step(Vec::new()).status,
         Status::Ended(Fatal::Cancelled, _)
     ));
+}
+
+#[test]
+fn every_library_program_hands_control_back_within_its_slice() {
+    let host = world();
+    let limits = Limits {
+        slice: 100,
+        ..Limits::default()
+    };
+    let mut in_one_step = Vec::new();
+    for program in [
+        "cat",
+        "tr 0 1",
+        "sort",
+        "grep 0",
+        "sed s/0/1/",
+        "head -c 7000000",
+        "tail -c 1",
+    ] {
+        let line = format!("printf %08000000d 0 | {program}");
+        let mut machine = Machine::new(&line, config(&host, limits)).unwrap();
+        let mut steps = 0;
+        loop {
+            let step = machine.step(Vec::new());
+            steps += 1;
+            assert!(step.requests.is_empty(), "{line} asked the host");
+            if !matches!(step.status, Status::Running) {
+                assert_eq!(step.status, Status::Done(0), "{line}");
+                break;
+            }
+            assert!(steps < 100_000, "{line} never ended");
+        }
+        if steps <= 1 {
+            in_one_step.push(program);
+        }
+    }
+    assert!(in_one_step.is_empty(), "ran in one step: {in_one_step:?}");
+}
+
+#[test]
+fn a_lastpipe_stage_that_stops_reading_ends_its_writer() {
+    for (line, stdout) in [
+        (
+            "shopt -s lastpipe; seq 1 200000 | head -1; echo ${PIPESTATUS[@]}",
+            "1\n141 0\n",
+        ),
+        (
+            "shopt -s lastpipe; seq 1 200000 | true; echo ${PIPESTATUS[@]}",
+            "141 0\n",
+        ),
+        (
+            "shopt -s lastpipe; seq 1 200000 | while read l; do :; done; echo ${PIPESTATUS[@]}",
+            "0 0\n",
+        ),
+        (
+            "shopt -s lastpipe; seq 1 200000 | { read a; x=$a; }; echo ${PIPESTATUS[@]} $x",
+            "141 0 1\n",
+        ),
+    ] {
+        let outcome = run(line, Limits::default(), |_| {});
+        assert_eq!(outcome.ended, None, "{line}");
+        assert_eq!(String::from_utf8(outcome.stdout).unwrap(), stdout, "{line}");
+        assert_eq!(outcome.status, 0, "{line}");
+    }
 }
