@@ -22,7 +22,8 @@ Options:
   -d, --date=STRING          print the time STRING names, not now
   -I[FMT], --iso-8601[=FMT]  print in ISO 8601; FMT is date, the default,
                              hours, minutes, seconds or ns
-  -R, --rfc-email            print as Tue, 14 Nov 2023 22:13:20 +0000
+  -R, --rfc-email, --rfc-2822, --rfc-822
+                             print as Tue, 14 Nov 2023 22:13:20 +0000
   -u, --utc, --universal, --uct
                              accepted and has no effect
       --help                 print this manual and exit
@@ -30,7 +31,8 @@ Options:
 
   Any option not listed here is refused.
 
-Not served: -f, -r, -s, --file, --reference, --set.
+Not served: -f, -r, -s, --debug, --file, --reference, --resolution, --rfc-3339,
+  --set.
 
 Exit status: 0 done; 1 an invalid date, or a misuse.
 
