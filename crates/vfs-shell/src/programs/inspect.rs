@@ -36,9 +36,9 @@ const USAGE: i32 = 1;
 // stat
 // ---------------------------------------------------------------------------
 
-const STAT: Forms = Forms {
+pub(super) const STAT: Forms = Forms {
     flags: "L",
-    valued: "c\u{1}",
+    valued: "c",
     long: &[
         long("format", 'c', true),
         long("printf", '\u{1}', true),
@@ -46,8 +46,6 @@ const STAT: Forms = Forms {
         unserved("file-system"),
         unserved("terse"),
         unserved("cached"),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "ft",
     numbers: false,
@@ -172,8 +170,8 @@ fn unescape(text: &str) -> String {
 
 const MIME_TYPE: char = '\u{1}';
 
-const FILE: Forms = Forms {
-    flags: "b\u{1}",
+pub(super) const FILE: Forms = Forms {
+    flags: "b",
     valued: "",
     long: &[
         long("brief", 'b', false),
@@ -182,8 +180,6 @@ const FILE: Forms = Forms {
         unserved("mime-encoding"),
         unserved("files-from"),
         unserved("separator"),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "ifFzZLhkr0NnpsCcmeEdlPS",
     numbers: false,
@@ -272,16 +268,14 @@ fn describe_bytes(bytes: &[u8], mime: bool) -> String {
 
 const NO_REPORT: char = '\u{1}';
 
-const TREE: Forms = Forms {
-    flags: "ad\u{1}",
+pub(super) const TREE: Forms = Forms {
+    flags: "ad",
     valued: "LIP",
     long: &[
         long("noreport", NO_REPORT, false),
         unserved("dirsfirst"),
         unserved("filelimit"),
         unserved("du"),
-        unserved("help"),
-        unserved("version"),
     ],
     unserved: "lfxRiqNQpugshDFvtcUrSnCAXJHTo",
     numbers: false,

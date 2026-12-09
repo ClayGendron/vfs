@@ -345,6 +345,8 @@ impl Prog<'_> {
 
 /// A long option: its name, the short letter it stands for (none when this library does not
 /// serve it), whether it takes a value, and whether that value may only follow an `=`.
+/// A served long option with no short form stands for a letter below a space, which no
+/// caller types and which `flags` and `valued` never hold.
 /// Listed in GNU's order, which its messages follow.
 pub struct Long {
     pub name: &'static str,
@@ -541,13 +543,13 @@ pub fn resolve<'f>(arg: &str, name: &str, table: &'f [Long]) -> Result<&'f Long,
 pub static ANSWERED: [Long; 2] = [
     Long {
         name: "help",
-        letter: Some('\u{0}'),
+        letter: Some('\u{f8fe}'),
         takes: false,
         optional: false,
     },
     Long {
         name: "version",
-        letter: Some('\u{1}'),
+        letter: Some('\u{f8ff}'),
         takes: false,
         optional: false,
     },
@@ -564,8 +566,10 @@ pub fn declared(name: &str) -> Option<&'static Forms> {
         "cut" => &text::CUT,
         "dirname" => &pure::DIRNAME,
         "env" => &pure::ENV,
+        "file" => &inspect::FILE,
         "grep" => &grep::GREP,
         "head" => &text::HEAD,
+        "hostname" => &identity::HOSTNAME,
         "ls" => &files::LS,
         "mkdir" => &files::MKDIR,
         "mv" => &files::MV,
@@ -575,22 +579,35 @@ pub fn declared(name: &str) -> Option<&'static Forms> {
         "sed" => &sed::SED,
         "seq" => &pure::SEQ,
         "sort" => &text::SORT,
+        "stat" => &inspect::STAT,
         "tail" => &text::TAIL,
         "tee" => &text::TEE,
         "touch" => &files::TOUCH,
         "tr" => &text::TR,
+        "tree" => &inspect::TREE,
+        "uname" => &identity::UNAME,
         "uniq" => &text::UNIQ,
         "wc" => &text::WC,
         "which" => &pure::WHICH,
+        "whoami" => &identity::WHOAMI,
         _ => return None,
     })
 }
+
+/// The programs that read their own words, not through a table: each answers `--help` and
+/// `--version` given whole as its first word, as GNU's do.
+const READS_OWN: &[&str] = &["date", "sleep", "timeout", "xargs"];
 
 /// Answer `--help` or `--version` where the program's reader meets it, before the program
 /// reads an operand: its manual or the shell's version on standard output, and status 0.
 async fn answered(prog: &mut Prog<'_>, args: &[String]) -> Result<Option<i32>, Flow> {
     let Some(forms) = declared(&prog.name) else {
-        return Ok(None);
+        let asked = match args.first().map(String::as_str) {
+            Some("--help") if READS_OWN.contains(&prog.name.as_str()) => Misuse::Help,
+            Some("--version") if READS_OWN.contains(&prog.name.as_str()) => Misuse::Version,
+            _ => return Ok(None),
+        };
+        return Ok(Some(answer(prog, &asked).await?));
     };
     match getopt(args, forms) {
         Err(asked @ (Misuse::Help | Misuse::Version)) => Ok(Some(answer(prog, &asked).await?)),

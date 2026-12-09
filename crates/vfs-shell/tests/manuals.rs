@@ -621,7 +621,7 @@ fn every_manual_keeps_the_layout_and_the_budget() {
     for (group, entry) in written() {
         let name = entry.name;
         let mut host = world();
-        let printed = run_on(&mut host, &format!("help {name}"), true);
+        let printed = run_on(&mut host, &format!("help '{name}'"), true);
         let text = String::from_utf8(printed.stdout).unwrap();
         assert_eq!(text, entry.text, "{name}: help prints the entry");
         shaped(name, &text);

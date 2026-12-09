@@ -37,10 +37,7 @@ pub const STUB: &str = "";
 
 /// The names of programs being added to the library, whose entries are written before they
 /// are; each is held like any other once it is a name of the library.
-pub const PENDING: &[&str] = &[
-    "date", "file", "hostname", "rg", "sleep", "stat", "timeout", "tree", "uname", "whoami",
-    "xargs",
-];
+pub const PENDING: &[&str] = &["rg", "xargs"];
 
 /// Which heading of `help`'s listing a group's names fall under.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -209,7 +206,8 @@ pub enum Reads {
 
 /// Which of `--help` and `--version` `name` reads.
 pub fn reads(name: &str) -> Reads {
-    if is_keyword(name) || crate::syntax::REFUSED.iter().any(|(word, _)| *word == name) {
+    let keyword = is_keyword(name) || names_of(Kind::Keywords).any(|word| word == name);
+    if keyword || crate::syntax::REFUSED.iter().any(|(word, _)| *word == name) {
         return Reads::Neither;
     }
     if !is_builtin(name) {
