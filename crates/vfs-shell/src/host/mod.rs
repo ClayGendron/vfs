@@ -4,4 +4,4 @@
 
 mod memory;
 
-pub use memory::{MemoryHost, Outcome};
+pub use memory::{FIXED_TIME, MemoryHost, Outcome, USER};

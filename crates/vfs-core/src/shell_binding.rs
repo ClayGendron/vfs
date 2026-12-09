@@ -781,6 +781,10 @@ fn encode_request<'py>(
             args.set_item("name", name)?;
             "value"
         }
+        Request::Wait { millis } => {
+            args.set_item("millis", millis)?;
+            "wait"
+        }
         Request::Start {
             name,
             args: words,

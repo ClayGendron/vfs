@@ -84,11 +84,29 @@ Every command word this page lists is a builtin of the shell. A builtin is a com
 - `which grep` prints nothing and exits 1, since no file holds `grep`.
 - `builtin grep` runs `grep`, even past a function named `grep`.
 
-These builtins run inside the shell and print what GNU coreutils, grep, sed and findutils print: `basename`, `cat`, `chmod`, `cp`, `cut`, `dirname`, `env`, `find`, `grep`, `head`, `ls`, `mkdir`, `mv`, `nl`, `printenv`, `rm`, `sed`, `seq`, `sort`, `tail`, `tee`, `touch`, `tr`, `uniq`, `wc` and `which`.
+These builtins run inside the shell and print what GNU coreutils, grep, sed and findutils print: `basename`, `cat`, `chmod`, `cp`, `cut`, `date`, `dirname`, `env`, `file`, `find`, `grep`, `head`, `hostname`, `ls`, `mkdir`, `mv`, `nl`, `printenv`, `rm`, `sed`, `seq`, `sleep`, `sort`, `stat`, `tail`, `tee`, `timeout`, `touch`, `tr`, `tree`, `uname`, `uniq`, `wc`, `which`, `whoami` and `xargs`. `rg` prints what ripgrep prints when its output is not a terminal.
 
-A form GNU's program knows and the shell does not serve prints `option '-X' is not supported` and exits 1 (2 for `printenv` and `which`, 125 for `env`). A long option may be shortened to any unique prefix, as with GNU. `seq` takes decimal integers that fit 64 bits, and says so for any other number, an infinity included. `env` with no argument prints what `printenv` prints and runs no command.
+A form GNU's program knows and the shell does not serve prints `option '-X' is not supported` and exits 1 (2 for `printenv` and `which`, 125 for `env`). A long option may be shortened to any unique prefix, as with GNU. `seq` takes decimal integers that fit 64 bits, and says so for any other number, an infinity included. `env` with no argument prints what `printenv` prints; `env NAME=VALUE... COMMAND` runs the command with those variables exported to it alone.
 
 `ls -l` prints each entry's kind, `file` or `directory`, in a column of nine characters, then its name. It asks what a plain `ls` asks: one `stat` and one `ls`, never one call per entry. It prints no mode, size, owner or time yet. `ls -F` and `ls --classify` mark a directory with `/` and a file with the executable bit with `*`, as GNU does; `ls -p` marks only directories.
+
+### `rg`
+
+`rg` runs the same search as the shell's own `grep`, and prints in ripgrep's grammar for output that is not a terminal: `PATH:TEXT`, with `LINE:` after the path under `-n`, a context line with `-` for `:`, and `--` between groups that do not touch. `--heading` prints each path once above its lines. With no path, `rg` searches its standard input when that input is piped or redirected, and the working directory otherwise, naming files without `./`. It walks directories in name order and skips names beginning with `.` unless `--hidden`. It reads no `.gitignore`. It serves `-n -N -i -S -s -F -w -x -v -l -c -o -q -m -A -B -C -e -g/--glob -t/--type -T -d/--max-depth --files --heading --no-heading -H -I`; `-g '!GLOB'` excludes, and `{a,b}` alternates. `-P`, `--replace`, `-f`, `-U`, `--json` print `flag -P is not supported`, status 2. A file holding a NUL byte is skipped while walking. A file named by its path is reported as `binary file matches`. Status is 0 for a match, 1 for none, 2 for an error.
+
+### Time, waits and names
+
+`date` reads the clock of vfs, never the clock of the machine the line runs on. It serves `+FORMAT`, `-u`, `-d STRING` (`@SECONDS`, `YYYY-MM-DD [HH:MM[:SS]]`, `now`, `yesterday`, `tomorrow`, `N days ago` and the like), `-I[date|hours|minutes|seconds|ns]` and `-R`. Every time is UTC. `-r FILE` and `-s` are not supported.
+
+`sleep N` asks vfs to wait. The shell holds no worker while it waits. A wait that would run past the line's deadline ends there, and the line ends with status 124 and a `timeout` error. `timeout N COMMAND` bounds what the command waits: a `sleep` inside it stops at `N` seconds, and `timeout` exits 124. A command's verb calls are bounded by the line's deadline, not by `N`. `timeout` exits 125 for its own misuse and 127 when the command is not found.
+
+`whoami` prints the principal the line runs as. `hostname` prints `vfs`. `uname` prints `vfs` for the kernel name and the operating system, `wasm32` for the machine, and the shell's version for the release. None names the server.
+
+### `xargs`, `stat`, `file` and `tree`
+
+`xargs` splits its input into arguments and runs one command for each batch. The command is a builtin or a program, never a function, and its arguments are never read as shell text. It serves `-n`, `-I`, `-0`, `-d`, `-r`, `-t` and `-P`. `-P` is accepted and the commands run one at a time. Each command reads empty input. The status is 123 when a command failed, 124 when one exited 255, and 127 when the command is not found. `xargs` reads all of its input before it runs the first command.
+
+`stat -c` serves `%n`, `%N`, `%s`, `%F` and `%%`. The kind and the size come from vfs. A time, an owner or a mode is not carried, so `%y` and the other sequences are refused. `file` names a directory, an empty file, ASCII or UTF-8 text, or `data`. `tree` draws directories in name order, with `-a`, `-d`, `-L`, `-I`, `-P` and `--noreport`.
 
 ### `chmod` and `test -x`
 

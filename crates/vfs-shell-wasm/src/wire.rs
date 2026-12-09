@@ -359,6 +359,9 @@ pub fn encode_request(key: &RequestKey, request: &Request) -> String {
             "{{\"key\":{key},\"op\":\"value\",\"name\":{}}}",
             quote(name)
         ),
+        Request::Wait { millis } => {
+            format!("{{\"key\":{key},\"op\":\"wait\",\"millis\":{millis}}}")
+        }
         Request::Start {
             name,
             args,
@@ -645,6 +648,9 @@ pub fn decode_request(item: &Json) -> Option<(RequestKey, Request)> {
         },
         "value" => Request::Value {
             name: text("name")?,
+        },
+        "wait" => Request::Wait {
+            millis: item.u64_or("millis", 0),
         },
         "start" => Request::Start {
             name: text("name")?,

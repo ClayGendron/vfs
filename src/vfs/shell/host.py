@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import random
 import time
+from asyncio import sleep
 from collections.abc import Mapping
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
@@ -95,6 +96,9 @@ LOWERABLE: Final = BUDGETS - {"module_memory_bytes"}
 
 BUDGET_STATUS: Final = 137
 """The status of a line a budget ended, as the machine's own budgets end one."""
+
+DEADLINE_STATUS: Final = 124
+"""The status of a line its deadline ended, as the runtime ends one and as GNU ``timeout`` exits."""
 
 RAISED: Final = "a line may lower a budget, never raise it: "
 """How the refusal of a ``cli`` call that names a budget above its host's begins."""
@@ -235,7 +239,7 @@ async def run_line(
         printed = f"{SHELL_NAME}: line {line_number}: {message}\n"
         return Run(ops=LINE_OPS, errors=[fact], stdout="", stderr=printed, exit_code=2)
     verb_calls = limits.get("verb_calls", dict(extension().SHELL_BUDGETS)["verb_calls"])
-    host = _Host(fs, authority, verb_calls)
+    host = _Host(fs, authority, verb_calls, deadline=deadline)
     stdout = bytearray()
     stderr = bytearray()
     statuses: list[tuple[int, ...]] = []
@@ -257,6 +261,9 @@ async def run_line(
     except _BudgetSpentError:
         machine.cancel()
         state, status, reason = "ended", BUDGET_STATUS, f'Budget("verb_calls", {verb_calls})'
+    except _DeadlinePassedError:
+        machine.cancel()
+        state, status, reason = "ended", DEADLINE_STATUS, "Deadline"
     errors = list(host.evidence)
     if state == "ended":
         errors.append(_ended(reason or ""))
@@ -351,8 +358,11 @@ def _ended(reason: str) -> ResultError:
     return classified(ErrorKind.internal, detail=reason)
 
 
-_UNCOUNTED: Final = frozenset({"value", "feed"})
+_UNCOUNTED: Final = frozenset({"value", "feed", "wait"})
 """The requests the machine does not count as verb calls, so neither does the host."""
+
+_NO_DEADLINE: Final = Deadline.never()
+"""The deadline of a host built with none: its waits run their whole length."""
 
 
 class _Metered:
@@ -386,6 +396,10 @@ class _BudgetSpentError(Exception):
     """The line's verb calls, its programs' included, have reached its budget."""
 
 
+class _DeadlinePassedError(Exception):
+    """A wait of the line ran to its deadline: the line ends there, as the runtime ends a slice."""
+
+
 class _Reading(NamedTuple):
     """A program that asked for its standard input: the program, its start, and the bytes fed so far."""
 
@@ -397,9 +411,10 @@ class _Reading(NamedTuple):
 class _Host:
     """One line's answers: each request a public verb called as the line's authority."""
 
-    def __init__(self, fs: Router, authority: Authority, verb_calls: int) -> None:
+    def __init__(self, fs: Router, authority: Authority, verb_calls: int, *, deadline: Deadline = _NO_DEADLINE) -> None:
         self._fs = fs
         self._authority = authority
+        self._deadline = deadline
         self._verb_budget = verb_calls
         self._verb_calls = 0
         self._bodies: dict[_Seen, bytes] = {}
@@ -458,12 +473,25 @@ class _Host:
         if op == "list":
             return await self._list(args["path"])
         if op == "value":
-            return _value(args["name"])
+            return _value(args["name"], self._authority.actor.sub)
+        if op == "wait":
+            return await self._wait(args["millis"])
         if op == "start":
             return await self._start(args)
         if op == "feed":
             return await self._feed(args)
         return await self._mutate(op, args)
+
+    async def _wait(self, millis: int) -> tuple[str, object]:
+        """Wait ``millis`` on the event loop, holding no worker and no machine; a wait that reaches the
+        line's deadline stops there and ends the line, so no ``sleep`` outlives its call."""
+        seconds = millis / 1000
+        left = self._deadline.remaining()
+        if left is not None and left <= seconds:
+            await sleep(left)
+            raise _DeadlinePassedError
+        await sleep(seconds)
+        return "done", None
 
     async def _read(self, path: str, opened: str, offset: int, length: int) -> tuple[str, object]:
         """A slice of the body the open named ``opened`` saw. Its first read is a ``read`` of the
@@ -651,8 +679,11 @@ def _replies(ran: Ran) -> list[tuple[bytes, bytes, int | None]]:
     return replies
 
 
-def _value(name: str) -> tuple[str, object]:
-    """A value that is not a function of the line."""
+def _value(name: str, user: str = "") -> tuple[str, object]:
+    """A value that is not a function of the line: the clock, a random number, or ``user``, the
+    principal the line runs as. Nothing of the server itself (its user, its name) is a value."""
+    if name == "user":
+        return "text", user
     if name == "time":
         return "text", str(int(time.time()))
     if name == "random":

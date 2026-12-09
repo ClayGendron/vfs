@@ -34,13 +34,13 @@ const WIDEST: u64 = 2_147_483_647;
 
 /// A long option: its name, the short letter it stands for (none when this library does not
 /// serve it), and whether it takes a value. Listed in GNU's order, which its messages follow.
-struct Long {
+pub(super) struct Long {
     name: &'static str,
     letter: Option<char>,
     takes: bool,
 }
 
-const fn long(name: &'static str, letter: char, takes: bool) -> Long {
+pub(super) const fn long(name: &'static str, letter: char, takes: bool) -> Long {
     Long {
         name,
         letter: Some(letter),
@@ -48,7 +48,7 @@ const fn long(name: &'static str, letter: char, takes: bool) -> Long {
     }
 }
 
-const fn unserved(name: &'static str) -> Long {
+pub(super) const fn unserved(name: &'static str) -> Long {
     Long {
         name,
         letter: None,
@@ -58,26 +58,26 @@ const fn unserved(name: &'static str) -> Long {
 
 /// What a program takes: short flags, short options with a value, long names, the short forms
 /// GNU's program knows that this one does not serve, and the status of a misuse.
-struct Forms {
-    flags: &'static str,
-    valued: &'static str,
-    long: &'static [Long],
-    unserved: &'static str,
+pub(super) struct Forms {
+    pub(super) flags: &'static str,
+    pub(super) valued: &'static str,
+    pub(super) long: &'static [Long],
+    pub(super) unserved: &'static str,
     /// `seq` reads `-1` as a number, not an option.
-    numbers: bool,
-    status: i32,
+    pub(super) numbers: bool,
+    pub(super) status: i32,
 }
 
-enum Misuse {
+pub(super) enum Misuse {
     Invalid(char),
     /// A message GNU follows with its `Try` line.
     Usage(String),
     Unserved(String),
 }
 
-type Parsed = (Vec<(char, String)>, Vec<String>);
+pub(super) type Parsed = (Vec<(char, String)>, Vec<String>);
 
-fn getopt(args: &[String], forms: &Forms) -> Result<Parsed, Misuse> {
+pub(super) fn getopt(args: &[String], forms: &Forms) -> Result<Parsed, Misuse> {
     let mut options = Vec::new();
     let mut operands = Vec::new();
     let mut rest = args.iter();
@@ -167,7 +167,7 @@ fn resolve<'f>(arg: &str, name: &str, table: &'f [Long]) -> Result<&'f Long, Mis
 }
 
 /// Print a misuse as GNU's program prints it, and its status.
-async fn misuse(prog: &mut Prog<'_>, forms: &Forms, misuse: Misuse) -> Result<i32, Flow> {
+pub(super) async fn misuse(prog: &mut Prog<'_>, forms: &Forms, misuse: Misuse) -> Result<i32, Flow> {
     match misuse {
         Misuse::Invalid(letter) => {
             let message = format!("invalid option -- '{letter}'");
@@ -183,7 +183,7 @@ async fn misuse(prog: &mut Prog<'_>, forms: &Forms, misuse: Misuse) -> Result<i3
 }
 
 /// `name: message`, then GNU's pointer to `--help`, and `status`.
-async fn usage(prog: &mut Prog<'_>, message: &str, status: i32) -> Result<i32, Flow> {
+pub(super) async fn usage(prog: &mut Prog<'_>, message: &str, status: i32) -> Result<i32, Flow> {
     prog.err(message).await?;
     let hint = format!("Try '{} --help' for more information.\n", prog.name);
     prog.sh.error_text(&hint).await?;

@@ -63,6 +63,7 @@ fn every_request_reads_back_as_itself() {
         Request::Value {
             name: "time".to_owned(),
         },
+        Request::Wait { millis: 2_500 },
         Request::Start {
             name: "search".to_owned(),
             args: vec!["x y".to_owned(), String::new()],
