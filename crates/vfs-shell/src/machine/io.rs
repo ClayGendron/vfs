@@ -63,6 +63,11 @@ pub struct Hub {
     pub pipe_peak: usize,
     #[cfg(test)]
     pub pipe_blocked: bool,
+    /// Milliseconds the line has asked its host to wait, all `Wait`s together.
+    pub waited: u64,
+    /// The `waited` count each open `timeout` ends at, innermost last, and whether a wait
+    /// has reached it.
+    pub bounds: Vec<(u64, bool)>,
 }
 
 pub type HubRef = Rc<RefCell<Hub>>;
@@ -100,6 +105,8 @@ impl Hub {
             pipe_peak: 0,
             #[cfg(test)]
             pipe_blocked: false,
+            waited: 0,
+            bounds: Vec::new(),
         }
     }
 
@@ -187,7 +194,10 @@ impl Future for HostCall {
             return Poll::Ready(Err(fatal));
         }
         if let Some(request) = this.request.take() {
-            if !matches!(request, Request::Value { .. } | Request::Feed { .. }) {
+            if !matches!(
+                request,
+                Request::Value { .. } | Request::Wait { .. } | Request::Feed { .. }
+            ) {
                 if hub.verb_calls >= hub.verb_limit {
                     let spent = Fatal::Budget("verb_calls", hub.verb_limit);
                     hub.fatal = Some(spent.clone());

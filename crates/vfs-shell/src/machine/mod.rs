@@ -7,6 +7,7 @@
 mod arith;
 mod builtins;
 pub(crate) use builtins::read_answer;
+pub(crate) mod children;
 mod deparse;
 pub(crate) mod exec;
 mod expand;
@@ -55,7 +56,7 @@ pub struct Limits {
     /// Bytes the line may write to its standard output and error, together.
     pub output_bytes: u64,
     /// Requests the line may send that its host may answer with a call of a verb: every
-    /// request but a `Value` and a `Feed`, which the host answers without one.
+    /// request but a `Value`, a `Wait` and a `Feed`, which the host answers without one.
     pub verb_calls: u64,
 }
 
@@ -219,9 +220,16 @@ pub enum Request {
         path: String,
         executable: bool,
     },
-    /// A value that is not a function of the line: `time` (seconds since the epoch) or `random`.
+    /// A value that is not a function of the line: `time` (seconds since the epoch), `random`,
+    /// `user` (the principal the line runs as), or the host's own `hostname` and `system` name.
     Value {
         name: String,
+    },
+    /// Answer `Done` once `millis` have passed on the host's clock. The machine never waits
+    /// itself: a host waits without holding the machine, and answers at the line's deadline
+    /// when that comes first, which then ends the line.
+    Wait {
+        millis: u64,
     },
     /// Run the program `name`, which is no builtin, function or mounted library program. The host
     /// resolves it: its own program, the library's, a refusal, or not found. `piped` says the
