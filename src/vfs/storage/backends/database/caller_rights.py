@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from vfs.models import EntryRow
 from vfs.models.entry import CALLER_FIELDS
 from vfs.results import Rows
 from vfs.storage.backends.database.descent import reported_path
@@ -29,7 +30,6 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.authority import Authority
-    from vfs.models import EntryRow
     from vfs.ops import Rung
     from vfs.storage.backends.database.engine import EngineHost
     from vfs.storage.backends.database.rights import Resolution
@@ -58,7 +58,8 @@ def stamped(answer: A, view: Visibility) -> A:
     """*answer* with each row stamped, when *view* is a :class:`Stamping` view and *answer* holds rows."""
     if not isinstance(view, Stamping) or not isinstance(answer, Rows):
         return answer
-    return answer.model_copy(update={"rows": [view.stamp(row) for row in answer.rows]})
+    rows = [view.stamp(row) if isinstance(row, EntryRow) else row for row in answer.rows]
+    return answer.model_copy(update={"rows": rows})
 
 
 class Stamping(Visibility):
@@ -74,13 +75,9 @@ class Stamping(Visibility):
         return super().reads(mapping)
 
     def stamp(self, row: EntryRow) -> EntryRow:
-        """*row* with ``can_read`` and ``can_write`` set and named in its mask; a file never judged is left."""
-        rights = self._judged.get(row.path)
-        if rights is None:
-            if row.kind != "directory":
-                return row
-            rights = (True, False)
-        can_read, can_write = rights
+        """*row* with ``can_read`` and ``can_write`` set and named in its mask; a row never judged holds no ``w``."""
+        unjudged = (True, False) if row.kind == "directory" else (False, False)
+        can_read, can_write = self._judged.get(row.path, unjudged)
         update = {"can_read": can_read, "can_write": can_write, "populated": row.populated | CALLER_FIELDS}
         return row.model_copy(update=update)
 

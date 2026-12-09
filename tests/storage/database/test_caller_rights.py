@@ -76,6 +76,11 @@ async def _world(storage: DatabaseStorage) -> None:
     await _grant(storage, "/p/mine", "ann", "add")
     assert (await storage.write(entries=[Entry(path=Path("/p/mine"), content="x")], authority=ANN)).success
     await _revoke(storage, "/p/mine", "ann")
+    # A directory ann made under an add grant since revoked: the owner floor never opens a create.
+    await _grant(storage, "/p/d-own", "ann", "add")
+    made = await storage.write(entries=[Entry(path=Path("/p/d-own/kept"), content="x")], parents=True, authority=ANN)
+    assert made.success is True, made.errors
+    await _revoke(storage, "/p/d-own", "ann")
 
 
 async def _grant(storage: DatabaseStorage, path: str, principal: str, level: GrantLevel) -> None:
@@ -96,7 +101,7 @@ def _rights(result: Rows[EntryRow]) -> dict[str, tuple[bool | None, bool | None]
 def _expected() -> dict[str, tuple[bool, bool]]:
     files = {f"/p/f-{level}": FILE_RIGHTS[level] for level in LEVELS}
     directories = {f"/p/d-{level}": DIRECTORY_RIGHTS[level] for level in LEVELS}
-    return files | directories | {"/p/mine": (True, True)}
+    return files | directories | {"/p/mine": (True, True), "/p/d-own": (True, False)}
 
 
 # ---------------------------------------------------------------------------
@@ -207,6 +212,22 @@ async def test_a_directory_inside_an_unfinished_lowering_shows_no_w(env_var: str
         during = _rights(await storage.ls(path=Path("/q"), columns=CALLER, authority=ANN))
         assert during == {"/q/d": (True, False)}
         created = await storage.write(entries=[Entry(path=Path("/q/d/fresh"), content="y")], authority=ANN)
+        assert created.success is False
+
+
+@pytest.mark.parametrize("env_var", LEGS)
+async def test_a_road_directory_shows_no_w_and_a_create_beneath_it_is_refused(env_var: str | None) -> None:
+    async with _leg(env_var) as storage:
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        entries = [Entry(path=Path("/h/deep/under/row"), content="x")]
+        assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+        await _grant(storage, "/h/deep/under/row", "carol", "contribute")
+        carol = Authority.of(Principal("carol"))
+        assert _rights(await storage.stat(path=Path("/h/deep"), columns=CALLER, authority=carol)) == {
+            "/h/deep": (True, False)
+        }
+        assert _rights(await storage.ls(path=Path("/h"), columns=CALLER, authority=carol)) == {"/h/deep": (True, False)}
+        created = await storage.write(entries=[Entry(path=Path("/h/deep/fresh"), content="y")], authority=carol)
         assert created.success is False
 
 
