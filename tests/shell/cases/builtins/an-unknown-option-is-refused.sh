@@ -1,0 +1,20 @@
+# tier: language
+# world: none
+# stderr: exact
+pwd -Z; echo "pwd $?"
+pwd -LP; echo "pwd -LP $?"
+unset -Z; echo "unset $?"
+unset -fZ x; echo "unset -fZ $?"
+getopts -Z; echo "getopts $?"
+times -Z; echo "times $?"
+hash -Z; echo "hash $?"
+hash -dZ; echo "hash -dZ $?"
+wait -Z; echo "wait $?"
+wait -nZ; echo "wait -nZ $?"
+command -Z; echo "command $?"
+command -vZ cd; echo "command -vZ $?"
+builtin -Z; echo "builtin $?"
+mapfile -Z <<< hi; echo "mapfile $?"
+readarray -tZ <<< hi; echo "readarray $?"
+shopt -Z; echo "shopt $?"
+shopt -sZ nullglob; echo "shopt -sZ $?"
