@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::machine::regex::{Captures, Regex, bre_to_ere};
 
+use super::{Forms, getopt, long, optional};
+
 /// The files a run was given: each name maps to its bytes or the error text a read gave.
 type Files = BTreeMap<String, Result<Vec<u8>, String>>;
 
@@ -26,27 +28,37 @@ const SPACE_PER_INPUT: usize = 8;
 const EXTRA_CHARACTERS: &str = "extra characters after command";
 /// The status of a read error, which ends the run as GNU's does.
 const READ_ERROR: i32 = 4;
-/// The long options, for GNU's unambiguous-prefix matching.
-const LONG_OPTIONS: &[&str] = &[
-    "binary",
-    "debug",
-    "expression",
-    "file",
-    "follow-symlinks",
-    "help",
-    "in-place",
-    "line-length",
-    "null-data",
-    "posix",
-    "quiet",
-    "regexp-extended",
-    "sandbox",
-    "separate",
-    "silent",
-    "unbuffered",
-    "version",
-    "zero-terminated",
-];
+/// `sed`'s options in GNU's order. `-u`, `-b`, `--debug`, `--posix` and `--follow-symlinks`
+/// are taken and change nothing here; the long-only forms read as `D`, `P`, `X`, `S`, `H`, `V`.
+const SED: Forms = Forms {
+    flags: "nErszub",
+    valued: "efl",
+    long: &[
+        long("binary", 'b', false),
+        long("regexp-extended", 'r', false),
+        long("debug", 'D', false),
+        optional("in-place", 'i'),
+        long("expression", 'e', true),
+        long("file", 'f', true),
+        long("line-length", 'l', true),
+        long("null-data", 'z', false),
+        long("zero-terminated", 'z', false),
+        long("quiet", 'n', false),
+        long("posix", 'P', false),
+        long("silent", 'n', false),
+        long("sandbox", 'X', false),
+        long("separate", 's', false),
+        long("unbuffered", 'u', false),
+        long("version", 'V', false),
+        long("help", 'H', false),
+        long("follow-symlinks", 'S', false),
+    ],
+    unserved: "",
+    numbers: false,
+    stops: false,
+    attached: "i",
+    status: 1,
+};
 const USAGE: &str = "Usage: sed [OPTION]... {script-only-if-no-other-script} [input-file]...
 
   -n, --quiet, --silent
@@ -213,53 +225,37 @@ struct Options {
 }
 
 impl Options {
-    /// Parse the arguments the way GNU's getopt does: options may follow operands until `--`.
+    /// Parse the arguments through the library's getopt: options may follow operands until `--`.
     fn parse(args: &[String]) -> Result<Options, SedOutput> {
         let mut options = Options {
             line_width: LIST_WIDTH,
             ..Options::default()
         };
-        let mut rest = args.iter();
-        let mut operands_only = false;
-        while let Some(arg) = rest.next() {
-            if operands_only || arg == "-" || !arg.starts_with('-') {
-                options.operands.push(arg.clone());
-                continue;
-            }
-            if arg == "--" {
-                operands_only = true;
-                continue;
-            }
-            if let Some(long) = arg.strip_prefix("--") {
-                options.long(long, &mut rest)?;
-                continue;
-            }
-            let flags: Vec<char> = arg.chars().skip(1).collect();
-            for (at, flag) in flags.iter().enumerate() {
-                let tail: String = flags.iter().skip(at.saturating_add(1)).collect();
-                match flag {
-                    'n' => options.quiet = true,
-                    'E' | 'r' => options.extended = true,
-                    's' => options.separate = true,
-                    'z' => options.null_data = true,
-                    'u' | 'b' => {}
-                    'i' => {
-                        options.in_place = Some(tail);
-                        break;
-                    }
-                    'e' | 'f' | 'l' => {
-                        let value = if tail.is_empty() {
-                            rest.next().cloned().ok_or_else(|| {
-                                usage_error(&format!("option requires an argument -- '{flag}'"))
-                            })?
-                        } else {
-                            tail
-                        };
-                        options.take(*flag, value)?;
-                        break;
-                    }
-                    other => return Err(usage_error(&format!("invalid option -- '{other}'"))),
+        let (parsed, operands) =
+            getopt(args, &SED).map_err(|error| usage_error(&error.text()))?;
+        options.operands = operands;
+        for (flag, value) in parsed {
+            match flag {
+                'n' => options.quiet = true,
+                'E' | 'r' => options.extended = true,
+                's' => options.separate = true,
+                'z' => options.null_data = true,
+                'X' => options.sandbox = true,
+                'i' => options.in_place = Some(value),
+                'e' | 'f' | 'l' => options.take(flag, value)?,
+                'H' => {
+                    return Err(SedOutput {
+                        stdout: format!("{USAGE}{BUGS}").into_bytes(),
+                        ..SedOutput::default()
+                    });
                 }
+                'V' => {
+                    return Err(SedOutput {
+                        stdout: VERSION.as_bytes().to_vec(),
+                        ..SedOutput::default()
+                    });
+                }
+                _ => {}
             }
         }
         if options.sources.is_empty() {
@@ -280,64 +276,6 @@ impl Options {
             }
         }
         Ok(options)
-    }
-
-    fn long(
-        &mut self,
-        text: &str,
-        rest: &mut std::slice::Iter<'_, String>,
-    ) -> Result<(), SedOutput> {
-        let (name, value) = match text.split_once('=') {
-            Some((name, value)) => (name, Some(value.to_owned())),
-            None => (text, None),
-        };
-        let candidates: Vec<&str> = LONG_OPTIONS
-            .iter()
-            .copied()
-            .filter(|option| option.starts_with(name))
-            .collect();
-        let full = match candidates.as_slice() {
-            _ if LONG_OPTIONS.contains(&name) => name,
-            [one] => one,
-            [] => return Err(usage_error(&format!("unrecognized option '--{name}'"))),
-            _ => return Err(usage_error(&format!("option '--{name}' is ambiguous"))),
-        };
-        match full {
-            "quiet" | "silent" => self.quiet = true,
-            "regexp-extended" => self.extended = true,
-            "separate" => self.separate = true,
-            "null-data" | "zero-terminated" => self.null_data = true,
-            "in-place" => self.in_place = Some(value.unwrap_or_default()),
-            "sandbox" => self.sandbox = true,
-            "expression" | "file" | "line-length" => {
-                let value = match value {
-                    Some(value) => value,
-                    None => rest.next().cloned().ok_or_else(|| {
-                        usage_error(&format!("option '--{full}' requires an argument"))
-                    })?,
-                };
-                let flag = match full {
-                    "expression" => 'e',
-                    "file" => 'f',
-                    _ => 'l',
-                };
-                self.take(flag, value)?;
-            }
-            "help" => {
-                return Err(SedOutput {
-                    stdout: format!("{USAGE}{BUGS}").into_bytes(),
-                    ..SedOutput::default()
-                });
-            }
-            "version" => {
-                return Err(SedOutput {
-                    stdout: VERSION.as_bytes().to_vec(),
-                    ..SedOutput::default()
-                });
-            }
-            _ => {}
-        }
-        Ok(())
     }
 
     /// Take the argument of `-e`, `-f` or `-l`.
