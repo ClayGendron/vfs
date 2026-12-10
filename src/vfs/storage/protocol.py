@@ -155,7 +155,7 @@ METHOD_ATOMICITY: Final[dict[str, Atomicity]] = {
     "rmedge": "whole_batch",
     "delete": "whole_batch",
     "restore": "whole_batch",
-    "destroy": "whole_batch",
+    "destroy": "resumable",
     "accept_body": "whole_batch",
     "move": "whole_batch",
     "copy": "whole_batch",
@@ -830,28 +830,32 @@ class SupportsRebuild(Protocol):
     ``rebuild`` is the full pass, O(corpus): it renders the binaries whose
     stamp misses, re-splits and rebuilds the whole index into one epoch,
     folds every delta back into it, re-converges the path segments, the
-    edges and the directory flags, recomputes the ranking priors and fills
-    missing vectors. It never refuses for want of a published index.
+    edges and the directory flags, recomputes the ranking priors, fills
+    missing vectors, and runs the mount's sliced trash retention pass (and
+    expired replay reclaim) so expired deleted entries are removed without
+    a separate ``destroy`` call. It never refuses for want of a published
+    index.
 
     ``refresh`` is the incremental pass, O(dirty): it renders, chunks and
     indexes only what writes changed since the last pass into a delta that
     readers union with the published index, flips without re-posting an
     entry whose chunks are already indexed, and fills the vectors of the
-    chunks it split; it runs no segment, edge, flag or prior pass, so a
-    prior is up to one rebuild old. It refuses, ``unavailable`` and naming
-    ``rebuild``, when no index is published yet, the published one holds no
-    text, or it was built under other index options. A file a refresh left
-    unembedded (a refused text, a provider outage, slices committed before
-    a lost lease, files written while the stored model identity is stale)
-    is ranked by the lexical leg alone until the next rebuild, and no
-    answer marks such a hit.
+    chunks it split; it runs no segment, edge, flag, prior, or retention
+    pass, so a prior is up to one rebuild old. It refuses, ``unavailable``
+    and naming ``rebuild``, when no index is published yet, the published
+    one holds no text, or it was built under other index options. A file a
+    refresh left unembedded (a refused text, a provider outage, slices
+    committed before a lost lease, files written while the stored model
+    identity is stale) is ranked by the lexical leg alone until the next
+    rebuild, and no answer marks such a hit.
     Start refreshes at least four thirds of the search wall apart, or a
     search on an engine without a snapshot pin can exhaust its retries.
 
     Each pass answers a :class:`~vfs.results.Maintenance`, which holds no
-    rows: ``rendering`` is what the pass rendered and ``embedding`` what it
-    embedded, each ``None`` when the pass did not touch that step, and its
-    warnings and its failure are the answer's errors.
+    rows: ``rendering`` is what the pass rendered, ``embedding`` what it
+    embedded, and ``retention`` what a completed ``rebuild`` reclaimed
+    (``None`` on ``refresh``), each ``None`` when the pass did not run or
+    touch that step, and its warnings and failure are the answer's errors.
     """
 
     async def rebuild(self) -> Maintenance: ...

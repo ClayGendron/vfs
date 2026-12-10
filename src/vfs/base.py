@@ -1245,12 +1245,14 @@ class AsyncVirtualFileSystem(Kernel):
         """Delete the :term:`entry` at ``path``, or at each path in ``paths``. A delete can be undone.
 
         A deleted row stays at the path it was deleted at, also when a directory above it is moved, and gives up its
-        name. It reads as absent everywhere, a refusal at its path carries the ``vfs.trashed`` hint, and the
-        ``/.vfs/trash`` view lists the newest deleted row at each path, at its trash path. :meth:`restore` brings it
-        back; make a moved directory again to restore into it. A ``write`` at its path makes a new file, so a
-        pipeline that replaces its files overwrites them: a delete and a rewrite keep every deleted copy until it is
-        destroyed. If ``cascade`` is true, a directory is deleted with everything beneath it, and all of it comes back
-        when the directory is restored. Only :meth:`destroy` removes for good, and it is a developer's verb.
+        name. Until it is destroyed, it keeps its body, version rows, and derived rows (chunks, postings, edges) so
+        ``grep`` and ``search`` scoped to ``/.vfs/trash`` remain operational. It reads as absent everywhere else, a
+        refusal at its path carries the ``vfs.trashed`` hint, and the ``/.vfs/trash`` view lists the newest deleted row
+        at each path, at its trash path. :meth:`restore` brings it back; make a moved directory again to restore into
+        it. A ``write`` at its path makes a new file, so a pipeline that replaces its files overwrites them: a delete
+        and a rewrite keep every deleted copy until it is destroyed. If ``cascade`` is true, a directory is deleted
+        with everything beneath it, and all of it comes back when the directory is restored. Only :meth:`destroy` (or
+        the mount's ``rebuild`` retention pass once expired) removes rows for good.
 
         The call returns a :class:`Rows` whose rows each report ``deleted_at``. A path that is a mount
         point, or that holds one, is refused with ``busy``, and the :term:`mount` must be removed first. If
@@ -1348,12 +1350,17 @@ class AsyncVirtualFileSystem(Kernel):
         """Remove deleted rows for good: :term:`destroy` them. A destroy cannot be undone.
 
         ``destroy`` is a developer's verb, meant to be left off the tools an agent is given, and it acts only on
-        what is already deleted. At a trash view's head it runs retention: every row deleted longer ago than the
-        mount's ``trash_days`` is destroyed, with everything deleted alongside it. At a trash path,
-        ``/.vfs/trash/<path>``, it destroys the newest deleted row there and everything deleted with it, whatever its
+        what is already deleted. At a trash view's head it runs retention in short serialized transactions (one
+        slice per budget of expired roots or orphan keys): every row deleted longer ago than the mount's
+        ``trash_days`` is destroyed with everything deleted alongside it, and aged orphaned body and version rows
+        are reclaimed with warnings. A rival delete, restore, move, or copy on the mount waits for one slice at
+        most. A pass stopped part way by refusal, failure, or cancellation keeps every committed slice, reports
+        committed rows beside the error (``success=False``), and continues from what remains on the next call. A
+        ``trash_days`` longer than the representable past expires nothing. At a trash path, ``/.vfs/trash/<path>``,
+        it destroys the newest deleted row there and everything deleted with it in one transaction, whatever its
         age, and a live row at ``<path>`` is untouched. Any other path is refused with ``invalid``: delete first.
         The default path is the root :term:`mount`'s trash, and ``/m/.vfs/trash`` is the trash of the mount at ``/m``.
-        Nothing is destroyed until this is called, and calling it twice is safe.
+        A mount's ``rebuild`` also runs the sliced retention pass automatically; calling ``destroy`` twice is safe.
 
         Only the system actor destroys a row that everyone does not hold ``read_write`` on; any other caller is
         refused with ``permission_denied`` there, whatever it owns or is granted, and a caller who may not see the

@@ -1,0 +1,286 @@
+"""Sliced trash retention: bounded writer transactions for expired roots and orphaned body/version rows.
+
+A retention pass walks four fixed phases in order -- ``roots``, ``content``,
+``blobs``, ``versions`` -- committing one slice of at most one membership
+budget (``B``) of expired roots or table keys per serialized writer
+transaction. Between committed slices no transaction is open, so rival
+topology verbs wait for one slice at most, and a pass stopped by refusal,
+failure, in-doubt commit, or cancellation preserves every committed slice
+and resumes cleanly from remaining rows on the next call.
+
+Honest scale profile:
+
+- A deleted root is destroyed with its whole delete set in one slice, so a
+  very large deleted directory is still collected and purged B rows at a
+  time inside one transaction.
+- The three orphan phases walk every key of ``vfs_content``, ``vfs_blobs``,
+  and ``vfs_versions`` in key-ordered windows of ``B + 1`` index entries,
+  doing O(corpus + history) index work in bounded memory and short commits.
+- On SQLite the writer transaction is the mount lock; run long passes when
+  the mount is quiet so concurrent writers stay within SQLite's busy budget.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
+
+from sqlalchemy import delete, select
+
+from vfs.paths import TRASH_ROOT, Path
+from vfs.results import Change, ErrorKind, ResultError, Rows, Severity, classified, refused
+from vfs.storage.backends.database.dialects import StaleSnapshot
+from vfs.storage.backends.database.membership import membership
+from vfs.storage.backends.database.seams import seam
+from vfs.storage.backends.database.serialized import serialize
+from vfs.storage.backends.database.trash import destroy_expired_roots, posture_below_open
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from sqlalchemy import Table
+    from sqlalchemy.engine import CursorResult
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from vfs.authority import Authority
+    from vfs.models.rows import VFSTables
+    from vfs.storage.backends.database.dialects import DialectProfile
+    from vfs.vid import VidMint
+
+RetentionPhase = Literal["roots", "content", "blobs", "versions"]
+"""One phase of a retention pass, run as bounded slices until no work remains."""
+
+OrphanPhase = Literal["content", "blobs", "versions"]
+"""One orphan-reclaim phase keyed by ``entry_id``."""
+
+RETENTION_PHASES: Final[tuple[RetentionPhase, ...]] = ("roots", "content", "blobs", "versions")
+"""Fixed order of phases in every retention pass: roots first, then body and version orphans."""
+
+ORPHAN_AGE_FENCE: Final = timedelta(hours=24)
+"""Minimum age of an orphaned body or version row before retention reclaims it."""
+
+_EARLIEST_UTC: Final = datetime.min.replace(tzinfo=UTC)
+_TRASH_ROOT_PATH: Final = Path._brand(TRASH_ROOT)
+
+
+class RetentionMark(NamedTuple):
+    """In-memory progress mark of a pass: the active phase and last examined ``entry_id``."""
+
+    phase: RetentionPhase
+    after: str | None = None
+
+
+def retention_cutoff(instant: datetime, trash_days: int) -> datetime:
+    """UTC cutoff ``trash_days`` before *instant*, clamped to ``datetime.min`` UTC on overflow."""
+    utc = instant.replace(tzinfo=UTC) if instant.tzinfo is None else instant.astimezone(UTC)
+    max_days = (utc - _EARLIEST_UTC).days
+    if trash_days > max_days:
+        return _EARLIEST_UTC
+    return utc - timedelta(days=trash_days)
+
+
+def _orphan_table(tables: VFSTables, phase: OrphanPhase) -> Table:
+    """Map an orphan phase name to its SQLAlchemy table."""
+    match phase:
+        case "content":
+            return tables.content
+        case "blobs":
+            return tables.blobs
+        case "versions":
+            return tables.versions
+
+
+async def reclaim_orphans(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    phase: OrphanPhase,
+    *,
+    path: Path,
+    fence: datetime,
+    after: str | None,
+    limit: int,
+    open_only: bool,
+    gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
+) -> tuple[Rows[Change], RetentionMark | None]:
+    """Reclaim one key-ordered window of aged orphans from *phase*'s table inside one serialized transaction.
+
+    Statements issued beside the serialization point:
+    - empty window: 1 (2 total with lock)
+    - no orphan candidates: 2 (3 total)
+    - all candidates younger than *fence*: 3 (4 total)
+    - reclaim on ``content`` or ``blobs``: 4 (5 total)
+    - reclaim on ``versions`` (including ``vfs_version_subjects``): 5 (6 total)
+    """
+    await serialize(session, tables.lock)
+    if gate is not None and (refusals := await gate(session)):
+        return refused("destroy", *refusals), None
+    if open_only and await posture_below_open(session, tables):
+        return refused("destroy", classified(ErrorKind.permission_denied, path)), None
+
+    table = _orphan_table(tables, phase)
+    entry = tables.entry
+    window_stmt = select(table.c.entry_id)
+    if phase == "versions":
+        window_stmt = window_stmt.distinct()
+    if after is not None:
+        window_stmt = window_stmt.where(table.c.entry_id > after)
+    window_stmt = window_stmt.order_by(table.c.entry_id).limit(limit + 1)
+    keys = [row.entry_id for row in await session.execute(window_stmt)]
+    has_more = len(keys) > limit
+    window = keys[:limit]
+    if not window:
+        return Rows[Change](ops=("destroy",)), None
+    next_mark = RetentionMark(phase, window[-1]) if has_more else None
+
+    present_stmt = select(entry.c.entry_id).where(membership(entry.c.entry_id, window, profile))
+    present = {row.entry_id for row in await session.execute(present_stmt)}
+    candidates = [key for key in window if key not in present]
+    if not candidates:
+        return Rows[Change](ops=("destroy",)), next_mark
+
+    young_stmt = (
+        select(table.c.entry_id)
+        .distinct()
+        .where(membership(table.c.entry_id, candidates, profile), table.c.created_at >= fence)
+    )
+    young = {row.entry_id for row in await session.execute(young_stmt)}
+    aged = [key for key in candidates if key not in young]
+    if not aged:
+        return Rows[Change](ops=("destroy",)), next_mark
+
+    absent = ~select(entry.c.id).where(entry.c.entry_id == table.c.entry_id).exists()
+    del_stmt = delete(table).where(membership(table.c.entry_id, aged, profile), absent)
+    deleted = cast("CursorResult[Any]", await session.execute(del_stmt))
+    expected_ok = deleted.rowcount >= len(aged) if phase == "versions" else deleted.rowcount == len(aged)
+    if deleted.rowcount >= 0 and not expected_ok:
+        raise StaleSnapshot(f"orphan reclaim on {table.name} lost rows mid-transaction")
+
+    if phase == "versions":
+        subjects = tables.version_subjects
+        subjects_absent = ~select(entry.c.id).where(entry.c.entry_id == subjects.c.entry_id).exists()
+        await session.execute(delete(subjects).where(membership(subjects.c.entry_id, aged, profile), subjects_absent))
+
+    warnings = [
+        classified(
+            ErrorKind.internal,
+            detail=f"destroy reclaimed an orphaned {table.name} row for entry {entry_id}",
+            severity=Severity.warning,
+            data={"entry_id": entry_id},
+        )
+        for entry_id in aged
+    ]
+    return Rows[Change](ops=("destroy",), errors=warnings), next_mark
+
+
+async def run_retention(
+    commit: Callable[[Callable[[AsyncSession], Awaitable[Rows[Change]]]], Awaitable[Rows[Change]]],
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    *,
+    trash_days: int,
+    authority: Authority,
+    gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
+    mint: VidMint,
+    instant: datetime,
+    path: Path = _TRASH_ROOT_PATH,
+    stop: Callable[[], bool] | None = None,
+) -> Rows[Change]:
+    """Run all retention phases in short committed slices; knows nothing of its caller and takes no advisories.
+
+    *commit* opens and commits one writer transaction per slice. *instant*
+    is read once for the pass's cutoff and orphan fence. On refusal,
+    engine failure, or in-doubt commit, committed slices remain committed
+    and their rows and warnings are returned beside the failing slice's
+    error (with zero rows from the failing slice).
+    """
+    utc = instant.replace(tzinfo=UTC) if instant.tzinfo is None else instant.astimezone(UTC)
+    cutoff = retention_cutoff(utc, trash_days)
+    fence = _EARLIEST_UTC if (utc - _EARLIEST_UTC) < ORPHAN_AGE_FENCE else utc - ORPHAN_AGE_FENCE
+    open_only = not authority.is_system
+
+    committed_rows: list[Change] = []
+    committed_warnings: list[ResultError] = []
+    ran_any = False
+
+    for phase in RETENTION_PHASES:
+        after: str | None = None
+        while True:
+            if stop is not None and stop():
+                return Rows[Change](ops=("destroy",), rows=committed_rows, errors=committed_warnings)
+            if ran_any:
+                await seam("retention:after-slice")
+                if stop is not None and stop():
+                    return Rows[Change](ops=("destroy",), rows=committed_rows, errors=committed_warnings)
+
+            has_more_roots = False
+            next_mark: RetentionMark | None = None
+
+            if phase == "roots":
+
+                async def run_roots_slice(session: AsyncSession) -> Rows[Change]:
+                    nonlocal has_more_roots
+                    has_more_roots = False
+                    result, has_more_roots = await destroy_expired_roots(
+                        session,
+                        tables,
+                        profile,
+                        membership_budget,
+                        path=path,
+                        cutoff=cutoff,
+                        authority=authority,
+                        gate=gate,
+                        mint=mint,
+                        limit=membership_budget,
+                    )
+                    return result
+
+                slice_result = await commit(run_roots_slice)
+            else:
+                orphan_phase: OrphanPhase = phase
+                slice_after = after
+
+                async def run_orphan_slice(
+                    session: AsyncSession,
+                    orphan_phase: OrphanPhase = orphan_phase,
+                    slice_after: str | None = slice_after,
+                ) -> Rows[Change]:
+                    nonlocal next_mark
+                    next_mark = None
+                    result, next_mark = await reclaim_orphans(
+                        session,
+                        tables,
+                        profile,
+                        membership_budget,
+                        orphan_phase,
+                        path=path,
+                        fence=fence,
+                        after=slice_after,
+                        limit=membership_budget,
+                        open_only=open_only,
+                        gate=gate,
+                    )
+                    return result
+
+                slice_result = await commit(run_orphan_slice)
+
+            if not slice_result.success:
+                return Rows[Change](
+                    ops=("destroy",),
+                    rows=committed_rows,
+                    errors=[*committed_warnings, *slice_result.errors],
+                )
+            ran_any = True
+            committed_rows.extend(slice_result.rows)
+            committed_warnings.extend(slice_result.errors)
+            if phase == "roots":
+                if not has_more_roots:
+                    break
+            else:
+                if next_mark is None:
+                    break
+                after = next_mark.after
+
+    return Rows[Change](ops=("destroy",), rows=committed_rows, errors=committed_warnings)

@@ -39,7 +39,7 @@ from vfs.results.kinds import (
     Severity,
     kind_family,
 )
-from vfs.results.maintenance import EmbeddingReport, Maintenance, RenderingReport
+from vfs.results.maintenance import EmbeddingReport, Maintenance, RenderingReport, RetentionReport
 from vfs.results.ranking import Ranking
 from vfs.results.versions import HISTORY_BATCH_PAGE_ROWS, HISTORY_PAGE_ROWS, Versions
 
@@ -61,6 +61,7 @@ __all__ = [
     "RelabelReport",
     "RenderingReport",
     "ResultError",
+    "RetentionReport",
     "RetryClass",
     "Rows",
     "Run",

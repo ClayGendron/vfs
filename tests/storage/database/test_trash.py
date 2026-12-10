@@ -11,13 +11,15 @@ trash path, and nothing is written there.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
+import sqlite3
 import subprocess
 import sys
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from math import ceil
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
@@ -37,14 +39,17 @@ from vfs.models import Change, Edge, Entry
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import Path
 from vfs.pattern_matching import compile_gates
-from vfs.results import ErrorKind, ResultError, Rows
+from vfs.results import ErrorKind, ResultError, RetentionReport, Rows, Severity, classified
 from vfs.results.kinds import DELETED_AT_KEY, TRASH_ROOT_KEY, TRASHED_KEY
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import authorized as authorized_module
 from vfs.storage.backends.database import backend as backend_module
+from vfs.storage.backends.database import maintenance as maintenance_module
+from vfs.storage.backends.database import retention as retention_module
 from vfs.storage.backends.database import trash as trash_module
 from vfs.storage.backends.database import versions as versions_module
+from vfs.storage.backends.database.commits import CommitInDoubt
 from vfs.storage.backends.database.descent import subtree_filter
 from vfs.storage.backends.database.dialects import (
     POSTGRESQL,
@@ -53,6 +58,7 @@ from vfs.storage.backends.database.dialects import (
     membership_budget,
     op_execution_options,
     rows_per_statement,
+    topology_execution_options,
 )
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.scope import passes_gates
@@ -1910,4 +1916,774 @@ class TestRequiredVid:
         statements.clear()
         assert (await storage.delete(paths=list(seen), if_vids=seen)).success is True
         assert statements.verbs() == without
+        await storage.close()
+
+
+class _TxLog:
+    """Per-transaction SQL statements recorded on a SQLite engine, excluding control and statistics statements."""
+
+    def __init__(self, storage: DatabaseStorage) -> None:
+        self._storage = storage
+        self._engine = storage._host.engine.sync_engine
+        self._active: dict[int, list[tuple[str, Any]]] = {}
+        self.committed: list[list[tuple[str, Any]]] = []
+        self.rolled_back: list[list[tuple[str, Any]]] = []
+
+    def _on_begin(self, conn: Any) -> None:
+        self._active[id(conn)] = []
+
+    def _on_exec(
+        self, conn: Any, _cursor: Any, statement: str, parameters: Any, _context: Any, _executemany: bool
+    ) -> None:
+        stripped = statement.lstrip()
+        if stripped.startswith(_CONTROL) or is_statistics_statement(stripped):
+            return
+        bucket = self._active.setdefault(id(conn), [])
+        bucket.append((stripped, parameters))
+
+    def _on_commit(self, conn: Any) -> None:
+        stmts = self._active.pop(id(conn), [])
+        if stmts:
+            self.committed.append(stmts)
+
+    def _on_rollback(self, conn: Any) -> None:
+        stmts = self._active.pop(id(conn), [])
+        if stmts:
+            self.rolled_back.append(stmts)
+
+    def __enter__(self) -> _TxLog:
+        event.listen(self._engine, "begin", self._on_begin)
+        event.listen(self._engine, "before_cursor_execute", self._on_exec)
+        event.listen(self._engine, "commit", self._on_commit)
+        event.listen(self._engine, "rollback", self._on_rollback)
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        event.remove(self._engine, "begin", self._on_begin)
+        event.remove(self._engine, "before_cursor_execute", self._on_exec)
+        event.remove(self._engine, "commit", self._on_commit)
+        event.remove(self._engine, "rollback", self._on_rollback)
+
+    async def __aenter__(self) -> _TxLog:
+        return self.__enter__()
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self._storage._host.settle_statistics()
+        self.__exit__(*exc)
+
+
+def _split_retention_txs(
+    committed: list[list[tuple[str, Any]]],
+) -> tuple[list[list[tuple[str, Any]]], list[list[tuple[str, Any]]]]:
+    """Split committed transactions into retention slices (first stmt locks vfs_lock) and replay reclaims."""
+    slices = [tx for tx in committed if tx and "vfs_lock" in tx[0][0]]
+    replays = [tx for tx in committed if tx and "vfs_replay" in tx[0][0]]
+    return slices, replays
+
+
+async def _seed_expired_files(storage: DatabaseStorage, count: int, *, prefix: str = "f") -> list[Path]:
+    """Write and delete *count* files in one batch each so they sit as expired roots (with trash_days=0)."""
+    paths = [Path(f"/{prefix}{i:04d}.txt") for i in range(count)]
+    entries = [Entry(path=p, content=f"body-{i}") for i, p in enumerate(paths)]
+    assert (await storage.write(entries=entries)).success is True
+    assert (await storage.delete(paths=paths)).success is True
+    return paths
+
+
+def _pin_budget(monkeypatch: pytest.MonkeyPatch, budget: int) -> None:
+    """Pin EngineHost.membership_budget to *budget* for the duration of one test."""
+    monkeypatch.setattr(EngineHost, "membership_budget", property(lambda _self: budget))
+
+
+class TestRetentionSlices:
+    """Sliced trash retention: bounded transactions, covering plans, fault tolerance, and rebuild integration."""
+
+    async def test_a_pass_opens_one_transaction_per_slice(self, tmp_path, monkeypatch) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        await _seed_expired_files(storage, 300)
+        await storage._host.settle_statistics()
+        _pin_budget(monkeypatch, 100)
+        async with _TxLog(storage) as log:
+            result = await storage.destroy(path=Path("/.vfs/trash"))
+        assert result.success is True and len(result.rows) == 300
+        slices, replays = _split_retention_txs(log.committed)
+        # 3 roots slices (100 + 100 + 100) + 3 empty orphan phases (content, blobs, versions).
+        assert len(slices) == 6
+        assert [len(tx) for tx in slices[3:]] == [2, 2, 2]
+        assert len(replays) == 2
+        await storage.close()
+
+    async def test_every_statement_of_a_pass_stays_within_one_budget(self, tmp_path, monkeypatch) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        await _seed_expired_files(storage, 300)
+        host = storage._host
+        tables = host.tables
+        aged = datetime.now(UTC) - timedelta(hours=25)
+        async with host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            for _ in range(150):
+                await conn.execute(insert(tables.content).values(entry_id=str(ULID()), created_at=aged, content="c"))
+                await conn.execute(insert(tables.blobs).values(entry_id=str(ULID()), created_at=aged, data=b"b"))
+                await conn.execute(
+                    insert(tables.versions).values(
+                        entry_id=str(ULID()),
+                        version_number=1,
+                        is_snapshot=True,
+                        content_hash="a" * 64,
+                        lines=1,
+                        size_bytes=1,
+                        created_at=aged,
+                        source="text",
+                        body_is_live=False,
+                        content="v",
+                    )
+                )
+            await session.commit()
+        await host.settle_statistics()
+        budget = 100
+        _pin_budget(monkeypatch, budget)
+        async with _TxLog(storage) as log:
+            result = await storage.destroy(path=Path("/.vfs/trash"))
+        assert result.success is True and len(result.rows) == 300
+        slices, _ = _split_retention_txs(log.committed)
+        assert len(slices) >= 9
+        for tx in slices:
+            for sql, params in tx:
+                if "LIMIT ?" in sql:
+                    # Look-ahead limit is at most budget + 1.
+                    assert isinstance(params, (list, tuple))
+                    assert any(v == budget + 1 for v in params if isinstance(v, int))
+                if " IN (" in sql:
+                    # Every IN (...) membership list stays within budget keys.
+                    in_part = sql.split(" IN (", 1)[1].split(")", 1)[0]
+                    assert in_part.count("?") <= budget, sql
+        await storage.close()
+
+    async def test_a_slice_costs_the_same_statements_at_any_garbage_size(self, tmp_path, monkeypatch) -> None:
+        async def first_slice_cost(count: int, sub: str) -> int:
+            sub_dir = tmp_path / sub
+            sub_dir.mkdir()
+            storage = DatabaseStorage(url=_url(sub_dir), trash_days=0)
+            await _seed_expired_files(storage, count)
+            await storage._host.settle_statistics()
+            _pin_budget(monkeypatch, 100)
+            async with _TxLog(storage) as log:
+                result = await storage.destroy(path=Path("/.vfs/trash"))
+            await storage._host.settle_statistics()
+            assert result.success is True and len(result.rows) == count
+            slices, _ = _split_retention_txs(log.committed)
+            await storage.close()
+            return len(slices[0])
+
+        assert await first_slice_cost(300, "small") == await first_slice_cost(1_000, "large")
+
+    async def test_a_root_set_larger_than_the_budget_is_destroyed_in_one_slice(self, tmp_path, monkeypatch) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        entries = [Entry(path=Path(f"/big/f{i:04d}.txt"), content=f"v{i}") for i in range(250)]
+        assert (await storage.write(entries=entries, parents=True)).success is True
+        assert (await storage.delete(path=Path("/big"))).success is True
+        await storage._host.settle_statistics()
+        _pin_budget(monkeypatch, 100)
+        async with _TxLog(storage) as log:
+            result = await storage.destroy(path=Path("/.vfs/trash"))
+        await storage._host.settle_statistics()
+        assert result.success is True
+        assert [str(r.path) for r in result.rows] == ["/.vfs/trash/big"]
+        slices, _ = _split_retention_txs(log.committed)
+        # 1 roots slice for the whole 251-row delete set + 3 empty orphan slices.
+        assert len(slices) == 4
+        entry_deletes = [sql for sql, _ in slices[0] if sql.startswith("DELETE FROM vfs_entries")]
+        assert len(entry_deletes) == 3
+        for table_name in ("content", "blobs", "versions", "chunks", "edges"):
+            assert await _count(storage, table_name) == 0
+        # Only root "/" remains in vfs_entries.
+        assert list((await _rows(storage)).keys()) == ["/"]
+        await storage.close()
+
+    async def test_a_root_deleted_during_a_pass_waits_for_the_next_pass(self, tmp_path, monkeypatch) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        await _seed_expired_files(storage, 4)
+        assert (await storage.write(entries=[Entry(path=Path("/during.txt"), content="late")])).success is True
+        _pin_budget(monkeypatch, 2)
+
+        async def delete_during() -> None:
+            clear("retention:after-slice")
+            assert (await storage.delete(path=Path("/during.txt"))).success is True
+
+        with installed("retention:after-slice", delete_during):
+            first = await storage.destroy(path=Path("/.vfs/trash"))
+        assert first.success is True and len(first.rows) == 4
+        remaining = await storage.ls(path=Path("/.vfs/trash"))
+        assert [str(r.path) for r in remaining.rows] == ["/.vfs/trash/during.txt"]
+        second = await storage.destroy(path=Path("/.vfs/trash"))
+        assert second.success is True and [str(r.path) for r in second.rows] == ["/.vfs/trash/during.txt"]
+        await storage.close()
+
+    async def test_a_pass_answers_slice_by_slice_and_by_trash_path_within_a_slice(self, tmp_path, monkeypatch) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        names = ["/z.txt", "/a.txt", "/m.txt", "/b.txt"]
+        assert (await storage.write(entries=[Entry(path=Path(n), content=n) for n in names])).success is True
+        for name in names:
+            assert (await storage.delete(path=Path(name))).success is True
+        # Pin distinct deleted_at timestamps so slice 1 gets (/z.txt, /a.txt) and slice 2 gets (/m.txt, /b.txt).
+        base = datetime(2026, 1, 1, tzinfo=UTC)
+        entry = storage._host.tables.entry
+        async with storage._host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            for idx, name in enumerate(names):
+                await conn.execute(
+                    update(entry).where(entry.c.path == name).values(deleted_at=base + timedelta(seconds=idx))
+                )
+            await session.commit()
+        _pin_budget(monkeypatch, 2)
+        result = await storage.destroy(path=Path("/.vfs/trash"))
+        assert result.success is True
+        assert [str(r.path) for r in result.rows] == [
+            "/.vfs/trash/a.txt",
+            "/.vfs/trash/z.txt",
+            "/.vfs/trash/b.txt",
+            "/.vfs/trash/m.txt",
+        ]
+        await storage.close()
+
+    async def test_a_pass_cancelled_between_slices_keeps_whole_slices(self, tmp_path, monkeypatch) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        await _seed_expired_files(storage, 6)
+        _pin_budget(monkeypatch, 2)
+        reached = asyncio.Event()
+        gate = asyncio.Event()
+
+        async def pause_between() -> None:
+            clear("retention:after-slice")
+            reached.set()
+            await gate.wait()
+
+        with installed("retention:after-slice", pause_between):
+            task = asyncio.create_task(storage.destroy(path=Path("/.vfs/trash")))
+            await reached.wait()
+            task.cancel()
+            gate.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        # First slice (2 roots) stayed committed; remaining 4 roots are whole with bodies.
+        remaining = await storage.ls(path=Path("/.vfs/trash"))
+        assert len(remaining.rows) == 4
+        assert await _count(storage, "content") == 4
+        resumed = await storage.destroy(path=Path("/.vfs/trash"))
+        assert resumed.success is True and len(resumed.rows) == 4
+        assert await _count(storage, "content") == 0
+        await storage.close()
+
+    async def test_no_statement_the_pass_adds_scans_a_table_on_sqlite(self, tmp_path, monkeypatch) -> None:
+        db_file = tmp_path / "plan.db"
+        storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{db_file}", trash_days=0)
+        await _seed_expired_files(storage, 5)
+        # Seed live files + edges so SQLite's planner sees populated tables for every table touched.
+        live_entries = [Entry(path=Path(f"/keep_{i}.txt"), content=f"live-{i}") for i in range(10)]
+        assert (await storage.write(entries=live_entries)).success is True
+        edges = [
+            Edge(source=Path(f"/keep_{i}.txt"), target=Path(f"/keep_{(i + 1) % 10}.txt"), edge_type="ref")
+            for i in range(10)
+        ]
+        assert (await storage.mkedge(edges=edges)).success is True
+        host = storage._host
+        tables = host.tables
+        aged = datetime.now(UTC) - timedelta(hours=25)
+        async with host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            for _ in range(5):
+                cid, bid, vid = str(ULID()), str(ULID()), str(ULID())
+                await conn.execute(insert(tables.content).values(entry_id=cid, created_at=aged, content="c"))
+                await conn.execute(insert(tables.blobs).values(entry_id=bid, created_at=aged, data=b"b"))
+                await conn.execute(
+                    insert(tables.versions).values(
+                        entry_id=vid,
+                        version_number=1,
+                        is_snapshot=True,
+                        content_hash="a" * 64,
+                        lines=1,
+                        size_bytes=1,
+                        created_at=aged,
+                        source="text",
+                        body_is_live=False,
+                        content="v",
+                    )
+                )
+                await conn.execute(
+                    insert(tables.version_subjects).values(entry_id=vid, version_number=1, principal_id="alice")
+                )
+            await session.commit()
+        await host.settle_statistics()
+        _pin_budget(monkeypatch, 2)
+        async with _TxLog(storage) as log:
+            result = await storage.destroy(path=Path("/.vfs/trash"))
+        await host.settle_statistics()
+        assert result.success is True and len(result.rows) == 5
+        slices, _ = _split_retention_txs(log.committed)
+        assert len(slices) >= 10
+        conn = sqlite3.connect(db_file)
+        try:
+            checked = 0
+            for tx in slices:
+                for sql, params in tx:
+                    # Inspect the roots selector and all orphan-phase statements added by sliced retention.
+                    is_added = (
+                        sql.startswith("SELECT")
+                        or "vfs_content" in sql
+                        or "vfs_blobs" in sql
+                        or "vfs_versions" in sql
+                        or "vfs_version_subjects" in sql
+                    )
+                    if not is_added:
+                        continue
+                    checked += 1
+                    plan_rows = conn.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()
+                    details = [row[3] for row in plan_rows]
+                    assert not any("USE TEMP B-TREE" in d for d in details), (sql, details)
+                    for detail in details:
+                        if detail.startswith("SCAN "):
+                            assert "USING COVERING INDEX" in detail, (sql, details)
+            assert checked >= 20
+        finally:
+            conn.close()
+        await storage.close()
+
+    async def test_the_loop_runs_the_same_slices_for_a_caller_that_is_not_the_verb(self, tmp_path, monkeypatch) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        await _seed_expired_files(storage, 4)
+        await storage._host.settle_statistics()
+        _pin_budget(monkeypatch, 2)
+        advisory = classified(ErrorKind.internal, severity=Severity.warning, detail="held advisory")
+        storage._host._advisories.append(advisory)
+        top_options = topology_execution_options(storage._host.profile)
+        async with _TxLog(storage) as direct_log:
+            direct = await retention_module.run_retention(
+                lambda fn: storage._mutate("destroy", fn, top_options, Rows[Change]),
+                storage._host.tables,
+                storage._host.profile,
+                storage._host.membership_budget,
+                trash_days=0,
+                authority=Authority.system(),
+                mint=storage._host.mint,
+                instant=datetime.now(UTC),
+            )
+        await storage._host.settle_statistics()
+        assert direct.success is True and len(direct.rows) == 4
+        # Direct run_retention leaves held advisories untouched.
+        assert list(storage._host._advisories) == [advisory]
+        assert direct.errors == []
+        direct_slices, _ = _split_retention_txs(direct_log.committed)
+
+        # Re-seed 4 roots, re-plant the advisory right before destroy(), and verify it is taken once.
+        await _seed_expired_files(storage, 4, prefix="g")
+        await storage._host.settle_statistics()
+        storage._host._advisories.append(advisory)
+        async with _TxLog(storage) as verb_log:
+            verb = await storage.destroy(path=Path("/.vfs/trash"))
+        await storage._host.settle_statistics()
+        assert verb.success is True and len(verb.rows) == 4
+        assert [e.message for e in verb.errors] == [advisory.message]
+        assert list(storage._host._advisories) == []
+        verb_slices, _ = _split_retention_txs(verb_log.committed)
+        assert len(verb_slices) == len(direct_slices)
+        await storage.close()
+
+    async def test_a_retention_past_the_representable_past_expires_nothing(self, tmp_path) -> None:
+        earliest = datetime.min.replace(tzinfo=UTC)
+        aware = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+        naive = aware.replace(tzinfo=None)
+        assert retention_module.retention_cutoff(naive, 10) == aware - timedelta(days=10)
+        assert retention_module.retention_cutoff(aware, 800_000) == earliest
+        assert retention_module.retention_cutoff(aware, 10**9) == earliest
+        assert retention_module.retention_cutoff(earliest, 0) == earliest
+        assert retention_module.retention_cutoff(earliest, 1) == earliest
+
+        storage = DatabaseStorage(url=_url(tmp_path), trash_days=800_000)
+        assert (await storage.write(entries=[Entry(path=Path("/keep.txt"), content="keep")])).success is True
+        assert (await storage.delete(path=Path("/keep.txt"))).success is True
+        await storage._host.settle_statistics()
+        async with _TxLog(storage) as log:
+            result = await storage.destroy(path=Path("/.vfs/trash"))
+        await storage._host.settle_statistics()
+        assert result.success is True and result.rows == ()
+        slices, _ = _split_retention_txs(log.committed)
+        assert not any(sql.startswith("DELETE") for tx in slices for sql, _ in tx)
+        assert [str(r.path) for r in (await storage.ls(path=Path("/.vfs/trash"))).rows] == ["/.vfs/trash/keep.txt"]
+        await storage.close()
+
+    async def test_a_slice_in_doubt_ends_the_pass_and_the_next_call_reports_only_what_it_destroys(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        await _seed_expired_files(storage, 6)
+        _pin_budget(monkeypatch, 2)
+        real_commit = backend_module.commit
+        calls = 0
+
+        async def doubtful_second(session: AsyncSession, profile: Any, dialect: Any) -> None:
+            nonlocal calls
+            calls += 1
+            await real_commit(session, profile, dialect)
+            if calls == 2:
+                raise CommitInDoubt("destroy")
+
+        monkeypatch.setattr(backend_module, "commit", doubtful_second)
+        first = await storage.destroy(path=Path("/.vfs/trash"))
+        assert first.success is False
+        assert [e.kind for e in first.errors] == [ErrorKind.in_doubt]
+        # Only slice 1's 2 rows are reported; slice 2 is in doubt so reports zero rows.
+        assert len(first.rows) == 2
+
+        # Restore normal commit; slice 2 had actually committed, so the next call destroys only the remaining 2.
+        monkeypatch.setattr(backend_module, "commit", real_commit)
+        second = await storage.destroy(path=Path("/.vfs/trash"))
+        assert second.success is True and len(second.rows) == 2
+        assert (await storage.ls(path=Path("/.vfs/trash"))).rows == ()
+        await storage.close()
+
+    async def test_a_pass_that_ends_early_reclaims_no_replay_row(self, tmp_path, monkeypatch) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        await _seed_expired_files(storage, 4)
+        # Write one keyed call and age its replay row so it is expired.
+        keyed = await storage.write(entries=[Entry(path=Path("/live.txt"), content="x")], request_key="req-expired-1")
+        assert keyed.success is True
+        tables = storage._host.tables
+        expired = datetime.now(UTC) - timedelta(hours=48)
+        async with storage._host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            await conn.execute(update(tables.replays).values(expires_at=expired))
+            await conn.execute(update(tables.replay_pages).values(expires_at=expired))
+            await session.commit()
+
+        _pin_budget(monkeypatch, 2)
+
+        async def lower_posture() -> None:
+            clear("retention:after-slice")
+            assert (await storage.set_posture(path=Path("/"), posture="read", authority=Authority.system())).success
+
+        with installed("retention:after-slice", lower_posture):
+            stopped = await storage.destroy(path=Path("/.vfs/trash"), authority=ANN)
+        assert stopped.success is False and len(stopped.rows) == 2
+        assert await _count(storage, "replays") == 1
+        assert await _count(storage, "replay_pages") >= 1
+
+        # Full system pass finishes remaining roots AND reclaims the expired replay row.
+        finished = await storage.destroy(path=Path("/.vfs/trash"), authority=Authority.system())
+        assert finished.success is True and len(finished.rows) == 2
+        assert await _count(storage, "replays") == 0
+        assert await _count(storage, "replay_pages") == 0
+        await storage.close()
+
+    async def test_rebuild_empties_expired_trash_automatically_and_reports_retention(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        # 1. Expired roots and aged orphans are emptied by rebuild() and reported on Maintenance.retention.
+        auto_dir = tmp_path / "auto"
+        auto_dir.mkdir()
+        storage = DatabaseStorage(url=_url(auto_dir), trash_days=0)
+        assert (await storage.write(entries=[Entry(path=Path("/gone.txt"), content="bye")])).success is True
+        assert (await storage.write(entries=[Entry(path=Path("/keep.txt"), content="stay")])).success is True
+        assert (await storage.delete(path=Path("/gone.txt"))).success is True
+        orphan_id = str(ULID())
+        aged = datetime.now(UTC) - timedelta(hours=25)
+        async with storage._host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            await conn.execute(
+                insert(storage._host.tables.content).values(entry_id=orphan_id, created_at=aged, content="orphan")
+            )
+            await session.commit()
+
+        rebuilt = await storage.rebuild()
+        assert rebuilt.success is True
+        assert isinstance(rebuilt.retention, RetentionReport)
+        assert rebuilt.retention.destroyed == 1
+        assert rebuilt.retention.orphans_reclaimed == 1
+        assert rebuilt.retention.ran_at.tzinfo == UTC
+        assert (await storage.ls(path=Path("/.vfs/trash"))).rows == ()
+
+        # 2. refresh() does not run retention and leaves retention as None.
+        refreshed = await storage.refresh()
+        assert refreshed.success is True and refreshed.retention is None
+
+        # 3. Lease loss mid-retention stops between slices and reports lease-lost with retention=None.
+        await _seed_expired_files(storage, 4, prefix="lease")
+        _pin_budget(monkeypatch, 2)
+        monkeypatch.setattr(maintenance_module, "INDEX_LEASE_HEARTBEAT_SECONDS", 0.01)
+        beat_lost = asyncio.Event()
+        real_heartbeat = maintenance_module.heartbeat_index_lease
+
+        async def watch_heartbeat(session: AsyncSession, tables: Any, token: str) -> Any:
+            ans = await real_heartbeat(session, tables, token)
+            if not ans.success:
+                beat_lost.set()
+            return ans
+
+        monkeypatch.setattr(maintenance_module, "heartbeat_index_lease", watch_heartbeat)
+
+        async def steal_lease() -> None:
+            clear("retention:after-slice")
+            async with writer_engine(storage._host.engine).begin() as conn:
+                await conn.execute(
+                    update(storage._host.tables.index_state).values(lease_holder="RIVAL", lease_heartbeat=0)
+                )
+            await beat_lost.wait()
+            # Yield one loop turn so _beat_index_lease sets the lost event after heartbeat_index_lease returns.
+            await asyncio.sleep(0.01)
+
+        with installed("retention:after-slice", steal_lease):
+            lost_result = await storage.rebuild()
+        assert lost_result.success is False
+        assert lost_result.retention is None
+        assert maintenance_module.lease_lost(lost_result)
+        # First slice (2 roots) committed; remaining 2 stay in trash.
+        assert len((await storage.ls(path=Path("/.vfs/trash"))).rows) == 2
+
+        # 4. A failed retention slice inside rebuild returns success=False and retention=None.
+        async with writer_engine(storage._host.engine).begin() as conn:
+            await conn.execute(update(storage._host.tables.index_state).values(lease_holder=None, lease_heartbeat=None))
+        monkeypatch.setattr(maintenance_module, "heartbeat_index_lease", real_heartbeat)
+        monkeypatch.setattr(maintenance_module, "INDEX_LEASE_HEARTBEAT_SECONDS", 60.0)
+        real_run_retention = backend_module.run_retention
+
+        async def fail_retention(*args: Any, **kwargs: Any) -> Rows[Change]:
+            return Rows[Change](ops=("destroy",), errors=[classified(ErrorKind.unavailable, detail="slice failed")])
+
+        monkeypatch.setattr(backend_module, "run_retention", fail_retention)
+        failed_rebuild = await storage.rebuild()
+        assert failed_rebuild.success is False and failed_rebuild.retention is None
+        monkeypatch.setattr(backend_module, "run_retention", real_run_retention)
+        await storage.close()
+
+        # 5. Unexpired deleted files retain chunks, postings, and edges across rebuild so /.vfs/trash grep works.
+        retained_dir = tmp_path / "retained"
+        retained_dir.mkdir()
+        retained = DatabaseStorage(url=_url(retained_dir), trash_days=90)
+        assert (
+            await retained.write(
+                entries=[
+                    Entry(path=Path("/live.txt"), content="keep needle\n"),
+                    Entry(path=Path("/trashed.txt"), content="unique_trash_token\n"),
+                ]
+            )
+        ).success is True
+        assert (
+            await retained.mkedge(edges=[Edge(source=Path("/live.txt"), target=Path("/trashed.txt"), edge_type="ref")])
+        ).success is True
+        assert (await retained.rebuild()).success is True
+        assert (await retained.delete(path=Path("/trashed.txt"))).success is True
+        after_delete = await retained.rebuild()
+        assert after_delete.success is True
+        assert isinstance(after_delete.retention, RetentionReport) and after_delete.retention.destroyed == 0
+        # Derived rows (chunks and edges) stay on the deleted file until destroyed, and trash-scoped grep matches it.
+        trashed_id = (await _rows(retained))["/trashed.txt"].id
+        tables = retained._host.tables
+        async with retained._host.session_factory() as session:
+            trashed_chunks = (
+                await session.execute(select(func.count()).where(tables.chunks.c.entry_id == trashed_id))
+            ).scalar_one()
+            ref_edges = (
+                await session.execute(
+                    select(func.count()).where(
+                        tables.edges.c.target_id == trashed_id, tables.edges.c.edge_type == "ref"
+                    )
+                )
+            ).scalar_one()
+        assert trashed_chunks >= 1
+        assert ref_edges == 1
+        hits = await retained.grep(pattern="unique_trash_token", globs=("/.vfs/trash/**",))
+        assert hits.success is True and [str(h.path) for h in hits.rows] == ["/.vfs/trash/trashed.txt"]
+        await retained.close()
+
+    async def test_orphan_reclaim_guards_stale_snapshot_and_gate_refusal(self, tmp_path, monkeypatch) -> None:
+        """Guards StaleSnapshot on lost orphan rows mid-delete, gate refusals, and non-orphan windows."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        assert (await storage.write(entries=[Entry(path=Path("/live.txt"), content="present")])).success is True
+        host = storage._host
+        tables = host.tables
+        aged = datetime.now(UTC) - timedelta(hours=25)
+        orphan_id = str(ULID())
+        async with host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            await conn.execute(insert(tables.content).values(entry_id=orphan_id, created_at=aged, content="old"))
+            await session.commit()
+
+        # 1. Gate refusal short-circuits reclaim_orphans.
+        async with host.session_factory() as session:
+            await begin_as_writer(session)
+
+            async def refuse_gate(_session: AsyncSession) -> list[ResultError]:
+                return [classified(ErrorKind.permission_denied, Path("/.vfs/trash"))]
+
+            refused, mark = await retention_module.reclaim_orphans(
+                session,
+                tables,
+                host.profile,
+                host.membership_budget,
+                "content",
+                path=Path("/.vfs/trash"),
+                fence=datetime.now(UTC) - timedelta(hours=24),
+                after=None,
+                limit=10,
+                open_only=False,
+                gate=refuse_gate,
+            )
+            assert refused.success is False and mark is None
+            await session.rollback()
+
+        # 2. Window containing only live entries returns empty without touching them.
+        live_id = (await _rows(storage))["/live.txt"].id
+        async with host.session_factory() as session:
+            await begin_as_writer(session)
+            res, _ = await retention_module.reclaim_orphans(
+                session,
+                tables,
+                host.profile,
+                host.membership_budget,
+                "content",
+                path=Path("/.vfs/trash"),
+                fence=datetime.now(UTC) - timedelta(hours=24),
+                after=None,
+                limit=1 if live_id < orphan_id else 10,
+                open_only=False,
+            )
+            assert res.success is True
+            await session.rollback()
+
+        # 3. StaleSnapshot raised if a guarded orphan delete removes fewer rows than expected.
+        class _ShortDeleteSession:
+            def __init__(self, real: AsyncSession) -> None:
+                self._real = real
+
+            async def execute(self, stmt: Any, *args: Any, **kwargs: Any) -> Any:
+                if getattr(stmt, "is_delete", False):
+                    return type("_Cursor", (), {"rowcount": 0})()
+                return await self._real.execute(stmt, *args, **kwargs)
+
+        async with host.session_factory() as session:
+            await begin_as_writer(session)
+            with pytest.raises(StaleSnapshot):
+                await retention_module.reclaim_orphans(
+                    cast("AsyncSession", _ShortDeleteSession(session)),
+                    tables,
+                    host.profile,
+                    host.membership_budget,
+                    "content",
+                    path=Path("/.vfs/trash"),
+                    fence=datetime.now(UTC) - timedelta(hours=24),
+                    after=None,
+                    limit=10,
+                    open_only=False,
+                )
+            await session.rollback()
+
+        # 4. Non-system caller in orphan phase refuses on posture below open; pre-set stop() returns immediately.
+        assert (await storage.set_posture(path=Path("/"), posture="read", authority=Authority.system())).success is True
+        async with host.session_factory() as session:
+            await begin_as_writer(session)
+            closed_res, closed_mark = await retention_module.reclaim_orphans(
+                session,
+                tables,
+                host.profile,
+                host.membership_budget,
+                "content",
+                path=Path("/.vfs/trash"),
+                fence=datetime.now(UTC) - timedelta(hours=24),
+                after=None,
+                limit=10,
+                open_only=True,
+            )
+            assert closed_res.success is False and closed_mark is None
+            await session.rollback()
+
+        async def never_commit(_fn: Any) -> Rows[Change]:
+            raise AssertionError("pre-stopped pass should not open a slice")
+
+        pre_stopped = await retention_module.run_retention(
+            never_commit,
+            tables,
+            host.profile,
+            host.membership_budget,
+            trash_days=0,
+            authority=Authority.system(),
+            mint=host.mint,
+            instant=datetime.now(UTC),
+            stop=lambda: True,
+        )
+        assert pre_stopped.success is True and pre_stopped.rows == ()
+
+        # 5. destroy_expired_roots gate refusal and mid-relabel low-everyone row refusal under open_only.
+        assert (await storage.set_posture(path=Path("/"), posture="read_write", authority=Authority.system())).success
+        assert (await storage.write(entries=[Entry(path=Path("/low.txt"), content="x")])).success is True
+        assert (await storage.delete(path=Path("/low.txt"))).success is True
+        async with host.session_factory() as session:
+            await begin_as_writer(session)
+            gated, more = await trash_module.destroy_expired_roots(
+                session,
+                tables,
+                host.profile,
+                host.membership_budget,
+                path=Path("/.vfs/trash"),
+                cutoff=datetime.now(UTC) + timedelta(days=1),
+                authority=ANN,
+                gate=refuse_gate,
+                mint=host.mint,
+                limit=10,
+            )
+            assert gated.success is False and more is False
+            await session.rollback()
+
+        async with host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            await conn.execute(
+                update(tables.entry).where(tables.entry.c.path == "/low.txt").values(everyone_level=LEVEL_RANK["read"])
+            )
+            await session.commit()
+        async with host.session_factory() as session:
+            await begin_as_writer(session)
+            low_refused, more = await trash_module.destroy_expired_roots(
+                session,
+                tables,
+                host.profile,
+                host.membership_budget,
+                path=Path("/.vfs/trash"),
+                cutoff=datetime.now(UTC) + timedelta(days=1),
+                authority=ANN,
+                gate=None,
+                mint=host.mint,
+                limit=10,
+            )
+            assert low_refused.success is False and more is False
+            assert [e.kind for e in low_refused.errors] == [ErrorKind.permission_denied]
+            await session.rollback()
+
+        # 6. destroy("/.vfs/trash") propagates ensure_ready refusal without entering run_retention.
+        async def fail_ready() -> ResultError:
+            return classified(ErrorKind.unavailable, detail="not ready")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(storage._host, "ensure_ready", fail_ready)
+            unready = await storage.destroy(path=Path("/.vfs/trash"))
+        assert unready.success is False and [e.kind for e in unready.errors] == [ErrorKind.unavailable]
+
+        # 7. rebuild() stops before retention when the index lease is already lost after embedding.
+        real_embedded = maintenance_module._embedded
+
+        async def embedded_loses_lease(
+            context: Any,
+            tbls: Any,
+            lost: asyncio.Event,
+            token: str,
+            res: Any,
+            *args: Any,
+            **kwargs: Any,
+        ) -> Any:
+            out = await real_embedded(context, tbls, lost, token, res, *args, **kwargs)
+            lost.set()
+            return out
+
+        with monkeypatch.context() as patched:
+            patched.setattr(maintenance_module, "_embedded", embedded_loses_lease)
+            lost_before = await storage.rebuild()
+        assert lost_before.success is False and lost_before.retention is None
+        assert maintenance_module.lease_lost(lost_before)
         await storage.close()

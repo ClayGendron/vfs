@@ -19,6 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from ulid import ULID
 
 from tests.support.database_helpers import _ReturningSession, _staged_material, _url, begin_as_writer, purge
+from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.vids import TEST_MINT
 from vfs.authority import Authority
 from vfs.models import Entry, EntryRow
@@ -433,7 +434,6 @@ class TestWriteVsTopologyCoherence:
                     host.profile,
                     host.membership_budget,
                     path=Path("/.vfs/trash/d"),
-                    trash_days=90,
                     authority=Authority.system(),
                     mint=host.mint,
                 )
@@ -641,7 +641,6 @@ class TestWriteVsTopologyCoherence:
                     host.profile,
                     host.membership_budget,
                     path=Path("/.vfs/trash/d"),
-                    trash_days=90,
                     authority=Authority.system(),
                     mint=host.mint,
                 )
@@ -1288,3 +1287,169 @@ class TestWriteVsTopologyCoherence:
         assert "may not adopt" in error.message
         assert error.path == "/d/late.txt"  # distinct refusals stay distinct facts, told apart by their locus
         assert staged.persistence == "insert"  # the ghost was never absorbed
+
+
+def _version_row(entry_id: str, version_number: int, created_at: datetime | None) -> dict[str, object]:
+    """Minimal valid vfs_versions row for orphan-reclaim tests."""
+    return {
+        "entry_id": entry_id,
+        "version_number": version_number,
+        "is_snapshot": True,
+        "content_hash": "a" * 64,
+        "lines": 1,
+        "size_bytes": 1,
+        "created_at": created_at,
+        "source": "text",
+        "body_is_live": False,
+        "content": "x",
+    }
+
+
+async def _seed_three_families(storage: DatabaseStorage) -> tuple[list[str], list[str]]:
+    """Insert aged and young orphans across content, blobs, and versions; return (aged_ids, young_ids)."""
+    host = storage._host
+    tables = host.tables
+    aged = datetime.now(UTC) - timedelta(hours=25)
+    fresh = datetime.now(UTC) - timedelta(hours=1)
+    old_c, young_c = str(ULID()), str(ULID())
+    old_b, young_b = str(ULID()), str(ULID())
+    old_v, young_v = str(ULID()), str(ULID())
+    async with host.session_factory() as session:
+        conn = await begin_as_writer(session)
+        await conn.execute(insert(tables.content).values(entry_id=old_c, created_at=aged, content="old"))
+        await conn.execute(insert(tables.content).values(entry_id=young_c, created_at=fresh, content="young"))
+        await conn.execute(insert(tables.blobs).values(entry_id=old_b, created_at=aged, data=b"\x00old"))
+        await conn.execute(insert(tables.blobs).values(entry_id=young_b, created_at=fresh, data=b"\x00new"))
+        await conn.execute(insert(tables.versions).values(_version_row(old_v, 1, aged)))
+        await conn.execute(insert(tables.versions).values(_version_row(old_v, 2, aged)))
+        await conn.execute(
+            insert(tables.version_subjects).values(entry_id=old_v, version_number=1, principal_id="alice")
+        )
+        await conn.execute(insert(tables.versions).values(_version_row(young_v, 1, fresh)))
+        await conn.execute(
+            insert(tables.version_subjects).values(entry_id=young_v, version_number=1, principal_id="bob")
+        )
+        await session.commit()
+    return [old_c, old_b, old_v], [young_c, young_b, young_v]
+
+
+class TestOrphanWindows:
+    """Windowed orphan reclaim across vfs_content, vfs_blobs, and vfs_versions (with vfs_version_subjects)."""
+
+    async def test_a_pass_reclaims_aged_orphan_version_rows_with_their_subjects(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        assert (await storage.first_touch()).success is True
+        host = storage._host
+        tables = host.tables
+        old_v, null_v, young_v = str(ULID()), str(ULID()), str(ULID())
+        aged = datetime.now(UTC) - timedelta(hours=25)
+        fresh = datetime.now(UTC) - timedelta(hours=1)
+        async with host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            await conn.execute(insert(tables.versions).values(_version_row(old_v, 1, aged)))
+            await conn.execute(insert(tables.versions).values(_version_row(old_v, 2, aged)))
+            await conn.execute(
+                insert(tables.version_subjects).values(entry_id=old_v, version_number=1, principal_id="alice")
+            )
+            await conn.execute(
+                insert(tables.version_subjects).values(entry_id=old_v, version_number=2, principal_id="bob")
+            )
+            # Null created_at counts as aged and is reclaimed without subjects too.
+            await conn.execute(insert(tables.versions).values(_version_row(null_v, 1, None)))
+            await conn.execute(insert(tables.versions).values(_version_row(young_v, 1, fresh)))
+            await conn.execute(
+                insert(tables.version_subjects).values(entry_id=young_v, version_number=1, principal_id="carol")
+            )
+            await session.commit()
+        result = await storage.destroy(path=Path("/.vfs/trash"))
+        assert result.success is True
+        warnings = [e for e in result.errors if e.severity == Severity.warning]
+        assert {w.data["entry_id"] for w in warnings if w.data} == {old_v, null_v}
+        assert all("vfs_versions row" in w.message and w.kind == ErrorKind.internal for w in warnings)
+        async with host.session_factory() as session:
+            remaining_versions = set((await session.execute(select(tables.versions.c.entry_id))).scalars())
+            remaining_subjects = set((await session.execute(select(tables.version_subjects.c.entry_id))).scalars())
+        assert remaining_versions == {young_v}
+        assert remaining_subjects == {young_v}
+        await storage.close()
+
+    async def test_the_orphan_phases_walk_three_families_in_windows(self, tmp_path, monkeypatch) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        assert (await storage.first_touch()).success is True
+        host = storage._host
+        tables = host.tables
+        aged = datetime.now(UTC) - timedelta(hours=25)
+        content_ids = sorted(str(ULID()) for _ in range(5))
+        blob_ids = sorted(str(ULID()) for _ in range(5))
+        version_ids = sorted(str(ULID()) for _ in range(5))
+        async with host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            for eid in content_ids:
+                await conn.execute(insert(tables.content).values(entry_id=eid, created_at=aged, content="c"))
+            for eid in blob_ids:
+                await conn.execute(insert(tables.blobs).values(entry_id=eid, created_at=aged, data=b"b"))
+            for eid in version_ids:
+                await conn.execute(insert(tables.versions).values(_version_row(eid, 1, aged)))
+                await conn.execute(insert(tables.versions).values(_version_row(eid, 2, aged)))
+            await session.commit()
+        monkeypatch.setattr(type(host), "membership_budget", property(lambda _self: 2))
+        seams_hit = 0
+
+        async def count_slice() -> None:
+            nonlocal seams_hit
+            seams_hit += 1
+
+        with installed("retention:after-slice", count_slice):
+            result = await storage.destroy(path=Path("/.vfs/trash"))
+        assert result.success is True
+        warnings = [e for e in result.errors if e.severity == Severity.warning]
+        assert [w.data["entry_id"] for w in warnings if w.data] == [*content_ids, *blob_ids, *version_ids]
+        # 1 empty roots slice + 3 content + 3 blobs + 3 versions slices = 10 slices (9 inter-slice seams).
+        assert seams_hit == 9
+        async with host.session_factory() as session:
+            for table in (tables.content, tables.blobs, tables.versions):
+                assert (await session.execute(select(table.c.entry_id))).all() == []
+        await storage.close()
+
+    async def test_a_file_with_one_young_version_row_keeps_all_its_rows(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        assert (await storage.first_touch()).success is True
+        host = storage._host
+        tables = host.tables
+        mixed_id = str(ULID())
+        aged = datetime.now(UTC) - timedelta(hours=25)
+        fresh = datetime.now(UTC) - timedelta(hours=1)
+        async with host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            await conn.execute(insert(tables.versions).values(_version_row(mixed_id, 1, aged)))
+            await conn.execute(insert(tables.versions).values(_version_row(mixed_id, 2, fresh)))
+            await conn.execute(
+                insert(tables.version_subjects).values(entry_id=mixed_id, version_number=1, principal_id="alice")
+            )
+            await session.commit()
+        result = await storage.destroy(path=Path("/.vfs/trash"))
+        assert result.success is True
+        assert result.errors == []
+        async with host.session_factory() as session:
+            versions = sorted((await session.execute(select(tables.versions.c.version_number))).scalars())
+            subjects = list((await session.execute(select(tables.version_subjects.c.entry_id))).scalars())
+        assert versions == [1, 2]
+        assert subjects == [mixed_id]
+        await storage.close()
+
+    @pytest.mark.parametrize("env_var", ENGINE_LEGS)
+    async def test_aged_orphans_of_three_families_are_reclaimed_on_every_server_engine(self, env_var: str) -> None:
+        async with server_storage(env_var) as storage:
+            assert (await storage.first_touch()).success is True
+            aged_ids, young_ids = await _seed_three_families(storage)
+            result = await storage.destroy(path=Path("/.vfs/trash"))
+            assert result.success is True
+            warnings = [e for e in result.errors if e.severity == Severity.warning]
+            assert [w.data["entry_id"] for w in warnings if w.data] == aged_ids
+            tables = storage._host.tables
+            async with storage._host.session_factory() as session:
+                left_c = list((await session.execute(select(tables.content.c.entry_id))).scalars())
+                left_b = list((await session.execute(select(tables.blobs.c.entry_id))).scalars())
+                left_v = list((await session.execute(select(tables.versions.c.entry_id))).scalars())
+                left_s = list((await session.execute(select(tables.version_subjects.c.entry_id))).scalars())
+            assert (left_c, left_b, left_v, left_s) == ([young_ids[0]], [young_ids[1]], [young_ids[2]], [young_ids[2]])

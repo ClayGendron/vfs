@@ -77,6 +77,7 @@ from vfs.results import (
     RelabelReport,
     RenderingReport,
     ResultError,
+    RetentionReport,
     Rows,
     Severity,
     classified,
@@ -680,9 +681,10 @@ def test_the_codec_keeps_a_report_an_answer_holds_as_one_model() -> None:
     everyone = Grant(principal_id="*", path_prefix="/", level="read")
     relabel = RelabelReport(rows=3, statements=2, transactions=1)
     rendering, embedding = RenderingReport(rendered=2, cached=1), EmbeddingReport(model="m@8", embedded=3)
+    retention = RetentionReport(destroyed=2, orphans_reclaimed=1, ran_at=datetime(2026, 12, 9, 12, 0, tzinfo=UTC))
     answers: list[Outcome] = [
         Grants(ops=("set_posture",), grants=(everyone,), relabel=relabel),
-        Maintenance(ops=("rebuild",), rendering=rendering, embedding=embedding),
+        Maintenance(ops=("rebuild",), rendering=rendering, embedding=embedding, retention=retention),
     ]
     for answer in answers:
         back = decode_answer(answer.ops[0], [(0, encode_answer(answer))])
@@ -862,7 +864,8 @@ _ROWLESS_RULES = {
     },
     "Membership": {"principal_id": "text", "group_id": "text", "granted_by": "text", "granted_at": "datetime"},
     "RelabelReport": {"rows": "integer", "statements": "integer", "transactions": "integer"},
-    "Maintenance": _OUTCOME_RULES | {"rendering": "RenderingReport", "embedding": "EmbeddingReport"},
+    "Maintenance": _OUTCOME_RULES
+    | {"rendering": "RenderingReport", "embedding": "EmbeddingReport", "retention": "RetentionReport"},
     "RenderingReport": {
         "rendered": "integer",
         "empty": "integer",
@@ -881,6 +884,7 @@ _ROWLESS_RULES = {
         "unembedded": "integer",
         "refused": "integer",
     },
+    "RetentionReport": {"destroyed": "integer", "orphans_reclaimed": "integer", "ran_at": "datetime"},
 }
 
 # Every field an answer can carry, by model and name, with the rule the codec carries it by.

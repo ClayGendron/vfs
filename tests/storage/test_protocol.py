@@ -443,9 +443,9 @@ def test_method_atomicity_names_every_mutating_seam_method_and_nothing_else() ->
     assert set(METHOD_ATOMICITY.values()) <= set(get_args(Atomicity))
 
 
-def test_the_resumable_methods_are_posture_and_the_two_index_passes() -> None:
+def test_the_resumable_methods_are_posture_the_two_index_passes_and_destroy() -> None:
     resumable = {name for name, model in METHOD_ATOMICITY.items() if model == "resumable"}
-    assert resumable == {"set_posture", "rebuild", "refresh"}
+    assert resumable == {"set_posture", "rebuild", "refresh", "destroy"}
 
 
 def test_the_atomicity_table_is_not_exported() -> None:

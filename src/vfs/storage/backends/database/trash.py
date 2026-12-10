@@ -39,21 +39,23 @@ before any refusal is worded, so a caller who may not see it is
 answered as if the target were absent.
 
 Destroy is the only verb that removes rows for good, and it acts only
-on what is already deleted: its address is the trash view. At the head
-it reclaims every tombstoned root whose ``deleted_at`` has aged past the
-retention window, each with the rows sharing its root id, and also
-reclaims orphaned content rows past an age fence, each surfacing as a
-warning. At a trash path beneath the head it removes the newest deleted
-root there with its set, whatever its age. Any other address is
-``invalid``, so no call removes a live row. A caller other than the
-system actor removes only rows everyone holds ``read_write`` on, and
-runs the retention pass only where no posture of the mount is below it.
+on what is already deleted: its address is the trash view. Until a
+deleted file is destroyed, it keeps its body, version rows, and derived
+rows (chunks, postings, edges) so ``grep`` and ``search`` scoped to
+``/.vfs/trash`` remain operational. At the head, retention runs in short
+serialized slices (:mod:`vfs.storage.backends.database.retention`),
+reclaiming expired tombstoned roots and aged orphan body/version rows.
+At a trash path beneath the head it removes the newest deleted root
+there with its set, whatever its age. Any other address is ``invalid``,
+so no call removes a live row. A caller other than the system actor
+removes only rows everyone holds ``read_write`` on, and runs retention
+only where no posture of the mount is below it.
 """
 
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from sqlalchemy import bindparam, case, delete, false, func, literal, select, true, update
@@ -63,7 +65,7 @@ from vfs.authority import EVERYONE_NAME
 from vfs.models import Change
 from vfs.models.rows import vid_at
 from vfs.paths import DESTROY_ADDRESS, ROOT, TRASH_ROOT, Path, address_of, is_trash_path, trash_path_of
-from vfs.results import ErrorKind, ResultError, Rows, Severity, already_exists, classified, refused
+from vfs.results import ErrorKind, ResultError, Rows, already_exists, classified, refused
 from vfs.results.kinds import TRASH_ROOT_KEY
 from vfs.storage.backends.database.authorized import (
     BEYOND_RIGHTS,
@@ -127,10 +129,6 @@ _TOMBSTONE_COLUMNS: Final[tuple[str, ...]] = (
     "everyone_level",
     "content_hash",
 )
-
-# How old a content row with no entry must be before the retention pass
-# reclaims it — the field's standard age fence, sized conservatively.
-_ORPHAN_AGE_FENCE: Final = timedelta(hours=24)
 
 # The everyone label below which only the system actor destroys a row.
 _OPEN: Final = LEVEL_RANK["read_write"]
@@ -457,6 +455,53 @@ async def restore_rows(
 # ---------------------------------------------------------------------------
 
 
+async def destroy_expired_roots(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    *,
+    path: Path,
+    cutoff: datetime,
+    authority: Authority,
+    gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
+    mint: VidMint,
+    limit: int,
+) -> tuple[Rows[Change], bool]:
+    """Destroy at most *limit* oldest expired tombstoned roots (each with its whole set) in one serialized slice.
+
+    Returns the slice's ``Rows[Change]`` (ordered by trash path, then
+    ``deleted_at``) and whether another slice of expired roots remains.
+    """
+    entry = tables.entry
+    open_only = not authority.is_system
+    await serialize(session, tables.lock)
+    if gate is not None and (refusals := await gate(session)):
+        return refused("destroy", *refusals), False
+    if open_only and await posture_below_open(session, tables):
+        return refused("destroy", classified(ErrorKind.permission_denied, path)), False
+    expired = (
+        select(*snapshot_columns(entry))
+        .where(entry.c.deleted_at < cutoff, tombstoned_roots(entry))
+        .order_by(entry.c.deleted_at)
+        .limit(limit + 1)
+    )
+    found = (await session.execute(expired)).mappings().all()
+    has_more = len(found) > limit
+    roots = list(found[:limit])
+    if not roots:
+        return Rows[Change](ops=("destroy",)), False
+    # A root a rival restore brought back mid-purge is live again: the
+    # tombstone proof misses it, and the redrive no longer finds it expired.
+    still_tombstoned = tombstone_side(entry, trashed=True)
+    scope = membership(entry.c.trash_root_id, [root["entry_id"] for root in roots], profile)
+    if await _purge(session, tables, profile, membership_budget, scope, still_tombstoned, open_only=open_only):
+        return refused("destroy", classified(ErrorKind.permission_denied, path)), False
+    ordered = sorted(roots, key=lambda r: (r["path"], r["deleted_at"]))
+    rows = [_observe_destroyed(root, mint) for root in ordered]
+    return Rows[Change](ops=("destroy",), rows=rows), has_more
+
+
 async def destroy_rows(
     session: AsyncSession,
     tables: VFSTables,
@@ -464,57 +509,31 @@ async def destroy_rows(
     membership_budget: int,
     *,
     path: Path,
-    trash_days: int,
     authority: Authority,
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
     shows: Admits | None = None,
     mint: VidMint,
 ) -> Rows[Change]:
-    """Remove deleted rows for good: by age at the trash view's head, or the newest deleted root at a trash path.
+    """Remove the newest deleted root at a trash path beneath ``/.vfs/trash`` with its set.
 
-    Any address outside the trash view is ``invalid``. The head is the
-    retention pass: every tombstoned root deleted more than *trash_days*
-    ago purges with the rows sharing its root id, once per chunk of root
-    ids, observed in path order; it also reclaims content rows that
-    reference no entry once they age past the orphan fence, each a
-    warning. A trash path beneath the head names the newest deleted row
-    at its stored path: absent, or one *shows* hides from the caller, is
-    ``not_found``; a member is ``not_found`` naming its root; a root
-    purges with its set, every row observed. No parent is bumped.
+    Any address outside the trash view is ``invalid``. The head
+    ``/.vfs/trash`` is routed through :mod:`vfs.storage.backends.database.retention`
+    in bounded slices. A trash path beneath the head names the newest
+    deleted row at its stored path: absent, or one *shows* hides from the
+    caller, is ``not_found``; a member is ``not_found`` naming its root;
+    a root purges with its set, every row observed. No parent is bumped.
 
-    A caller other than the system actor (*authority*) runs the pass
-    only while no posture row of the mount is below ``read_write``, and
-    removes only rows whose everyone label is ``read_write``; one row
-    below it refuses the call whole with ``permission_denied``.
+    A caller other than the system actor (*authority*) removes only rows
+    whose everyone label is ``read_write``; one row below it refuses the
+    call whole with ``permission_denied``.
     """
-    entry = tables.entry
-    if not is_trash_path(str(path)):
+    if not is_trash_path(str(path)) or path == TRASH_ROOT:
         return refused("destroy", classified(ErrorKind.invalid, path, detail=DESTROY_ADDRESS))
     open_only = not authority.is_system
     await serialize(session, tables.lock)
     if gate is not None and (refusals := await gate(session)):
         return refused("destroy", *refusals)
-    if path != TRASH_ROOT:
-        return await _destroy_newest(session, tables, profile, membership_budget, path, open_only, shows, mint)
-    if open_only and await _posture_below_open(session, tables):
-        return refused("destroy", classified(ErrorKind.permission_denied, path))
-    cutoff = datetime.now(UTC) - timedelta(days=trash_days)
-    expired = (
-        select(*snapshot_columns(entry))
-        .where(entry.c.deleted_at < cutoff, tombstoned_roots(entry))
-        .order_by(entry.c.path)
-    )
-    roots = (await session.execute(expired)).mappings().all()
-    # A root a rival restore brought back mid-purge is live again: the
-    # tombstone proof misses it, and the redrive no longer finds it expired.
-    still_tombstoned = tombstone_side(entry, trashed=True)
-    for chunk in chunked([root["entry_id"] for root in roots], membership_budget):
-        scope = membership(entry.c.trash_root_id, chunk, profile)
-        if await _purge(session, tables, profile, membership_budget, scope, still_tombstoned, open_only=open_only):
-            return refused("destroy", classified(ErrorKind.permission_denied, path))
-    rows = [_observe_destroyed(root, mint) for root in roots]
-    notes = await _reclaim_orphan_content(session, tables, profile, membership_budget)
-    return Rows[Change](ops=("destroy",), rows=rows, errors=notes)
+    return await _destroy_newest(session, tables, profile, membership_budget, path, open_only, shows, mint)
 
 
 # ---------------------------------------------------------------------------
@@ -760,7 +779,7 @@ async def _destroy_newest(
     return Rows[Change](ops=("destroy",), rows=[_observe_destroyed(member, mint) for member in members])
 
 
-async def _posture_below_open(session: AsyncSession, tables: VFSTables) -> bool:
+async def posture_below_open(session: AsyncSession, tables: VFSTables) -> bool:
     """Whether a posture row of the mount holds a level other than ``read_write``.
 
     One read of the everyone range of the grants key, which stops at the
@@ -854,49 +873,6 @@ async def _purge(
             await session.execute(delete(edges).where(membership(edges.c.source_id, chunk, profile)))
             await session.execute(delete(edges).where(membership(edges.c.target_id, chunk, profile)))
     return False
-
-
-async def _reclaim_orphan_content(
-    session: AsyncSession, tables: VFSTables, profile: DialectProfile, membership_budget: int
-) -> list[ResultError]:
-    """Reclaim content rows that reference no entry, once past the age fence.
-
-    The schema carries no foreign keys, so a body row orphaned before
-    entry-first purge ordering landed — or by any residue an aborted
-    transaction never cleaned — is unreachable by every path-addressed
-    verb. The retention pass drains them: rows older than the fence
-    are deleted and each reclaim surfaces as a warning; younger rows
-    survive until a later pass, keeping any in-flight rival's freshly
-    written body out of reach.
-
-    The orphan test is an anti-join over the whole body table — a body
-    row is an orphan by the absence of its entry, which no index on the
-    body row can witness — so each retention pass scans ``vfs_content``
-    and ``vfs_blobs`` end to end, inside the serialized transaction. On
-    a corpus of many millions of bodies that scan is the pass's
-    dominant cost; the direction is to run the reclaim rarely, as its
-    own maintenance verb, or to reclaim at purge time and retire the
-    scan.
-    """
-    entry = tables.entry
-    fence = datetime.now(UTC) - _ORPHAN_AGE_FENCE
-    notes: list[ResultError] = []
-    for body in (tables.content, tables.blobs):
-        referenced = select(entry.c.id).where(entry.c.entry_id == body.c.entry_id)
-        stmt = select(body.c.entry_id).where(~referenced.exists(), body.c.created_at < fence)
-        orphans = sorted(row.entry_id for row in await session.execute(stmt))
-        for chunk in chunked(orphans, membership_budget):
-            await session.execute(delete(body).where(membership(body.c.entry_id, chunk, profile)))
-        notes.extend(
-            classified(
-                ErrorKind.internal,
-                detail=f"destroy reclaimed an orphaned {body.name} row for entry {entry_id}",
-                severity=Severity.warning,
-                data={"entry_id": entry_id},
-            )
-            for entry_id in orphans
-        )
-    return notes
 
 
 def _observe_deleted(

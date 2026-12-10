@@ -427,6 +427,8 @@ class ReplayStore:
         self,
         outcome: Rows[Change],
         execute: Callable[[str, Callable[[AsyncSession], Awaitable[Rows[Change]]]], Awaitable[Rows[Change]]],
+        *,
+        op: str = "destroy",
     ) -> Rows[Change]:
         """*outcome*, a successful retention pass, once the expired answers' rows are removed: heads, then pages.
 
@@ -444,9 +446,9 @@ class ReplayStore:
                     nonlocal removed
                     await seam("replay:reclaim-chunk")
                     removed = cast("CursorResult[Any]", await session.execute(statement)).rowcount
-                    return Rows[Change](ops=("destroy",))
+                    return Rows[Change](ops=(op,))
 
-                done = await execute("destroy", chunk)
+                done = await execute(op, chunk)
                 if not done.success:
                     detail = _RECLAIM_FAILED + done.errors[0].message
                     warning = classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail)

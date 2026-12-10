@@ -22,6 +22,7 @@ is unknown is never run again: it answers ``vfs.unavailable.in_doubt``, and the 
 from __future__ import annotations
 
 from collections import OrderedDict
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -50,6 +51,7 @@ from vfs.results import (
     Outcome,
     Ranking,
     ResultError,
+    RetentionReport,
     Rows,
     Versions,
     classified,
@@ -85,11 +87,12 @@ from vfs.storage.backends.database.integrity import BodyCheck
 from vfs.storage.backends.database.keyset import page_refused
 from vfs.storage.backends.database.labels import Relabel, Relabeller
 from vfs.storage.backends.database.listings import ls_rows, tree_rows
-from vfs.storage.backends.database.maintenance import MaintenanceContext, rebuild, refresh
+from vfs.storage.backends.database.maintenance import MaintenanceContext, lease_lost_result, rebuild, refresh
 from vfs.storage.backends.database.modes import chmod_rows
 from vfs.storage.backends.database.point_reads import read_rows, stat_rows
 from vfs.storage.backends.database.reads import admit_scope, effective_columns, glob_rows
 from vfs.storage.backends.database.replays import ReplayStore, checked_replay_hours
+from vfs.storage.backends.database.retention import run_retention
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.rights import (
     RightsCache,
@@ -118,6 +121,7 @@ from vfs.storage.ranking import Ranker
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
+    import asyncio
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 
     from sqlalchemy.engine import URL
@@ -177,10 +181,10 @@ class DatabaseStorage:
     answer is the same on both engines and the wait is not, at most one second, once, on Postgres, and the one
     writer lock's wait on SQLite, up to about twenty seconds. ``replay_hours=0`` keeps nothing and declares no
     ``replay`` trait. A commit answered in doubt is settled by sending the call again with its key. The retention
-    pass, a ``destroy`` of the trash's head, gives back the space of expired answers. An answer is kept only when
-    every value in its extras and its errors' ``data`` is a ``dict`` with ``str`` keys, a ``list``, a ``str``, an
-    ``int``, a ``float``, a ``bool``, ``None`` or a ``datetime``; a ``str`` or ``int`` subclass is kept as its plain
-    value, so a subclass that adds an extra knows what is kept.
+    pass, run by a ``destroy`` of the trash's head or automatically during ``rebuild``, gives back the space of
+    expired answers. An answer is kept only when every value in its extras and its errors' ``data`` is a ``dict`` with
+    ``str`` keys, a ``list``, a ``str``, an ``int``, a ``float``, a ``bool``, ``None`` or a ``datetime``; a ``str`` or
+    ``int`` subclass is kept as its plain value, so a subclass that adds an extra knows what is kept.
     """
 
     def __init__(
@@ -1012,23 +1016,37 @@ class DatabaseStorage:
             stored = Path._brand(address_of(str(path)).stored)
             return [] if path == TRASH_ROOT else await checks.anonymous(session, [stored])
 
-        outcome = await self._execute_topology(
-            "destroy",
-            lambda session: destroy_rows(
-                session,
-                self._host.tables,
-                self._host.profile,
-                self._host.membership_budget,
-                path=path,
-                trash_days=self._trash_days,
-                authority=self._named(authority),
-                gate=gate,
-                shows=lambda row: checks is None or checks.whole or checks.view.shows(row),
-                mint=self._host.mint,
-            ),
-        )
         if path != TRASH_ROOT:
-            return outcome
+            return await self._execute_topology(
+                "destroy",
+                lambda session: destroy_rows(
+                    session,
+                    self._host.tables,
+                    self._host.profile,
+                    self._host.membership_budget,
+                    path=path,
+                    authority=self._named(authority),
+                    gate=gate,
+                    shows=lambda row: checks is None or checks.whole or checks.view.shows(row),
+                    mint=self._host.mint,
+                ),
+            )
+        if (refusal := await self._host.ensure_ready()) is not None:
+            return refused("destroy", refusal)
+        top_options = topology_execution_options(self._host.profile)
+        outcome = await run_retention(
+            lambda fn: self._mutate("destroy", fenced(fn, self._host), top_options, Rows[Change]),
+            self._host.tables,
+            self._host.profile,
+            self._host.membership_budget,
+            trash_days=self._trash_days,
+            authority=self._named(authority),
+            gate=gate,
+            mint=self._host.mint,
+            instant=datetime.now(UTC),
+            path=path,
+        )
+        outcome = self._host.take_advisories(outcome)
         # The retention pass at the trash's head also gives back the space of expired kept answers,
         # each chunk an internal commit of its own, as :meth:`_execute_maintenance` makes one.
         options = op_execution_options(self._host.profile, writer=True)
@@ -1348,7 +1366,35 @@ class DatabaseStorage:
             execute_leased=self._execute_leased,
             rows=self._rows,
             verb=verb,
+            run_retention=self._run_rebuild_retention if verb == "rebuild" else None,
         )
+
+    async def _run_rebuild_retention(self, lost: asyncio.Event) -> tuple[RetentionReport | None, list[ResultError]]:
+        """Run sliced trash retention and expired replay reclaim at the end of ``rebuild``."""
+        instant = datetime.now(UTC)
+        outcome = await run_retention(
+            lambda fn: self._execute_leased("rebuild", fn, Rows[Change]),
+            self._host.tables,
+            self._host.profile,
+            self._host.membership_budget,
+            trash_days=self._trash_days,
+            authority=_SYSTEM,
+            mint=self._host.mint,
+            instant=instant,
+            stop=lost.is_set,
+        )
+        if lost.is_set():
+            return None, [*outcome.errors, *lease_lost_result().errors]
+        if not outcome.success:
+            return None, list(outcome.errors)
+        orphans_reclaimed = len(outcome.errors)
+        outcome = await self._replays.reclaim(
+            outcome,
+            lambda op, fn: self._execute_maintenance(op, fn, Rows[Change]),
+            op="rebuild",
+        )
+        report = RetentionReport(destroyed=len(outcome.rows), orphans_reclaimed=orphans_reclaimed, ran_at=instant)
+        return report, list(outcome.errors)
 
     async def close(self) -> None:
         await self._host.close()

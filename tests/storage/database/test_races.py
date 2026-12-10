@@ -24,6 +24,7 @@ import asyncio
 import os
 import random
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, TypeVar
@@ -75,7 +76,8 @@ from vfs.storage.replace import EditOperation
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    import pathlib
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
 # The answer of whichever verb a helper is handed.
 A = TypeVar("A", bound=Outcome)
@@ -2878,3 +2880,129 @@ def _grant_world_calls(storage: DatabaseStorage) -> dict[str, tuple[str, Any]]:
         "move": ("transfer:post-collect", transfer("move", "/g/e")),
         "copy": ("transfer:post-collect", transfer("copy", "/g/c")),
     }
+
+
+@asynccontextmanager
+async def _retention_storage(
+    env_var: str | None, tmp_path: pathlib.Path, *, trash_days: int = 0
+) -> AsyncIterator[tuple[DatabaseStorage, DatabaseStorage]]:
+    """Open a pair of handles to the same mount (local SQLite when *env_var* is None, else the server leg)."""
+    if env_var is None:
+        url = _url(tmp_path)
+        first = DatabaseStorage(url=url, trash_days=trash_days)
+        second = DatabaseStorage(url=url, trash_days=trash_days)
+        try:
+            yield first, second
+        finally:
+            await second.close()
+            await first.close()
+        return
+    async with server_storage(env_var, trash_days=trash_days) as first:
+        second = sibling(env_var, first, trash_days=trash_days)
+        try:
+            yield first, second
+        finally:
+            await second.close()
+
+
+_PURGE_LEGS: tuple[Any, ...] = (None, *ENGINE_LEGS)
+
+
+class TestRetentionSliceRaces:
+    """Rival topology verbs landing between two committed retention slices."""
+
+    @pytest.mark.parametrize("env_var", _PURGE_LEGS)
+    async def test_a_restore_between_retention_slices_survives_whole(
+        self, env_var: str | None, tmp_path: pathlib.Path, monkeypatch
+    ) -> None:
+        async with _retention_storage(env_var, tmp_path, trash_days=0) as (first, second):
+            entries = [
+                Entry(path=Path("/f0.txt"), content="0"),
+                Entry(path=Path("/f1.txt"), content="1"),
+                Entry(path=Path("/f2.txt"), content="2"),
+                Entry(path=Path("/d/a.txt"), content="a"),
+                Entry(path=Path("/d/b.txt"), content="b"),
+            ]
+            assert (await first.write(entries=entries, parents=True)).success is True
+            for target in (Path("/f0.txt"), Path("/f1.txt"), Path("/f2.txt"), Path("/d")):
+                assert (await first.delete(path=target)).success is True
+            monkeypatch.setattr(type(first._host), "membership_budget", property(lambda _self: 2))
+            handler, rival_results = _self_clearing("retention:after-slice", lambda: second.restore(path=Path("/d")))
+            with seams.installed("retention:after-slice", handler):
+                result = await first.destroy(path=Path("/.vfs/trash"))
+            assert rival_results and rival_results[0].success is True
+            assert result.success is True, result.errors
+            destroyed = sorted(str(row.path) for row in result.rows)
+            assert destroyed == ["/.vfs/trash/f0.txt", "/.vfs/trash/f1.txt", "/.vfs/trash/f2.txt"]
+            assert (await first.read(path=Path("/d/a.txt"))).rows[0].content == "a"
+            assert (await first.read(path=Path("/d/b.txt"))).rows[0].content == "b"
+            await _audit(first)
+
+    @pytest.mark.parametrize("env_var", _PURGE_LEGS)
+    async def test_a_create_at_an_expired_name_between_slices_survives(
+        self, env_var: str | None, tmp_path: pathlib.Path, monkeypatch
+    ) -> None:
+        async with _retention_storage(env_var, tmp_path, trash_days=0) as (first, second):
+            entries = [Entry(path=Path(f"/f{i}.txt"), content=f"old-{i}") for i in range(4)]
+            assert (await first.write(entries=entries)).success is True
+            for entry in entries:
+                assert (await first.delete(path=entry.path)).success is True
+            monkeypatch.setattr(type(first._host), "membership_budget", property(lambda _self: 2))
+            handler, rival_results = _self_clearing(
+                "retention:after-slice",
+                lambda: second.write(entries=[Entry(path=Path("/f3.txt"), content="reborn")]),
+            )
+            with seams.installed("retention:after-slice", handler):
+                result = await first.destroy(path=Path("/.vfs/trash"))
+            assert rival_results and rival_results[0].success is True
+            assert result.success is True, result.errors
+            assert len(result.rows) == 4
+            live = await first.read(path=Path("/f3.txt"))
+            assert live.success is True and live.rows[0].content == "reborn"
+            assert (await first.ls(path=Path("/.vfs/trash"))).rows == ()
+            await _audit(first)
+
+    @pytest.mark.parametrize("env_var", _PURGE_LEGS)
+    async def test_a_rival_delete_lands_between_two_retention_slices(
+        self, env_var: str | None, tmp_path: pathlib.Path, monkeypatch
+    ) -> None:
+        async with _retention_storage(env_var, tmp_path, trash_days=0) as (first, second):
+            entries = [Entry(path=Path(f"/f{i}.txt"), content=f"v{i}") for i in range(4)]
+            entries.append(Entry(path=Path("/late.txt"), content="late"))
+            assert (await first.write(entries=entries)).success is True
+            for i in range(4):
+                assert (await first.delete(path=Path(f"/f{i}.txt"))).success is True
+            monkeypatch.setattr(type(first._host), "membership_budget", property(lambda _self: 2))
+            handler, rival_results = _self_clearing(
+                "retention:after-slice", lambda: second.delete(path=Path("/late.txt"))
+            )
+            with seams.installed("retention:after-slice", handler):
+                result = await first.destroy(path=Path("/.vfs/trash"))
+            assert rival_results and rival_results[0].success is True
+            assert result.success is True, result.errors
+            destroyed = sorted(str(row.path) for row in result.rows)
+            assert destroyed == [f"/.vfs/trash/f{i}.txt" for i in range(4)]
+            # Deleted after the pass captured its cutoff: stays in trash for the next pass.
+            remaining = await first.ls(path=Path("/.vfs/trash"))
+            assert [str(row.path) for row in remaining.rows] == ["/.vfs/trash/late.txt"]
+            await _audit(first)
+
+    @pytest.mark.parametrize("env_var", _PURGE_LEGS)
+    async def test_two_passes_at_once_destroy_each_root_once(
+        self, env_var: str | None, tmp_path: pathlib.Path, monkeypatch
+    ) -> None:
+        async with _retention_storage(env_var, tmp_path, trash_days=0) as (first, second):
+            entries = [Entry(path=Path(f"/f{i:02d}.txt"), content=f"v{i}") for i in range(12)]
+            assert (await first.write(entries=entries)).success is True
+            for entry in entries:
+                assert (await first.delete(path=entry.path)).success is True
+            monkeypatch.setattr(type(first._host), "membership_budget", property(lambda _self: 3))
+            one, two = await asyncio.gather(
+                first.destroy(path=Path("/.vfs/trash")),
+                second.destroy(path=Path("/.vfs/trash")),
+            )
+            assert one.success is True and two.success is True
+            paths = [str(row.path) for row in (*one.rows, *two.rows)]
+            assert len(paths) == 12 and len(set(paths)) == 12
+            assert (await first.ls(path=Path("/.vfs/trash"))).rows == ()
+            await _audit(first)
