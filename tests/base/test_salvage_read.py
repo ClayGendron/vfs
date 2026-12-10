@@ -14,6 +14,7 @@ from vfs.ops import Op
 from vfs.paths import Path
 from vfs.results import ErrorKind, Rows, Severity
 from vfs.storage.backends.database import DatabaseStorage
+from vfs.storage.slicing import read_through
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -101,6 +102,22 @@ async def test_router_sends_verify_only_to_read_check_mounts_and_validates_bool(
     assert leg_plain.success is True and leg_plain.one().content == "legacy body" and leg_plain.errors == []
     assert leg_salvage.success is True and leg_salvage.one().content == "legacy body" and leg_salvage.errors == []
     assert len(legacy.calls) == 2
+
+    # Multi-mount batch mixing read_check mount and legacy mount under verify=False serves both cleanly.
+    mixed = await fs.read(paths=["/f.txt", "/legacy/item.txt"], verify=False)
+    assert mixed.success is True
+    assert [(str(r.path), r.content) for r in mixed.rows] == [
+        ("/f.txt", "tampered"),
+        ("/legacy/item.txt", "legacy body"),
+    ]
+    assert len(mixed.errors) == 1 and (mixed.errors[0].kind, mixed.errors[0].severity) == (
+        ErrorKind.integrity,
+        Severity.warning,
+    )
+
+    # L1 pin: direct read_through strips verify=True as well as verify=False on unchecked legacy storage.
+    direct = await read_through(cast("Any", legacy), ALICE, {"path": Path("/item.txt"), "verify": True})
+    assert direct.success is True and direct.one().content == "legacy body"
 
     await fs.close()
 

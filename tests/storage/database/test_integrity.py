@@ -287,11 +287,14 @@ async def test_salvage_read_decodes_invalid_utf8_with_replacement_and_leaks_noth
     assert (u_err.kind, u_err.severity, u_err.retryable) == (ErrorKind.integrity, Severity.warning, False)
     assert u_err.data is not None and u_err.data["reason"] == "unhashed" and "caf" not in u_err.message
 
+    statements = recorded(storage)
     r_res = await storage.read(path=Path("/r.txt"), verify=False)
     assert r_res.success is True and r_res.one().content == "caf\ufffd"
     (r_err,) = r_res.errors
     assert (r_err.kind, r_err.severity, r_err.retryable) == (ErrorKind.unavailable, Severity.warning, False)
     assert "not UTF-8" in r_err.message and "caf" not in r_err.message
+    # Restamped invalid UTF-8 confirms in one snapshot with zero redrives.
+    assert sum(1 for sql in statements if "vfs_content" in sql) == 1
 
     # Salvaging a bytes row with its rendering projected decodes the rendering cleanly too.
     b_res = await storage.read(path=Path("/b.bin"), columns=frozenset({"path", "content", "data"}), verify=False)

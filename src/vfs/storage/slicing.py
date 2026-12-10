@@ -100,9 +100,11 @@ def snap_text(window: bytes, base: int, offset: int, length: int) -> Snapped:
 
 
 async def read_through(storage: SupportsRead, authority: Authority, kwargs: Mapping[str, Any]) -> Rows[EntryRow]:
-    """Read from *storage*: strip ``verify`` without ``read_check``, and cut ranges when ``read_range`` is absent."""
+    """Read from *storage*: strip ``verify`` when default or unchecked, and cut ranges when ``read_range`` is absent."""
     asked = dict(kwargs)
-    if asked.get("verify") is False and not (isinstance(storage, SupportsTraits) and "read_check" in storage.traits()):
+    if "verify" in asked and (
+        asked["verify"] is True or not (isinstance(storage, SupportsTraits) and "read_check" in storage.traits())
+    ):
         asked.pop("verify")
     span = asked.pop("range", None)
     if span is None:

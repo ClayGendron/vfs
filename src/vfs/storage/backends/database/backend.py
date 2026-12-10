@@ -304,7 +304,9 @@ class DatabaseStorage:
     def traits(self) -> Mapping[str, str]:
         return declared_traits(self._host, keeps_replays=self._replays.keeps)
 
-    # --- Read family ---
+    # -------------------------------------------------------------------
+    # Read family
+    # -------------------------------------------------------------------
 
     async def read(
         self,
@@ -727,7 +729,9 @@ class DatabaseStorage:
             self._query_vectors, provider, query, wall_seconds=self._search_wall_seconds, limit=QUERY_VECTOR_CACHE
         )
 
-    # --- Mutation core — write / edit / mkdir and the topology verbs ---
+    # -------------------------------------------------------------------
+    # Mutation core — write / edit / mkdir and the topology verbs
+    # -------------------------------------------------------------------
 
     async def write(
         self,
@@ -741,8 +745,9 @@ class DatabaseStorage:
         authority: Authority | None = None,
     ) -> Rows[Change]:
         host, check = self._host, BodyCheck(offload_pool())
-        unkeyed = None if request_key is None else self._replays.refusal("write", request_key, authority, Rows[Change])
-        if unkeyed is not None:
+        if request_key is not None and (
+            unkeyed := self._replays.refusal("write", request_key, authority, Rows[Change])
+        ):
             return unkeyed
         entries, refusals = await measured_entries(entries, offload_pool())
         if refusals:
@@ -752,10 +757,8 @@ class DatabaseStorage:
         if append and entries[0].executable is not None:
             return refused("write", classified(ErrorKind.invalid, detail=APPEND_STATES_NO_BIT))
         if append and (if_vids or {}).get(entries[0].path) == ABSENT:
-            refusal = classified(
-                ErrorKind.invalid, detail="an append takes no ABSENT: an append to an absent path already creates it"
-            )
-            return refused("write", refusal)
+            detail = "an append takes no ABSENT: an append to an absent path already creates it"
+            return refused("write", classified(ErrorKind.invalid, detail=detail))
         # A write that only creates or only appends replaces no stored byte, so an occupied target is judged at
         # the rung of a creation; so is a call whose every file carries the mark, whose rung is the call's own.
         required = if_vids or {}
@@ -766,8 +769,7 @@ class DatabaseStorage:
         assert not isinstance(keyed, Rows), "a write's key was refused before its entries were measured"
 
         async def run(session: AsyncSession) -> Rows[Change]:
-            gate = await self._gate(session, authority, needs)
-            if isinstance(gate, ResultError):
+            if isinstance(gate := await self._gate(session, authority, needs), ResultError):
                 return refused("write", gate)
             if refusals := await gate.targets(session, [e.path for e in entries], "upsert", parents=parents):
                 return refused("write", *refusals)
@@ -818,8 +820,7 @@ class DatabaseStorage:
         host = self._host
 
         async def run(session: AsyncSession) -> Rows[Change]:
-            gate = await self._gate(session, authority, VERB_RUNGS["chmod"])
-            if isinstance(gate, ResultError):
+            if isinstance(gate := await self._gate(session, authority, VERB_RUNGS["chmod"]), ResultError):
                 return refused("chmod", gate)
             return await chmod_rows(
                 session,
@@ -852,8 +853,7 @@ class DatabaseStorage:
             return keyed
 
         async def run(session: AsyncSession) -> Rows[Change]:
-            gate = await self._gate(session, authority, VERB_RUNGS["edit"])
-            if isinstance(gate, ResultError):
+            if isinstance(gate := await self._gate(session, authority, VERB_RUNGS["edit"]), ResultError):
                 return refused("edit", gate)
             if refusals := await gate.targets(session, targets, "modify"):
                 return refused("edit", *refusals)

@@ -111,21 +111,26 @@ async def read_version_rows(
         expected_hash: str | None = vrow["content_hash"]
         live_disagree: str | None = None
         if vrow["body_is_live"] and item.entry_hash != vrow["content_hash"]:
+            if not salvage:
+                if item.entry_hash is None:
+                    all_findings.append(
+                        Finding(str(item.target.path), vid, item.target.version, None, "unhashed", None, body_field)
+                    )
+                else:
+                    all_findings.append(
+                        Finding(
+                            str(item.target.path),
+                            vid,
+                            item.target.version,
+                            vrow["content_hash"],
+                            "mismatch",
+                            item.entry_hash,
+                            body_field,
+                        )
+                    )
+                continue
             if item.entry_hash is None:
                 expected_hash = None
-            elif not salvage:
-                all_findings.append(
-                    Finding(
-                        str(item.target.path),
-                        vid,
-                        item.target.version,
-                        vrow["content_hash"],
-                        "mismatch",
-                        item.entry_hash,
-                        body_field,
-                    )
-                )
-                continue
             else:
                 live_disagree = item.entry_hash
         if (

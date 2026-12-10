@@ -554,11 +554,73 @@ async def test_read_version_salvage_serves_damaged_snapshot_and_live_head_with_w
     assert (unh.errors[0].kind, unh.errors[0].severity) == (ErrorKind.integrity, Severity.warning)
     assert unh.errors[0].data is not None and unh.errors[0].data["reason"] == "unhashed"
 
-    # 5. Live head hash disagreement -> salvaged body + mismatch warning.
+    # 5. Live head hash disagreement -> salvaged body + mismatch warning, and missing body still refuses.
     dis = await storage.read(path=Path("/dis.txt"), version=1, verify=False, authority=ALICE)
     assert dis.success is True and dis.one().content == "d1"
     assert (dis.errors[0].kind, dis.errors[0].severity) == (ErrorKind.integrity, Severity.warning)
     assert dis.errors[0].data is not None and dis.errors[0].data["reason"] == "mismatch"
+
+    # Live head disagreement where live body matches entry_hash -> salvages with actual_hash == entry_hash.
+    assert (await storage.write(entries=[Entry(path=Path("/dis2.txt"), content="orig")], authority=ALICE)).success
+    evil_hash = content_digest("evil")
+    async with writer_engine(storage._host.engine).begin() as conn:
+        await conn.execute(
+            update(tables.entry).where(tables.entry.c.path == "/dis2.txt").values(content_hash=evil_hash)
+        )
+        await conn.execute(
+            text(
+                "UPDATE vfs_content SET content = 'evil' "
+                "WHERE entry_id = (SELECT entry_id FROM vfs_entries WHERE path = '/dis2.txt')"
+            )
+        )
+    dis2 = await storage.read(path=Path("/dis2.txt"), version=1, verify=False, authority=ALICE)
+    assert dis2.success is True and dis2.one().content == "evil" and len(dis2.errors) == 1
+    assert dis2.errors[0].data is not None and dis2.errors[0].data["actual_hash"] == evil_hash
+
+    # Live head disagreement with missing live body -> still refused as missing (Severity.error, no row).
+    async with writer_engine(storage._host.engine).begin() as conn:
+        await conn.execute(
+            text("DELETE FROM vfs_content WHERE entry_id = (SELECT entry_id FROM vfs_entries WHERE path = '/dis.txt')")
+        )
+    dis_miss = await storage.read(path=Path("/dis.txt"), version=1, verify=False, authority=ALICE)
+    assert dis_miss.success is False and dis_miss.rows == ()
+    assert (dis_miss.errors[0].kind, dis_miss.errors[0].severity) == (ErrorKind.integrity, Severity.error)
+    assert dis_miss.errors[0].data is not None and dis_miss.errors[0].data["reason"] == "missing"
+
+    # H1 pin: VersionTarget(holding=H) on an unhashed live head refuses unhashed (never bypasses via holding),
+    # and strict unhashed live read issues zero live body selects.
+    unh_stat = (await storage.stat(path=Path("/unh.txt"), authority=ALICE)).one()
+    unh_v1 = (await storage.versions(path=Path("/unh.txt"), authority=ALICE)).rows[0]
+    assert unh_stat.vid is not None
+    stmts: list[str] = []
+
+    def spy_body(conn: Any, cursor: Any, statement: str, *rest: Any) -> None:
+        if not is_statistics_statement(statement):
+            stmts.append(statement)
+
+    event.listen(storage._host.engine.sync_engine, "before_cursor_execute", spy_body)
+    held_unh = await storage.read_versions(
+        targets=[VersionTarget(Path("/unh.txt"), 1, unh_stat.vid, holding=unh_v1.content_hash)],
+        authority=ALICE,
+    )
+    event.remove(storage._host.engine.sync_engine, "before_cursor_execute", spy_body)
+    assert held_unh.success is False and held_unh.rows == ()
+    assert (held_unh.errors[0].kind, held_unh.errors[0].severity) == (ErrorKind.integrity, Severity.error)
+    assert held_unh.errors[0].data is not None and held_unh.errors[0].data["reason"] == "unhashed"
+    assert not any("vfs_content" in s or "vfs_blobs" in s for s in stmts)
+
+    # Mixed read_versions batch: strict VersionTarget refuses while salvage PublicVersionTarget serves same v1.
+    s_v1_vid = (await storage.versions(path=Path("/s.txt"), authority=ALICE)).rows[-1].vid
+    assert s_v1_vid is not None
+    mixed_batch = await storage.read_versions(
+        targets=[
+            VersionTarget(Path("/s.txt"), 1, s_v1_vid),
+            PublicVersionTarget(Path("/s.txt"), 1, verify=False),
+        ],
+        authority=ALICE,
+    )
+    assert len(mixed_batch.rows) == 1 and mixed_batch.rows[0].content == "hist_caf\ufffd"
+    assert sorted(e.severity for e in mixed_batch.errors) == [Severity.error, Severity.warning]
 
     # 6. Historical missing body and broken chain remain refused (Severity.error, no row).
     miss = await storage.read(path=Path("/miss.txt"), version=1, verify=False, authority=ALICE)
