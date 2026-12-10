@@ -304,7 +304,10 @@ fn every_host_error_reads_back_as_itself() {
     assert_eq!(wire::decode_replies(&text).unwrap(), replies, "{text}");
     assert_eq!(HostError::Io.message(), "Input/output error");
     assert_eq!(HostError::Busy.message(), "Device or resource busy");
-    assert_eq!(HostError::CrossDevice.message(), "Invalid cross-device link");
+    assert_eq!(
+        HostError::CrossDevice.message(),
+        "Invalid cross-device link"
+    );
 }
 
 #[test]

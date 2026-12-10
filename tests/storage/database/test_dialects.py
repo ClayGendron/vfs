@@ -319,9 +319,10 @@ class TestDialectPolicy:
         monkeypatch.setattr(AsyncSession, "connection", spy)
         edge = [Edge(source=Path("/f.txt"), target=Path("/g.txt"), edge_type="imports")]
         calls = {
-            "write": lambda: storage.write(entries=[Entry(path=Path("/g.txt"), content="y")]),
+            "write": lambda: storage.write(entries=[Entry(path=Path("/g.txt"), content="yx")]),
             "append": lambda: storage.write(entries=[Entry(path=Path("/g.txt"), content="w")], append=True),
             "edit": lambda: storage.edit(path=Path("/g.txt"), edits=[EditOperation("y", "z")]),
+            "edit_batch": lambda: storage.edit(paths=[Path("/f.txt"), Path("/g.txt")], edits=[EditOperation("x", "q")]),
             "mkdir": lambda: storage.mkdir(path=Path("/d")),
             "mkedge": lambda: storage.mkedge(edges=edge),
             "rmedge": lambda: storage.rmedge(edges=edge),
@@ -336,9 +337,10 @@ class TestDialectPolicy:
             assert (await call()).success is True, verb
             levels[verb] = tuple(stamped)
         assert levels == {
-            **dict.fromkeys(("write", "edit", "mkdir", "mkedge", "rmedge"), ("READ UNCOMMITTED",)),
+            **dict.fromkeys(("write", "edit_batch", "mkdir", "mkedge", "rmedge"), ("READ UNCOMMITTED",)),
             **dict.fromkeys(("add_member", "remove_member", "grant", "read"), ("SERIALIZABLE",)),
             "append": (),
+            "edit": (),
         }
         await storage.close()
 

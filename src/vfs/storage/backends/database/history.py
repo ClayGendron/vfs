@@ -28,6 +28,7 @@ from vfs.results import (
 )
 from vfs.storage.backends.database.dialects import arm_budget, chunked
 from vfs.storage.backends.database.membership import membership
+from vfs.storage.backends.database.ranges import pinned_join
 from vfs.storage.backends.database.reads import ALWAYS_ON_FIELDS, mappings_by_path, screen
 from vfs.vid import parse_version_key
 
@@ -274,9 +275,11 @@ def batch_version_meta_statement(
     return (
         select(*cols)
         .select_from(
-            floors.join(
+            pinned_join(
+                floors,
                 versions,
                 and_(versions.c.entry_id == floors.c.eid, versions.c.version_number >= floors.c.floor_v),
+                profile,
             )
         )
         .order_by(versions.c.entry_id, versions.c.version_number.desc())

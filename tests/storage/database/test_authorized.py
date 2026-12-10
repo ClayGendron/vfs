@@ -185,7 +185,8 @@ def _naming(statements: list[str], table: str) -> int:
 class TestRightsFence:
     """A rights change committed after a verb's gate makes the verb run again from the later rights."""
 
-    @pytest.mark.parametrize("verb", sorted(MUTATING_OPS))
+    # accept_body is system-only and never admits a non-system caller through the rights fence.
+    @pytest.mark.parametrize("verb", sorted(MUTATING_OPS - {"accept_body"}))
     async def test_every_data_verb_redrives_when_the_callers_rights_move_after_its_gate(
         self, monkeypatch, verb: str
     ) -> None:
@@ -447,8 +448,8 @@ class TestGateAgreement:
         assert len(sessions) == 1
 
     def test_every_mutating_verb_has_an_agreement_case(self) -> None:
-        """Each data verb is named by at least one agreement case, so a new verb gains one."""
-        assert {case.split("-")[0] for case in _AGREEMENT_CASES} == set(MUTATING_OPS)
+        """Each non-system data verb is named by at least one agreement case, so a new verb gains one."""
+        assert {case.split("-")[0] for case in _AGREEMENT_CASES} == set(MUTATING_OPS) - {"accept_body"}
 
 
 # ---------------------------------------------------------------------------

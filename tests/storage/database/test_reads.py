@@ -833,6 +833,7 @@ class TestUnlandedVerbStubs:
             "move",
             "copy",
             "chmod",
+            "accept_body",
             "grant",
             "revoke",
             "grants",

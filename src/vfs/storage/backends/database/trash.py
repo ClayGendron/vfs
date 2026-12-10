@@ -828,11 +828,6 @@ def _encoded_once_deleted(entry: Table) -> ColumnElement[bool]:
     return case((entry.c.kind == "directory", true()), else_=false())
 
 
-def _identity(row: Mapping[Any, Any]) -> tuple[str, int]:
-    """The id and version a live row's vid is minted from."""
-    return row["entry_id"], row["version"]
-
-
 async def _repoint_roots(
     session: AsyncSession,
     tables: VFSTables,

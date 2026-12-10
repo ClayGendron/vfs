@@ -1909,6 +1909,7 @@ async def test_ten_thousand_replayed_moves_probe_in_one_chunk_for_named_caller(t
         assert (await storage.mkdir(path=Path("/src"), authority=ALICE)).success
         entries = [_file(f"/dst/f{i:05d}.txt", f"v{i}") for i in range(10_000)]
         assert (await storage.write(entries=entries, parents=True, authority=ALICE)).success
+        await storage._host.settle_statistics()
         pairs = [ResolvedPair(Path(f"/src/f{i:05d}.txt"), Path(f"/dst/f{i:05d}.txt")) for i in range(10_000)]
         stmts = recorded(storage)
         again = await storage.move(operations=pairs, authority=ALICE)

@@ -257,7 +257,12 @@ None
 `rebuild` and `refresh` are the two index passes of a storage backend, and each returns a `Maintenance`. Its `rendering` is a `RenderingReport`: how many files that are not text the pass rendered to text, counted by how each rendering ended. Its `embedding` is an `EmbeddingReport`: how many chunks the pass turned into vectors, and with which model. Its `retention` is a `RetentionReport`: how many expired deleted roots and orphaned entries a completed `rebuild` removed, and when the pass ran (`None` on `refresh`). `rendering` is `None` when the pass found nothing to render. `embedding` is `None` when the storage has no embedder, or when the pass did not reach that step. A `Maintenance` holds no rows and has no length.
 
 ```python
-from vfs import EmbeddingReport, Maintenance, RenderingReport, RetentionReport
+from vfs import (
+    EmbeddingReport,
+    Maintenance,
+    RenderingReport,
+    RetentionReport,
+)
 ```
 
 ::: vfs.Maintenance
