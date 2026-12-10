@@ -378,7 +378,7 @@ async def test_appends_keep_their_tails(tmp_path: FsPath) -> None:
             expected_stored = sum(r["size_bytes"] for r in snapshots) + len(tails) * 10
         assert stored_bytes == expected_stored
 
-    # Read back sampled & boundary versions through read(version=N) and batched read_versions.
+    # Read back sampled & boundary versions through read(version=N) and batched _read_versions.
     sample_versions = [1, 2, 5, 10, 11, 12, 20, 21, 100, 191, 200, 201]
     for vnum in sample_versions:
         t_res = await storage.read(path=text_path, version=vnum)

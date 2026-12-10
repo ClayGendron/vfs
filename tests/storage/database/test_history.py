@@ -195,7 +195,7 @@ async def test_versions_surfaces_accepted_as_version_only_on_marked_rows_and_kee
 @pytest.mark.slow
 @pytest.mark.parametrize("env_var", ENGINE_LEGS)
 async def test_postgres_versions_and_read_versions_handle_past_row_constructor_limit(env_var: str) -> None:
-    """versions() serves 7,275 and 10,000 paths and read_versions() serves 7,300 pairs on Postgres in one statement."""
+    """versions() serves 7,275 and 10,000 paths and _read_versions() serves 7,300 pairs on Postgres in one statement."""
     async with server_storage(env_var) as storage:
         assert (await storage.mkdir(path=Path("/bulk"), authority=SYSTEM)).success is True
         entries = [Entry(path=Path(f"/bulk/f{n:05}.txt"), content=f"body-{n}\n") for n in range(10_000)]

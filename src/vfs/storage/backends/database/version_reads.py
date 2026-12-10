@@ -54,7 +54,6 @@ class _Admitted(NamedTuple):
     index: int
     target: VersionReadTarget
     entry_id: str
-    entry_version: int
     entry_body_version: int | None
     entry_hash: str | None
 
@@ -255,7 +254,7 @@ async def _admit_targets(
             profile,
             membership_budget,
             unique_paths,
-            ALWAYS_ON_FIELDS | {"content_hash", "source", "body_version"},
+            ALWAYS_ON_FIELDS | {"content_hash", "body_version"},
             with_entry_id=True,
             judged=view is not None,
         )
@@ -297,7 +296,6 @@ async def _admit_targets(
                 idx,
                 target,
                 mapping["entry_id"],
-                mapping["version"],
                 mapping["body_version"],
                 mapping["content_hash"],
             )
@@ -398,7 +396,7 @@ async def _fetch_version_meta(
         for chunk in chunked(pairs, slice_size):
             stmt = batch_floor_meta_statement(tables, profile, chunk)
             for row in (await session.execute(stmt)).mappings():
-                floor_by_pair[(row["entry_id"], row["_target_v"])] = row
+                floor_by_pair[(row["entry_id"], int(row["_target_v"]))] = row
 
     found: dict[int, RowMapping] = {}
     for item in admitted:
