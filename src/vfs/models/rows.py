@@ -140,7 +140,7 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 35
+SCHEMA_FORMAT_VERSION: Final = 36
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
@@ -688,8 +688,12 @@ def build_vfs_tables(
         # The grant spine's revision: every grant, posture, or membership
         # write bumps it first, so the bump is also the admin writes' lock.
         Column("grant_revision", BigInteger, nullable=False, default=0),
+        # The mount's trash retention window in days: seeded at first touch,
+        # read by every retention slice, and updated via set_trash_days().
+        Column("trash_days", Integer, nullable=False, default=90),
         Column("created_at", _timestamp()),
         CheckConstraint("id = 1", name="ck_vfs_meta_single_row"),
+        CheckConstraint("trash_days >= 0", name="ck_vfs_meta_trash_days_non_negative"),
         schema=schema,
     )
 

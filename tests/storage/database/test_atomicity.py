@@ -62,7 +62,7 @@ async def _rebuilt_then_written(storage: DatabaseStorage) -> None:
 
 
 async def _delete_expired(storage: DatabaseStorage) -> None:
-    storage._trash_days = 0
+    assert (await storage.set_trash_days(0)).success is True
     assert (await storage.delete(path=A)).success is True
 
 

@@ -127,11 +127,12 @@ def _embedder_of(storage: ConformanceBackend) -> EmbeddingProvider:
     return provider
 
 
-def _impatient(storage: ConformanceBackend) -> ConformanceBackend:
+async def _impatient(storage: ConformanceBackend) -> ConformanceBackend:
     """The same backend with no retention window: a deleted row expires at once."""
-    if not hasattr(storage, "_trash_days"):
+    set_trash_days = getattr(storage, "set_trash_days", None)
+    if set_trash_days is None:
         pytest.skip("backend declares no retention window")
-    cast("Any", storage)._trash_days = 0
+    assert (await set_trash_days(0)).success is True
     return storage
 
 
@@ -1510,7 +1511,7 @@ class StorageContract:
 
     @needs("write", "mkdir", "delete", "stat")
     async def test_destroy_drops_expired_roots_with_their_sets(self, storage: ConformanceBackend) -> None:
-        impatient = _impatient(storage)
+        impatient = await _impatient(storage)
         await impatient.mkdir(path=Path("/d"))
         entries = [Entry(path=Path("/d/f.txt"), content="x"), Entry(path=Path("/a.txt"), content="y")]
         await impatient.write(entries=entries)

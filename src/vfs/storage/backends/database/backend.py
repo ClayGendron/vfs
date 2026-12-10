@@ -25,6 +25,7 @@ from collections import OrderedDict
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
+from sqlalchemy import update
 from sqlalchemy.exc import SQLAlchemyError
 
 from vfs.authority import Authority
@@ -98,7 +99,7 @@ from vfs.storage.backends.database.modes import chmod_rows
 from vfs.storage.backends.database.point_reads import read_rows, stat_rows
 from vfs.storage.backends.database.reads import admit_scope, effective_columns, glob_rows
 from vfs.storage.backends.database.replays import ReplayStore, checked_replay_hours
-from vfs.storage.backends.database.retention import run_retention
+from vfs.storage.backends.database.retention import DEFAULT_TRASH_DAYS, checked_trash_days, run_retention
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.rights import (
     RightsCache,
@@ -167,6 +168,11 @@ class DatabaseStorage:
     ``private``. It is planted once, at first touch: a mount that already exists keeps its stored posture,
     and only the ``set_posture`` verb changes it.
 
+    *trash_days* is the trash retention window in days (90 by default) seeded at first touch. An existing mount
+    keeps its stored value across every process; a constructor passing a different value logs one ``WARNING`` on
+    the ``vfs.storage.backends.database.engine`` logger and obeys the stored period. Call :meth:`set_trash_days`
+    to change the stored retention window afterward.
+
     *engine_arguments* go to SQLAlchemy's ``create_async_engine`` beside the URL: the pool's class and size,
     ``pool_pre_ping``, ``connect_args``. A ``ValueError`` refuses, before any connection, autocommit, ``creator``, a
     changed value VFS requires, another storage's ``pool``, and on SQLite ``async_creator`` and in memory another pool.
@@ -201,7 +207,7 @@ class DatabaseStorage:
         schema: str | None = None,
         name: str = "database",
         description: str | None = None,
-        trash_days: int = 90,
+        trash_days: int = DEFAULT_TRASH_DAYS,
         replay_hours: int = 24,
         grep_wall_seconds: float = WALL_TIME_BUDGET,
         search_wall_seconds: float = WALL_TIME_BUDGET,
@@ -215,8 +221,7 @@ class DatabaseStorage:
         render_limits: RenderLimits | None = None,
         posture: Posture = "read_write",
     ) -> None:
-        if trash_days < 0:
-            raise ValueError(f"trash_days must be non-negative, got {trash_days}")
+        days = checked_trash_days(trash_days)
         hours = checked_replay_hours(replay_hours)
         walls = {"grep": grep_wall_seconds, "search": search_wall_seconds, "glob": glob_wall_seconds}
         for verb, seconds in walls.items():
@@ -233,11 +238,11 @@ class DatabaseStorage:
             embedder=embedder,
             native_embedding=native_embedding,
             posture=posture,
+            trash_days=days,
         )
         # Resolved authorities, one per subject set, revalidated by their stamps and the relabels in flight.
         self._rights = RightsCache()
         self._replays = ReplayStore(self._host, hours)
-        self._trash_days = trash_days
         self._embed_concurrency = embed_concurrency
         self._embed_timeout = embed_timeout_seconds
         self._ranker = ranker if ranker is not None else Ranker()
@@ -1076,18 +1081,17 @@ class DatabaseStorage:
             self._host.tables,
             self._host.profile,
             self._host.membership_budget,
-            trash_days=self._trash_days,
             authority=self._named(authority),
             gate=gate,
             mint=self._host.mint,
             instant=datetime.now(UTC),
             path=path,
         )
-        outcome = self._host.take_advisories(outcome)
+        result = self._host.take_advisories(outcome.result)
         # The retention pass at the trash's head also gives back the space of expired kept answers,
         # each chunk an internal commit of its own, as :meth:`_execute_maintenance` makes one.
         options = op_execution_options(self._host.profile, writer=True)
-        return await self._replays.reclaim(outcome, lambda op, fn: self._mutate(op, fn, options, Rows[Change]))
+        return await self._replays.reclaim(result, lambda op, fn: self._mutate(op, fn, options, Rows[Change]))
 
     async def accept_body(self, *, path: Path, authority: Authority | None = None) -> Rows[Change]:
         if authority is None or not authority.is_system:
@@ -1381,6 +1385,24 @@ class DatabaseStorage:
             return refused("install_extensions", refusal)
         return Outcome(ops=("install_extensions",))
 
+    async def set_trash_days(self, days: int) -> Outcome:
+        """Update this mount's stored trash retention period, in days.
+
+        A developer-plane admin method: the value is stored on the mount's
+        ``vfs_meta`` row and governs every process reading or sweeping trash
+        on this database, taking effect on the next retention slice. Raises
+        ``ValueError`` when *days* is not an integer between ``0`` and
+        ``SQL_INT_MAX``.
+        """
+        validated = checked_trash_days(days)
+        meta = self._host.tables.meta
+
+        async def run(session: AsyncSession) -> Outcome:
+            await session.execute(update(meta).where(meta.c.id == 1).values(trash_days=validated))
+            return Outcome(ops=("set_trash_days",))
+
+        return await self._mutate("set_trash_days", run, write_execution_options(self._host.profile), Outcome)
+
     async def rebuild(self) -> Maintenance:
         """The full index pass; its contract is :class:`~vfs.storage.protocol.SupportsRebuild`'s."""
         return await rebuild(self._maintenance())
@@ -1428,24 +1450,25 @@ class DatabaseStorage:
             self._host.tables,
             self._host.profile,
             self._host.membership_budget,
-            trash_days=self._trash_days,
             authority=_SYSTEM,
             mint=self._host.mint,
             instant=instant,
             stop=lost.is_set,
         )
-        if not outcome.success:
-            return None, list(outcome.errors)
+        result = outcome.result
+        if not result.success:
+            return None, list(result.errors)
         if lost.is_set():
-            return None, [*outcome.errors, *lease_lost_result().errors]
-        orphans_reclaimed = len(outcome.errors)
-        outcome = await self._replays.reclaim(
-            outcome,
+            return None, [*result.errors, *lease_lost_result().errors]
+        reclaimed = await self._replays.reclaim(
+            result,
             lambda op, fn: self._execute_maintenance(op, fn, Rows[Change]),
             op="rebuild",
         )
-        report = RetentionReport(destroyed=len(outcome.rows), orphans_reclaimed=orphans_reclaimed, ran_at=instant)
-        return report, list(outcome.errors)
+        report = RetentionReport(
+            destroyed=len(reclaimed.rows), orphans_reclaimed=outcome.orphans_reclaimed, ran_at=instant
+        )
+        return report, list(reclaimed.errors)
 
     async def close(self) -> None:
         await self._host.close()

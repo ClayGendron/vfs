@@ -29,7 +29,8 @@ from sqlalchemy.dialects import postgresql
 from ulid import ULID
 
 from tests.support.commit_worlds import ALICE, EVE, attempts, clearing, drop_world, land, paths_under, row_at
-from tests.support.database_helpers import _ReturningSession, _url, begin_as_writer, writer_engine
+from tests.support.database_helpers import _fresh_url, _ReturningSession, _url, begin_as_writer, writer_engine
+from tests.support.server_schemas import server_storage
 from tests.support.statements import is_statistics_statement, recorded
 from tests.support.tokens import lawful_claims, sign, verifier
 from tests.support.vids import vid_in, vids_in
@@ -65,6 +66,7 @@ from vfs.storage.backends.database.scope import passes_gates
 from vfs.storage.backends.database.seams import clear, installed
 from vfs.storage.backends.database.serialized import Claim, claim_rows
 from vfs.storage.backends.database.signals import collect_graph
+from vfs.storage.backends.database.slices import SQL_INT_MAX
 from vfs.storage.backends.database.staging import WritePlan
 from vfs.storage.backends.database.trash import _purge
 from vfs.storage.backends.database.writes import _apply, _fetch_committed, _guarded_stmt
@@ -724,7 +726,7 @@ class TestStaleSnapshotGuards:
     """
 
     async def test_an_overwrite_whose_snapshot_predates_the_parents_delete_refuses(self, tmp_path) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
         assert (await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="old")], parents=True)).success
         plan = await _stale_plan(storage, Entry(path=Path("/d/f.txt"), content="mine"), overwrite=True)
         assert (await storage.delete(path=Path("/d"))).success is True
@@ -742,7 +744,7 @@ class TestStaleSnapshotGuards:
     async def test_a_create_whose_snapshot_predates_the_parents_delete_refuses(self, tmp_path) -> None:
         # A create's own row is new, so only the parent bump can notice the
         # parent went: its guard requires the parent live, and tears the batch.
-        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
         assert (await storage.mkdir(path=Path("/d"))).success is True
         new = Entry(path=Path("/d/new.md"), content="mine")
         plan = await _stale_plan(storage, new, overwrite=False, status="created")
@@ -838,7 +840,7 @@ class TestGeneration:
 
 class TestDestroy:
     async def test_destroy_purges_expired_roots_with_their_sets_and_family_rows(self, tmp_path) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
         await _tree(storage)
         edge = Edge(source=Path("/keep.txt"), target=Path("/d/a.txt"), edge_type="ref")
         assert (await storage.mkedge(edges=[edge])).success is True
@@ -863,7 +865,7 @@ class TestDestroy:
 
     async def test_destroy_takes_the_version_rows_of_what_it_purges(self, tmp_path) -> None:
         # An attributed overwrite mints a version row and its subject row; both arms destroy them.
-        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
         await storage.mkdir(path=Path("/d"))
         for name in ("expired", "destroyed"):
             path = Path(f"/d/{name}.txt")
@@ -888,7 +890,7 @@ class TestDestroy:
         await storage.close()
 
     async def test_a_retention_pass_by_a_named_caller_stops_at_a_label_that_lags_its_posture(self, tmp_path) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
         await _tree(storage)
         assert (await storage.delete(path=Path("/d"))).success is True
         entry = storage._host.tables.entry
@@ -1324,7 +1326,7 @@ class TestScale:
         await storage.close()
 
     async def test_a_retention_pass_issues_a_flat_number_of_statements_in_roots(self, tmp_path) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
         engine = storage._host.engine.sync_engine
 
         async def statements_for(count: int) -> int:
@@ -1577,7 +1579,7 @@ class TestPurgeHardening:
     async def test_a_root_restored_mid_purge_misses_the_tombstone_proof(self, tmp_path) -> None:
         # The lost-update window: a rival restores the root between the
         # collect and the delete; the delete misses, the destroy redrives.
-        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
         await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="x")], parents=True)
         assert (await storage.delete(path=Path("/d/f.txt"))).success is True
         host = storage._host
@@ -2008,7 +2010,7 @@ class TestRetentionSlices:
     """Sliced trash retention: bounded transactions, covering plans, fault tolerance, and rebuild integration."""
 
     async def test_a_pass_opens_one_transaction_per_slice(self, tmp_path, monkeypatch) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
         await _seed_expired_files(storage, 300)
         await storage._host.settle_statistics()
         _pin_budget(monkeypatch, 100)
@@ -2023,7 +2025,7 @@ class TestRetentionSlices:
         await storage.close()
 
     async def test_every_statement_of_a_pass_stays_within_one_budget(self, tmp_path, monkeypatch) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
         await _seed_expired_files(storage, 300)
         host = storage._host
         tables = host.tables
@@ -2071,7 +2073,7 @@ class TestRetentionSlices:
         async def first_slice_cost(count: int, sub: str) -> int:
             sub_dir = tmp_path / sub
             sub_dir.mkdir()
-            storage = DatabaseStorage(url=_url(sub_dir), trash_days=0)
+            storage = DatabaseStorage(url=_fresh_url(sub_dir), trash_days=0)
             await _seed_expired_files(storage, count)
             await storage._host.settle_statistics()
             _pin_budget(monkeypatch, 100)
@@ -2086,7 +2088,7 @@ class TestRetentionSlices:
         assert await first_slice_cost(300, "small") == await first_slice_cost(1_000, "large")
 
     async def test_a_root_set_larger_than_the_budget_is_destroyed_in_one_slice(self, tmp_path, monkeypatch) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
         entries = [Entry(path=Path(f"/big/f{i:04d}.txt"), content=f"v{i}") for i in range(250)]
         assert (await storage.write(entries=entries, parents=True)).success is True
         assert (await storage.delete(path=Path("/big"))).success is True
@@ -2109,7 +2111,7 @@ class TestRetentionSlices:
         await storage.close()
 
     async def test_a_root_deleted_during_a_pass_waits_for_the_next_pass(self, tmp_path, monkeypatch) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
         await _seed_expired_files(storage, 4)
         assert (await storage.write(entries=[Entry(path=Path("/during.txt"), content="late")])).success is True
         _pin_budget(monkeypatch, 2)
@@ -2128,7 +2130,7 @@ class TestRetentionSlices:
         await storage.close()
 
     async def test_a_pass_answers_slice_by_slice_and_by_trash_path_within_a_slice(self, tmp_path, monkeypatch) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
         names = ["/z.txt", "/a.txt", "/m.txt", "/b.txt"]
         assert (await storage.write(entries=[Entry(path=Path(n), content=n) for n in names])).success is True
         for name in names:
@@ -2155,7 +2157,7 @@ class TestRetentionSlices:
         await storage.close()
 
     async def test_a_pass_cancelled_between_slices_keeps_whole_slices(self, tmp_path, monkeypatch) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
         await _seed_expired_files(storage, 6)
         _pin_budget(monkeypatch, 2)
         reached = asyncio.Event()
@@ -2263,7 +2265,7 @@ class TestRetentionSlices:
         await storage.close()
 
     async def test_the_loop_runs_the_same_slices_for_a_caller_that_is_not_the_verb(self, tmp_path, monkeypatch) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
         await _seed_expired_files(storage, 4)
         await storage._host.settle_statistics()
         _pin_budget(monkeypatch, 2)
@@ -2276,16 +2278,15 @@ class TestRetentionSlices:
                 storage._host.tables,
                 storage._host.profile,
                 storage._host.membership_budget,
-                trash_days=0,
                 authority=Authority.system(),
                 mint=storage._host.mint,
                 instant=datetime.now(UTC),
             )
         await storage._host.settle_statistics()
-        assert direct.success is True and len(direct.rows) == 4
+        assert direct.result.success is True and len(direct.result.rows) == 4
         # Direct run_retention leaves held advisories untouched.
         assert list(storage._host._advisories) == [advisory]
-        assert direct.errors == []
+        assert direct.result.errors == []
         direct_slices, _ = _split_retention_txs(direct_log.committed)
 
         # Re-seed 4 roots, re-plant the advisory right before destroy(), and verify it is taken once.
@@ -2316,7 +2317,7 @@ class TestRetentionSlices:
         with pytest.raises(ValueError, match="non-negative"):
             retention_module.retention_cutoff(aware, -1)
 
-        storage = DatabaseStorage(url=_url(tmp_path), trash_days=800_000)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=800_000)
         assert (await storage.write(entries=[Entry(path=Path("/keep.txt"), content="keep")])).success is True
         assert (await storage.delete(path=Path("/keep.txt"))).success is True
         await storage._host.settle_statistics()
@@ -2332,7 +2333,7 @@ class TestRetentionSlices:
     async def test_a_slice_in_doubt_ends_the_pass_and_the_next_call_reports_only_what_it_destroys(
         self, tmp_path, monkeypatch
     ) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
         await _seed_expired_files(storage, 6)
         _pin_budget(monkeypatch, 2)
         real_commit = backend_module.commit
@@ -2360,7 +2361,7 @@ class TestRetentionSlices:
         await storage.close()
 
     async def test_a_pass_that_ends_early_reclaims_no_replay_row(self, tmp_path, monkeypatch) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
         await _seed_expired_files(storage, 4)
         # Write one keyed call and age its replay row so it is expired.
         keyed = await storage.write(entries=[Entry(path=Path("/live.txt"), content="x")], request_key="req-expired-1")
@@ -2398,7 +2399,7 @@ class TestRetentionSlices:
         # 1. Expired roots and aged orphans are emptied by rebuild() and reported on Maintenance.retention.
         auto_dir = tmp_path / "auto"
         auto_dir.mkdir()
-        storage = DatabaseStorage(url=_url(auto_dir), trash_days=0)
+        storage = DatabaseStorage(url=_fresh_url(auto_dir), trash_days=0)
         assert (await storage.write(entries=[Entry(path=Path("/gone.txt"), content="bye")])).success is True
         assert (await storage.write(entries=[Entry(path=Path("/keep.txt"), content="stay")])).success is True
         assert (await storage.delete(path=Path("/gone.txt"))).success is True
@@ -2463,8 +2464,11 @@ class TestRetentionSlices:
         monkeypatch.setattr(maintenance_module, "INDEX_LEASE_HEARTBEAT_SECONDS", 60.0)
         real_run_retention = backend_module.run_retention
 
-        async def fail_retention(*args: Any, **kwargs: Any) -> Rows[Change]:
-            return Rows[Change](ops=("destroy",), errors=[classified(ErrorKind.unavailable, detail="slice failed")])
+        async def fail_retention(*args: Any, **kwargs: Any) -> retention_module.RetentionOutcome:
+            return retention_module.RetentionOutcome(
+                Rows[Change](ops=("destroy",), errors=[classified(ErrorKind.unavailable, detail="slice failed")]),
+                0,
+            )
 
         monkeypatch.setattr(backend_module, "run_retention", fail_retention)
         failed_rebuild = await storage.rebuild()
@@ -2532,7 +2536,7 @@ class TestRetentionSlices:
             async def refuse_gate(_session: AsyncSession) -> list[ResultError]:
                 return [classified(ErrorKind.permission_denied, Path("/.vfs/trash"))]
 
-            refused, mark = await retention_module.reclaim_orphans(
+            refused, mark, count = await retention_module.reclaim_orphans(
                 session,
                 tables,
                 host.profile,
@@ -2545,7 +2549,7 @@ class TestRetentionSlices:
                 open_only=False,
                 gate=refuse_gate,
             )
-            assert refused.success is False and mark is None
+            assert refused.success is False and mark is None and count == 0
             await session.rollback()
 
         # 2. Window containing only live entries returns empty without touching them.
@@ -2553,7 +2557,7 @@ class TestRetentionSlices:
         assert live_id < orphan_id
         async with host.session_factory() as session:
             await begin_as_writer(session)
-            res, next_mark = await retention_module.reclaim_orphans(
+            res, next_mark, count = await retention_module.reclaim_orphans(
                 session,
                 tables,
                 host.profile,
@@ -2565,7 +2569,7 @@ class TestRetentionSlices:
                 limit=1,
                 open_only=False,
             )
-            assert res.success is True and res.errors == [] and next_mark is not None
+            assert res.success is True and res.errors == [] and next_mark is not None and count == 0
             await session.rollback()
 
         # 3. StaleSnapshot raised if a guarded orphan delete removes fewer rows than expected.
@@ -2599,7 +2603,7 @@ class TestRetentionSlices:
         assert (await storage.set_posture(path=Path("/"), posture="read", authority=Authority.system())).success is True
         async with host.session_factory() as session:
             await begin_as_writer(session)
-            closed_res, closed_mark = await retention_module.reclaim_orphans(
+            closed_res, closed_mark, closed_count = await retention_module.reclaim_orphans(
                 session,
                 tables,
                 host.profile,
@@ -2611,7 +2615,7 @@ class TestRetentionSlices:
                 limit=10,
                 open_only=True,
             )
-            assert closed_res.success is False and closed_mark is None
+            assert closed_res.success is False and closed_mark is None and closed_count == 0
             await session.rollback()
 
         async def never_commit(_fn: Any) -> Rows[Change]:
@@ -2622,13 +2626,14 @@ class TestRetentionSlices:
             tables,
             host.profile,
             host.membership_budget,
-            trash_days=0,
             authority=Authority.system(),
             mint=host.mint,
             instant=datetime.now(UTC),
             stop=lambda: True,
         )
-        assert pre_stopped.success is True and pre_stopped.rows == ()
+        assert (
+            pre_stopped.result.success is True and pre_stopped.result.rows == () and pre_stopped.orphans_reclaimed == 0
+        )
 
         # 5. destroy_expired_roots gate refusal and mid-relabel low-everyone row refusal under open_only.
         assert (await storage.set_posture(path=Path("/"), posture="read_write", authority=Authority.system())).success
@@ -2709,7 +2714,7 @@ class TestRetentionSlices:
 
     async def test_rebuild_retention_slice_detects_lease_theft_without_waiting_for_heartbeat(self, tmp_path) -> None:
         """Guards lease theft right before retention under the default 60s heartbeat interval."""
-        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
         await _seed_expired_files(storage, 2)
 
         async def steal_before_retention() -> None:
@@ -2732,7 +2737,7 @@ class TestRetentionSlices:
 
     async def test_slice_helpers_validate_and_clamp_limit_to_membership_budget(self, tmp_path) -> None:
         """Guards limit < 1 and limit > membership_budget in destroy_expired_roots and reclaim_orphans."""
-        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
         await _seed_expired_files(storage, 5)
         host = storage._host
         tables = host.tables
@@ -2782,7 +2787,7 @@ class TestRetentionSlices:
                 limit=5,
             )
             assert roots_res.success is True and len(roots_res.rows) == 2 and has_more is True
-            orphan_res, next_mark = await retention_module.reclaim_orphans(
+            orphan_res, next_mark, orphan_count = await retention_module.reclaim_orphans(
                 session,
                 tables,
                 host.profile,
@@ -2794,7 +2799,12 @@ class TestRetentionSlices:
                 limit=5,
                 open_only=False,
             )
-            assert orphan_res.success is True and len(orphan_res.errors) == 2 and next_mark is not None
+            assert (
+                orphan_res.success is True
+                and len(orphan_res.errors) == 2
+                and next_mark is not None
+                and orphan_count == 2
+            )
             await session.rollback()
         await storage.close()
 
@@ -2867,7 +2877,7 @@ class TestRetentionSlices:
 
     async def test_rebuild_replay_reclaim_warning_does_not_inflate_orphans_reclaimed(self, tmp_path) -> None:
         """Guards that a replay-reclaim warning in rebuild() stays on errors without inflating orphans_reclaimed."""
-        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
         assert (await storage.write(entries=[Entry(path=Path("/live.txt"), content="ok")])).success is True
         host = storage._host
         aged = datetime.now(UTC) - timedelta(hours=25)
@@ -3286,3 +3296,187 @@ class TestSelectiveRestore:
             ]
 
         await fs.close()
+
+
+class TestStoredTrashRetention:
+    """Stored ``vfs_meta.trash_days``, mismatch warning, ``set_trash_days``, and explicit orphan counts."""
+
+    @pytest.mark.parametrize(
+        "engine", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], ids=["sqlite", "postgres"]
+    )
+    async def test_stored_trash_days_governs_all_processes_and_set_trash_days_updates_it(
+        self, tmp_path, caplog: pytest.LogCaptureFixture, engine: str
+    ) -> None:
+        if engine == "postgres":
+            ctx = server_storage("VFS_TEST_POSTGRES_URL", trash_days=90)
+            first = await ctx.__aenter__()
+            second = DatabaseStorage(url=first._host.engine.url, schema=first._host.tables.entry.schema, trash_days=0)
+        else:
+            ctx = None
+            url = _fresh_url(tmp_path)
+            first = DatabaseStorage(url=url, trash_days=90)
+            second = DatabaseStorage(url=url, trash_days=0)
+
+        try:
+            assert (await first.write(entries=[Entry(path=Path("/a.txt"), content="hello")])).success is True
+            assert (await first.delete(path=Path("/a.txt"))).success is True
+
+            # Second process constructed with trash_days=0 warns once on first touch and obeys stored 90.
+            with caplog.at_level(logging.WARNING, logger="vfs.storage.backends.database.engine"):
+                rebuilt = await second.rebuild()
+            assert rebuilt.success is True
+            assert rebuilt.retention is not None
+            assert rebuilt.retention.destroyed == 0
+            warnings = [
+                rec.getMessage()
+                for rec in caplog.records
+                if rec.name == "vfs.storage.backends.database.engine" and "trash_days" in rec.getMessage()
+            ]
+            assert len(warnings) == 1
+            assert "90" in warnings[0] and "0" in warnings[0] and "set_trash_days" in warnings[0]
+
+            # destroy("/.vfs/trash") on second process also obeys stored 90 and keeps the trashed file.
+            swept = await second.destroy(path=Path("/.vfs/trash"))
+            assert swept.success is True and swept.rows == ()
+            assert (await first.stat(path=Path("/.vfs/trash/a.txt"))).success is True
+
+            # Updating the stored period via set_trash_days(0) takes effect immediately on both processes.
+            updated = await first.set_trash_days(0)
+            assert updated.success is True and updated.ops == ("set_trash_days",)
+
+            rebuilt_after = await second.rebuild()
+            assert rebuilt_after.success is True
+            assert rebuilt_after.retention is not None
+            assert rebuilt_after.retention.destroyed == 1
+            assert (await first.stat(path=Path("/.vfs/trash/a.txt"))).success is False
+        finally:
+            await second.close()
+            if ctx is not None:
+                await ctx.__aexit__(None, None, None)
+            else:
+                await first.close()
+
+    async def test_set_trash_days_between_slices_takes_effect_on_next_slice(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        url = _fresh_url(tmp_path)
+        storage = DatabaseStorage(url=url, trash_days=0)
+        assert (
+            await storage.write(
+                entries=[
+                    Entry(path=Path("/f1.txt"), content="one"),
+                    Entry(path=Path("/f2.txt"), content="two"),
+                ]
+            )
+        ).success is True
+        assert (await storage.delete(path=Path("/f1.txt"))).success is True
+        assert (await storage.delete(path=Path("/f2.txt"))).success is True
+
+        # Limit each slice to 1 root so retention runs two roots slices; raise trash_days between them.
+        monkeypatch.setattr(EngineHost, "membership_budget", property(lambda _self: 1))
+        bumped = False
+
+        async def raise_retention() -> None:
+            nonlocal bumped
+            if not bumped:
+                bumped = True
+                res = await storage.set_trash_days(90)
+                assert res.success is True
+
+        with installed("retention:after-slice", raise_retention):
+            swept = await storage.destroy(path=Path("/.vfs/trash"))
+        assert swept.success is True
+        assert bumped is True
+        # First slice destroyed 1 file under 0 days; second slice read stored 90 days and spared the second file.
+        assert len(swept.rows) == 1
+        remaining = await storage.ls(path=Path("/.vfs/trash"))
+        assert remaining.success is True and len(remaining.rows) == 1
+        await storage.close()
+
+    async def test_trash_days_validation_and_classified_failure(self, tmp_path) -> None:
+        url = _fresh_url(tmp_path)
+        for bad in (-1, True, False, 1.5, "90", SQL_INT_MAX + 1):
+            with pytest.raises(ValueError, match="trash_days"):
+                DatabaseStorage(url=url, trash_days=cast("Any", bad))
+            with pytest.raises(ValueError, match="trash_days"):
+                EngineHost(url=url, trash_days=cast("Any", bad))
+
+        storage = DatabaseStorage(url=url)
+        assert (await storage.first_touch()).success is True
+        for bad in (-1, True, False, 1.5, "90", SQL_INT_MAX + 1):
+            with pytest.raises(ValueError, match="trash_days"):
+                await storage.set_trash_days(cast("Any", bad))
+
+        # Classified failure when ensure_ready refuses (e.g. schema version mismatch).
+        async with storage._host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            await conn.execute(update(storage._host.tables.meta).values(schema_format_version=1))
+            await session.commit()
+        storage._host._rearm()
+        failed = await storage.set_trash_days(30)
+        assert failed.success is False
+        assert failed.ops == ("set_trash_days",)
+        assert failed.errors[0].kind == ErrorKind.schema_mismatch
+        await storage.close()
+
+    async def test_orphans_reclaimed_is_explicit_and_does_not_double_count_retries(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
+        assert (await storage.first_touch()).success is True
+        host = storage._host
+        aged = datetime.now(UTC) - timedelta(hours=25)
+        young = datetime.now(UTC) - timedelta(hours=1)
+        async with host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            await conn.execute(insert(host.tables.content).values(entry_id=str(ULID()), created_at=aged, content="old"))
+            await conn.execute(
+                insert(host.tables.versions).values(
+                    entry_id=str(ULID()),
+                    version_number=1,
+                    payload_kind="snapshot",
+                    content_hash="a" * 64,
+                    lines=1,
+                    size_bytes=1,
+                    created_at=young,
+                    source="text",
+                    content="young",
+                )
+            )
+            await session.commit()
+
+        # Simulate a retry inside commit() on the content orphan slice, plus an extra unrelated warning.
+        content_calls = 0
+
+        async def retrying_commit(fn):
+            nonlocal content_calls
+            async with host.session_factory() as session:
+                await begin_as_writer(session)
+                result = await fn(session)
+                if result.errors and content_calls == 0:
+                    content_calls += 1
+                    await session.rollback()
+                    async with host.session_factory() as retry_session:
+                        await begin_as_writer(retry_session)
+                        retried = await fn(retry_session)
+                        await retry_session.commit()
+                        extra = classified(ErrorKind.unavailable, severity=Severity.warning, detail="unrelated")
+                        return Rows[Change](ops=retried.ops, rows=retried.rows, errors=[*retried.errors, extra])
+                await session.commit()
+                return result
+
+        outcome = await retention_module.run_retention(
+            retrying_commit,
+            host.tables,
+            host.profile,
+            host.membership_budget,
+            authority=Authority.system(),
+            mint=host.mint,
+            instant=datetime.now(UTC),
+        )
+        assert content_calls == 1
+        assert outcome.result.success is True
+        assert outcome.orphans_reclaimed == 1
+        # Two warnings on result.errors (1 orphan + 1 unrelated), yet orphans_reclaimed is strictly 1.
+        assert len(outcome.result.errors) == 2
+        await storage.close()

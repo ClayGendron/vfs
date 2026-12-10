@@ -65,6 +65,9 @@ class SQLiteStorage(DatabaseStorage):
 
     It takes ``replay_hours`` and keeps the answers to keyed calls in the
     same file, as ``DatabaseStorage`` says under "Sending a call twice".
+    ``trash_days`` seeds the mount's stored trash retention period at first
+    touch; an existing file keeps its stored value until changed with
+    ``set_trash_days()``.
     """
 
     def __init__(

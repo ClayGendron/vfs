@@ -22,7 +22,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from itertools import pairwise
-from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
 import pytest
 from sqlalchemy import and_, event, insert, select, update
@@ -754,12 +754,13 @@ class GrantsContract:
 
     @needs("grant", "delete", "destroy", "stat")
     async def test_a_retention_pass_refused_at_the_head_destroys_nothing(self, storage: GrantsBackend) -> None:
-        if not hasattr(storage, "_trash_days"):
+        set_trash_days = getattr(storage, "set_trash_days", None)
+        if set_trash_days is None:
             pytest.skip("backend declares no retention window")
         assert (await storage.write(entries=[Entry(path=Path("/c/f.md"), content="x")], parents=True)).success
         assert (await storage.delete(path=Path("/c/f.md"), authority=SYSTEM)).success is True
         assert (await storage.set_posture(path=Path("/c"), posture="none", authority=SYSTEM)).success is True
-        cast("Any", storage)._trash_days = 0
+        assert (await set_trash_days(0)).success is True
         refused = await storage.destroy(path=Path("/.vfs/trash"), authority=DAVE)
         assert [e.kind for e in refused.errors] == [ErrorKind.permission_denied]
         assert (await storage.stat(path=Path("/.vfs/trash/c/f.md"), authority=SYSTEM)).success is True

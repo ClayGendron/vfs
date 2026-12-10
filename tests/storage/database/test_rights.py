@@ -1402,7 +1402,8 @@ async def test_a_claimed_group_and_a_delegated_actor_disclose_no_hidden_rows(tmp
 
 async def test_a_refused_retention_pass_names_no_row_and_destroys_nothing(tmp_path: pathlib.Path) -> None:
     """A non-system caller on a mount with a posture below open is refused at /.vfs/trash without leaking or purging."""
-    storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+    storage = DatabaseStorage(url=_url(tmp_path))
+    assert (await storage.set_trash_days(0)).success is True
     files = [Entry(path=Path("/secret/a.txt"), content="a"), Entry(path=Path("/open/b.txt"), content="b")]
     assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
     assert (await storage.delete(path=Path("/secret/a.txt"), authority=SYSTEM)).success is True
@@ -1424,7 +1425,8 @@ async def test_a_posture_change_between_slices_ends_the_pass_with_what_committed
     tmp_path: pathlib.Path, monkeypatch
 ) -> None:
     """Lowering posture between retention slices keeps the committed first slice and refuses the next."""
-    storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+    storage = DatabaseStorage(url=_url(tmp_path))
+    assert (await storage.set_trash_days(0)).success is True
     entries = [Entry(path=Path(f"/f{i:02d}.txt"), content=f"v{i}") for i in range(4)]
     assert (await storage.write(entries=entries, authority=SYSTEM)).success is True
     for entry in entries:

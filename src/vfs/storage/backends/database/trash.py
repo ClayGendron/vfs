@@ -608,7 +608,7 @@ async def destroy_expired_roots(
     membership_budget: int,
     *,
     path: Path,
-    cutoff: datetime,
+    cutoff: datetime | Callable[[AsyncSession], Awaitable[datetime]],
     authority: Authority,
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
     mint: VidMint,
@@ -618,6 +618,8 @@ async def destroy_expired_roots(
 
     Returns the slice's ``Rows[Change]`` (ordered by trash path, then
     ``deleted_at``) and whether another slice of expired roots remains.
+    When *cutoff* is a callable, it is awaited inside the serialized
+    transaction after authorization and posture checks pass.
     """
     if limit < 1:
         raise ValueError(f"limit must be at least 1, got {limit}")
@@ -629,9 +631,10 @@ async def destroy_expired_roots(
         return refused("destroy", *refusals), False
     if open_only and await posture_below_open(session, tables):
         return refused("destroy", classified(ErrorKind.permission_denied, path)), False
+    cutoff_at = cutoff if isinstance(cutoff, datetime) else await cutoff(session)
     expired = (
         select(*snapshot_columns(entry))
-        .where(entry.c.deleted_at < cutoff, tombstoned_roots(entry))
+        .where(entry.c.deleted_at < cutoff_at, tombstoned_roots(entry))
         .order_by(entry.c.deleted_at)
         .limit(slice_limit + 1)
     )

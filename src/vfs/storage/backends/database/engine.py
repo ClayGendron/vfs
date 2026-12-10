@@ -82,6 +82,7 @@ from vfs.storage.backends.database.dialects import (
 )
 from vfs.storage.backends.database.durability import probe_durability
 from vfs.storage.backends.database.failures import engine_error_data
+from vfs.storage.backends.database.retention import DEFAULT_TRASH_DAYS, checked_trash_days
 from vfs.storage.backends.database.rights import posture_row
 from vfs.storage.backends.database.schemas import (
     SchemaStep,
@@ -114,6 +115,11 @@ _log: Final = logging.getLogger(__name__)
 _UNSUPPORTED_DIALECT: Final = (
     "vfs does not support the %r SQL dialect: it is served the generic floor, without search,"
     " and is fit for testing only. vfs supports SQLite and Postgres."
+)
+
+# Logged once at first touch when an existing mount's stored trash_days differs from the constructor argument.
+_TRASH_DAYS_MISMATCH: Final = (
+    "mount already stores trash_days=%d; ignoring constructor trash_days=%d (call set_trash_days() to change it)"
 )
 
 UTF8: Final = "UTF-8"
@@ -172,9 +178,11 @@ class EngineHost(EngineCore):
         embedder: EmbeddingProvider | None = None,
         native_embedding: NativeEmbeddingConfig | None = None,
         posture: Posture = "read_write",
+        trash_days: int = DEFAULT_TRASH_DAYS,
         retry_attempts: int = 4,
         retry_base_delay: float = 0.05,
     ) -> None:
+        days = checked_trash_days(trash_days)
         if embedder is not None and native_embedding is not None and embedder.dimension != native_embedding.dimension:
             raise ValueError(
                 f"native_embedding declares a {native_embedding.dimension}-wide column but the embedder "
@@ -190,6 +198,8 @@ class EngineHost(EngineCore):
         # What everyone holds at the root of a freshly provisioned mount;
         # an existing mount keeps its stored posture.
         self.posture: Posture = posture
+        # The trash retention window seeded at first touch; an existing mount keeps its stored value.
+        self.trash_days: int = days
         # The space the stored vectors live in, adopted at first touch and
         # moved by the embed step; ``None`` until the first embedding lands.
         self.embedding_identity: tuple[str, int] | None = None
@@ -610,7 +620,11 @@ class EngineHost(EngineCore):
     async def _provisioning_pass(self, *, schema_step_ran: bool) -> ResultError | SchemaStep | None:
         meta = self.tables.meta
         version_and_identity = select(
-            meta.c.schema_format_version, meta.c.mount_identity, meta.c.embedding_model, meta.c.embedding_dimension
+            meta.c.schema_format_version,
+            meta.c.mount_identity,
+            meta.c.embedding_model,
+            meta.c.embedding_dimension,
+            meta.c.trash_days,
         )
         async with self.session_factory() as session:
             # First touch is a topology mutation: writer marker (SQLite's
@@ -662,6 +676,7 @@ class EngineHost(EngineCore):
                 schema_format_version=SCHEMA_FORMAT_VERSION,
                 mount_identity=str(ULID()),
                 grant_revision=0,
+                trash_days=self.trash_days,
                 created_at=now,
             )
         )
@@ -937,6 +952,9 @@ class EngineHost(EngineCore):
                     f"are {stored[0]!r} at {stored[1]}; re-provision the mount or restore the matching embedder"
                 ),
             )
+        stored_trash_days = int(row.trash_days)
+        if stored_trash_days != self.trash_days:
+            _log.warning(_TRASH_DAYS_MISMATCH, stored_trash_days, self.trash_days)
         self.mount_identity = row.mount_identity
         self._mint = VidMint(row.mount_identity)
         self.embedding_identity = stored

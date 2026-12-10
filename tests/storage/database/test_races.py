@@ -2894,8 +2894,9 @@ async def _retention_storage(
     """Open a pair of handles to the same mount (local SQLite when *env_var* is None, else the server leg)."""
     if env_var is None:
         url = _url(tmp_path)
-        first = DatabaseStorage(url=url, trash_days=trash_days)
-        second = DatabaseStorage(url=url, trash_days=trash_days)
+        first = DatabaseStorage(url=url)
+        second = DatabaseStorage(url=url)
+        assert (await first.set_trash_days(trash_days)).success is True
         try:
             yield first, second
         finally:

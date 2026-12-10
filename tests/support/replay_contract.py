@@ -22,6 +22,7 @@ import pytest
 from pydantic import BaseModel
 from sqlalchemy import func, select, update
 
+from tests.support.database_helpers import begin_as_writer
 from tests.support.statements import recorded
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
@@ -557,10 +558,15 @@ async def _prepare_restore(storage: DatabaseStorage) -> Callable[[], Awaitable[O
 
 async def _prepare_destroy_trash_view(storage: DatabaseStorage) -> Callable[[], Awaitable[Outcome]]:
     await _trashed(storage)
-    entry = storage._host.tables.entry
-    old_time = datetime.now(UTC) - timedelta(days=storage._trash_days + 2)
-    async with storage._host.session_factory() as session, session.begin():
-        await session.execute(update(entry).where(entry.c.path == "/t.txt").values(deleted_at=old_time))
+    tables = storage._host.tables
+    async with storage._host.session_factory() as session:
+        await begin_as_writer(session)
+        stored_days = int(
+            (await session.execute(select(tables.meta.c.trash_days).where(tables.meta.c.id == 1))).scalar_one()
+        )
+        old_time = datetime.now(UTC) - timedelta(days=stored_days + 2)
+        await session.execute(update(tables.entry).where(tables.entry.c.path == "/t.txt").values(deleted_at=old_time))
+        await session.commit()
     return lambda: storage.destroy(path=Path(TRASH_ROOT), authority=SYSTEM)
 
 
