@@ -65,7 +65,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from sqlalchemy import bindparam, case, delete, false, func, literal, select, true, update
 from sqlalchemy.exc import IntegrityError
@@ -144,6 +144,7 @@ if TYPE_CHECKING:
 
     from vfs.authority import Authority
     from vfs.models.rows import VFSTables
+    from vfs.ops import Rung
     from vfs.storage.backends.database.descent import Admits
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.backends.database.rights import Rights
@@ -435,7 +436,7 @@ async def restore_rows(
         reached_own = {path: row for path, row in mine.items() if reach(row)}
     ladder = _RestoreLadder(live, gone, mint, judging(session, "read"), parents=parents)
     pending: list[PendingRow] = []
-    claims: list[tuple[Path, RowMapping, Path, str]] = []
+    claims: list[_RestoreClaim] = []
     mint_ids: dict[Path, str] = {}
     mint_targets: dict[Path, Path] = {}
     errors: list[ResultError] = []
@@ -468,7 +469,7 @@ async def restore_rows(
                     mint_ids[ancestor] = str(ULID())
                     mint_targets[ancestor] = dest
             ladder.mint_ancestors(missing, mint_ids)
-        claims.append((target, row, dest, ladder.parent_of(dest)))
+        claims.append(_RestoreClaim(target, row, dest, ladder.parent_of(dest)))
         ladder.restore(row, dest)
         version = row["version"] + 1
         pending.append(PendingRow(dest, "created", row["kind"], version, row["size_bytes"], row["entry_id"]))
@@ -489,54 +490,27 @@ async def restore_rows(
                         errors.append(denied(ancestor, target=mint_targets[ancestor]))
                     break
 
-    moved_plan: tuple[RowMapping, Path, str, PostureRows, list[tuple[str, str, str]]] | None = None
+    moved_plan: _MovedRestore | None = None
     if not errors:
-        moved_claims = [
-            (target, row, dest, parent_id) for target, row, dest, parent_id in claims if str(dest) != row["path"]
-        ]
+        moved_claims = [c for c in claims if str(c.dest) != c.row["path"]]
         if moved_claims:
-            [(m_target, m_row, m_dest, m_parent_id)] = moved_claims
-            postures = await destination_postures(session, tables, profile, membership_budget, str(m_dest))
-            mapped_desc: list[tuple[str, str, str]] = []
-            if m_row["kind"] == "directory":
-                desc_rows = (
-                    await session.execute(
-                        select(entry.c.entry_id, entry.c.path).where(
-                            entry.c.trash_root_id == m_row["trash_root_id"],
-                            descendant_filter(entry, m_row["path"], profile),
-                            tombstone_side(entry, trashed=True),
-                        )
-                    )
-                ).all()
-                prefix_len = len(m_row["path"])
-                mapped_desc = [(r.entry_id, r.path, str(m_dest) + r.path[prefix_len:]) for r in desc_rows]
-            budget = (
-                min(MAX_PATH_LENGTH, profile.key_byte_budget)
-                if profile.key_byte_budget is not None
-                else MAX_PATH_LENGTH
+            planned = await _plan_moved_restore(
+                session,
+                tables,
+                profile,
+                membership_budget,
+                moved_claims[0],
+                authority=authority,
+                create_rung=create_rung,
+                create_rights=create_rights,
             )
-            all_new_paths = [str(m_dest), *(new_p for _, _, new_p in mapped_desc)]
-            if any(byte_length(p) > budget for p in all_new_paths):
-                detail = "rewritten path exceeds the path length limit"
-                errors.append(classified(ErrorKind.unaddressable, m_dest, target=m_target, detail=detail))
-            elif (
-                create_rights is not None
-                and (
-                    blocked := next(
-                        (p for p in all_new_paths if not create_rights.reaches(p, label_of(postures, p))), None
-                    )
-                )
-                is not None
-            ):
-                unauth = (
-                    unauthenticated_at(authority, postures, blocked, create_rung) if authority is not None else None
-                )
-                errors.append(unauth or denied(Path._brand(blocked), target=m_dest))
+            if isinstance(planned, ResultError):
+                errors.append(planned)
             else:
-                moved_plan = (m_row, m_dest, m_parent_id, postures, mapped_desc)
+                moved_plan = planned
 
     if not errors:
-        directories = [str(dest) for _, row, dest, _ in claims if row["kind"] == "directory"]
+        directories = [str(c.dest) for c in claims if c.row["kind"] == "directory"]
         if beneath := await live_beneath(session, entry, profile, parameter_budget, directories):
             errors.append(already_exists(Path._brand(beneath)))
     if errors:
@@ -552,7 +526,7 @@ async def restore_rows(
     await seam("restore:post-resolve")
     now = datetime.now(UTC)
     anchor_parents: list[str] = []
-    in_place = [(row, dest, parent_id) for _, row, dest, parent_id in claims if str(dest) == row["path"]]
+    in_place = [c for c in claims if str(c.dest) == c.row["path"]]
     try:
         async with session.begin_nested():
             if mint_ids:
@@ -561,43 +535,38 @@ async def restore_rows(
                 )
             refusal: ResultError | None = None
             if in_place:
-                in_place_rows = [row for row, _, _ in in_place]
                 refusal = await _restore_roots(
-                    session, entry, profile, parameter_budget, membership_budget, in_place_rows
+                    session, entry, profile, parameter_budget, membership_budget, [c.row for c in in_place]
                 )
                 if refusal is None:
                     root_dir_ids = [
-                        row["entry_id"]
-                        for row, _, _ in in_place
-                        if row["kind"] == "directory" and row["trash_root_id"] == row["entry_id"]
+                        c.row["entry_id"]
+                        for c in in_place
+                        if c.row["kind"] == "directory" and c.row["trash_root_id"] == c.row["entry_id"]
                     ]
                     if root_dir_ids:
                         await _restore_sets(session, entry, profile, membership_budget, root_dir_ids)
                     member_dirs = [
-                        row
-                        for row, _, _ in in_place
-                        if row["kind"] == "directory" and row["trash_root_id"] != row["entry_id"]
+                        c.row
+                        for c in in_place
+                        if c.row["kind"] == "directory" and c.row["trash_root_id"] != c.row["entry_id"]
                     ]
                     if member_dirs:
                         await _restore_member_subtrees(session, entry, profile, membership_budget, member_dirs)
             if refusal is None and moved_plan is not None:
-                m_row, m_dest, m_parent_id, postures, mapped_desc = moved_plan
-                refusal = await _restore_moved_entry(
-                    session, entry, profile, m_row, m_dest, m_parent_id, postures, mapped_desc, now=now
-                )
+                refusal = await _restore_moved_entry(session, entry, profile, moved_plan, now=now)
     except IntegrityError as exc:
         raise StaleSnapshot("a rival write took the name before this restore's claim") from exc
     if refusal is not None:
         return refused("restore", refusal)
     if moved_plan is not None:
-        m_row, m_dest, m_parent_id, _, mapped_desc = moved_plan
-        await rehome_fs_rows(session, tables.edges, profile, [(m_parent_id, m_row["entry_id"])])
-        moves = [(m_row["entry_id"], m_row["path"], str(m_dest)), *mapped_desc]
+        await rehome_fs_rows(session, tables.edges, profile, [(moved_plan.parent_id, moved_plan.row["entry_id"])])
+        moves = [(moved_plan.row["entry_id"], moved_plan.row["path"], str(moved_plan.dest)), *moved_plan.descendants]
         await move_postings(session, tables.segments, profile, membership_budget, moves)
-    repointed = [(row["entry_id"], parent_id) for row, _, parent_id in in_place if row["parent_id"] != parent_id]
+    repointed = [(c.row["entry_id"], c.parent_id) for c in in_place if c.row["parent_id"] != c.parent_id]
     if repointed:
         await _repoint_roots(session, tables, profile, membership_budget, repointed)
-    existing_parents = [parent_id for _, _, dest, parent_id in claims if str(dest.parent_dir) in live]
+    existing_parents = [c.parent_id for c in claims if str(c.dest.parent_dir) in live]
     await bump_many(session, entry, profile, membership_budget, [*anchor_parents, *existing_parents])
     finals = await final_rows(session, entry, profile, membership_budget, [str(p.path) for p in pending])
     rows = [observe_final(p, finals.get(str(p.path)), mint) for p in pending]
@@ -696,32 +665,6 @@ async def destroy_rows(
     return await _destroy_newest(session, tables, profile, membership_budget, path, open_only, shows, mint)
 
 
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
-
-
-async def _live_child_counts(
-    session: AsyncSession, entry: Table, profile: DialectProfile, membership_budget: int, parent_ids: Iterable[str]
-) -> Counter[str]:
-    """Live children per parent id, one grouped count per chunk of parents.
-
-    The ``cascade=False`` occupancy check: a count rather than an
-    existence probe, so the children this batch claims ahead of a
-    directory can be credited against it in request order.
-    """
-    counts = Counter[str]()
-    for chunk in chunked(sorted(set(parent_ids)), membership_budget):
-        stmt = (
-            select(entry.c.parent_id, func.count())
-            .where(membership(entry.c.parent_id, chunk, profile), tombstone_side(entry, trashed=False))
-            .group_by(entry.c.parent_id)
-        )
-        for parent_id, count in await session.execute(stmt):
-            counts[parent_id] = count
-    return counts
-
-
 async def tombstone_roots(
     session: AsyncSession,
     entry: Table,
@@ -760,6 +703,101 @@ async def tombstone_roots(
     return await claim_rows(
         session, entry, profile, parameter_budget, membership_budget, claims, side=side, assign=assign, miss=miss
     )
+
+
+async def posture_below_open(session: AsyncSession, tables: VFSTables) -> bool:
+    """Whether a posture row of the mount holds a level other than ``read_write``.
+
+    One read of the everyone range of the grants key, which stops at the
+    first such row. The posture rows are judged and not the labels on the
+    entries, which lag a posture change by the length of its relabel.
+    """
+    grants = tables.grants
+    below = (grants.c.principal_id == EVERYONE_NAME) & (grants.c.level != "read_write")
+    return (await session.execute(select(grants.c.path_prefix).where(below).limit(1))).first() is not None
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+class _RestoreClaim(NamedTuple):
+    target: Path
+    row: RowMapping
+    dest: Path
+    parent_id: str
+
+
+class _MovedRestore(NamedTuple):
+    row: RowMapping
+    dest: Path
+    parent_id: str
+    postures: PostureRows
+    descendants: list[tuple[str, str, str]]
+
+
+async def _plan_moved_restore(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    moved: _RestoreClaim,
+    *,
+    authority: Authority | None,
+    create_rung: Rung,
+    create_rights: Rights | None,
+) -> _MovedRestore | ResultError:
+    """Resolve destination postures, descendant path rewrites, byte budget, and create rights for a moved restore."""
+    entry = tables.entry
+    postures = await destination_postures(session, tables, profile, membership_budget, str(moved.dest))
+    descendants: list[tuple[str, str, str]] = []
+    if moved.row["kind"] == "directory":
+        desc_rows = (
+            await session.execute(
+                select(entry.c.entry_id, entry.c.path).where(
+                    entry.c.trash_root_id == moved.row["trash_root_id"],
+                    descendant_filter(entry, moved.row["path"], profile),
+                    tombstone_side(entry, trashed=True),
+                )
+            )
+        ).all()
+        prefix_len = len(moved.row["path"])
+        descendants = [(r.entry_id, r.path, str(moved.dest) + r.path[prefix_len:]) for r in desc_rows]
+    budget = min(MAX_PATH_LENGTH, profile.key_byte_budget) if profile.key_byte_budget is not None else MAX_PATH_LENGTH
+    all_new_paths = [str(moved.dest), *(new_p for _, _, new_p in descendants)]
+    if any(byte_length(p) > budget for p in all_new_paths):
+        detail = "rewritten path exceeds the path length limit"
+        return classified(ErrorKind.unaddressable, moved.dest, target=moved.target, detail=detail)
+    if (
+        create_rights is not None
+        and (blocked := next((p for p in all_new_paths if not create_rights.reaches(p, label_of(postures, p))), None))
+        is not None
+    ):
+        unauth = unauthenticated_at(authority, postures, blocked, create_rung) if authority is not None else None
+        return unauth or denied(Path._brand(blocked), target=moved.dest)
+    return _MovedRestore(moved.row, moved.dest, moved.parent_id, postures, descendants)
+
+
+async def _live_child_counts(
+    session: AsyncSession, entry: Table, profile: DialectProfile, membership_budget: int, parent_ids: Iterable[str]
+) -> Counter[str]:
+    """Live children per parent id, one grouped count per chunk of parents.
+
+    The ``cascade=False`` occupancy check: a count rather than an
+    existence probe, so the children this batch claims ahead of a
+    directory can be credited against it in request order.
+    """
+    counts = Counter[str]()
+    for chunk in chunked(sorted(set(parent_ids)), membership_budget):
+        stmt = (
+            select(entry.c.parent_id, func.count())
+            .where(membership(entry.c.parent_id, chunk, profile), tombstone_side(entry, trashed=False))
+            .group_by(entry.c.parent_id)
+        )
+        for parent_id, count in await session.execute(stmt):
+            counts[parent_id] = count
+    return counts
 
 
 async def _hold_covered(
@@ -993,28 +1031,24 @@ async def _restore_moved_entry(
     session: AsyncSession,
     entry: Table,
     profile: DialectProfile,
-    row: RowMapping,
-    dest: Path,
-    dest_parent_id: str,
-    postures: PostureRows,
-    mapped_descendants: Sequence[tuple[str, str, str]],
+    plan: _MovedRestore,
     *,
     now: datetime,
 ) -> ResultError | None:
-    """Restore *row* (and its delete-set descendants) at a new path *dest*, updating labels and parent."""
+    """Restore *plan.row* (and its delete-set descendants) at *plan.dest*, updating labels and parent."""
     stmt = (
         update(entry)
         .where(
-            entry.c.entry_id == row["entry_id"],
-            entry.c.version == row["version"],
+            entry.c.entry_id == plan.row["entry_id"],
+            entry.c.version == plan.row["version"],
             tombstone_side(entry, trashed=True),
         )
         .values(
-            parent_id=dest_parent_id,
-            path=str(dest),
-            name=dest.name,
-            ext=dest.ext,
-            everyone_level=label_of(postures, str(dest)),
+            parent_id=plan.parent_id,
+            path=str(plan.dest),
+            name=plan.dest.name,
+            ext=plan.dest.ext,
+            everyone_level=label_of(plan.postures, str(plan.dest)),
             **_LIVE_AGAIN,
             version=entry.c.version + 1,
             updated_at=now,
@@ -1025,7 +1059,7 @@ async def _restore_moved_entry(
     )
     if refusal is not None:
         return refusal
-    if mapped_descendants:
+    if plan.descendants:
         desc_stmt = (
             update(entry)
             .where(entry.c.entry_id == bindparam("b_id"), tombstone_side(entry, trashed=True))
@@ -1036,8 +1070,8 @@ async def _restore_moved_entry(
             )
         )
         params = [
-            {"b_id": entry_id, "b_path": new_path, "b_level": label_of(postures, new_path)}
-            for entry_id, _, new_path in mapped_descendants
+            {"b_id": entry_id, "b_path": new_path, "b_level": label_of(plan.postures, new_path)}
+            for entry_id, _, new_path in plan.descendants
         ]
         await session.execute(desc_stmt, params)
     return None
@@ -1071,18 +1105,6 @@ async def _destroy_newest(
     proof = tombstone_side(entry, trashed=True)
     await _purge(session, tables, profile, membership_budget, scope, proof, open_only=open_only, judged=True)
     return Rows[Change](ops=("destroy",), rows=[_observe_destroyed(member, mint) for member in members])
-
-
-async def posture_below_open(session: AsyncSession, tables: VFSTables) -> bool:
-    """Whether a posture row of the mount holds a level other than ``read_write``.
-
-    One read of the everyone range of the grants key, which stops at the
-    first such row. The posture rows are judged and not the labels on the
-    entries, which lag a posture change by the length of its relabel.
-    """
-    grants = tables.grants
-    below = (grants.c.principal_id == EVERYONE_NAME) & (grants.c.level != "read_write")
-    return (await session.execute(select(grants.c.path_prefix).where(below).limit(1))).first() is not None
 
 
 def _observe_destroyed(row: Mapping[Any, Any], mint: VidMint) -> Change:

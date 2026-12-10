@@ -22,7 +22,9 @@ Honest scale profile:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
 from sqlalchemy import case, delete, func, select
@@ -65,13 +67,6 @@ DEFAULT_TRASH_DAYS: Final = 90
 
 _EARLIEST_UTC: Final = datetime.min.replace(tzinfo=UTC)
 _TRASH_ROOT_PATH: Final = Path._brand(TRASH_ROOT)
-
-
-class RetentionMark(NamedTuple):
-    """In-memory progress mark of a pass: the active phase and last examined ``entry_id``."""
-
-    phase: RetentionPhase
-    after: str | None = None
 
 
 class RetentionOutcome(NamedTuple):
@@ -117,13 +112,15 @@ async def reclaim_orphans(
     limit: int,
     open_only: bool,
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
-) -> tuple[Rows[Change], RetentionMark | None, int]:
+) -> tuple[Rows[Change], str | None, int]:
     """Reclaim one key-ordered window of aged orphans from *phase*'s table inside one serialized transaction.
 
     *limit* is clamped to *membership_budget* so no statement exceeds one
-    membership budget. Returns ``(result, next_mark, reclaimed_count)`` where
-    ``reclaimed_count`` is the exact number of orphaned entry keys reclaimed in
-    this slice. Statements issued beside the serialization point:
+    membership budget. Returns ``(result, next_after, reclaimed_count)`` where
+    ``next_after`` is the last ``entry_id`` examined when another window
+    remains (or ``None`` when done) and ``reclaimed_count`` is the exact number
+    of orphaned entry keys reclaimed in this slice. Statements issued beside
+    the serialization point:
     - empty window: 1 (2 total with lock)
     - no orphan candidates: 2 (3 total)
     - all candidates younger than *fence*: 3 (4 total)
@@ -152,13 +149,13 @@ async def reclaim_orphans(
     window = keys[:slice_limit]
     if not window:
         return Rows[Change](ops=("destroy",)), None, 0
-    next_mark = RetentionMark(phase, window[-1]) if has_more else None
+    next_after = window[-1] if has_more else None
 
     present_stmt = select(entry.c.entry_id).where(membership(entry.c.entry_id, window, profile))
     present = {row.entry_id for row in await session.execute(present_stmt)}
     candidates = [key for key in window if key not in present]
     if not candidates:
-        return Rows[Change](ops=("destroy",)), next_mark, 0
+        return Rows[Change](ops=("destroy",)), next_after, 0
 
     if phase == "versions":
         stats_stmt = (
@@ -188,7 +185,7 @@ async def reclaim_orphans(
         aged = [key for key in candidates if key not in young]
         expected_rows = len(aged)
     if not aged:
-        return Rows[Change](ops=("destroy",)), next_mark, 0
+        return Rows[Change](ops=("destroy",)), next_after, 0
 
     absent = ~select(entry.c.id).where(entry.c.entry_id == table.c.entry_id).exists()
     del_stmt = delete(table).where(membership(table.c.entry_id, aged, profile), absent)
@@ -210,7 +207,7 @@ async def reclaim_orphans(
         )
         for entry_id in aged
     ]
-    return Rows[Change](ops=("destroy",), errors=warnings), next_mark, len(aged)
+    return Rows[Change](ops=("destroy",), errors=warnings), next_after, len(aged)
 
 
 # ---------------------------------------------------------------------------
@@ -250,111 +247,122 @@ async def run_retention(
     orphans_reclaimed = 0
     ran_any = False
 
-    async def stored_cutoff(session: AsyncSession) -> datetime:
-        stored_days = (
-            await session.execute(select(tables.meta.c.trash_days).where(tables.meta.c.id == 1))
-        ).scalar_one()
-        return retention_cutoff(utc, int(stored_days))
-
     for phase in RETENTION_PHASES:
         after: str | None = None
         while True:
             if stop is not None and stop():
-                return RetentionOutcome(
-                    Rows[Change](ops=("destroy",), rows=committed_rows, errors=committed_warnings),
-                    orphans_reclaimed,
-                )
+                return _report(committed_rows, committed_warnings, orphans_reclaimed)
             if ran_any:
                 await seam("retention:after-slice")
                 if stop is not None and stop():
-                    return RetentionOutcome(
-                        Rows[Change](ops=("destroy",), rows=committed_rows, errors=committed_warnings),
-                        orphans_reclaimed,
-                    )
-
-            has_more_roots = False
-            next_mark: RetentionMark | None = None
-            slice_reclaimed = 0
+                    return _report(committed_rows, committed_warnings, orphans_reclaimed)
 
             if phase == "roots":
-
-                async def run_roots_slice(session: AsyncSession) -> Rows[Change]:
-                    nonlocal has_more_roots
-                    has_more_roots = False
-                    result, has_more_roots = await destroy_expired_roots(
-                        session,
-                        tables,
-                        profile,
-                        membership_budget,
-                        path=path,
-                        cutoff=stored_cutoff,
-                        authority=authority,
-                        gate=gate,
-                        mint=mint,
-                        limit=membership_budget,
-                    )
-                    return result
-
-                slice_result = await commit(run_roots_slice)
+                roots_runner = _RootsSlice(tables, profile, membership_budget, path, utc, authority, gate, mint)
+                slice_result = await commit(roots_runner)
+                slice_reclaimed = 0
+                more_in_phase = roots_runner.has_more
             else:
-                orphan_phase: OrphanPhase = phase
-                slice_after = after
-
-                async def run_orphan_slice(
-                    session: AsyncSession,
-                    orphan_phase: OrphanPhase = orphan_phase,
-                    slice_after: str | None = slice_after,
-                ) -> Rows[Change]:
-                    nonlocal next_mark, slice_reclaimed
-                    next_mark = None
-                    slice_reclaimed = 0
-                    result, next_mark, slice_reclaimed = await reclaim_orphans(
-                        session,
-                        tables,
-                        profile,
-                        membership_budget,
-                        orphan_phase,
-                        path=path,
-                        fence=fence,
-                        after=slice_after,
-                        limit=membership_budget,
-                        open_only=open_only,
-                        gate=gate,
-                    )
-                    return result
-
-                slice_result = await commit(run_orphan_slice)
+                orphan_runner = _OrphanSlice(
+                    tables, profile, membership_budget, phase, path, fence, after, open_only, gate
+                )
+                slice_result = await commit(orphan_runner)
+                slice_reclaimed = orphan_runner.reclaimed
+                after = orphan_runner.next_after
+                more_in_phase = after is not None
 
             if not slice_result.success:
-                return RetentionOutcome(
-                    Rows[Change](
-                        ops=("destroy",),
-                        rows=committed_rows,
-                        errors=[*committed_warnings, *slice_result.errors],
-                    ),
-                    orphans_reclaimed,
-                )
+                return _report(committed_rows, [*committed_warnings, *slice_result.errors], orphans_reclaimed)
             ran_any = True
             committed_rows.extend(slice_result.rows)
             committed_warnings.extend(slice_result.errors)
             orphans_reclaimed += slice_reclaimed
-            if phase == "roots":
-                if not has_more_roots:
-                    break
-            else:
-                if next_mark is None:
-                    break
-                after = next_mark.after
+            if not more_in_phase:
+                break
 
-    return RetentionOutcome(
-        Rows[Change](ops=("destroy",), rows=committed_rows, errors=committed_warnings),
-        orphans_reclaimed,
-    )
+    return _report(committed_rows, committed_warnings, orphans_reclaimed)
 
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+@dataclass
+class _RootsSlice:
+    """One serialized roots-retention slice, resetting its continuation flag on every retry."""
+
+    tables: VFSTables
+    profile: DialectProfile
+    membership_budget: int
+    path: Path
+    utc: datetime
+    authority: Authority
+    gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None
+    mint: VidMint
+    has_more: bool = False
+
+    async def __call__(self, session: AsyncSession) -> Rows[Change]:
+        self.has_more = False
+        result, self.has_more = await destroy_expired_roots(
+            session,
+            self.tables,
+            self.profile,
+            self.membership_budget,
+            path=self.path,
+            cutoff=partial(_stored_cutoff, self.tables, self.utc),
+            authority=self.authority,
+            gate=self.gate,
+            mint=self.mint,
+            limit=self.membership_budget,
+        )
+        return result
+
+
+@dataclass
+class _OrphanSlice:
+    """One serialized orphan-reclaim slice, resetting its cursor and count on every retry."""
+
+    tables: VFSTables
+    profile: DialectProfile
+    membership_budget: int
+    phase: OrphanPhase
+    path: Path
+    fence: datetime
+    after: str | None
+    open_only: bool
+    gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None
+    next_after: str | None = None
+    reclaimed: int = 0
+
+    async def __call__(self, session: AsyncSession) -> Rows[Change]:
+        self.next_after = None
+        self.reclaimed = 0
+        result, self.next_after, self.reclaimed = await reclaim_orphans(
+            session,
+            self.tables,
+            self.profile,
+            self.membership_budget,
+            self.phase,
+            path=self.path,
+            fence=self.fence,
+            after=self.after,
+            limit=self.membership_budget,
+            open_only=self.open_only,
+            gate=self.gate,
+        )
+        return result
+
+
+def _report(rows: list[Change], errors: list[ResultError], orphans_reclaimed: int) -> RetentionOutcome:
+    """Package accumulated retention rows, warnings/errors, and orphan count."""
+    return RetentionOutcome(Rows[Change](ops=("destroy",), rows=rows, errors=errors), orphans_reclaimed)
+
+
+async def _stored_cutoff(tables: VFSTables, utc: datetime, session: AsyncSession) -> datetime:
+    """Read ``vfs_meta.trash_days`` inside the serialized slice and turn it into the UTC cutoff."""
+    stored_days = (await session.execute(select(tables.meta.c.trash_days).where(tables.meta.c.id == 1))).scalar_one()
+    return retention_cutoff(utc, int(stored_days))
 
 
 def _as_utc(instant: datetime) -> datetime:

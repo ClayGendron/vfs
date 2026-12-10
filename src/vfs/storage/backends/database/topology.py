@@ -104,6 +104,7 @@ if TYPE_CHECKING:
 
     from vfs.authority import Authority
     from vfs.models.rows import VFSTables
+    from vfs.ops import Needs
     from vfs.storage.backends.database.authorized import Attempt
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.grants import PostureRows
@@ -281,24 +282,8 @@ async def transfer_rows(
         occupant = await point_row(session, entry, str(dest), _OCCUPANT_COLUMNS if replace else OCCUPANT_COLUMNS)
         dest_req = dest_required.get(dest) if replace else None
         if occupant is not None:
-            if not replace or src_row["kind"] != "file" or occupant["kind"] != "file":
-                if occupant["entry_id"] in own:
-                    errors.append(already_exists(dest, target=src))
-                else:
-                    errors.append(occupant_exists(dest, occupant, mint, judging(session, "read"), target=src))
-                continue
-            listing = judging(session, "list")
-            if listing is not None and not listing.admits(str(dest), occupant["owner_id"], occupant["everyone_level"]):
-                errors.append(already_exists(dest, target=src))
-                continue
-            if occupant["entry_id"] in own:
-                detail = "the destination holds a file this call already moved or made there"
-                errors.append(classified(ErrorKind.invalid, dest, target=src, detail=detail))
-                continue
-            assert needs.replaced is not None
-            admit(judging(session, needs.replaced), [occupant])
-            if dest_req is not None and (dest_err := _dest_req_refusal(dest, occupant, dest_req, mint, session)):
-                errors.append(dest_err)
+            if occ_err := _admit_occupant(session, src, dest, src_row, occupant, replace, own, needs, dest_req, mint):
+                errors.append(occ_err)
                 continue
             if op == "copy":
                 subtree = await _fetch_subtree(session, tables, profile, str(src))
@@ -435,6 +420,36 @@ async def transfer_rows(
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _admit_occupant(
+    session: AsyncSession,
+    src: Path,
+    dest: Path,
+    src_row: RowMapping,
+    occupant: RowMapping,
+    replace: bool,
+    own: set[str],
+    needs: Needs,
+    dest_req: VidOrAbsent | None,
+    mint: VidMint,
+) -> ResultError | None:
+    """Gate an occupied transfer destination; returns the refusal or ``None`` when replacement may proceed."""
+    if not replace or src_row["kind"] != "file" or occupant["kind"] != "file":
+        if occupant["entry_id"] in own:
+            return already_exists(dest, target=src)
+        return occupant_exists(dest, occupant, mint, judging(session, "read"), target=src)
+    listing = judging(session, "list")
+    if listing is not None and not listing.admits(str(dest), occupant["owner_id"], occupant["everyone_level"]):
+        return already_exists(dest, target=src)
+    if occupant["entry_id"] in own:
+        detail = "the destination holds a file this call already moved or made there"
+        return classified(ErrorKind.invalid, dest, target=src, detail=detail)
+    assert needs.replaced is not None
+    admit(judging(session, needs.replaced), [occupant])
+    if dest_req is not None and (dest_err := _dest_req_refusal(dest, occupant, dest_req, mint, session)):
+        return dest_err
+    return None
 
 
 async def _enrich_move_misses(

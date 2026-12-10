@@ -93,9 +93,146 @@ async def read_version_rows(
         return Rows[EntryRow](ops=("read",), errors=errors)
 
     meta_by_index = await _fetch_version_meta(session, tables, profile, parameter_budget, membership_budget, admitted)
+    to_fetch, all_findings = _plan_fetches(admitted, meta_by_index, mint, errors)
 
     by_index: dict[int, EntryRow] = {}
-    all_findings: list[Finding] = []
+    for page in byte_chunked(to_fetch, lambda item: int(item.vrow["size_bytes"]), BLOB_PAGE_BYTES):
+        bodies, broken_chains = await _fetch_page_bodies(
+            session, tables, profile, parameter_budget, membership_budget, page
+        )
+        await _verify_page(page, bodies, broken_chains, mint, check, by_index, all_findings, errors)
+
+    if all_findings:
+        errors.extend(await check.confirm(all_findings))
+
+    return _ordered_answer(targets, by_index, errors)
+
+
+def batch_floor_meta_statement(tables: VFSTables, profile: DialectProfile, pairs: Sequence[tuple[str, int]]) -> Any:
+    """Build the bounded batch statement seeking the newest version ``<= target_v`` per ``(entry_id, target_v)``."""
+    v = tables.versions
+    cols = _version_meta_columns(tables)
+    req = values(column("eid", v.c.entry_id.type), column("target_v", v.c.version_number.type), name="req").data(
+        list(pairs)
+    )
+    if profile.target_seek == "lateral":
+        req_cte = req.cte("req")
+        lateral = (
+            select(*cols)
+            .where(v.c.entry_id == req_cte.c.eid, v.c.version_number <= req_cte.c.target_v)
+            .order_by(v.c.version_number.desc())
+            .limit(1)
+            .lateral("v")
+        )
+        return select(req_cte.c.target_v.label("_target_v"), lateral).select_from(req_cte.join(lateral, true()))
+
+    req_cte = req.cte("req").prefix_with("MATERIALIZED", dialect="sqlite")
+    v_seek = v.alias("v_seek")
+    floor_v = (
+        select(v_seek.c.version_number)
+        .where(v_seek.c.entry_id == req_cte.c.eid, v_seek.c.version_number <= req_cte.c.target_v)
+        .order_by(v_seek.c.version_number.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    return select(req_cte.c.target_v.label("_target_v"), *cols).select_from(
+        req_cte.join(v, and_(v.c.entry_id == req_cte.c.eid, v.c.version_number == floor_v))
+    )
+
+
+def batch_tail_chains_statements(
+    tables: VFSTables,
+    profile: DialectProfile,
+    parameter_budget: int,
+    membership_budget: int,
+    pairs: Sequence[tuple[str, int]],
+) -> list[Any]:
+    """Build bounded statements fetching up to ``SNAPSHOT_INTERVAL`` archived rows per ``(entry_id, version)``."""
+    v = tables.versions
+    hist_content = raw_content(v.c.content, profile)
+    cols = (
+        v.c.entry_id,
+        v.c.version_number,
+        v.c.payload_kind,
+        v.c.source,
+        hist_content,
+        v.c.data,
+    )
+    if len(pairs) == 1:
+        eid, target_v = pairs[0]
+        return [
+            select(literal(target_v).label("_target_v"), *cols)
+            .where(v.c.entry_id == eid, v.c.payload_kind != "live", v.c.version_number <= target_v)
+            .order_by(v.c.version_number.desc())
+            .limit(SNAPSHOT_INTERVAL)
+        ]
+
+    if profile.target_seek == "lateral":
+        slice_size = _pair_slice_size(parameter_budget, membership_budget)
+        stmts: list[Any] = []
+        for chunk in chunked(pairs, slice_size):
+            req = values(
+                column("eid", v.c.entry_id.type), column("target_v", v.c.version_number.type), name="req"
+            ).data(list(chunk))
+            req_cte = req.cte("req")
+            lateral = (
+                select(*cols)
+                .where(
+                    v.c.entry_id == req_cte.c.eid,
+                    v.c.payload_kind != "live",
+                    v.c.version_number <= req_cte.c.target_v,
+                )
+                .order_by(v.c.version_number.desc())
+                .limit(SNAPSHOT_INTERVAL)
+                .lateral("v")
+            )
+            stmts.append(
+                select(req_cte.c.target_v.label("_target_v"), lateral).select_from(req_cte.join(lateral, true()))
+            )
+        return stmts
+
+    stmts = []
+    for chunk in chunked(pairs, arm_budget(profile, parameter_budget, _TAIL_ARM_BINDS)):
+        if len(chunk) == 1:
+            eid, target_v = chunk[0]
+            stmts.append(
+                select(literal(target_v).label("_target_v"), *cols)
+                .where(v.c.entry_id == eid, v.c.payload_kind != "live", v.c.version_number <= target_v)
+                .order_by(v.c.version_number.desc())
+                .limit(SNAPSHOT_INTERVAL)
+            )
+        else:
+            arms = [
+                select(literal(target_v).label("_target_v"), *cols)
+                .where(v.c.entry_id == eid, v.c.payload_kind != "live", v.c.version_number <= target_v)
+                .order_by(v.c.version_number.desc())
+                .limit(SNAPSHOT_INTERVAL)
+                .subquery()
+                .select()
+                for eid, target_v in chunk
+            ]
+            stmts.append(union_all(*arms))
+    return stmts
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+# Binds per UNION ALL arm in batch_tail_chains_statements:
+# _target_v literal, entry_id, payload_kind != "live", version_number <= target_v, and LIMIT.
+_TAIL_ARM_BINDS: Final = 5
+
+
+def _plan_fetches(
+    admitted: Sequence[_Admitted],
+    meta_by_index: Mapping[int, RowMapping],
+    mint: VidMint,
+    errors: list[ResultError],
+) -> tuple[list[_ToFetch], list[Finding]]:
+    """Classify floor-seek metadata rows into body fetches, misses, and pre-fetch integrity findings."""
+    findings: list[Finding] = []
     to_fetch: list[_ToFetch] = []
     for item in admitted:
         vrow = meta_by_index.get(item.index)
@@ -108,7 +245,7 @@ async def read_version_rows(
         salvage = not item.target.verify
         kind: str = vrow["payload_kind"]
         if kind == "diff":
-            all_findings.append(
+            findings.append(
                 Finding(
                     target=str(item.target.path),
                     vid=vid,
@@ -122,7 +259,7 @@ async def read_version_rows(
             continue
         is_live = kind == "live" and item.entry_body_version is not None and vnum == item.entry_body_version
         if kind == "live" and not is_live:
-            all_findings.append(
+            findings.append(
                 Finding(
                     target=str(item.target.path),
                     vid=vid,
@@ -139,7 +276,7 @@ async def read_version_rows(
         if is_live and item.entry_hash != vrow["content_hash"]:
             if not salvage:
                 if item.entry_hash is None:
-                    all_findings.append(
+                    findings.append(
                         Finding(
                             target=str(item.target.path),
                             vid=vid,
@@ -151,7 +288,7 @@ async def read_version_rows(
                         )
                     )
                 else:
-                    all_findings.append(
+                    findings.append(
                         Finding(
                             target=str(item.target.path),
                             vid=vid,
@@ -181,82 +318,81 @@ async def read_version_rows(
                 is_live,
             )
         )
+    return to_fetch, findings
 
-    for page in byte_chunked(to_fetch, lambda item: int(item.vrow["size_bytes"]), BLOB_PAGE_BYTES):
-        bodies, broken_chains = await _fetch_page_bodies(
-            session, tables, profile, parameter_budget, membership_budget, page
-        )
-        page_items: list[tuple[int, str, RowMapping]] = []
-        page_salvaged: set[int] = set()
-        synthetics: dict[int, tuple[_ToFetch, BodyField, RowMapping]] = {}
-        for item in page:
-            field = body_field(item.vrow["source"])
-            vnum = item.floor_version
-            if not item.is_live and (item.entry_id, vnum) in broken_chains:
-                all_findings.append(
-                    Finding(
-                        target=str(item.target.path),
-                        vid=item.vid,
-                        version=vnum,
-                        expected=item.vrow["content_hash"],
-                        reason="chain",
-                        actual=None,
-                        body_field=field,
-                    )
+
+async def _verify_page(
+    page: Sequence[_ToFetch],
+    bodies: Mapping[tuple[str, int, bool], str | bytes | None],
+    broken_chains: set[tuple[str, int]],
+    mint: VidMint,
+    check: BodyCheck,
+    by_index: dict[int, EntryRow],
+    all_findings: list[Finding],
+    errors: list[ResultError],
+) -> None:
+    """Hash-verify one fetched body page through *check* and materialize surviving rows into *by_index*."""
+    page_items: list[tuple[int, str, RowMapping]] = []
+    page_salvaged: set[int] = set()
+    synthetics: dict[int, tuple[_ToFetch, BodyField, RowMapping]] = {}
+    for item in page:
+        field = body_field(item.vrow["source"])
+        vnum = item.floor_version
+        if not item.is_live and (item.entry_id, vnum) in broken_chains:
+            all_findings.append(
+                Finding(
+                    target=str(item.target.path),
+                    vid=item.vid,
+                    version=vnum,
+                    expected=item.vrow["content_hash"],
+                    reason="chain",
+                    actual=None,
+                    body_field=field,
                 )
-                continue
-            body = bodies.get((item.entry_id, vnum, item.is_live))
-            synthetic = cast(
-                "RowMapping",
-                {
-                    "entry_id": item.entry_id,
-                    "version": vnum,
-                    "source": item.vrow["source"],
-                    "content_hash": item.expected_hash,
-                    field: body,
-                },
             )
-            page_items.append((item.index, str(item.target.path), synthetic))
-            if item.salvage:
-                page_salvaged.add(item.index)
-            synthetics[item.index] = (item, field, synthetic)
-        if not page_items:
             continue
-        checked = await check.check_items(page_items, mint, salvaged=frozenset(page_salvaged))
-        all_findings.extend(checked.findings)
-        errors.extend(checked.errors)
-        page_finding_keys = {(f.target, f.vid, f.version) for f in checked.findings}
-        for item_id, (item, field, synthetic) in synthetics.items():
-            if item_id in checked.refused:
-                continue
-            if (
-                item.live_disagree is not None
-                and (str(item.target.path), item.vid, item.floor_version) not in page_finding_keys
-            ):
-                all_findings.append(
-                    Finding(
-                        target=str(item.target.path),
-                        vid=item.vid,
-                        version=item.floor_version,
-                        expected=item.vrow["content_hash"],
-                        reason="mismatch",
-                        actual=item.live_disagree,
-                        body_field=field,
-                        salvaged=True,
-                    )
+        body = bodies.get((item.entry_id, vnum, item.is_live))
+        synthetic = cast(
+            "RowMapping",
+            {
+                "entry_id": item.entry_id,
+                "version": vnum,
+                "source": item.vrow["source"],
+                "content_hash": item.expected_hash,
+                field: body,
+            },
+        )
+        page_items.append((item.index, str(item.target.path), synthetic))
+        if item.salvage:
+            page_salvaged.add(item.index)
+        synthetics[item.index] = (item, field, synthetic)
+    if not page_items:
+        return
+    checked = await check.check_items(page_items, mint, salvaged=frozenset(page_salvaged))
+    all_findings.extend(checked.findings)
+    errors.extend(checked.errors)
+    page_finding_keys = {(f.target, f.vid, f.version) for f in checked.findings}
+    for item_id, (item, field, synthetic) in synthetics.items():
+        if item_id in checked.refused:
+            continue
+        if (
+            item.live_disagree is not None
+            and (str(item.target.path), item.vid, item.floor_version) not in page_finding_keys
+        ):
+            all_findings.append(
+                Finding(
+                    target=str(item.target.path),
+                    vid=item.vid,
+                    version=item.floor_version,
+                    expected=item.vrow["content_hash"],
+                    reason="mismatch",
+                    actual=item.live_disagree,
+                    body_field=field,
+                    salvaged=True,
                 )
-            served_body = checked.served.get(item_id, synthetic)[field]
-            by_index[item.index] = _build_row(item.target, item.floor_version, item.vid, item.vrow, body=served_body)
-
-    if all_findings:
-        errors.extend(await check.confirm(all_findings))
-
-    return _ordered_answer(targets, by_index, errors)
-
-
-# ---------------------------------------------------------------------------
-# Entry admission
-# ---------------------------------------------------------------------------
+            )
+        served_body = checked.served.get(item_id, synthetic)[field]
+        by_index[item.index] = _build_row(item.target, item.floor_version, item.vid, item.vrow, body=served_body)
 
 
 async def _admit_targets(
@@ -268,6 +404,7 @@ async def _admit_targets(
     view: Visibility | None,
     errors: list[ResultError],
 ) -> list[_Admitted]:
+    """Validate version bounds, screen live file targets against rights, and collect admitted entries."""
     live_paths = [
         target.path
         for target in targets
@@ -334,11 +471,6 @@ async def _admit_targets(
     return admitted
 
 
-# ---------------------------------------------------------------------------
-# Version metadata & body fetching
-# ---------------------------------------------------------------------------
-
-
 def _version_meta_columns(tables: VFSTables) -> tuple[Any, ...]:
     v = tables.versions
     return (
@@ -349,38 +481,6 @@ def _version_meta_columns(tables: VFSTables) -> tuple[Any, ...]:
         v.c.size_bytes,
         v.c.source,
         v.c.created_at,
-    )
-
-
-def batch_floor_meta_statement(tables: VFSTables, profile: DialectProfile, pairs: Sequence[tuple[str, int]]) -> Any:
-    """Build the bounded batch statement seeking the newest version ``<= target_v`` per ``(entry_id, target_v)``."""
-    v = tables.versions
-    cols = _version_meta_columns(tables)
-    req = values(column("eid", v.c.entry_id.type), column("target_v", v.c.version_number.type), name="req").data(
-        list(pairs)
-    )
-    if profile.target_seek == "lateral":
-        req_cte = req.cte("req")
-        lateral = (
-            select(*cols)
-            .where(v.c.entry_id == req_cte.c.eid, v.c.version_number <= req_cte.c.target_v)
-            .order_by(v.c.version_number.desc())
-            .limit(1)
-            .lateral("v")
-        )
-        return select(req_cte.c.target_v.label("_target_v"), lateral).select_from(req_cte.join(lateral, true()))
-
-    req_cte = req.cte("req").prefix_with("MATERIALIZED", dialect="sqlite")
-    v_seek = v.alias("v_seek")
-    floor_v = (
-        select(v_seek.c.version_number)
-        .where(v_seek.c.entry_id == req_cte.c.eid, v_seek.c.version_number <= req_cte.c.target_v)
-        .order_by(v_seek.c.version_number.desc())
-        .limit(1)
-        .scalar_subquery()
-    )
-    return select(req_cte.c.target_v.label("_target_v"), *cols).select_from(
-        req_cte.join(v, and_(v.c.entry_id == req_cte.c.eid, v.c.version_number == floor_v))
     )
 
 
@@ -434,11 +534,6 @@ async def _fetch_version_meta(
         if (row := floor_by_pair.get((item.entry_id, item.target.version))) is not None:
             found[item.index] = row
     return found
-
-
-# Binds per UNION ALL arm in batch_tail_chains_statements:
-# _target_v literal, entry_id, payload_kind != "live", version_number <= target_v, and LIMIT.
-_TAIL_ARM_BINDS: Final = 5
 
 
 def _pair_slice_size(parameter_budget: int, membership_budget: int) -> int:
@@ -518,81 +613,6 @@ async def _fetch_page_bodies(
     return bodies, broken_chains
 
 
-def batch_tail_chains_statements(
-    tables: VFSTables,
-    profile: DialectProfile,
-    parameter_budget: int,
-    membership_budget: int,
-    pairs: Sequence[tuple[str, int]],
-) -> list[Any]:
-    """Build bounded statements fetching up to ``SNAPSHOT_INTERVAL`` archived rows per ``(entry_id, version)``."""
-    v = tables.versions
-    hist_content = raw_content(v.c.content, profile)
-    cols = (
-        v.c.entry_id,
-        v.c.version_number,
-        v.c.payload_kind,
-        v.c.source,
-        hist_content,
-        v.c.data,
-    )
-    if len(pairs) == 1:
-        eid, target_v = pairs[0]
-        return [
-            select(literal(target_v).label("_target_v"), *cols)
-            .where(v.c.entry_id == eid, v.c.payload_kind != "live", v.c.version_number <= target_v)
-            .order_by(v.c.version_number.desc())
-            .limit(SNAPSHOT_INTERVAL)
-        ]
-
-    if profile.target_seek == "lateral":
-        slice_size = _pair_slice_size(parameter_budget, membership_budget)
-        stmts: list[Any] = []
-        for chunk in chunked(pairs, slice_size):
-            req = values(
-                column("eid", v.c.entry_id.type), column("target_v", v.c.version_number.type), name="req"
-            ).data(list(chunk))
-            req_cte = req.cte("req")
-            lateral = (
-                select(*cols)
-                .where(
-                    v.c.entry_id == req_cte.c.eid,
-                    v.c.payload_kind != "live",
-                    v.c.version_number <= req_cte.c.target_v,
-                )
-                .order_by(v.c.version_number.desc())
-                .limit(SNAPSHOT_INTERVAL)
-                .lateral("v")
-            )
-            stmts.append(
-                select(req_cte.c.target_v.label("_target_v"), lateral).select_from(req_cte.join(lateral, true()))
-            )
-        return stmts
-
-    stmts = []
-    for chunk in chunked(pairs, arm_budget(profile, parameter_budget, _TAIL_ARM_BINDS)):
-        if len(chunk) == 1:
-            eid, target_v = chunk[0]
-            stmts.append(
-                select(literal(target_v).label("_target_v"), *cols)
-                .where(v.c.entry_id == eid, v.c.payload_kind != "live", v.c.version_number <= target_v)
-                .order_by(v.c.version_number.desc())
-                .limit(SNAPSHOT_INTERVAL)
-            )
-        else:
-            arms = [
-                select(literal(target_v).label("_target_v"), *cols)
-                .where(v.c.entry_id == eid, v.c.payload_kind != "live", v.c.version_number <= target_v)
-                .order_by(v.c.version_number.desc())
-                .limit(SNAPSHOT_INTERVAL)
-                .subquery()
-                .select()
-                for eid, target_v in chunk
-            ]
-            stmts.append(union_all(*arms))
-    return stmts
-
-
 async def _fetch_tail_chains(
     session: AsyncSession,
     tables: VFSTables,
@@ -641,11 +661,6 @@ def _reconstruct_tail_chain(
     if target_source == "bytes" or content_bytes:
         return b"".join(slices)
     return "".join(slices)
-
-
-# ---------------------------------------------------------------------------
-# Row construction & helpers
-# ---------------------------------------------------------------------------
 
 
 def _build_row(

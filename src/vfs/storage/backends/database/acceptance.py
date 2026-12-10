@@ -42,7 +42,7 @@ from vfs.storage.backends.database.dialects import StaleSnapshot, lock_rows
 from vfs.storage.backends.database.integrity import UNDECODABLE_TEXT, BodyCheck, Finding, FindingReason, integrity_error
 from vfs.storage.backends.database.revision import read_revision
 from vfs.storage.backends.database.seams import seam
-from vfs.storage.backends.database.versions import _completed_fallback_row, _live_row
+from vfs.storage.backends.database.versions import completed_fallback_row, live_version_row
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -386,7 +386,7 @@ async def _record_versions(
         ),
     )
     if result.rowcount == 0:
-        fallback = _completed_fallback_row(
+        fallback = completed_fallback_row(
             candidate.entry_id,
             live_num,
             candidate.source,
@@ -402,7 +402,7 @@ async def _record_versions(
         fallback["accepted_as_version"] = new_version
         await session.execute(insert(versions).values(fallback))
 
-    new_row = _live_row(
+    new_row = live_version_row(
         candidate.entry_id,
         new_version,
         source=candidate.source,

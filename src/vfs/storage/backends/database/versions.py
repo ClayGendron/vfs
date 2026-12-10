@@ -32,6 +32,7 @@ live-body row at its original body-start label.
 from __future__ import annotations
 
 import hashlib
+from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
@@ -82,9 +83,143 @@ class _RawMetrics(NamedTuple):
     decoded: str | None
 
 
+class _DiffCandidate(NamedTuple):
+    entry_id: str
+    old: str
+    new: str
+    total_bytes: int
+
+
+@dataclass
+class _ArchiveQueue:
+    """Buffers archived version completions and missing-head fallbacks for one page or replacing copy."""
+
+    text_completions: list[dict[str, object]] = field(default_factory=list)
+    binary_completions: list[dict[str, object]] = field(default_factory=list)
+    fallback_texts: list[dict[str, object]] = field(default_factory=list)
+    fallback_binaries: list[dict[str, object]] = field(default_factory=list)
+
+    def archive(
+        self,
+        archived_version: int,
+        entry_id: str,
+        old_source: Source,
+        content_hash: str,
+        *,
+        size_bytes: int,
+        lines: int,
+        stored_content: str | bytes | None,
+        stored_data: bytes | None,
+        payload_kind: PayloadKind = "snapshot",
+    ) -> None:
+        completion: dict[str, object] = {
+            "b_entry_id": entry_id,
+            "b_version_number": archived_version,
+            "u_payload_kind": payload_kind,
+            "u_content_hash": content_hash,
+            "u_lines": lines,
+            "u_size_bytes": size_bytes,
+            "u_content": stored_content,
+            "u_data": stored_data,
+        }
+        (self.binary_completions if old_source == "bytes" else self.text_completions).append(completion)
+
+    async def apply(
+        self,
+        session: AsyncSession,
+        tables: VFSTables,
+        profile: DialectProfile,
+        membership_budget: int,
+        *,
+        who: Authority,
+        revision: int,
+        now: datetime,
+    ) -> None:
+        """Apply queued completions in place and insert fallback rows where a head row was missing."""
+        await _apply_completions(
+            session,
+            tables,
+            profile,
+            membership_budget,
+            self.text_completions,
+            self.binary_completions,
+            who=who,
+            revision=revision,
+            now=now,
+            fallback_texts=self.fallback_texts,
+            fallback_binaries=self.fallback_binaries,
+        )
+        await _insert_fallback_texts(session, tables, profile, membership_budget, self.fallback_texts)
+        for page in byte_chunked(self.fallback_binaries, _blob_size, BLOB_PAGE_BYTES):
+            await bulk_insert(session, tables.versions, page)
+
+
 # ---------------------------------------------------------------------------
 # The mint
 # ---------------------------------------------------------------------------
+
+
+def live_version_row(
+    entry_id: str,
+    number: int,
+    *,
+    source: Source,
+    content_hash: str,
+    lines: int,
+    size_bytes: int,
+    who: Authority,
+    revision: int,
+    now: datetime,
+    lines_added: int | None,
+    lines_removed: int | None,
+) -> dict[str, object]:
+    """One live-body row: attribution, metrics and diff stats, zero duplicated body bytes."""
+    return _version_row(
+        entry_id,
+        number,
+        payload_kind="live",
+        source=source,
+        content_hash=content_hash,
+        lines=lines,
+        size_bytes=size_bytes,
+        who=who,
+        revision=revision,
+        now=now,
+        lines_added=lines_added,
+        lines_removed=lines_removed,
+    )
+
+
+def completed_fallback_row(
+    entry_id: str,
+    number: int,
+    source: Source,
+    text: str | bytes | None,
+    data: bytes | None,
+    content_hash: str,
+    size_bytes: int,
+    lines: int,
+    who: Authority,
+    revision: int,
+    now: datetime,
+    *,
+    payload_kind: PayloadKind = "snapshot",
+) -> dict[str, object]:
+    """Fallback archived row when a replaced entry lacked an existing live-body row."""
+    return _version_row(
+        entry_id,
+        number,
+        payload_kind=payload_kind,
+        source=source,
+        content_hash=content_hash,
+        lines=lines,
+        size_bytes=size_bytes,
+        who=who,
+        revision=revision,
+        now=now,
+        content=None if source == "bytes" else text,
+        data=data if source == "bytes" else None,
+    )
 
 
 async def mint_versions(
@@ -145,7 +280,7 @@ async def mint_copied_versions(
         added = text_lines.get(dest_id) if source == "text" else None
         removed = 0 if source == "text" and added is not None else None
         rows.append(
-            _live_row(
+            live_version_row(
                 dest_id,
                 1,
                 source=source,
@@ -219,10 +354,7 @@ async def mint_replaced_copy_version(
             src_decoded = src_raw
 
     warnings: list[ResultError] = []
-    text_completions: list[dict[str, object]] = []
-    binary_completions: list[dict[str, object]] = []
-    fallback_texts: list[dict[str, object]] = []
-    fallback_binaries: list[dict[str, object]] = []
+    queue = _ArchiveQueue()
     occ_decoded: str | None = None
     occ_size = 0
     occ_lines = 0
@@ -247,45 +379,23 @@ async def mint_replaced_copy_version(
             0
         ]
         occ_size, occ_lines, occ_decoded = m.size_bytes, m.lines, m.decoded
-        if recorded_hash is None:
-            warnings.append(
-                _archive_warning(
-                    dest, vid_at(mint, occ_id, archived_version), archived_version, None, "unhashed", None, field
-                )
-            )
-            archived_hash = m.digest
-        elif m.digest != recorded_hash:
-            warnings.append(
-                _archive_warning(
-                    dest,
-                    vid_at(mint, occ_id, archived_version),
-                    archived_version,
-                    recorded_hash,
-                    "mismatch",
-                    m.digest,
-                    field,
-                )
-            )
-            archived_hash = recorded_hash
-        else:
-            if (
-                live_num is not None
-                and old_source == new_source
-                and src_actual_digest is not None
-                and src_full["content_hash"] == src_actual_digest
-                and m.digest == src_actual_digest
-            ):
-                return False, []
-            archived_hash = recorded_hash
-        if old_source == "bytes":
-            assert isinstance(occ_raw, bytes)
-            stored_data = occ_raw
-        elif profile.content_bytes:
-            stored_content = occ_raw.encode() if isinstance(occ_raw, str) else occ_raw
-        else:
-            stored_content = occ_decoded
+        archived_hash, healthy, warning = _classify_pre_image(
+            dest, vid_at(mint, occ_id, archived_version), archived_version, recorded_hash, m.digest, field
+        )
+        if warning is not None:
+            warnings.append(warning)
+        elif (
+            healthy
+            and live_num is not None
+            and old_source == new_source
+            and src_actual_digest is not None
+            and src_full["content_hash"] == src_actual_digest
+            and m.digest == src_actual_digest
+        ):
+            return False, []
+        stored_content, stored_data = _snapshot_payload(old_source, occ_raw, occ_decoded, profile)
 
-    _queue_archived(
+    queue.archive(
         archived_version,
         occ_id,
         old_source,
@@ -294,17 +404,15 @@ async def mint_replaced_copy_version(
         lines=occ_lines,
         stored_content=stored_content,
         stored_data=stored_data,
-        text_completions=text_completions,
-        binary_completions=binary_completions,
     )
-    diff_candidates: list[tuple[str, str, str, int]] = []
+    diff_candidates: list[_DiffCandidate] = []
     if old_source == "text" and new_source == "text" and occ_decoded is not None and src_decoded is not None:
-        diff_candidates.append((occ_id, occ_decoded, src_decoded, occ_size + src_full["size_bytes"]))
+        diff_candidates.append(_DiffCandidate(occ_id, occ_decoded, src_decoded, occ_size + src_full["size_bytes"]))
     diff_stats = await _compute_diff_stats(diff_candidates)
     added, removed = diff_stats.get(occ_id, (None, None))
     new_version = old_version + 1
     new_hash = src_full["content_hash"] or src_actual_digest or content_digest(b"")
-    live_row = _live_row(
+    live_row = live_version_row(
         occ_id,
         new_version,
         source=new_source,
@@ -317,22 +425,7 @@ async def mint_replaced_copy_version(
         lines_added=added,
         lines_removed=removed,
     )
-    await _apply_completions(
-        session,
-        tables,
-        profile,
-        membership_budget,
-        text_completions,
-        binary_completions,
-        who=who,
-        revision=revision,
-        now=now,
-        fallback_texts=fallback_texts,
-        fallback_binaries=fallback_binaries,
-    )
-    await _insert_fallback_texts(session, tables, profile, membership_budget, fallback_texts)
-    if fallback_binaries:
-        await bulk_insert(session, tables.versions, fallback_binaries)
+    await queue.apply(session, tables, profile, membership_budget, who=who, revision=revision, now=now)
     await bulk_insert(session, tables.versions, [live_row])
     await bulk_insert(session, tables.version_subjects, _subject_rows(occ_id, new_version, who))
     return True, warnings
@@ -362,7 +455,7 @@ async def _mint_created(
         added = diff_line_count(staged.content or "") if staged.source == "text" else None
         removed = 0 if staged.source == "text" else None
         rows.append(
-            _live_row(
+            live_version_row(
                 staged.entry_id,
                 staged.version,
                 source=staged.source,
@@ -471,12 +564,9 @@ async def _mint_replaced_page(
     mint: VidMint,
 ) -> tuple[list[str], list[ResultError]]:
     """Complete replaced live-body rows and insert new live-body rows for one page of *bodies*."""
-    text_completions: list[dict[str, object]] = []
-    binary_completions: list[dict[str, object]] = []
-    fallback_texts: list[dict[str, object]] = []
-    fallback_binaries: list[dict[str, object]] = []
+    queue = _ArchiveQueue()
     new_live_entries: list[StagedEntry] = []
-    diff_candidates: list[tuple[str, str, str, int]] = []
+    diff_candidates: list[_DiffCandidate] = []
     warnings: list[ResultError] = []
 
     to_measure: list[tuple[str, str | bytes, bool]] = []
@@ -526,7 +616,7 @@ async def _mint_replaced_page(
                 )
             )
             archived_hash = recorded_hash if recorded_hash is not None else content_digest(b"")
-            _queue_archived(
+            queue.archive(
                 archived_version,
                 entry_id,
                 old_source,
@@ -535,8 +625,6 @@ async def _mint_replaced_page(
                 lines=0,
                 stored_content=None,
                 stored_data=None,
-                text_completions=text_completions,
-                binary_completions=binary_completions,
             )
             new_live_entries.append(staged)
             continue
@@ -551,75 +639,27 @@ async def _mint_replaced_page(
         else:
             m = measured_by_id[entry_id]
 
-        healthy = False
-        if recorded_hash is None:
-            warnings.append(
-                _archive_warning(
-                    str(staged.path),
-                    vid_at(mint, entry_id, archived_version),
-                    archived_version,
-                    None,
-                    "unhashed",
-                    None,
-                    field,
-                )
-            )
-            archived_hash = m.digest
-        elif m.digest != recorded_hash:
-            warnings.append(
-                _archive_warning(
-                    str(staged.path),
-                    vid_at(mint, entry_id, archived_version),
-                    archived_version,
-                    recorded_hash,
-                    "mismatch",
-                    m.digest,
-                    field,
-                )
-            )
-            archived_hash = recorded_hash
-        else:
-            if live_num is not None and old_source == staged.source and m.digest == staged.content_hash:
-                continue
-            archived_hash = recorded_hash
-            healthy = True
+        archived_hash, healthy, warning = _classify_pre_image(
+            str(staged.path), vid_at(mint, entry_id, archived_version), archived_version, recorded_hash, m.digest, field
+        )
+        if warning is not None:
+            warnings.append(warning)
+        elif healthy and live_num is not None and old_source == staged.source and m.digest == staged.content_hash:
+            continue
 
-        stored_content: str | bytes | None = None
-        stored_data: bytes | None = None
-        payload_kind: PayloadKind = "snapshot"
-        if healthy and staged.is_append and live_num is not None and live_num > 1 and old_source == staged.source:
-            recent = await _recent_archived_meta(session, tables, entry_id, live_num)
-            anchor = _tail_anchor(recent, old_source, m.size_bytes)
-            if anchor is not None:
-                prev_size, prev_hash, chain_steps = anchor
-                payloads = await _fetch_chain_payloads(
-                    session, tables, profile, entry_id, chain_steps[0][0], chain_steps[-1][0], old_source
-                )
-                work = partial(
-                    _prove_and_slice_tail,
-                    raw_body,
-                    is_text=old_source == "text",
-                    prev_size=prev_size,
-                    prev_hash=prev_hash,
-                    chain_steps=chain_steps,
-                    payloads=payloads,
-                    want_bytes=profile.content_bytes,
-                )
-                sliced = await call_offloaded(offload_pool(), work) if m.size_bytes >= MEASURE_OFFLOAD_BYTES else work()
-                if sliced is not None:
-                    stored_content, stored_data = sliced
-                    payload_kind = "tail"
-
-        if payload_kind == "snapshot":
-            if old_source == "bytes":
-                assert isinstance(raw_body, bytes)
-                stored_data = raw_body
-            elif profile.content_bytes:
-                stored_content = raw_body.encode() if isinstance(raw_body, str) else raw_body
-            else:
-                stored_content = m.decoded
-
-        _queue_archived(
+        stored_content, stored_data, payload_kind = await _select_archived_payload(
+            session,
+            tables,
+            profile,
+            entry_id,
+            staged,
+            live_num,
+            old_source,
+            raw_body,
+            m,
+            healthy=healthy,
+        )
+        queue.archive(
             archived_version,
             entry_id,
             old_source,
@@ -628,12 +668,12 @@ async def _mint_replaced_page(
             lines=m.lines,
             stored_content=stored_content,
             stored_data=stored_data,
-            text_completions=text_completions,
-            binary_completions=binary_completions,
             payload_kind=payload_kind,
         )
         if old_source == "text" and staged.source == "text" and m.decoded is not None and staged.content is not None:
-            diff_candidates.append((entry_id, m.decoded, staged.content, m.size_bytes + staged.size_bytes))
+            diff_candidates.append(
+                _DiffCandidate(entry_id, m.decoded, staged.content, m.size_bytes + staged.size_bytes)
+            )
         new_live_entries.append(staged)
 
     diff_stats = await _compute_diff_stats(diff_candidates)
@@ -643,7 +683,7 @@ async def _mint_replaced_page(
         assert staged.content_hash is not None
         added, removed = diff_stats.get(staged.entry_id, (None, None))
         new_live_rows.append(
-            _live_row(
+            live_version_row(
                 staged.entry_id,
                 staged.version,
                 source=staged.source,
@@ -659,22 +699,7 @@ async def _mint_replaced_page(
         )
         subjects.extend(_subject_rows(staged.entry_id, staged.version, who))
 
-    await _apply_completions(
-        session,
-        tables,
-        profile,
-        membership_budget,
-        text_completions,
-        binary_completions,
-        who=who,
-        revision=revision,
-        now=now,
-        fallback_texts=fallback_texts,
-        fallback_binaries=fallback_binaries,
-    )
-    await _insert_fallback_texts(session, tables, profile, membership_budget, fallback_texts)
-    for page in byte_chunked(fallback_binaries, _blob_size, BLOB_PAGE_BYTES):
-        await bulk_insert(session, tables.versions, page)
+    await queue.apply(session, tables, profile, membership_budget, who=who, revision=revision, now=now)
     await bulk_insert(session, tables.versions, new_live_rows)
     await bulk_insert(session, tables.version_subjects, subjects)
     return [staged.entry_id for staged in new_live_entries], warnings
@@ -805,31 +830,81 @@ def _prove_and_slice_tail(
     return (tail_bytes if want_bytes else tail_text), None
 
 
-def _queue_archived(
+def _classify_pre_image(
+    target: str,
+    archived_vid: Vid,
     archived_version: int,
+    recorded_hash: str | None,
+    actual_digest: str,
+    field: BodyField,
+) -> tuple[str, bool, ResultError | None]:
+    """Compare a pre-image body's actual digest to its recorded hash; returns ``(archived_hash, healthy, warning)``."""
+    if recorded_hash is None:
+        return (
+            actual_digest,
+            False,
+            _archive_warning(target, archived_vid, archived_version, None, "unhashed", None, field),
+        )
+    if actual_digest != recorded_hash:
+        return (
+            recorded_hash,
+            False,
+            _archive_warning(target, archived_vid, archived_version, recorded_hash, "mismatch", actual_digest, field),
+        )
+    return recorded_hash, True, None
+
+
+def _snapshot_payload(
+    old_source: Source, raw_body: str | bytes, decoded: str | None, profile: DialectProfile
+) -> tuple[str | bytes | None, bytes | None]:
+    """Shape a full pre-image body into the ``(content, data)`` pair stored on a snapshot version row."""
+    if old_source == "bytes":
+        assert isinstance(raw_body, bytes)
+        return None, raw_body
+    if profile.content_bytes:
+        return (raw_body.encode() if isinstance(raw_body, str) else raw_body), None
+    return decoded, None
+
+
+async def _select_archived_payload(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
     entry_id: str,
+    staged: StagedEntry,
+    live_num: int | None,
     old_source: Source,
-    content_hash: str,
+    raw_body: str | bytes,
+    metrics: _RawMetrics,
     *,
-    size_bytes: int,
-    lines: int,
-    stored_content: str | bytes | None,
-    stored_data: bytes | None,
-    text_completions: list[dict[str, object]],
-    binary_completions: list[dict[str, object]],
-    payload_kind: PayloadKind = "snapshot",
-) -> None:
-    completion: dict[str, object] = {
-        "b_entry_id": entry_id,
-        "b_version_number": archived_version,
-        "u_payload_kind": payload_kind,
-        "u_content_hash": content_hash,
-        "u_lines": lines,
-        "u_size_bytes": size_bytes,
-        "u_content": stored_content,
-        "u_data": stored_data,
-    }
-    (binary_completions if old_source == "bytes" else text_completions).append(completion)
+    healthy: bool,
+) -> tuple[str | bytes | None, bytes | None, PayloadKind]:
+    """Choose between an append-tail slice and a full snapshot payload for a replaced body."""
+    if healthy and staged.is_append and live_num is not None and live_num > 1 and old_source == staged.source:
+        recent = await _recent_archived_meta(session, tables, entry_id, live_num)
+        anchor = _tail_anchor(recent, old_source, metrics.size_bytes)
+        if anchor is not None:
+            prev_size, prev_hash, chain_steps = anchor
+            payloads = await _fetch_chain_payloads(
+                session, tables, profile, entry_id, chain_steps[0][0], chain_steps[-1][0], old_source
+            )
+            work = partial(
+                _prove_and_slice_tail,
+                raw_body,
+                is_text=old_source == "text",
+                prev_size=prev_size,
+                prev_hash=prev_hash,
+                chain_steps=chain_steps,
+                payloads=payloads,
+                want_bytes=profile.content_bytes,
+            )
+            sliced = (
+                await call_offloaded(offload_pool(), work) if metrics.size_bytes >= MEASURE_OFFLOAD_BYTES else work()
+            )
+            if sliced is not None:
+                return sliced[0], sliced[1], "tail"
+    stored_content, stored_data = _snapshot_payload(old_source, raw_body, metrics.decoded, profile)
+    return stored_content, stored_data, "snapshot"
 
 
 async def _damaged_live_versions(
@@ -885,7 +960,7 @@ def _completion_to_fallback(
     item: Mapping[str, object], source: Source, who: Authority, revision: int, now: datetime
 ) -> dict[str, object]:
     """Turn a completion whose ``vfs_versions`` head row was missing into a fallback insert row."""
-    return _completed_fallback_row(
+    return completed_fallback_row(
         cast("str", item["b_entry_id"]),
         cast("int", item["b_version_number"]),
         source,
@@ -1025,54 +1100,36 @@ async def _insert_fallback_texts(
     if not profile.content_bytes:
         await bulk_insert(session, tables.versions, list(fallback_texts))
         return
-    versions = tables.versions
-    stmt = insert(versions).values(
-        entry_id=bindparam("entry_id"),
-        version_number=bindparam("version_number"),
-        payload_kind=bindparam("payload_kind"),
-        content_hash=bindparam("content_hash"),
-        lines=bindparam("lines"),
-        size_bytes=bindparam("size_bytes"),
-        actor=bindparam("actor"),
-        provenance=bindparam("provenance"),
-        source_identity=bindparam("source_identity"),
-        grant_revision=bindparam("grant_revision"),
-        created_at=bindparam("created_at"),
-        source=bindparam("source"),
-        lines_added=bindparam("lines_added"),
-        lines_removed=bindparam("lines_removed"),
-        accepted_as_version=bindparam("accepted_as_version"),
-        content=raw_text_bind(),
-        version_diff=bindparam("version_diff"),
-        data=bindparam("data"),
-    )
+    binds = {key: (raw_text_bind() if key == "content" else bindparam(key)) for key in fallback_texts[0]}
+    stmt = insert(tables.versions).values(**binds)
     for page in byte_chunked(fallback_texts, _fallback_text_size, BLOB_PAGE_BYTES):
         for chunk in chunked(page, membership_budget):
             await session.execute(stmt, list(chunk))
 
 
 async def _compute_diff_stats(
-    candidates: Sequence[tuple[str, str, str, int]],
+    candidates: Sequence[_DiffCandidate],
 ) -> dict[str, tuple[int | None, int | None]]:
     """Compute ``(lines_added, lines_removed)`` for text replacements, offloading heavy UTF-8 batches."""
     if not candidates:
         return {}
-    pairs = [(old, new) for _, old, new, _ in candidates]
-    total_bytes = sum(size for _, _, _, size in candidates)
+    pairs = [(c.old, c.new) for c in candidates]
+    total_bytes = sum(c.total_bytes for c in candidates)
     if total_bytes >= MEASURE_OFFLOAD_BYTES:
         computed = await call_offloaded(offload_pool(), partial(line_diff_stats_batch, pairs))
     else:
         computed = line_diff_stats_batch(pairs)
     return {
-        entry_id: ((None, None) if stats is None else stats)
-        for (entry_id, _, _, _), stats in zip(candidates, computed, strict=True)
+        candidate.entry_id: ((None, None) if stats is None else stats)
+        for candidate, stats in zip(candidates, computed, strict=True)
     }
 
 
-def _live_row(
+def _version_row(
     entry_id: str,
     number: int,
     *,
+    payload_kind: PayloadKind,
     source: Source,
     content_hash: str,
     lines: int,
@@ -1080,48 +1137,12 @@ def _live_row(
     who: Authority,
     revision: int,
     now: datetime,
-    lines_added: int | None,
-    lines_removed: int | None,
+    lines_added: int | None = None,
+    lines_removed: int | None = None,
+    content: str | bytes | None = None,
+    data: bytes | None = None,
 ) -> dict[str, object]:
-    """One live-body row: attribution, metrics and diff stats, zero duplicated body bytes."""
-    return {
-        "entry_id": entry_id,
-        "version_number": number,
-        "payload_kind": "live",
-        "content_hash": content_hash,
-        "lines": lines,
-        "size_bytes": size_bytes,
-        "actor": who.actor.sub,
-        "provenance": who.provenance,
-        "source_identity": who.source_identity,
-        "grant_revision": revision,
-        "created_at": now,
-        "source": source,
-        "lines_added": lines_added,
-        "lines_removed": lines_removed,
-        "accepted_as_version": None,
-        "content": None,
-        "version_diff": None,
-        "data": None,
-    }
-
-
-def _completed_fallback_row(
-    entry_id: str,
-    number: int,
-    source: Source,
-    text: str | bytes | None,
-    data: bytes | None,
-    content_hash: str,
-    size_bytes: int,
-    lines: int,
-    who: Authority,
-    revision: int,
-    now: datetime,
-    *,
-    payload_kind: PayloadKind = "snapshot",
-) -> dict[str, object]:
-    """Fallback archived row when a replaced entry lacked an existing live-body row."""
+    """One ``vfs_versions`` insert dict — shared by live rows and missing-head fallbacks."""
     return {
         "entry_id": entry_id,
         "version_number": number,
@@ -1135,12 +1156,12 @@ def _completed_fallback_row(
         "grant_revision": revision,
         "created_at": now,
         "source": source,
-        "lines_added": None,
-        "lines_removed": None,
+        "lines_added": lines_added,
+        "lines_removed": lines_removed,
         "accepted_as_version": None,
-        "content": None if source == "bytes" else text,
+        "content": content,
         "version_diff": None,
-        "data": data if source == "bytes" else None,
+        "data": data,
     }
 
 
