@@ -25,9 +25,9 @@ measuring and classifying it under the per-call offload rule:
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
-from sqlalchemy import LargeBinary, bindparam, delete, func, insert, select, update
+from sqlalchemy import LargeBinary, bindparam, delete, func, insert, literal_column, select, update
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -58,10 +58,14 @@ if TYPE_CHECKING:
     from vfs.vid import Vid
 
 
+_UNUSABLE_NUL: Final = "the stored text contains null bytes"
+_UNUSABLE_AFFINITY: Final = "the stored text does not have text storage affinity"
+
+
 class _PreparedBody(NamedTuple):
     raw_bytes: bytes
     text: str | None
-    decodes: bool
+    unusable: str | None
     metrics: BodyMetrics
 
 
@@ -133,7 +137,7 @@ async def _prepare_acceptance(
     vid = vid_at(host.mint, entry_id, version)
     field = "content" if source == "text" else "data"
 
-    raw = await _fetch_authoritative_body(session, host.tables, host.profile, entry_id, source)
+    raw, text_affinity = await _fetch_authoritative_body(session, host.tables, host.profile, entry_id, source)
     if raw is None or old_hash is None:
         reason = "missing" if raw is None else "unhashed"
         confirmed = await check.confirm([Finding(str(path), vid, version, old_hash, reason, None, field)])
@@ -141,15 +145,15 @@ async def _prepare_acceptance(
 
     [measured] = await offloaded_per_call(
         offload_pool(),
-        [(raw, source == "text")],
+        [(raw, source == "text", text_affinity)],
         _measure_prepare,
         size=_prepare_size,
     )
     if measured.metrics.content_hash == old_hash:
-        if not measured.decodes:
+        if measured.unusable is not None:
             return refused(
                 "accept_body",
-                classified(ErrorKind.unavailable, path, retryable=False, detail=_UNDECODABLE_TEXT),
+                classified(ErrorKind.unavailable, path, retryable=False, detail=measured.unusable),
             )
         obs = Change(
             path=path,
@@ -162,7 +166,7 @@ async def _prepare_acceptance(
         )
         return Rows[Change](ops=("accept_body",), rows=(obs,))
 
-    if not measured.decodes:
+    if measured.unusable is not None:
         finding = Finding(str(path), vid, version, old_hash, "mismatch", measured.metrics.content_hash, field)
         confirmed = await check.confirm([finding])
         return Rows[Change](ops=("accept_body",), errors=confirmed)
@@ -201,15 +205,20 @@ async def _fetch_authoritative_body(
     profile: DialectProfile,
     entry_id: str,
     source: Source,
-) -> str | bytes | None:
+) -> tuple[str | bytes | None, bool]:
     if source == "bytes":
         blobs = tables.blobs
         stmt = select(blobs.c.data).where(blobs.c.entry_id == entry_id)
-        return (await session.execute(stmt)).scalar_one_or_none()
+        return (await session.execute(stmt)).scalar_one_or_none(), True
     content = tables.content
-    col = sql_cast(content.c.content, LargeBinary) if profile.content_bytes else content.c.content
-    stmt = select(col).where(content.c.entry_id == entry_id)
-    return (await session.execute(stmt)).scalar_one_or_none()
+    if profile.content_bytes:
+        stmt = select(sql_cast(content.c.content, LargeBinary), func.typeof(content.c.content)).where(
+            content.c.entry_id == entry_id
+        )
+        found = (await session.execute(stmt)).one_or_none()
+        return (None, True) if found is None else (found[0], found[1] == "text")
+    stmt = select(content.c.content).where(content.c.entry_id == entry_id)
+    return (await session.execute(stmt)).scalar_one_or_none(), True
 
 
 # ---------------------------------------------------------------------------
@@ -291,14 +300,18 @@ async def _lock_body(
         )
     else:
         content = tables.content
-        body_bytes = (
-            sql_cast(content.c.content, LargeBinary)
-            if profile.body_slice == "blob_cast"
-            else func.convert_to(content.c.content, "UTF8")
-        )
-        stmt = lock_rows(
-            select(content.c.entry_id).where(content.c.entry_id == candidate.entry_id, body_bytes == raw_param)
-        )
+        if profile.body_slice == "blob_cast":
+            where = (
+                content.c.entry_id == candidate.entry_id,
+                func.typeof(content.c.content) == "text",
+                sql_cast(content.c.content, LargeBinary) == raw_param,
+            )
+        else:
+            where = (
+                content.c.entry_id == candidate.entry_id,
+                func.convert_to(content.c.content, literal_column("'UTF8'"), type_=LargeBinary) == raw_param,
+            )
+        stmt = lock_rows(select(content.c.entry_id).where(*where))
     return (await session.execute(stmt)).scalar_one_or_none() is not None
 
 
@@ -410,23 +423,34 @@ async def _update_entry(
 # ---------------------------------------------------------------------------
 
 
-def _measure_prepare(item: tuple[str | bytes, bool]) -> _PreparedBody:
-    raw, is_text = item
+def _measure_prepare(item: tuple[str | bytes, bool, bool]) -> _PreparedBody:
+    raw, is_text, text_affinity = item
     if not is_text:
         assert isinstance(raw, bytes)
-        return _PreparedBody(raw, None, True, BodyMetrics(content_digest(raw), len(raw), 0))
+        return _PreparedBody(raw, None, None, BodyMetrics(content_digest(raw), len(raw), 0))
     if isinstance(raw, bytes):
         digest = content_digest(raw)
+        if not text_affinity:
+            return _PreparedBody(raw, None, _UNUSABLE_AFFINITY, BodyMetrics(digest, len(raw), 0))
         try:
             text = raw.decode()
         except UnicodeDecodeError:
-            return _PreparedBody(raw, None, False, BodyMetrics(digest, len(raw), 0))
-        return _PreparedBody(raw, text, True, BodyMetrics(digest, len(raw), line_count(text)))
+            return _PreparedBody(raw, None, _UNDECODABLE_TEXT, BodyMetrics(digest, len(raw), 0))
+        if "\x00" in text:
+            return _PreparedBody(raw, None, _UNUSABLE_NUL, BodyMetrics(digest, len(raw), 0))
+        return _PreparedBody(raw, text, None, BodyMetrics(digest, len(raw), line_count(text)))
     raw_bytes = raw.encode()
-    return _PreparedBody(raw_bytes, raw, True, BodyMetrics(content_digest(raw_bytes), len(raw_bytes), line_count(raw)))
+    unusable = _UNUSABLE_NUL if "\x00" in raw else None
+    lines = 0 if unusable is not None else line_count(raw)
+    return _PreparedBody(
+        raw_bytes,
+        None if unusable is not None else raw,
+        unusable,
+        BodyMetrics(content_digest(raw_bytes), len(raw_bytes), lines),
+    )
 
 
-def _prepare_size(item: tuple[str | bytes, bool]) -> int:
+def _prepare_size(item: tuple[str | bytes, bool, bool]) -> int:
     return len(item[0])
 
 

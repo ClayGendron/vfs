@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from sqlalchemy import delete, select, text, update
 from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.dialects.postgresql import asyncpg as pg_asyncpg
 
 from tests.support.database_helpers import _url
 from tests.support.integrity_contract import (
@@ -526,12 +527,12 @@ async def test_accept_body_sqlite_invalid_utf8_offload_bounds_fallback_and_diale
     pg_ok = await storage.accept_body(path=Path("/pg.txt"), authority=system)
     assert pg_ok.success is True and pg_ok.one().version == 2
 
-    # Compile Postgres convert_to lock statement directly to verify SQL shape.
+    # Compile Postgres convert_to lock statement directly with asyncpg dialect to verify SQL shape.
     compiled_sql: list[str] = []
 
     class _FakeSession:
         async def execute(self, stmt: Any) -> Any:
-            compiled_sql.append(str(stmt.compile(dialect=postgresql.dialect())))
+            compiled_sql.append(str(stmt.compile(dialect=pg_asyncpg.dialect())))
             return type("_R", (), {"scalar_one_or_none": lambda self: "eid"})()
 
     cand = acceptance_module._Candidate(
@@ -546,7 +547,7 @@ async def test_accept_body_sqlite_invalid_utf8_offload_bounds_fallback_and_diale
         metrics=acceptance_module.BodyMetrics("b" * 64, 2, 1),
     )
     assert await acceptance_module._lock_body(_FakeSession(), tables, POSTGRESQL, cand) is True  # ty: ignore[invalid-argument-type]
-    assert "convert_to" in compiled_sql[0] and "FOR UPDATE" in compiled_sql[0]
+    assert "convert_to(vfs_content.content, 'UTF8')" in compiled_sql[0] and "FOR UPDATE" in compiled_sql[0]
 
     # 5. Generic floor withholds accept_body from capabilities and refuses direct calls with unsupported.
     monkeypatch.setattr(storage._host, "_profile", GENERIC)
@@ -575,6 +576,79 @@ async def test_accept_body_sqlite_invalid_utf8_offload_bounds_fallback_and_diale
         assert unreachable.success is False and unreachable.errors[0].kind == ErrorKind.unavailable
     finally:
         await bad_store.close()
+
+    # 8. SQLite NUL-byte text and BLOB-affinity text are refused so rebuild() is never poisoned.
+    for path_str in ("/nul-mis.txt", "/nul-ok.txt", "/blob-mis.txt", "/blob-ok.txt"):
+        assert (await storage.write(entries=[Entry(path=Path(path_str), content="ok")], authority=system)).success
+    async with storage._host.session_factory() as session:
+        for path_str in ("/nul-mis.txt", "/nul-ok.txt"):
+            await session.execute(
+                text(
+                    "UPDATE vfs_content SET content = 'a' || char(0) || 'b' "
+                    "WHERE entry_id = (SELECT entry_id FROM vfs_entries WHERE path = :p)"
+                ),
+                {"p": path_str},
+            )
+        for path_str in ("/blob-mis.txt", "/blob-ok.txt"):
+            await session.execute(
+                text(
+                    "UPDATE vfs_content SET content = X'616263' "
+                    "WHERE entry_id = (SELECT entry_id FROM vfs_entries WHERE path = :p)"
+                ),
+                {"p": path_str},
+            )
+        await session.commit()
+    await plant_hash(storage, "/nul-ok.txt", hashlib.sha256(b"a\x00b").hexdigest())
+    await plant_hash(storage, "/blob-ok.txt", hashlib.sha256(b"abc").hexdigest())
+
+    nul_mis = await storage.accept_body(path=Path("/nul-mis.txt"), authority=system)
+    assert nul_mis.success is False and nul_mis.errors[0].kind == ErrorKind.integrity
+    nul_ok = await storage.accept_body(path=Path("/nul-ok.txt"), authority=system)
+    assert nul_ok.success is False and (nul_ok.errors[0].kind, nul_ok.errors[0].retryable) == (
+        ErrorKind.unavailable,
+        False,
+    )
+    assert "null bytes" in nul_ok.errors[0].message
+
+    blob_mis = await storage.accept_body(path=Path("/blob-mis.txt"), authority=system)
+    assert blob_mis.success is False and blob_mis.errors[0].kind == ErrorKind.integrity
+    blob_ok = await storage.accept_body(path=Path("/blob-ok.txt"), authority=system)
+    assert blob_ok.success is False and (blob_ok.errors[0].kind, blob_ok.errors[0].retryable) == (
+        ErrorKind.unavailable,
+        False,
+    )
+    assert "affinity" in blob_ok.errors[0].message
+
+    # 9. Commit serialization retry redrives only with the original prepared tuple and never re-prepares a rival's body.
+    assert (await storage.write(entries=[Entry(path=Path("/retry.txt"), content="v1")], authority=system)).success
+    await plant_rewrite(storage, "/retry.txt", "body-A")
+    injected = False
+    real_with_retry = storage._host.with_retry
+
+    async def retry_with_rival(fn: Any) -> Any:
+        attempts_seen = 0
+
+        async def wrapped() -> Any:
+            nonlocal attempts_seen
+            attempts_seen += 1
+            if attempts_seen == 2:
+                await plant_rewrite(storage, "/retry.txt", "body-B")
+            return await fn()
+
+        return await real_with_retry(wrapped)
+
+    async def inject_stale_once() -> None:
+        nonlocal injected
+        if not injected:
+            injected = True
+            raise StaleSnapshot("commit serialization retry")
+
+    monkeypatch.setattr(storage._host, "with_retry", retry_with_rival)
+    with seams.installed("accept_body:after-history", inject_stale_once):
+        retried = await storage.accept_body(path=Path("/retry.txt"), authority=system)
+    assert injected is True and retried.success is False
+    assert [(e.kind, e.path) for e in retried.errors] == [(ErrorKind.conflict, Path("/retry.txt"))]
+    assert (await storage.stat(path=Path("/retry.txt"))).one().version == 1
 
 
 # ---------------------------------------------------------------------------

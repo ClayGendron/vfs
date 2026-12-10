@@ -791,6 +791,7 @@ VERSION_ROW_MIRROR_OWNERS: Final[dict[str, str]] = {
     "grant_revision": "grant_revision",
     "lines_added": "lines_added",
     "lines_removed": "lines_removed",
+    "accepted_as_version": "accepted_as_version",
 }
 
 # The field of ``Edge`` each field of an edge row mirrors; ``path`` is the source again and mirrors none.

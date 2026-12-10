@@ -156,21 +156,14 @@ async def test_a_ten_thousand_entry_write_that_states_the_bit_issues_the_stateme
 
 @pytest.mark.slow
 async def test_a_mixed_batch_issues_at_most_one_more_insert_for_each_layer(tmp_path: FsPath) -> None:
-    """Files that state the bit and files that do not land in two arbitration inserts of their layer."""
+    """Files that state the bit and files that do not land in one unified arbitration insert per chunk."""
     storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/mixed.sqlite")
     entries = [
         e.model_copy(update={"executable": True}) if i % 2 else e for i, e in enumerate(_entries(DIRECTORIES, FILES))
     ]
     result, counts, columns = await _count(storage, entries)
     assert result.success is True
-    expected = _expected(storage._host, columns, DIRECTORIES, FILES)
-    per = rows_per_statement(storage._host.parameter_budget, [dict.fromkeys(columns["entries"])])
-    # The file layer pages its two halves apart; the directory layer states nothing and pages as before.
-    split = math.ceil(FILES / 2 / per) * 2 - math.ceil(FILES / per)
-    assert split in (0, 1)
-    for family in ("savepoint", "entries", "release"):
-        expected[family] += split
-    assert counts == expected
+    assert counts == _expected(storage._host, columns, DIRECTORIES, FILES)
     reopened = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/mixed.sqlite")
     bits = await reopened.stat(paths=[Path(p) for p in ("/d0/f0.txt", "/d1/f1.txt")])
     assert [o.executable for o in bits.rows] == [False, True]
