@@ -239,7 +239,7 @@ def test_the_facade_forwards_each_verbs_required_vid(verb: str) -> None:
     fs = vfs.VirtualFileSystem()
     try:
         assert fs.write(path="/a.txt", content="alpha").success is True
-        if verb == "copy":
+        if verb in ("move", "copy"):
             assert fs.write(path="/src.txt", content="beta").success is True
         if verb == "restore":
             assert fs.delete(path="/a.txt").success is True
@@ -254,8 +254,15 @@ def test_the_facade_forwards_each_verbs_required_vid(verb: str) -> None:
             "move": (
                 lambda: fs.move("/a.txt", "/b.txt", if_vid=stale),
                 lambda: fs.move(moves=[("/a.txt", "/b.txt")], if_vids=keyed),
+                lambda: fs.move("/src.txt", "/a.txt", replace=True, if_dest_vid=stale),
+                lambda: fs.move(moves=[("/src.txt", "/a.txt")], replace=True, if_dest_vids=keyed),
             ),
-            "copy": (lambda: fs.copy(copies=[("/src.txt", "/a.txt")], replace=True, if_vids=keyed),),
+            "copy": (
+                lambda: fs.copy("/a.txt", "/b.txt", if_vid=stale),
+                lambda: fs.copy(copies=[("/a.txt", "/b.txt")], if_vids=keyed),
+                lambda: fs.copy("/src.txt", "/a.txt", replace=True, if_dest_vid=stale),
+                lambda: fs.copy(copies=[("/src.txt", "/a.txt")], replace=True, if_dest_vids=keyed),
+            ),
             "restore": (
                 lambda: fs.restore("/a.txt", if_vid=stale),
                 lambda: fs.restore(paths=paths, if_vids=keyed),

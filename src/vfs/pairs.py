@@ -22,7 +22,7 @@ from vfs.offload import offload_pool, offloaded_per_call
 from vfs.ops import Op, TwoPathOperation
 from vfs.paths import Path, check_target_path, resolve_path
 from vfs.permissions import PermissionLayer, check_writable_composed, reaches_beneath
-from vfs.results import A, ErrorKind, ResultError, Rows, Severity, classified, validation_message
+from vfs.results import A, ErrorKind, ResultError, Rows, Severity, classified, stale_vid, validation_message
 from vfs.storage import ResolvedPair
 from vfs.vid import ABSENT
 
@@ -305,6 +305,8 @@ async def _read_page_bodies(
     sized: Mapping[Path, EntryRow],
     dispatch: DispatchEntry,
     authority: Authority | None,
+    *,
+    src_vids: Mapping[Path, VidOrAbsent],
 ) -> tuple[dict[Path, tuple[str | bytes, str | None]] | None, list[ResultError]]:
     """Fetch verified text and/or bytes bodies for *page*, checking drift and non-null bodies."""
     text_rels = list(dict.fromkeys(p.src_rel for p in page if sized[p.src_full].source != "bytes"))
@@ -327,6 +329,7 @@ async def _read_page_bodies(
             rows_by_path[row.path] = row
 
     bodies: dict[Path, tuple[str | bytes, str | None]] = {}
+    rel_by_full = {p.src_full: p.src_rel for p in page}
     for src_full in dict.fromkeys(p.src_full for p in page):
         row = rows_by_path.get(src_full)
         if row is None:
@@ -335,6 +338,10 @@ async def _read_page_bodies(
         sizing_row = sized[src_full]
         was_bytes = sizing_row.source == "bytes"
         if row.version != sizing_row.version or row.vid != sizing_row.vid or (row.source == "bytes") != was_bytes:
+            required = src_vids.get(rel_by_full[src_full])
+            if required is not None and row.vid != required:
+                errors.append(stale_vid(src_full, row.version, row.vid))
+                return None, errors
             drift: dict[str, object] = {}
             if row.version is not None:
                 drift["version"] = row.version
@@ -363,6 +370,7 @@ async def copy_across_mounts(
     dispatch: DispatchEntry,
     *,
     replace: bool,
+    src_vids: Mapping[Path, VidOrAbsent],
     dest_vids: Mapping[Path, VidOrAbsent],
     authority: Authority | None,
 ) -> Rows[Change]:
@@ -370,6 +378,19 @@ async def copy_across_mounts(
     sized, errors = await _size_group(group, dispatch, authority)
     if sized is None:
         return Rows[Change](ops=("copy",), errors=errors)
+
+    if src_vids:
+        stale: list[ResultError] = []
+        checked_srcs: set[Path] = set()
+        for pair in group.pairs:
+            if pair.src_full in checked_srcs or pair.src_rel not in src_vids:
+                continue
+            checked_srcs.add(pair.src_full)
+            row = sized[pair.src_full]
+            if src_vids[pair.src_rel] != row.vid:
+                stale.append(stale_vid(pair.src_full, row.version, row.vid))
+        if stale:
+            return Rows[Change](ops=("copy",), errors=[*errors, *stale])
 
     def _size_of(pair: CrossPair) -> int:
         size = sized[pair.src_full].size_bytes
@@ -380,7 +401,9 @@ async def copy_across_mounts(
     can_stat = "stat" in group.dest_mount.caps
 
     for page in byte_chunked(group.pairs, _size_of, TRANSFER_PAGE_BYTES):
-        bodies, read_errors = await _read_page_bodies(group.src_mount, page, sized, dispatch, authority)
+        bodies, read_errors = await _read_page_bodies(
+            group.src_mount, page, sized, dispatch, authority, src_vids=src_vids
+        )
         errors.extend(read_errors)
         if bodies is None:
             break
@@ -463,7 +486,8 @@ async def run_cross_groups(
     dispatch: DispatchEntry,
     *,
     replace: bool,
-    keyed: Mapping[Path, Mapping[Path, VidOrAbsent]],
+    src_keyed: Mapping[Path, Mapping[Path, VidOrAbsent]],
+    dest_keyed: Mapping[Path, Mapping[Path, VidOrAbsent]],
     authority: Authority | None,
 ) -> Rows[Change]:
     """Run all cross-mount copy groups sequentially so peak body residency stays at one page."""
@@ -472,7 +496,8 @@ async def run_cross_groups(
             group,
             dispatch,
             replace=replace,
-            dest_vids=keyed.get(group.dest_mount.path, {}),
+            src_vids=src_keyed.get(group.src_mount.path, {}),
+            dest_vids=dest_keyed.get(group.dest_mount.path, {}),
             authority=authority,
         )
         for group in groups

@@ -127,8 +127,8 @@ _COPIED_COLUMNS: Final[tuple[str, ...]] = _SUBTREE_COLUMNS[len(SNAPSHOT_COLUMNS)
 _REPLACED_COPY_COLUMNS: Final[tuple[str, ...]] = tuple(
     name for name in _COPIED_COLUMNS if name not in ("ext", "executable")
 )
-# A source's point read adds the hash its transfer reports.
-_SOURCE_COLUMNS: Final[tuple[str, ...]] = (*SNAPSHOT_COLUMNS, "content_hash")
+# A source's point read adds rights and hash columns needed by transfer and self-transfer checks.
+_SOURCE_COLUMNS: Final[tuple[str, ...]] = (*SNAPSHOT_COLUMNS, "owner_id", "everyone_level", "content_hash")
 # A replacing transfer's occupant probe carries rights and body-identity columns.
 _OCCUPANT_COLUMNS: Final[tuple[str, ...]] = (
     *SNAPSHOT_COLUMNS,
@@ -142,6 +142,7 @@ _OCCUPANT_COLUMNS: Final[tuple[str, ...]] = (
 )
 
 _PATH_BUDGET: Final = f"the path would exceed {MAX_PATH_LENGTH} bytes"
+_MUTATED_SOURCE_VID: Final = "if_vids names a source that an earlier pair in this call already moved or wrote"
 
 
 # ---------------------------------------------------------------------------
@@ -162,6 +163,7 @@ async def transfer_rows(
     authority: Authority | None,
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
+    if_dest_vids: Mapping[Path, VidOrAbsent] | None = None,
     mint: VidMint,
 ) -> Rows[Change]:
     """Adjudicate and apply a batch of moves or copies, pair by pair.
@@ -170,11 +172,13 @@ async def transfer_rows(
     another moved source — are judged against the committed pre-batch
     snapshot so the outcome is order-independent; every other check
     reads live state inside the serialized transaction, so later pairs
-    see earlier pairs' effects. Without *replace*, any live occupant at
-    the destination refuses ``exists`` before the cycle check. With
-    *replace*, a file-over-file pair tombstones the occupant restorably
-    on ``move`` or updates the occupant in place with version archival
-    on ``copy``; directories and hidden occupants still answer ``exists``.
+    see earlier pairs' effects. ``if_vids`` conditions sources on both
+    ``move`` and ``copy``; ``if_dest_vids`` conditions destinations under
+    ``replace=True``. Without *replace*, any live occupant at the
+    destination refuses ``exists`` before the cycle check. With *replace*,
+    a file-over-file pair tombstones the occupant restorably on ``move``
+    or updates the occupant in place with version archival on ``copy``;
+    directories and hidden occupants still answer ``exists``.
     """
     entry = tables.entry
     await serialize(session, tables.lock)
@@ -189,13 +193,16 @@ async def transfer_rows(
     committed_kinds = {path: row["kind"] for path, row in committed.items()}
     await seam("transfer:post-snapshot")
     now = datetime.now(UTC)
-    # The ids this call's earlier pairs minted or moved: rows a later pair carries that no rival made.
+    # The ids this call's earlier pairs minted, moved, or self-touched; mutated_own excludes unchanged self-transfers.
     own: set[str] = set()
+    mutated_own: set[str] = set()
     prior_dests: set[Path] = set()
+    reported_stale_src: set[Path] = set()
     source_misses: dict[int, Path] = {}
     needs = VERB_RUNGS[op]
     assert needs.create is not None
-    required = if_vids or {}
+    src_required = if_vids or {}
+    dest_required = if_dest_vids or {}
     pending: list[PendingRow] = []
     errors: list[ResultError] = []
     warnings: list[ResultError] = []
@@ -224,11 +231,24 @@ async def transfer_rows(
             detail = f"{op}: the root directory may be neither source nor destination"
             errors.append(classified(ErrorKind.invalid, src, target=dest, detail=detail))
             continue
-        # A required vid on the source applies to move only; copy keys destinations.
-        if op == "move" and (stale := required_refusal(mint, src, src_row, required.get(src))) is not None:
-            errors.append(stale)
-            continue
+        if (src_req := src_required.get(src)) is not None:
+            if src_row["entry_id"] in mutated_own:
+                errors.append(classified(ErrorKind.invalid, src, detail=_MUTATED_SOURCE_VID))
+                continue
+            if (stale := required_refusal(mint, src, src_row, src_req)) is not None:
+                if src not in reported_stale_src:
+                    reported_stale_src.add(src)
+                    errors.append(stale)
+                continue
         if dest == src:
+            if replace and (dest_req := dest_required.get(dest)) is not None:
+                src_vid = vid_at(mint, src_row["entry_id"], src_row["version"])
+                if dest_req == ABSENT:
+                    errors.append(occupant_exists(dest, src_row, mint, judging(session, "read")))
+                    continue
+                if dest_req != src_vid:
+                    errors.append(stale_vid(dest, src_row["version"], src_vid))
+                    continue
             # POSIX rename-to-self: a successful no-op, never a refusal.
             own.add(src_row["entry_id"])
             prior_dests.add(dest)
@@ -239,7 +259,7 @@ async def transfer_rows(
             errors.append(parent_id)
             continue
         occupant = await point_row(session, entry, str(dest), _OCCUPANT_COLUMNS if replace else OCCUPANT_COLUMNS)
-        dest_req = required.get(dest) if replace else None
+        dest_req = dest_required.get(dest) if replace else None
         if occupant is not None:
             if not replace or src_row["kind"] != "file" or occupant["kind"] != "file":
                 if occupant["entry_id"] in own:
@@ -287,6 +307,8 @@ async def transfer_rows(
                     continue
                 status, pair_warnings = replaced
                 own.add(occupant["entry_id"])
+                if status != "unchanged":
+                    mutated_own.add(occupant["entry_id"])
                 prior_dests.add(dest)
                 warnings.extend(pair_warnings)
                 version = occupant["version"] if status == "unchanged" else occupant["version"] + 1
@@ -344,6 +366,7 @@ async def transfer_rows(
                 errors.append(error)
                 continue
             own.add(src_row["entry_id"])
+            mutated_own.add(src_row["entry_id"])
             prior_dests.add(dest)
             version, landed, carried = src_row["version"] + 1, src_row["entry_id"], src_row
         else:
@@ -369,6 +392,7 @@ async def transfer_rows(
                 now=now,
                 own=own,
             )
+            mutated_own.add(landed)
             prior_dests.add(dest)
             # The fallback only: a copy's destination is always re-read, so its row reports the hash the copy inserted.
             version, carried = 1, next(row for row in subtree if row["path"] == str(src))

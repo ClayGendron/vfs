@@ -576,6 +576,8 @@ class VirtualFileSystem(Kernel):
         replace: bool = False,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
+        if_dest_vid: Vid | Literal["absent"] | None = None,
+        if_dest_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
@@ -589,6 +591,8 @@ class VirtualFileSystem(Kernel):
             replace=replace,
             if_vid=if_vid,
             if_vids=if_vids,
+            if_dest_vid=if_dest_vid,
+            if_dest_vids=if_dest_vids,
             request_key=request_key,
             authority=authority,
         )
@@ -600,7 +604,10 @@ class VirtualFileSystem(Kernel):
         copies: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
         replace: bool = False,
+        if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
+        if_dest_vid: Vid | Literal["absent"] | None = None,
+        if_dest_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
@@ -612,7 +619,10 @@ class VirtualFileSystem(Kernel):
             dest,
             copies,
             replace=replace,
+            if_vid=if_vid,
             if_vids=if_vids,
+            if_dest_vid=if_dest_vid,
+            if_dest_vids=if_dest_vids,
             request_key=request_key,
             authority=authority,
         )

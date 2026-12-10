@@ -346,4 +346,4 @@ A vid is only for comparing. A caller cannot read a version number out of it, an
 
 No change has to carry a vid. A change sent without one is made as it is sent.
 
-Every [row](#row) a call returns with a version carries its vid, as `EntryRow.vid`. `write`, `edit`, `delete`, `move` and `restore` take one back as `if_vid`, and a batch as `if_vids`; `copy` also takes `if_vids` on its batch form with `replace=True`. [`AsyncVirtualFileSystem`](python-api/async-virtual-file-system.md) has each verb's details, and [`Vid`](python-api/entry.md#vfs.Vid) the value itself.
+Every [row](#row) a call returns with a version carries its vid, as `EntryRow.vid`. `write`, `edit`, `delete`, `move`, `copy`, and `restore` take one back as `if_vid`, and a batch as `if_vids`; `move` and `copy` with `replace=True` also take `if_dest_vid` and `if_dest_vids` for the destination being replaced. [`AsyncVirtualFileSystem`](python-api/async-virtual-file-system.md) has each verb's details, and [`Vid`](python-api/entry.md#vfs.Vid) the value itself.

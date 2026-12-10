@@ -485,6 +485,8 @@ async def gate_transfer(
     sources = [pair.src for pair in operations]
     dest_mode: GateMode = "replace" if replace else "create"
     refusals = await checks.targets(session, sources, "modify" if op == "move" else "read")
-    refusals += await checks.targets(session, [pair.dest for pair in operations if pair.dest != pair.src], dest_mode)
+    refusals += await checks.targets(
+        session, [pair.dest for pair in operations if replace or pair.dest != pair.src], dest_mode
+    )
     refusals = refusals or await checks.subtrees(session, sources, passing)
     return refusals or await admit_destinations(session, host, checks, op, operations, replace=replace)

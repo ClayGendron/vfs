@@ -1148,11 +1148,18 @@ class DatabaseStorage:
         operations: list[ResolvedPair],
         replace: bool = False,
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
+        if_dest_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
         return await self._execute_transfer(
-            "move", operations, replace=replace, if_vids=if_vids, request_key=request_key, authority=authority
+            "move",
+            operations,
+            replace=replace,
+            if_vids=if_vids,
+            if_dest_vids=if_dest_vids,
+            request_key=request_key,
+            authority=authority,
         )
 
     async def copy(
@@ -1161,11 +1168,18 @@ class DatabaseStorage:
         operations: list[ResolvedPair],
         replace: bool = False,
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
+        if_dest_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
         return await self._execute_transfer(
-            "copy", operations, replace=replace, if_vids=if_vids, request_key=request_key, authority=authority
+            "copy",
+            operations,
+            replace=replace,
+            if_vids=if_vids,
+            if_dest_vids=if_dest_vids,
+            request_key=request_key,
+            authority=authority,
         )
 
     async def mkedge(
@@ -1703,11 +1717,15 @@ class DatabaseStorage:
         *,
         replace: bool = False,
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
+        if_dest_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None,
     ) -> Rows[Change]:
         """Move or copy under the gate: sources modified/read, destinations created or replaced."""
-        call = {"operations": operations, "replace": replace, "if_vids": if_vids}
+        if not replace and if_dest_vids is not None:
+            detail = f"{op} takes if_dest_vids only with replace=True: without it the call lands only on a free path"
+            return refused(op, classified(ErrorKind.invalid, detail=detail))
+        call = {"operations": operations, "replace": replace, "if_vids": if_vids, "if_dest_vids": if_dest_vids}
         if isinstance(keyed := await self._keyed(op, request_key, authority, call, Rows[Change]), Rows):
             return keyed
         needs, host = VERB_RUNGS[op], self._host
@@ -1718,10 +1736,24 @@ class DatabaseStorage:
                 return [checks]
             return await gate_transfer(session, host, checks, op, operations, replace=replace)
 
-        args = (host.tables, host.profile, host.parameter_budget, host.membership_budget)
-        kw = {"operations": operations, "replace": replace, "authority": authority, "gate": gate, "if_vids": if_vids}
         return await self._execute_topology(
-            op, lambda session: transfer_rows(session, *args, op=op, mint=host.mint, **cast("Any", kw)), keyed
+            op,
+            lambda session: transfer_rows(
+                session,
+                host.tables,
+                host.profile,
+                host.parameter_budget,
+                host.membership_budget,
+                op=op,
+                operations=operations,
+                replace=replace,
+                authority=authority,
+                gate=gate,
+                if_vids=if_vids,
+                if_dest_vids=if_dest_vids,
+                mint=host.mint,
+            ),
+            keyed,
         )
 
     async def _execute_topology(

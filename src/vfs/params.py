@@ -385,11 +385,17 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
             default=False,
             doc="land on an occupied file: a move deletes it, restorably; a copy writes over it",
         ),
-        ParamSpec("if_vid", "vid", doc="single form: the vid of the source the move changes, or ABSENT"),
+        ParamSpec("if_vid", "vid", doc="single form: the vid required at the source, or ABSENT"),
+        ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named source, or ABSENT"),
         ParamSpec(
-            "if_vids",
+            "if_dest_vid",
+            "vid",
+            doc="single form (with replace=True): the vid required at the destination, or ABSENT",
+        ),
+        ParamSpec(
+            "if_dest_vids",
             "vids",
-            doc="batch form: the vid required at each named source (or destination under replace=True), or ABSENT",
+            doc="batch form (with replace=True): the vid required at each named destination, or ABSENT",
         ),
         _REQUEST_KEY,
         _AUTHORITY,
@@ -405,7 +411,18 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
             default=False,
             doc="land on an occupied file: a move deletes it, restorably; a copy writes over it",
         ),
-        ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named destination's path, or ABSENT"),
+        ParamSpec("if_vid", "vid", doc="single form: the vid required at the source, or ABSENT"),
+        ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named source, or ABSENT"),
+        ParamSpec(
+            "if_dest_vid",
+            "vid",
+            doc="single form (with replace=True): the vid required at the destination, or ABSENT",
+        ),
+        ParamSpec(
+            "if_dest_vids",
+            "vids",
+            doc="batch form (with replace=True): the vid required at each named destination, or ABSENT",
+        ),
         _REQUEST_KEY,
         _AUTHORITY,
     ),
@@ -592,6 +609,9 @@ _EDIT_VID_FORMS: Final = "edit takes if_vid with path, and if_vids with paths"
 _DELETE_VID_FORMS: Final = "delete takes if_vid with path, and if_vids with paths"
 _RESTORE_VID_FORMS: Final = "restore takes if_vid with path, and if_vids with paths"
 _MOVE_VID_FORMS: Final = "move takes if_vid with src and dest, and if_vids with moves"
+_MOVE_DEST_VID_FORMS: Final = "move takes if_dest_vid with src and dest, and if_dest_vids with moves"
+_COPY_VID_FORMS: Final = "copy takes if_vid with src and dest, and if_vids with copies"
+_COPY_DEST_VID_FORMS: Final = "copy takes if_dest_vid with src and dest, and if_dest_vids with copies"
 
 RULES: Final[dict[Op, tuple[ShapeRule, ...]]] = {
     "read": (
@@ -657,6 +677,8 @@ RULES: Final[dict[Op, tuple[ShapeRule, ...]]] = {
         ),
         ShapeRule((("if_vid",), ("moves",)), exactly_one=False, msg_both=_MOVE_VID_FORMS),
         ShapeRule((("if_vids",), ("src", "dest")), exactly_one=False, msg_both=_MOVE_VID_FORMS),
+        ShapeRule((("if_dest_vid",), ("moves",)), exactly_one=False, msg_both=_MOVE_DEST_VID_FORMS),
+        ShapeRule((("if_dest_vids",), ("src", "dest")), exactly_one=False, msg_both=_MOVE_DEST_VID_FORMS),
     ),
     "copy": (
         ShapeRule(
@@ -665,7 +687,10 @@ RULES: Final[dict[Op, tuple[ShapeRule, ...]]] = {
             msg_both="copy takes src/dest or a batch list, not both",
             msg_missing="copy requires src and dest, or a batch list",
         ),
-        ShapeRule((("if_vids",), ("src", "dest")), exactly_one=False, msg_both="copy takes if_vids with copies"),
+        ShapeRule((("if_vid",), ("copies",)), exactly_one=False, msg_both=_COPY_VID_FORMS),
+        ShapeRule((("if_vids",), ("src", "dest")), exactly_one=False, msg_both=_COPY_VID_FORMS),
+        ShapeRule((("if_dest_vid",), ("copies",)), exactly_one=False, msg_both=_COPY_DEST_VID_FORMS),
+        ShapeRule((("if_dest_vids",), ("src", "dest")), exactly_one=False, msg_both=_COPY_DEST_VID_FORMS),
     ),
     "glob": (
         ShapeRule(
@@ -703,11 +728,29 @@ RULES: Final[dict[Op, tuple[ShapeRule, ...]]] = {
 _ABSENT_HAS_NO_VID: Final = "write if_absent=True takes no if_vid or if_vids: an absent file has no vid"
 _APPEND_CREATES: Final = "write takes append or if_absent, not both: an append to an absent path already creates it"
 
-_COPY_VID_REPLACE: Final = "copy takes if_vids only with replace=True: a copy without it lands only on a free path"
+_MOVE_DEST_VID_REPLACE: Final = (
+    "move takes if_dest_vid only with replace=True: a move without it lands only on a free path"
+)
+_MOVE_DEST_VIDS_REPLACE: Final = (
+    "move takes if_dest_vids only with replace=True: a move without it lands only on a free path"
+)
+_COPY_DEST_VID_REPLACE: Final = (
+    "copy takes if_dest_vid only with replace=True: a copy without it lands only on a free path"
+)
+_COPY_DEST_VIDS_REPLACE: Final = (
+    "copy takes if_dest_vids only with replace=True: a copy without it lands only on a free path"
+)
 
 VALUE_RULES: Final[dict[Op, tuple[ValueRule, ...]]] = {
     "read": (OneBody("range", "columns"),),
-    "copy": (Requires("if_vids", "replace", True, _COPY_VID_REPLACE),),
+    "move": (
+        Requires("if_dest_vid", "replace", True, _MOVE_DEST_VID_REPLACE),
+        Requires("if_dest_vids", "replace", True, _MOVE_DEST_VIDS_REPLACE),
+    ),
+    "copy": (
+        Requires("if_dest_vid", "replace", True, _COPY_DEST_VID_REPLACE),
+        Requires("if_dest_vids", "replace", True, _COPY_DEST_VIDS_REPLACE),
+    ),
     "traverse": (
         OnlyWith("minimal", True, "method", "meet", "traverse minimal=True is lawful only with method='meet'"),
         Disjoint("edge_types", "edge_types_not", "traverse edge_types and edge_types_not must not share a type"),

@@ -23,7 +23,7 @@ import zlib
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from enum import Enum, IntEnum
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
@@ -277,8 +277,8 @@ PINNED_FINGERPRINTS: dict[str, str] = {
     "delete": "622768169d542a1f859fa57d05363ebc05acdf095e9d8954b095361b336bf2ff",
     "restore": "775f29e390f9244cded92f542ac43a8ead375d24a917e91cb033392ce391714a",
     "mkdir": "f0222c058a31bfaa6416ee896a85b4e16e978e5e78d591f385cdd571199f8f91",
-    "copy": "5c391465d03274644fcbcac5930c296751f928de405e89f49974fd4686ebcad1",
-    "move": "2107b33cd678faa5d189210071aa98e99a99869597033709b4c07d579fdd751c",
+    "copy": "8322bb0a8ca831e37b6afc50d87a4099c2f6e224220b0875575a5c52efba01f9",
+    "move": "b2c714f82cd7278f920cc8435c73f4a00196c5595cd9d0fcebc87388e47595a1",
     "mkedge": "8f43237c9b2f2a8c01bd52276d56b6b3e7727a88aad706340a79a316c3f9ba55",
     "rmedge": "3f02a4601e47eb9112143f2b881a45731e22c7e49017701075f4ffeeadf91c66",
     "grant": "5ca0c3de0522f06875fa8f167375f99147bf8f659e3eb143d5a5920f26e94d55",
@@ -351,19 +351,31 @@ async def test_a_fingerprint_is_the_digest_of_the_effective_call() -> None:
             ],
         ),
         "copy": (
-            {"operations": [pair], "replace": False, "if_vids": None},
+            {"operations": [pair], "replace": False, "if_vids": None, "if_dest_vids": None},
             [
-                {"operations": [ResolvedPair(Path("/a.txt"), Path("/e.txt"))], "replace": False, "if_vids": None},
-                {"operations": [pair], "replace": True, "if_vids": None},
-                {"operations": [pair], "replace": True, "if_vids": {Path("/c.txt"): "absent"}},
+                {
+                    "operations": [ResolvedPair(Path("/a.txt"), Path("/e.txt"))],
+                    "replace": False,
+                    "if_vids": None,
+                    "if_dest_vids": None,
+                },
+                {"operations": [pair], "replace": True, "if_vids": None, "if_dest_vids": None},
+                {"operations": [pair], "replace": False, "if_vids": {Path("/a.txt"): "absent"}, "if_dest_vids": None},
+                {"operations": [pair], "replace": True, "if_vids": None, "if_dest_vids": {Path("/c.txt"): "absent"}},
             ],
         ),
         "move": (
-            {"operations": [pair], "replace": False, "if_vids": None},
+            {"operations": [pair], "replace": False, "if_vids": None, "if_dest_vids": None},
             [
-                {"operations": [ResolvedPair(Path("/b.txt"), Path("/c.txt"))], "replace": False, "if_vids": None},
-                {"operations": [pair], "replace": True, "if_vids": None},
-                {"operations": [pair], "replace": False, "if_vids": {Path("/a.txt"): "absent"}},
+                {
+                    "operations": [ResolvedPair(Path("/b.txt"), Path("/c.txt"))],
+                    "replace": False,
+                    "if_vids": None,
+                    "if_dest_vids": None,
+                },
+                {"operations": [pair], "replace": True, "if_vids": None, "if_dest_vids": None},
+                {"operations": [pair], "replace": False, "if_vids": {Path("/a.txt"): "absent"}, "if_dest_vids": None},
+                {"operations": [pair], "replace": True, "if_vids": None, "if_dest_vids": {Path("/c.txt"): "absent"}},
             ],
         ),
         "mkedge": (
@@ -411,6 +423,9 @@ async def test_a_fingerprint_is_the_digest_of_the_effective_call() -> None:
     two = {Path("/a.txt"): "absent", Path("/b.txt"): "absent"}
     assert fingerprint_of("write", _write([one], if_vids=two)) == fingerprint_of(
         "write", _write([one], if_vids=dict(reversed(two.items())))
+    )
+    assert fingerprint_of("write", _write([one], if_vids=MappingProxyType(two))) == fingerprint_of(
+        "write", _write([one], if_vids=two)
     )
     assert fingerprint_of("write", _write([one], if_vids={})) == found["write"]
     assert fingerprint_of("write", _write([second, one])) != fingerprint_of("write", _write([one, second]))
@@ -1948,7 +1963,7 @@ async def test_move_miss_enrichment_isolates_dest_vid_misses_prior_dests_and_exi
         mixed_vid = await storage.move(
             operations=[ResolvedPair(Path("/b.txt"), Path("/live.txt")), ResolvedPair(Path("/a.txt"), Path("/b.txt"))],
             replace=True,
-            if_vids={Path("/b.txt"): "0" * 20},
+            if_dest_vids={Path("/b.txt"): "0" * 20},
             authority=SYSTEM,
         )
         assert mixed_vid.success is False and len(mixed_vid.errors) == 2

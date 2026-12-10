@@ -2,10 +2,12 @@
 
 A caller that requires a row to be as it read it passes the row's vid
 back: ``if_vid=`` beside the single form of a change, ``if_vids=`` beside
-its batch form, a mapping of paths to vids. The kernel turns the single
-form into a mapping of one key, resolves each key as it resolves the
-call's own targets, and hands each mount the keys of its own targets as
-that mount's storage sees them:
+its batch form, a mapping of paths to vids. Transfers (``move`` and
+``copy``) also accept ``if_dest_vid=`` and ``if_dest_vids=`` with
+``replace=True`` for the destination being replaced. The kernel turns a
+single form into a mapping of one key, resolves each key as it resolves
+the call's own targets, and hands each mount the keys of its own targets
+as that mount's storage sees them:
 
     sites = {resolved: Site(mount.path, local) for each target of the call}
     required = routed_vids(if_vids, sites, mounts, noun="a file in entries")
@@ -22,7 +24,7 @@ requires something.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from vfs.paths import Path, resolve_path
 from vfs.results import ErrorKind, ResultError, classified
@@ -62,24 +64,31 @@ def single_or_batch(
 
 
 def required_by_mount(
-    if_vids: Mapping[str, VidOrAbsent], sites: Mapping[Path, Site], *, noun: str, verb: str | None = None
+    if_vids: Mapping[str, VidOrAbsent],
+    sites: Mapping[Path, Site],
+    *,
+    noun: str,
+    verb: str | None = None,
+    param: str = "if_vids",
 ) -> Required | ResultError:
     """Each key of *if_vids* resolved, matched to its target in *sites*, and keyed as its mount sees it.
 
     *noun* names what a key must be, in the refusal of one that is not:
-    ``"a file in entries"``, ``"one of paths"``. A key that is
-    no valid path names no target either, so it answers the same way.
+    ``"a file in entries"``, ``"one of paths"``. *param* names the
+    precondition parameter in refusal details (``"if_vids"`` or
+    ``"if_dest_vids"``). A key that is no valid path names no target
+    either, so it answers the same way.
     """
     required: Required = {}
     for key, vid in if_vids.items():
         resolved = resolve_path(key, mutation=True, verb=verb)
         site = sites.get(resolved.path) if resolved.path is not None else None
         if site is None:
-            detail = f"each key of if_vids must be the path of {noun}"
+            detail = f"each key of {param} must be the path of {noun}"
             return classified(ErrorKind.invalid, detail=detail, data={"raw": str(key)})
         keyed = required.setdefault(site.mount, {})
         if site.local in keyed:
-            return classified(ErrorKind.invalid, detail="if_vids names one path twice", data={"raw": str(key)})
+            return classified(ErrorKind.invalid, detail=f"{param} names one path twice", data={"raw": str(key)})
         keyed[site.local] = vid
     return required
 
@@ -91,53 +100,16 @@ def routed_vids(
     *,
     noun: str,
     verb: str | None = None,
+    param: str = "if_vids",
 ) -> Required | ResultError:
     """The keys of *if_vids* keyed by mount, as :func:`required_by_mount` keys them, or the first refusal.
 
     A key that names no target or names one twice is refused first; then
     a mount that receives a key and whose storage issues no vid.
     """
-    required = required_by_mount(if_vids, sites, noun=noun, verb=verb)
+    required = required_by_mount(if_vids, sites, noun=noun, verb=verb, param=param)
     if isinstance(required, ResultError):
         return required
-    return vids_unissued(required, mounts) or required
-
-
-def routed_pair_vids(
-    if_vids: Mapping[str, VidOrAbsent],
-    sources: Mapping[Path, Site],
-    dests: Mapping[Path, Site],
-    mounts: Mapping[Path, Mount],
-    *,
-    op: Literal["move", "copy"],
-    replace: bool,
-    source_only: bool = False,
-) -> Required | ResultError:
-    """Route ``if_vids`` for ``move`` or ``copy``, enforcing endpoint sets, overlap ambiguity, and vid support."""
-    if not if_vids:
-        return {}
-    if op == "move":
-        allow_dest = replace and not source_only
-        sites = {**dests, **sources} if allow_dest else sources
-        noun = "a source or destination in moves" if allow_dest else "a source in moves"
-    else:
-        sites = dests
-        noun = "a destination in copies"
-    overlap = sources.keys() & dests.keys() if replace and not source_only else frozenset[Path]()
-    required: Required = {}
-    for key, vid in if_vids.items():
-        resolved = resolve_path(key, mutation=True)
-        site = sites.get(resolved.path) if resolved.path is not None else None
-        if site is None:
-            detail = f"each key of if_vids must be the path of {noun}"
-            return classified(ErrorKind.invalid, detail=detail, data={"raw": str(key)})
-        if resolved.path in overlap:
-            detail = "if_vids names a path that is both a source and a destination"
-            return classified(ErrorKind.invalid, detail=detail, data={"raw": str(key)})
-        keyed = required.setdefault(site.mount, {})
-        if site.local in keyed:
-            return classified(ErrorKind.invalid, detail="if_vids names one path twice", data={"raw": str(key)})
-        keyed[site.local] = vid
     return vids_unissued(required, mounts) or required
 
 

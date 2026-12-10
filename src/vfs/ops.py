@@ -252,9 +252,9 @@ REPLAY: Final[dict[Op, Replay]] = {
 }
 """Keyless second-send contract for every verb in ``WRITE_GATED_OPS``.
 
-Secondary ``if_vid`` combinations (``copy(replace=True, if_vids=...)`` and
-``write(append=True, if_vids=...)``) answer ``vfs.conflict`` rather than
-``unchanged`` or ``updated`` once the first send advances the version.
+Secondary ``if_vid`` / ``if_dest_vid`` combinations (``copy(replace=True, if_dest_vid=...)``,
+``copy(replace=True, if_dest_vids=...)``, and ``write(append=True, if_vids=...)``) answer
+``vfs.conflict`` rather than ``unchanged`` or ``updated`` once the first send advances the version.
 ``destroy(path)`` answers ``vfs.not_found`` when one tombstone stood at that
 path; when multiple tombstones share a path, a second send destroys the
 next-most-recent tombstone.

@@ -382,6 +382,7 @@ class SupportsMutation(Protocol):
         operations: list[ResolvedPair],
         replace: bool = False,
         if_vids: Mapping[Path, VidOrAbsent] | None = None,
+        if_dest_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]: ...
 
@@ -391,6 +392,7 @@ class SupportsMutation(Protocol):
         operations: list[ResolvedPair],
         replace: bool = False,
         if_vids: Mapping[Path, VidOrAbsent] | None = None,
+        if_dest_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]: ...
 
@@ -747,8 +749,9 @@ class SupportsTraits(Protocol):
     (:func:`vfs.vid.is_vid`); two of its rows carry equal vids when, and
     only when, they are the same entry at the same version; and no vid of
     another storage equals one of its own, short of a digest collision.
-    And it honours ``if_vids``, the mark ``ABSENT`` included, inside the
-    transaction that changes the row. A backend that does not declare it
+    And it honours ``if_vids`` (and ``if_dest_vids`` on ``move`` and
+    ``copy``), the mark ``ABSENT`` included, inside the transaction that
+    changes the row. A backend that does not declare it
     fills no vid, its rows carry a version alone, and the kernel refuses
     a change that requires a vid there with ``unsupported`` before the
     backend is called. A backend that wants to declare it may mint with

@@ -203,12 +203,12 @@ async def test_cross_mount_copy_executable_bit_rules() -> None:
     assert [op for op, _ in dst.log] == ["stat", "write"]
     assert (await fs.stat("/dst/existing.sh", authority=ALICE)).rows[0].executable is False
 
-    # 4. replace=True with +x source and if_vids={dest: ABSENT} skips stat and sets +x.
+    # 4. replace=True with +x source and if_dest_vids={dest: ABSENT} skips stat and sets +x.
     dst.log.clear()
     r4 = await fs.copy(
         copies=[("/src/run.sh", "/dst/new3.sh")],
         replace=True,
-        if_vids={"/dst/new3.sh": ABSENT},
+        if_dest_vids={"/dst/new3.sh": ABSENT},
         authority=ALICE,
     )
     assert r4.success is True
@@ -396,45 +396,48 @@ async def test_cross_mount_replace_if_vids_and_write_delegation() -> None:
 
     # Stale vid refuses conflict.
     stale = await fs.copy(
-        copies=[("/src/a.txt", "/dst/occ.txt")], replace=True, if_vids={"/dst/occ.txt": wrong_vid}, authority=ALICE
+        copies=[("/src/a.txt", "/dst/occ.txt")], replace=True, if_dest_vids={"/dst/occ.txt": wrong_vid}, authority=ALICE
     )
     assert stale.success is False and stale.errors[0].kind is ErrorKind.conflict
 
     # ABSENT on occupied refuses exists (carrying occupant vid/version).
     occ_abs = await fs.copy(
-        copies=[("/src/a.txt", "/dst/occ.txt")], replace=True, if_vids={"/dst/occ.txt": ABSENT}, authority=ALICE
+        copies=[("/src/a.txt", "/dst/occ.txt")], replace=True, if_dest_vids={"/dst/occ.txt": ABSENT}, authority=ALICE
     )
     assert occ_abs.success is False and occ_abs.errors[0].kind is ErrorKind.exists
 
     # Matching vid succeeds.
     matched = await fs.copy(
-        copies=[("/src/a.txt", "/dst/occ.txt")], replace=True, if_vids={"/dst/occ.txt": occ_vid}, authority=ALICE
+        copies=[("/src/a.txt", "/dst/occ.txt")], replace=True, if_dest_vids={"/dst/occ.txt": occ_vid}, authority=ALICE
     )
     assert matched.success is True
 
-    # Mixed in-mount + cross-mount if_vids targeting the same destination mount routes cleanly!
+    # Mixed in-mount + cross-mount if_dest_vids targeting the same destination mount routes cleanly!
     occ_vid2 = (await fs.stat("/dst/occ.txt", authority=SYSTEM)).rows[0].vid
     assert occ_vid2 is not None
     mixed = await fs.copy(
         copies=[("/dst/local.txt", "/dst/in_dest.txt"), ("/src/a.txt", "/dst/occ.txt")],
         replace=True,
-        if_vids={"/dst/in_dest.txt": ABSENT, "/dst/occ.txt": occ_vid2},
+        if_dest_vids={"/dst/in_dest.txt": ABSENT, "/dst/occ.txt": occ_vid2},
         authority=ALICE,
     )
     assert mixed.success is True
 
-    # Write-delegation: live directory at dest -> wrong_kind("directory") without if_vids, conflict with concrete vid.
+    # Write-delegation: live directory at dest -> wrong_kind("directory") without if_dest_vids, conflict with vid.
     dir_plain = await fs.copy("/src/a.txt", "/dst/dir", replace=True, authority=ALICE)
     assert dir_plain.success is False and dir_plain.errors[0].kind is ErrorKind.wrong_kind
     assert (dir_plain.errors[0].data or {}).get("kind") == "directory"
     dir_vid = await fs.copy(
-        copies=[("/src/a.txt", "/dst/dir")], replace=True, if_vids={"/dst/dir": wrong_vid}, authority=ALICE
+        copies=[("/src/a.txt", "/dst/dir")], replace=True, if_dest_vids={"/dst/dir": wrong_vid}, authority=ALICE
     )
     assert dir_vid.success is False and dir_vid.errors[0].kind is ErrorKind.conflict
 
-    # Write-delegation: identical-body dest with stale if_vids answers unchanged.
+    # Write-delegation: identical-body dest with stale if_dest_vids answers unchanged.
     idem = await fs.copy(
-        copies=[("/src/a.txt", "/dst/same.txt")], replace=True, if_vids={"/dst/same.txt": wrong_vid}, authority=ALICE
+        copies=[("/src/a.txt", "/dst/same.txt")],
+        replace=True,
+        if_dest_vids={"/dst/same.txt": wrong_vid},
+        authority=ALICE,
     )
     assert idem.success is True and idem.rows[0].status == "unchanged"
 
@@ -442,7 +445,10 @@ async def test_cross_mount_replace_if_vids_and_write_delegation() -> None:
     no_vid = RecorderStorage(vid=False)
     await fs.add_mount(no_vid, "/novid", authority=SYSTEM)
     unvidded = await fs.copy(
-        copies=[("/src/a.txt", "/novid/out.txt")], replace=True, if_vids={"/novid/out.txt": ABSENT}, authority=ALICE
+        copies=[("/src/a.txt", "/novid/out.txt")],
+        replace=True,
+        if_dest_vids={"/novid/out.txt": ABSENT},
+        authority=ALICE,
     )
     assert unvidded.success is False
     assert unvidded.errors[0].kind is ErrorKind.unsupported and unvidded.errors[0].path == Path("/novid")
@@ -936,4 +942,74 @@ async def test_cross_mount_copy_keyless_replay() -> None:
 
     replace_replay = await fs.copy("/src/a.txt", "/dst/a.txt", replace=True, authority=ALICE)
     assert replace_replay.success is True and replace_replay.rows[0].status == "unchanged"
+    await fs.close()
+
+
+async def test_cross_mount_copy_named_source_and_dest_preconditions() -> None:
+    """Single and batch cross-mount copy enforce if_vid/if_vids on source and if_dest_vid/if_dest_vids on dest."""
+    fs, src_storage, _dst_storage = await _two_mounts()
+    assert (await fs.write(path="/src/a.txt", content="alpha", authority=ALICE)).success
+    assert (await fs.write(path="/dst/b.txt", content="beta", authority=ALICE)).success
+    src_vid = (await fs.stat("/src/a.txt", authority=SYSTEM)).one().vid
+    dst_vid = (await fs.stat("/dst/b.txt", authority=SYSTEM)).one().vid
+    assert src_vid is not None and dst_vid is not None
+    wrong = cast("Vid", "a" * 20)
+
+    # 1. Single-form copy with stale if_vid refuses conflict and never touches destination.
+    stale_src = await fs.copy("/src/a.txt", "/dst/new.txt", if_vid=wrong, authority=ALICE)
+    assert stale_src.success is False
+    assert [(e.kind, e.path, e.retryable) for e in stale_src.errors] == [(ErrorKind.conflict, "/src/a.txt", False)]
+    assert stale_src.errors[0].data == {"version": 1, "vid": src_vid}
+    assert (await fs.stat("/dst/new.txt", authority=SYSTEM)).success is False
+
+    # 2. Single-form copy with if_dest_vid without replace=True refuses invalid.
+    no_replace = await fs.copy("/src/a.txt", "/dst/b.txt", if_dest_vid=dst_vid, authority=ALICE)
+    assert no_replace.success is False and no_replace.errors[0].kind is ErrorKind.invalid
+
+    # 3. Single-form copy with matching if_vid and if_dest_vid succeeds under replace=True.
+    ok_single = await fs.copy(
+        "/src/a.txt", "/dst/b.txt", replace=True, if_vid=src_vid, if_dest_vid=dst_vid, authority=ALICE
+    )
+    assert ok_single.success is True and ok_single.one().status == "updated"
+
+    # 4. Source mount lacking vid trait refuses unsupported up front; invalid dest key outranks unsupported.
+    no_vid = RecorderStorage(vid=False)
+    await fs.add_mount(no_vid, "/novid", authority=SYSTEM)
+    unvidded_src = await fs.copy("/novid/a.txt", "/dst/out.txt", if_vid=wrong, authority=ALICE)
+    assert unvidded_src.success is False and unvidded_src.errors[0].kind is ErrorKind.unsupported
+    invalid_first = await fs.copy(
+        copies=[("/novid/a.txt", "/dst/out.txt")],
+        replace=True,
+        if_vids={"/novid/a.txt": wrong},
+        if_dest_vids={"/dst/bogus.txt": dst_vid},
+        authority=ALICE,
+    )
+    assert invalid_first.success is False and invalid_first.errors[0].kind is ErrorKind.invalid
+
+    # 5. Mid-copy drift on a guarded source returns non-retryable stale_vid conflict.
+    real_read = src_storage.read
+    reads = 0
+
+    async def mutating_read(*args: Any, **kwargs: Any) -> Any:
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            assert (await src_storage.write(entries=[Entry(path=Path("/a.txt"), content="drifted")])).success
+        return await real_read(*args, **kwargs)
+
+    src_storage.read = mutating_read  # type: ignore[method-assign]
+    drifted = await fs.copy("/src/a.txt", "/dst/drift.txt", if_vid=src_vid, authority=ALICE)
+    assert drifted.success is False
+    assert [(e.kind, e.path, e.retryable) for e in drifted.errors] == [(ErrorKind.conflict, "/src/a.txt", False)]
+    assert (await fs.stat("/dst/drift.txt", authority=SYSTEM)).success is False
+
+    # 6. Batch cross-mount copy with partial + duplicate source keys deduplicates stale errors and skips unguarded srcs.
+    assert (await fs.write(path="/src/u.txt", content="unguarded", authority=ALICE)).success
+    dedup = await fs.copy(
+        copies=[("/src/a.txt", "/dst/d1.txt"), ("/src/a.txt", "/dst/d2.txt"), ("/src/u.txt", "/dst/d3.txt")],
+        if_vids={"/src/a.txt": wrong},
+        authority=ALICE,
+    )
+    assert dedup.success is False
+    assert [(e.kind, e.path) for e in dedup.errors] == [(ErrorKind.conflict, "/src/a.txt")]
     await fs.close()

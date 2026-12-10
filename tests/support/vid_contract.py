@@ -558,7 +558,7 @@ class VidContract:
             ok = await call(
                 operations=[ResolvedPair(Path(f"{p}_s1.txt"), Path(f"{p}_d1.txt"))],
                 replace=True,
-                if_vids={Path(f"{p}_d1.txt"): d1_vid},
+                if_dest_vids={Path(f"{p}_d1.txt"): d1_vid},
                 authority=ann,
             )
             assert ok.success is True, ok.errors
@@ -570,7 +570,7 @@ class VidContract:
             stale = await call(
                 operations=[ResolvedPair(Path(f"{p}_s2.txt"), Path(f"{p}_d2.txt"))],
                 replace=True,
-                if_vids={Path(f"{p}_d2.txt"): "0" * 20},
+                if_dest_vids={Path(f"{p}_d2.txt"): "0" * 20},
                 authority=ann,
             )
             assert stale.success is False
@@ -582,7 +582,7 @@ class VidContract:
             occ = await call(
                 operations=[ResolvedPair(Path(f"{p}_s2.txt"), Path(f"{p}_d2.txt"))],
                 replace=True,
-                if_vids={Path(f"{p}_d2.txt"): ABSENT},
+                if_dest_vids={Path(f"{p}_d2.txt"): ABSENT},
                 authority=ann,
             )
             assert occ.success is False
@@ -602,7 +602,7 @@ class VidContract:
             miss_clean = await call(
                 operations=[ResolvedPair(Path(f"{p}_s2.txt"), Path(f"{p}_never.txt"))],
                 replace=True,
-                if_vids={Path(f"{p}_never.txt"): d1_vid},
+                if_dest_vids={Path(f"{p}_never.txt"): d1_vid},
                 authority=ann,
             )
             assert miss_clean.success is False
@@ -615,7 +615,7 @@ class VidContract:
             miss_vis = await call(
                 operations=[ResolvedPair(Path(f"{p}_s2.txt"), Path(f"{p}_vis.txt"))],
                 replace=True,
-                if_vids={Path(f"{p}_vis.txt"): d1_vid},
+                if_dest_vids={Path(f"{p}_vis.txt"): d1_vid},
                 authority=ann,
             )
             assert miss_vis.success is False
@@ -637,7 +637,7 @@ class VidContract:
                 miss_hid = await call(
                     operations=[ResolvedPair(Path(f"{p}_s2.txt"), Path(f"/priv/{op}_hid.txt"))],
                     replace=True,
-                    if_vids={Path(f"/priv/{op}_hid.txt"): d1_vid},
+                    if_dest_vids={Path(f"/priv/{op}_hid.txt"): d1_vid},
                     authority=ann,
                 )
                 assert miss_hid.success is False
@@ -647,7 +647,7 @@ class VidContract:
             miss_sys = await call(
                 operations=[ResolvedPair(Path(f"{p}_s2.txt"), Path(f"{p}_vis.txt"))],
                 replace=True,
-                if_vids={Path(f"{p}_vis.txt"): d1_vid},
+                if_dest_vids={Path(f"{p}_vis.txt"): d1_vid},
                 authority=SYSTEM,
             )
             assert miss_sys.success is False and (miss_sys.errors[0].data or {}).get("vfs.trashed") is True
@@ -655,7 +655,7 @@ class VidContract:
             free_ok = await call(
                 operations=[ResolvedPair(Path(f"{p}_s2.txt"), Path(f"{p}_free.txt"))],
                 replace=True,
-                if_vids={Path(f"{p}_free.txt"): ABSENT},
+                if_dest_vids={Path(f"{p}_free.txt"): ABSENT},
                 authority=ann,
             )
             assert free_ok.success is True and free_ok.one().status == "created"
@@ -663,7 +663,7 @@ class VidContract:
             dir_ok = await call(
                 operations=[ResolvedPair(Path(f"{p}_dir"), Path(f"{p}_dir_free"))],
                 replace=True,
-                if_vids={Path(f"{p}_dir_free"): ABSENT},
+                if_dest_vids={Path(f"{p}_dir_free"): ABSENT},
                 authority=ann,
             )
             assert dir_ok.success is True and dir_ok.one().status == "created"
@@ -672,23 +672,35 @@ class VidContract:
         for path, body in (("/a.txt", "a"), ("/b.txt", "b"), ("/c.txt", "c"), ("/d.txt", "d")):
             assert (await storage.write(entries=[Entry(path=Path(path), content=body)])).success is True
         va, vb = await _vid(storage, "/a.txt"), await _vid(storage, "/b.txt")
-        # Stale src fails at src; stale dest fails at dest; both matching succeeds.
-        bad_src = await storage.move(
+        # Copy and move both guard source via if_vids and destination via if_dest_vids.
+        for call in (storage.copy, storage.move):
+            bad_src = await call(
+                operations=[ResolvedPair(Path("/a.txt"), Path("/b.txt"))],
+                replace=True,
+                if_vids={Path("/a.txt"): "0" * 20},
+                if_dest_vids={Path("/b.txt"): vb},
+            )
+            assert [(e.kind, e.path) for e in bad_src.errors] == [(ErrorKind.conflict, "/a.txt")]
+            bad_dst = await call(
+                operations=[ResolvedPair(Path("/a.txt"), Path("/b.txt"))],
+                replace=True,
+                if_vids={Path("/a.txt"): va},
+                if_dest_vids={Path("/b.txt"): "0" * 20},
+            )
+            assert [(e.kind, e.path) for e in bad_dst.errors] == [(ErrorKind.conflict, "/b.txt")]
+        both_cp = await storage.copy(
             operations=[ResolvedPair(Path("/a.txt"), Path("/b.txt"))],
             replace=True,
-            if_vids={Path("/a.txt"): "0" * 20, Path("/b.txt"): vb},
+            if_vids={Path("/a.txt"): va},
+            if_dest_vids={Path("/b.txt"): vb},
         )
-        assert [(e.kind, e.path) for e in bad_src.errors] == [(ErrorKind.conflict, "/a.txt")]
-        bad_dst = await storage.move(
-            operations=[ResolvedPair(Path("/a.txt"), Path("/b.txt"))],
-            replace=True,
-            if_vids={Path("/a.txt"): va, Path("/b.txt"): "0" * 20},
-        )
-        assert [(e.kind, e.path) for e in bad_dst.errors] == [(ErrorKind.conflict, "/b.txt")]
+        assert both_cp.success is True
+        vb_after_cp = await _vid(storage, "/b.txt")
         both_ok = await storage.move(
             operations=[ResolvedPair(Path("/a.txt"), Path("/b.txt"))],
             replace=True,
-            if_vids={Path("/a.txt"): va, Path("/b.txt"): vb},
+            if_vids={Path("/a.txt"): va},
+            if_dest_vids={Path("/b.txt"): vb_after_cp},
         )
         assert both_ok.success is True
         # Chained pairs keying non-overlapping endpoints succeed.
@@ -696,7 +708,8 @@ class VidContract:
         chained = await storage.move(
             operations=[ResolvedPair(Path("/b.txt"), Path("/c.txt")), ResolvedPair(Path("/c.txt"), Path("/d.txt"))],
             replace=True,
-            if_vids={Path("/b.txt"): vb2, Path("/d.txt"): vd},
+            if_vids={Path("/b.txt"): vb2},
+            if_dest_vids={Path("/d.txt"): vd},
         )
         assert chained.success is True, chained.errors
         assert (await storage.read(path=Path("/d.txt"))).one().content == "a"
@@ -714,7 +727,7 @@ class VidContract:
             refused = await storage.copy(
                 operations=[ResolvedPair(Path("/s.txt"), Path("/dir"))],
                 replace=True,
-                if_vids={Path("/dir"): key},
+                if_dest_vids={Path("/dir"): key},
             )
             assert refused.success is False and [(e.kind, e.path) for e in refused.errors] == [
                 (ErrorKind.exists, "/dir")
@@ -729,7 +742,7 @@ class VidContract:
         stale_same = await storage.copy(
             operations=[ResolvedPair(Path("/s.txt"), Path("/t.txt"))],
             replace=True,
-            if_vids={Path("/t.txt"): "0" * 20},
+            if_dest_vids={Path("/t.txt"): "0" * 20},
         )
         assert stale_same.success is False and [e.kind for e in stale_same.errors] == [ErrorKind.conflict]
         # Hidden occupant at dest answers bare exists with zero metadata leak.
@@ -750,7 +763,7 @@ class VidContract:
                     hidden = await call(
                         operations=[ResolvedPair(Path("/s.txt"), Path("/open/hid.txt"))],
                         replace=True,
-                        if_vids={Path("/open/hid.txt"): key},
+                        if_dest_vids={Path("/open/hid.txt"): key},
                         authority=ann,
                     )
                     assert hidden.success is False

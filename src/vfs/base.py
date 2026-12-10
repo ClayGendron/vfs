@@ -119,7 +119,7 @@ from vfs.permissions import (
     coerce_permissions,
     reaches_beneath,
 )
-from vfs.preconditions import Site, routed_pair_vids, routed_vids, single_or_batch
+from vfs.preconditions import Site, required_by_mount, routed_vids, single_or_batch, vids_unissued
 from vfs.rerank import BM25Rerank, Reranker, fanout_depth, merge_ranked
 from vfs.results import (
     ANSWERS,
@@ -1629,6 +1629,8 @@ class AsyncVirtualFileSystem(Kernel):
         replace: bool = False,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
+        if_dest_vid: Vid | Literal["absent"] | None = None,
+        if_dest_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
@@ -1647,11 +1649,13 @@ class AsyncVirtualFileSystem(Kernel):
         Pipelines replacing file bodies at scale should prefer :meth:`write` or :meth:`copy` with ``replace=True`` so
         they do not accumulate deleted rows.
 
-        ``if_vid`` requires the source's vid on the single form; ``if_vids`` requires each named source (or
-        destination under ``replace=True``) to hold its vid or ``ABSENT`` (unkeyed destinations are last-writer-wins).
-        Mismatches refuse ``conflict``; a mount issuing no vid refuses ``unsupported``. Deleted rows beneath a moved
-        directory stay at their own paths. ``request_key`` makes the call safe to resend where the storage keeps
-        answers.
+        ``if_vid`` (single form) and ``if_vids`` (batch form) always require each named source to hold its vid.
+        ``if_dest_vid`` (single form) and ``if_dest_vids`` (batch form) are lawful only with ``replace=True`` and
+        require each named destination to hold its vid or ``ABSENT`` (unkeyed destinations are last-writer-wins).
+        Mismatches refuse ``conflict`` (or ``exists`` for an occupied destination under ``ABSENT``, ``not_found`` for
+        an absent destination under a specific vid); a mount issuing no vid refuses ``unsupported``. Deleted rows
+        beneath a moved directory stay at their own paths. ``request_key`` makes the call safe to resend where the
+        storage keeps answers.
         """
         wrong = self._gate_params(
             "move",
@@ -1661,20 +1665,23 @@ class AsyncVirtualFileSystem(Kernel):
             replace=replace,
             if_vid=if_vid,
             if_vids=if_vids,
+            if_dest_vid=if_dest_vid,
+            if_dest_vids=if_dest_vids,
             request_key=request_key,
             authority=authority,
         )
         if wrong is not None:
             return refused("move", wrong)
-        required = single_or_batch(src, if_vid, if_vids)
+        src_required = single_or_batch(src, if_vid, if_vids)
+        dest_required = single_or_batch(dest, if_dest_vid, if_dest_vids)
         return await self._route_pairs(
             "move",
             src,
             dest,
             moves,
             replace=replace,
-            required=required,
-            source_only=if_vid is not None,
+            src_required=src_required,
+            dest_required=dest_required,
             request_key=request_key,
             authority=authority,
         )
@@ -1686,7 +1693,10 @@ class AsyncVirtualFileSystem(Kernel):
         copies: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
         replace: bool = False,
+        if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
+        if_dest_vid: Vid | Literal["absent"] | None = None,
+        if_dest_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
@@ -1698,12 +1708,14 @@ class AsyncVirtualFileSystem(Kernel):
 
         With ``replace=True``, a file may replace an occupied file in place: the destination keeps its identity, owner,
         and executable bit while its displaced body is archived as a version (requiring ``contribute`` or ownership on
-        the occupant; an identical healthy body returns ``unchanged``). ``if_vids`` (with ``copies`` and
-        ``replace=True``) guards named destinations against concurrent changes (unkeyed destinations are
-        last-writer-wins). Directories never replace (``exists``). A file ``copy`` across two mounts runs as a
-        byte-paged verified ``read`` on the source mount and ``write`` on the destination mount, returning one ``INFO``
-        ``cross_mount`` record per mount pair; directory copies and keyed copies across mounts stay ``cross_mount``.
-        ``request_key`` makes an in-mount call safe to resend where the storage keeps answers.
+        the occupant; an identical healthy body returns ``unchanged``). ``if_vid`` (single form) and ``if_vids``
+        (batch form) guard each named source against concurrent changes (with or without ``replace=True``);
+        ``if_dest_vid`` and ``if_dest_vids`` (with ``replace=True``) guard each named destination against concurrent
+        changes (unkeyed destinations are last-writer-wins). Directories never replace (``exists``). A file ``copy``
+        across two mounts runs as a byte-paged verified ``read`` on the source mount and ``write`` on the destination
+        mount, returning one ``INFO`` ``cross_mount`` record per mount pair; directory copies and keyed copies across
+        mounts stay ``cross_mount``. ``request_key`` makes an in-mount call safe to resend where the storage keeps
+        answers.
         """
         wrong = self._gate_params(
             "copy",
@@ -1711,14 +1723,27 @@ class AsyncVirtualFileSystem(Kernel):
             dest=dest,
             copies=copies,
             replace=replace,
+            if_vid=if_vid,
             if_vids=if_vids,
+            if_dest_vid=if_dest_vid,
+            if_dest_vids=if_dest_vids,
             request_key=request_key,
             authority=authority,
         )
         if wrong is not None:
             return refused("copy", wrong)
+        src_required = single_or_batch(src, if_vid, if_vids)
+        dest_required = single_or_batch(dest, if_dest_vid, if_dest_vids)
         return await self._route_pairs(
-            "copy", src, dest, copies, replace=replace, required=if_vids, request_key=request_key, authority=authority
+            "copy",
+            src,
+            dest,
+            copies,
+            replace=replace,
+            src_required=src_required,
+            dest_required=dest_required,
+            request_key=request_key,
+            authority=authority,
         )
 
     async def chmod(
@@ -2773,8 +2798,8 @@ class AsyncVirtualFileSystem(Kernel):
         batch: Sequence[TwoPathOperation | tuple[str, str]] | None,
         *,
         replace: bool = False,
-        required: Mapping[str, VidOrAbsent] | None = None,
-        source_only: bool = False,
+        src_required: Mapping[str, VidOrAbsent] | None = None,
+        dest_required: Mapping[str, VidOrAbsent] | None = None,
         request_key: str | None = None,
         authority: Authority | None,
     ) -> Rows[Change]:
@@ -2784,7 +2809,7 @@ class AsyncVirtualFileSystem(Kernel):
             return refused(op, operations)
         if not self._mounts:
             return refused(op, _closed())
-        if not operations and not required:
+        if not operations and not src_required and not dest_required:
             return Rows[Change](ops=(op,))
 
         plan = plan_two_path(
@@ -2801,15 +2826,26 @@ class AsyncVirtualFileSystem(Kernel):
         if isinstance(plan, ResultError):
             return refused(op, plan)
 
-        in_mounts = {mount.path: mount for mount, _ in plan.in_groups.values()}
-        vid_mounts = {**in_mounts, **{grp.dest_mount.path: grp.dest_mount for grp in plan.cross_groups.values()}}
+        batch_name = "moves" if op == "move" else "copies"
         sources = {k: Site(*v) for k, v in plan.sources.items()}
         dests = {k: Site(*v) for k, v in plan.dests.items()}
-        keyed = routed_pair_vids(
-            required or {}, sources, dests, vid_mounts, op=op, replace=replace, source_only=source_only
+        src_keyed = required_by_mount(src_required or {}, sources, noun=f"a source in {batch_name}", param="if_vids")
+        if isinstance(src_keyed, ResultError):
+            return refused(op, src_keyed)
+        dest_keyed = required_by_mount(
+            dest_required or {}, dests, noun=f"a destination in {batch_name}", param="if_dest_vids"
         )
-        if isinstance(keyed, ResultError):
-            return refused(op, keyed)
+        if isinstance(dest_keyed, ResultError):
+            return refused(op, dest_keyed)
+
+        in_mounts = {mount.path: mount for mount, _ in plan.in_groups.values()}
+        vid_mounts = {
+            **in_mounts,
+            **{grp.src_mount.path: grp.src_mount for grp in plan.cross_groups.values()},
+            **{grp.dest_mount.path: grp.dest_mount for grp in plan.cross_groups.values()},
+        }
+        if (unissued := vids_unissued(src_keyed, vid_mounts) or vids_unissued(dest_keyed, vid_mounts)) is not None:
+            return refused(op, unissued)
         if request_key is not None and (unkept := replay_refusal(in_mounts.values())) is not None:
             return refused(op, unkept)
         if replace and (no_replace := transfer_replace_refusal(in_mounts.values())) is not None:
@@ -2817,10 +2853,10 @@ class AsyncVirtualFileSystem(Kernel):
 
         dispatches: list[Coroutine[Any, Any, Rows[Change]]] = []
         for mount, group in plan.in_groups.values():
-            mount_vids = keyed.get(mount.path)
-            if mount_vids and op == "copy":
-                group_dests = {p.dest for p in group}
-                mount_vids = {k: v for k, v in mount_vids.items() if k in group_dests}
+            group_srcs = {p.src for p in group}
+            group_dests = {p.dest for p in group}
+            mount_src_vids = {k: v for k, v in src_keyed.get(mount.path, {}).items() if k in group_srcs}
+            mount_dest_vids = {k: v for k, v in dest_keyed.get(mount.path, {}).items() if k in group_dests}
             dispatches.append(
                 self._dispatch_entry(
                     mount,
@@ -2829,7 +2865,8 @@ class AsyncVirtualFileSystem(Kernel):
                     operations=group,
                     authority=authority,
                     **({"replace": True} if replace else {}),
-                    **({"if_vids": mount_vids} if mount_vids else {}),
+                    **({"if_vids": mount_src_vids} if mount_src_vids else {}),
+                    **({"if_dest_vids": mount_dest_vids} if mount_dest_vids else {}),
                     **({"request_key": request_key} if request_key is not None else {}),
                 )
             )
@@ -2839,7 +2876,8 @@ class AsyncVirtualFileSystem(Kernel):
                     list(plan.cross_groups.values()),
                     self._dispatch_entry,
                     replace=replace,
-                    keyed=keyed,
+                    src_keyed=src_keyed,
+                    dest_keyed=dest_keyed,
                     authority=authority,
                 )
             )

@@ -31,6 +31,7 @@ import hashlib
 import json
 import math
 import zlib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from types import UnionType
@@ -72,7 +73,7 @@ from vfs.storage.replace import EditOperation
 from vfs.storage.request_keys import request_key_violation
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Sequence
 
     from sqlalchemy.engine import CursorResult
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -564,7 +565,7 @@ def _canonical(value: object) -> object:
         return [plain(value.src), plain(value.dest)]
     if isinstance(value, (list, tuple)):
         return [_canonical(item) for item in value]
-    if isinstance(value, dict):
+    if isinstance(value, Mapping):
         return {plain(str(key)): _canonical(item) for key, item in value.items()} or None
     msg = f"a keyed call's argument has no canonical form: {type(value).__name__}"
     raise TypeError(msg)

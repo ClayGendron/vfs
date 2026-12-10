@@ -337,7 +337,7 @@ def test_session_verbs_take_no_identity_argument(op: Op) -> None:
     # so the two surfaces cannot drift apart silently.
     fs_params = dict(inspect.signature(getattr(AsyncVirtualFileSystem, op)).parameters)
     session_params = dict(inspect.signature(getattr(AsyncSession, op)).parameters)
-    withheld = {"authority", "if_vid", "if_vids"}
+    withheld = {"authority", "if_vid", "if_vids", "if_dest_vid", "if_dest_vids"}
     assert withheld.isdisjoint(session_params)
     fs_params = {name: param for name, param in fs_params.items() if name not in withheld}
     assert [(n, p.kind, p.default) for n, p in fs_params.items()] == [

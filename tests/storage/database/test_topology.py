@@ -848,7 +848,7 @@ class TestReplacingTransfers:
         )
         with installed("transfer:post-collect", bump_b):
             stale_cp = await storage.copy(
-                operations=_pair("/a.txt", "/b.txt"), replace=True, if_vids={Path("/b.txt"): b_vid}
+                operations=_pair("/a.txt", "/b.txt"), replace=True, if_dest_vids={Path("/b.txt"): b_vid}
             )
         assert stale_cp.success is False and [(e.kind, e.path) for e in stale_cp.errors] == [
             (ErrorKind.conflict, "/b.txt")
@@ -879,7 +879,7 @@ class TestReplacingTransfers:
         )
         with installed("transfer:post-collect", land_free):
             occ = await storage.copy(
-                operations=_pair("/a.txt", "/free.txt"), replace=True, if_vids={Path("/free.txt"): ABSENT}
+                operations=_pair("/a.txt", "/free.txt"), replace=True, if_dest_vids={Path("/free.txt"): ABSENT}
             )
         assert occ.success is False and [(e.kind, e.path) for e in occ.errors] == [(ErrorKind.exists, "/free.txt")]
         assert occ.errors[0].data is not None and "vid" in occ.errors[0].data
@@ -1008,10 +1008,10 @@ class TestReplacingTransfers:
         assert offload_calls >= 2
         await storage.close()
 
-    async def test_spec08_regression_corners_copy_ignores_src_key_and_add_caller_absent_nondisclosure(
+    async def test_replacing_transfer_regression_corners_src_check_and_add_caller_absent_nondisclosure(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Direct storage.copy ignores src key; add-only caller with ABSENT over bob's file gets permission_denied."""
+        """Direct storage.copy checks src if_vids and dest if_dest_vids; add-only ABSENT avoids occupant leaks."""
         bob = Authority.of(Principal("bob"))
         ann = Authority.of(Principal("ann"))
         storage = InMemoryStorage()
@@ -1022,14 +1022,26 @@ class TestReplacingTransfers:
         assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
         assert (await storage.grant(path=Path("/"), principal="ann", level="add", authority=SYSTEM)).success
         assert (await storage.grant(path=Path("/"), principal="bob", level="add", authority=SYSTEM)).success
+        src_vid = (await storage.stat(path=Path("/src.txt"), authority=SYSTEM)).rows[0].vid
         occ_vid = (await storage.stat(path=Path("/occ.txt"), authority=SYSTEM)).rows[0].vid
-        assert occ_vid is not None
+        assert src_vid is not None and occ_vid is not None
 
-        # 1. Direct storage.copy ignores a stale src key and checks only dest key.
+        # 1. Direct storage.copy checks src if_vids and dest if_dest_vids independently.
+        stale_src = await storage.copy(
+            operations=_pair("/src.txt", "/occ.txt"),
+            replace=True,
+            if_vids={Path("/src.txt"): cast("Any", "0" * 20)},
+            if_dest_vids={Path("/occ.txt"): occ_vid},
+            authority=SYSTEM,
+        )
+        assert stale_src.success is False and [(e.kind, e.path) for e in stale_src.errors] == [
+            (ErrorKind.conflict, "/src.txt")
+        ]
         cp = await storage.copy(
             operations=_pair("/src.txt", "/occ.txt"),
             replace=True,
-            if_vids={Path("/src.txt"): cast("Any", "0" * 20), Path("/occ.txt"): occ_vid},
+            if_vids={Path("/src.txt"): src_vid},
+            if_dest_vids={Path("/occ.txt"): occ_vid},
             authority=SYSTEM,
         )
         assert cp.success is True
@@ -1038,7 +1050,7 @@ class TestReplacingTransfers:
         denied = await storage.copy(
             operations=_pair("/src.txt", "/occ.txt"),
             replace=True,
-            if_vids={Path("/occ.txt"): ABSENT},
+            if_dest_vids={Path("/occ.txt"): ABSENT},
             authority=ann,
         )
         assert denied.success is False and denied.errors[0].kind is ErrorKind.permission_denied
@@ -1052,7 +1064,7 @@ class TestReplacingTransfers:
         unh = await storage.copy(
             operations=_pair("/src.txt", "/unh.txt"),
             replace=True,
-            if_vids={Path("/unh.txt"): ABSENT},
+            if_dest_vids={Path("/unh.txt"): ABSENT},
             authority=SYSTEM,
         )
         assert unh.success is False and unh.errors[0].kind is ErrorKind.exists
@@ -1090,9 +1102,106 @@ class TestReplacingTransfers:
             raced = await storage.copy(
                 operations=_pair("/src.txt", "/race.txt"),
                 replace=True,
-                if_vids={Path("/race.txt"): ABSENT},
+                if_dest_vids={Path("/race.txt"): ABSENT},
                 authority=ann,
             )
         assert raced.success is False and raced.errors[0].kind is ErrorKind.permission_denied
         assert rival_created is True
+        await storage.close()
+
+    async def test_named_source_and_dest_preconditions_on_move_and_copy(self) -> None:
+        """if_vids always guards sources; if_dest_vids always guards destinations under replace=True."""
+        alice = Authority.of(Principal("alice"))
+        bob = Authority.of(Principal("bob"))
+        storage = InMemoryStorage()
+        for path, body in (("/a.txt", "a"), ("/b.txt", "b"), ("/c.txt", "c")):
+            assert (await storage.write(entries=[Entry(path=Path(path), content=body)], authority=SYSTEM)).success
+        a_vid = vid_in(await storage.stat(path=Path("/a.txt")))
+        b_vid = vid_in(await storage.stat(path=Path("/b.txt")))
+        c_vid = vid_in(await storage.stat(path=Path("/c.txt")))
+        wrong = cast("Any", "0" * 20)
+
+        # 1. Direct storage refuses if_dest_vids (including {}) when replace=False.
+        for op in (storage.move, storage.copy):
+            for dest_vids in ({}, {Path("/b.txt"): b_vid}):
+                bad = await op(operations=_pair("/a.txt", "/b.txt"), replace=False, if_dest_vids=dest_vids)
+                assert bad.success is False and bad.errors[0].kind is ErrorKind.invalid
+
+        # 2. Source if_vids on copy (both plain and replace=True): stale -> conflict, ABSENT -> conflict, match -> ok.
+        stale_cp = await storage.copy(operations=_pair("/a.txt", "/free.txt"), if_vids={Path("/a.txt"): wrong})
+        assert stale_cp.success is False and [(e.kind, e.path) for e in stale_cp.errors] == [
+            (ErrorKind.conflict, "/a.txt")
+        ]
+        assert stale_cp.errors[0].retryable is False and stale_cp.errors[0].data == {"version": 1, "vid": a_vid}
+        abs_cp = await storage.copy(operations=_pair("/a.txt", "/free.txt"), if_vids={Path("/a.txt"): ABSENT})
+        assert abs_cp.success is False and [(e.kind, e.path) for e in abs_cp.errors] == [(ErrorKind.conflict, "/a.txt")]
+        # Duplicate source in copy batch reports one stale_vid conflict per stale source.
+        dup_cp = await storage.copy(
+            operations=[ResolvedPair(Path("/a.txt"), Path("/x1.txt")), ResolvedPair(Path("/a.txt"), Path("/x2.txt"))],
+            if_vids={Path("/a.txt"): wrong},
+        )
+        assert dup_cp.success is False and [(e.kind, e.path) for e in dup_cp.errors] == [(ErrorKind.conflict, "/a.txt")]
+
+        # 3. Combined source if_vids + destination if_dest_vids on replacing copy.
+        ok_cp = await storage.copy(
+            operations=_pair("/a.txt", "/b.txt"),
+            replace=True,
+            if_vids={Path("/a.txt"): a_vid},
+            if_dest_vids={Path("/b.txt"): b_vid},
+        )
+        assert ok_cp.success is True and ok_cp.one().status == "updated"
+        b_vid2 = vid_in(await storage.stat(path=Path("/b.txt")))
+
+        # 4. Self-copy with replace=True enforces needs.replaced and checks if_dest_vids without KeyError.
+        assert (await storage.write(entries=[Entry(path=Path("/owned.txt"), content="o")], authority=bob)).success
+        assert (await storage.set_posture(path=Path("/owned.txt"), posture="read", authority=SYSTEM)).success
+        owned_vid = vid_in(await storage.stat(path=Path("/owned.txt")))
+        denied_self = await storage.copy(
+            operations=_pair("/owned.txt", "/owned.txt"),
+            replace=True,
+            if_dest_vids={Path("/owned.txt"): ABSENT},
+            authority=alice,
+        )
+        assert denied_self.success is False and denied_self.errors[0].kind is ErrorKind.permission_denied
+        # Owner (bob) gets exists on if_dest_vids=ABSENT, conflict on wrong, unchanged on match.
+        abs_self = await storage.copy(
+            operations=_pair("/owned.txt", "/owned.txt"),
+            replace=True,
+            if_dest_vids={Path("/owned.txt"): ABSENT},
+            authority=bob,
+        )
+        assert abs_self.success is False and abs_self.errors[0].kind is ErrorKind.exists
+        stale_self = await storage.copy(
+            operations=_pair("/owned.txt", "/owned.txt"),
+            replace=True,
+            if_dest_vids={Path("/owned.txt"): wrong},
+            authority=bob,
+        )
+        assert stale_self.success is False and stale_self.errors[0].kind is ErrorKind.conflict
+        ok_self = await storage.copy(
+            operations=_pair("/owned.txt", "/owned.txt"),
+            replace=True,
+            if_vids={Path("/owned.txt"): owned_vid},
+            if_dest_vids={Path("/owned.txt"): owned_vid},
+            authority=bob,
+        )
+        assert ok_self.success is True and ok_self.one().status == "unchanged"
+
+        # 5. Chained batch: [("/a", "/b"), ("/b", "/c")] with if_vids={"/b": b_vid2} refuses invalid (no synthetic vid).
+        mutated_chain = await storage.move(
+            operations=[ResolvedPair(Path("/a.txt"), Path("/b.txt")), ResolvedPair(Path("/b.txt"), Path("/c.txt"))],
+            replace=True,
+            if_vids={Path("/a.txt"): a_vid, Path("/b.txt"): b_vid2},
+            if_dest_vids={Path("/b.txt"): b_vid2, Path("/c.txt"): c_vid},
+        )
+        assert mutated_chain.success is False and mutated_chain.errors[0].kind is ErrorKind.invalid
+
+        # Valid shift chain [("/b", "/c"), ("/a", "/b")] with both roles succeeds cleanly.
+        valid_chain = await storage.move(
+            operations=[ResolvedPair(Path("/b.txt"), Path("/c.txt")), ResolvedPair(Path("/a.txt"), Path("/b.txt"))],
+            replace=True,
+            if_vids={Path("/b.txt"): b_vid2, Path("/a.txt"): a_vid},
+            if_dest_vids={Path("/c.txt"): c_vid, Path("/b.txt"): ABSENT},
+        )
+        assert valid_chain.success is True
         await storage.close()

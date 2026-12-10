@@ -336,62 +336,79 @@ async def test_move_and_copy_destination_if_vids_routing_and_refusals() -> None:
     no_vid = RecorderStorage(vid=False, transfer_replace="undoable")
     await root.add_mount(child, "/m")
     await root.add_mount(no_vid, "/p")
-    # 1. Replacing move routes both src and dest keys localized to /m.
+    # 1. Replacing move and copy route if_vids (sources) and if_dest_vids (destinations) separately localized to /m.
     mv_ok = await root.move(
-        moves=[("/m/a.txt", "/m/b.txt")], replace=True, if_vids={"/m/a.txt": VID, "/m/b.txt": OTHER_VID}
+        moves=[("/m/a.txt", "/m/b.txt")],
+        replace=True,
+        if_vids={"/m/a.txt": VID},
+        if_dest_vids={"/m/b.txt": OTHER_VID},
     )
     assert mv_ok.success is True
-    assert child.calls[-1][1]["if_vids"] == {Path("/a.txt"): VID, Path("/b.txt"): OTHER_VID}
-    # 2. Replacing copy routes dest key localized to /m, omits if_vids when None.
-    cp_ok = await root.copy(copies=[("/m/a.txt", "/m/b.txt")], replace=True, if_vids={"/m/b.txt": VID})
-    assert cp_ok.success is True
-    assert child.calls[-1][1]["if_vids"] == {Path("/b.txt"): VID}
-    cp_none = await root.copy(copies=[("/m/a.txt", "/m/b.txt")], replace=True)
-    assert cp_none.success is True and "if_vids" not in child.calls[-1][1]
-    # 3. Single-form self-move with replace=True and if_vid= passes source-only routing; plain batch self-move too.
-    assert (await root.move("/m/a.txt", "/m/a.txt", replace=True, if_vid=VID)).success is True
     assert child.calls[-1][1]["if_vids"] == {Path("/a.txt"): VID}
-    assert (await root.move(moves=[("/m/a.txt", "/m/a.txt")], if_vids={"/m/a.txt": VID})).success is True
-    child.calls.clear()
-    # 4. Move dest key without replace=True -> invalid ("a source in moves"), 0 calls.
-    bad_plain = await root.move(moves=[("/m/a.txt", "/m/b.txt")], if_vids={"/m/b.txt": VID})
-    assert bad_plain.errors[0].kind is ErrorKind.invalid
-    assert bad_plain.errors[0].message.endswith("each key of if_vids must be the path of a source in moves")
-    # 5. Unknown key on replacing move / replacing copy -> exact noun.
-    bad_mv = await root.move(moves=[("/m/a.txt", "/m/b.txt")], replace=True, if_vids={"/m/z.txt": VID})
-    assert bad_mv.errors[0].message.endswith("each key of if_vids must be the path of a source or destination in moves")
-    bad_cp = await root.copy(copies=[("/m/a.txt", "/m/b.txt")], replace=True, if_vids={"/m/a.txt": VID})
-    assert bad_cp.errors[0].message.endswith("each key of if_vids must be the path of a destination in copies")
-    # 6. Overlap ambiguity in self-pairs and chained pairs for both move and copy -> invalid.
-    overlap_msg = "if_vids names a path that is both a source and a destination"
-    for bad_call in (
-        root.move(moves=[("/m/a.txt", "/m/a.txt")], replace=True, if_vids={"/m/a.txt": VID}),
-        root.move(moves=[("/m/a.txt", "/m/b.txt"), ("/m/b.txt", "/m/c.txt")], replace=True, if_vids={"/m/b.txt": VID}),
-        root.copy(copies=[("/m/a.txt", "/m/a.txt")], replace=True, if_vids={"/m/a.txt": VID}),
-        root.copy(copies=[("/m/a.txt", "/m/b.txt"), ("/m/b.txt", "/m/c.txt")], replace=True, if_vids={"/m/b.txt": VID}),
-    ):
-        res = await bad_call
-        assert res.success is False and res.errors[0].kind is ErrorKind.invalid
-        assert res.errors[0].message.endswith(overlap_msg)
-    # 7. Duplicate normalized key -> invalid ("if_vids names one path twice").
-    dup = await root.copy(
-        copies=[("/m/a.txt", "/m/b.txt")], replace=True, if_vids={"/m/b.txt": VID, "/m//b.txt": OTHER_VID}
+    assert child.calls[-1][1]["if_dest_vids"] == {Path("/b.txt"): OTHER_VID}
+    cp_ok = await root.copy(
+        copies=[("/m/a.txt", "/m/b.txt")],
+        replace=True,
+        if_vids={"/m/a.txt": VID},
+        if_dest_vids={"/m/b.txt": OTHER_VID},
     )
-    assert dup.success is False and dup.errors[0].message.endswith("if_vids names one path twice")
-    # 8. Empty batch with non-empty if_vids on copy -> invalid.
-    empty_cp = await root.copy(copies=[], replace=True, if_vids={"/m/b.txt": VID})
+    assert cp_ok.success is True
+    assert child.calls[-1][1]["if_vids"] == {Path("/a.txt"): VID}
+    assert child.calls[-1][1]["if_dest_vids"] == {Path("/b.txt"): OTHER_VID}
+    # Single forms also accept both if_vid and if_dest_vid and omit empty kwargs.
+    cp_single = await root.copy("/m/a.txt", "/m/b.txt", replace=True, if_vid=VID, if_dest_vid=OTHER_VID)
+    assert cp_single.success is True
+    assert child.calls[-1][1]["if_vids"] == {Path("/a.txt"): VID}
+    assert child.calls[-1][1]["if_dest_vids"] == {Path("/b.txt"): OTHER_VID}
+    cp_none = await root.copy(copies=[("/m/a.txt", "/m/b.txt")], replace=True)
+    assert cp_none.success is True and "if_vids" not in child.calls[-1][1] and "if_dest_vids" not in child.calls[-1][1]
+    # 2. Overlapping source/destination paths (self-pairs and chains) are unambiguous with role-named maps.
+    for ok_call in (
+        root.move("/m/a.txt", "/m/a.txt", replace=True, if_vid=VID, if_dest_vid=OTHER_VID),
+        root.move(
+            moves=[("/m/a.txt", "/m/b.txt"), ("/m/b.txt", "/m/c.txt")],
+            replace=True,
+            if_vids={"/m/b.txt": VID},
+            if_dest_vids={"/m/b.txt": OTHER_VID},
+        ),
+        root.copy(
+            copies=[("/m/a.txt", "/m/b.txt"), ("/m/b.txt", "/m/c.txt")],
+            replace=True,
+            if_vids={"/m/b.txt": VID},
+            if_dest_vids={"/m/b.txt": OTHER_VID},
+        ),
+    ):
+        assert (await ok_call).success is True
+    child.calls.clear()
+    # 3. Unknown source/destination keys name the exact parameter and noun, 0 calls.
+    bad_src_mv = await root.move(moves=[("/m/a.txt", "/m/b.txt")], replace=True, if_vids={"/m/b.txt": VID})
+    assert bad_src_mv.errors[0].kind is ErrorKind.invalid
+    assert bad_src_mv.errors[0].message.endswith("each key of if_vids must be the path of a source in moves")
+    bad_dst_mv = await root.move(moves=[("/m/a.txt", "/m/b.txt")], replace=True, if_dest_vids={"/m/a.txt": VID})
+    assert bad_dst_mv.errors[0].message.endswith("each key of if_dest_vids must be the path of a destination in moves")
+    bad_src_cp = await root.copy(copies=[("/m/a.txt", "/m/b.txt")], replace=True, if_vids={"/m/b.txt": VID})
+    assert bad_src_cp.errors[0].message.endswith("each key of if_vids must be the path of a source in copies")
+    bad_dst_cp = await root.copy(copies=[("/m/a.txt", "/m/b.txt")], replace=True, if_dest_vids={"/m/a.txt": VID})
+    assert bad_dst_cp.errors[0].message.endswith("each key of if_dest_vids must be the path of a destination in copies")
+    # 4. Duplicate normalized key -> invalid naming the exact parameter.
+    dup = await root.copy(
+        copies=[("/m/a.txt", "/m/b.txt")], replace=True, if_dest_vids={"/m/b.txt": VID, "/m//b.txt": OTHER_VID}
+    )
+    assert dup.success is False and dup.errors[0].message.endswith("if_dest_vids names one path twice")
+    # 5. Empty batch with non-empty if_vids or if_dest_vids -> invalid.
+    empty_cp = await root.copy(copies=[], replace=True, if_dest_vids={"/m/b.txt": VID})
     assert empty_cp.success is False and empty_cp.errors[0].kind is ErrorKind.invalid
     assert child.calls == []
-    # 9. Mount without vid trait -> unsupported at mount path, 0 calls; partial keying of vid mount only succeeds.
-    no_vid_res = await root.copy(copies=[("/p/a.txt", "/p/b.txt")], replace=True, if_vids={"/p/b.txt": VID})
+    # 6. Mount without vid trait -> unsupported at mount path, 0 calls; partial keying of vid mount only succeeds.
+    no_vid_res = await root.copy(copies=[("/p/a.txt", "/p/b.txt")], replace=True, if_dest_vids={"/p/b.txt": VID})
     assert [(e.kind, e.path) for e in no_vid_res.errors] == [(ErrorKind.unsupported, "/p")]
     assert no_vid.calls == []
     partial = await root.copy(
-        copies=[("/m/a.txt", "/m/b.txt"), ("/p/a.txt", "/p/b.txt")], replace=True, if_vids={"/m/b.txt": VID}
+        copies=[("/m/a.txt", "/m/b.txt"), ("/p/a.txt", "/p/b.txt")], replace=True, if_dest_vids={"/m/b.txt": VID}
     )
     assert partial.success is True
-    assert child.calls[-1][1]["if_vids"] == {Path("/b.txt"): VID}
-    assert "if_vids" not in no_vid.calls[-1][1]
+    assert child.calls[-1][1]["if_dest_vids"] == {Path("/b.txt"): VID}
+    assert "if_dest_vids" not in no_vid.calls[-1][1]
 
 
 # ----------------------------------------------------------------------
@@ -1504,6 +1521,7 @@ SINGLE: dict[str, Callable[..., Awaitable[Rows[Change]]]] = {
     "edit": lambda root, path, **kw: root.edit(path, old="a", new="b", **kw),
     "delete": lambda root, path, **kw: root.delete(path, **kw),
     "move": lambda root, path, **kw: root.move(path, path + ".moved", **kw),
+    "copy": lambda root, path, **kw: root.copy(path, path + ".copied", **kw),
     "restore": lambda root, path, **kw: root.restore(path, **kw),
 }
 BATCH: dict[str, Callable[..., Awaitable[Rows[Change]]]] = {
@@ -1511,6 +1529,7 @@ BATCH: dict[str, Callable[..., Awaitable[Rows[Change]]]] = {
     "edit": lambda root, paths, **kw: root.edit(paths=paths, edits=[EditOperation("a", "b")], **kw),
     "delete": lambda root, paths, **kw: root.delete(paths=paths, **kw),
     "move": lambda root, paths, **kw: root.move(moves=[(p, p + ".moved") for p in paths], **kw),
+    "copy": lambda root, paths, **kw: root.copy(copies=[(p, p + ".copied") for p in paths], **kw),
     "restore": lambda root, paths, **kw: root.restore(paths=paths, **kw),
 }
 NOUNS = {
@@ -1518,6 +1537,7 @@ NOUNS = {
     "edit": "one of paths",
     "delete": "one of paths",
     "move": "a source in moves",
+    "copy": "a source in copies",
     "restore": "one of paths",
 }
 

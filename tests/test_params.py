@@ -200,14 +200,26 @@ def test_violation_messages_name_the_parameter() -> None:
         ("delete", {"path": "/f"}, {"paths": []}),
         ("restore", {"path": "/f"}, {"paths": []}),
         ("move", {"src": "/f", "dest": "/g"}, {"moves": []}),
+        ("copy", {"src": "/f", "dest": "/g"}, {"copies": []}),
     ):
-        noun = "src and dest" if op == "move" else "path"
-        forms = f"{op} takes if_vid with {noun}, and if_vids with {'moves' if op == 'move' else 'paths'}"
+        noun = "src and dest" if op in ("move", "copy") else "path"
+        batch_name = "moves" if op == "move" else "copies" if op == "copy" else "paths"
+        forms = f"{op} takes if_vid with {noun}, and if_vids with {batch_name}"
         assert param_violation(op, {**single, "if_vid": vid}) is None
         assert param_violation(op, {**batch, "if_vids": {"/f": ABSENT}}) is None
         assert param_violation(op, {**batch, "if_vid": vid}) == forms
         assert param_violation(op, {**single, "if_vids": {"/f": vid}}) == forms
         assert param_violation(op, {**single, "if_vid": 3}) == f"{op} if_vid must be a vid, {must}, got int"
+        if op in ("move", "copy"):
+            dest_forms = f"{op} takes if_dest_vid with src and dest, and if_dest_vids with {batch_name}"
+            assert param_violation(op, {**single, "replace": True, "if_dest_vid": vid}) is None
+            assert param_violation(op, {**batch, "replace": True, "if_dest_vids": {"/g": ABSENT}}) is None
+            assert param_violation(op, {**batch, "replace": True, "if_dest_vid": vid}) == dest_forms
+            assert param_violation(op, {**single, "replace": True, "if_dest_vids": {"/g": vid}}) == dest_forms
+            assert (
+                param_violation(op, {**single, "replace": True, "if_dest_vid": 3})
+                == f"{op} if_dest_vid must be a vid, {must}, got int"
+            )
     assert param_violation("write", {"path": "/f", "content": "x", "append": True, "if_vid": ABSENT}) == (
         "write takes append or if_absent, not both: an append to an absent path already creates it"
     )
@@ -315,13 +327,17 @@ GARBAGE = [
     ("move-both-forms", lambda fs: fs.move(src="/a", dest="/b", moves=[])),
     ("move-truthy-replace", lambda fs: fs.move(src="/a", dest="/b", replace="yes")),
     ("move-null-replace", lambda fs: fs.move(src="/a", dest="/b", replace=None)),
+    ("move-dest-vid-without-replace", lambda fs: fs.move(src="/a", dest="/b", if_dest_vid="0" * 20)),
+    ("move-dest-vids-without-replace", lambda fs: fs.move(moves=[("/a", "/b")], if_dest_vids={"/b": "0" * 20})),
+    ("move-empty-dest-vids-without-replace", lambda fs: fs.move(moves=[("/a", "/b")], if_dest_vids={})),
     ("copy-missing-src", lambda fs: fs.copy(dest="/b")),
     ("copy-truthy-replace", lambda fs: fs.copy(src="/a", dest="/b", replace=1)),
     ("copy-null-replace", lambda fs: fs.copy(src="/a", dest="/b", replace=None)),
-    ("copy-vids-with-src-dest", lambda fs: fs.copy(src="/a", dest="/b", replace=True, if_vids={"/b": "0" * 20})),
-    ("copy-vids-without-replace", lambda fs: fs.copy(copies=[("/a", "/b")], if_vids={"/b": "0" * 20})),
-    ("copy-empty-vids-without-replace", lambda fs: fs.copy(copies=[("/a", "/b")], if_vids={})),
-    ("copy-vids-not-a-vid", lambda fs: fs.copy(copies=[("/a", "/b")], replace=True, if_vids={"/b": 1})),
+    ("copy-vids-with-src-dest", lambda fs: fs.copy(src="/a", dest="/b", replace=True, if_vids={"/a": "0" * 20})),
+    ("copy-dest-vid-without-replace", lambda fs: fs.copy(src="/a", dest="/b", if_dest_vid="0" * 20)),
+    ("copy-dest-vids-without-replace", lambda fs: fs.copy(copies=[("/a", "/b")], if_dest_vids={"/b": "0" * 20})),
+    ("copy-empty-dest-vids-without-replace", lambda fs: fs.copy(copies=[("/a", "/b")], if_dest_vids={})),
+    ("copy-dest-vids-not-a-vid", lambda fs: fs.copy(copies=[("/a", "/b")], replace=True, if_dest_vids={"/b": 1})),
     ("glob-non-str-pattern", lambda fs: fs.glob(123)),
     ("glob-str-paths", lambda fs: fs.glob("*", paths="/m")),
     ("glob-non-str-path-item", lambda fs: fs.glob("*", paths=("/m", 1))),
@@ -562,18 +578,28 @@ async def test_read_version_param_validation() -> None:
     assert fs.calls == []
 
 
-def test_copy_if_vids_param_rules() -> None:
+def test_transfer_if_dest_vids_param_rules() -> None:
     vid = "0" * 20
-    no_replace = "copy takes if_vids only with replace=True: a copy without it lands only on a free path"
-    assert param_violation("copy", {"src": "/a", "dest": "/b", "replace": True, "if_vids": {"/b": vid}}) == (
-        "copy takes if_vids with copies"
-    )
-    assert param_violation("copy", {"src": "/a", "dest": "/b", "if_vids": {"/b": vid}}) == (
-        "copy takes if_vids with copies"
-    )
-    assert param_violation("copy", {"copies": [], "if_vids": {"/b": vid}}) == no_replace
-    assert param_violation("copy", {"copies": [], "if_vids": {}}) == no_replace
-    assert param_violation("copy", {"copies": [], "replace": False, "if_vids": {}}) == no_replace
-    assert param_violation("copy", {"copies": [], "replace": False, "if_vids": None}) is None
-    assert param_violation("copy", {"copies": [], "replace": True, "if_vids": {"/b": vid}}) is None
-    assert param_violation("copy", {"copies": [], "replace": True, "if_vids": {}}) is None
+    for op, batch in (("move", "moves"), ("copy", "copies")):
+        no_replace_single = (
+            f"{op} takes if_dest_vid only with replace=True: a {op} without it lands only on a free path"
+        )
+        no_replace_batch = (
+            f"{op} takes if_dest_vids only with replace=True: a {op} without it lands only on a free path"
+        )
+        form = f"{op} takes if_dest_vid with src and dest, and if_dest_vids with {batch}"
+        assert param_violation(op, {"src": "/a", "dest": "/b", "replace": True, "if_dest_vids": {"/b": vid}}) == form
+        assert param_violation(op, {"src": "/a", "dest": "/b", "if_dest_vids": {"/b": vid}}) == form
+        assert param_violation(op, {batch: [], "replace": True, "if_dest_vid": vid}) == form
+        assert param_violation(op, {"src": "/a", "dest": "/b", "if_dest_vid": vid}) == no_replace_single
+        assert param_violation(op, {batch: [], "if_dest_vids": {"/b": vid}}) == no_replace_batch
+        assert param_violation(op, {batch: [], "if_dest_vids": {}}) == no_replace_batch
+        assert param_violation(op, {batch: [], "replace": False, "if_dest_vids": {}}) == no_replace_batch
+        assert param_violation(op, {batch: [], "replace": False, "if_dest_vids": None}) is None
+        assert param_violation(op, {batch: [], "replace": True, "if_dest_vids": {"/b": vid}}) is None
+        assert param_violation(op, {batch: [], "replace": True, "if_dest_vids": {}}) is None
+        assert param_violation(op, {"src": "/a", "dest": "/b", "replace": True, "if_dest_vid": vid}) is None
+        # Source if_vid / if_vids is allowed with and without replace=True on both move and copy.
+        assert param_violation(op, {"src": "/a", "dest": "/b", "if_vid": vid}) is None
+        assert param_violation(op, {batch: [], "if_vids": {"/a": vid}}) is None
+        assert param_violation(op, {batch: [], "replace": True, "if_vids": {"/a": vid}}) is None
