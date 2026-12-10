@@ -47,7 +47,7 @@ if TYPE_CHECKING:
 Status = Literal["created", "updated", "unchanged"]
 # Which execution pass writes a staged row's material columns. Distinct
 # vocabulary from Status, which reports what a finished op did.
-PersistenceState = Literal["insert", "update", "absorb", "adopt"]
+PersistenceState = Literal["insert", "update", "adopt"]
 
 
 @dataclass
@@ -81,7 +81,7 @@ class StagedEntry:
     base_verified: bool = False  # True when edit/append already verified the pre-image against base_content_hash
     base_content: str | None = None  # the replaced text body, when the snapshot joined it; the mint keeps it unread
     base_data: bytes | None = None  # the replaced bytes body, when the snapshot joined it; its text rides base_content
-    version: int = 1  # "insert" mints 1; "update" stages base + 1; "absorb"/bumped "adopt" learn post-execution
+    version: int = 1  # "insert" mints 1; "update" stages base + 1; bumped "adopt" learns post-execution
     expected: Vid | None = None  # the vid the caller said it replaces; settle refuses any other
     exclusive: bool = False  # the entry only creates: arbitration never lands it on a rival's row
 
@@ -117,16 +117,6 @@ class StagedEntry:
         self.owner_id = owner_id
         if executable is not None:
             self.executable = executable
-
-    def absorb(self, entry_id: str) -> None:
-        """Lose insert arbitration to the rival row *entry_id* and clobber it.
-
-        The row becomes an unguarded update onto the rival's identity; its
-        final version is learned from the post-execution read-back, never
-        staged — there is no base to predict a successor from.
-        """
-        self.persistence = "absorb"
-        self.entry_id = entry_id
 
     def adopt(self, entry_id: str, version: int) -> None:
         """Lose insert arbitration to an equivalent occupant and stand down.
@@ -184,18 +174,6 @@ class WritePlan:
             return staged.kind
         row = self.committed.get(str(path))
         return row["kind"] if row is not None else None
-
-    def material_of(self, path: Path) -> tuple[str, str | None]:
-        """Current kind and content through the staged overlay.
-
-        Lawful only for a present path whose snapshot was fetched with
-        content — a repeat target reads its own staged output.
-        """
-        staged = self.staged.get(path)
-        if staged is not None:
-            return staged.kind, staged.content
-        row = self.committed[str(path)]
-        return row["kind"], row["content"]
 
     def parent_id_of(self, staged: StagedEntry) -> str:
         """The parent row's ``entry_id`` through the staged overlay.

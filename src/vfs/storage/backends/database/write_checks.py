@@ -16,7 +16,7 @@ from sqlalchemy import cast as sql_cast
 from vfs.batching import byte_chunked
 from vfs.models import CONTENT_KINDS, Entry, content_digest, measure_text
 from vfs.models.rows import vid_at
-from vfs.models.versioning import diff_line_count
+from vfs.models.version import line_count
 from vfs.offload import call_offloaded
 from vfs.results import ErrorKind, ResultError, classified, wrong_kind
 from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, chunked
@@ -99,11 +99,13 @@ async def stage_edits(
         executor,
         partial(_verify_and_apply_edits, distinct_rows, eligible, edits, plan.mint),
     )
-    if work.findings:
-        plan.errors.extend(await check.confirm(work.findings))
-    plan.errors.extend(work.decode_errors)
-    plan.errors.extend(work.edit_errors)
-    if plan.errors:
+    if work.findings or work.decode_errors:
+        confirmed = await check.confirm(work.findings) if work.findings else []
+        by_path = {err.path: err for err in (*confirmed, *work.decode_errors) if err.path is not None}
+        plan.errors.extend(by_path[target] for target in distinct_rows if target in by_path)
+        return
+    if work.edit_errors:
+        plan.errors.extend(work.edit_errors)
         return
 
     for target, edited in work.finals.items():
@@ -164,7 +166,7 @@ def _verify_and_apply_edits(
         else:
             text = raw
             size_bytes = len(text.encode())
-        bases[target] = _VerifiedBase(text, size_bytes, diff_line_count(text))
+        bases[target] = _VerifiedBase(text, size_bytes, line_count(text))
 
     if findings or decode_errors:
         return _EditWorkResult(findings, decode_errors, [], {}, {})
@@ -217,7 +219,7 @@ async def verify_append_base(
     assert isinstance(text, str)
     raw = row["content"]
     size_bytes = len(raw) if isinstance(raw, bytes) else len(text.encode())
-    return text, size_bytes, diff_line_count(text)
+    return text, size_bytes, line_count(text)
 
 
 async def append_base_healthy(row: RowMapping, target: Path, mint: VidMint, check: BodyCheck) -> bool:

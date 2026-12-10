@@ -542,7 +542,7 @@ async def _apply(
     fresh = [staged for staged in creates if staged.entry_id in minted]
     await insert_postings(session, tables.segments, [(staged.entry_id, str(staged.path)) for staged in fresh])
     await insert_fs_rows(session, tables.edges, [(plan.parent_id_of(staged), staged.entry_id) for staged in fresh])
-    updates = [s for s in ordered if s.persistence in ("update", "absorb")]
+    updates = [s for s in ordered if s.persistence == "update"]
     if errors := await _update_materials(
         session, tables.entry, profile, parameter_budget, membership_budget, updates, now=now, mint=plan.mint
     ):
@@ -817,88 +817,26 @@ async def _update_materials(
     unverifiable guarded write never proceeds. A guard miss classifies
     per the dialect's declared ``guard_miss`` mode: an honest re-probe
     (``not_found`` vs ``conflict``), or a whole-method redrive, on Postgres
-    and wherever the probe would lie. The absorb arm (arbitration clobbers) increments
-    SQL-side, last-writer-wins between writers the landing admits — but
-    it still proves its address: the update carries the path at probe time (a
-    topology relocation always rewrites the path, so a row moved
-    mid-window misses), and application is verified from
-    RETURNING or a read-back comparing the stored path; a miss raises
-    :class:`StaleSnapshot` and the whole method redrives.
+    and wherever the probe would lie.
 
     Every arm also proves the row is live. A delete rewrites no path and
     bumps no descendant, so a child's row deleted with its parent inside
-    the window would pass a version-and-path guard alone. An update and
-    an absorb require ``deleted_at IS NULL``, a term that binds nothing.
+    the window would pass a version-and-path guard alone.
     """
     if not updates:
         return []
-    unguarded = [s for s in updates if s.persistence == "absorb"]
     dialect = session.get_bind().dialect
     set_based = supports_values_update(profile, dialect)
-    errors: list[ResultError] = []
-    guarded = [s for s in updates if s.persistence == "update"]
-    if guarded and set_based:
-        matched = await _values_update(
-            session, entry, parameter_budget, membership_budget, guarded, now=now, guard=True
-        )
-        missed = [s for s in guarded if s.entry_id not in matched]
-        errors.extend(await _classify_guard_misses(session, entry, profile, membership_budget, missed, mint))
-    elif guarded and dialect.supports_sane_multi_rowcount:
-        errors.extend(
-            await _guarded_by_aggregate(session, entry, profile, membership_budget, guarded, now=now, mint=mint)
-        )
-    elif guarded and dialect.supports_sane_rowcount:
-        errors.extend(
-            await _guarded_by_rowcount(session, entry, profile, membership_budget, guarded, now=now, mint=mint)
-        )
-    elif guarded:
-        detail = f"guarded updates cannot be verified on {profile.name}: no UPDATE RETURNING, no sane rowcount"
-        return [classified(ErrorKind.unsupported, detail=detail)]
-    if unguarded:
-        if set_based:
-            learned = await _values_update(
-                session,
-                entry,
-                parameter_budget,
-                membership_budget,
-                unguarded,
-                now=now,
-                guard=False,
-            )
-            for staged in unguarded:
-                version = learned.get(staged.entry_id)
-                if version is None:
-                    raise StaleSnapshot(f"the occupant absorbing {staged.path} moved past this write's snapshot")
-                staged.version = version
-        else:
-            material = {name: bindparam(f"b_{name}") for name in _CLOBBER_COLUMNS}
-            stmt = (
-                update(entry)
-                .where(
-                    entry.c.entry_id == bindparam("b_id"),
-                    entry.c.path == bindparam("b_path"),
-                    tombstone_side(entry, trashed=False),
-                )
-                .values(**material, executable=_stated_bit(entry), version=entry.c.version + 1)
-            )
-            params = [_update_params(s, now) | {"b_path": str(s.path)} for s in unguarded]
-            await session.execute(stmt, params)
-            # The read-back proves application: the updated row holds its
-            # X-lock, so a stored path disagreeing means the guard missed.
-            found_rows: dict[str, Any] = {}
-            for chunk in chunked([s.entry_id for s in unguarded], membership_budget):
-                found = await session.execute(
-                    select(entry.c.entry_id, entry.c.version, entry.c.path).where(
-                        membership(entry.c.entry_id, chunk, profile)
-                    )
-                )
-                found_rows.update({row.entry_id: row for row in found})
-            for staged in unguarded:
-                row = found_rows.get(staged.entry_id)
-                if row is None or row.path != str(staged.path):
-                    raise StaleSnapshot(f"the occupant absorbing {staged.path} moved past this write's snapshot")
-                staged.version = row.version
-    return errors
+    if set_based:
+        matched = await _values_update(session, entry, parameter_budget, membership_budget, updates, now=now)
+        missed = [s for s in updates if s.entry_id not in matched]
+        return await _classify_guard_misses(session, entry, profile, membership_budget, missed, mint)
+    if dialect.supports_sane_multi_rowcount:
+        return await _guarded_by_aggregate(session, entry, profile, membership_budget, updates, now=now, mint=mint)
+    if dialect.supports_sane_rowcount:
+        return await _guarded_by_rowcount(session, entry, profile, membership_budget, updates, now=now, mint=mint)
+    detail = f"guarded updates cannot be verified on {profile.name}: no UPDATE RETURNING, no sane rowcount"
+    return [classified(ErrorKind.unsupported, detail=detail)]
 
 
 async def _values_update(
@@ -909,16 +847,15 @@ async def _values_update(
     staged: list[StagedEntry],
     *,
     now: datetime,
-    guard: bool,
 ) -> dict[str, int]:
-    """Set-based material update over a VALUES join, RETURNING what it matched.
+    """Set-based guarded material update over a VALUES join, RETURNING what it matched.
 
-    One tuple per staged row joins the entry table on ``entry_id`` and
-    ``path`` at snapshot, on the live side (and, guarded, on ``version =
-    base``); the returned ``entry_id`` set is exactly the
-    rows this statement touched. Chunked by the tighter of the
-    membership budget and the per-tuple bind cost, so a 10,000-entry
-    batch stays batch-native and bounded on every engine.
+    One tuple per staged row joins the entry table on ``entry_id``,
+    ``path``, and ``version = base`` on the live side; the returned
+    ``entry_id`` set is exactly the rows this statement touched. Chunked
+    by the tighter of the membership budget and the per-tuple bind cost,
+    so a 10,000-entry batch stays batch-native and bounded on every
+    engine.
     """
     rows = []
     for entry_row in staged:
@@ -927,7 +864,7 @@ async def _values_update(
         address = (entry_row.entry_id, entry_row.base_version, entry_row.version, str(entry_row.path))
         rows.append((*address, entry_row.executable, *ordered))
     per_statement = statement_budget(
-        lambda probe: _values_update_stmt(entry, probe, guard=guard),
+        lambda probe: _values_update_stmt(entry, probe),
         rows[0],
         session.get_bind().dialect,
         parameter_budget=parameter_budget,
@@ -936,18 +873,13 @@ async def _values_update(
     )
     matched: dict[str, int] = {}
     for chunk in chunked(rows, per_statement):
-        result = await session.execute(_values_update_stmt(entry, chunk, guard=guard))
+        result = await session.execute(_values_update_stmt(entry, chunk))
         matched.update({mapping["entry_id"]: mapping["version"] for mapping in result.mappings()})
     return matched
 
 
-def _values_update_stmt(entry: Table, rows: Sequence[tuple[object, ...]], *, guard: bool) -> Update:
-    """One material-update VALUES join over staged *rows*.
-
-    Both arms prove the address and that the row is live;
-    only the guarded arm pins the version — the unguarded arm increments
-    SQL-side, a fixed bind the budget helper measures off this construction.
-    """
+def _values_update_stmt(entry: Table, rows: Sequence[tuple[object, ...]]) -> Update:
+    """One guarded material-update VALUES join over staged *rows*."""
     incoming = values(
         column("v_id", entry.c.entry_id.type),
         column("v_base", entry.c.version.type),
@@ -960,16 +892,13 @@ def _values_update_stmt(entry: Table, rows: Sequence[tuple[object, ...]], *, gua
     set_: dict[str, Any] = {name: _typed_cell(incoming.c[f"v_{name}"], entry.c[name]) for name in _CLOBBER_COLUMNS}
     # A row that states no bit carries NULL here and keeps the stored one; the NOT NULL column is never offered NULL.
     set_["executable"] = func.coalesce(_typed_cell(incoming.c.v_executable, entry.c.executable), entry.c.executable)
+    set_["version"] = incoming.c.v_ver
     where = [
         entry.c.entry_id == incoming.c.v_id,
         entry.c.path == incoming.c.v_path,
         tombstone_side(entry, trashed=False),
+        entry.c.version == incoming.c.v_base,
     ]
-    if guard:
-        set_["version"] = incoming.c.v_ver
-        where.append(entry.c.version == incoming.c.v_base)
-    else:
-        set_["version"] = entry.c.version + 1
     return update(entry).where(*where).values(**set_).returning(entry.c.entry_id, entry.c.version)
 
 

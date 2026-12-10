@@ -386,11 +386,19 @@ class IntegrityContract:
         assert (_data(m_err)["reason"], _data(m_err)["expected_hash"]) == ("mismatch", h_m)
         assert (_data(miss_err)["reason"], _data(miss_err)["expected_hash"]) == ("missing", h_miss)
 
-        # Unhashed copy keeps content_hash=None on vfs_entries so reading the copy still reports unhashed.
-        u_copy = await storage.copy(operations=[ResolvedPair(Path("/u.txt"), Path("/u-copy.txt"))])
-        assert u_copy.success is True and u_copy.one().content_hash is None
-        (u_err,) = (await storage.read(path=Path("/u-copy.txt"))).errors
-        assert _data(u_err)["reason"] == "unhashed"
+        # Unhashed copy (text and bytes) keeps content_hash=None on vfs_entries while recording valid version hashes.
+        assert (await storage.write(entries=[Entry(path=Path("/ub.bin"), data=b"\x00raw")])).success is True
+        await plant_null_hash(storage, "/ub.bin")
+        u_copy = await storage.copy(
+            operations=[
+                ResolvedPair(Path("/u.txt"), Path("/u-copy.txt")),
+                ResolvedPair(Path("/ub.bin"), Path("/ub-copy.bin")),
+            ]
+        )
+        assert u_copy.success is True and all(row.content_hash is None for row in u_copy.rows)
+        for copy_path, cols in (("/u-copy.txt", None), ("/ub-copy.bin", frozenset({"path", "data"}))):
+            (u_err,) = (await storage.read(path=Path(copy_path), columns=cols)).errors
+            assert _data(u_err)["reason"] == "unhashed"
 
     async def test_edit_or_append_refuses_the_damaged_base(
         self, storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch

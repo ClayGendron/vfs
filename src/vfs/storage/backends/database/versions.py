@@ -40,7 +40,7 @@ from vfs.authority import Authority
 from vfs.batching import byte_chunked
 from vfs.models.entry import CONTENT_KINDS
 from vfs.models.rows import vid_at
-from vfs.models.version import MEASURE_OFFLOAD_BYTES, content_digest
+from vfs.models.version import MEASURE_OFFLOAD_BYTES, content_digest, line_count
 from vfs.models.versioning import diff_line_count, line_diff_stats_batch
 from vfs.offload import call_offloaded, offload_pool, offloaded_per_call
 from vfs.results import ResultError, Severity
@@ -340,16 +340,19 @@ async def _mint_replaced_page(
         staged = by_id[entry_id]
         live_num = live_versions.get(entry_id)
         old_version = staged.base_version if staged.base_version is not None else staged.version - 1
-        old_vid = vid_at(mint, entry_id, old_version)
+        archived_version = live_num if live_num is not None else old_version
         old_source = staged.base_source or ("bytes" if data_val is not None else "text")
         body_field = "content" if old_source == "text" else "data"
         raw_body = data_val if old_source == "bytes" else text_val
         recorded_hash = staged.base_content_hash
 
         if raw_body is None:
+            archived_vid = vid_at(mint, entry_id, archived_version)
             warnings.append(
                 _refusal(
-                    Finding(str(staged.path), old_vid, old_version, recorded_hash, "missing", None, body_field),
+                    Finding(
+                        str(staged.path), archived_vid, archived_version, recorded_hash, "missing", None, body_field
+                    ),
                     severity=Severity.warning,
                 )
             )
@@ -386,17 +389,27 @@ async def _mint_replaced_page(
             m = measured_by_id[entry_id]
 
         if recorded_hash is None:
+            archived_vid = vid_at(mint, entry_id, archived_version)
             warnings.append(
                 _refusal(
-                    Finding(str(staged.path), old_vid, old_version, None, "unhashed", None, body_field),
+                    Finding(str(staged.path), archived_vid, archived_version, None, "unhashed", None, body_field),
                     severity=Severity.warning,
                 )
             )
             archived_hash = m.digest
         elif m.digest != recorded_hash:
+            archived_vid = vid_at(mint, entry_id, archived_version)
             warnings.append(
                 _refusal(
-                    Finding(str(staged.path), old_vid, old_version, recorded_hash, "mismatch", m.digest, body_field),
+                    Finding(
+                        str(staged.path),
+                        archived_vid,
+                        archived_version,
+                        recorded_hash,
+                        "mismatch",
+                        m.digest,
+                        body_field,
+                    ),
                     severity=Severity.warning,
                 )
             )
@@ -699,7 +712,7 @@ def _measure_raw(item: tuple[str | bytes, bool]) -> _RawMetrics:
         except UnicodeDecodeError:
             decoded = None
         return _RawMetrics(digest, len(raw), _byte_line_count(raw), decoded)
-    return _RawMetrics(digest, len(raw.encode()), diff_line_count(raw), raw)
+    return _RawMetrics(digest, len(raw.encode()), line_count(raw), raw)
 
 
 def _raw_size(item: tuple[str | bytes, bool]) -> int:
@@ -707,9 +720,7 @@ def _raw_size(item: tuple[str | bytes, bool]) -> int:
 
 
 def _byte_line_count(raw: bytes) -> int:
-    if not raw:
-        return 0
-    return raw.count(b"\n") + (0 if raw.endswith(b"\n") else 1)
+    return raw.count(b"\n") + 1 if raw else 0
 
 
 def _fallback_text_size(row: Mapping[str, object]) -> int:

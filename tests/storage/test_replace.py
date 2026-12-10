@@ -15,7 +15,10 @@ from typing import Any
 
 import pytest
 
+from vfs.paths import Path
+from vfs.results import ErrorKind, ResultError
 from vfs.storage import replace as replace_module
+from vfs.storage.editing import applied_text
 from vfs.storage.replace import (
     FUZZY_WORK_BUDGET,
     REPLACERS,
@@ -498,3 +501,8 @@ def test_levenshtein_keeps_its_rows_to_the_shorter_string() -> None:
     finally:
         tracemalloc.stop()
     assert peak < 100_000
+
+
+def test_applied_text_refuses_non_content_kind() -> None:
+    res = applied_text(Path("/dir"), kind="directory", content="", edits=[EditOperation(old="a", new="b")])
+    assert isinstance(res, ResultError) and res.kind is ErrorKind.wrong_kind

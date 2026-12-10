@@ -1223,7 +1223,7 @@ class TestWriteVsTopologyCoherence:
 
         def budget(row: tuple[object, ...]) -> int:
             return statement_budget(
-                lambda probe: _values_update_stmt(entry, probe, guard=True),
+                lambda probe: _values_update_stmt(entry, probe),
                 row,
                 dialect,
                 parameter_budget=2_099,
@@ -1231,8 +1231,8 @@ class TestWriteVsTopologyCoherence:
             )
 
         # The premise: the sparse probe really undershoots the ceiling.
-        one = len(_values_update_stmt(entry, [sparse], guard=True).compile(dialect=dialect).bind_names)
-        two = len(_values_update_stmt(entry, [sparse, sparse], guard=True).compile(dialect=dialect).bind_names)
+        one = len(_values_update_stmt(entry, [sparse]).compile(dialect=dialect).bind_names)
+        two = len(_values_update_stmt(entry, [sparse, sparse]).compile(dialect=dialect).bind_names)
         assert two - one < width
         assert budget(sparse) == budget(full)
 

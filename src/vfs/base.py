@@ -1042,7 +1042,9 @@ class AsyncVirtualFileSystem(Kernel):
         Under ``if_absent`` the second meets the first, and the call is refused with ``exists``.
 
         A write of the body a file already holds changes nothing: its row comes back ``unchanged`` at its version.
-        Each file's row carries ``content_hash``, the SHA-256 recorded for the body the file now holds.
+        Each file's row carries ``content_hash``, the SHA-256 recorded for the body the file now holds. Overwriting a
+        file whose stored body was damaged heals the live row, archives the damaged pre-image in history under its old
+        recorded hash, and returns an ``integrity`` warning naming that archived version.
 
         ``if_vid`` is the :class:`~vfs.vid.Vid` of the file the caller expects to replace, as a read of the file
         returned it. If the row at the path is another file, or the same file at another version, the write is
@@ -1070,7 +1072,8 @@ class AsyncVirtualFileSystem(Kernel):
         that holds no file is created with the body as its whole contents. A text file stays text while what is
         added is text, and becomes a bytes file when it is not. An append sent twice adds its body twice. Give
         ``if_vid`` with it to add at most once: the second call then finds a later vid and is refused with
-        ``conflict``.
+        ``conflict``. An append verifies the existing body against its recorded hash first and refuses a damaged base
+        with ``integrity`` without writing.
 
         If ``parents`` is false, every parent directory must already exist. If ``parents`` is true, the
         missing parents are made, as ``mkdir -p`` makes them. ``if_absent`` and ``parents`` apply to
@@ -1174,7 +1177,9 @@ class AsyncVirtualFileSystem(Kernel):
         whose storage issues no vid refuses a call that requires one there with ``unsupported``.
 
         The call returns a :class:`Rows`; each edited file's row carries the ``content_hash`` recorded
-        for its new text. An ``edits`` that is not a list of :class:`EditOperation` is refused with ``invalid``.
+        for its new text. Every target's stored text is verified against its recorded hash before any edit is applied,
+        and a damaged base refuses the mount's batch with ``integrity``. An ``edits`` that is not a list of
+        :class:`EditOperation` is refused with ``invalid``.
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
         wrong = self._gate_params(
@@ -1571,8 +1576,8 @@ class AsyncVirtualFileSystem(Kernel):
         only read, so the gate must allow a write at ``dest`` alone.
 
         The call returns a :class:`Rows`, and it is refused as :meth:`move` is. Only a ``dest`` that is a mount
-        point, or that holds one, is ``busy``. A copied file's row carries its source's recorded hash and its
-        executable bit.
+        point, or that holds one, is ``busy``. A copied file's row carries its source's recorded hash, raw body bytes,
+        and executable bit without laundering a damaged source.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
@@ -2139,13 +2144,7 @@ class AsyncVirtualFileSystem(Kernel):
 
     @staticmethod
     def _as_list(items: object) -> list[Any] | None:
-        """Return a batch argument as a list, or ``None`` when it is not a batch.
-
-        A value that cannot be iterated is not a batch, and neither is a bare ``str`` or ``bytes``.
-        Making the list once means such a value is refused and no ``TypeError`` escapes. It also means
-        the batch can be read more than once. A generator would otherwise be used up by the checks
-        and be empty when the storage is called.
-        """
+        """Materialize a non-str/bytes iterable as a list, or ``None`` if it is not a batch."""
         if isinstance(items, (str, bytes)) or not isinstance(items, Iterable):
             return None
         return list(items)

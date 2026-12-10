@@ -749,9 +749,8 @@ class DatabaseStorage:
         authority: Authority | None = None,
     ) -> Rows[Change]:
         host, check = self._host, BodyCheck(offload_pool())
-        if request_key is not None and (
-            unkeyed := self._replays.refusal("write", request_key, authority, Rows[Change])
-        ):
+        unkeyed = None if request_key is None else self._replays.refusal("write", request_key, authority, Rows[Change])
+        if unkeyed is not None:
             return unkeyed
         entries, refusals = await measured_entries(entries, offload_pool())
         if refusals:
