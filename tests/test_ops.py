@@ -409,3 +409,4 @@ def test_every_write_gated_op_has_a_replay_row_and_non_idempotent_ops_are_keyed(
         forms = [ans.form for ans in row.answers]
         assert len(forms) == len(set(forms)), (op, forms)
         assert row.shape in ("idempotent", "recognisable", "applies_twice"), op
+        assert (row.shape == "applies_twice") == any(ans.applies_twice for ans in row.answers), op
