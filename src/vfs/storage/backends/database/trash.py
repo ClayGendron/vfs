@@ -494,12 +494,13 @@ async def restore_rows(
     if not errors:
         moved_claims = [c for c in claims if str(c.dest) != c.row["path"]]
         if moved_claims:
+            [moved_claim] = moved_claims
             planned = await _plan_moved_restore(
                 session,
                 tables,
                 profile,
                 membership_budget,
-                moved_claims[0],
+                moved_claim,
                 authority=authority,
                 create_rung=create_rung,
                 create_rights=create_rights,

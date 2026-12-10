@@ -11,7 +11,7 @@ errored plan.
 ``StagedEntry`` is one path's planned final state — a create or a material
 update — carrying the persistence bookkeeping a domain ``Entry`` never holds:
 the durable ``entry_id`` (minted here for creates, copied from the committed
-row for updates), the ``base_version`` guard, and ``persistence`` — which
+row for updates), the ``base`` :class:`PreImage` guard, and ``persistence`` — which
 execution pass writes the row's material columns. That is why it lives here
 beside the plan and not among the session-free models.
 

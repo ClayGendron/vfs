@@ -13,7 +13,7 @@ or arbitration clobber replaces that body (or switches its source between
 text and bytes), the mint runs under the held entry locks before the live
 body tables are overwritten:
 
-- It reads the pre-image body (reusing ``base_content`` / ``base_data``
+- It reads the pre-image body (reusing ``base.content`` / ``base.data``
   when already in hand, otherwise fetching in bytes-bounded pages).
 - It completes the prior ``(entry_id, body_version)`` row in place with the
   replaced body (``payload_kind="snapshot"`` or ``"tail"``) and its measured
