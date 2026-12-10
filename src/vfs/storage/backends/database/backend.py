@@ -99,7 +99,7 @@ from vfs.storage.backends.database.modes import chmod_rows
 from vfs.storage.backends.database.point_reads import read_rows, stat_rows
 from vfs.storage.backends.database.reads import admit_scope, effective_columns, glob_rows
 from vfs.storage.backends.database.replays import ReplayStore, checked_replay_hours
-from vfs.storage.backends.database.retention import DEFAULT_TRASH_DAYS, checked_trash_days, run_retention
+from vfs.storage.backends.database.retention import checked_trash_days, run_retention
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.rights import (
     RightsCache,
@@ -131,7 +131,7 @@ if TYPE_CHECKING:
     import asyncio
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 
-    from sqlalchemy.engine import URL
+    from sqlalchemy.engine import URL, CursorResult
     from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
     from vfs.embedding import EmbeddingProvider
@@ -207,7 +207,7 @@ class DatabaseStorage:
         schema: str | None = None,
         name: str = "database",
         description: str | None = None,
-        trash_days: int = DEFAULT_TRASH_DAYS,
+        trash_days: int = 90,
         replay_hours: int = 24,
         grep_wall_seconds: float = WALL_TIME_BUDGET,
         search_wall_seconds: float = WALL_TIME_BUDGET,
@@ -1392,16 +1392,32 @@ class DatabaseStorage:
         ``vfs_meta`` row and governs every process reading or sweeping trash
         on this database, taking effect on the next retention slice. Raises
         ``ValueError`` when *days* is not an integer between ``0`` and
-        ``SQL_INT_MAX``.
+        ``2_147_483_647``.
         """
         validated = checked_trash_days(days)
         meta = self._host.tables.meta
 
         async def run(session: AsyncSession) -> Outcome:
-            await session.execute(update(meta).where(meta.c.id == 1).values(trash_days=validated))
+            updated = cast(
+                "CursorResult[Any]",
+                await session.execute(update(meta).where(meta.c.id == 1).values(trash_days=validated)),
+            )
+            if updated.rowcount == 0:
+                return Outcome(
+                    ops=("set_trash_days",),
+                    errors=[
+                        classified(
+                            ErrorKind.unavailable,
+                            detail="the mount's metadata row is missing; repair or re-provision the mount",
+                        )
+                    ],
+                )
             return Outcome(ops=("set_trash_days",))
 
-        return await self._mutate("set_trash_days", run, write_execution_options(self._host.profile), Outcome)
+        outcome = await self._mutate("set_trash_days", run, write_execution_options(self._host.profile), Outcome)
+        if outcome.success:
+            self._host.trash_days = validated
+        return outcome
 
     async def rebuild(self) -> Maintenance:
         """The full index pass; its contract is :class:`~vfs.storage.protocol.SupportsRebuild`'s."""

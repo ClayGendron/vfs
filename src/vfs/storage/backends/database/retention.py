@@ -90,7 +90,7 @@ def checked_trash_days(value: object) -> int:
     """Validate a trash retention window in days, refusing booleans, non-integers, negatives, and SQL int overflow."""
     if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > SQL_INT_MAX:
         raise ValueError(f"trash_days must be an int between 0 and {SQL_INT_MAX}, got {value!r}")
-    return value
+    return int.__int__(value)
 
 
 def retention_cutoff(instant: datetime, trash_days: int) -> datetime:

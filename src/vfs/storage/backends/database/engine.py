@@ -200,6 +200,8 @@ class EngineHost(EngineCore):
         self.posture: Posture = posture
         # The trash retention window seeded at first touch; an existing mount keeps its stored value.
         self.trash_days: int = days
+        self._stored_trash_days: int = days
+        self._warned_trash_days = False
         # The space the stored vectors live in, adopted at first touch and
         # moved by the embed step; ``None`` until the first embedding lands.
         self.embedding_identity: tuple[str, int] | None = None
@@ -517,6 +519,9 @@ class EngineHost(EngineCore):
         if refusal is None:
             if not self.in_memory:
                 self.durability = await probe_durability(self.session_factory, profile, self._statistics_schema())
+            if self._stored_trash_days != self.trash_days and not self._warned_trash_days:
+                self._warned_trash_days = True
+                _log.warning(_TRASH_DAYS_MISMATCH, self._stored_trash_days, self.trash_days)
             self._ready = True
         return refusal
 
@@ -620,7 +625,6 @@ class EngineHost(EngineCore):
     async def _provisioning_pass(self, *, schema_step_ran: bool) -> ResultError | SchemaStep | None:
         meta = self.tables.meta
         version_and_identity = select(
-            meta.c.schema_format_version,
             meta.c.mount_identity,
             meta.c.embedding_model,
             meta.c.embedding_dimension,
@@ -643,6 +647,16 @@ class EngineHost(EngineCore):
                     if not is_insufficient_privilege(exc):
                         raise
                     return table_refusal(exc, self._named_schema(), self.profile)
+            found_version = (await conn.execute(select(meta.c.schema_format_version))).scalar_one_or_none()
+            if found_version is not None and found_version != SCHEMA_FORMAT_VERSION:
+                return classified(
+                    ErrorKind.schema_mismatch,
+                    detail=(
+                        f"the database schema format is {found_version}; this build expects "
+                        f"{SCHEMA_FORMAT_VERSION}; re-provision the mount"
+                    ),
+                    data={"found": found_version, "expected": SCHEMA_FORMAT_VERSION},
+                )
             row = (await conn.execute(version_and_identity)).one_or_none()
             if row is None:
                 try:
@@ -929,15 +943,6 @@ class EngineHost(EngineCore):
         reach. A stored *model* mismatch is not refused here — the
         vector leg declines it per call and ``rebuild`` migrates.
         """
-        if row.schema_format_version != SCHEMA_FORMAT_VERSION:
-            return classified(
-                ErrorKind.schema_mismatch,
-                detail=(
-                    f"the database schema format is {row.schema_format_version}; this build expects "
-                    f"{SCHEMA_FORMAT_VERSION}; re-provision the mount"
-                ),
-                data={"found": row.schema_format_version, "expected": SCHEMA_FORMAT_VERSION},
-            )
         stored = (
             (row.embedding_model, row.embedding_dimension)
             if row.embedding_model is not None and row.embedding_dimension is not None
@@ -952,9 +957,7 @@ class EngineHost(EngineCore):
                     f"are {stored[0]!r} at {stored[1]}; re-provision the mount or restore the matching embedder"
                 ),
             )
-        stored_trash_days = int(row.trash_days)
-        if stored_trash_days != self.trash_days:
-            _log.warning(_TRASH_DAYS_MISMATCH, stored_trash_days, self.trash_days)
+        self._stored_trash_days = int(row.trash_days)
         self.mount_identity = row.mount_identity
         self._mint = VidMint(row.mount_identity)
         self.embedding_identity = stored

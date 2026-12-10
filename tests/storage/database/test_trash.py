@@ -3480,3 +3480,71 @@ class TestStoredTrashRetention:
         # Two warnings on result.errors (1 orphan + 1 unrelated), yet orphans_reclaimed is strictly 1.
         assert len(outcome.result.errors) == 2
         await storage.close()
+
+    async def test_spec19_review_regressions_warning_latch_missing_meta_legacy_v35_and_int_subclass(
+        self, tmp_path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # L-1: IntEnum / int subclasses normalize to plain int.
+        class _Days(int):
+            pass
+
+        url = _fresh_url(tmp_path)
+        s = DatabaseStorage(url=url, trash_days=_Days(90))
+        assert type(s._host.trash_days) is int and s._host.trash_days == 90
+
+        # M-1 (part 1): set_trash_days() + close() + revive must not emit a spurious mismatch warning.
+        with caplog.at_level(logging.WARNING, logger="vfs.storage.backends.database.engine"):
+            assert (await s.first_touch()).success is True
+            assert (await s.set_trash_days(_Days(30))).success is True
+            assert type(s._host.trash_days) is int and s._host.trash_days == 30
+            await s.close()
+            assert (await s.stat(path=Path("/"))).success is True
+        assert [r for r in caplog.records if "trash_days" in r.getMessage()] == []
+
+        # M-1 (part 2): a mismatching storage warns at most once across close() + revive cycles.
+        caplog.clear()
+        mismatch = DatabaseStorage(url=url, trash_days=0)
+        with caplog.at_level(logging.WARNING, logger="vfs.storage.backends.database.engine"):
+            assert (await mismatch.first_touch()).success is True
+            await mismatch.close()
+            assert (await mismatch.stat(path=Path("/"))).success is True
+        mismatch_warnings = [r for r in caplog.records if "trash_days" in r.getMessage()]
+        assert len(mismatch_warnings) == 1
+        await mismatch.close()
+
+        # M-2: set_trash_days() returns classified unavailable when vfs_meta row is absent.
+        async with s._host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            await conn.execute(delete(s._host.tables.meta))
+            await session.commit()
+        missing = await s.set_trash_days(15)
+        assert missing.success is False
+        assert missing.ops == ("set_trash_days",)
+        assert missing.errors[0].kind == ErrorKind.unavailable
+        await s.close()
+
+        # M-3: opening a legacy v35 database whose vfs_meta lacks trash_days returns schema_mismatch.
+        legacy_dir = tmp_path / "legacy_v35"
+        legacy_dir.mkdir()
+        legacy_db = legacy_dir / "vfs.sqlite"
+        conn = sqlite3.connect(legacy_db)
+        try:
+            conn.execute(
+                "CREATE TABLE vfs_meta ("
+                "id INTEGER PRIMARY KEY, schema_format_version INTEGER NOT NULL, "
+                "mount_identity VARCHAR(26) NOT NULL, embedding_model VARCHAR(255), "
+                "embedding_dimension INTEGER, grant_revision BIGINT NOT NULL DEFAULT 0, created_at DATETIME)"
+            )
+            conn.execute(
+                "INSERT INTO vfs_meta (id, schema_format_version, mount_identity, grant_revision) "
+                "VALUES (1, 35, '01ARZ3NDEKTSV4RRFFQ69G5FAV', 0)"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        legacy_storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{legacy_db}")
+        refused = await legacy_storage.first_touch()
+        assert refused.success is False
+        assert refused.errors[0].kind == ErrorKind.schema_mismatch
+        assert refused.errors[0].data == {"found": 35, "expected": 36}
+        await legacy_storage.close()
