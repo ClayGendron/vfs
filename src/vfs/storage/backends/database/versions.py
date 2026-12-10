@@ -153,6 +153,13 @@ async def mint_copied_versions(
     return len(rows)
 
 
+async def digest_raw(raw: str | bytes) -> str:
+    """Compute ``content_digest(raw)``, offloading bodies at or past ``MEASURE_OFFLOAD_BYTES``."""
+    if len(raw) < MEASURE_OFFLOAD_BYTES:
+        return content_digest(raw)
+    return await call_offloaded(offload_pool(), partial(content_digest, raw))
+
+
 async def mint_replaced_copy_version(
     session: AsyncSession,
     tables: VFSTables,
@@ -185,7 +192,7 @@ async def mint_replaced_copy_version(
     body_field = "content" if old_source == "text" else "data"
     occ_raw: str | bytes | None = occ_data if old_source == "bytes" else occ_text
     recorded_hash: str | None = occupant["content_hash"]
-    src_actual_digest = content_digest(src_raw) if src_raw is not None else None
+    src_actual_digest = await digest_raw(src_raw) if src_raw is not None else None
     src_decoded: str | None = None
     if new_source == "text" and src_raw is not None:
         if isinstance(src_raw, bytes):
@@ -217,7 +224,9 @@ async def mint_replaced_copy_version(
         )
         archived_hash = recorded_hash if recorded_hash is not None else content_digest(b"")
     else:
-        m = _measure_raw((occ_raw, old_source == "text"))
+        m = (await offloaded_per_call(offload_pool(), [(occ_raw, old_source == "text")], _measure_raw, size=_raw_size))[
+            0
+        ]
         occ_size, occ_lines, occ_decoded = m.size_bytes, m.lines, m.decoded
         if recorded_hash is None:
             archived_vid = vid_at(mint, occ_id, archived_version)
@@ -238,7 +247,12 @@ async def mint_replaced_copy_version(
             )
             archived_hash = recorded_hash
         else:
-            if old_source == new_source and src_actual_digest is not None and m.digest == src_actual_digest:
+            if (
+                old_source == new_source
+                and src_actual_digest is not None
+                and src_full["content_hash"] == src_actual_digest
+                and m.digest == src_actual_digest
+            ):
                 return []
             archived_hash = recorded_hash
         if old_source == "bytes":

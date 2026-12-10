@@ -39,9 +39,11 @@ from tests.support.vids import vid_in
 from vfs.authority import Authority, Principal
 from vfs.models import Entry
 from vfs.models.rows import build_vfs_tables
+from vfs.models.version import MEASURE_OFFLOAD_BYTES
 from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage.backends.database import DatabaseStorage
+from vfs.storage.backends.database import versions as versions_mod
 from vfs.storage.backends.database.dialects import (
     GENERIC,
     POSTGRESQL,
@@ -882,4 +884,215 @@ class TestReplacingTransfers:
         assert occ.success is False and [(e.kind, e.path) for e in occ.errors] == [(ErrorKind.exists, "/free.txt")]
         assert occ.errors[0].data is not None and "vid" in occ.errors[0].data
         assert rival_created is True and len(sessions) == 3  # 2 copy attempts + 1 rival write
+        await storage.close()
+
+    async def test_damaged_or_unhashed_source_matching_healthy_occupant_bytes_mints_version(self) -> None:
+        """Replacing healthy occ with a damaged or unhashed source of equal bytes must mint v2, not corrupt v1."""
+        alice = Authority.of(Principal("alice"))
+        bob = Authority.of(Principal("bob"))
+        carol = Authority.of(Principal("carol"))
+        for mode in ("damaged", "unhashed"):
+            storage = InMemoryStorage()
+            tables = storage._host.tables
+            assert (
+                await storage.write(entries=[Entry(path=Path("/occ.txt"), content="hello")], authority=alice)
+            ).success
+            assert (await storage.write(entries=[Entry(path=Path("/src.txt"), content="hello")], authority=bob)).success
+            bad_hash = "0" * 64 if mode == "damaged" else None
+            async with storage._host.session_factory() as session:
+                await session.execute(
+                    update(tables.entry).where(tables.entry.c.path == "/src.txt").values(content_hash=bad_hash)
+                )
+                await session.commit()
+            cp = await storage.copy(operations=_pair("/src.txt", "/occ.txt"), replace=True, authority=bob)
+            assert cp.success is True, mode
+            vers_after_cp = await storage.versions(path=Path("/occ.txt"), authority=SYSTEM)
+            assert [v.version for v in vers_after_cp.rows] == [2, 1], mode
+            # Subsequent write by Carol must archive Bob's v2, never corrupt Alice's healthy v1.
+            wr = await storage.write(entries=[Entry(path=Path("/occ.txt"), content="world")], authority=carol)
+            assert wr.success is True
+            assert all(w.data is None or w.data.get("version") != 1 for w in wr.errors), (mode, wr.errors)
+            v1_read = await storage.read(path=Path("/occ.txt"), version=1, authority=SYSTEM)
+            assert v1_read.success is True and v1_read.rows[0].content == "hello", mode
+            await storage.close()
+
+    async def test_rename_to_self_registers_entry_in_own_and_blocks_later_overwrite(self) -> None:
+        """A batch [(a, a), (b, a)] with replace=True must refuse invalid rather than corrupting row[0]."""
+        for op in ("move", "copy"):
+            storage = InMemoryStorage()
+            assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="aaa")], authority=SYSTEM)).success
+            assert (
+                await storage.write(entries=[Entry(path=Path("/b.txt"), content="bbbbbbbb")], authority=SYSTEM)
+            ).success
+            method = getattr(storage, op)
+            res = await method(
+                operations=[
+                    ResolvedPair(src=Path("/a.txt"), dest=Path("/a.txt")),
+                    ResolvedPair(src=Path("/b.txt"), dest=Path("/a.txt")),
+                ],
+                replace=True,
+                authority=SYSTEM,
+            )
+            assert res.success is False, op
+            assert res.errors[0].kind is ErrorKind.invalid, (op, res.errors)
+            assert (await storage.read(path=Path("/a.txt"), authority=SYSTEM)).rows[0].content == "aaa"
+            await storage.close()
+
+    async def test_replacing_copy_with_unhashed_markdown_clears_stale_extracted_links(self) -> None:
+        """Replacing an indexed markdown occupant with an unhashed markdown source re-extracts links on refresh."""
+        storage = InMemoryStorage()
+        tables = storage._host.tables
+        assert (
+            await storage.write(
+                entries=[
+                    Entry(path=Path("/old.md"), content="old"),
+                    Entry(path=Path("/new.md"), content="new"),
+                    Entry(path=Path("/doc.md"), content="See [old](/old.md)"),
+                    Entry(path=Path("/src.md"), content="See [new](/new.md)"),
+                ],
+                authority=SYSTEM,
+            )
+        ).success
+        assert (await storage.rebuild()).success
+        before = await storage.traverse(method="outbound", paths=[Path("/doc.md")], authority=SYSTEM)
+        assert [str(e.target) for e in before.edges if e.type == "links"] == ["/old.md"]
+
+        async with storage._host.session_factory() as session:
+            await session.execute(
+                update(tables.entry).where(tables.entry.c.path == "/src.md").values(content_hash=None)
+            )
+            await session.commit()
+        assert (await storage.copy(operations=_pair("/src.md", "/doc.md"), replace=True, authority=SYSTEM)).success
+        assert (await storage.refresh()).success
+        after = await storage.traverse(method="outbound", paths=[Path("/doc.md")], authority=SYSTEM)
+        assert [str(e.target) for e in after.edges if e.type == "links"] == ["/new.md"]
+        await storage.close()
+
+    async def test_replacing_copy_offloads_large_body_hashing_and_measurement(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Bodies at or past MEASURE_OFFLOAD_BYTES offload hashing/measurement off the event loop."""
+        storage = InMemoryStorage()
+        big_old = "a" * (MEASURE_OFFLOAD_BYTES + 16)
+        big_new = "b" * (MEASURE_OFFLOAD_BYTES + 16)
+        assert (await storage.write(entries=[Entry(path=Path("/occ.txt"), content=big_old)], authority=SYSTEM)).success
+        assert (await storage.write(entries=[Entry(path=Path("/src.txt"), content=big_new)], authority=SYSTEM)).success
+        assert (await storage.write(entries=[Entry(path=Path("/same.txt"), content=big_old)], authority=SYSTEM)).success
+
+        offload_calls = 0
+        real_call_offloaded = versions_mod.call_offloaded
+        real_offloaded_per_call = versions_mod.offloaded_per_call
+
+        async def spy_call_offloaded(*args: Any, **kwargs: Any) -> Any:
+            nonlocal offload_calls
+            offload_calls += 1
+            return await real_call_offloaded(*args, **kwargs)
+
+        async def spy_offloaded_per_call(*args: Any, **kwargs: Any) -> Any:
+            nonlocal offload_calls
+            offload_calls += 1
+            return await real_offloaded_per_call(*args, **kwargs)
+
+        monkeypatch.setattr(versions_mod, "call_offloaded", spy_call_offloaded)
+        monkeypatch.setattr(versions_mod, "offloaded_per_call", spy_offloaded_per_call)
+
+        # 1. Identical large body hits digest_raw offload in _execute_replace_copy.
+        same = await storage.copy(operations=_pair("/same.txt", "/occ.txt"), replace=True, authority=SYSTEM)
+        assert same.success is True and same.rows[0].status == "unchanged"
+        assert offload_calls >= 1
+
+        # 2. Different large body hits digest_raw + offloaded_per_call in mint_replaced_copy_version.
+        offload_calls = 0
+        diff = await storage.copy(operations=_pair("/src.txt", "/occ.txt"), replace=True, authority=SYSTEM)
+        assert diff.success is True and diff.rows[0].status == "updated"
+        assert offload_calls >= 2
+        await storage.close()
+
+    async def test_spec08_regression_corners_copy_ignores_src_key_and_add_caller_absent_nondisclosure(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Direct storage.copy ignores src key; add-only caller with ABSENT over bob's file gets permission_denied."""
+        bob = Authority.of(Principal("bob"))
+        ann = Authority.of(Principal("ann"))
+        storage = InMemoryStorage()
+        tables = storage._host.tables
+        assert (await storage.write(entries=[Entry(path=Path("/src.txt"), content="new")], authority=SYSTEM)).success
+        assert (await storage.write(entries=[Entry(path=Path("/occ.txt"), content="old")], authority=bob)).success
+        assert (await storage.write(entries=[Entry(path=Path("/unh.txt"), content="raw")], authority=SYSTEM)).success
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+        assert (await storage.grant(path=Path("/"), principal="ann", level="add", authority=SYSTEM)).success
+        assert (await storage.grant(path=Path("/"), principal="bob", level="add", authority=SYSTEM)).success
+        occ_vid = (await storage.stat(path=Path("/occ.txt"), authority=SYSTEM)).rows[0].vid
+        assert occ_vid is not None
+
+        # 1. Direct storage.copy ignores a stale src key and checks only dest key.
+        cp = await storage.copy(
+            operations=_pair("/src.txt", "/occ.txt"),
+            replace=True,
+            if_vids={Path("/src.txt"): cast("Any", "0" * 20), Path("/occ.txt"): occ_vid},
+            authority=SYSTEM,
+        )
+        assert cp.success is True
+
+        # 2. Steady-state: add-only caller passing ABSENT over bob's file gets permission_denied (no occupant leak).
+        denied = await storage.copy(
+            operations=_pair("/src.txt", "/occ.txt"),
+            replace=True,
+            if_vids={Path("/occ.txt"): ABSENT},
+            authority=ann,
+        )
+        assert denied.success is False and denied.errors[0].kind is ErrorKind.permission_denied
+
+        # 3. Unhashed occupant under ABSENT returns exists with vid/version and omits content_hash.
+        async with storage._host.session_factory() as session:
+            await session.execute(
+                update(tables.entry).where(tables.entry.c.path == "/unh.txt").values(content_hash=None)
+            )
+            await session.commit()
+        unh = await storage.copy(
+            operations=_pair("/src.txt", "/unh.txt"),
+            replace=True,
+            if_vids={Path("/unh.txt"): ABSENT},
+            authority=SYSTEM,
+        )
+        assert unh.success is False and unh.errors[0].kind is ErrorKind.exists
+        assert (
+            unh.errors[0].data is not None and "vid" in unh.errors[0].data and "content_hash" not in unh.errors[0].data
+        )
+
+        # 4. Mid-window rival create at free dest for add-only caller under ABSENT redrives into permission_denied.
+        sessions = attempts(monkeypatch, storage)
+        original_retry = storage._host.with_retry
+        rival_created = False
+
+        async def retry_with_bob_create(fn: Any) -> Any:
+            nonlocal rival_created
+            calls = 0
+
+            async def wrapped() -> Any:
+                nonlocal calls, rival_created
+                calls += 1
+                if calls == 2 and not rival_created:
+                    rival_created = True
+                    assert (
+                        await storage.write(entries=[Entry(path=Path("/race.txt"), content="b")], authority=bob)
+                    ).success
+                return await fn()
+
+            return await original_retry(wrapped)
+
+        monkeypatch.setattr(storage._host, "with_retry", retry_with_bob_create)
+        land_race = clearing(
+            "transfer:post-snapshot",
+            lambda: land(sessions[-1], tables, "/race.txt", "bob", "none"),
+        )
+        with installed("transfer:post-snapshot", land_race):
+            raced = await storage.copy(
+                operations=_pair("/src.txt", "/race.txt"),
+                replace=True,
+                if_vids={Path("/race.txt"): ABSENT},
+                authority=ann,
+            )
+        assert raced.success is False and raced.errors[0].kind is ErrorKind.permission_denied
+        assert rival_created is True
         await storage.close()

@@ -375,10 +375,16 @@ async def test_move_and_copy_destination_if_vids_routing_and_refusals() -> None:
     empty_cp = await root.copy(copies=[], replace=True, if_vids={"/m/b.txt": VID})
     assert empty_cp.success is False and empty_cp.errors[0].kind is ErrorKind.invalid
     assert child.calls == []
-    # 9. Mount without vid trait -> unsupported at mount path, 0 calls.
+    # 9. Mount without vid trait -> unsupported at mount path, 0 calls; partial keying of vid mount only succeeds.
     no_vid_res = await root.copy(copies=[("/p/a.txt", "/p/b.txt")], replace=True, if_vids={"/p/b.txt": VID})
     assert [(e.kind, e.path) for e in no_vid_res.errors] == [(ErrorKind.unsupported, "/p")]
     assert no_vid.calls == []
+    partial = await root.copy(
+        copies=[("/m/a.txt", "/m/b.txt"), ("/p/a.txt", "/p/b.txt")], replace=True, if_vids={"/m/b.txt": VID}
+    )
+    assert partial.success is True
+    assert child.calls[-1][1]["if_vids"] == {Path("/b.txt"): VID}
+    assert "if_vids" not in no_vid.calls[-1][1]
 
 
 # ----------------------------------------------------------------------

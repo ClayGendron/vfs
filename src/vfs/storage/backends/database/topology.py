@@ -82,7 +82,7 @@ from vfs.storage.backends.database.serialized import (
 )
 from vfs.storage.backends.database.staging import occupant_exists, required_refusal
 from vfs.storage.backends.database.trash import tombstone_roots
-from vfs.storage.backends.database.versions import mint_copied_versions, mint_replaced_copy_version
+from vfs.storage.backends.database.versions import digest_raw, mint_copied_versions, mint_replaced_copy_version
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
@@ -211,6 +211,7 @@ async def transfer_rows(
             continue
         if dest == src:
             # POSIX rename-to-self: a successful no-op, never a refusal.
+            own.add(src_row["entry_id"])
             pending.append(_pending(dest, "unchanged", src_row, src_row["version"], src_row["entry_id"]))
             continue
         parent_id = await dest_parent_id(session, entry, dest, profile, membership_budget)
@@ -796,7 +797,7 @@ async def _execute_replace_copy(
         if (
             occ_raw is not None
             and src_raw is not None
-            and content_digest(occ_raw) == occupant["content_hash"]
+            and await digest_raw(occ_raw) == occupant["content_hash"]
             and occ_raw == src_raw
         ):
             return "unchanged", []
@@ -815,7 +816,9 @@ async def _execute_replace_copy(
             indexable=False,
             indexed_epoch=None,
             chunk_source_hash=None,
+            chunk_generation=None,
             link_source_hash=None,
+            link_generation=None,
             version=entry.c.version + 1,
             updated_at=now,
         )
