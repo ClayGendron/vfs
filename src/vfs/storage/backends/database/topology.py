@@ -191,6 +191,7 @@ async def transfer_rows(
     # The ids this call's earlier pairs minted or moved: rows a later pair carries that no rival made.
     own: set[str] = set()
     prior_dests: set[Path] = set()
+    source_misses: dict[int, Path] = {}
     needs = VERB_RUNGS[op]
     assert needs.create is not None
     required = if_vids or {}
@@ -205,7 +206,18 @@ async def transfer_rows(
             continue
         src_row = await point_row(session, entry, str(src), _SOURCE_COLUMNS)
         if src_row is None:
-            errors.append((await classify_misses(session, entry, [src], profile, membership_budget))[0])
+            miss = (await classify_misses(session, entry, [src], profile, membership_budget))[0]
+            if (
+                op == "move"
+                and miss.kind == ErrorKind.not_found
+                and miss.path == str(src)
+                and (miss.data or {}).get("vfs.target") is None
+                and dest != ROOT
+                and dest != src
+                and src not in prior_dests
+            ):
+                source_misses[len(errors)] = dest
+            errors.append(miss)
             continue
         if src == ROOT or dest == ROOT:
             detail = f"{op}: the root directory may be neither source nor destination"
@@ -370,7 +382,7 @@ async def transfer_rows(
                 operations,
                 errors,
                 mint,
-                prior_dests=prior_dests,
+                source_misses=source_misses,
                 own=own,
             )
         return refused(op, *errors)
@@ -393,30 +405,37 @@ async def _enrich_move_misses(
     errors: list[ResultError],
     mint: VidMint,
     *,
-    prior_dests: set[Path] | None = None,
+    source_misses: Mapping[int, Path] | None = None,
     own: set[str] | None = None,
 ) -> list[ResultError]:
     """Attach read-gated destination occupant records to source-level ``move`` misses in one chunked probe."""
-    move_srcs = Counter(pair.src for pair in operations)
-    dest_by_src = {
-        str(pair.src): pair.dest
-        for pair in operations
-        if move_srcs[pair.src] == 1 and pair.dest != ROOT and pair.dest != pair.src
-    }
     refused_paths = {e.path for e in errors if e.path is not None} | {
-        target for e in errors if isinstance(target := (e.data or {}).get("vfs.target"), str)
+        target
+        for e in errors
+        if e.kind != ErrorKind.exists and isinstance(target := (e.data or {}).get("vfs.target"), str)
     }
-    skipped_srcs = {str(p) for p in prior_dests} if prior_dests else set()
     candidates: list[tuple[int, Path, Path]] = []
-    for idx, error in enumerate(errors):
-        if error.kind != ErrorKind.not_found or error.path is None:
-            continue
-        if (error.data or {}).get("vfs.target") is not None or error.path in skipped_srcs:
-            continue
-        dest = dest_by_src.get(error.path)
-        if dest is None or str(dest) in refused_paths:
-            continue
-        candidates.append((idx, Path._brand(error.path), dest))
+    if source_misses is not None:
+        for idx, dest in source_misses.items():
+            src_path = errors[idx].path
+            if src_path is not None and str(dest) not in refused_paths:
+                candidates.append((idx, Path._brand(src_path), dest))
+    else:
+        move_srcs = Counter(pair.src for pair in operations)
+        dest_by_src = {
+            str(pair.src): pair.dest
+            for pair in operations
+            if move_srcs[pair.src] == 1 and pair.dest != ROOT and pair.dest != pair.src
+        }
+        for idx, error in enumerate(errors):
+            if error.kind != ErrorKind.not_found or error.path is None:
+                continue
+            if (error.data or {}).get("vfs.target") is not None:
+                continue
+            dest = dest_by_src.get(error.path)
+            if dest is None or str(dest) in refused_paths:
+                continue
+            candidates.append((idx, Path._brand(error.path), dest))
     if not candidates:
         return errors
     read_rights = judging(session, "read")

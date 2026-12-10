@@ -80,7 +80,7 @@ class ErrorKind(StrEnum):
     destination holds a live row readable at ``read`` carries
     ``vfs.target`` and ``dest`` (the same occupant record); ``invalid``
     from a missed ``edit`` carries ``new_present: true`` when the
-    normalized replacement text is already present in the file;
+    normalized replacement text is already present in the text that edit saw;
     ``unavailable.integrity`` carries ``reason`` (``mismatch``, ``missing``
     or ``unhashed``), ``expected_hash`` (the recorded hash), ``actual_hash``
     (the hash of the body as stored), ``body`` (the field that failed,

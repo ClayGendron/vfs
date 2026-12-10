@@ -1914,3 +1914,73 @@ async def test_ten_thousand_replayed_moves_probe_in_one_chunk_for_named_caller(t
         assert sample.kind == ErrorKind.not_found and sample.path == "/src/f00000.txt"
         assert sample.data is not None and sample.data["vfs.target"] == "/dst/f00000.txt"
         assert set(sample.data["dest"]) == {"kind", "version", "vid", "content_hash"}
+
+
+async def test_move_miss_enrichment_isolates_dest_vid_misses_prior_dests_and_exists_targets(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Regression pins for post-snapshot move miss enrichment across mixed-pair batches."""
+    async with _storage(None, tmp_path) as storage:
+        assert (
+            await storage.write(
+                entries=[_file("/a.txt", "a"), _file("/live.txt", "live")],
+                authority=SYSTEM,
+            )
+        ).success
+        live_stat = (await storage.stat(path=Path("/live.txt"), authority=SYSTEM)).one()
+        expected_dest = {
+            "vfs.target": "/live.txt",
+            "dest": {
+                "kind": "file",
+                "version": live_stat.version,
+                "vid": live_stat.vid,
+                "content_hash": live_stat.content_hash,
+            },
+        }
+
+        # 1. Pair 2 destination concrete-vid miss at /b.txt must NOT be rewritten with Pair 1's /live.txt dest.
+        mixed_vid = await storage.move(
+            operations=[ResolvedPair(Path("/b.txt"), Path("/live.txt")), ResolvedPair(Path("/a.txt"), Path("/b.txt"))],
+            replace=True,
+            if_vids={Path("/b.txt"): "0" * 20},
+            authority=SYSTEM,
+        )
+        assert mixed_vid.success is False and len(mixed_vid.errors) == 2
+        assert (mixed_vid.errors[0].kind, mixed_vid.errors[0].path, mixed_vid.errors[0].data) == (
+            ErrorKind.not_found,
+            "/b.txt",
+            expected_dest,
+        )
+        assert (mixed_vid.errors[1].kind, mixed_vid.errors[1].path, mixed_vid.errors[1].data) == (
+            ErrorKind.not_found,
+            "/b.txt",
+            None,
+        )
+
+        # 2. Later pair landing at /b.txt must NOT retroactively suppress Pair 1's earlier /b.txt -> /live.txt miss.
+        later_dest = await storage.move(
+            operations=[ResolvedPair(Path("/b.txt"), Path("/live.txt")), ResolvedPair(Path("/a.txt"), Path("/b.txt"))],
+            authority=SYSTEM,
+        )
+        assert later_dest.success is False and len(later_dest.errors) == 1
+        assert (later_dest.errors[0].kind, later_dest.errors[0].path, later_dest.errors[0].data) == (
+            ErrorKind.not_found,
+            "/b.txt",
+            expected_dest,
+        )
+
+        # 3. Pair 2 exists("/a.txt", target="/live.txt") names /live.txt as a source, not a refused dest.
+        sibling_exists = await storage.move(
+            operations=[
+                ResolvedPair(Path("/b.txt"), Path("/live.txt")),
+                ResolvedPair(Path("/live.txt"), Path("/a.txt")),
+            ],
+            authority=SYSTEM,
+        )
+        assert sibling_exists.success is False and len(sibling_exists.errors) == 2
+        assert (sibling_exists.errors[0].kind, sibling_exists.errors[0].path, sibling_exists.errors[0].data) == (
+            ErrorKind.not_found,
+            "/b.txt",
+            expected_dest,
+        )
+        assert sibling_exists.errors[1].kind == ErrorKind.exists and sibling_exists.errors[1].path == "/a.txt"

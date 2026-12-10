@@ -251,7 +251,7 @@ Secondary ``if_vid`` combinations (``copy(replace=True, if_vids=...)`` and
 ``unchanged`` or ``updated`` once the first send advances the version.
 ``destroy(path)`` answers ``vfs.not_found`` when one tombstone stood at that
 path; when multiple tombstones share a path, a second send destroys the
-next-oldest tombstone.
+next-most-recent tombstone.
 """
 
 IDEMPOTENT_OPS: Final[frozenset[Op]] = frozenset(op for op, row in REPLAY.items() if row.shape == "idempotent")
