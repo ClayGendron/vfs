@@ -407,7 +407,12 @@ async def transfer_rows(
 
 
 async def _transfer_pair(call: _Transfer, ledger: _Ledger, pair: ResolvedPair) -> _Landed | _Refusal:
-    """Judge one pair, then apply it: every check the ladder holds runs before the pair's first write."""
+    """Judge one pair, then apply it.
+
+    The checks on the source, the destination and its occupant run before
+    the pair's first write. A move still judges the rows beneath its source
+    as it rewrites them, in ``_rewrite_descendants``, after that write.
+    """
     judged = await _judge_pair(call, ledger, pair)
     if isinstance(judged, (_Landed, _Refusal)):
         return judged
