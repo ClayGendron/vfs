@@ -44,7 +44,7 @@ from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.pattern_matching import ScopeChannel
 from vfs.permissions import read_write
 from vfs.results import ANSWERS, ErrorKind, Outcome, ResultError, RetryClass, Rows, Severity, refused
-from vfs.storage import ResolvedPair
+from vfs.storage import ResolvedPair, slicing
 from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.replace import EditOperation
@@ -2586,3 +2586,38 @@ async def test_a_keyed_batch_replays_only_its_committed_mounts(
         assert g2.grants[0].path_prefix == Path("/a")
         assert g2.grants[0].granted_at == g1.grants[0].granted_at
         assert [e.kind for e in g2.errors] == [ErrorKind.replayed]
+
+
+async def test_mixed_mount_ranged_read_accounts_window_bytes_on_both_mounts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """slicing.served_window records pre-cut bytes on both native database mounts and derived mounts."""
+    root = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    canned = CannedStorage(
+        answers={
+            "read": Rows[EntryRow](ops=("read",), rows=[EntryRow(path=Path("/c.txt"), content="0123456789abcdef")])
+        }
+    )
+    await root.add_mount(canned, "/canned")
+    assert (await root.write(path="/native.txt", content="abcdefghijklmnopqrstuvwxyz")).success
+
+    recorded_windows: list[bytes] = []
+    real = slicing.served_window
+
+    def spy(body: bytes) -> bytes:
+        recorded_windows.append(body)
+        return real(body)
+
+    monkeypatch.setattr(slicing, "served_window", spy)
+    res = await root.read(paths=["/native.txt", "/canned/c.txt"], range=(2, 4))
+    assert res.success and len(res.rows) == 2
+    by_path = {str(r.path): r for r in res.rows}
+    assert by_path["/native.txt"].content == "cdef"
+    assert by_path["/canned/c.txt"].content == "2345"
+    # Native mount moved at most 4 + 6 = 10 window bytes; derived mount moved its whole 16-byte body before cutting.
+    assert sorted(len(w) for w in recorded_windows) == [9, 16] or (
+        len(recorded_windows) == 2
+        and min(len(w) for w in recorded_windows) <= 10
+        and max(len(w) for w in recorded_windows) == 16
+    )
+    await root.close()

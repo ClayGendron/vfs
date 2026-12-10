@@ -27,6 +27,7 @@ from vfs.models import RENDERED_STATUSES, EntryRow
 from vfs.models.media import FAILURE_STATUSES
 from vfs.paths import TRASH_ROOT, Path
 from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused, wrong_kind
+from vfs.storage import slicing
 from vfs.storage.backends.database.reads import (
     BODY_PRESENT,
     CONTENT_KINDS,
@@ -111,7 +112,10 @@ async def read_rows(
         errors = [*errors, *notes]
     if span is not None:
         # An empty rendering is supplied after the cut; it is a delivered body, so it carries its bounds.
-        rows = [cut_row(row, span) if row.content == "" and "range_start" not in row.populated else row for row in rows]
+        rows = [
+            cut_row(row, span, account=False) if row.content == "" and "range_start" not in row.populated else row
+            for row in rows
+        ]
     return Rows[EntryRow](ops=("read",), rows=rows, errors=errors)
 
 
@@ -260,14 +264,20 @@ def _cut_rows(
     A rendering that is not UTF-8 is served without its text and with a warning, as a whole read serves it.
     """
     rows: list[EntryRow] = []
+    seen: set[int] = set()
     for target, mapping in passed:
         values: dict[str, Any] = dict(mapping)
         delivered = mapping[BODY_PRESENT] is not None
+        first = id(mapping) not in seen
+        seen.add(id(mapping))
         if "data" in fetched:
-            body = mapping["data"] or b""
+            raw_data = mapping["data"] or b""
+            body = slicing.served_window(raw_data) if (delivered and first) else raw_data
             start = span.offset
         else:
-            snapped = snap_text(mapping["content"] or b"", text_window(*span, SQL_INT_MAX).offset, *span)
+            raw_text = mapping["content"] or b""
+            window = slicing.served_window(raw_text) if (delivered and first) else raw_text
+            snapped = snap_text(window, text_window(*span, SQL_INT_MAX).offset, *span)
             body, start = snapped.body, snapped.start
             values["content"] = None
             try:

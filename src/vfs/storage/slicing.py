@@ -114,19 +114,33 @@ async def read_through(storage: SupportsRead, authority: Authority, kwargs: Mapp
     return slice_rows(await storage.read(authority=authority, **asked), ByteRange(*span))
 
 
+def served_window(body: bytes) -> bytes:
+    """Accounting seam for the pre-cut body bytes moved by a ranged read; returns *body* unchanged."""
+    return body
+
+
 def slice_rows(result: Rows[EntryRow], span: ByteRange) -> Rows[EntryRow]:
     """*result* with each served body cut to *span*; errors, masks, paths and order stay as they were."""
-    return result.model_copy(update={"rows": tuple(cut_row(row, span) for row in result.rows)})
+    seen: set[Any] = set()
+    cut: list[EntryRow] = []
+    for row in result.rows:
+        first = row.path not in seen
+        seen.add(row.path)
+        cut.append(cut_row(row, span, account=first))
+    return result.model_copy(update={"rows": tuple(cut)})
 
 
-def cut_row(row: EntryRow, span: ByteRange) -> EntryRow:
+def cut_row(row: EntryRow, span: ByteRange, *, account: bool = True) -> EntryRow:
     """One row's served body cut to *span* with its two range fields; a row with no body passes untouched."""
     offset, length = span
     if row.data is not None:
-        body, start, served = row.data[offset : offset + length], offset, "data"
+        raw = served_window(row.data) if account else row.data
+        body, start, served = raw[offset : offset + length], offset, "data"
         value: object = body
     elif row.content is not None:
-        snapped = snap_text(row.content.encode(), 0, offset, length)
+        encoded = row.content.encode()
+        raw = served_window(encoded) if account else encoded
+        snapped = snap_text(raw, 0, offset, length)
         body, start, served = snapped.body, snapped.start, "content"
         value = body.decode()
     else:

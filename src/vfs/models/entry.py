@@ -601,6 +601,13 @@ class EntryRow(Row):
         conflation the mask exists to kill). Filled list fields are copied
         so frozen rows never share a mutable list across answers.
 
+        When either operand is sliced (carries a range bound in its mask),
+        the first sliced operand's body and range fields
+        (``content``, ``data``, ``range_start``, ``range_length``) are kept
+        together as one atomic group — both their values and their mask
+        membership come from that operand alone — so a whole body and a
+        slice's bounds never mix on one row.
+
         ``version`` is the row's snapshot coordinate, not fillable state:
         when both sides carry differing versions the merged row stamps
         ``version=None`` (still masked) — a composite of two snapshots
@@ -611,17 +618,35 @@ class EntryRow(Row):
         disagreement nulls both, since one path at one version under two
         vids is two entries and the version names neither.
         """
+        self_sliced = bool(self.populated & _RANGE_BOUND_FIELDS)
+        other_sliced = bool(other.populated & _RANGE_BOUND_FIELDS)
         updates: dict[str, Any] = {}
-        for name in type(self).model_fields:
-            if name == "populated" or name in self.populated or name not in other.populated:
-                continue
-            value = getattr(other, name)
-            updates[name] = list(value) if isinstance(value, list) else value
+        if not self_sliced and not other_sliced:
+            for name in type(self).model_fields:
+                if name == "populated" or name in self.populated or name not in other.populated:
+                    continue
+                value = getattr(other, name)
+                updates[name] = list(value) if isinstance(value, list) else value
+            mask = self.populated | other.populated
+        else:
+            keeper = self if self_sliced else other
+            for name in type(self).model_fields:
+                if name == "populated":
+                    continue
+                if name in _SLICE_BODY_FIELDS:
+                    value = getattr(keeper, name) if name in keeper.populated else None
+                    if value != getattr(self, name):
+                        updates[name] = list(value) if isinstance(value, list) else value
+                    continue
+                if name in self.populated or name not in other.populated:
+                    continue
+                value = getattr(other, name)
+                updates[name] = list(value) if isinstance(value, list) else value
+            mask = ((self.populated | other.populated) - _SLICE_BODY_FIELDS) | (keeper.populated & _SLICE_BODY_FIELDS)
         # Two vids of one path at one version are two entries, so either disagreement nulls both.
         both = {"version", "vid"} & self.populated & other.populated
         if any(getattr(self, name) != getattr(other, name) for name in both):
             updates |= dict.fromkeys({"version", "vid"} & (self.populated | other.populated), None)
-        mask = self.populated | other.populated
         if mask != self.populated:
             updates["populated"] = mask
         return self.model_copy(update=updates) if updates else self
@@ -779,6 +804,9 @@ class EdgeChange(EdgeRow):
 
 CALLER_FIELDS: Final[frozenset[str]] = frozenset({"can_read", "can_write"})
 """What the caller may do with a row: stored nowhere, filled by ``stat`` and ``ls`` when a projection names them."""
+
+_RANGE_BOUND_FIELDS: Final[frozenset[str]] = frozenset({"range_start", "range_length"})
+_SLICE_BODY_FIELDS: Final[frozenset[str]] = frozenset({"content", "data"}) | _RANGE_BOUND_FIELDS
 
 # Mirror/query partition of an entry row's fields. The drift test pins every
 # mirror to its owning model's field type; query fields exist on no model.

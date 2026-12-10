@@ -7,6 +7,7 @@ hands back, so a body read whole and cut in Python counts whole.
 
 from __future__ import annotations
 
+import math
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -20,10 +21,13 @@ from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import recorded
 from vfs import AsyncVirtualFileSystem, ByteRange
 from vfs.authority import Authority, Principal
+from vfs.models import Entry
 from vfs.paths import Path
 from vfs.results import ErrorKind, Severity
+from vfs.storage import slicing
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import reads as reads_module
+from vfs.storage.backends.database.descent import targets_with_ancestors
 from vfs.storage.slicing import RANGE_FIELDS
 
 if TYPE_CHECKING:
@@ -368,3 +372,105 @@ def _status(storage: DatabaseStorage, status: str) -> Any:
 
 
 _FORM = {True: "blob_cast", False: "convert_to"}
+
+
+@pytest.mark.parametrize("env_var", EITHER_ENGINE)
+async def test_ranged_window_accounting_dedups_paths_and_separates_trash(
+    env_var: str | None, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """served_window counts pre-cut bytes once per distinct row, splits live+trash, and skips empty renderings."""
+    async with _mounted(env_var, tmp_path) as root:
+        storage = _storage_of(root)
+        # Seed a trashed copy at /m/t.txt alongside live /m/t.txt, and an empty rendering on /m/b.bin.
+        assert (await root.delete("/m/t.txt")).success
+        assert (await root.write(path="/m/t.txt", content=TEXT)).success
+        async with storage._host.engine.begin() as conn:
+            await conn.execute(_status(storage, "empty"))
+
+        seen: list[bytes] = []
+        real = slicing.served_window
+
+        def spy(body: bytes) -> bytes:
+            seen.append(body)
+            return real(body)
+
+        monkeypatch.setattr(slicing, "served_window", spy)
+
+        # Duplicate live path counts once.
+        dup = await root.read(paths=["/m/t.txt", "/m/t.txt"], range=(5, 4))
+        assert dup.success and len(dup.rows) == 2
+        assert len(seen) == 1 and len(seen[0]) <= 4 + 6
+
+        # Live + trashed at same stored path count as two distinct rows.
+        seen.clear()
+        both = await root.read(paths=["/m/t.txt", "/m/.vfs/trash/t.txt"], range=(5, 4))
+        assert both.success and len(both.rows) == 2
+        assert len(seen) == 2 and all(len(w) <= 4 + 6 for w in seen)
+
+        # Native empty rendering (no vfs_content row) records zero served_window calls.
+        seen.clear()
+        emp = await root.read("/m/b.bin", range=(0, 10))
+        assert emp.success and emp.one().content == "" and emp.one().range_length == 0
+        assert seen == []
+
+        # Generic floor deduplicates duplicate paths through slice_rows.
+        storage._host._profile = replace(storage._host.profile, body_slice=None)
+        seen.clear()
+        gen_dup = await root.read(paths=["/m/t.txt", "/m/t.txt"], range=(0, 4))
+        assert gen_dup.success and len(gen_dup.rows) == 2
+        assert len(seen) == 1 and seen[0] == TEXT.encode()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("env_var", EITHER_ENGINE)
+async def test_ten_thousand_ranged_paths_keep_the_membership_budget(
+    env_var: str | None, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 10,000-path ranged batch stays within membership/parameter budgets and moves bounded window bytes."""
+    async with _storage(env_var, tmp_path) as storage:
+        root = AsyncVirtualFileSystem()
+        await root.add_mount(storage, "/m")
+        count = 10_000
+        text_paths = [Path(f"/m/d/f{i:05d}.txt") for i in range(count)]
+        bin_paths = [Path(f"/m/b/f{i:05d}.bin") for i in range(count)]
+        assert (
+            await root.write(entries=[Entry(path=p, content="héllo world!" * 20) for p in text_paths], parents=True)
+        ).success
+        assert (
+            await root.write(entries=[Entry(path=p, data=b"0123456789abcdef" * 16) for p in bin_paths], parents=True)
+        ).success
+
+        seen_bytes = 0
+        real = slicing.served_window
+
+        def count_bytes(body: bytes) -> bytes:
+            nonlocal seen_bytes
+            seen_bytes += len(body)
+            return real(body)
+
+        monkeypatch.setattr(slicing, "served_window", count_bytes)
+
+        rel_text = {Path(f"/d/f{i:05d}.txt") for i in range(count)}
+        expected_k = len(targets_with_ancestors(rel_text))
+        assert expected_k == 10_002
+
+        for reduced in (False, True):
+            if reduced:
+                storage._host._profile = replace(storage._host.profile, in_list_budget=1_000)
+            budget = storage._host.membership_budget
+            expected_chunks = math.ceil(expected_k / budget)
+            stmts = recorded(storage)
+            seen_bytes = 0
+            t_res = await root.read(paths=text_paths, range=(1, 16))
+            assert t_res.success and len(t_res.rows) == count
+            sliced_sql = [s for s in stmts if "substr" in s]
+            assert len(sliced_sql) == expected_chunks
+            assert seen_bytes <= count * (16 + 6)
+
+            stmts.clear()
+            seen_bytes = 0
+            b_res = await root.read(paths=bin_paths, columns=frozenset({"data"}), range=(4, 16))
+            assert b_res.success and len(b_res.rows) == count
+            sliced_bin = [s for s in stmts if "substr" in s]
+            assert len(sliced_bin) == expected_chunks
+            assert seen_bytes <= count * 16

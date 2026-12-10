@@ -67,7 +67,7 @@ Every node speaks the same small vocabulary. Verbs take paths in, return one ans
 
 | Family | Verbs | What they answer |
 |---|---|---|
-| Read | `read` · `stat` · `ls` · `tree` | point reads and listings |
+| Read | `read` · `stat` · `ls` · `tree` | point reads (whole or byte `range`) and listings |
 | Find | `glob` · `grep` · `search` · `traverse` | *where it sits · what it says · what it means · how it connects* |
 | Mutate | `write` · `edit` · `delete` · `mkdir` · `move` · `copy` · `chmod` · `mkedge` | changes; `delete` is reversible through the trash and `restore` |
 | Execute | `exec` | run the thing at a path with words and input |

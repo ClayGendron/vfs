@@ -44,6 +44,7 @@ from vfs.results.projection import (
     resolve_projection,
     validate_projection,
 )
+from vfs.results.slice_marker import slice_marker, with_slice_marker
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -676,7 +677,7 @@ def _escape_table_cell(value: str) -> str:
     return value.replace("|", r"\|").replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
 
 
-def _render_block(result: Rows[R], projection: tuple[str, ...]) -> Body:
+def _render_block(result: Rows[R], projection: tuple[str, ...], *, mark_slices: bool = False) -> Body:
     """First projection column is the block header; remaining columns are indented.
 
     A multi-line field value keeps its continuation lines indented under the
@@ -693,6 +694,8 @@ def _render_block(result: Rows[R], projection: tuple[str, ...]) -> Body:
             shown = is_bytes_sourced(o) if field == "data" else getattr(o, field, None) is not None
             if shown:
                 lines.append(_format_block_field(field, _row_field(o, field)))
+        if mark_slices and isinstance(o, EntryRow) and (marker := slice_marker(o)) is not None:
+            lines.append(marker)
         blocks.append(Block("\n".join(lines), 1, ()))
     return Body(blocks, "\n\n")
 
@@ -710,11 +713,12 @@ def _render_read(result: Rows[R], projection: tuple[str, ...]) -> Body:
     """Dump content verbatim. Multi-observation gets ``==> path <==`` headers, one block for each row."""
     if projection != ("content",) or not _holds(result, EntryRow):
         # More than content was asked for, or the rows hold no content to dump: the block format.
-        return _render_block(result, projection)
+        return _render_block(result, projection, mark_slices=True)
     if len(result.rows) == 1:
-        return Body([Block(_read_body(result.one()), 1, ())], "\n")
+        row = result.one()
+        return Body([Block(with_slice_marker(_read_body(row), row), 1, ())], "\n")
     rows = sorted(result.rows, key=lambda x: x.path)
-    return Body([Block(f"==> {o.path} <==\n{_read_body(o)}", 1, ()) for o in rows], "\n\n")
+    return Body([Block(f"==> {o.path} <==\n{with_slice_marker(_read_body(o), o)}", 1, ()) for o in rows], "\n\n")
 
 
 def _read_body(observation: EntryRow) -> str:
