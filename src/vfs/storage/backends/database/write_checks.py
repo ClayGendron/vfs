@@ -8,7 +8,7 @@ and never launders a corrupted body under a fresh hash.
 from __future__ import annotations
 
 from functools import partial
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from sqlalchemy import LargeBinary, select
 from sqlalchemy import cast as sql_cast
@@ -18,10 +18,13 @@ from vfs.models import CONTENT_KINDS, Entry, content_digest, measure_text
 from vfs.models.rows import vid_at
 from vfs.models.version import line_count
 from vfs.offload import call_offloaded
+from vfs.ops import VERB_RUNGS
 from vfs.results import ErrorKind, ResultError, classified, wrong_kind
+from vfs.storage.backends.database.authorized import ATTEMPT_KEY, judging
 from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, chunked
 from vfs.storage.backends.database.integrity import BodyCheck, Finding
 from vfs.storage.backends.database.membership import membership
+from vfs.storage.backends.database.rights import denied
 from vfs.storage.backends.database.staging import StagedEntry, WritePlan, _same_material, required_refusal
 from vfs.storage.editing import applied_text, validated_edit
 
@@ -226,6 +229,31 @@ async def append_base_healthy(row: RowMapping, target: Path, mint: VidMint, chec
     """Check whether *row*'s authoritative body matches its hash without redriving or disclosing damage."""
     checked = await check.check_items([(0, str(target), row)], mint)
     return not checked.findings and not checked.errors
+
+
+def append_source_change_refusal(
+    session: AsyncSession,
+    target: Path,
+    row: Mapping[Any, Any],
+    body: str | bytes,
+) -> ResultError | None:
+    """Refuse an append that flips a text file to bytes unless the caller holds ``contribute`` (or owns it)."""
+    if row["source"] != "text" or not isinstance(body, bytes):
+        return None
+    turns_to_bytes = b"\x00" in body
+    if not turns_to_bytes:
+        try:
+            body.decode()
+        except UnicodeDecodeError:
+            turns_to_bytes = True
+    if not turns_to_bytes:
+        return None
+    rights = judging(session, VERB_RUNGS["write"].primary)
+    if rights is None or rights.admits(row["path"], row["owner_id"], row["everyone_level"]):
+        return None
+    if session.info[ATTEMPT_KEY].gate.authority.is_anonymous:
+        return classified(ErrorKind.unauthenticated, target)
+    return denied(target)
 
 
 # ---------------------------------------------------------------------------

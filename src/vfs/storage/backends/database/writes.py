@@ -107,6 +107,7 @@ from vfs.storage.backends.database.staging import (
 from vfs.storage.backends.database.versions import mint_versions
 from vfs.storage.backends.database.write_checks import (
     append_base_healthy,
+    append_source_change_refusal,
     prove_unchanged,
     stage_edits,
     verify_append_base,
@@ -322,7 +323,13 @@ async def edit_rows(
     mint: VidMint,
     check: BodyCheck,
 ) -> Rows[Change]:
-    """Apply the same edit sequence to every target's content after verifying each pre-image."""
+    """Apply the same edit sequence to every target's content after verifying each pre-image.
+
+    A single-target edit locks its live row before reading its body so concurrent edits
+    of one file serialize; a multi-target edit takes no lock first.
+    """
+    if len(targets) == 1:
+        await _lock_live_path(session, tables.entry, targets[0], profile)
     live = await _fetch_committed(session, tables, profile, membership_budget, set(targets), with_content=True)
     admit_targets(session, "edit", live, targets)
     missing = await miss_errors(session, tables.entry, targets, live, profile, membership_budget)
@@ -350,10 +357,13 @@ async def append_rows(
     mint: VidMint,
     check: BodyCheck,
 ) -> Rows[Change]:
-    """Add *entry*'s body to the end of the file at its path, verifying the locked base first."""
-    target, rows = entry.path, tables.entry
-    lock = locked_lookup(rows.c.path, [str(target)], [rows.c.entry_id], profile)
-    await session.execute(lock.where(tombstone_side(rows, trashed=False)))
+    """Add *entry*'s body to the end of the file at its path, verifying the locked base first.
+
+    An append that would flip another owner's text file into a bytes file requires ``contribute``
+    and is refused before verifying or joining the stored body.
+    """
+    target = entry.path
+    await _lock_live_path(session, tables.entry, target, profile)
     committed = await _fetch_committed(session, tables, profile, membership_budget, {target}, with_data=True)
     plan = WritePlan(
         committed, authority=authority, budget=profile.key_byte_budget, mint=mint, read_rights=judging(session, "read")
@@ -366,6 +376,8 @@ async def append_rows(
     verified_base: tuple[str | bytes, int, int] | None = None
     if row is not None and row["kind"] in CONTENT_KINDS and expected != ABSENT:
         admit(judging(session, primary), [row])
+        if (source_refusal := append_source_change_refusal(session, target, row, body)) is not None:
+            return refused("write", source_refusal)
         stale = required_refusal(mint, target, row, expected)
         if stale is not None:
             if len(body) > 0 or not await append_base_healthy(row, target, mint, check):
@@ -415,6 +427,7 @@ async def append_rows(
             staged.base_size_bytes = base_size
             staged.base_lines = base_lines
             staged.base_verified = True
+            staged.is_append = True
         plan.pending.append((target, status))
     result = await _finish(
         session,
@@ -438,6 +451,12 @@ async def append_rows(
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+async def _lock_live_path(session: AsyncSession, entry: Table, target: Path, profile: DialectProfile) -> None:
+    """Lock the live entry row at *target* before reading its body."""
+    lock = locked_lookup(entry.c.path, [str(target)], [entry.c.entry_id], profile)
+    await session.execute(lock.where(tombstone_side(entry, trashed=False)))
 
 
 async def _fetch_committed(

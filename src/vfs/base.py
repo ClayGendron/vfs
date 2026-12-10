@@ -1183,8 +1183,9 @@ class AsyncVirtualFileSystem(Kernel):
 
         The call returns a :class:`Rows`; each edited file's row carries the ``content_hash`` recorded
         for its new text. Every target's stored text is verified against its recorded hash before any edit is applied,
-        and a damaged base refuses the mount's batch with ``integrity``. An ``edits`` that is not a list of
-        :class:`EditOperation` is refused with ``invalid``.
+        and a damaged base refuses the mount's batch with ``integrity``. Single-target edits serialize on the
+        target's row so concurrent edits of one file all land; multi-target edits take no lock first. An ``edits``
+        that is not a list of :class:`EditOperation` is refused with ``invalid``.
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
         wrong = self._gate_params(

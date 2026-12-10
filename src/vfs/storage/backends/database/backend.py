@@ -811,7 +811,7 @@ class DatabaseStorage:
             )
 
         if append:
-            return await self._execute_append("write", run, keyed)
+            return await self._execute_topology("write", run, keyed)
         return await self._execute_file_write("write", run, keyed, Rows[Change])
 
     async def chmod(
@@ -878,6 +878,8 @@ class DatabaseStorage:
                 check=check,
             )
 
+        if len(targets) == 1:
+            return await self._execute_topology("edit", run, keyed)
         return await self._execute_file_write("edit", run, keyed, Rows[Change])
 
     async def delete(
@@ -1585,12 +1587,6 @@ class DatabaseStorage:
         return await self._execute_topology(
             op, lambda session: transfer_rows(session, *args, op=op, mint=host.mint, **cast("Any", kw)), keyed
         )
-
-    async def _execute_append(
-        self, op: str, fn: Body[Rows[Change]], keyed: KeyedCall[Rows[Change]] | None = None
-    ) -> Rows[Change]:
-        """An append under topology isolation so the post-lock read observes the latest committed body."""
-        return await self._execute_topology(op, fn, keyed)
 
     async def _execute_topology(
         self, op: str, fn: Body[Rows[Change]], keyed: KeyedCall[Rows[Change]] | None = None

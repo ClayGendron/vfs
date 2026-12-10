@@ -1032,9 +1032,9 @@ class TestBytesVersions:
                 file=Path("/r.pdf"), number=2, is_snapshot=False, data=b"x", version_diff="d", content_hash="0" * 64
             )
 
-    def test_a_bytes_diff_row_is_refused(self) -> None:
-        with pytest.raises(ValidationError, match="always a snapshot"):
-            Version(file=Path("/r.pdf"), number=2, is_snapshot=False, data=b"x", content_hash="0" * 64)
+    def test_a_bytes_tail_row_is_allowed(self) -> None:
+        row = Version(file=Path("/r.pdf"), number=2, is_snapshot=False, data=b"x", content_hash="0" * 64)
+        assert (row.is_snapshot, row.data, row.version_diff) == (False, b"x", None)
 
 
 class TestLineCount:

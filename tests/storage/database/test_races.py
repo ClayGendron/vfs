@@ -611,14 +611,18 @@ class TestRequiredVidRivals:
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
     async def test_a_rival_inside_the_window_refuses_a_required_edit(self, env_var: str) -> None:
         async with server_storage(env_var) as storage:
-            target = Path("/a.txt")
-            assert (await storage.write(entries=[Entry(path=target, content="alpha")])).success
+            target, other = Path("/a.txt"), Path("/b.txt")
+            assert (
+                await storage.write(entries=[Entry(path=target, content="alpha"), Entry(path=other, content="alpha")])
+            ).success
             seen = vid_in(await storage.stat(path=target))
             handler, rivals = _self_clearing(
                 "write:before-apply", lambda: storage.write(entries=[Entry(path=target, content="alpha rival")])
             )
             with seams.installed("write:before-apply", handler):
-                victim = await storage.edit(path=target, edits=[EditOperation("alpha", "beta")], if_vids={target: seen})
+                victim = await storage.edit(
+                    paths=[target, other], edits=[EditOperation("alpha", "beta")], if_vids={target: seen}
+                )
             assert rivals and rivals[0].success is True
             now = {"version": 2, "vid": vid_in(await storage.stat(path=target))}
             assert [(e.kind, e.data, e.retryable) for e in victim.errors] == [(ErrorKind.conflict, now, False)]
@@ -722,18 +726,24 @@ class TestRequiredVidRivals:
     async def test_an_edit_beaten_by_a_rival_redrives_and_keeps_both_edits(self, env_var: str, monkeypatch) -> None:
         """Guards: a missed guard answered ``conflict`` to an unpinned edit, or an edit applied over the old body."""
         async with server_storage(env_var) as storage:
-            target = Path("/d/same.txt")
-            assert (await storage.write(entries=[Entry(path=target, content="one\ntwo\n")], parents=True)).success
+            target, other = Path("/d/same.txt"), Path("/d/other.txt")
+            assert (
+                await storage.write(
+                    entries=[Entry(path=target, content="one\ntwo\n"), Entry(path=other, content="one\ntwo\n")],
+                    parents=True,
+                )
+            ).success
             gates = attempts(monkeypatch, storage)
             handler, rivals = _self_clearing(
                 "write:before-apply", lambda: storage.edit(path=target, edits=[EditOperation("two", "TWO")])
             )
             with seams.installed("write:before-apply", handler):
-                victim = await storage.edit(path=target, edits=[EditOperation("one", "ONE")])
+                victim = await storage.edit(paths=[target, other], edits=[EditOperation("one", "ONE")])
             assert rivals and rivals[0].success is True
             assert victim.success is True, victim.errors
             assert len(gates) == 3
             assert (await storage.read(path=target)).rows[0].content == "ONE\nTWO\n"
+            assert (await storage.read(path=other)).rows[0].content == "ONE\ntwo\n"
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
@@ -861,6 +871,81 @@ class TestAppendLock:
             await _audit(storage)
 
 
+class TestEditLock:
+    """Single-target edit locks its row so concurrent edits serialize and readers/other writers never wait."""
+
+    async def test_concurrent_edits_of_one_file_all_land_sqlite(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await storage.first_touch()
+        target = Path("/shared.txt")
+        workers = 12
+        initial = "".join(f"line-{i:02d}=old\n" for i in range(workers))
+        assert (await storage.write(entries=[Entry(path=target, content=initial)])).success
+        results = await asyncio.gather(
+            *(
+                storage.edit(path=target, edits=[EditOperation(old=f"line-{i:02d}=old", new=f"line-{i:02d}=new")])
+                for i in range(workers)
+            )
+        )
+        assert all(r.success for r in results), [r.errors for r in results if not r.success]
+        final = (await storage.read(path=target)).one()
+        expected = "".join(f"line-{i:02d}=new\n" for i in range(workers))
+        assert (final.content, final.version) == (expected, 1 + workers)
+        await storage.close()
+
+    @pytest.mark.parametrize("env_var", ENGINE_LEGS)
+    async def test_concurrent_edits_of_one_file_all_land(self, env_var: str) -> None:
+        async with server_storage(env_var) as storage:
+            target = Path("/shared.txt")
+            workers = 12
+            initial = "".join(f"line-{i:02d}=old\n" for i in range(workers))
+            assert (await storage.write(entries=[Entry(path=target, content=initial)])).success
+            results = await asyncio.gather(
+                *(
+                    storage.edit(path=target, edits=[EditOperation(old=f"line-{i:02d}=old", new=f"line-{i:02d}=new")])
+                    for i in range(workers)
+                )
+            )
+            assert all(r.success for r in results), [r.errors for r in results if not r.success]
+            final = (await storage.read(path=target)).one()
+            expected = "".join(f"line-{i:02d}=new\n" for i in range(workers))
+            assert (final.content, final.version) == (expected, 1 + workers)
+            await _audit(storage)
+
+    @pytest.mark.parametrize("env_var", ENGINE_LEGS)
+    async def test_reads_and_other_writes_return_while_an_edit_holds_its_lock(self, env_var: str) -> None:
+        async with server_storage(env_var) as storage:
+            seeded = [
+                Entry(path=Path("/doc.txt"), content="needle old\n"),
+                Entry(path=Path("/other.txt"), content="x"),
+            ]
+            assert (await storage.write(entries=seeded)).success
+            beside = sibling(env_var, storage)
+            try:
+                assert (await beside.first_touch()).success is True
+                returned: list[bool] = []
+
+                async def while_locked() -> None:
+                    calls = (
+                        beside.read(path=Path("/doc.txt")),
+                        beside.stat(path=Path("/doc.txt")),
+                        beside.grep(pattern="needle"),
+                        beside.edit(path=Path("/other.txt"), edits=[EditOperation(old="x", new="y")]),
+                    )
+                    results = await asyncio.gather(*calls)
+                    returned.extend(result.success for result in results)
+
+                handler, _ = _self_clearing("write:before-apply", while_locked)
+                with seams.installed("write:before-apply", handler):
+                    edited = await storage.edit(path=Path("/doc.txt"), edits=[EditOperation(old="old", new="new")])
+                assert edited.success is True, edited.errors
+                assert returned == [True, True, True, True]
+                assert (await storage.read(path=Path("/doc.txt"))).one().content == "needle new\n"
+            finally:
+                await beside.close()
+            await _audit(storage)
+
+
 # ---------------------------------------------------------------------------
 # Observation honesty — edit/overwrite under ancestor relocation
 # ---------------------------------------------------------------------------
@@ -877,14 +962,21 @@ class TestObservationHonesty:
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
     async def test_edit_never_reports_success_at_a_moved_address(self, env_var: str) -> None:
         async with server_storage(env_var) as storage:
-            assert (await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="old")], parents=True)).success
+            assert (
+                await storage.write(
+                    entries=[Entry(path=Path("/d/f.txt"), content="old"), Entry(path=Path("/keep.txt"), content="old")],
+                    parents=True,
+                )
+            ).success
 
             handler, rival_results = _self_clearing(
                 "write:before-apply",
                 lambda: storage.move(operations=[ResolvedPair(src=Path("/d"), dest=Path("/e"))]),
             )
             with seams.installed("write:before-apply", handler):
-                victim = await storage.edit(edits=[EditOperation(old="old", new="new")], path=Path("/d/f.txt"))
+                victim = await storage.edit(
+                    edits=[EditOperation(old="old", new="new")], paths=[Path("/d/f.txt"), Path("/keep.txt")]
+                )
             assert rival_results and rival_results[0].success is True
             assert victim.success is False
             assert [e.kind for e in victim.errors] == [self._EXPECTED[env_var]]

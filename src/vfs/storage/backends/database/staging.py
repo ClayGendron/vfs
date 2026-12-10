@@ -98,6 +98,7 @@ class StagedEntry:
     version: int = 1  # "insert" mints 1; "update" stages base + 1; bumped "adopt" learns post-execution
     expected: Vid | None = None  # the vid the caller said it replaces; settle refuses any other
     exclusive: bool = False  # the entry only creates: arbitration never lands it on a rival's row
+    is_append: bool = False  # True when staged by append onto an existing live file
 
     def __post_init__(self) -> None:
         self.ext = self.path.ext

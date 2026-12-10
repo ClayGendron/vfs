@@ -11,11 +11,13 @@ from tests.support.database_helpers import _url, writer_engine
 from vfs.authority import Authority, Principal
 from vfs.models import Entry
 from vfs.models.rows import SCHEMA_FORMAT_VERSION
+from vfs.models.versioning import SNAPSHOT_INTERVAL
 from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import versions as versions_module
+from vfs.storage.protocol import VersionTarget
 from vfs.storage.replace import EditOperation
 
 if TYPE_CHECKING:
@@ -308,3 +310,293 @@ async def test_schema_v34_refuses_v33_mount(tmp_path: FsPath) -> None:
     assert result.errors[0].kind == ErrorKind.schema_mismatch
     assert result.errors[0].data == {"found": 33, "expected": 34}
     await reopened.close()
+
+
+async def test_appends_keep_their_tails(tmp_path: FsPath) -> None:
+    """Appends store only tail bytes within SNAPSHOT_INTERVAL and reconstruct & verify every version."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    await storage.first_touch()
+
+    # 1. 200 appends of 10 bytes to a 10,001-byte text file, multibyte UTF-8 file, and bytes file.
+    text_path = Path("/log.txt")
+    utf8_path = Path("/utf8.txt")
+    bin_path = Path("/bin.dat")
+    text_base = "a" * 10_001
+    utf8_base = "漢" * 3_333 + "🚀"  # 10,003 UTF-8 bytes
+    bin_base = bytes([0, 255, 17]) * 3_333 + b"\xfe\xed"  # 10,001 bytes
+
+    assert (
+        await storage.write(
+            entries=[
+                Entry(path=text_path, content=text_base),
+                Entry(path=utf8_path, content=utf8_base),
+                Entry(path=bin_path, data=bin_base),
+            ],
+            authority=ALICE,
+        )
+    ).success
+
+    text_expected: dict[int, str] = {1: text_base}
+    utf8_expected: dict[int, str] = {1: utf8_base}
+    bin_expected: dict[int, bytes] = {1: bin_base}
+    for step in range(1, 201):
+        t_chunk = f"{step:09d}\n"
+        # 10 bytes: two 3-byte CJK + 4-byte emoji = 10 UTF-8 bytes
+        u_chunk = "漢語🎉"
+        b_chunk = bytes([(step + j) % 256 for j in range(10)])
+        assert (
+            await storage.write(entries=[Entry(path=text_path, content=t_chunk)], append=True, authority=BOB)
+        ).success
+        assert (
+            await storage.write(entries=[Entry(path=utf8_path, content=u_chunk)], append=True, authority=BOB)
+        ).success
+        assert (await storage.write(entries=[Entry(path=bin_path, data=b_chunk)], append=True, authority=BOB)).success
+        text_expected[step + 1] = text_expected[step] + t_chunk
+        utf8_expected[step + 1] = utf8_expected[step] + u_chunk
+        bin_expected[step + 1] = bin_expected[step] + b_chunk
+
+    for path, is_bytes in ((text_path, False), (utf8_path, False), (bin_path, True)):
+        rows = await _version_rows(storage, str(path))
+        assert len(rows) == 201
+        archived = [r for r in rows if not r["body_is_live"]]
+        live = [r for r in rows if r["body_is_live"]]
+        assert len(archived) == 200 and len(live) == 1
+        snapshots = [r for r in archived if r["is_snapshot"]]
+        tails = [r for r in archived if not r["is_snapshot"]]
+        assert len(snapshots) == 200 // SNAPSHOT_INTERVAL  # 20 snapshots (v1, v11, ..., v191)
+        assert len(tails) == 200 - len(snapshots)  # 180 tails
+        assert all(r["version_diff"] is None for r in archived)
+        if is_bytes:
+            stored_bytes = sum(len(r["data"]) for r in archived)
+            expected_stored = sum(r["size_bytes"] for r in snapshots) + len(tails) * 10
+        else:
+            stored_bytes = sum(len(r["content"].encode()) for r in archived)
+            expected_stored = sum(r["size_bytes"] for r in snapshots) + len(tails) * 10
+        assert stored_bytes == expected_stored
+
+    # Read back sampled & boundary versions through read(version=N) and batched read_versions.
+    sample_versions = [1, 2, 5, 10, 11, 12, 20, 21, 100, 191, 200, 201]
+    for vnum in sample_versions:
+        t_res = await storage.read(path=text_path, version=vnum)
+        assert t_res.success is True, (vnum, t_res.errors)
+        assert t_res.one().content == text_expected[vnum]
+        u_res = await storage.read(path=utf8_path, version=vnum)
+        assert u_res.success is True, (vnum, u_res.errors)
+        assert u_res.one().content == utf8_expected[vnum]
+        b_res = await storage.read(path=bin_path, version=vnum)
+        assert b_res.success is True, (vnum, b_res.errors)
+        assert b_res.one().data == bin_expected[vnum]
+
+    # Batched multi-target read_versions over tail rows (incl. holding hash skip).
+    t_v2 = (await storage.read(path=text_path, version=2)).one()
+    t_v9 = (await storage.read(path=text_path, version=9)).one()
+    b_v15 = (await storage.read(path=bin_path, version=15)).one()
+    assert t_v2.vid is not None and t_v9.vid is not None and b_v15.vid is not None
+    batched = await storage.read_versions(
+        targets=[
+            VersionTarget(path=text_path, version=2, vid=t_v2.vid, holding=t_v2.content_hash),
+            VersionTarget(path=text_path, version=9, vid=t_v9.vid),
+            VersionTarget(path=bin_path, version=15, vid=b_v15.vid),
+        ]
+    )
+    assert batched.success is True, batched.errors
+    assert len(batched.rows) == 3
+    assert "content" not in batched.rows[0].populated  # holding skip works on tail row
+    assert batched.rows[1].content == text_expected[9]
+    assert batched.rows[2].data == bin_expected[15]
+
+    # 2. chmod metadata gaps and accept_body interleaved with appends.
+    gap_path = Path("/gap.txt")
+    assert (await storage.write(entries=[Entry(path=gap_path, content="base-")], authority=ALICE)).success
+    assert (await storage.chmod(path=gap_path, executable=True, authority=ALICE)).success  # v2 (gap)
+    assert (
+        await storage.write(entries=[Entry(path=gap_path, content="t1-")], append=True, authority=BOB)
+    ).success  # v3
+    assert (
+        await storage.write(entries=[Entry(path=gap_path, content="t2-")], append=True, authority=BOB)
+    ).success  # v4
+    gap_rows = await _version_rows(storage, "/gap.txt")
+    assert [(r["version_number"], r["is_snapshot"], r["body_is_live"]) for r in gap_rows] == [
+        (1, True, False),
+        (3, False, False),
+        (4, True, True),
+    ]
+    assert (await storage.read(path=gap_path, version=1)).one().content == "base-"
+    assert (await storage.read(path=gap_path, version=3)).one().content == "base-t1-"
+    assert (await storage.read(path=gap_path, version=4)).one().content == "base-t1-t2-"
+
+    # Interleave accept_body on a damaged live body, then append again.
+    acc_path = Path("/acc.txt")
+    assert (await storage.write(entries=[Entry(path=acc_path, content="one-")], authority=ALICE)).success
+    assert (await storage.write(entries=[Entry(path=acc_path, content="two-")], append=True, authority=BOB)).success
+    tables = storage._host.tables
+    async with storage._host.session_factory() as s:
+        acc_eid = (
+            await s.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/acc.txt"))
+        ).scalar_one()
+    async with writer_engine(storage._host.engine).begin() as conn:
+        await conn.execute(
+            update(tables.content).where(tables.content.c.entry_id == acc_eid).values(content="corrupted")
+        )
+    accepted = await storage.accept_body(path=acc_path, authority=Authority.system())
+    assert accepted.success is True, accepted.errors
+    assert (await storage.write(entries=[Entry(path=acc_path, content="-more")], append=True, authority=BOB)).success
+    assert (await storage.read(path=acc_path, version=3)).one().content == "corrupted"
+    assert (await storage.read(path=acc_path, version=4)).one().content == "corrupted-more"
+
+    # 3. Broken prefix hash in previous archived row falls back to whole snapshot on next append.
+    fb_path = Path("/fallback.txt")
+    assert (await storage.write(entries=[Entry(path=fb_path, content="head-")], authority=ALICE)).success
+    assert (await storage.write(entries=[Entry(path=fb_path, content="mid-")], append=True, authority=BOB)).success
+    async with storage._host.session_factory() as s:
+        fb_eid = (
+            await s.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/fallback.txt"))
+        ).scalar_one()
+    async with writer_engine(storage._host.engine).begin() as conn:
+        await conn.execute(
+            update(tables.versions)
+            .where(tables.versions.c.entry_id == fb_eid, tables.versions.c.version_number == 1)
+            .values(content_hash="0" * 64)
+        )
+    assert (await storage.write(entries=[Entry(path=fb_path, content="tail")], append=True, authority=BOB)).success
+    fb_rows = await _version_rows(storage, "/fallback.txt")
+    # v2 fell back to a whole snapshot because v1's recorded hash did not prove the prefix.
+    assert (
+        fb_rows[1]["version_number"] == 2 and fb_rows[1]["is_snapshot"] is True and fb_rows[1]["content"] == "head-mid-"
+    )
+
+    # 4. Mismatched reconstructed tail body refuses mismatch and salvages with verify=False.
+    corrupt_path = Path("/corrupt_tail.txt")
+    assert (await storage.write(entries=[Entry(path=corrupt_path, content="hello ")], authority=ALICE)).success
+    assert (
+        await storage.write(entries=[Entry(path=corrupt_path, content="world")], append=True, authority=BOB)
+    ).success
+    assert (await storage.write(entries=[Entry(path=corrupt_path, content="!")], append=True, authority=BOB)).success
+    async with storage._host.session_factory() as s:
+        c_eid = (
+            await s.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/corrupt_tail.txt"))
+        ).scalar_one()
+    async with writer_engine(storage._host.engine).begin() as conn:
+        await conn.execute(
+            update(tables.versions)
+            .where(tables.versions.c.entry_id == c_eid, tables.versions.c.version_number == 2)
+            .values(content="TAMPERED")
+        )
+    refused_mm = await storage.read(path=corrupt_path, version=2)
+    assert refused_mm.success is False
+    assert refused_mm.errors[0].kind == ErrorKind.integrity
+    assert refused_mm.errors[0].data is not None and refused_mm.errors[0].data["reason"] == "mismatch"
+    salvaged_mm = await storage.read(path=corrupt_path, version=2, verify=False)
+    assert salvaged_mm.success is True
+    assert salvaged_mm.one().content == "hello TAMPERED"
+    assert salvaged_mm.errors[0].kind == ErrorKind.integrity
+
+    # 5. Broken tail chain (deleted snapshot anchor) -> reason="chain" (unsalvageable) & VersionTarget -> not_found.
+    v2_vid = salvaged_mm.one().vid
+    assert v2_vid is not None
+    async with writer_engine(storage._host.engine).begin() as conn:
+        await conn.execute(
+            delete(tables.versions).where(tables.versions.c.entry_id == c_eid, tables.versions.c.version_number == 1)
+        )
+    broken_pub = await storage.read(path=corrupt_path, version=2)
+    assert broken_pub.success is False
+    assert broken_pub.errors[0].kind == ErrorKind.integrity
+    assert broken_pub.errors[0].data is not None and broken_pub.errors[0].data["reason"] == "chain"
+    broken_salvage = await storage.read(path=corrupt_path, version=2, verify=False)
+    assert broken_salvage.success is False
+    assert broken_salvage.errors[0].kind == ErrorKind.integrity
+    assert broken_salvage.errors[0].data is not None and broken_salvage.errors[0].data["reason"] == "chain"
+    broken_priv = await storage.read_versions(targets=[VersionTarget(path=corrupt_path, version=2, vid=v2_vid)])
+    assert broken_priv.success is False
+    assert broken_priv.errors[0].kind == ErrorKind.not_found
+
+    await storage.close()
+
+
+async def test_tail_anchor_and_prefix_proof_defensive_branches(tmp_path: FsPath) -> None:
+    """Defensive branches of ``_tail_anchor`` and ``_prove_and_slice_tail`` fall back to whole snapshots."""
+    assert versions_module._tail_anchor([], "text", 10) is None
+    assert (
+        versions_module._tail_anchor(
+            [{"source": "bytes", "size_bytes": 5, "is_snapshot": True, "content_hash": "a", "no_diff": True}],
+            "text",
+            10,
+        )
+        is None
+    )
+    assert (
+        versions_module._tail_anchor(
+            [{"source": "text", "size_bytes": 20, "is_snapshot": True, "content_hash": "a", "no_diff": True}],
+            "text",
+            10,
+        )
+        is None
+    )
+    # Mixed source in ancestor row, diff row in chain, and no snapshot within SNAPSHOT_INTERVAL.
+    assert (
+        versions_module._tail_anchor(
+            [
+                {"source": "text", "size_bytes": 5, "is_snapshot": False, "content_hash": "a", "no_diff": True},
+                {"source": "bytes", "size_bytes": 2, "is_snapshot": True, "content_hash": "b", "no_diff": True},
+            ],
+            "text",
+            10,
+        )
+        is None
+    )
+    assert (
+        versions_module._tail_anchor(
+            [
+                {"source": "text", "size_bytes": 5, "is_snapshot": False, "content_hash": "a", "no_diff": False},
+                {"source": "text", "size_bytes": 2, "is_snapshot": True, "content_hash": "b", "no_diff": True},
+            ],
+            "text",
+            10,
+        )
+        is None
+    )
+    assert (
+        versions_module._tail_anchor(
+            [{"source": "text", "size_bytes": 5, "is_snapshot": False, "content_hash": "a", "no_diff": True}],
+            "text",
+            10,
+        )
+        is None
+    )
+
+    # _prove_and_slice_tail: prev_size > len(occ_bytes) and multibyte UTF-8 split boundary.
+    assert (
+        versions_module._prove_and_slice_tail("abc", is_text=True, prev_size=10, prev_hash="0" * 64, want_bytes=False)
+        is None
+    )
+    # Split inside 3-byte UTF-8 character '漢' (b'\xe6\xbc\xa2'): prefix is first byte b'\xe6'.
+    raw_cjk = "漢".encode()
+    bad_split = versions_module._prove_and_slice_tail(
+        "漢",
+        is_text=True,
+        prev_size=1,
+        prev_hash=hashlib.sha256(raw_cjk[:1]).hexdigest(),
+        want_bytes=False,
+    )
+    assert bad_split is None
+    # Postgres-style text tail (want_bytes=False) returns str.
+    ok_pg = versions_module._prove_and_slice_tail(
+        "hello world",
+        is_text=True,
+        prev_size=6,
+        prev_hash=hashlib.sha256(b"hello ").hexdigest(),
+        want_bytes=False,
+    )
+    assert ok_pg == ("world", None)
+
+    # Offloaded prefix proof when live body >= MEASURE_OFFLOAD_BYTES.
+    storage = DatabaseStorage(url=_url(tmp_path))
+    await storage.first_touch()
+    big = Path("/big.txt")
+    assert (await storage.write(entries=[Entry(path=big, content="x" * 100_000)], authority=ALICE)).success
+    assert (await storage.write(entries=[Entry(path=big, content="y" * 10)], append=True, authority=BOB)).success
+    assert (await storage.write(entries=[Entry(path=big, content="z" * 10)], append=True, authority=BOB)).success
+    rows = await _version_rows(storage, "/big.txt")
+    assert rows[1]["is_snapshot"] is False and rows[1]["content"] == "y" * 10
+    assert (await storage.read(path=big, version=2)).one().content == "x" * 100_000 + "y" * 10
+    await storage.close()

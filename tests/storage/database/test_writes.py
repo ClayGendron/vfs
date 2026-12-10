@@ -60,6 +60,7 @@ from vfs.storage.backends.database.dialects import (
     supports_values_update,
 )
 from vfs.storage.backends.database.engine import EngineHost
+from vfs.storage.backends.database.integrity import BodyCheck
 from vfs.storage.backends.database.seams import installed
 from vfs.storage.backends.database.staging import StagedEntry, WritePlan
 from vfs.storage.backends.database.writes import (
@@ -73,6 +74,7 @@ from vfs.storage.backends.database.writes import (
     _update_materials,
     _upsert_layer,
     _values_update_stmt,
+    edit_rows,
 )
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.protocol import ResolvedPair
@@ -332,13 +334,13 @@ class TestWriteMechanics:
         assert edited.success is True
         control = ("BEGIN", "COMMIT", "PRAGMA", "SAVEPOINT", "RELEASE")
         mutations = [(s, p) for s, p in statements if not s.startswith(control)]
-        # Snapshot with content, guarded update, the version mint (revision
-        # read, live-row lookup, completion update, live v2 insert), two body
-        # deletes, content insert. When every target is found no miss probe
-        # runs, and the mint keeps the snapshot's body instead of reading it
-        # again: three SELECTs in all.
-        assert len(mutations) == 9, [s for s, _ in mutations]
-        assert len([s for s, _ in mutations if s.startswith("SELECT")]) == 3, [s for s, _ in mutations]
+        # Row lock, snapshot with content, guarded update, the version mint
+        # (revision read, live-row lookup, completion update, live v2 insert),
+        # two body deletes, content insert. When every target is found no miss
+        # probe runs, and the mint keeps the snapshot's body instead of reading
+        # it again: four SELECTs in all.
+        assert len(mutations) == 10, [s for s, _ in mutations]
+        assert len([s for s, _ in mutations if s.startswith("SELECT")]) == 4, [s for s, _ in mutations]
         assert not [p for s, p in mutations if s.startswith("SELECT") and p == ("/",)], mutations
         # v1 holds the replaced snapshot measured by the one law; v2 is the live-body row.
         versions = storage._host.tables.versions
@@ -357,6 +359,80 @@ class TestWriteMechanics:
             (1, "xyz", hashlib.sha256(b"xyz").hexdigest(), False),
             (2, None, hashlib.sha256(b"xzz").hexdigest(), True),
         ]
+        await storage.close()
+
+    async def test_an_edit_of_many_targets_takes_no_lock_first(self, tmp_path) -> None:
+        """Single-target edit emits ``FOR UPDATE`` on Postgres; multi-target edit emits none."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await storage.first_touch()
+        assert (
+            await storage.write(
+                entries=[
+                    Entry(path=Path("/a.txt"), content="old"),
+                    Entry(path=Path("/b.txt"), content="old"),
+                    Entry(path=Path("/c.txt"), content="old"),
+                ]
+            )
+        ).success
+        pg_dialect = postgresql.dialect()
+        compiled_sql: dict[str, list[str]] = {"single": [], "multi": []}
+
+        class _SpySession:
+            def __init__(self, real: Any, bucket: list[str]) -> None:
+                self._real = real
+                self._bucket = bucket
+                self.info = real.info
+
+            async def execute(self, stmt: Any, *args: Any, **kwargs: Any) -> Any:
+                if isinstance(stmt, Select):
+                    self._bucket.append(str(stmt.compile(dialect=pg_dialect)))
+                return await self._real.execute(stmt, *args, **kwargs)
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._real, name)
+
+        host = storage._host
+        tables = host.tables
+
+        # Run single-target edit_rows and multi-target edit_rows; compile captured SELECTs under Postgres dialect.
+        async with host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            spy = _SpySession(session, compiled_sql["single"])
+            res = await edit_rows(
+                cast("Any", spy),
+                tables,
+                host.profile,
+                host.parameter_budget,
+                host.membership_budget,
+                edits=[EditOperation("old", "new1")],
+                targets=[Path("/a.txt")],
+                authority=None,
+                executor=offload_module.offload_pool(),
+                mint=host.mint,
+                check=BodyCheck(offload_module.offload_pool()),
+            )
+            assert res.success is True, res.errors
+
+        async with host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            spy = _SpySession(session, compiled_sql["multi"])
+            res = await edit_rows(
+                cast("Any", spy),
+                tables,
+                host.profile,
+                host.parameter_budget,
+                host.membership_budget,
+                edits=[EditOperation("old", "new2")],
+                targets=[Path("/b.txt"), Path("/c.txt")],
+                authority=None,
+                executor=offload_module.offload_pool(),
+                mint=host.mint,
+                check=BodyCheck(offload_module.offload_pool()),
+            )
+            assert res.success is True, res.errors
+
+        assert any("FOR UPDATE" in sql for sql in compiled_sql["single"]), compiled_sql["single"]
+        assert not any("FOR UPDATE" in sql for sql in compiled_sql["multi"]), compiled_sql["multi"]
         await storage.close()
 
     async def test_entry_rows_are_addressed_in_path_order(self, tmp_path) -> None:
@@ -2171,13 +2247,13 @@ class TestRequiredVid:
         )
         assert keyed.success is True, keyed.errors
         assert [statement.split()[0] for statement in _own(statements)] == without
-        assert len(without) == 9
+        assert len(without) == 10
         statements.clear()
         stale = await storage.edit(
             path=Path("/b.txt"), edits=[EditOperation("beta", "gamma")], if_vids={Path("/b.txt"): seen}
         )
         assert [error.kind for error in stale.errors] == [ErrorKind.conflict]
-        assert len(_own(statements)) == 1 and _own(statements)[0].startswith("SELECT")
+        assert len(_own(statements)) == 2 and all(s.startswith("SELECT") for s in _own(statements))
         await storage.close()
 
     @pytest.mark.slow

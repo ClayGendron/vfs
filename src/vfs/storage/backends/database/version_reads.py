@@ -9,12 +9,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
-from sqlalchemy import LargeBinary, and_, column, or_, select, true, tuple_, values
+from sqlalchemy import LargeBinary, and_, column, literal, or_, select, true, tuple_, union_all, values
 from sqlalchemy import cast as sql_cast
 
 from vfs.batching import byte_chunked
 from vfs.models import CONTENT_KINDS, EntryRow
 from vfs.models.rows import vid_at
+from vfs.models.versioning import SNAPSHOT_INTERVAL
 from vfs.paths import Path, address_of
 from vfs.results import ErrorKind, ResultError, Rows, classified, wrong_kind
 from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, arm_budget, chunked
@@ -24,7 +25,7 @@ from vfs.storage.backends.database.reads import ALWAYS_ON_FIELDS, mappings_by_pa
 from vfs.storage.protocol import PublicVersionTarget, VersionTarget
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from sqlalchemy import Table
     from sqlalchemy.engine import RowMapping
@@ -96,7 +97,7 @@ async def read_version_rows(
         vid = vid_at(mint, item.entry_id, item.target.version)
         body_field = "content" if vrow["source"] == "text" else "data"
         salvage = isinstance(item.target, PublicVersionTarget) and not item.target.verify
-        if not vrow["is_snapshot"]:
+        if not vrow["is_snapshot"] and (vrow["body_is_live"] or vrow["has_diff"]):
             if isinstance(item.target, PublicVersionTarget):
                 all_findings.append(
                     Finding(
@@ -145,13 +146,34 @@ async def read_version_rows(
         )
 
     for page in byte_chunked(to_fetch, lambda item: int(item.vrow["size_bytes"]), BLOB_PAGE_BYTES):
-        bodies = await _fetch_page_bodies(session, tables, profile, parameter_budget, membership_budget, page)
+        bodies, broken_chains = await _fetch_page_bodies(
+            session, tables, profile, parameter_budget, membership_budget, page
+        )
         page_items: list[tuple[int, str, RowMapping]] = []
         page_salvaged: set[int] = set()
         synthetics: dict[int, tuple[_ToFetch, str, RowMapping]] = {}
         for item in page:
             body_field = "content" if item.vrow["source"] == "text" else "data"
-            body = bodies.get((item.entry_id, int(item.vrow["version_number"]), bool(item.vrow["body_is_live"])))
+            vnum = int(item.vrow["version_number"])
+            if not item.vrow["body_is_live"] and (item.entry_id, vnum) in broken_chains:
+                if isinstance(item.target, PublicVersionTarget):
+                    all_findings.append(
+                        Finding(
+                            str(item.target.path),
+                            item.vid,
+                            item.target.version,
+                            item.vrow["content_hash"],
+                            "chain",
+                            None,
+                            body_field,
+                        )
+                    )
+                else:
+                    errors.append(
+                        classified(ErrorKind.not_found, item.target.path, detail="this version chain is broken")
+                    )
+                continue
+            body = bodies.get((item.entry_id, vnum, bool(item.vrow["body_is_live"])))
             synthetic = cast(
                 "RowMapping",
                 {
@@ -166,6 +188,8 @@ async def read_version_rows(
             if item.salvage:
                 page_salvaged.add(item.index)
             synthetics[item.index] = (item, body_field, synthetic)
+        if not page_items:
+            continue
         checked = await check.check_items(page_items, mint, salvaged=frozenset(page_salvaged))
         base_offset = len(all_findings)
         all_findings.extend(checked.findings)
@@ -347,6 +371,7 @@ def _version_meta_columns(tables: VFSTables) -> tuple[Any, ...]:
         v.c.source,
         v.c.body_is_live,
         v.c.created_at,
+        v.c.version_diff.is_not(None).label("has_diff"),
     )
 
 
@@ -464,6 +489,9 @@ async def _fetch_version_meta(
     return found
 
 
+_TAIL_ARM_BINDS: Final = 5
+
+
 async def _fetch_page_bodies(
     session: AsyncSession,
     tables: VFSTables,
@@ -471,9 +499,10 @@ async def _fetch_page_bodies(
     parameter_budget: int,
     membership_budget: int,
     page: Sequence[_ToFetch],
-) -> dict[tuple[str, int, bool], str | bytes | None]:
-    """Fetch live or historical payloads for one byte-bounded page of targets."""
+) -> tuple[dict[tuple[str, int, bool], str | bytes | None], set[tuple[str, int]]]:
+    """Fetch live or historical payloads (reconstructing tail chains forward) for one page."""
     bodies: dict[tuple[str, int, bool], str | bytes | None] = {}
+    broken_chains: set[tuple[str, int]] = set()
     live_items = [item for item in page if item.vrow["body_is_live"]]
     hist_items = [item for item in page if not item.vrow["body_is_live"]]
 
@@ -500,18 +529,166 @@ async def _fetch_page_bodies(
     if hist_items:
         v = tables.versions
         hist_content = sql_cast(v.c.content, LargeBinary).label("content") if profile.content_bytes else v.c.content
-        pairs = list(dict.fromkeys((item.entry_id, int(item.vrow["version_number"])) for item in hist_items))
-        raw_hist: dict[tuple[str, int], tuple[str | bytes | None, bytes | None]] = {}
-        cols = (v.c.entry_id, v.c.version_number, hist_content, v.c.data)
-        for stmt in _version_pair_statements(v, cols, profile, parameter_budget, membership_budget, pairs):
-            for row in await session.execute(stmt):
-                raw_hist[(row.entry_id, row.version_number)] = (row.content, row.data)
-        for item in hist_items:
-            num = int(item.vrow["version_number"])
-            text, data = raw_hist.get((item.entry_id, num), (None, None))
-            bodies[(item.entry_id, num, False)] = text if item.vrow["source"] == "text" else data
+        snapshot_items = [item for item in hist_items if item.vrow["is_snapshot"]]
+        tail_items = [item for item in hist_items if not item.vrow["is_snapshot"]]
 
-    return bodies
+        if snapshot_items:
+            pairs = list(dict.fromkeys((item.entry_id, int(item.vrow["version_number"])) for item in snapshot_items))
+            raw_hist: dict[tuple[str, int], tuple[str | bytes | None, bytes | None]] = {}
+            cols = (v.c.entry_id, v.c.version_number, hist_content, v.c.data)
+            for stmt in _version_pair_statements(v, cols, profile, parameter_budget, membership_budget, pairs):
+                for row in await session.execute(stmt):
+                    raw_hist[(row.entry_id, row.version_number)] = (row.content, row.data)
+            for item in snapshot_items:
+                num = int(item.vrow["version_number"])
+                text, data = raw_hist.get((item.entry_id, num), (None, None))
+                bodies[(item.entry_id, num, False)] = text if item.vrow["source"] == "text" else data
+
+        if tail_items:
+            tail_pairs = list(dict.fromkeys((item.entry_id, int(item.vrow["version_number"])) for item in tail_items))
+            chains_by_pair = await _fetch_tail_chains(
+                session, tables, profile, parameter_budget, membership_budget, tail_pairs
+            )
+            for item in tail_items:
+                num = int(item.vrow["version_number"])
+                pair = (item.entry_id, num)
+                if pair in broken_chains or (item.entry_id, num, False) in bodies:
+                    continue
+                chain = sorted(chains_by_pair.get(pair, ()), key=lambda r: int(r["version_number"]), reverse=True)
+                reconstructed = _reconstruct_tail_chain(
+                    chain, target_vnum=num, target_source=str(item.vrow["source"]), content_bytes=profile.content_bytes
+                )
+                if reconstructed is None:
+                    broken_chains.add(pair)
+                else:
+                    bodies[(item.entry_id, num, False)] = reconstructed
+
+    return bodies, broken_chains
+
+
+def batch_tail_chains_statements(
+    tables: VFSTables,
+    profile: DialectProfile,
+    parameter_budget: int,
+    membership_budget: int,
+    pairs: Sequence[tuple[str, int]],
+) -> list[Any]:
+    """Build bounded statements fetching up to ``SNAPSHOT_INTERVAL`` archived rows per ``(entry_id, version)``."""
+    v = tables.versions
+    hist_content = sql_cast(v.c.content, LargeBinary).label("content") if profile.content_bytes else v.c.content
+    cols = (
+        v.c.entry_id,
+        v.c.version_number,
+        v.c.is_snapshot,
+        v.c.source,
+        v.c.version_diff.is_not(None).label("has_diff"),
+        hist_content,
+        v.c.data,
+    )
+    if len(pairs) == 1:
+        eid, target_v = pairs[0]
+        return [
+            select(literal(target_v).label("_target_v"), *cols)
+            .where(v.c.entry_id == eid, v.c.body_is_live.is_(False), v.c.version_number <= target_v)
+            .order_by(v.c.version_number.desc())
+            .limit(SNAPSHOT_INTERVAL)
+        ]
+
+    if profile.target_seek == "lateral":
+        slice_size = max(1, min(membership_budget, (parameter_budget - 2) // 2))
+        stmts: list[Any] = []
+        for chunk in chunked(pairs, slice_size):
+            req = values(
+                column("eid", v.c.entry_id.type), column("target_v", v.c.version_number.type), name="req"
+            ).data(list(chunk))
+            req_cte = req.cte("req")
+            lateral = (
+                select(*cols)
+                .where(
+                    v.c.entry_id == req_cte.c.eid,
+                    v.c.body_is_live.is_(False),
+                    v.c.version_number <= req_cte.c.target_v,
+                )
+                .order_by(v.c.version_number.desc())
+                .limit(SNAPSHOT_INTERVAL)
+                .lateral("v")
+            )
+            stmts.append(
+                select(req_cte.c.target_v.label("_target_v"), lateral).select_from(req_cte.join(lateral, true()))
+            )
+        return stmts
+
+    stmts = []
+    for chunk in chunked(pairs, arm_budget(profile, parameter_budget, _TAIL_ARM_BINDS)):
+        if len(chunk) == 1:
+            eid, target_v = chunk[0]
+            stmts.append(
+                select(literal(target_v).label("_target_v"), *cols)
+                .where(v.c.entry_id == eid, v.c.body_is_live.is_(False), v.c.version_number <= target_v)
+                .order_by(v.c.version_number.desc())
+                .limit(SNAPSHOT_INTERVAL)
+            )
+        else:
+            arms = [
+                select(literal(target_v).label("_target_v"), *cols)
+                .where(v.c.entry_id == eid, v.c.body_is_live.is_(False), v.c.version_number <= target_v)
+                .order_by(v.c.version_number.desc())
+                .limit(SNAPSHOT_INTERVAL)
+                .subquery()
+                .select()
+                for eid, target_v in chunk
+            ]
+            stmts.append(union_all(*arms))
+    return stmts
+
+
+async def _fetch_tail_chains(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    parameter_budget: int,
+    membership_budget: int,
+    pairs: Sequence[tuple[str, int]],
+) -> dict[tuple[str, int], list[RowMapping]]:
+    """Fetch up to ``SNAPSHOT_INTERVAL`` archived rows descending from each ``(entry_id, version_number)``."""
+    chains: dict[tuple[str, int], list[RowMapping]] = {}
+    for stmt in batch_tail_chains_statements(tables, profile, parameter_budget, membership_budget, pairs):
+        for row in (await session.execute(stmt)).mappings():
+            chains.setdefault((row["entry_id"], int(row["_target_v"])), []).append(row)
+    return chains
+
+
+def _reconstruct_tail_chain(
+    chain: Sequence[Mapping[Any, Any]],
+    *,
+    target_vnum: int,
+    target_source: str,
+    content_bytes: bool,
+) -> str | bytes | None:
+    """Validate *chain* (descending from *target_vnum*) to its snapshot anchor and concatenate forward."""
+    if not chain or int(chain[0]["version_number"]) != target_vnum:
+        return None
+    field = "content" if target_source == "text" else "data"
+    slices: list[Any] = []
+    found_anchor = False
+    for row in chain[:SNAPSHOT_INTERVAL]:
+        if row["source"] != target_source:
+            return None
+        if not row["is_snapshot"] and row["has_diff"]:
+            return None
+        payload = row[field]
+        if payload is None:
+            return None
+        slices.append(payload)
+        if row["is_snapshot"]:
+            found_anchor = True
+            break
+    if not found_anchor:
+        return None
+    slices.reverse()
+    if target_source == "bytes" or content_bytes:
+        return b"".join(slices)
+    return "".join(slices)
 
 
 # ---------------------------------------------------------------------------

@@ -633,3 +633,88 @@ async def test_read_version_salvage_serves_damaged_snapshot_and_live_head_with_w
     assert (chain.errors[0].kind, chain.errors[0].severity) == (ErrorKind.integrity, Severity.error)
     assert chain.errors[0].data is not None and chain.errors[0].data["reason"] == "chain"
     await storage.close()
+
+
+async def test_tail_chain_statements_and_reconstruct_edges(tmp_path: FsPath) -> None:
+    """Cover Postgres LATERAL tail-chain compilation, SQLite single-arm chunks, duplicate targets, and broken chains."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    await storage.first_touch()
+    tables = storage._host.tables
+
+    # Postgres LATERAL compilation for multiple tail pairs.
+    pairs = [("01ARZ3NDEKTSV4RRFFQ69G5FAV", 2), ("01ARZ3NDEKTSV4RRFFQ69G5FAW", 5), ("01ARZ3NDEKTSV4RRFFQ69G5FAX", 7)]
+    pg_stmts = version_reads_module.batch_tail_chains_statements(tables, profile_for("postgresql"), 100, 100, pairs)
+    assert len(pg_stmts) == 1
+    pg_sql = str(pg_stmts[0].compile(dialect=postgresql.dialect()))
+    assert "JOIN LATERAL" in pg_sql and "_target_v" in pg_sql and "LIMIT" in pg_sql
+
+    # SQLite chunking: tight budget yields single-arm selects; roomy budget yields one UNION ALL.
+    sq_tight = version_reads_module.batch_tail_chains_statements(tables, profile_for("sqlite"), 10, 10, pairs)
+    sq_roomy = version_reads_module.batch_tail_chains_statements(tables, profile_for("sqlite"), 200, 200, pairs)
+    assert len(sq_tight) == 3 and len(sq_roomy) == 1
+
+    # _reconstruct_tail_chain edge cases + Postgres str join (content_bytes=False).
+    rec = version_reads_module._reconstruct_tail_chain
+    assert rec([], target_vnum=2, target_source="text", content_bytes=False) is None
+    assert (
+        rec(
+            [{"version_number": 1, "source": "text", "is_snapshot": True, "has_diff": False, "content": "a"}],
+            target_vnum=2,
+            target_source="text",
+            content_bytes=False,
+        )
+        is None
+    )
+    assert (
+        rec(
+            [{"version_number": 2, "source": "bytes", "is_snapshot": True, "has_diff": False, "content": "a"}],
+            target_vnum=2,
+            target_source="text",
+            content_bytes=False,
+        )
+        is None
+    )
+    assert (
+        rec(
+            [{"version_number": 2, "source": "text", "is_snapshot": False, "has_diff": True, "content": "a"}],
+            target_vnum=2,
+            target_source="text",
+            content_bytes=False,
+        )
+        is None
+    )
+    assert (
+        rec(
+            [{"version_number": 2, "source": "text", "is_snapshot": True, "has_diff": False, "content": None}],
+            target_vnum=2,
+            target_source="text",
+            content_bytes=False,
+        )
+        is None
+    )
+    assert (
+        rec(
+            [
+                {"version_number": 2, "source": "text", "is_snapshot": False, "has_diff": False, "content": "world"},
+                {"version_number": 1, "source": "text", "is_snapshot": True, "has_diff": False, "content": "hello "},
+            ],
+            target_vnum=2,
+            target_source="text",
+            content_bytes=False,
+        )
+        == "hello world"
+    )
+
+    # Duplicate tail target in one read_versions call reconstructs once and serves both targets.
+    p = Path("/dup.txt")
+    assert (await storage.write(entries=[Entry(path=p, content="a")], authority=ALICE)).success
+    assert (await storage.write(entries=[Entry(path=p, content="b")], append=True, authority=ALICE)).success
+    assert (await storage.write(entries=[Entry(path=p, content="c")], append=True, authority=ALICE)).success
+    v2 = (await storage.read(path=p, version=2, authority=ALICE)).one()
+    assert v2.vid is not None
+    dup = await storage.read_versions(
+        targets=[VersionTarget(p, 2, v2.vid), VersionTarget(p, 2, v2.vid)],
+        authority=ALICE,
+    )
+    assert dup.success is True and [r.content for r in dup.rows] == ["ab", "ab"]
+    await storage.close()

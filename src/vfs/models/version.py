@@ -98,12 +98,13 @@ class Version(BaseModel):
     """One version row, addressed by its owning file + version number.
 
     ``file`` references the owning file by its path — a reference, not this
-    version's own address. Exactly one payload is stored: a snapshot's full
-    ``content``, a non-snapshot's ``version_diff``, or a bytes-sourced
-    entry's full ``data`` (always a snapshot; bytes have no diff form).
-    ``content_hash``/``size_bytes``/``lines`` always describe the *full*
-    content of this version — for a diff row they are the metrics of the
-    reconstructed text, never of the stored diff.
+    version's own address. Exactly one stored payload is present when
+    ``body_is_live`` is ``False``: a snapshot's full ``content`` or ``data``,
+    an append tail's added slice in ``content`` or ``data`` with
+    ``is_snapshot=False`` and ``version_diff=None``, or a unified
+    ``version_diff``. ``content_hash``/``size_bytes``/``lines`` always
+    describe the *full* content of this version — never just a stored diff
+    or tail slice.
     """
 
     file: Path
@@ -149,9 +150,6 @@ class Version(BaseModel):
             raise ValueError(msg)
         if self.data is not None and (self.content is not None or self.version_diff is not None):
             msg = "Version rows must not set data beside content or version_diff"
-            raise ValueError(msg)
-        if self.data is not None and not self.is_snapshot:
-            msg = "a bytes version is always a snapshot"
             raise ValueError(msg)
         if self.body_is_live:
             if not self.is_snapshot:

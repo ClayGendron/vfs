@@ -575,7 +575,7 @@ def build_vfs_tables(
         Column("accepted_as_version", Integer),
         Column("content", _body_text()),
         Column("version_diff", _body_text()),
-        # A bytes-sourced entry's version is a full bytes snapshot; no diff form.
+        # A bytes-sourced entry's full snapshot or append tail bytes (with ``is_snapshot=False``).
         Column("data", _body_bytes()),
         schema=schema,
     )

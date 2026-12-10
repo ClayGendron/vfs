@@ -30,8 +30,9 @@ live-body row at its original body-start label.
 
 from __future__ import annotations
 
+import hashlib
 from functools import partial
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from sqlalchemy import LargeBinary, Text, bindparam, insert, select, update
 from sqlalchemy import cast as sql_cast
@@ -41,7 +42,7 @@ from vfs.batching import byte_chunked
 from vfs.models.entry import CONTENT_KINDS
 from vfs.models.rows import vid_at
 from vfs.models.version import MEASURE_OFFLOAD_BYTES, content_digest, line_count
-from vfs.models.versioning import diff_line_count, line_diff_stats_batch
+from vfs.models.versioning import SNAPSHOT_INTERVAL, diff_line_count, line_diff_stats_batch
 from vfs.offload import call_offloaded, offload_pool, offloaded_per_call
 from vfs.results import ResultError, Severity
 from vfs.storage.backends.database.authorized import ATTEMPT_KEY
@@ -545,6 +546,7 @@ async def _mint_replaced_page(
         else:
             m = measured_by_id[entry_id]
 
+        healthy = False
         if recorded_hash is None:
             archived_vid = vid_at(mint, entry_id, archived_version)
             warnings.append(
@@ -575,16 +577,37 @@ async def _mint_replaced_page(
             if old_source == staged.source and m.digest == staged.content_hash:
                 continue
             archived_hash = recorded_hash
+            healthy = True
 
         stored_content: str | bytes | None = None
         stored_data: bytes | None = None
-        if old_source == "bytes":
-            assert isinstance(raw_body, bytes)
-            stored_data = raw_body
-        elif profile.content_bytes:
-            stored_content = raw_body.encode() if isinstance(raw_body, str) else raw_body
-        else:
-            stored_content = m.decoded
+        is_snapshot = True
+        if healthy and staged.is_append and live_num is not None and live_num > 1 and old_source == staged.source:
+            recent = await _recent_archived_meta(session, tables, entry_id, live_num)
+            anchor = _tail_anchor(recent, old_source, m.size_bytes)
+            if anchor is not None:
+                prev_size, prev_hash = anchor
+                work = partial(
+                    _prove_and_slice_tail,
+                    raw_body,
+                    is_text=old_source == "text",
+                    prev_size=prev_size,
+                    prev_hash=prev_hash,
+                    want_bytes=profile.content_bytes,
+                )
+                sliced = await call_offloaded(offload_pool(), work) if m.size_bytes >= MEASURE_OFFLOAD_BYTES else work()
+                if sliced is not None:
+                    stored_content, stored_data = sliced
+                    is_snapshot = False
+
+        if is_snapshot:
+            if old_source == "bytes":
+                assert isinstance(raw_body, bytes)
+                stored_data = raw_body
+            elif profile.content_bytes:
+                stored_content = raw_body.encode() if isinstance(raw_body, str) else raw_body
+            else:
+                stored_content = m.decoded
 
         _queue_archived(
             live_num,
@@ -603,6 +626,7 @@ async def _mint_replaced_page(
             binary_completions=binary_completions,
             fallback_texts=fallback_texts,
             fallback_binaries=fallback_binaries,
+            is_snapshot=is_snapshot,
         )
         if old_source == "text" and staged.source == "text" and m.decoded is not None and staged.content is not None:
             diff_candidates.append((entry_id, m.decoded, staged.content, m.size_bytes + staged.size_bytes))
@@ -640,6 +664,69 @@ async def _mint_replaced_page(
     return len(new_live_rows), warnings
 
 
+async def _recent_archived_meta(
+    session: AsyncSession, tables: VFSTables, entry_id: str, live_num: int
+) -> list[RowMapping]:
+    """Fetch up to ``SNAPSHOT_INTERVAL`` archived metadata rows below *live_num* in descending order."""
+    v = tables.versions
+    stmt = (
+        select(
+            v.c.version_number,
+            v.c.is_snapshot,
+            v.c.source,
+            v.c.size_bytes,
+            v.c.content_hash,
+            v.c.version_diff.is_(None).label("no_diff"),
+        )
+        .where(v.c.entry_id == entry_id, v.c.body_is_live.is_(False), v.c.version_number < live_num)
+        .order_by(v.c.version_number.desc())
+        .limit(SNAPSHOT_INTERVAL)
+    )
+    return list((await session.execute(stmt)).mappings())
+
+
+def _tail_anchor(recent: Sequence[Mapping[Any, Any]], old_source: Source, live_size: int) -> tuple[int, str] | None:
+    """Return ``(prev_size, prev_hash)`` when *recent* holds a valid anchor under ``SNAPSHOT_INTERVAL``."""
+    if not recent:
+        return None
+    prev = recent[0]
+    prev_size = int(prev["size_bytes"])
+    if prev["source"] != old_source or prev_size < 0 or prev_size > live_size:
+        return None
+    for tails_above, row in enumerate(recent):
+        if row["source"] != old_source:
+            return None
+        if row["is_snapshot"]:
+            return (prev_size, str(prev["content_hash"])) if tails_above < SNAPSHOT_INTERVAL - 1 else None
+        if not row["no_diff"]:
+            return None
+    return None
+
+
+def _prove_and_slice_tail(
+    raw_body: str | bytes,
+    *,
+    is_text: bool,
+    prev_size: int,
+    prev_hash: str,
+    want_bytes: bool,
+) -> tuple[str | bytes | None, bytes | None] | None:
+    """Prove *raw_body*'s first *prev_size* bytes match *prev_hash* and return the stored tail slice."""
+    occ_bytes = raw_body.encode() if isinstance(raw_body, str) else raw_body
+    if prev_size > len(occ_bytes):
+        return None
+    if hashlib.sha256(memoryview(occ_bytes)[:prev_size]).hexdigest() != prev_hash:
+        return None
+    tail_bytes = occ_bytes[prev_size:]
+    if not is_text:
+        return None, tail_bytes
+    try:
+        tail_text = tail_bytes.decode()
+    except UnicodeDecodeError:
+        return None
+    return (tail_bytes if want_bytes else tail_text), None
+
+
 def _queue_archived(
     live_num: int | None,
     entry_id: str,
@@ -658,11 +745,13 @@ def _queue_archived(
     binary_completions: list[dict[str, object]],
     fallback_texts: list[dict[str, object]],
     fallback_binaries: list[dict[str, object]],
+    is_snapshot: bool = True,
 ) -> None:
     if live_num is not None:
         completion: dict[str, object] = {
             "b_entry_id": entry_id,
             "b_version_number": live_num,
+            "u_is_snapshot": is_snapshot,
             "u_content_hash": content_hash,
             "u_lines": lines,
             "u_size_bytes": size_bytes,
@@ -710,6 +799,7 @@ async def _apply_completions(
         )
         .values(
             body_is_live=False,
+            is_snapshot=bindparam("u_is_snapshot"),
             content_hash=bindparam("u_content_hash"),
             lines=bindparam("u_lines"),
             size_bytes=bindparam("u_size_bytes"),

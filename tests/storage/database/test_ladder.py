@@ -771,3 +771,47 @@ async def test_replayed_move_has_no_existence_oracle_between_absent_and_hidden_s
     assert len(absent.errors) == len(hidden.errors) == 1
     assert (absent.errors[0].kind, absent.errors[0].data) == (hidden.errors[0].kind, hidden.errors[0].data)
     assert absent.errors[0].data is not None and "dest" in absent.errors[0].data
+
+
+async def test_add_cannot_turn_anothers_text_file_into_bytes(storage: InMemoryStorage) -> None:
+    """An ``add``-rung caller cannot flip another owner's text file to bytes via append."""
+    assert (await storage.mkdir(path=Path("/drop"), authority=SYSTEM)).success
+    assert (await storage.set_posture(path=Path("/drop"), posture="add", authority=SYSTEM)).success
+    target = Path("/drop/log.txt")
+    assert (await storage.write(entries=[Entry(path=target, content="hello\n")], authority=CAROL)).success
+
+    # bob (holding add via posture) cannot append invalid UTF-8 or NUL bytes to carol's text file.
+    for payload in (b"\xff", b"a\x00b"):
+        bad = await storage.write(entries=[Entry(path=target, data=payload)], append=True, authority=BOB)
+        assert bad.success is False
+        assert [(e.kind, e.path) for e in bad.errors] == [(ErrorKind.permission_denied, "/drop/log.txt")]
+
+    # Anonymous at add posture receives unauthenticated.
+    anon_bad = await storage.write(entries=[Entry(path=target, data=b"\xff")], append=True, authority=ANON)
+    assert anon_bad.success is False
+    assert [(e.kind, e.path) for e in anon_bad.errors] == [(ErrorKind.unauthenticated, "/drop/log.txt")]
+
+    # carol's file is untouched.
+    untouched = (await storage.read(path=target, authority=SYSTEM)).one()
+    assert (untouched.source, untouched.content, untouched.version) == ("text", "hello\n", 1)
+
+    # Valid UTF-8 bytes without NUL at add still succeed and keep source="text".
+    ok_utf8 = await storage.write(entries=[Entry(path=target, data=b"world\n")], append=True, authority=BOB)
+    assert ok_utf8.success is True, ok_utf8.errors
+    after_utf8 = (await storage.read(path=target, authority=SYSTEM)).one()
+    assert (after_utf8.source, after_utf8.content, after_utf8.version) == ("text", "hello\nworld\n", 2)
+
+    # carol (owner) can flip her own text file to bytes even at add posture.
+    own = Path("/drop/own.txt")
+    assert (await storage.write(entries=[Entry(path=own, content="mine\n")], authority=CAROL)).success
+    own_flip = await storage.write(entries=[Entry(path=own, data=b"\xff")], append=True, authority=CAROL)
+    assert own_flip.success is True, own_flip.errors
+    after_own = (await storage.read(path=own, columns=frozenset({"source", "data"}), authority=SYSTEM)).one()
+    assert (after_own.source, after_own.data) == ("bytes", b"mine\n\xff")
+
+    # bob granted contribute can flip carol's text file to bytes.
+    assert (await storage.grant(path=Path("/drop"), principal="bob", level="contribute", authority=SYSTEM)).success
+    contrib_flip = await storage.write(entries=[Entry(path=target, data=b"a\x00b")], append=True, authority=BOB)
+    assert contrib_flip.success is True, contrib_flip.errors
+    after_contrib = (await storage.read(path=target, columns=frozenset({"source", "data"}), authority=SYSTEM)).one()
+    assert (after_contrib.source, after_contrib.data) == ("bytes", b"hello\nworld\na\x00b")
