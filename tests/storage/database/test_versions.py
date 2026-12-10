@@ -232,14 +232,14 @@ async def test_missing_live_version_row_falls_back_for_text_and_bytes(tmp_path: 
     await storage.close()
 
 
-async def test_heavy_diff_batch_offloads_by_utf8_bytes_and_handles_repetitive_h1(
+async def test_heavy_diff_batch_offloads_by_utf8_bytes_and_handles_repetitive_lines(
     tmp_path: FsPath, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """UTF-8 batches at or above MEASURE_OFFLOAD_BYTES offload via run_in_executor; repetitive H1 completes fast."""
+    """UTF-8 batches at or above MEASURE_OFFLOAD_BYTES offload via run_in_executor; repetitive lines complete fast."""
     storage = DatabaseStorage(url=_url(tmp_path))
     await storage.first_touch()
 
-    # Adversarial H1 repetitive lines (11.7 KB) — stays exact and fast.
+    # Adversarial repetitive lines (11.7 KB) — stays exact and fast.
     assert (
         await storage.write(entries=[Entry(path=Path("/rep.txt"), content="line1\nline2\n" * 450)], authority=ALICE)
     ).success

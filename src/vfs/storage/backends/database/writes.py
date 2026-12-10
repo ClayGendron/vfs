@@ -66,8 +66,7 @@ from vfs.models import (
     Change,
     Entry,
     encoded_at_creation,
-    measure_bytes,
-    measure_text,
+    measure_body,
 )
 from vfs.models.rows import ULIDKey, vid_at
 from vfs.offload import offloaded_per_call
@@ -186,7 +185,7 @@ async def measured_entries(entries: list[Entry], executor: Executor) -> tuple[li
     if refusals:
         return [], refusals
     bodies = [(index, body) for index, entry in enumerate(snapshots) if (body := _body(entry)) is not None]
-    metrics = await offloaded_per_call(executor, [body for _, body in bodies], _measure, size=len)
+    metrics = await offloaded_per_call(executor, [body for _, body in bodies], measure_body, size=len)
     measured = list(snapshots)
     for (index, _), found in zip(bodies, metrics, strict=True):
         measured[index] = snapshots[index].model_copy(update=found._asdict())
@@ -407,7 +406,7 @@ async def append_rows(
             verified_base = checked_base
         body = appended(verified_base.body, body)
         kind, mime_type = row["kind"], row["mime_type"]
-        (metrics,) = await offloaded_per_call(executor, [body], _measure, size=len)
+        (metrics,) = await offloaded_per_call(executor, [body], measure_body, size=len)
     text = isinstance(body, str)
     status = plan.put_file(
         target,
@@ -1371,7 +1370,3 @@ def _body(entry: Entry) -> str | bytes | None:
     if entry.source == "bytes":
         return None
     return entry.content
-
-
-def _measure(body: str | bytes) -> BodyMetrics:
-    return measure_text(body) if isinstance(body, str) else measure_bytes(body)

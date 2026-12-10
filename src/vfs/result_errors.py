@@ -32,6 +32,8 @@ TRASHED_KEY: Final = "vfs.trashed"
 DELETED_AT_KEY: Final = "vfs.deleted_at"
 TRASH_ROOT_KEY: Final = "vfs.trash_root"
 TRASH_PATH_KEY: Final = "vfs.trash_path"
+# The data key carrying the second entry on a multi-entry refusal, rebased beside ``path``.
+TARGET_KEY: Final = "vfs.target"
 # The data key a failure classified from a database engine's error carries: the engine's own code, never its text.
 ENGINE_ERROR_KEY: Final = "vfs.engine_error"
 
@@ -525,16 +527,16 @@ class ResultError(BaseModel):
                 updates["path"] = None
             else:
                 updates["path"] = self.path.with_mount(mount)
-        target = data.get("vfs.target")
+        target = data.get(TARGET_KEY)
         if target is not None:
             second = Path(target)
             if rebase_overflows(mount, second):
                 overflow = dict(data.get("vfs.overflow") or {})
                 overflow.setdefault("target", str(self._local(second)))
                 data["vfs.overflow"] = overflow
-                del data["vfs.target"]
+                del data[TARGET_KEY]
             else:
-                data["vfs.target"] = str(second.with_mount(mount))
+                data[TARGET_KEY] = str(second.with_mount(mount))
         trash_path = data.get(TRASH_PATH_KEY)
         if trash_path is not None:
             trashed = Path(trash_path)
@@ -566,9 +568,9 @@ class ResultError(BaseModel):
             updates["source"] = None if stripped == "/" else stripped
         data = dict(self.data or {})
         changed = False
-        target = data.get("vfs.target")
+        target = data.get(TARGET_KEY)
         if target is not None:
-            data["vfs.target"] = str(Path(target).without_mount(mount))
+            data[TARGET_KEY] = str(Path(target).without_mount(mount))
             changed = True
         trash_path = data.get(TRASH_PATH_KEY)
         if trash_path is not None:
@@ -629,7 +631,7 @@ def classified(
     message = phrase if detail is None else f"{phrase}: {detail}"
     fields = dict(data) if data else {}
     if target is not None and target != path:
-        fields["vfs.target"] = str(target)
+        fields[TARGET_KEY] = str(target)
     return ResultError(
         kind=kind,
         message=message,

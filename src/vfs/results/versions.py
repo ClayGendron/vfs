@@ -55,11 +55,6 @@ def format_iso_utc(when: datetime | None) -> str:
     return utc.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _version_key(row: VersionRow) -> tuple[str, str | None]:
-    """Composite identity for a history row: path plus its version-bound vid."""
-    return (str(row.path), row.vid)
-
-
 # ---------------------------------------------------------------------------
 # The answer of versions
 # ---------------------------------------------------------------------------
@@ -240,6 +235,16 @@ class Versions(Rows[VersionRow]):
         return _cut_versions_body(body, self.rows, self.next_versions, err_text, limit, whole)
 
 
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _version_key(row: VersionRow) -> tuple[str, str | None]:
+    """Composite identity for a history row: path plus its version-bound vid."""
+    return (str(row.path), row.vid)
+
+
 def _cut_versions_body(
     body: Body,
     rows: Sequence[VersionRow],
@@ -268,11 +273,6 @@ def _cut_versions_body(
 def _truncation_marker(removed: int, remaining: int) -> str:
     row_word = "row" if remaining == 1 else "rows"
     return f"[output truncated: {removed} characters removed, {remaining} {row_word} remaining; {_HISTORY_HINT}]"
-
-
-# ---------------------------------------------------------------------------
-# Internal rendering helpers
-# ---------------------------------------------------------------------------
 
 
 def _display_columns(resolved: Sequence[str]) -> tuple[str, ...]:

@@ -3223,7 +3223,7 @@ class TestSelectiveRestore:
         assert unverif.success is False and unverif.errors[0].kind == ErrorKind.unsupported
         await fs.close()
 
-    async def test_restore_review_regressions_oracle_anonymous_ext_and_precedence(self, tmp_path) -> None:
+    async def test_restore_handles_oracle_anonymous_ext_and_precedence(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         fs = AsyncVirtualFileSystem(storage=storage)
         system = Authority.system()
@@ -3481,10 +3481,10 @@ class TestStoredTrashRetention:
         assert len(outcome.result.errors) == 2
         await storage.close()
 
-    async def test_spec19_review_regressions_warning_latch_missing_meta_legacy_v35_and_int_subclass(
+    async def test_trash_days_warning_latch_missing_meta_legacy_schema_and_int_subclass(
         self, tmp_path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        # L-1: IntEnum / int subclasses normalize to plain int.
+        # IntEnum / int subclasses normalize to plain int.
         class _Days(int):
             pass
 
@@ -3492,7 +3492,7 @@ class TestStoredTrashRetention:
         s = DatabaseStorage(url=url, trash_days=_Days(90))
         assert type(s._host.trash_days) is int and s._host.trash_days == 90
 
-        # M-1 (part 1): set_trash_days() + close() + revive must not emit a spurious mismatch warning.
+        # set_trash_days() + close() + revive must not emit a spurious mismatch warning.
         with caplog.at_level(logging.WARNING, logger="vfs.storage.backends.database.engine"):
             assert (await s.first_touch()).success is True
             assert (await s.set_trash_days(_Days(30))).success is True
@@ -3501,7 +3501,7 @@ class TestStoredTrashRetention:
             assert (await s.stat(path=Path("/"))).success is True
         assert [r for r in caplog.records if "trash_days" in r.getMessage()] == []
 
-        # M-1 (part 2): a mismatching storage warns at most once across close() + revive cycles.
+        # A mismatching storage warns at most once across close() + revive cycles.
         caplog.clear()
         mismatch = DatabaseStorage(url=url, trash_days=0)
         with caplog.at_level(logging.WARNING, logger="vfs.storage.backends.database.engine"):
@@ -3512,7 +3512,7 @@ class TestStoredTrashRetention:
         assert len(mismatch_warnings) == 1
         await mismatch.close()
 
-        # M-2: set_trash_days() returns classified unavailable when vfs_meta row is absent.
+        # set_trash_days() returns classified unavailable when vfs_meta row is absent.
         async with s._host.session_factory() as session:
             conn = await begin_as_writer(session)
             await conn.execute(delete(s._host.tables.meta))
@@ -3523,7 +3523,7 @@ class TestStoredTrashRetention:
         assert missing.errors[0].kind == ErrorKind.unavailable
         await s.close()
 
-        # M-3: opening a legacy v35 database whose vfs_meta lacks trash_days returns schema_mismatch.
+        # Opening a legacy v35 database whose vfs_meta lacks trash_days returns schema_mismatch.
         legacy_dir = tmp_path / "legacy_v35"
         legacy_dir.mkdir()
         legacy_db = legacy_dir / "vfs.sqlite"

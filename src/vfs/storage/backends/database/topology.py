@@ -43,6 +43,7 @@ from vfs.models.versioning import diff_line_count
 from vfs.ops import VERB_RUNGS
 from vfs.paths import MAX_PATH_LENGTH, ROOT, Path, byte_length
 from vfs.results import ErrorKind, ResultError, Rows, already_exists, classified, refused, stale_vid
+from vfs.results.kinds import TARGET_KEY
 from vfs.storage.backends.database.authorized import (
     ATTEMPT_KEY,
     admit,
@@ -237,7 +238,7 @@ async def transfer_rows(
                 op == "move"
                 and miss.kind == ErrorKind.not_found
                 and miss.path == str(src)
-                and (miss.data or {}).get("vfs.target") is None
+                and (miss.data or {}).get(TARGET_KEY) is None
                 and dest != ROOT
                 and dest != src
                 and src not in prior_dests
@@ -468,7 +469,7 @@ async def _enrich_move_misses(
     refused_paths = {e.path for e in errors if e.path is not None} | {
         target
         for e in errors
-        if e.kind != ErrorKind.exists and isinstance(target := (e.data or {}).get("vfs.target"), str)
+        if e.kind != ErrorKind.exists and isinstance(target := (e.data or {}).get(TARGET_KEY), str)
     }
     candidates: list[tuple[int, Path, Path]] = []
     if source_misses is not None:
@@ -486,7 +487,7 @@ async def _enrich_move_misses(
         for idx, error in enumerate(errors):
             if error.kind != ErrorKind.not_found or error.path is None:
                 continue
-            if (error.data or {}).get("vfs.target") is not None:
+            if (error.data or {}).get(TARGET_KEY) is not None:
                 continue
             dest = dest_by_src.get(error.path)
             if dest is None or str(dest) in refused_paths:

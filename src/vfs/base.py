@@ -2864,7 +2864,6 @@ class AsyncVirtualFileSystem(Kernel):
             busy_guard=self._busy_guard,
             gate_entry=self._gate_entry,
             permission_layers=self._permission_layers,
-            invalid_path=invalid_path_error,
         )
         if isinstance(plan, ResultError):
             return refused(op, plan)

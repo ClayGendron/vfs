@@ -816,7 +816,7 @@ async def test_cross_mount_copy_rights_parity_36_matrix(caller: Authority | None
 
 
 async def test_delete_and_recreate_at_v1_between_sizing_and_body_read_is_conflict() -> None:
-    """Deleting and recreating a v1 file between sizing and body read fails conflict via vid drift (H1)."""
+    """Deleting and recreating a v1 file between sizing and body read fails conflict via vid drift."""
     fs = AsyncVirtualFileSystem()
     dst = InMemoryStorage()
     swapped = False
@@ -857,7 +857,7 @@ async def test_delete_and_recreate_at_v1_between_sizing_and_body_read_is_conflic
 async def test_probe_absent_fatal_stat_error_aborts_before_hashing_and_writing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A non-not_found fatal error from _probe_absent stops the page before hashing or writing (M1)."""
+    """A non-not_found fatal error from _probe_absent stops the page before hashing or writing."""
     fs = AsyncVirtualFileSystem()
     src = InMemoryStorage()
 
@@ -877,14 +877,14 @@ async def test_probe_absent_fatal_stat_error_aborts_before_hashing_and_writing(
     assert (await fs.write(path="/src/run.sh", content="#!/bin/sh\n", executable=True, authority=SYSTEM)).success
 
     hashed = 0
-    real_measure = pairs_mod._measure_body
+    real_measure = pairs_mod.measure_body
 
     def count_measure(body: str | bytes) -> Any:
         nonlocal hashed
         hashed += 1
         return real_measure(body)
 
-    monkeypatch.setattr(pairs_mod, "_measure_body", count_measure)
+    monkeypatch.setattr(pairs_mod, "measure_body", count_measure)
     res = await fs.copy("/src/run.sh", "/dst/run.sh", replace=True, authority=ALICE)
     assert res.success is False
     assert res.errors[0].kind is ErrorKind.unavailable
@@ -895,18 +895,18 @@ async def test_probe_absent_fatal_stat_error_aborts_before_hashing_and_writing(
 
 
 async def test_duplicate_sources_in_one_page_are_hashed_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Copying one source to k destinations in one page measures/hashes that body once (L2)."""
+    """Copying one source to k destinations in one page measures/hashes that body once."""
     fs, _src, _dst = await _two_mounts()
     assert (await fs.write(path="/src/a.txt", content="shared body", authority=SYSTEM)).success
     hashed = 0
-    real_measure = pairs_mod._measure_body
+    real_measure = pairs_mod.measure_body
 
     def count_measure(body: str | bytes) -> Any:
         nonlocal hashed
         hashed += 1
         return real_measure(body)
 
-    monkeypatch.setattr(pairs_mod, "_measure_body", count_measure)
+    monkeypatch.setattr(pairs_mod, "measure_body", count_measure)
     res = await fs.copy(
         copies=[("/src/a.txt", "/dst/d1.txt"), ("/src/a.txt", "/dst/d2.txt"), ("/src/a.txt", "/dst/d3.txt")],
         authority=ALICE,

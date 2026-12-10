@@ -36,7 +36,15 @@ from vfs.models import Change, EntryRow, GrepHit, GrepLine, Row, SearchHit, Sear
 from vfs.paths import trash_path_of
 from vfs.pattern_matching.grep import split_lines
 from vfs.results.cut import Block, Body, checked_budget, cut_body
-from vfs.results.kinds import KIND_CONTRACTS, TRASH_PATH_KEY, TRASHED_KEY, ErrorKind, Severity, kind_family
+from vfs.results.kinds import (
+    KIND_CONTRACTS,
+    TARGET_KEY,
+    TRASH_PATH_KEY,
+    TRASHED_KEY,
+    ErrorKind,
+    Severity,
+    kind_family,
+)
 from vfs.results.paging import resume_key
 from vfs.results.preview import select_preview
 from vfs.results.projection import (
@@ -49,7 +57,7 @@ from vfs.results.projection import (
 from vfs.results.slice_marker import slice_marker
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from vfs.models import EdgeRow
     from vfs.results import ResultError, Rows
@@ -463,7 +471,7 @@ def _error_line(error: ResultError, sources: list[str], *, ops: tuple[str, ...] 
     else:
         locus = ""
     line = f"{severity}{locus}: {error.message}"
-    target = (error.data or {}).get("vfs.target")
+    target = (error.data or {}).get(TARGET_KEY)
     if target is not None:
         line += f" (target {target})"
     family = kind_family(error.kind)
@@ -477,11 +485,10 @@ def _error_line(error: ResultError, sources: list[str], *, ops: tuple[str, ...] 
     return " ".join(line.splitlines())
 
 
-def _error_hint(error: ResultError, family: ErrorKind, contract: KindContract, *, ops: tuple[str, ...] = ()) -> str:
-    """The agent-facing hint for *error*, specializing missing-ancestor ``not_found`` refusals."""
-    data = error.data or {}
-    target = data.get("vfs.target")
-    if (
+def _is_missing_parent(error: ResultError, family: ErrorKind, data: Mapping[str, Any]) -> bool:
+    """Whether *error* is a missing-ancestor ``not_found`` refusal rather than a direct, move, or edge miss."""
+    target = data.get(TARGET_KEY)
+    return (
         family == ErrorKind.not_found
         and error.severity == Severity.error
         and error.path is not None
@@ -489,7 +496,13 @@ def _error_hint(error: ResultError, family: ErrorKind, contract: KindContract, *
         and target.startswith(str(error.path) + "/")
         and "dest" not in data
         and "edge_type" not in data
-    ):
+    )
+
+
+def _error_hint(error: ResultError, family: ErrorKind, contract: KindContract, *, ops: tuple[str, ...] = ()) -> str:
+    """The agent-facing hint for *error*, specializing missing-ancestor ``not_found`` refusals."""
+    data = error.data or {}
+    if _is_missing_parent(error, family, data):
         takes_parents = not ops or any(op in _PARENTS_OPS for op in ops)
         if data.get(TRASHED_KEY):
             trash_path = data.get(TRASH_PATH_KEY)

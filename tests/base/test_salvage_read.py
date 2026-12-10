@@ -115,7 +115,7 @@ async def test_router_sends_verify_only_to_read_check_mounts_and_validates_bool(
         Severity.warning,
     )
 
-    # L1 pin: direct read_through strips verify=True as well as verify=False on unchecked legacy storage.
+    # Direct read_through strips verify=True as well as verify=False on unchecked legacy storage.
     direct = await read_through(cast("Any", legacy), ALICE, {"path": Path("/item.txt"), "verify": True})
     assert direct.success is True and direct.one().content == "legacy body"
 

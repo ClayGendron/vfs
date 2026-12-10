@@ -36,7 +36,7 @@ SYSTEM = Authority.system()
 async def test_floor_seek_across_gaps_damaged_floor_accepted_rows_and_paging(
     tmp_path: FsPath, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Floor-seek handles move/chmod/delete-restore gaps, never skips damage, resolves CA-3, and pages bodies."""
+    """Floor-seek handles move/chmod/delete-restore gaps, never skips damage, keeps accepted rows, and pages bodies."""
     storage = DatabaseStorage(url=_url(tmp_path))
     await storage.first_touch()
 
@@ -109,8 +109,8 @@ async def test_floor_seek_across_gaps_damaged_floor_accepted_rows_and_paging(
     assert sorted(e.severity for e in mixed_gap.errors) == [Severity.error, Severity.warning]
     assert all(e.data is not None and e.data["version"] == 2 for e in mixed_gap.errors)
 
-    # CA-3: accept_body after chmod names archived v1 on the warning, and both v1 and gap v2 salvage v1.
-    for path_str, clear_bv in (("/ca3_ok.txt", False), ("/ca3_null.txt", True)):
+    # accept_body after chmod names archived v1 on the warning, and both v1 and gap v2 salvage v1.
+    for path_str, clear_bv in (("/acc_ok.txt", False), ("/acc_null.txt", True)):
         p = Path(path_str)
         assert (await storage.write(entries=[Entry(path=p, content="orig")], authority=ALICE)).success
         assert (await storage.chmod(path=p, executable=True, authority=ALICE)).success

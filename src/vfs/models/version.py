@@ -112,6 +112,11 @@ def measure_bytes(data: bytes, rendering: str | None = None) -> BodyMetrics:
     return BodyMetrics(content_digest(data), len(data), line_count(rendering or ""))
 
 
+def measure_body(body: str | bytes) -> BodyMetrics:
+    """Measure *body* under the text or bytes measurement law according to its type."""
+    return measure_bytes(body) if isinstance(body, bytes) else measure_text(body)
+
+
 class Version(BaseModel):
     """One version row, addressed by its owning file + version number.
 

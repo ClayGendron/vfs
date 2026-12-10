@@ -13,9 +13,8 @@ from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import and_, column, func, select, true, values
 
-from vfs.models import CONTENT_KINDS, VersionRow
+from vfs.models import VersionRow
 from vfs.models.rows import ULIDKey, vid_at
-from vfs.paths import Path, address_of
 from vfs.results import (
     HISTORY_BATCH_PAGE_ROWS,
     HISTORY_PAGE_ROWS,
@@ -24,12 +23,11 @@ from vfs.results import (
     Versions,
     classified,
     refused,
-    wrong_kind,
 )
 from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.membership import membership, pair_select_statements
 from vfs.storage.backends.database.ranges import pinned_join
-from vfs.storage.backends.database.reads import ALWAYS_ON_FIELDS, mappings_by_path, screen
+from vfs.storage.backends.database.reads import ALWAYS_ON_FIELDS, admit_live_files
 from vfs.storage.backends.database.slices import SQL_INT_MAX
 from vfs.vid import format_version_key, parse_version_key
 
@@ -40,6 +38,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.models.rows import VFSTables
+    from vfs.paths import Path
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.backends.database.rights import Visibility
     from vfs.vid import VidMint
@@ -92,44 +91,17 @@ async def version_rows(
     if not unique:
         return Versions(ops=("versions",))
 
-    live_targets = [target for target in unique if not address_of(str(target)).trashed]
-    shown: dict[str, RowMapping] = {}
-    road: set[str] = set()
-    misses: dict[Path, ResultError] = {}
-    if live_targets:
-        found = await mappings_by_path(
-            session,
-            tables,
-            profile,
-            membership_budget,
-            live_targets,
-            ALWAYS_ON_FIELDS,
-            with_entry_id=True,
-            judged=view is not None,
-        )
-        shown, road, misses = await screen(session, tables, profile, membership_budget, live_targets, found, view)
+    admitted_rows, refusals = await admit_live_files(
+        session, tables, profile, membership_budget, unique, ALWAYS_ON_FIELDS, view
+    )
 
     errors: list[ResultError] = []
     admitted: list[tuple[Path, str]] = []
     for target in unique:
-        key = str(target)
-        if address_of(key).trashed:
-            errors.append(classified(ErrorKind.not_found, target))
+        if (refusal := refusals.get(target)) is not None:
+            errors.append(refusal)
             continue
-        if target in misses:
-            errors.append(misses[target])
-            continue
-        if key in road:
-            errors.append(wrong_kind("directory", target))
-            continue
-        mapping = shown[key]
-        if mapping["kind"] not in CONTENT_KINDS:
-            errors.append(wrong_kind(mapping["kind"], target))
-            continue
-        if view is not None and not view.reads(mapping):
-            errors.append(classified(ErrorKind.permission_denied, target))
-            continue
-        entry_id: str = mapping["entry_id"]
+        entry_id: str = admitted_rows[target]["entry_id"]
         if parsed_after is not None:
             boundary_version, boundary_vid = parsed_after
             if vid_at(mint, entry_id, boundary_version) != boundary_vid:

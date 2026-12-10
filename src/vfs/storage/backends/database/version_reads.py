@@ -12,16 +12,15 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 from sqlalchemy import and_, column, literal, select, true, union_all, values
 
 from vfs.batching import byte_chunked
-from vfs.models import CONTENT_KINDS, EntryRow
+from vfs.models import EntryRow
 from vfs.models.rows import vid_at
 from vfs.models.version import BodyField, body_field
 from vfs.models.versioning import SNAPSHOT_INTERVAL
-from vfs.paths import Path, address_of
-from vfs.results import ErrorKind, ResultError, Rows, classified, wrong_kind
+from vfs.results import ErrorKind, ResultError, Rows, classified
 from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, arm_budget, chunked, raw_content
 from vfs.storage.backends.database.integrity import BodyCheck, Finding
 from vfs.storage.backends.database.membership import membership, pair_select_statements
-from vfs.storage.backends.database.reads import ALWAYS_ON_FIELDS, mappings_by_path, screen
+from vfs.storage.backends.database.reads import ALWAYS_ON_FIELDS, admit_live_files
 from vfs.storage.backends.database.slices import SQL_INT_MAX
 
 if TYPE_CHECKING:
@@ -32,6 +31,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.models.rows import VFSTables
+    from vfs.paths import Path
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.backends.database.rights import Visibility
     from vfs.vid import Vid, VidMint
@@ -405,28 +405,16 @@ async def _admit_targets(
     errors: list[ResultError],
 ) -> list[_Admitted]:
     """Validate version bounds, screen live file targets against rights, and collect admitted entries."""
-    live_paths = [
-        target.path
-        for target in targets
-        if not _bad_version(target.version) and not address_of(str(target.path)).trashed
-    ]
-
-    shown: dict[str, RowMapping] = {}
-    road: set[str] = set()
-    misses: dict[Path, ResultError] = {}
-    if live_paths:
-        unique_paths = list(dict.fromkeys(live_paths))
-        found = await mappings_by_path(
-            session,
-            tables,
-            profile,
-            membership_budget,
-            unique_paths,
-            ALWAYS_ON_FIELDS | {"content_hash", "body_version"},
-            with_entry_id=True,
-            judged=view is not None,
-        )
-        shown, road, misses = await screen(session, tables, profile, membership_budget, unique_paths, found, view)
+    valid_paths = [target.path for target in targets if not _bad_version(target.version)]
+    admitted_rows, refusals = await admit_live_files(
+        session,
+        tables,
+        profile,
+        membership_budget,
+        valid_paths,
+        ALWAYS_ON_FIELDS | {"content_hash", "body_version"},
+        view,
+    )
 
     admitted: list[_Admitted] = []
     for idx, target in enumerate(targets):
@@ -439,23 +427,10 @@ async def _admit_targets(
                 )
             )
             continue
-        key = str(target.path)
-        if address_of(key).trashed:
-            errors.append(classified(ErrorKind.not_found, target.path))
+        if (refusal := refusals.get(target.path)) is not None:
+            errors.append(refusal)
             continue
-        if target.path in misses:
-            errors.append(misses[target.path])
-            continue
-        if key in road:
-            errors.append(wrong_kind("directory", target.path))
-            continue
-        mapping = shown[key]
-        if mapping["kind"] not in CONTENT_KINDS:
-            errors.append(wrong_kind(mapping["kind"], target.path))
-            continue
-        if view is not None and not view.reads(mapping):
-            errors.append(classified(ErrorKind.permission_denied, target.path))
-            continue
+        mapping = admitted_rows[target.path]
         if target.version > mapping["version"]:
             errors.append(classified(ErrorKind.not_found, target.path, detail=f"no version {target.version}"))
             continue

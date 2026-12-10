@@ -23,6 +23,7 @@ from vfs.ops import (
 )
 from vfs.params import GRANTABLE, INT_CEILING, PARAMS, POSTURES, RULES, param_violation
 from vfs.results import ErrorKind, Run
+from vfs.results.render import _PARENTS_OPS
 from vfs.session import AsyncSession
 from vfs.storage.grants import GRANTABLE_LEVELS, Posture
 from vfs.sync import Session, VirtualFileSystem
@@ -49,6 +50,12 @@ def test_every_verb_signature_matches_the_table() -> None:
         sig_names = {name for name in inspect.signature(verb).parameters if name != "self"}
         table_names = {spec.name for spec in specs}
         assert sig_names == table_names, f"{op}: drift on {sig_names ^ table_names}"
+
+
+def test_parents_hint_ops_match_params_table() -> None:
+    """Pin ``vfs.results.render._PARENTS_OPS`` to every verb in ``PARAMS`` accepting ``parents``."""
+    expected = frozenset(op for op, specs in PARAMS.items() if any(spec.name == "parents" for spec in specs))
+    assert expected == _PARENTS_OPS
 
 
 def test_the_version_preconditions_are_gone_from_every_face_and_the_table() -> None:

@@ -366,7 +366,7 @@ class IntegrityContract:
             healed = await storage.read(path=Path(path))
             assert ([row.content for row in healed.rows], healed.errors) == (["healed"], [])
 
-    # -- non-laundering writes (Spec 05) ------------------------------------
+    # -- non-laundering writes ----------------------------------------------
 
     async def test_transfer_preserves_a_fault(self, storage: DatabaseStorage, counts: dict[str, int]) -> None:
         h_m = await _seeded(storage, "/m.txt", "orig-m")

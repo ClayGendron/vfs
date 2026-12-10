@@ -44,6 +44,7 @@ from vfs.models.version import (
     Version,
     content_digest,
     line_count,
+    measure_body,
     measure_bytes,
     measure_text,
 )
@@ -86,6 +87,7 @@ __all__ = [
     "content_digest",
     "encoded_at_creation",
     "line_count",
+    "measure_body",
     "measure_bytes",
     "measure_text",
     "sniff_mime",

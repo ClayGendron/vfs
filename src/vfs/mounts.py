@@ -659,6 +659,11 @@ def version_read_refusal(mount: Mount) -> ResultError | None:
     return None
 
 
+# ---------------------------------------------------------------------------
+# Path and close refusals
+# ---------------------------------------------------------------------------
+
+
 def closed_error() -> ResultError:
     """The ``backend_unavailable`` error of a verb called after ``close()``."""
     return classified(ErrorKind.backend_unavailable, detail="the filesystem is closed")

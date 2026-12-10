@@ -63,7 +63,7 @@ from vfs.pattern_matching import (
     derive_ext,
     expand_channel,
 )
-from vfs.results import ErrorKind, ResultError, Rows, classified, refused
+from vfs.results import ErrorKind, ResultError, Rows, classified, refused, wrong_kind
 from vfs.storage.backends.database.addressing import address_channel, literal_prefix
 from vfs.storage.backends.database.descent import (
     LIKE_ESCAPE,
@@ -270,6 +270,55 @@ async def screen(
     entry, budget = tables.entry, membership_budget
     misses = await classify_unresolved(session, entry, profile, budget, found.rows, found.gone, unresolved, view)
     return shown, road, misses
+
+
+async def admit_live_files(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    targets: Sequence[Path],
+    fields: frozenset[str],
+    view: Visibility | None,
+) -> tuple[dict[Path, RowMapping], dict[Path, ResultError]]:
+    """Screen live file *targets* at ``read``, returning admitted mappings and per-target refusals."""
+    unique = list(dict.fromkeys(targets))
+    live_targets = [target for target in unique if not address_of(str(target)).trashed]
+    shown: dict[str, RowMapping] = {}
+    road: set[str] = set()
+    misses: dict[Path, ResultError] = {}
+    if live_targets:
+        found = await mappings_by_path(
+            session,
+            tables,
+            profile,
+            membership_budget,
+            live_targets,
+            fields,
+            with_entry_id=True,
+            judged=view is not None,
+        )
+        shown, road, misses = await screen(session, tables, profile, membership_budget, live_targets, found, view)
+
+    admitted: dict[Path, RowMapping] = {}
+    refusals: dict[Path, ResultError] = {}
+    for target in unique:
+        key = str(target)
+        if address_of(key).trashed:
+            refusals[target] = classified(ErrorKind.not_found, target)
+        elif target in misses:
+            refusals[target] = misses[target]
+        elif key in road:
+            refusals[target] = wrong_kind("directory", target)
+        else:
+            mapping = shown[key]
+            if mapping["kind"] not in CONTENT_KINDS:
+                refusals[target] = wrong_kind(mapping["kind"], target)
+            elif view is not None and not view.reads(mapping):
+                refusals[target] = classified(ErrorKind.permission_denied, target)
+            else:
+                admitted[target] = mapping
+    return admitted, refusals
 
 
 def observe_for(view: Visibility | None, mapping: RowMapping, fetched: frozenset[str], mint: VidMint) -> EntryRow:

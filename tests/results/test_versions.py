@@ -185,7 +185,7 @@ def test_versions_edge_algebra_merge_demote_mounts_and_empty_renders() -> None:
     merged = Versions.merge([b1, b2])
     assert len(merged.rows) == 1 and merged.next_versions == {}
 
-    # merge_branches preserves next_versions on demoted branches (M1).
+    # merge_branches preserves next_versions on demoted branches.
     err_branch = Versions(
         ops=("versions",),
         rows=(v1_a,),

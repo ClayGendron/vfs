@@ -111,7 +111,7 @@ def test_line_diff_stats_matches_dp_oracle_on_random_and_repetitive_inputs() -> 
     assert line_diff_stats_batch(pairs) == [oracle_line_diff_stats(a, b) for a, b in pairs]
 
 
-def test_line_diff_stats_handles_repetitive_h1_and_respects_edit_distance_cap() -> None:
+def test_line_diff_stats_handles_repetitive_lines_and_respects_edit_distance_cap() -> None:
     assert line_diff_stats("line1\nline2\n" * 450, "line1\nchanged\n" * 450) == (450, 450)
     assert line_diff_stats("line1\nline2\n" * 20, "line1\nchanged\n" * 20, max_edit_distance=39) is None
     assert line_diff_stats("line1\nline2\n" * 20, "line1\nchanged\n" * 20, max_edit_distance=40) == (20, 20)

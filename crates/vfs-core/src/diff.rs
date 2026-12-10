@@ -224,7 +224,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_cases_including_m1_edge_cases() {
+    fn exact_cases_including_single_line_and_empty_edges() {
         type Case<'a> = (&'a [u8], &'a [u8], (usize, usize));
         let cases: &[Case<'_>] = &[
             (b"", b"", (0, 0)),
@@ -254,7 +254,7 @@ mod tests {
     }
 
     #[test]
-    fn adversarial_repetitive_h1_is_exact() {
+    fn adversarial_repetitive_lines_stay_exact() {
         let old = "line1\nline2\n".repeat(450);
         let new = "line1\nchanged\n".repeat(450);
         assert_eq!(line_diff_stats(old.as_bytes(), new.as_bytes(), DEFAULT_MAX_EDIT_DISTANCE), Some((450, 450)));

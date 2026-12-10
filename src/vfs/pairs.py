@@ -17,7 +17,8 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 from pydantic import ValidationError
 
 from vfs.batching import byte_chunked
-from vfs.models import MEASURED_BODY, BodyMetrics, Change, Entry, EntryRow, measure_bytes, measure_text
+from vfs.models import MEASURED_BODY, BodyMetrics, Change, Entry, EntryRow, measure_body
+from vfs.mounts import invalid_path_error
 from vfs.offload import offload_pool, offloaded_per_call
 from vfs.ops import Op, TwoPathOperation
 from vfs.paths import Path, check_target_path, resolve_path
@@ -182,7 +183,6 @@ def plan_two_path(
     busy_guard: BusyGuard,
     gate_entry: GateEntry,
     permission_layers: Callable[[Path], list[PermissionLayer]],
-    invalid_path: Callable[[Any, str], ResultError],
 ) -> TwoPathPlan | ResultError:
     """Resolve, busy-check, gate, and group every move/copy pair before any storage is called."""
     in_groups: dict[Path, InMountGroup] = {}
@@ -194,10 +194,10 @@ def plan_two_path(
     for pair in operations:
         src = resolve_path(pair.src, mutation=op == "move")
         if src.path is None:
-            return invalid_path(src, pair.src)
+            return invalid_path_error(src, pair.src)
         dest = resolve_path(pair.dest, mutation=True)
         if dest.path is None:
-            return invalid_path(dest, pair.dest)
+            return invalid_path_error(dest, pair.dest)
         src_full, dest_full = src.path, dest.path
 
         if op == "move" and (busy := busy_guard(src_full, subtree=True)) is not None:
@@ -303,7 +303,7 @@ async def copy_across_mounts(
 
         unique_srcs = list(dict.fromkeys(p.src_full for p in page))
         measured = await offloaded_per_call(
-            offload_pool(), [bodies[src].body for src in unique_srcs], _measure_body, size=len
+            offload_pool(), [bodies[src].body for src in unique_srcs], measure_body, size=len
         )
         metrics_by_src = dict(zip(unique_srcs, measured, strict=True))
 
@@ -384,10 +384,6 @@ async def run_cross_groups(
 
 def _not_declared(op: Op) -> str:
     return f"operation '{op}' is not declared by the storage mounted here"
-
-
-def _measure_body(body: str | bytes) -> BodyMetrics:
-    return measure_bytes(body) if isinstance(body, bytes) else measure_text(body)
 
 
 def _dir_cross_mount(pair: CrossPair) -> ResultError:
