@@ -254,16 +254,6 @@ pub enum ResolvedLong<'f> {
     Declared(&'f LongSpec),
 }
 
-impl<'f> ResolvedLong<'f> {
-    fn name(self) -> &'f str {
-        match self {
-            ResolvedLong::Help => "help",
-            ResolvedLong::Version => "version",
-            ResolvedLong::Declared(spec) => spec.name,
-        }
-    }
-}
-
 /// Why option parsing stopped before producing [`Parsed`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Misuse {
@@ -316,9 +306,109 @@ impl Parsed {
     }
 }
 
-/// Read `args` as GNU's `getopt_long` reads them: clustered flags, a value attached or in the
-/// next word, `--` ending options, and a long option by any unique prefix.
-pub fn getopt(args: &[String], spec: &CommandSpec) -> Result<Parsed, Misuse> {
+/// One long-option entry accepted by [`getopt_core`] and [`resolve_core`].
+#[derive(Clone, Copy)]
+struct LongEntry<'a, K> {
+    name: &'a str,
+    action: LongEntryAction<K>,
+}
+
+#[derive(Clone, Copy)]
+enum LongEntryAction<K> {
+    Served { key: K, arg: ArgKind },
+    Unserved,
+}
+
+#[derive(Clone, Copy)]
+enum ResolvedEntry<'a, K> {
+    Help,
+    Version,
+    Declared(LongEntry<'a, K>),
+}
+
+impl<'a, K> ResolvedEntry<'a, K> {
+    fn name(self) -> &'a str {
+        match self {
+            ResolvedEntry::Help => "help",
+            ResolvedEntry::Version => "version",
+            ResolvedEntry::Declared(entry) => entry.name,
+        }
+    }
+}
+
+fn same_entry<K: Eq>(a: ResolvedEntry<'_, K>, b: ResolvedEntry<'_, K>) -> bool {
+    match (a, b) {
+        (ResolvedEntry::Declared(x), ResolvedEntry::Declared(y)) => matches!(
+            (x.action, y.action),
+            (
+                LongEntryAction::Served { key: kx, arg: ax },
+                LongEntryAction::Served { key: ky, arg: ay }
+            ) if kx == ky && ax == ay
+        ),
+        _ => false,
+    }
+}
+
+fn resolve_core<'a, K: Copy + Eq>(
+    arg: &str,
+    name: &str,
+    table: &[LongEntry<'a, K>],
+) -> Result<ResolvedEntry<'a, K>, Misuse> {
+    let every = || {
+        table
+            .iter()
+            .copied()
+            .map(ResolvedEntry::Declared)
+            .chain([ResolvedEntry::Help, ResolvedEntry::Version])
+    };
+    if let Some(exact) = every().find(|option| option.name() == name) {
+        return Ok(exact);
+    }
+    let candidates: Vec<ResolvedEntry<'a, K>> = every()
+        .filter(|option| option.name().starts_with(name))
+        .collect();
+    let Some((&first, others)) = candidates.split_first() else {
+        return Err(Misuse::Usage(format!("unrecognized option '{arg}'")));
+    };
+    let differing: Vec<ResolvedEntry<'a, K>> = others
+        .iter()
+        .copied()
+        .filter(|&o| !same_entry(first, o))
+        .collect();
+    if differing.is_empty() {
+        return Ok(first);
+    }
+    let names: Vec<String> = std::iter::once(first)
+        .chain(differing)
+        .map(|o| format!("'--{}'", o.name()))
+        .collect();
+    Err(Misuse::Usage(format!(
+        "option '{arg}' is ambiguous; possibilities: {}",
+        names.join(" ")
+    )))
+}
+
+struct Grammar<'a, K> {
+    flags: &'a str,
+    valued: &'a str,
+    attached: &'a str,
+    unserved: &'a str,
+    long: &'a [LongEntry<'a, K>],
+    numbers: bool,
+    stops: bool,
+    unknown_as_unserved: bool,
+}
+
+struct ParsedCore<K> {
+    options: Vec<(K, Option<String>)>,
+    operands: Vec<String>,
+}
+
+fn getopt_core<K: Copy + Eq>(
+    args: &[String],
+    grammar: &Grammar<'_, K>,
+    short_key: impl Fn(char) -> K,
+) -> Result<ParsedCore<K>, Misuse> {
     let mut options = Vec::new();
     let mut operands = Vec::new();
     let mut rest = args.iter();
@@ -332,17 +422,17 @@ pub fn getopt(args: &[String], spec: &CommandSpec) -> Result<Parsed, Misuse> {
                 Some((name, value)) => (name, Some(value.to_owned())),
                 None => (text, None),
             };
-            let resolved = match resolve(arg, name, spec.long) {
+            let resolved = match resolve_core(arg, name, grammar.long) {
                 Ok(entry) => entry,
-                Err(_) if spec.unknown_as_unserved => {
+                Err(_) if grammar.unknown_as_unserved => {
                     return Err(Misuse::Unserved(arg.clone()));
                 }
                 Err(err) => return Err(err),
             };
             match resolved {
-                ResolvedLong::Help => {
+                ResolvedEntry::Help => {
                     if inline.is_some() {
-                        if spec.unknown_as_unserved {
+                        if grammar.unknown_as_unserved {
                             return Err(Misuse::Unserved(arg.clone()));
                         }
                         return Err(Misuse::Usage(
@@ -351,9 +441,9 @@ pub fn getopt(args: &[String], spec: &CommandSpec) -> Result<Parsed, Misuse> {
                     }
                     return Err(Misuse::Help);
                 }
-                ResolvedLong::Version => {
+                ResolvedEntry::Version => {
                     if inline.is_some() {
-                        if spec.unknown_as_unserved {
+                        if grammar.unknown_as_unserved {
                             return Err(Misuse::Unserved(arg.clone()));
                         }
                         return Err(Misuse::Usage(
@@ -362,12 +452,12 @@ pub fn getopt(args: &[String], spec: &CommandSpec) -> Result<Parsed, Misuse> {
                     }
                     return Err(Misuse::Version);
                 }
-                ResolvedLong::Declared(option) => match option.action {
-                    LongAction::Unserved => {
+                ResolvedEntry::Declared(option) => match option.action {
+                    LongEntryAction::Unserved => {
                         let given = inline.map(|value| format!("={value}")).unwrap_or_default();
                         return Err(Misuse::Unserved(format!("--{}{given}", option.name)));
                     }
-                    LongAction::Served { key, arg: kind } => {
+                    LongEntryAction::Served { key, arg: kind } => {
                         let value = match (kind, inline) {
                             (ArgKind::None, None) => None,
                             (ArgKind::None, Some(_)) => {
@@ -393,49 +483,80 @@ pub fn getopt(args: &[String], spec: &CommandSpec) -> Result<Parsed, Misuse> {
             }
             continue;
         }
-        let numeric = spec.numbers
+        let numeric = grammar.numbers
             && arg
                 .chars()
                 .nth(1)
                 .is_some_and(|c| c.is_ascii_digit() || c == '.');
         let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty() && !numeric) else {
             operands.push(arg.clone());
-            if spec.stops {
+            if grammar.stops {
                 operands.extend(rest.by_ref().cloned());
                 break;
             }
             continue;
         };
         for (at, letter) in cluster.char_indices() {
-            if spec.unserved.contains(letter) {
+            if grammar.unserved.contains(letter) {
                 return Err(Misuse::Unserved(format!("-{letter}")));
             }
             let attached = cluster.get(at.saturating_add(letter.len_utf8())..);
-            if spec.attached.contains(letter) {
+            if grammar.attached.contains(letter) {
                 let val = attached.filter(|text| !text.is_empty()).map(str::to_owned);
-                options.push((OptKey::Short(letter), val));
+                options.push((short_key(letter), val));
                 break;
             }
-            if spec.valued.contains(letter) {
+            if grammar.valued.contains(letter) {
                 let value = match attached.filter(|text| !text.is_empty()) {
                     Some(text) => text.to_owned(),
                     None => rest.next().cloned().ok_or_else(|| {
                         Misuse::Usage(format!("option requires an argument -- '{letter}'"))
                     })?,
                 };
-                options.push((OptKey::Short(letter), Some(value)));
+                options.push((short_key(letter), Some(value)));
                 break;
             }
-            if !spec.flags.contains(letter) {
-                if spec.unknown_as_unserved {
+            if !grammar.flags.contains(letter) {
+                if grammar.unknown_as_unserved {
                     return Err(Misuse::Unserved(arg.clone()));
                 }
                 return Err(Misuse::Invalid(letter));
             }
-            options.push((OptKey::Short(letter), None));
+            options.push((short_key(letter), None));
         }
     }
-    Ok(Parsed { options, operands })
+    Ok(ParsedCore { options, operands })
+}
+
+/// Read `args` as GNU's `getopt_long` reads them: clustered flags, a value attached or in the
+/// next word, `--` ending options, and a long option by any unique prefix.
+pub fn getopt(args: &[String], spec: &CommandSpec) -> Result<Parsed, Misuse> {
+    let long: Vec<LongEntry<'_, OptKey>> = spec
+        .long
+        .iter()
+        .map(|entry| LongEntry {
+            name: entry.name,
+            action: match entry.action {
+                LongAction::Served { key, arg } => LongEntryAction::Served { key, arg },
+                LongAction::Unserved => LongEntryAction::Unserved,
+            },
+        })
+        .collect();
+    let grammar = Grammar {
+        flags: spec.flags,
+        valued: spec.valued,
+        attached: spec.attached,
+        unserved: spec.unserved,
+        long: &long,
+        numbers: spec.numbers,
+        stops: spec.stops,
+        unknown_as_unserved: spec.unknown_as_unserved,
+    };
+    let parsed = getopt_core(args, &grammar, OptKey::Short)?;
+    Ok(Parsed {
+        options: parsed.options,
+        operands: parsed.operands,
+    })
 }
 
 /// The long option `name` names exactly or by a unique prefix, as `getopt_long` resolves it:
@@ -446,52 +567,26 @@ pub fn resolve<'f>(
     name: &str,
     table: &'f [LongSpec],
 ) -> Result<ResolvedLong<'f>, Misuse> {
-    let every = || {
-        table
-            .iter()
-            .map(ResolvedLong::Declared)
-            .chain([ResolvedLong::Help, ResolvedLong::Version])
-    };
-    if let Some(exact) = every().find(|option| option.name() == name) {
-        return Ok(exact);
-    }
-    let candidates: Vec<ResolvedLong<'f>> = every()
-        .filter(|option| option.name().starts_with(name))
-        .collect();
-    let Some((&first, others)) = candidates.split_first() else {
-        return Err(Misuse::Usage(format!("unrecognized option '{arg}'")));
-    };
-    let differing: Vec<ResolvedLong<'f>> = others
+    let entries: Vec<LongEntry<'f, OptKey>> = table
         .iter()
-        .copied()
-        .filter(|&o| !same(first, o))
+        .map(|entry| LongEntry {
+            name: entry.name,
+            action: match entry.action {
+                LongAction::Served { key, arg } => LongEntryAction::Served { key, arg },
+                LongAction::Unserved => LongEntryAction::Unserved,
+            },
+        })
         .collect();
-    if differing.is_empty() {
-        return Ok(first);
-    }
-    let names: Vec<String> = std::iter::once(first)
-        .chain(differing)
-        .map(|o| format!("'--{}'", o.name()))
-        .collect();
-    Err(Misuse::Usage(format!(
-        "option '{arg}' is ambiguous; possibilities: {}",
-        names.join(" ")
-    )))
-}
-
-/// Whether two resolved long options stand for the same served option.
-fn same(a: ResolvedLong<'_>, b: ResolvedLong<'_>) -> bool {
-    match (a, b) {
-        (ResolvedLong::Declared(x), ResolvedLong::Declared(y)) => {
-            matches!(
-                (x.action, y.action),
-                (
-                    LongAction::Served { key: kx, arg: ax },
-                    LongAction::Served { key: ky, arg: ay }
-                ) if kx == ky && ax == ay
-            )
+    match resolve_core(arg, name, &entries)? {
+        ResolvedEntry::Help => Ok(ResolvedLong::Help),
+        ResolvedEntry::Version => Ok(ResolvedLong::Version),
+        ResolvedEntry::Declared(matched) => {
+            let found = table
+                .iter()
+                .find(|entry| entry.name == matched.name)
+                .ok_or_else(|| Misuse::Usage(format!("unrecognized option '{arg}'")))?;
+            Ok(ResolvedLong::Declared(found))
         }
-        _ => false,
     }
 }
 
@@ -549,81 +644,10 @@ pub enum ParsedOptions {
     Misuse(String),
 }
 
-enum ResolvedDyn<'a> {
-    Help,
-    Version,
-    Option {
-        name: &'a str,
-        key: &'a str,
-        takes: bool,
-    },
-}
-
-fn resolve_dyn<'a>(
-    arg: &str,
-    name: &str,
-    longs: &'a [(&'a str, &'a str, bool)],
-) -> Result<ResolvedDyn<'a>, String> {
-    let entry_of = |idx: usize| -> Option<(&'a str, &'a str, bool, bool)> {
-        if let Some(&(n, k, t)) = longs.get(idx) {
-            Some((n, k, t, false))
-        } else if idx == longs.len() {
-            Some(("help", "help", false, true))
-        } else if idx == longs.len().saturating_add(1) {
-            Some(("version", "version", false, true))
-        } else {
-            None
-        }
-    };
-    let total = longs.len().saturating_add(2);
-    let to_resolved = |(n, k, t, builtin): (&'a str, &'a str, bool, bool)| -> ResolvedDyn<'a> {
-        if builtin {
-            if n == "help" {
-                ResolvedDyn::Help
-            } else {
-                ResolvedDyn::Version
-            }
-        } else {
-            ResolvedDyn::Option {
-                name: n,
-                key: k,
-                takes: t,
-            }
-        }
-    };
-    for idx in 0..total {
-        if let Some(entry) = entry_of(idx)
-            && entry.0 == name
-        {
-            return Ok(to_resolved(entry));
-        }
-    }
-    let mut candidates = Vec::new();
-    for idx in 0..total {
-        if let Some(entry) = entry_of(idx)
-            && entry.0.starts_with(name)
-        {
-            candidates.push(entry);
-        }
-    }
-    let Some((first, others)) = candidates.split_first() else {
-        return Err(format!("unrecognized option '{arg}'"));
-    };
-    let same_entry = |a: &(&str, &str, bool, bool), b: &(&str, &str, bool, bool)| -> bool {
-        !a.3 && !b.3 && a.1 == b.1 && a.2 == b.2
-    };
-    let differing: Vec<_> = others.iter().filter(|o| !same_entry(first, o)).collect();
-    if differing.is_empty() {
-        return Ok(to_resolved(*first));
-    }
-    let names: Vec<String> = std::iter::once(first)
-        .chain(differing)
-        .map(|o| format!("'--{}'", o.0))
-        .collect();
-    Err(format!(
-        "option '{arg}' is ambiguous; possibilities: {}",
-        names.join(" ")
-    ))
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DynKey<'a> {
+    Short(char),
+    Key(&'a str),
 }
 
 /// Parse `args` using GNU `getopt_long` rules against a dynamically supplied option table.
@@ -635,89 +659,46 @@ pub fn parse_options(
     valued: &str,
     longs: &[(&str, &str, bool)],
 ) -> ParsedOptions {
-    let mut options: Vec<(String, String)> = Vec::new();
-    let mut operands: Vec<String> = Vec::new();
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        if arg == "--" {
-            operands.extend(rest.by_ref().cloned());
-            break;
-        }
-        if let Some(text) = arg.strip_prefix("--") {
-            let (name, inline) = match text.split_once('=') {
-                Some((name, value)) => (name, Some(value.to_owned())),
-                None => (text, None),
-            };
-            let resolved = match resolve_dyn(arg, name, longs) {
-                Ok(entry) => entry,
-                Err(message) => return ParsedOptions::Misuse(message),
-            };
-            match resolved {
-                ResolvedDyn::Help => {
-                    if inline.is_some() {
-                        return ParsedOptions::Misuse(
-                            "option '--help' doesn't allow an argument".to_owned(),
-                        );
-                    }
-                    return ParsedOptions::Help;
-                }
-                ResolvedDyn::Version => {
-                    if inline.is_some() {
-                        return ParsedOptions::Misuse(
-                            "option '--version' doesn't allow an argument".to_owned(),
-                        );
-                    }
-                    return ParsedOptions::Version;
-                }
-                ResolvedDyn::Option { name, key, takes } => {
-                    let value = match (takes, inline) {
-                        (false, None) => String::new(),
-                        (false, Some(_)) => {
-                            return ParsedOptions::Misuse(format!(
-                                "option '--{name}' doesn't allow an argument"
-                            ));
-                        }
-                        (true, Some(value)) => value,
-                        (true, None) => match rest.next() {
-                            Some(value) => value.clone(),
-                            None => {
-                                return ParsedOptions::Misuse(format!(
-                                    "option '--{name}' requires an argument"
-                                ));
-                            }
-                        },
+    let long: Vec<LongEntry<'_, DynKey<'_>>> = longs
+        .iter()
+        .map(|&(name, key, takes)| LongEntry {
+            name,
+            action: LongEntryAction::Served {
+                key: DynKey::Key(key),
+                arg: if takes {
+                    ArgKind::Required
+                } else {
+                    ArgKind::None
+                },
+            },
+        })
+        .collect();
+    let grammar = Grammar {
+        flags,
+        valued,
+        attached: "",
+        unserved: "",
+        long: &long,
+        numbers: false,
+        stops: false,
+        unknown_as_unserved: false,
+    };
+    match getopt_core(args, &grammar, DynKey::Short) {
+        Ok(ParsedCore { options, operands }) => ParsedOptions::Ok {
+            options: options
+                .into_iter()
+                .map(|(k, v)| {
+                    let key = match k {
+                        DynKey::Short(c) => c.to_string(),
+                        DynKey::Key(s) => s.to_owned(),
                     };
-                    options.push((key.to_owned(), value));
-                }
-            }
-            continue;
-        }
-        let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty()) else {
-            operands.push(arg.clone());
-            continue;
-        };
-        for (at, letter) in cluster.char_indices() {
-            let attached = cluster.get(at.saturating_add(letter.len_utf8())..);
-            if valued.contains(letter) {
-                let value = match attached.filter(|text| !text.is_empty()) {
-                    Some(text) => text.to_owned(),
-                    None => match rest.next() {
-                        Some(text) => text.clone(),
-                        None => {
-                            return ParsedOptions::Misuse(format!(
-                                "option requires an argument -- '{letter}'"
-                            ));
-                        }
-                    },
-                };
-                options.push((letter.to_string(), value));
-                break;
-            }
-            if !flags.contains(letter) {
-                return ParsedOptions::Misuse(format!("invalid option -- '{letter}'"));
-            }
-            options.push((letter.to_string(), String::new()));
-        }
+                    (key, v.unwrap_or_default())
+                })
+                .collect(),
+            operands,
+        },
+        Err(Misuse::Help) => ParsedOptions::Help,
+        Err(Misuse::Version) => ParsedOptions::Version,
+        Err(other) => ParsedOptions::Misuse(other.text()),
     }
-    ParsedOptions::Ok { options, operands }
 }

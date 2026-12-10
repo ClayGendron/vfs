@@ -21,6 +21,8 @@ pub mod sed;
 mod text;
 
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
 
 use crate::machine::exec::{BROKEN_PIPE, absolute, read_whole, sync_path, write_or_die};
 use crate::machine::shell::Fd;
@@ -34,176 +36,128 @@ pub use crate::specs::{
     ParsedOptions, ResolvedLong, argument, getopt, parse_options, resolve,
 };
 
-/// One library program's descriptor: its name and its `CommandSpec` (`None` only for `find`,
-/// which parses its own expression grammar).
+type ProgramFuture<'a> = Pin<Box<dyn Future<Output = Result<i32, Flow>> + 'a>>;
+type StdFn = for<'a, 's> fn(&'a mut Prog<'s>, Parsed) -> ProgramFuture<'a>;
+type CtxFn = for<'a, 's> fn(&'a Ctx<'a>, &'a mut Prog<'s>, Parsed) -> ProgramFuture<'a>;
+type RawFn = for<'a, 's> fn(&'a mut Prog<'s>, &'a [String]) -> ProgramFuture<'a>;
+type PreParsedFn = for<'a, 's> fn(&'a mut Prog<'s>, Result<Parsed, Misuse>) -> ProgramFuture<'a>;
+
+/// How a library program receives its arguments and runs.
+#[derive(Clone, Copy)]
+enum ProgramEntry {
+    /// Parsed once by `getopt` before entering the runner; `--help`/`--version`/misuse exit early.
+    Standard(StdFn),
+    /// Standard `getopt` parse, plus execution context for launching child commands.
+    WithCtx(CtxFn),
+    /// Programs with pre-getopt word normalization (`chmod`, `head`, `tail`) or their own grammar (`find`).
+    Raw(RawFn),
+    /// Parsed once by `getopt`, handling `--help`/`--version` early while forwarding other misuses (`grep`, `sed`).
+    PreParsed(PreParsedFn),
+}
+
+/// One library program's single-row descriptor: its name, its `CommandSpec` (`None` only for
+/// `find`, which parses its own expression grammar), and its runner.
 pub struct ProgramDef {
     pub name: &'static str,
     pub spec: Option<&'static CommandSpec>,
+    entry: ProgramEntry,
+}
+
+macro_rules! std_prog {
+    ($name:literal, $spec:path, $func:path) => {
+        ProgramDef {
+            name: $name,
+            spec: Some(&$spec),
+            entry: ProgramEntry::Standard(|prog, parsed| Box::pin($func(prog, parsed))),
+        }
+    };
+}
+
+macro_rules! ctx_prog {
+    ($name:literal, $spec:path, $func:path) => {
+        ProgramDef {
+            name: $name,
+            spec: Some(&$spec),
+            entry: ProgramEntry::WithCtx(|ctx, prog, parsed| Box::pin($func(ctx, prog, parsed))),
+        }
+    };
+}
+
+macro_rules! raw_prog {
+    ($name:literal, $spec:expr, $func:path) => {
+        ProgramDef {
+            name: $name,
+            spec: $spec,
+            entry: ProgramEntry::Raw(|prog, args| Box::pin($func(prog, args))),
+        }
+    };
+}
+
+macro_rules! preparsed_prog {
+    ($name:literal, $spec:path, $func:path) => {
+        ProgramDef {
+            name: $name,
+            spec: Some(&$spec),
+            entry: ProgramEntry::PreParsed(|prog, parsed| Box::pin($func(prog, parsed))),
+        }
+    };
 }
 
 /// Every library program in byte order: single source of truth for names, specs, and dispatch.
 pub const PROGRAMS: &[ProgramDef] = &[
-    ProgramDef {
-        name: "basename",
-        spec: Some(&specs::BASENAME),
-    },
-    ProgramDef {
-        name: "cat",
-        spec: Some(&specs::CAT),
-    },
-    ProgramDef {
-        name: "chmod",
-        spec: Some(&specs::CHMOD),
-    },
-    ProgramDef {
-        name: "cp",
-        spec: Some(&specs::CP),
-    },
-    ProgramDef {
-        name: "cut",
-        spec: Some(&specs::CUT),
-    },
-    ProgramDef {
-        name: "date",
-        spec: Some(&specs::DATE),
-    },
-    ProgramDef {
-        name: "dirname",
-        spec: Some(&specs::DIRNAME),
-    },
-    ProgramDef {
-        name: "env",
-        spec: Some(&specs::ENV),
-    },
-    ProgramDef {
-        name: "file",
-        spec: Some(&specs::FILE),
-    },
-    ProgramDef {
-        name: "find",
-        spec: None,
-    },
-    ProgramDef {
-        name: "grep",
-        spec: Some(&specs::GREP),
-    },
-    ProgramDef {
-        name: "head",
-        spec: Some(&specs::HEAD),
-    },
-    ProgramDef {
-        name: "hostname",
-        spec: Some(&specs::HOSTNAME),
-    },
-    ProgramDef {
-        name: "ls",
-        spec: Some(&specs::LS),
-    },
-    ProgramDef {
-        name: "man",
-        spec: Some(&specs::MAN),
-    },
-    ProgramDef {
-        name: "mkdir",
-        spec: Some(&specs::MKDIR),
-    },
-    ProgramDef {
-        name: "mv",
-        spec: Some(&specs::MV),
-    },
-    ProgramDef {
-        name: "nl",
-        spec: Some(&specs::NL),
-    },
-    ProgramDef {
-        name: "printenv",
-        spec: Some(&specs::PRINTENV),
-    },
-    ProgramDef {
-        name: "rm",
-        spec: Some(&specs::RM),
-    },
-    ProgramDef {
-        name: "rmdir",
-        spec: Some(&specs::RMDIR),
-    },
-    ProgramDef {
-        name: "sed",
-        spec: Some(&specs::SED),
-    },
-    ProgramDef {
-        name: "seq",
-        spec: Some(&specs::SEQ),
-    },
-    ProgramDef {
-        name: "sleep",
-        spec: Some(&specs::SLEEP),
-    },
-    ProgramDef {
-        name: "sort",
-        spec: Some(&specs::SORT),
-    },
-    ProgramDef {
-        name: "stat",
-        spec: Some(&specs::STAT),
-    },
-    ProgramDef {
-        name: "tail",
-        spec: Some(&specs::TAIL),
-    },
-    ProgramDef {
-        name: "tee",
-        spec: Some(&specs::TEE),
-    },
-    ProgramDef {
-        name: "timeout",
-        spec: Some(&specs::TIMEOUT),
-    },
-    ProgramDef {
-        name: "touch",
-        spec: Some(&specs::TOUCH),
-    },
-    ProgramDef {
-        name: "tr",
-        spec: Some(&specs::TR),
-    },
-    ProgramDef {
-        name: "tree",
-        spec: Some(&specs::TREE),
-    },
-    ProgramDef {
-        name: "uname",
-        spec: Some(&specs::UNAME),
-    },
-    ProgramDef {
-        name: "uniq",
-        spec: Some(&specs::UNIQ),
-    },
-    ProgramDef {
-        name: "wc",
-        spec: Some(&specs::WC),
-    },
-    ProgramDef {
-        name: "which",
-        spec: Some(&specs::WHICH),
-    },
-    ProgramDef {
-        name: "whoami",
-        spec: Some(&specs::WHOAMI),
-    },
-    ProgramDef {
-        name: "xargs",
-        spec: Some(&specs::XARGS),
-    },
+    std_prog!("basename", specs::BASENAME, pure::basename),
+    std_prog!("cat", specs::CAT, text::cat),
+    raw_prog!("chmod", Some(&specs::CHMOD), modes::chmod),
+    std_prog!("cp", specs::CP, files::cp),
+    std_prog!("cut", specs::CUT, text::cut),
+    std_prog!("date", specs::DATE, clock::date),
+    std_prog!("dirname", specs::DIRNAME, pure::dirname),
+    ctx_prog!("env", specs::ENV, run::env),
+    std_prog!("file", specs::FILE, inspect::file),
+    raw_prog!("find", None, files::find),
+    preparsed_prog!("grep", specs::GREP, grep::grep),
+    raw_prog!("head", Some(&specs::HEAD), text::head),
+    std_prog!("hostname", specs::HOSTNAME, identity::hostname),
+    std_prog!("ls", specs::LS, files::ls),
+    std_prog!("man", specs::MAN, man::man),
+    std_prog!("mkdir", specs::MKDIR, files::mkdir),
+    std_prog!("mv", specs::MV, files::mv),
+    std_prog!("nl", specs::NL, pure::nl),
+    std_prog!("printenv", specs::PRINTENV, pure::printenv),
+    std_prog!("rm", specs::RM, files::rm),
+    std_prog!("rmdir", specs::RMDIR, files::rmdir),
+    preparsed_prog!("sed", specs::SED, run_sed),
+    std_prog!("seq", specs::SEQ, pure::seq),
+    std_prog!("sleep", specs::SLEEP, clock::sleep),
+    std_prog!("sort", specs::SORT, text::sort),
+    std_prog!("stat", specs::STAT, inspect::stat),
+    raw_prog!("tail", Some(&specs::TAIL), text::tail),
+    std_prog!("tee", specs::TEE, text::tee),
+    ctx_prog!("timeout", specs::TIMEOUT, run::timeout),
+    std_prog!("touch", specs::TOUCH, files::touch),
+    std_prog!("tr", specs::TR, text::tr),
+    std_prog!("tree", specs::TREE, inspect::tree),
+    std_prog!("uname", specs::UNAME, identity::uname),
+    std_prog!("uniq", specs::UNIQ, text::uniq),
+    std_prog!("wc", specs::WC, text::wc),
+    std_prog!("which", specs::WHICH, pure::which),
+    std_prog!("whoami", specs::WHOAMI, identity::whoami),
+    ctx_prog!("xargs", specs::XARGS, run::xargs),
 ];
 
-/// Every program name the library implements.
-pub const NAMES: &[&str] = &[
-    "basename", "cat", "chmod", "cp", "cut", "date", "dirname", "env", "file", "find", "grep",
-    "head", "hostname", "ls", "man", "mkdir", "mv", "nl", "printenv", "rm", "rmdir", "sed", "seq",
-    "sleep", "sort", "stat", "tail", "tee", "timeout", "touch", "tr", "tree", "uname", "uniq",
-    "wc", "which", "whoami", "xargs",
-];
+#[allow(clippy::indexing_slicing)]
+const PROGRAM_NAMES: [&str; PROGRAMS.len()] = {
+    let mut out = [""; PROGRAMS.len()];
+    let mut i = 0;
+    while i < PROGRAMS.len() {
+        out[i] = PROGRAMS[i].name;
+        i += 1;
+    }
+    out
+};
+
+/// Every program name the library implements, derived directly from [`PROGRAMS`].
+pub const NAMES: &[&str] = &PROGRAM_NAMES;
 
 /// Parse options once for standard programs: `--help` / `--version` and misuses exit immediately.
 async fn parse_standard(
@@ -233,28 +187,19 @@ pub async fn run(
         sh,
         name: name.to_owned(),
     };
-    // Programs with pre-getopt word normalization (`chmod`, `head`, `tail`) or their own
-    // expression grammar (`find`) handle their own single parse.
-    let status = match name {
-        "find" => files::find(&mut prog, &args).await?,
-        "chmod" => modes::chmod(&mut prog, &args).await?,
-        "head" => text::head(&mut prog, &args).await?,
-        "tail" => text::tail(&mut prog, &args).await?,
-        "grep" => {
-            let parsed = getopt(&args, &specs::GREP);
+    let status = match def.entry {
+        ProgramEntry::Raw(runner) => runner(&mut prog, &args).await?,
+        ProgramEntry::PreParsed(runner) => {
+            let Some(spec) = def.spec else {
+                return Ok(None);
+            };
+            let parsed = getopt(&args, spec);
             if let Err(asked @ (Misuse::Help | Misuse::Version)) = &parsed {
                 return Ok(Some(answer(&mut prog, asked).await?));
             }
-            grep::grep(&mut prog, parsed).await?
+            runner(&mut prog, parsed).await?
         }
-        "sed" => {
-            let parsed = getopt(&args, &specs::SED);
-            if let Err(asked @ (Misuse::Help | Misuse::Version)) = &parsed {
-                return Ok(Some(answer(&mut prog, asked).await?));
-            }
-            run_sed(&mut prog, parsed).await?
-        }
-        _ => {
+        ProgramEntry::Standard(runner) => {
             let Some(spec) = def.spec else {
                 return Ok(None);
             };
@@ -262,41 +207,17 @@ pub async fn run(
                 Ok(parsed) => parsed,
                 Err(status) => return Ok(Some(status)),
             };
-            match name {
-                "cat" => text::cat(&mut prog, parsed).await?,
-                "wc" => text::wc(&mut prog, parsed).await?,
-                "cut" => text::cut(&mut prog, parsed).await?,
-                "sort" => text::sort(&mut prog, parsed).await?,
-                "uniq" => text::uniq(&mut prog, parsed).await?,
-                "tr" => text::tr(&mut prog, parsed).await?,
-                "tee" => text::tee(&mut prog, parsed).await?,
-                "ls" => files::ls(&mut prog, parsed).await?,
-                "cp" => files::cp(&mut prog, parsed).await?,
-                "mv" => files::mv(&mut prog, parsed).await?,
-                "rm" => files::rm(&mut prog, parsed).await?,
-                "mkdir" => files::mkdir(&mut prog, parsed).await?,
-                "rmdir" => files::rmdir(&mut prog, parsed).await?,
-                "touch" => files::touch(&mut prog, parsed).await?,
-                "basename" => pure::basename(&mut prog, parsed).await?,
-                "dirname" => pure::dirname(&mut prog, parsed).await?,
-                "seq" => pure::seq(&mut prog, parsed).await?,
-                "nl" => pure::nl(&mut prog, parsed).await?,
-                "printenv" => pure::printenv(&mut prog, parsed).await?,
-                "env" => run::env(ctx, &mut prog, parsed).await?,
-                "which" => pure::which(&mut prog, parsed).await?,
-                "man" => man::man(&mut prog, parsed).await?,
-                "date" => clock::date(&mut prog, parsed).await?,
-                "sleep" => clock::sleep(&mut prog, parsed).await?,
-                "whoami" => identity::whoami(&mut prog, parsed).await?,
-                "hostname" => identity::hostname(&mut prog, parsed).await?,
-                "uname" => identity::uname(&mut prog, parsed).await?,
-                "xargs" => run::xargs(ctx, &mut prog, parsed).await?,
-                "timeout" => run::timeout(ctx, &mut prog, parsed).await?,
-                "stat" => inspect::stat(&mut prog, parsed).await?,
-                "file" => inspect::file(&mut prog, parsed).await?,
-                "tree" => inspect::tree(&mut prog, parsed).await?,
-                _ => return Ok(None),
-            }
+            runner(&mut prog, parsed).await?
+        }
+        ProgramEntry::WithCtx(runner) => {
+            let Some(spec) = def.spec else {
+                return Ok(None);
+            };
+            let parsed = match parse_standard(&mut prog, &args, spec).await? {
+                Ok(parsed) => parsed,
+                Err(status) => return Ok(Some(status)),
+            };
+            runner(ctx, &mut prog, parsed).await?
         }
     };
     Ok(Some(status))
