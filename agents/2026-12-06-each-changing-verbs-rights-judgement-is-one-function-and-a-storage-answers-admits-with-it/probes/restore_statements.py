@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import event
 
-from vfs import AsyncVirtualFileSystem, Authority, Observation, Principal
+from vfs import AsyncVirtualFileSystem, Authority, Entry, Principal
 from vfs.storage.backends.sqlite import SQLiteStorage
 
 if TYPE_CHECKING:
@@ -53,20 +53,18 @@ async def case(kind: str, size: int) -> str:
         scout = Authority.of(Principal("scout"))
         assert (await fs.mkdir("/work", authority=system)).success
         assert (await fs.grant("/work", "writer", "read_write", authority=system)).success
-        targets: list[str] = []
-        for i in range(size):
-            if kind == "directory":
-                assert (await fs.write(path=f"/work/d{i}/x.md", content="x", parents=True, authority=system)).success
-                targets.append(f"/work/d{i}")
-            else:
-                assert (await fs.write(path=f"/work/f{i}.md", content="x", authority=system)).success
-                targets.append(f"/work/f{i}.md")
-        for target in targets:
-            assert (await fs.delete(target, authority=system)).success
+        if kind == "directory":
+            entries = [Entry(path=f"/work/d{i}/x.md", content="x") for i in range(size)]
+            targets = [f"/work/d{i}" for i in range(size)]
+        else:
+            entries = [Entry(path=f"/work/f{i}.md", content="x") for i in range(size)]
+            targets = [f"/work/f{i}.md" for i in range(size)]
+        assert (await fs.write(entries=entries, parents=True, authority=system)).success
+        assert (await fs.delete(paths=targets, authority=system)).success
         who = scout if kind == "hidden file" else writer
         await fs.stat("/work", authority=who)
         with counted(storage) as seen:
-            result = await fs.restore(observations=[Observation(path=t) for t in targets], authority=who)
+            result = await fs.restore(paths=targets, authority=who)
         await fs.close()
     first_write = next((i for i, head in enumerate(seen) if head.startswith(_WRITES)), len(seen))
     outcome = "success" if result.success else f"{len(result.errors)} refusals"

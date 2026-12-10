@@ -1,0 +1,62 @@
+# Prior art: JWT key rotation, key-set lookup, JWKS discovery, and clock-skew leeway
+
+Research compiled on 2026-12-10 against `dev` (`4cfbc4a`), installed `pyjwt==2.15.1` (`cryptography==51.0.1`), IETF RFCs, and production identity/proxy/SDK verifiers.
+
+## 1. Standards baseline: RFC 7515, RFC 7519, RFC 8725
+
+- **RFC 7515 §4.1.4 (`kid` Header Parameter).** Defines `"kid"` as an OPTIONAL case-sensitive string acting as a hint indicating which key secured the JWS. When a verifier holds multiple keys (for example during key rotation), `"kid"` selects among them; when absent, a verifier cannot assume a key ID exists unless its issuer profile requires one.
+- **RFC 7519 §§4.1.4–4.1.6 (`exp`, `nbf`, `iat`).** Sections 4.1.4 (`exp`) and 4.1.5 (`nbf`) each state that implementers "MAY provide for some small leeway, usually no more than a few minutes, to account for clock skew." Section 4.1.6 (`iat`) records issuance time; OIDC verifiers and PyJWT apply the same small leeway so a token minted on a slightly fast IdP clock is not rejected as issued in the future.
+- **RFC 8725 (JWT Best Current Practices).**
+  - **§3.1 (Algorithm Verification):** Allowed algorithms must be pinned server-side; each key must be bound to one algorithm.
+  - **§3.8 (Validate Issuer and Subject):** Signing keys must belong to the expected `iss`.
+  - **§3.10 (Do Not Trust Received Claims):** Header parameters (`kid`, `jku`, `x5u`) are attacker-controlled until signature verification succeeds. Never follow `jku` or `x5u` URLs (SSRF); never pass `kid` into SQL queries, LDAP filters, or filesystem paths. Matching `kid` solely as an exact string key against a pre-validated, in-memory map of trusted keys avoids injection and SSRF while still requiring full cryptographic signature verification under the pinned algorithm.
+
+## 2. Comparison of key-set representations
+
+Three static in-memory representations were evaluated alongside PyJWT's `PyJWKSet`:
+
+| Representation | Header trust | Cost per valid token | Cost per forged token | Handles tokens without `kid` | Failure mode on misconfiguration |
+|---|---|---|---|---|---|
+| `Sequence[bytes]` tried in order (bounded by `MAX_PUBLIC_KEYS`) | None (`kid`, `jku`, `x5u` ignored) | `O(1)` when active key is first; worst case `O(N)` (`N <= 8`) | `O(N)` RSA ops (`<= 8`; `889.5 us` at `N=8` RSA-2048) | Yes | Every PEM parsed and validated at construction (`ValueError`) |
+| `Mapping[str, bytes]` keyed by `kid` (bounded by `MAX_PUBLIC_KEYS`) | Exact `str` lookup in immutable in-memory dict of trusted keys (`RFC 8725 §3.10`) | `O(1)` (`1` header parse + `1` RSA op = `~170 us`) | `0` RSA ops on unknown/missing `kid` (`49.2 us`); `1` RSA op on known `kid` (`169.9 us`) | No (fails closed when `kid` missing or unknown) | Every `kid` and PEM validated at construction (`ValueError`) |
+| `jwt.PyJWKSet` | Linear scan over `self.keys` in `__getitem__` | `O(N)` scan + `1` RSA op | `0` or `1` RSA op | Depends on caller | **Unsafe:** silently skips non-dict/malformed entries (`jwt/api_jwk.py:151-160`), silently loads 1024-bit RSA, EC, symmetric `oct`/HMAC, and `RSAPrivateKey` objects (confirmed in `probes/output.md`) |
+
+### Production precedent on static key sets
+
+- **Kubernetes API server (`--service-account-key-file`) and `coreos/go-oidc` (`StaticKeySet`).** Kubernetes accepts multiple static PEM public keys (multiple files or multiple PEM blocks in one file) to enable zero-downtime ServiceAccount signing-key rotation: during overlap, both old and new public keys are supplied, and the old key is dropped once previously issued tokens expire. `coreos/go-oidc` (`oidc/verify.go`) separates its `KeySet` interface into `RemoteKeySet` (HTTP) and `StaticKeySet{PublicKeys: []crypto.PublicKey{pub1, pub2}}` (in-memory slice tried in order).
+- **Google (`google-auth-library-python`, `google/auth/jwt.py`).** `google.auth.jwt.decode` accepts `certs` as either a single PEM (`bytes`/`str`) or a `Mapping[str, bytes|str]` keyed by `kid`. When `certs` is a mapping and `kid` is present in the header, it selects `certs[kid]` in `O(1)` and rejects immediately on a miss. (Google falls back to trying all values when `kid` is absent; for a resource server exposed to untrusted bearer tokens, failing closed on missing `kid` in mapping mode prevents an attacker from stripping `kid` to trigger `N`-way CPU amplification.)
+- **Envoy (`envoy.extensions.filters.http.jwt_authn.v3.JwtProvider`).** Explicitly separates `local_jwks` (static inline/file key set, zero runtime network I/O) from `remote_jwks` (async HTTP fetch with cache TTL and rate-limited refetch on unknown `kid`).
+- **MCP Python SDK (`modelcontextprotocol/python-sdk`, `src/mcp/server/auth/provider.py` and `docs/run/authorization.md`).** Defines only the single-method async `TokenVerifier` protocol (`verify_token(token: str) -> AccessToken | None`) and `ProviderTokenVerifier`. It ships no JWT verifier, no key-set helper, no JWKS client, and no leeway configuration; its documentation states that JWT verification and key management belong to the verifier implementation.
+
+### Analysis of `Sequence[bytes]` vs `Mapping[str, bytes]`
+
+Supporting both `Sequence[bytes]` and `Mapping[str, bytes]` through `public_keys` (while retaining `public_key: bytes` as the single-key shortcut, mutually exclusive with `public_keys`) covers both real-world deployment styles without compromising either:
+
+- **Sequence mode (`public_keys=[new_pem, old_pem]`):** Serves issuers that do not emit `kid` (or whose `kid` conventions differ from static PEM files, matching Kubernetes `--service-account-key-file` and `coreos/go-oidc` `StaticKeySet`). Ignores `kid`, `jku`, and `x5u` completely, matching the single-key verifier (`tests/mcp/test_auth.py:281-282`). Advancing the loop only on `jwt.InvalidSignatureError` ensures malformed tokens, wrong algorithms, and expired/wrong-issuer/wrong-audience tokens signed by the active key stop immediately without trying remaining keys. Bounding the sequence at `MAX_PUBLIC_KEYS = 8` caps worst-case forged-token work at `8` RSA verifications (`889.5 us` for RSA-2048, `1.78%` of one core at the reference deployment's 20 calls/s peak).
+- **Mapping mode (`public_keys={"2026-12": new_pem, "2026-11": old_pem}`):** Serves standard OIDC/OAuth2 issuers (Auth0, Okta, Google, AWS Cognito, Entra ID) that always include a `kid` header. Performs `O(1)` dictionary lookup after `MAX_TOKEN_BYTES` and `jwt.get_unverified_header` validation, giving `0` RSA operations on missing/unknown `kid` (`49.2 us`) and at most `1` RSA operation on known `kid` (`169.9 us`), immune to key-count CPU amplification under unauthenticated floods. Failing closed when `kid` is absent or unknown ensures an attacker cannot bypass the `O(1)` lookup by omitting `kid`.
+
+## 3. Why JWKS HTTP fetching does not belong inside `PyJWTVerifier`
+
+1. **Event-loop blocking in `PyJWKClient`.** Inspection of installed `pyjwt==2.15.1` (`jwt/jwks_client.py:128,161-168`) shows `PyJWKClient.fetch_data` performs **synchronous** `urllib.request.build_opener().open(r, timeout=self.timeout)` (default timeout `30` seconds) while holding a `threading.RLock()`. Calling it inside `async def verify_token` blocks the entire asyncio event loop on every cold start, cache expiry, or unknown-`kid` refresh, stalling all concurrent callers (at 20 calls/s peak, one 30s timeout stalls ~600 calls) and making `asyncio.wait_for` unable to interrupt the call. This exact failure mode is tracked upstream (`jpadilla/pyjwt#1120`, `supertokens/supertokens-python#653`).
+2. **New dependency and network policy surface.** Avoiding event-loop blocking would require adopting an async HTTP client (`httpx` or `aiohttp`) inside `vfs-py[mcp]`, plus TLS/SSL context configuration, proxy handling, redirect policy (note `PyJWKClient` adds `_NoRedirectHandler` specifically to curb redirect-based SSRF), and strict scheme/host restrictions so attacker-controlled inputs can never trigger SSRF (`RFC 8725 §3.10`).
+3. **Cache lifecycle, cooldowns, and outage semantics.** Production JWKS fetchers (Envoy `remote_jwks`, AWS `aws-jwt-verify` with 10s unknown-`kid` cooldown, PyJWT `PyJWKClient` with 300s lifespan and 30s cooldown) require careful cache-TTL, stale-while-revalidate, negative-lookup rate limiting (to prevent forged unknown `kid`s from hammering the IdP), and transient-outage retention policies. None of those configuration contracts or refresh budgets exist in `vfs` today.
+4. **Clean composition boundary.** `TokenVerifier` (`src/vfs/mcp/auth.py:80-85`) is already an `async` one-method structural protocol. A host that wants dynamic JWKS discovery can either refresh a key map asynchronously in the background and swap in a fresh immutable `PyJWTVerifier`, or implement `TokenVerifier` directly with its own HTTP client and operational policy. Keeping `PyJWTVerifier` purely offline guarantees zero outbound network calls on the 150,000 calls/day verification hot path.
+
+## 4. Clock-skew leeway defaults, ceilings, and validation across prior art
+
+| Standard / Library / Provider | Default leeway | Ceiling / Upper bound | Parameter type | Claims covered |
+|---|---|---|---|---|
+| **RFC 7519 §§4.1.4–4.1.5** | Not mandated ("MAY provide") | "usually no more than a few minutes" | — | `exp`, `nbf` (and `iat` in OIDC practice) |
+| **PyJWT `2.15.1`** (`jwt/api_jwt.py:320,393-410`) | `0` | None (unvalidated; `NaN`/`+inf` bypass expiry!) | `float \| timedelta` | `exp`, `nbf`, `iat` |
+| **Google `google-auth`** (`google/auth/jwt.py`) | `0` | None in low-level `decode`; **`60` s** in `firebase-admin-python` (`_token_gen.py`: `0 <= clock_skew_seconds <= 60`) | `int` (`clock_skew_in_seconds`) | `iat`, `exp` |
+| **AWS Cognito `aws-jwt-verify`** | `0` (`graceSeconds`) | None documented | `number` (seconds) | `exp`, `nbf` |
+| **Auth0** | `5` s on OIDC IdP connections (`support.auth0.com`); SDKs configurable (`0` default or `30–60` s recommended) | Recommended small (5–60 s) | `int` / seconds | `exp`, `nbf`, `iat` |
+| **Envoy `jwt_authn`** (`config.proto`) | `60` s (`clock_skew_seconds`) | `uint32` (Envoy Gateway #10311 notes operators wanting to narrow it below 60 s) | `uint32` (seconds) | `exp`, `nbf` |
+| **Okta / Microsoft IdentityModel / `coreos/go-oidc`** | Okta JS `maxClockSkew = 300` s; Microsoft `DefaultClockSkew = 300` s (5 min); `coreos/go-oidc` `0` on `exp` and `300` s hardcoded on `nbf` (`oidc/verify.go`) | `300` s (5 min) standard enterprise upper bound | `timedelta` / `time.Duration` / seconds | `exp`, `nbf` (and `iat` in Okta) |
+| **Node `jose` / PHP `php-jwt` / Go `golang-jwt`** | `0` | None | seconds / duration | `exp`, `nbf`, `iat` |
+
+### Key findings on leeway design
+
+1. **Default of `0` is the safer, non-surprising default.** Most library-level verifiers (PyJWT, `google-auth`, `aws-jwt-verify`, `jose`, `php-jwt`, `golang-jwt`) default to `0`. Non-zero defaults like ASP.NET Core's 5 minutes or Envoy's 60 seconds routinely surprise operators using short-lived access tokens (5–15 minutes) by silently accepting expired tokens. Defaulting to `0` also preserves the parent spec's pinned invariant (`test_dates_are_checked_with_no_leeway`, `tests/mcp/test_auth.py:223-233`) so no existing configuration silently widens its acceptance window.
+2. **Ceiling of `300` seconds (5 minutes) bounds misconfiguration without excluding standard IdP policies.** RFC 7519 specifies "usually no more than a few minutes", and enterprise identity platforms (Okta, Microsoft Entra / IdentityModel, `coreos/go-oidc` `nbf`) top out at 300 seconds. Capping `leeway` at `MAX_LEEWAY_SECONDS = 300` catches unit mistakes (such as passing milliseconds `30_000` instead of `30`) and prevents unbounded expiry extension while remaining compatible with every major IdP's skew guidance.
+3. **Accept `int | float | timedelta`, normalize once to `float`, and reject hazardous inputs.** Accepting `timedelta` matches PyJWT's API (`jwt/api_jwt.py:320`) and Python convention. Because probes on `pyjwt==2.15.1` (`probes/output.md`) proved that `float("nan")` and `float("inf")` completely disable `exp`/`nbf`/`iat` enforcement, `True` silently grants `1` second of leeway, and negative values silently reject valid tokens, `PyJWTVerifier.__init__` must reject `bool`, non-numeric/non-`timedelta` types, non-finite values (`NaN`, `±inf`), negative values, and values strictly greater than `MAX_LEEWAY_SECONDS` with `ValueError`.
