@@ -143,6 +143,17 @@ _OCCUPANT_COLUMNS: Final[tuple[str, ...]] = (
 
 _PATH_BUDGET: Final = f"the path would exceed {MAX_PATH_LENGTH} bytes"
 _MUTATED_SOURCE_VID: Final = "if_vids names a source that an earlier pair in this call already moved or wrote"
+_MUTATED_DEST_VID: Final = "if_dest_vids names a destination that an earlier pair in this call already moved or wrote"
+
+
+def _dest_req_refusal(
+    dest: Path, row: RowMapping, dest_req: VidOrAbsent, mint: VidMint, session: AsyncSession
+) -> ResultError | None:
+    """Compare a destination precondition against a live row; ``None`` when satisfied."""
+    row_vid = vid_at(mint, row["entry_id"], row["version"])
+    if dest_req == ABSENT:
+        return occupant_exists(dest, row, mint, judging(session, "read"))
+    return stale_vid(dest, row["version"], row_vid) if dest_req != row_vid else None
 
 
 # ---------------------------------------------------------------------------
@@ -231,6 +242,7 @@ async def transfer_rows(
             detail = f"{op}: the root directory may be neither source nor destination"
             errors.append(classified(ErrorKind.invalid, src, target=dest, detail=detail))
             continue
+        admit(judging(session, needs.primary if op == "move" else needs.passing or needs.primary), [src_row])
         if (src_req := src_required.get(src)) is not None:
             if src_row["entry_id"] in mutated_own:
                 errors.append(classified(ErrorKind.invalid, src, detail=_MUTATED_SOURCE_VID))
@@ -241,14 +253,16 @@ async def transfer_rows(
                     errors.append(stale)
                 continue
         if dest == src:
-            if replace and (dest_req := dest_required.get(dest)) is not None:
-                src_vid = vid_at(mint, src_row["entry_id"], src_row["version"])
-                if dest_req == ABSENT:
-                    errors.append(occupant_exists(dest, src_row, mint, judging(session, "read")))
-                    continue
-                if dest_req != src_vid:
-                    errors.append(stale_vid(dest, src_row["version"], src_vid))
-                    continue
+            if replace:
+                assert needs.replaced is not None
+                admit(judging(session, needs.replaced if src_row["kind"] == "file" else needs.create), [src_row])
+                if (dest_req := dest_required.get(dest)) is not None:
+                    if src_row["entry_id"] in mutated_own:
+                        errors.append(classified(ErrorKind.invalid, dest, detail=_MUTATED_DEST_VID))
+                        continue
+                    if (dest_err := _dest_req_refusal(dest, src_row, dest_req, mint, session)) is not None:
+                        errors.append(dest_err)
+                        continue
             # POSIX rename-to-self: a successful no-op, never a refusal.
             own.add(src_row["entry_id"])
             prior_dests.add(dest)
@@ -277,14 +291,9 @@ async def transfer_rows(
                 continue
             assert needs.replaced is not None
             admit(judging(session, needs.replaced), [occupant])
-            if dest_req is not None:
-                occ_vid = vid_at(mint, occupant["entry_id"], occupant["version"])
-                if dest_req == ABSENT:
-                    errors.append(occupant_exists(dest, occupant, mint, judging(session, "read")))
-                    continue
-                if dest_req != occ_vid:
-                    errors.append(stale_vid(dest, occupant["version"], occ_vid))
-                    continue
+            if dest_req is not None and (dest_err := _dest_req_refusal(dest, occupant, dest_req, mint, session)):
+                errors.append(dest_err)
+                continue
             if op == "copy":
                 subtree = await _fetch_subtree(session, tables, profile, str(src))
                 admit(judging(session, needs.passing or needs.primary), subtree)
@@ -361,6 +370,7 @@ async def transfer_rows(
                 now,
                 op=op,
                 own=own,
+                mutated_own=mutated_own,
             )
             if error is not None:
                 errors.append(error)
@@ -391,8 +401,8 @@ async def transfer_rows(
                 authority=authority,
                 now=now,
                 own=own,
+                mutated_own=mutated_own,
             )
-            mutated_own.add(landed)
             prior_dests.add(dest)
             # The fallback only: a copy's destination is always re-read, so its row reports the hash the copy inserted.
             version, carried = 1, next(row for row in subtree if row["path"] == str(src))
@@ -545,6 +555,7 @@ async def _execute_move(
     *,
     op: str,
     own: set[str],
+    mutated_own: set[str],
 ) -> ResultError | None:
     """Reparent the root, rewrite descendants, bump both parents.
 
@@ -591,7 +602,9 @@ async def _execute_move(
     root_move = [(src_row["entry_id"], src_row["path"], str(dest))]
     await move_postings(session, tables.segments, profile, membership_budget, root_move)
     old, new = src_row["path"], str(dest)
-    if refused := await _rewrite_descendants(session, tables, profile, membership_budget, old, new, postures, own):
+    if refused := await _rewrite_descendants(
+        session, tables, profile, membership_budget, old, new, postures, own, mutated_own
+    ):
         return refused
     # A create that held a moved row's lock committed rows the rewrite never saw; the move redrives to carry them.
     if src_row["kind"] == "directory":
@@ -663,6 +676,7 @@ async def _rewrite_descendants(
     new_prefix: str,
     postures: PostureRows,
     own: set[str],
+    mutated_own: set[str],
 ) -> ResultError | None:
     """Recompute descendant path caches under the moved prefix, collected live.
 
@@ -674,7 +688,7 @@ async def _rewrite_descendants(
     rewritten path caches inside this same transaction; the labels ride
     it too, from *postures*, the destination's posture. Every collected
     row is judged at the move's rung and every new path as a creation
-    before any is rewritten; the ids it moves join *own*.
+    before any is rewritten; the ids it moves join *own* and *mutated_own*.
     """
     rewrites = await _descendant_rewrites(session, tables.entry, profile, old_prefix, new_prefix)
     if any(byte_length(r["b_path"]) > MAX_PATH_LENGTH for r in rewrites):
@@ -690,7 +704,9 @@ async def _rewrite_descendants(
     await _apply_rewrites(session, tables.entry, rewrites, postures)
     moves = [(row["b_id"], row["b_old"], row["b_path"]) for row in rewrites]
     await move_postings(session, tables.segments, profile, membership_budget, moves)
-    own.update(row["b_id"] for row in rewrites)
+    moved_ids = [row["b_id"] for row in rewrites]
+    own.update(moved_ids)
+    mutated_own.update(moved_ids)
     return None
 
 
@@ -710,8 +726,9 @@ async def _execute_copy(
     authority: Authority | None,
     now: datetime,
     own: set[str],
+    mutated_own: set[str],
 ) -> str:
-    """Mint the copied tree under a probed-empty destination and return its root's id; the ids it mints join *own*.
+    """Mint the copied tree under a probed-empty destination, joining *own* and *mutated_own*, and return its root id.
 
     Every row is fresh: new ULIDs at version 1, ownership follows the
     writer, the everyone level is the destination's (*postures*), and
@@ -780,6 +797,7 @@ async def _execute_copy(
     )
     await bump(session, entry, dest_parent_id)
     own.update(id_map.values())
+    mutated_own.update(id_map.values())
     return id_map[root_id]
 
 

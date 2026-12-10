@@ -313,6 +313,7 @@ async def _read_page_bodies(
     bytes_rels = list(dict.fromkeys(p.src_rel for p in page if sized[p.src_full].source == "bytes"))
     errors: list[ResultError] = []
     rows_by_path: dict[Path, EntryRow] = {}
+    rel_by_full = {p.src_full: p.src_rel for p in page}
     for rels, cols in ((text_rels, _TEXT_COLUMNS), (bytes_rels, _BYTES_COLUMNS)):
         if not rels:
             continue
@@ -320,7 +321,8 @@ async def _read_page_bodies(
         for err in res.errors:
             if _is_dir_wrong_kind(err):
                 detail = "source changed to a directory during copy"
-                errors.append(classified(ErrorKind.conflict, err.path, detail=detail, retryable=True))
+                guarded = err.path is not None and rel_by_full.get(Path(err.path)) in src_vids
+                errors.append(classified(ErrorKind.conflict, err.path, detail=detail, retryable=not guarded))
             else:
                 errors.append(err)
         if not res.success:
@@ -329,7 +331,6 @@ async def _read_page_bodies(
             rows_by_path[row.path] = row
 
     bodies: dict[Path, tuple[str | bytes, str | None]] = {}
-    rel_by_full = {p.src_full: p.src_rel for p in page}
     for src_full in dict.fromkeys(p.src_full for p in page):
         row = rows_by_path.get(src_full)
         if row is None:

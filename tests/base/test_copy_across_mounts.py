@@ -1012,4 +1012,31 @@ async def test_cross_mount_copy_named_source_and_dest_preconditions() -> None:
     )
     assert dedup.success is False
     assert [(e.kind, e.path) for e in dedup.errors] == [(ErrorKind.conflict, "/src/a.txt")]
+
+    # 7. Mid-copy replacement of a guarded source by a directory returns non-retryable conflict.
+    assert (await fs.write(path="/src/swap.txt", content="orig", authority=ALICE)).success
+    swap_vid = (await fs.stat("/src/swap.txt", authority=SYSTEM)).one().vid
+    assert swap_vid is not None
+    swap_reads = 0
+
+    async def swap_to_dir_read(*args: Any, **kwargs: Any) -> Any:
+        nonlocal swap_reads
+        swap_reads += 1
+        if swap_reads == 2:
+            assert (await src_storage.delete(paths=[Path("/swap.txt")], authority=SYSTEM)).success
+            assert (await src_storage.mkdir(path=Path("/swap.txt"), authority=SYSTEM)).success
+        return await real_read(*args, **kwargs)
+
+    src_storage.read = swap_to_dir_read  # type: ignore[method-assign]
+    swapped = await fs.copy("/src/swap.txt", "/dst/swapped.txt", if_vid=swap_vid, authority=ALICE)
+    assert swapped.success is False
+    assert [(e.kind, e.path, e.retryable) for e in swapped.errors] == [(ErrorKind.conflict, "/src/swap.txt", False)]
+    src_storage.read = real_read  # type: ignore[method-assign]
+
+    # 8. Single-form copy("/", "/backup", if_vid=...) reaches root-directory refusal, not key-membership error.
+    root_fs = AsyncVirtualFileSystem()
+    root_err = await root_fs.copy("/", "/backup", if_vid=wrong, authority=SYSTEM)
+    assert root_err.success is False and root_err.errors[0].kind is ErrorKind.invalid
+    assert "root directory" in root_err.errors[0].message
+    await root_fs.close()
     await fs.close()

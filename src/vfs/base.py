@@ -2829,7 +2829,9 @@ class AsyncVirtualFileSystem(Kernel):
         batch_name = "moves" if op == "move" else "copies"
         sources = {k: Site(*v) for k, v in plan.sources.items()}
         dests = {k: Site(*v) for k, v in plan.dests.items()}
-        src_keyed = required_by_mount(src_required or {}, sources, noun=f"a source in {batch_name}", param="if_vids")
+        src_keyed = required_by_mount(
+            src_required or {}, sources, noun=f"a source in {batch_name}", param="if_vids", mutation=op == "move"
+        )
         if isinstance(src_keyed, ResultError):
             return refused(op, src_keyed)
         dest_keyed = required_by_mount(

@@ -70,6 +70,7 @@ def required_by_mount(
     noun: str,
     verb: str | None = None,
     param: str = "if_vids",
+    mutation: bool = True,
 ) -> Required | ResultError:
     """Each key of *if_vids* resolved, matched to its target in *sites*, and keyed as its mount sees it.
 
@@ -81,7 +82,7 @@ def required_by_mount(
     """
     required: Required = {}
     for key, vid in if_vids.items():
-        resolved = resolve_path(key, mutation=True, verb=verb)
+        resolved = resolve_path(key, mutation=mutation, verb=verb)
         site = sites.get(resolved.path) if resolved.path is not None else None
         if site is None:
             detail = f"each key of {param} must be the path of {noun}"

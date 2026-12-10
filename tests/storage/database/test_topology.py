@@ -1121,11 +1121,20 @@ class TestReplacingTransfers:
         c_vid = vid_in(await storage.stat(path=Path("/c.txt")))
         wrong = cast("Any", "0" * 20)
 
-        # 1. Direct storage refuses if_dest_vids (including {}) when replace=False.
-        for op in (storage.move, storage.copy):
-            for dest_vids in ({}, {Path("/b.txt"): b_vid}):
-                bad = await op(operations=_pair("/a.txt", "/b.txt"), replace=False, if_dest_vids=dest_vids)
+        # 1. Direct storage refuses if_dest_vids (including {}) when replace=False without claiming request_key.
+        for idx, op in enumerate((storage.move, storage.copy)):
+            for j, dest_vids in enumerate(({}, {Path("/b.txt"): b_vid})):
+                key = f"no-replace-{idx}-{j}"
+                bad = await op(
+                    operations=_pair("/a.txt", "/b.txt"),
+                    replace=False,
+                    if_dest_vids=dest_vids,
+                    request_key=key,
+                )
                 assert bad.success is False and bad.errors[0].kind is ErrorKind.invalid
+                # Key was never claimed: a subsequent valid call with the same key succeeds.
+                ok = await storage.copy(operations=_pair("/a.txt", f"/free-{idx}-{j}.txt"), request_key=key)
+                assert ok.success is True
 
         # 2. Source if_vids on copy (both plain and replace=True): stale -> conflict, ABSENT -> conflict, match -> ok.
         stale_cp = await storage.copy(operations=_pair("/a.txt", "/free.txt"), if_vids={Path("/a.txt"): wrong})
@@ -1204,4 +1213,134 @@ class TestReplacingTransfers:
             if_dest_vids={Path("/c.txt"): c_vid, Path("/b.txt"): ABSENT},
         )
         assert valid_chain.success is True
+        await storage.close()
+
+    async def test_post_gate_revocation_redrives_before_source_and_self_dest_vids(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A posture revocation after gate_transfer redrives instead of leaking post-revocation vids."""
+        alice = Authority.of(Principal("alice"))
+        storage = InMemoryStorage()
+        tables = storage._host.tables
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+        assert (await storage.mkdir(path=Path("/open"), authority=SYSTEM)).success
+        assert (await storage.grant(path=Path("/open"), principal="alice", level="add", authority=SYSTEM)).success
+        assert (await storage.mkdir(path=Path("/pub"), authority=SYSTEM)).success
+        assert (await storage.set_posture(path=Path("/pub"), posture="read", authority=SYSTEM)).success
+        assert (await storage.write(entries=[Entry(path=Path("/pub/a.txt"), content="v1")], authority=SYSTEM)).success
+        assert (await storage.mkdir(path=Path("/pub2"), authority=SYSTEM)).success
+        assert (await storage.set_posture(path=Path("/pub2"), posture="read_write", authority=SYSTEM)).success
+        assert (await storage.write(entries=[Entry(path=Path("/pub2/b.txt"), content="b1")], authority=SYSTEM)).success
+        a_vid = vid_in(await storage.stat(path=Path("/pub/a.txt"), authority=SYSTEM))
+        b_vid = vid_in(await storage.stat(path=Path("/pub2/b.txt"), authority=SYSTEM))
+
+        sessions = attempts(monkeypatch, storage)
+        original_retry = storage._host.with_retry
+
+        async def run_revocation_race(path: str, posture: Any, level_rank: int, call: Any) -> Any:
+            revoked = False
+
+            async def retry_with_revoke(fn: Any) -> Any:
+                nonlocal revoked
+                calls = 0
+
+                async def wrapped() -> Any:
+                    nonlocal calls, revoked
+                    calls += 1
+                    if calls == 2 and not revoked:
+                        revoked = True
+                        assert (await storage.set_posture(path=Path(path), posture=posture, authority=SYSTEM)).success
+                        assert (
+                            await storage.write(entries=[Entry(path=Path(path), content="secret")], authority=SYSTEM)
+                        ).success
+                    return await fn()
+
+                return await original_retry(wrapped)
+
+            monkeypatch.setattr(storage._host, "with_retry", retry_with_revoke)
+            narrow = clearing(
+                "transfer:post-snapshot",
+                lambda: sessions[-1].execute(
+                    update(tables.entry)
+                    .where(tables.entry.c.path == path)
+                    .values(everyone_level=level_rank, version=tables.entry.c.version + 1)
+                ),
+            )
+            with installed("transfer:post-snapshot", narrow):
+                res = await call()
+            assert revoked is True
+            return res
+
+        # 1. Source if_vids race on copy (narrowed to none) redrives into not_found without leaking post-revocation vid.
+        res_src = await run_revocation_race(
+            "/pub/a.txt",
+            "none",
+            0,
+            lambda: storage.copy(
+                operations=_pair("/pub/a.txt", "/open/out.txt"),
+                if_vids={Path("/pub/a.txt"): a_vid},
+                authority=alice,
+            ),
+        )
+        assert res_src.success is False and [(e.kind, e.path) for e in res_src.errors] == [
+            (ErrorKind.not_found, "/pub/a.txt")
+        ]
+        assert not (res_src.errors[0].data or {}).get("vid")
+
+        # 2. Self-transfer if_dest_vids race (narrowed to read) passes source admit, trips dest admit, redrives cleanly.
+        res_self = await run_revocation_race(
+            "/pub2/b.txt",
+            "read",
+            2,
+            lambda: storage.copy(
+                operations=_pair("/pub2/b.txt", "/pub2/b.txt"),
+                replace=True,
+                if_dest_vids={Path("/pub2/b.txt"): b_vid},
+                authority=alice,
+            ),
+        )
+        assert res_self.success is False and [(e.kind, e.path) for e in res_self.errors] == [
+            (ErrorKind.permission_denied, "/pub2/b.txt")
+        ]
+        assert not (res_self.errors[0].data or {}).get("vid")
+        await storage.close()
+
+    async def test_chained_self_transfer_and_descendant_preconditions_refuse_invalid(self) -> None:
+        """Chained self-transfers and copied/moved directory descendants never leak rolled-back synthetic vids."""
+        storage = InMemoryStorage()
+        for path, body in (("/a.txt", "a"), ("/b.txt", "b"), ("/d1/f.txt", "d")):
+            assert (
+                await storage.write(entries=[Entry(path=Path(path), content=body)], parents=True, authority=SYSTEM)
+            ).success
+        b_vid = vid_in(await storage.stat(path=Path("/b.txt")))
+        wrong = cast("Any", "0" * 20)
+
+        # 1. Chained self-transfer over a pair that moved/copied into /b.txt or created /new.txt refuses invalid.
+        for op in (storage.move, storage.copy):
+            r_occ = await op(
+                operations=[ResolvedPair(Path("/a.txt"), Path("/b.txt")), ResolvedPair(Path("/b.txt"), Path("/b.txt"))],
+                replace=True,
+                if_dest_vids={Path("/b.txt"): b_vid},
+            )
+            assert r_occ.success is False and r_occ.errors[0].kind is ErrorKind.invalid
+            r_new = await op(
+                operations=[
+                    ResolvedPair(Path("/a.txt"), Path("/new.txt")),
+                    ResolvedPair(Path("/new.txt"), Path("/new.txt")),
+                ],
+                replace=True,
+                if_dest_vids={Path("/new.txt"): ABSENT},
+            )
+            assert r_new.success is False and r_new.errors[0].kind is ErrorKind.invalid
+
+        # 2. Copied and moved directory descendants referenced by a later pair's if_vids refuse invalid.
+        for op in (storage.copy, storage.move):
+            r_desc = await op(
+                operations=[
+                    ResolvedPair(Path("/d1"), Path("/d2")),
+                    ResolvedPair(Path("/d2/f.txt"), Path("/out.txt")),
+                ],
+                if_vids={Path("/d2/f.txt"): wrong},
+            )
+            assert r_desc.success is False and r_desc.errors[0].kind is ErrorKind.invalid
         await storage.close()
