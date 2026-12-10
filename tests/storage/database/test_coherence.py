@@ -1207,16 +1207,16 @@ class TestWriteVsTopologyCoherence:
         tables = build_vfs_tables()
         entry = tables.entry
         dialect = postgresql.dialect()
-        width = len(_CLOBBER_COLUMNS) + 5
+        width = len(_CLOBBER_COLUMNS) + 6
         now = datetime.now(UTC)
         # The eight render-state columns ride between the flags and the stamp; the bit follows the address.
         render = ("text", None, None, None, None, None, None, None)
         full = (
-            *(str(ULID()), 1, 2, "/full.txt", True, "file", "h" * 64, "text/plain", "txt", 1, 4),
+            *(str(ULID()), 1, 2, 2, "/full.txt", True, "file", "h" * 64, "text/plain", "txt", 1, 4),
             *(False, False, False, *render, now),
         )
         sparse = (
-            *(str(ULID()), 1, 2, "/sparse", None, "file", None, None, None, 0, 0, False, False, False),
+            *(str(ULID()), 1, 2, None, "/sparse", None, "file", None, None, None, 0, 0, False, False, False),
             *(*render, now),
         )
 
@@ -1294,13 +1294,12 @@ def _version_row(entry_id: str, version_number: int, created_at: datetime | None
     return {
         "entry_id": entry_id,
         "version_number": version_number,
-        "is_snapshot": True,
+        "payload_kind": "snapshot",
         "content_hash": "a" * 64,
         "lines": 1,
         "size_bytes": 1,
         "created_at": created_at,
         "source": "text",
-        "body_is_live": False,
         "content": "x",
     }
 

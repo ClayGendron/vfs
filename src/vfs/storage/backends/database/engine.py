@@ -679,6 +679,7 @@ class EngineHost(EngineCore):
                 name="/",
                 kind="directory",
                 version=1,
+                body_version=None,
                 # The root is created as every other directory is.
                 encoded=encoded_at_creation("directory"),
                 everyone_level=LEVEL_RANK[self.posture],

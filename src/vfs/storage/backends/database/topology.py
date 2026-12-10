@@ -132,6 +132,7 @@ _SOURCE_COLUMNS: Final[tuple[str, ...]] = (*SNAPSHOT_COLUMNS, "content_hash")
 # A replacing transfer's occupant probe carries rights and body-identity columns.
 _OCCUPANT_COLUMNS: Final[tuple[str, ...]] = (
     *SNAPSHOT_COLUMNS,
+    "body_version",
     "owner_id",
     "everyone_level",
     "content_hash",
@@ -714,6 +715,7 @@ async def _execute_copy(
             "name": dest.name if row["entry_id"] == root_id else row["name"],
             "kind": row["kind"],
             "version": 1,
+            "body_version": 1 if row["kind"] != "directory" else None,
             **{name: row[name] for name in _COPIED_COLUMNS},
             # A copied content row's grams are not in the epoch under its new
             # identity, so a copy starts life as a creation does.
@@ -904,6 +906,12 @@ async def _execute_replace_copy(
             and occ_raw == src_raw
         ):
             return "unchanged", []
+    same_body = (
+        occupant["content_hash"] is not None
+        and occupant["content_hash"] == src_full["content_hash"]
+        and occupant["source"] == src_full["source"]
+        and occupant["body_version"] is not None
+    )
     stmt = (
         update(entry)
         .where(
@@ -923,6 +931,7 @@ async def _execute_replace_copy(
             link_source_hash=None,
             link_generation=None,
             version=entry.c.version + 1,
+            body_version=occupant["body_version"] if same_body else entry.c.version + 1,
             updated_at=now,
         )
     )
@@ -930,7 +939,7 @@ async def _execute_replace_copy(
         session, profile, stmt, entry.c.entry_id, miss="a rival write moved the destination mid-copy"
     ):
         return refused
-    pair_warnings = await mint_replaced_copy_version(
+    minted, pair_warnings = await mint_replaced_copy_version(
         session,
         tables,
         profile,
@@ -944,6 +953,10 @@ async def _execute_replace_copy(
         now=now,
         mint=mint,
     )
+    if same_body and minted:
+        await session.execute(
+            update(entry).where(entry.c.entry_id == occ_id).values(body_version=occupant["version"] + 1)
+        )
     await session.execute(delete(content).where(content.c.entry_id == occ_id))
     await session.execute(delete(blobs).where(blobs.c.entry_id == occ_id))
     if src_content is not None:

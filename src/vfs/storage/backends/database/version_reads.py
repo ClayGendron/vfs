@@ -48,6 +48,7 @@ class _Admitted(NamedTuple):
     target: VersionTarget | PublicVersionTarget
     entry_id: str
     entry_version: int
+    entry_body_version: int | None
     entry_hash: str | None
 
 
@@ -60,6 +61,7 @@ class _ToFetch(NamedTuple):
     expected_hash: str | None
     salvage: bool
     live_disagree: str | None
+    is_live: bool
 
 
 async def read_version_rows(
@@ -97,7 +99,8 @@ async def read_version_rows(
         vid = vid_at(mint, item.entry_id, item.target.version)
         body_field = "content" if vrow["source"] == "text" else "data"
         salvage = isinstance(item.target, PublicVersionTarget) and not item.target.verify
-        if not vrow["is_snapshot"] and (vrow["body_is_live"] or vrow["has_diff"]):
+        kind: str = vrow["payload_kind"]
+        if kind == "diff":
             if isinstance(item.target, PublicVersionTarget):
                 all_findings.append(
                     Finding(
@@ -109,9 +112,21 @@ async def read_version_rows(
                     classified(ErrorKind.not_found, item.target.path, detail="this version is not stored whole")
                 )
             continue
+        is_live = (
+            kind == "live"
+            and item.entry_body_version is not None
+            and int(vrow["version_number"]) == item.entry_body_version
+        )
+        if kind == "live" and not is_live:
+            all_findings.append(
+                Finding(
+                    str(item.target.path), vid, item.target.version, vrow["content_hash"], "missing", None, body_field
+                )
+            )
+            continue
         expected_hash: str | None = vrow["content_hash"]
         live_disagree: str | None = None
-        if vrow["body_is_live"] and item.entry_hash != vrow["content_hash"]:
+        if is_live and item.entry_hash != vrow["content_hash"]:
             if not salvage:
                 if item.entry_hash is None:
                     all_findings.append(
@@ -142,7 +157,7 @@ async def read_version_rows(
             by_index[item.index] = _build_row(item.target, vid, vrow, body=None, include_body=False)
             continue
         to_fetch.append(
-            _ToFetch(item.index, item.target, item.entry_id, vid, vrow, expected_hash, salvage, live_disagree)
+            _ToFetch(item.index, item.target, item.entry_id, vid, vrow, expected_hash, salvage, live_disagree, is_live)
         )
 
     for page in byte_chunked(to_fetch, lambda item: int(item.vrow["size_bytes"]), BLOB_PAGE_BYTES):
@@ -155,7 +170,7 @@ async def read_version_rows(
         for item in page:
             body_field = "content" if item.vrow["source"] == "text" else "data"
             vnum = int(item.vrow["version_number"])
-            if not item.vrow["body_is_live"] and (item.entry_id, vnum) in broken_chains:
+            if not item.is_live and (item.entry_id, vnum) in broken_chains:
                 if isinstance(item.target, PublicVersionTarget):
                     all_findings.append(
                         Finding(
@@ -173,7 +188,7 @@ async def read_version_rows(
                         classified(ErrorKind.not_found, item.target.path, detail="this version chain is broken")
                     )
                 continue
-            body = bodies.get((item.entry_id, vnum, bool(item.vrow["body_is_live"])))
+            body = bodies.get((item.entry_id, vnum, item.is_live))
             synthetic = cast(
                 "RowMapping",
                 {
@@ -261,7 +276,7 @@ async def _admit_targets(
             profile,
             membership_budget,
             unique_pub,
-            ALWAYS_ON_FIELDS | {"content_hash", "source"},
+            ALWAYS_ON_FIELDS | {"content_hash", "source", "body_version"},
             with_entry_id=True,
             judged=view is not None,
         )
@@ -305,7 +320,16 @@ async def _admit_targets(
             if target.version > mapping["version"]:
                 errors.append(classified(ErrorKind.not_found, target.path, detail=f"no version {target.version}"))
                 continue
-            admitted.append(_Admitted(idx, target, mapping["entry_id"], mapping["version"], mapping["content_hash"]))
+            admitted.append(
+                _Admitted(
+                    idx,
+                    target,
+                    mapping["entry_id"],
+                    mapping["version"],
+                    mapping["body_version"],
+                    mapping["content_hash"],
+                )
+            )
         else:
             candidates = priv_rows_by_path.get(str(target.path), ())
             matched = next(
@@ -324,7 +348,16 @@ async def _admit_targets(
             if view is not None and not view.reads(matched):
                 errors.append(classified(ErrorKind.permission_denied, target.path))
                 continue
-            admitted.append(_Admitted(idx, target, matched["entry_id"], matched["version"], matched["content_hash"]))
+            admitted.append(
+                _Admitted(
+                    idx,
+                    target,
+                    matched["entry_id"],
+                    matched["version"],
+                    matched["body_version"],
+                    matched["content_hash"],
+                )
+            )
     return admitted
 
 
@@ -342,6 +375,7 @@ async def _fetch_all_side_entries(
         entry.c.path,
         entry.c.kind,
         entry.c.version,
+        entry.c.body_version,
         entry.c.content_hash,
         entry.c.owner_id,
         entry.c.everyone_level,
@@ -365,13 +399,11 @@ def _version_meta_columns(tables: VFSTables) -> tuple[Any, ...]:
     return (
         v.c.entry_id,
         v.c.version_number,
-        v.c.is_snapshot,
+        v.c.payload_kind,
         v.c.content_hash,
         v.c.size_bytes,
         v.c.source,
-        v.c.body_is_live,
         v.c.created_at,
-        v.c.version_diff.is_not(None).label("has_diff"),
     )
 
 
@@ -431,39 +463,29 @@ async def _fetch_version_meta(
     """Fetch body-free version metadata for *admitted* via chunked set-based queries."""
     v = tables.versions
     cols = _version_meta_columns(tables)
-    live_items: list[_Admitted] = []
-    exact_items: list[_Admitted] = []
+    exact_items: list[tuple[_Admitted, int]] = []
     floor_items: list[_Admitted] = []
     for item in admitted:
         if isinstance(item.target, PublicVersionTarget):
-            if item.target.version == item.entry_version:
-                live_items.append(item)
-            else:
-                exact_items.append(item)
+            lookup_v = (
+                item.entry_body_version
+                if item.target.version == item.entry_version and item.entry_body_version is not None
+                else item.target.version
+            )
+            exact_items.append((item, lookup_v))
         else:
             floor_items.append(item)
 
     found: dict[int, RowMapping] = {}
 
-    if live_items:
-        live_by_eid: dict[str, RowMapping] = {}
-        ids = list(dict.fromkeys(item.entry_id for item in live_items))
-        for chunk in chunked(ids, membership_budget):
-            stmt = select(*cols).where(membership(v.c.entry_id, chunk, profile), v.c.body_is_live.is_(True))
-            for row in (await session.execute(stmt)).mappings():
-                live_by_eid[row["entry_id"]] = row
-        for item in live_items:
-            if (row := live_by_eid.get(item.entry_id)) is not None:
-                found[item.index] = row
-
     if exact_items:
         exact_by_pair: dict[tuple[str, int], RowMapping] = {}
-        pairs = list(dict.fromkeys((item.entry_id, item.target.version) for item in exact_items))
+        pairs = list(dict.fromkeys((item.entry_id, lookup_v) for item, lookup_v in exact_items))
         for stmt in _version_pair_statements(v, cols, profile, parameter_budget, membership_budget, pairs):
             for row in (await session.execute(stmt)).mappings():
                 exact_by_pair[(row["entry_id"], row["version_number"])] = row
-        for item in exact_items:
-            if (row := exact_by_pair.get((item.entry_id, item.target.version))) is not None:
+        for item, lookup_v in exact_items:
+            if (row := exact_by_pair.get((item.entry_id, lookup_v))) is not None:
                 found[item.index] = row
 
     if floor_items:
@@ -495,8 +517,8 @@ async def _fetch_page_bodies(
     """Fetch live or historical payloads (reconstructing tail chains forward) for one page."""
     bodies: dict[tuple[str, int, bool], str | bytes | None] = {}
     broken_chains: set[tuple[str, int]] = set()
-    live_items = [item for item in page if item.vrow["body_is_live"]]
-    hist_items = [item for item in page if not item.vrow["body_is_live"]]
+    live_items = [item for item in page if item.is_live]
+    hist_items = [item for item in page if not item.is_live]
 
     if live_items:
         entry, content, blobs = tables.entry, tables.content, tables.blobs
@@ -521,8 +543,8 @@ async def _fetch_page_bodies(
     if hist_items:
         v = tables.versions
         hist_content = sql_cast(v.c.content, LargeBinary).label("content") if profile.content_bytes else v.c.content
-        snapshot_items = [item for item in hist_items if item.vrow["is_snapshot"]]
-        tail_items = [item for item in hist_items if not item.vrow["is_snapshot"]]
+        snapshot_items = [item for item in hist_items if item.vrow["payload_kind"] == "snapshot"]
+        tail_items = [item for item in hist_items if item.vrow["payload_kind"] != "snapshot"]
 
         if snapshot_items:
             pairs = list(dict.fromkeys((item.entry_id, int(item.vrow["version_number"])) for item in snapshot_items))
@@ -571,9 +593,8 @@ def batch_tail_chains_statements(
     cols = (
         v.c.entry_id,
         v.c.version_number,
-        v.c.is_snapshot,
+        v.c.payload_kind,
         v.c.source,
-        v.c.version_diff.is_not(None).label("has_diff"),
         hist_content,
         v.c.data,
     )
@@ -581,7 +602,7 @@ def batch_tail_chains_statements(
         eid, target_v = pairs[0]
         return [
             select(literal(target_v).label("_target_v"), *cols)
-            .where(v.c.entry_id == eid, v.c.body_is_live.is_(False), v.c.version_number <= target_v)
+            .where(v.c.entry_id == eid, v.c.payload_kind != "live", v.c.version_number <= target_v)
             .order_by(v.c.version_number.desc())
             .limit(SNAPSHOT_INTERVAL)
         ]
@@ -598,7 +619,7 @@ def batch_tail_chains_statements(
                 select(*cols)
                 .where(
                     v.c.entry_id == req_cte.c.eid,
-                    v.c.body_is_live.is_(False),
+                    v.c.payload_kind != "live",
                     v.c.version_number <= req_cte.c.target_v,
                 )
                 .order_by(v.c.version_number.desc())
@@ -616,14 +637,14 @@ def batch_tail_chains_statements(
             eid, target_v = chunk[0]
             stmts.append(
                 select(literal(target_v).label("_target_v"), *cols)
-                .where(v.c.entry_id == eid, v.c.body_is_live.is_(False), v.c.version_number <= target_v)
+                .where(v.c.entry_id == eid, v.c.payload_kind != "live", v.c.version_number <= target_v)
                 .order_by(v.c.version_number.desc())
                 .limit(SNAPSHOT_INTERVAL)
             )
         else:
             arms = [
                 select(literal(target_v).label("_target_v"), *cols)
-                .where(v.c.entry_id == eid, v.c.body_is_live.is_(False), v.c.version_number <= target_v)
+                .where(v.c.entry_id == eid, v.c.payload_kind != "live", v.c.version_number <= target_v)
                 .order_by(v.c.version_number.desc())
                 .limit(SNAPSHOT_INTERVAL)
                 .subquery()
@@ -666,13 +687,14 @@ def _reconstruct_tail_chain(
     for row in chain[:SNAPSHOT_INTERVAL]:
         if row["source"] != target_source:
             return None
-        if not row["is_snapshot"] and row["has_diff"]:
+        kind = row["payload_kind"]
+        if kind not in ("snapshot", "tail"):
             return None
         payload = row[field]
         if payload is None:
             return None
         slices.append(payload)
-        if row["is_snapshot"]:
+        if kind == "snapshot":
             found_anchor = True
             break
     if not found_anchor:

@@ -88,6 +88,7 @@ class StagedEntry:
     executable: bool | None = None  # the bit the entry states; None keeps the stored bit, or stores False
     owner_id: str | None = None  # the payload's declared owner; only the system actor honours it
     base_version: int | None = None  # the version the guarded arm compares against
+    base_body_version: int | None = None  # the version at which the replaced body started
     base_size_bytes: int | None = None  # the replaced body's size at snapshot; the mint pages its reads by it
     base_source: Source | None = None  # the replaced row's source discriminator at snapshot
     base_content_hash: str | None = None  # the replaced row's recorded hash (None if unhashed)
@@ -452,6 +453,7 @@ class WritePlan:
             executable=executable,
             owner_id=owner_id,
             base_version=row["version"],
+            base_body_version=row.get("body_version"),
             base_size_bytes=row["size_bytes"],
             base_source=row["source"],
             base_content_hash=row["content_hash"],

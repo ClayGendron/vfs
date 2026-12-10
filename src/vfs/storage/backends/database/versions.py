@@ -7,19 +7,20 @@ bodies, its line diff size (``lines_added``, ``lines_removed``).
 
 A live body is stored once — in ``vfs_content`` or ``vfs_blobs``, never
 duplicated in ``vfs_versions``: its ``vfs_versions`` row carries
-``body_is_live=True``, ``is_snapshot=True`` and null payloads. When a
-later write, edit, append or arbitration clobber replaces that body (or
-switches its source between text and bytes), the mint runs under the
-held entry locks before the live body tables are overwritten:
+``payload_kind="live"`` and null payloads, and ``vfs_entries.body_version``
+points directly at its ``version_number``. When a later write, edit, append
+or arbitration clobber replaces that body (or switches its source between
+text and bytes), the mint runs under the held entry locks before the live
+body tables are overwritten:
 
 - It reads the pre-image body (reusing ``base_content`` / ``base_data``
   when already in hand, otherwise fetching in bytes-bounded pages).
-- It completes the prior ``body_is_live=True`` row in place with the
-  replaced body and its measured metrics (recomputing the hash from the
-  pre-image bytes if the live row ever lacked one), preserving that
-  row's original version label, writer, subjects, timestamp and diff
-  stats.
-- It inserts the new ``body_is_live=True`` row under the entry's new
+- It completes the prior ``(entry_id, body_version)`` row in place with the
+  replaced body (``payload_kind="snapshot"`` or ``"tail"``) and its measured
+  metrics (recomputing the hash from the pre-image bytes if the live row
+  ever lacked one), preserving that row's original version label, writer,
+  subjects, timestamp and diff stats.
+- It inserts the new ``payload_kind="live"`` row under the entry's new
   version, credited to the replacing authority with its subjects and
   computed text diff stats.
 
@@ -32,31 +33,37 @@ from __future__ import annotations
 
 import hashlib
 from functools import partial
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
-from sqlalchemy import LargeBinary, Text, bindparam, insert, select, update
+from sqlalchemy import LargeBinary, Text, bindparam, column, insert, select, update, values
 from sqlalchemy import cast as sql_cast
 
 from vfs.authority import Authority
 from vfs.batching import byte_chunked
 from vfs.models.entry import CONTENT_KINDS
 from vfs.models.rows import vid_at
-from vfs.models.version import MEASURE_OFFLOAD_BYTES, content_digest, line_count
+from vfs.models.version import MEASURE_OFFLOAD_BYTES, PayloadKind, content_digest, line_count
 from vfs.models.versioning import SNAPSHOT_INTERVAL, diff_line_count, line_diff_stats_batch
 from vfs.offload import call_offloaded, offload_pool, offloaded_per_call
 from vfs.results import ResultError, Severity
 from vfs.storage.backends.database.authorized import ATTEMPT_KEY
 from vfs.storage.backends.database.bulk import bulk_insert
-from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, chunked
+from vfs.storage.backends.database.dialects import (
+    BLOB_PAGE_BYTES,
+    chunked,
+    statement_budget,
+    supports_values_update,
+)
 from vfs.storage.backends.database.integrity import Finding, _refusal
-from vfs.storage.backends.database.membership import membership
+from vfs.storage.backends.database.membership import membership, pair_select_statements
 from vfs.storage.backends.database.revision import read_revision
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from datetime import datetime
 
-    from sqlalchemy.engine import RowMapping
+    from sqlalchemy import Table, Update
+    from sqlalchemy.engine import CursorResult, RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.models.media import Source
@@ -89,23 +96,25 @@ async def mint_versions(
     authority: Authority | None,
     now: datetime,
     mint: VidMint,
-) -> tuple[int, list[ResultError]]:
-    """Record body-start version rows for created/replaced files; returns ``(count, integrity_warnings)``."""
+) -> tuple[frozenset[str], list[ResultError]]:
+    """Record body-start version rows for created/replaced files; returns ``(minted_entry_ids, integrity_warnings)``."""
     files = [s for s in ordered if s.kind in CONTENT_KINDS]
     if not files:
-        return 0, []
+        return frozenset(), []
     who = Authority.system() if authority is None else authority
     revision = await _grant_revision(session, tables)
     created = [s for s in files if s.entry_id in fresh_ids]
     replaced = [s for s in files if s.entry_id not in fresh_ids]
-    minted = await _mint_created(session, tables, created, who=who, revision=revision, now=now)
+    minted_ids: set[str] = set()
+    await _mint_created(session, tables, created, who=who, revision=revision, now=now)
+    minted_ids.update(s.entry_id for s in created)
     warnings: list[ResultError] = []
     if replaced:
-        added, warnings = await _mint_replaced(
+        replaced_ids, warnings = await _mint_replaced(
             session, tables, profile, membership_budget, replaced, who=who, revision=revision, now=now, mint=mint
         )
-        minted += added
-    return minted, warnings
+        minted_ids.update(replaced_ids)
+    return frozenset(minted_ids), warnings
 
 
 async def mint_copied_versions(
@@ -175,14 +184,13 @@ async def mint_replaced_copy_version(
     authority: Authority | None,
     now: datetime,
     mint: VidMint,
-) -> list[ResultError]:
+) -> tuple[bool, list[ResultError]]:
     """Archive *occupant*'s displaced body and open a live-body version row for a replacing copy."""
     who = Authority.system() if authority is None else authority
     revision = await _grant_revision(session, tables)
     occ_id: str = occupant["entry_id"]
     old_version: int = occupant["version"]
-    live_versions = await _live_version_numbers(session, tables, profile, membership_budget, [occ_id])
-    live_num = live_versions.get(occ_id)
+    live_num: int | None = occupant["body_version"]
     archived_version = live_num if live_num is not None else old_version
     if occ_body is None:
         (_, occ_text, occ_data) = (await _read_pre_images(session, tables, profile, [occ_id]))[0]
@@ -254,7 +262,7 @@ async def mint_replaced_copy_version(
                 and src_full["content_hash"] == src_actual_digest
                 and m.digest == src_actual_digest
             ):
-                return []
+                return False, []
             archived_hash = recorded_hash
         if old_source == "bytes":
             assert isinstance(occ_raw, bytes)
@@ -265,22 +273,16 @@ async def mint_replaced_copy_version(
             stored_content = occ_decoded
 
     _queue_archived(
-        live_num,
+        archived_version,
         occ_id,
-        old_version,
         old_source,
         archived_hash,
         size_bytes=occ_size,
         lines=occ_lines,
         stored_content=stored_content,
         stored_data=stored_data,
-        who=who,
-        revision=revision,
-        now=now,
         text_completions=text_completions,
         binary_completions=binary_completions,
-        fallback_texts=fallback_texts,
-        fallback_binaries=fallback_binaries,
     )
     diff_candidates: list[tuple[str, str, str, int]] = []
     if old_source == "text" and new_source == "text" and occ_decoded is not None and src_decoded is not None:
@@ -302,13 +304,25 @@ async def mint_replaced_copy_version(
         lines_added=added,
         lines_removed=removed,
     )
-    await _apply_completions(session, tables, profile, membership_budget, text_completions, binary_completions)
+    await _apply_completions(
+        session,
+        tables,
+        profile,
+        membership_budget,
+        text_completions,
+        binary_completions,
+        who=who,
+        revision=revision,
+        now=now,
+        fallback_texts=fallback_texts,
+        fallback_binaries=fallback_binaries,
+    )
     await _insert_fallback_texts(session, tables, profile, membership_budget, fallback_texts)
     if fallback_binaries:
         await bulk_insert(session, tables.versions, fallback_binaries)
     await bulk_insert(session, tables.versions, [live_row])
     await bulk_insert(session, tables.version_subjects, _subject_rows(occ_id, new_version, who))
-    return warnings
+    return True, warnings
 
 
 # ---------------------------------------------------------------------------
@@ -366,76 +380,51 @@ async def _mint_replaced(
     revision: int,
     now: datetime,
     mint: VidMint,
-) -> tuple[int, list[ResultError]]:
+) -> tuple[set[str], list[ResultError]]:
     """Complete prior live-body rows in place and open new live-body rows for *replaced*."""
     by_id = {staged.entry_id: staged for staged in replaced}
     ordered = [by_id[entry_id] for entry_id in sorted(by_id)]
-    live_versions = await _live_version_numbers(
-        session, tables, profile, membership_budget, [s.entry_id for s in ordered]
-    )
     in_hand = [s for s in ordered if s.base_content is not None or s.base_data is not None]
-    minted = 0
+    minted_ids: set[str] = set()
     warnings: list[ResultError] = []
     for page in byte_chunked(in_hand, _pre_image_size, BLOB_PAGE_BYTES):
         for slice_entries in chunked(page, membership_budget):
             held: list[tuple[str, str | bytes | None, bytes | None]] = [
                 (s.entry_id, s.base_content, s.base_data) for s in slice_entries
             ]
-            added, page_warnings = await _mint_replaced_page(
+            added_ids, page_warnings = await _mint_replaced_page(
                 session,
                 tables,
                 profile,
                 membership_budget,
                 held,
                 by_id,
-                live_versions,
                 who=who,
                 revision=revision,
                 now=now,
                 mint=mint,
             )
-            minted += added
+            minted_ids.update(added_ids)
             warnings.extend(page_warnings)
     unread = [s for s in ordered if s.base_content is None and s.base_data is None]
     for page in byte_chunked(unread, _pre_image_size, BLOB_PAGE_BYTES):
         for ids in chunked([staged.entry_id for staged in page], membership_budget):
             bodies = await _read_pre_images(session, tables, profile, ids)
-            added, page_warnings = await _mint_replaced_page(
+            added_ids, page_warnings = await _mint_replaced_page(
                 session,
                 tables,
                 profile,
                 membership_budget,
                 bodies,
                 by_id,
-                live_versions,
                 who=who,
                 revision=revision,
                 now=now,
                 mint=mint,
             )
-            minted += added
+            minted_ids.update(added_ids)
             warnings.extend(page_warnings)
-    return minted, warnings
-
-
-async def _live_version_numbers(
-    session: AsyncSession,
-    tables: VFSTables,
-    profile: DialectProfile,
-    membership_budget: int,
-    entry_ids: Sequence[str],
-) -> dict[str, int]:
-    """Return ``entry_id -> version_number`` for each existing ``body_is_live=True`` row."""
-    versions = tables.versions
-    found: dict[str, int] = {}
-    for ids in chunked(entry_ids, membership_budget):
-        stmt = select(versions.c.entry_id, versions.c.version_number).where(
-            membership(versions.c.entry_id, ids, profile),
-            versions.c.body_is_live.is_(True),
-        )
-        for row in await session.execute(stmt):
-            found[row.entry_id] = row.version_number
-    return found
+    return minted_ids, warnings
 
 
 async def _read_pre_images(
@@ -464,13 +453,12 @@ async def _mint_replaced_page(
     membership_budget: int,
     bodies: Sequence[tuple[str, str | bytes | None, bytes | None]],
     by_id: Mapping[str, StagedEntry],
-    live_versions: Mapping[str, int],
     *,
     who: Authority,
     revision: int,
     now: datetime,
     mint: VidMint,
-) -> tuple[int, list[ResultError]]:
+) -> tuple[list[str], list[ResultError]]:
     """Complete replaced live-body rows and insert new live-body rows for one page of *bodies*."""
     text_completions: list[dict[str, object]] = []
     binary_completions: list[dict[str, object]] = []
@@ -496,7 +484,7 @@ async def _mint_replaced_page(
 
     for entry_id, text_val, data_val in bodies:
         staged = by_id[entry_id]
-        live_num = live_versions.get(entry_id)
+        live_num = staged.base_body_version
         old_version = staged.base_version if staged.base_version is not None else staged.version - 1
         archived_version = live_num if live_num is not None else old_version
         old_source = staged.base_source or ("bytes" if data_val is not None else "text")
@@ -516,22 +504,16 @@ async def _mint_replaced_page(
             )
             archived_hash = recorded_hash if recorded_hash is not None else content_digest(b"")
             _queue_archived(
-                live_num,
+                archived_version,
                 entry_id,
-                old_version,
                 old_source,
                 archived_hash,
                 size_bytes=0,
                 lines=0,
                 stored_content=None,
                 stored_data=None,
-                who=who,
-                revision=revision,
-                now=now,
                 text_completions=text_completions,
                 binary_completions=binary_completions,
-                fallback_texts=fallback_texts,
-                fallback_binaries=fallback_binaries,
             )
             new_live_entries.append(staged)
             continue
@@ -581,7 +563,7 @@ async def _mint_replaced_page(
 
         stored_content: str | bytes | None = None
         stored_data: bytes | None = None
-        is_snapshot = True
+        payload_kind: PayloadKind = "snapshot"
         if healthy and staged.is_append and live_num is not None and live_num > 1 and old_source == staged.source:
             recent = await _recent_archived_meta(session, tables, entry_id, live_num)
             anchor = _tail_anchor(recent, old_source, m.size_bytes)
@@ -608,9 +590,9 @@ async def _mint_replaced_page(
                     )
                     if sliced is not None:
                         stored_content, stored_data = sliced
-                        is_snapshot = False
+                        payload_kind = "tail"
 
-        if is_snapshot:
+        if payload_kind == "snapshot":
             if old_source == "bytes":
                 assert isinstance(raw_body, bytes)
                 stored_data = raw_body
@@ -620,23 +602,17 @@ async def _mint_replaced_page(
                 stored_content = m.decoded
 
         _queue_archived(
-            live_num,
+            archived_version,
             entry_id,
-            old_version,
             old_source,
             archived_hash,
             size_bytes=m.size_bytes,
             lines=m.lines,
             stored_content=stored_content,
             stored_data=stored_data,
-            who=who,
-            revision=revision,
-            now=now,
             text_completions=text_completions,
             binary_completions=binary_completions,
-            fallback_texts=fallback_texts,
-            fallback_binaries=fallback_binaries,
-            is_snapshot=is_snapshot,
+            payload_kind=payload_kind,
         )
         if old_source == "text" and staged.source == "text" and m.decoded is not None and staged.content is not None:
             diff_candidates.append((entry_id, m.decoded, staged.content, m.size_bytes + staged.size_bytes))
@@ -665,13 +641,25 @@ async def _mint_replaced_page(
         )
         subjects.extend(_subject_rows(staged.entry_id, staged.version, who))
 
-    await _apply_completions(session, tables, profile, membership_budget, text_completions, binary_completions)
+    await _apply_completions(
+        session,
+        tables,
+        profile,
+        membership_budget,
+        text_completions,
+        binary_completions,
+        who=who,
+        revision=revision,
+        now=now,
+        fallback_texts=fallback_texts,
+        fallback_binaries=fallback_binaries,
+    )
     await _insert_fallback_texts(session, tables, profile, membership_budget, fallback_texts)
     for page in byte_chunked(fallback_binaries, _blob_size, BLOB_PAGE_BYTES):
         await bulk_insert(session, tables.versions, page)
     await bulk_insert(session, tables.versions, new_live_rows)
     await bulk_insert(session, tables.version_subjects, subjects)
-    return len(new_live_rows), warnings
+    return [staged.entry_id for staged in new_live_entries], warnings
 
 
 async def _recent_archived_meta(
@@ -682,16 +670,15 @@ async def _recent_archived_meta(
     stmt = (
         select(
             v.c.version_number,
-            v.c.is_snapshot,
+            v.c.payload_kind,
             v.c.source,
             v.c.size_bytes,
             v.c.content_hash,
-            v.c.version_diff.is_(None).label("no_diff"),
             v.c.content.is_not(None).label("has_content"),
             v.c.data.is_not(None).label("has_data"),
             v.c.accepted_as_version.is_(None).label("not_accepted"),
         )
-        .where(v.c.entry_id == entry_id, v.c.body_is_live.is_(False), v.c.version_number < live_num)
+        .where(v.c.entry_id == entry_id, v.c.payload_kind != "live", v.c.version_number < live_num)
         .order_by(v.c.version_number.desc())
         .limit(SNAPSHOT_INTERVAL)
     )
@@ -712,12 +699,13 @@ def _tail_anchor(
     for tails_above, row in enumerate(recent):
         if row["source"] != old_source or not row["not_accepted"] or not row[payload_flag]:
             return None
-        if row["is_snapshot"]:
+        kind = row["payload_kind"]
+        if kind == "snapshot":
             if tails_above >= SNAPSHOT_INTERVAL - 1:
                 return None
             verify_vnum = int(row["version_number"]) if tails_above == 0 else None
             return (prev_size, str(prev["content_hash"]), verify_vnum)
-        if not row["no_diff"]:
+        if kind != "tail":
             return None
     return None
 
@@ -770,9 +758,8 @@ def _prove_and_slice_tail(
 
 
 def _queue_archived(
-    live_num: int | None,
+    archived_version: int,
     entry_id: str,
-    old_version: int,
     old_source: Source,
     content_hash: str,
     *,
@@ -780,42 +767,69 @@ def _queue_archived(
     lines: int,
     stored_content: str | bytes | None,
     stored_data: bytes | None,
-    who: Authority,
-    revision: int,
-    now: datetime,
     text_completions: list[dict[str, object]],
     binary_completions: list[dict[str, object]],
-    fallback_texts: list[dict[str, object]],
-    fallback_binaries: list[dict[str, object]],
-    is_snapshot: bool = True,
+    payload_kind: PayloadKind = "snapshot",
 ) -> None:
-    if live_num is not None:
-        completion: dict[str, object] = {
-            "b_entry_id": entry_id,
-            "b_version_number": live_num,
-            "u_is_snapshot": is_snapshot,
-            "u_content_hash": content_hash,
-            "u_lines": lines,
-            "u_size_bytes": size_bytes,
-            "u_content": stored_content,
-            "u_data": stored_data,
-        }
-        (binary_completions if old_source == "bytes" else text_completions).append(completion)
-    else:
-        fallback = _completed_fallback_row(
-            entry_id,
-            old_version,
-            old_source,
-            stored_content,
-            stored_data,
-            content_hash,
-            size_bytes,
-            lines,
-            who,
-            revision,
-            now,
+    completion: dict[str, object] = {
+        "b_entry_id": entry_id,
+        "b_version_number": archived_version,
+        "u_payload_kind": payload_kind,
+        "u_content_hash": content_hash,
+        "u_lines": lines,
+        "u_size_bytes": size_bytes,
+        "u_content": stored_content,
+        "u_data": stored_data,
+    }
+    (binary_completions if old_source == "bytes" else text_completions).append(completion)
+
+
+def _completion_values_stmt(versions: Table, rows: Sequence[tuple[object, ...]]) -> Update:
+    """One set-based ``VALUES``-join completion ``UPDATE … RETURNING entry_id`` over *rows*."""
+    incoming = values(
+        column("v_eid", versions.c.entry_id.type),
+        column("v_ver", versions.c.version_number.type),
+        column("v_kind", versions.c.payload_kind.type),
+        column("v_hash", versions.c.content_hash.type),
+        column("v_lines", versions.c.lines.type),
+        column("v_size", versions.c.size_bytes.type),
+        column("v_content", versions.c.content.type),
+        column("v_data", versions.c.data.type),
+        name="incoming",
+    ).data(list(rows))
+    return (
+        update(versions)
+        .where(versions.c.entry_id == incoming.c.v_eid, versions.c.version_number == incoming.c.v_ver)
+        .values(
+            payload_kind=incoming.c.v_kind,
+            content_hash=incoming.c.v_hash,
+            lines=sql_cast(incoming.c.v_lines, versions.c.lines.type),
+            size_bytes=sql_cast(incoming.c.v_size, versions.c.size_bytes.type),
+            content=incoming.c.v_content,
+            data=sql_cast(incoming.c.v_data, versions.c.data.type),
         )
-        (fallback_binaries if old_source == "bytes" else fallback_texts).append(fallback)
+        .returning(versions.c.entry_id)
+    )
+
+
+def _completion_to_fallback(
+    item: Mapping[str, object], source: Source, who: Authority, revision: int, now: datetime
+) -> dict[str, object]:
+    """Turn a completion whose ``vfs_versions`` head row was missing into a fallback insert row."""
+    return _completed_fallback_row(
+        cast("str", item["b_entry_id"]),
+        cast("int", item["b_version_number"]),
+        source,
+        cast("str | bytes | None", item["u_content"]),
+        cast("bytes | None", item["u_data"]),
+        cast("str", item["u_content_hash"]),
+        cast("int", item["u_size_bytes"]),
+        cast("int", item["u_lines"]),
+        who,
+        revision,
+        now,
+        payload_kind=cast("PayloadKind", item["u_payload_kind"]),
+    )
 
 
 async def _apply_completions(
@@ -825,11 +839,59 @@ async def _apply_completions(
     membership_budget: int,
     text_completions: Sequence[dict[str, object]],
     binary_completions: Sequence[dict[str, object]],
+    *,
+    who: Authority,
+    revision: int,
+    now: datetime,
+    fallback_texts: list[dict[str, object]],
+    fallback_binaries: list[dict[str, object]],
 ) -> None:
-    """Update completed live-body rows in place in bounded batches."""
+    """Update completed live-body rows in place in bounded batches, falling back if a head row was missing."""
     if not text_completions and not binary_completions:
         return
     versions = tables.versions
+    dialect = session.get_bind().dialect
+    parameter_budget = int(getattr(dialect, "insertmanyvalues_max_parameters", None) or 32_700)
+    groups: list[tuple[Source, Sequence[dict[str, object]], Any, list[dict[str, object]]]] = [
+        ("text", text_completions, _completion_text_size, fallback_texts),
+        ("bytes", binary_completions, _completion_blob_size, fallback_binaries),
+    ]
+    if supports_values_update(profile, dialect):
+        for source, items, size_fn, fallbacks in groups:
+            if not items:
+                continue
+            for page in byte_chunked(items, size_fn, BLOB_PAGE_BYTES):
+                tuples = [
+                    (
+                        item["b_entry_id"],
+                        item["b_version_number"],
+                        item["u_payload_kind"],
+                        item["u_content_hash"],
+                        item["u_lines"],
+                        item["u_size_bytes"],
+                        item["u_content"],
+                        item["u_data"],
+                    )
+                    for item in page
+                ]
+                per_statement = statement_budget(
+                    lambda probe: _completion_values_stmt(versions, probe),
+                    tuples[0],
+                    dialect,
+                    parameter_budget=parameter_budget,
+                    row_width=len(tuples[0]),
+                    row_cap=membership_budget,
+                )
+                for chunk_items, chunk_tuples in zip(
+                    chunked(page, per_statement), chunked(tuples, per_statement), strict=True
+                ):
+                    result = await session.execute(_completion_values_stmt(versions, chunk_tuples))
+                    matched = {row.entry_id for row in result}
+                    for item in chunk_items:
+                        if item["b_entry_id"] not in matched:
+                            fallbacks.append(_completion_to_fallback(item, source, who, revision, now))
+        return
+
     content_expr = (
         sql_cast(bindparam("u_content", type_=LargeBinary()), Text) if profile.content_bytes else bindparam("u_content")
     )
@@ -840,8 +902,7 @@ async def _apply_completions(
             versions.c.version_number == bindparam("b_version_number"),
         )
         .values(
-            body_is_live=False,
-            is_snapshot=bindparam("u_is_snapshot"),
+            payload_kind=bindparam("u_payload_kind"),
             content_hash=bindparam("u_content_hash"),
             lines=bindparam("u_lines"),
             size_bytes=bindparam("u_size_bytes"),
@@ -849,12 +910,32 @@ async def _apply_completions(
             data=bindparam("u_data"),
         )
     )
-    for page in byte_chunked(text_completions, _completion_text_size, BLOB_PAGE_BYTES):
-        for chunk in chunked(page, membership_budget):
-            await session.execute(fill_stmt, list(chunk))
-    for page in byte_chunked(binary_completions, _completion_blob_size, BLOB_PAGE_BYTES):
-        for chunk in chunked(page, membership_budget):
-            await session.execute(fill_stmt, list(chunk))
+    for source, items, size_fn, fallbacks in groups:
+        for page in byte_chunked(items, size_fn, BLOB_PAGE_BYTES):
+            for chunk in chunked(page, membership_budget):
+                batch = list(chunk)
+                result = cast("CursorResult[Any]", await session.execute(fill_stmt, batch))
+                if result.rowcount == len(batch):
+                    continue
+                if len(batch) == 1:
+                    fallbacks.append(_completion_to_fallback(batch[0], source, who, revision, now))
+                    continue
+                pairs = [(item["b_entry_id"], item["b_version_number"]) for item in batch]
+                present: set[tuple[str, int]] = set()
+                for probe in pair_select_statements(
+                    versions.c.entry_id,
+                    versions.c.version_number,
+                    (versions.c.entry_id, versions.c.version_number),
+                    profile,
+                    parameter_budget,
+                    membership_budget,
+                    pairs,
+                ):
+                    for row in await session.execute(probe):
+                        present.add((row.entry_id, row.version_number))
+                for item in batch:
+                    if (item["b_entry_id"], item["b_version_number"]) not in present:
+                        fallbacks.append(_completion_to_fallback(item, source, who, revision, now))
 
 
 async def _insert_fallback_texts(
@@ -873,7 +954,7 @@ async def _insert_fallback_texts(
     stmt = insert(versions).values(
         entry_id=bindparam("entry_id"),
         version_number=bindparam("version_number"),
-        is_snapshot=bindparam("is_snapshot"),
+        payload_kind=bindparam("payload_kind"),
         content_hash=bindparam("content_hash"),
         lines=bindparam("lines"),
         size_bytes=bindparam("size_bytes"),
@@ -883,7 +964,6 @@ async def _insert_fallback_texts(
         grant_revision=bindparam("grant_revision"),
         created_at=bindparam("created_at"),
         source=bindparam("source"),
-        body_is_live=bindparam("body_is_live"),
         lines_added=bindparam("lines_added"),
         lines_removed=bindparam("lines_removed"),
         accepted_as_version=bindparam("accepted_as_version"),
@@ -932,7 +1012,7 @@ def _live_row(
     return {
         "entry_id": entry_id,
         "version_number": number,
-        "is_snapshot": True,
+        "payload_kind": "live",
         "content_hash": content_hash,
         "lines": lines,
         "size_bytes": size_bytes,
@@ -942,7 +1022,6 @@ def _live_row(
         "grant_revision": revision,
         "created_at": now,
         "source": source,
-        "body_is_live": True,
         "lines_added": lines_added,
         "lines_removed": lines_removed,
         "accepted_as_version": None,
@@ -964,12 +1043,14 @@ def _completed_fallback_row(
     who: Authority,
     revision: int,
     now: datetime,
+    *,
+    payload_kind: PayloadKind = "snapshot",
 ) -> dict[str, object]:
-    """Fallback snapshot row when a replaced entry lacked an existing live-body row."""
+    """Fallback archived row when a replaced entry lacked an existing live-body row."""
     return {
         "entry_id": entry_id,
         "version_number": number,
-        "is_snapshot": True,
+        "payload_kind": payload_kind,
         "content_hash": content_hash,
         "lines": lines,
         "size_bytes": size_bytes,
@@ -979,7 +1060,6 @@ def _completed_fallback_row(
         "grant_revision": revision,
         "created_at": now,
         "source": source,
-        "body_is_live": False,
         "lines_added": None,
         "lines_removed": None,
         "accepted_as_version": None,

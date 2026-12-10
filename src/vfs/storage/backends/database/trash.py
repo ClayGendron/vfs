@@ -928,6 +928,7 @@ async def _mint_missing_parents(
                 "content_hash": None,
                 "mime_type": None,
                 "version": 1,
+                "body_version": None,
                 "size_bytes": 0,
                 "lines": 0,
                 "executable": False,

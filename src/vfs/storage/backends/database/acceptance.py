@@ -25,7 +25,7 @@ measuring and classifying it under the per-call offload rule:
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from sqlalchemy import LargeBinary, bindparam, delete, func, insert, literal_column, select, update
 from sqlalchemy import cast as sql_cast
@@ -47,7 +47,7 @@ from vfs.storage.backends.database.versions import _completed_fallback_row, _liv
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from sqlalchemy.engine import RowMapping
+    from sqlalchemy.engine import CursorResult, RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.models.media import Source
@@ -73,6 +73,7 @@ class _Candidate(NamedTuple):
     entry_id: str
     path: Path
     version: int
+    body_version: int | None
     vid: Vid
     source: Source
     old_hash: str
@@ -175,6 +176,7 @@ async def _prepare_acceptance(
         entry_id=entry_id,
         path=path,
         version=version,
+        body_version=row["body_version"],
         vid=vid,
         source=source,
         old_hash=old_hash,
@@ -190,6 +192,7 @@ async def _fetch_entry(session: AsyncSession, tables: VFSTables, path: Path) -> 
         entry.c.entry_id,
         entry.c.kind,
         entry.c.version,
+        entry.c.body_version,
         entry.c.source,
         entry.c.content_hash,
     ).where(
@@ -273,12 +276,18 @@ async def _commit_acceptance(
 
 async def _lock_entry(session: AsyncSession, tables: VFSTables, candidate: _Candidate) -> bool:
     entry = tables.entry
+    body_ver_pred = (
+        entry.c.body_version.is_(None)
+        if candidate.body_version is None
+        else entry.c.body_version == candidate.body_version
+    )
     stmt = lock_rows(
         select(entry.c.entry_id).where(
             entry.c.entry_id == candidate.entry_id,
             tombstone_side(entry, trashed=False),
             entry.c.path == str(candidate.path),
             entry.c.version == candidate.version,
+            body_ver_pred,
             entry.c.source == candidate.source,
             entry.c.content_hash == candidate.old_hash,
         )
@@ -326,21 +335,14 @@ async def _record_versions(
     now: datetime,
 ) -> None:
     versions = tables.versions
-    live_num = (
-        await session.execute(
-            select(versions.c.version_number).where(
-                versions.c.entry_id == candidate.entry_id,
-                versions.c.body_is_live.is_(True),
-            )
-        )
-    ).scalar_one_or_none()
-    if live_num is not None:
+    live_num = candidate.body_version if candidate.body_version is not None else candidate.version
+    result = cast(
+        "CursorResult[Any]",
         await session.execute(
             update(versions)
             .where(versions.c.entry_id == candidate.entry_id, versions.c.version_number == live_num)
             .values(
-                body_is_live=False,
-                is_snapshot=True,
+                payload_kind="snapshot",
                 content_hash=candidate.old_hash,
                 size_bytes=candidate.metrics.size_bytes,
                 lines=candidate.metrics.lines,
@@ -350,11 +352,12 @@ async def _record_versions(
                 data=candidate.raw_bytes if candidate.source == "bytes" else None,
                 accepted_as_version=new_version,
             )
-        )
-    else:
+        ),
+    )
+    if result.rowcount == 0:
         fallback = _completed_fallback_row(
             candidate.entry_id,
-            candidate.version,
+            live_num,
             candidate.source,
             candidate.text,
             candidate.raw_bytes if candidate.source == "bytes" else None,
@@ -395,6 +398,7 @@ async def _update_entry(
     entry = tables.entry
     values: dict[str, Any] = {
         "version": new_version,
+        "body_version": new_version,
         "content_hash": candidate.metrics.content_hash,
         "size_bytes": candidate.metrics.size_bytes,
         "lines": candidate.metrics.lines,

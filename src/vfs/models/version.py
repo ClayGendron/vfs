@@ -25,25 +25,29 @@ rows; it consults nothing on the current entry.
 :meth:`Version.create` is the single construction door for new versions:
 snapshot-vs-diff is decided by :func:`vfs.models.versioning.create_version`,
 and the metrics of the *full* version content are always passed explicitly —
-a diff row stores the diff, so nothing here ever re-measures a stored
-payload. :meth:`Version.reconstruct` walks stored rows in label order from
-the nearest snapshot — each diff transforms the previous row's content,
-whatever the label distance — and verifies the target's content hash.
+a diff or append-tail row stores only its delta, so nothing here ever
+re-measures a stored payload. Each row carries an explicit ``payload_kind``
+(``live``, ``snapshot``, ``diff``, or ``tail``).
 """
 
 from __future__ import annotations
 
 import hashlib
 from datetime import UTC, datetime
-from typing import Final, NamedTuple
+from typing import Final, Literal, NamedTuple
 
 from pydantic import BaseModel, ValidationInfo, field_validator, model_validator
 
 from vfs.authority import Authority, Provenance  # noqa: TC001 — Pydantic needs Provenance at runtime
 from vfs.models.media import Source  # noqa: TC001 — Pydantic needs Source at runtime
 from vfs.models.versioning import create_version as create_version_record
-from vfs.models.versioning import reconstruct_version
 from vfs.paths import Path  # noqa: TC001 — Pydantic needs this at runtime for field resolution
+
+PayloadKind = Literal["live", "snapshot", "diff", "tail"]
+"""Closed vocabulary naming what a ``vfs_versions`` row holds."""
+
+PAYLOAD_KINDS: Final[frozenset[str]] = frozenset({"live", "snapshot", "diff", "tail"})
+"""All valid ``vfs_versions.payload_kind`` values."""
 
 
 def line_count(text: str) -> int:
@@ -98,18 +102,18 @@ class Version(BaseModel):
     """One version row, addressed by its owning file + version number.
 
     ``file`` references the owning file by its path — a reference, not this
-    version's own address. Exactly one stored payload is present when
-    ``body_is_live`` is ``False``: a snapshot's full ``content`` or ``data``,
-    an append tail's added slice in ``content`` or ``data`` with
-    ``is_snapshot=False`` and ``version_diff=None``, or a unified
-    ``version_diff``. ``content_hash``/``size_bytes``/``lines`` always
-    describe the *full* content of this version — never just a stored diff
-    or tail slice.
+    version's own address. ``payload_kind`` names what the row stores:
+    ``"live"`` holds no payload (the live body stays in ``vfs_content`` /
+    ``vfs_blobs``), ``"snapshot"`` holds a complete body in ``content`` or
+    ``data``, ``"tail"`` holds an append delta slice in ``content`` or
+    ``data``, and ``"diff"`` holds a unified ``version_diff``.
+    ``content_hash``/``size_bytes``/``lines`` always describe the *full*
+    content of this version — never just a stored diff or tail slice.
     """
 
     file: Path
     number: int
-    is_snapshot: bool
+    payload_kind: PayloadKind = "snapshot"
     content: str | None = None
     version_diff: str | None = None
     data: bytes | None = None
@@ -123,7 +127,6 @@ class Version(BaseModel):
     grant_revision: int | None = None
     created_at: datetime | None = None
     source: Source = "text"
-    body_is_live: bool = False
     lines_added: int | None = None
     lines_removed: int | None = None
     accepted_as_version: int | None = None
@@ -151,13 +154,17 @@ class Version(BaseModel):
         if self.data is not None and (self.content is not None or self.version_diff is not None):
             msg = "Version rows must not set data beside content or version_diff"
             raise ValueError(msg)
-        if self.body_is_live:
-            if not self.is_snapshot:
-                msg = "a live-body version row must have is_snapshot=True"
-                raise ValueError(msg)
+        if self.payload_kind == "live":
             if self.content is not None or self.version_diff is not None or self.data is not None:
                 msg = "a live-body version row must not carry a stored payload"
                 raise ValueError(msg)
+        elif self.payload_kind == "diff":
+            if self.content is not None or self.data is not None:
+                msg = "a diff version row must not carry content or data"
+                raise ValueError(msg)
+        elif self.version_diff is not None:
+            msg = f"a {self.payload_kind} version row must not carry version_diff"
+            raise ValueError(msg)
         return self
 
     @classmethod
@@ -190,7 +197,7 @@ class Version(BaseModel):
         return cls(
             file=file,
             number=number,
-            is_snapshot=record.is_snapshot,
+            payload_kind="snapshot" if record.is_snapshot else "diff",
             content=record.content,
             version_diff=record.version_diff,
             content_hash=metrics.content_hash,
@@ -206,51 +213,11 @@ class Version(BaseModel):
 
     def stored_payload(self) -> str:
         """Return the snapshot text, append tail text, or diff payload this row stores."""
-        if self.body_is_live:
+        if self.payload_kind == "live":
             msg = f"Cannot read stored_payload on a live-body version row: {self.file} v{self.number}"
             raise ValueError(msg)
-        payload = self.content if (self.is_snapshot or self.version_diff is None) else self.version_diff
+        payload = self.version_diff if self.payload_kind == "diff" else self.content
         if payload is None:
             msg = f"Version row missing stored payload: {self.file} v{self.number}"
             raise ValueError(msg)
         return payload
-
-    @classmethod
-    def reconstruct(cls, versions: list[Version], target_version: int) -> str:
-        """Reconstruct the full content of *target_version* from stored rows.
-
-        Order-based, never dense-range: labels are the owning entry's per-entry version values and
-        may gap where non-content changes ticked the sequence. Walks the stored
-        rows labeled ≤ target in ascending order from the nearest snapshot,
-        applying each append tail or diff to the previous row's content, then
-        verifies the result against the target row's ``content_hash`` — the
-        hash check, not numbering continuity, is what surfaces a lost
-        intermediate row.
-        """
-        eligible = (row for row in versions if row.number <= target_version)
-        ordered = sorted(eligible, key=lambda row: row.number)
-        msg = f"Missing version row for v{target_version}"
-        if not ordered:
-            raise ValueError(msg)
-        target_row = ordered[-1]
-        if target_row.number != target_version:
-            raise ValueError(msg)
-
-        snapshot_index = next((i for i in range(len(ordered) - 1, -1, -1) if ordered[i].is_snapshot), None)
-        if snapshot_index is None:
-            msg = f"Missing snapshot for v{target_version}"
-            raise ValueError(msg)
-
-        reconstructed = ordered[snapshot_index].stored_payload()
-        for row in ordered[snapshot_index + 1 :]:
-            payload = row.stored_payload()
-            if row.version_diff is None:
-                reconstructed += payload
-            else:
-                reconstructed = reconstruct_version([(True, reconstructed), (False, payload)])
-        expected_hash = target_row.content_hash
-        actual_hash = content_digest(reconstructed)
-        if actual_hash != expected_hash:
-            msg = f"Hash mismatch for v{target_version}"
-            raise ValueError(msg)
-        return reconstructed

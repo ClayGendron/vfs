@@ -824,9 +824,9 @@ class IntegrityContract:
             )
             assert len(m_vers) == 2
             v1, v2 = m_vers
-            assert (v1["version_number"], v1["body_is_live"], v1["content_hash"], v1["content"], v1["actor"]) == (
+            assert (v1["version_number"], v1["payload_kind"], v1["content_hash"], v1["content"], v1["actor"]) == (
                 1,
-                False,
+                "snapshot",
                 old_multi_hash,
                 new_multi,
                 "carol",
@@ -834,14 +834,14 @@ class IntegrityContract:
             assert v1["accepted_as_version"] == 2
             assert (
                 v2["version_number"],
-                v2["body_is_live"],
+                v2["payload_kind"],
                 v2["content_hash"],
                 v2["actor"],
                 v2["provenance"],
                 v2["lines_added"],
                 v2["lines_removed"],
                 v2["accepted_as_version"],
-            ) == (2, True, _sha(new_multi), "system", "system", 0, 0, None)
+            ) == (2, "live", _sha(new_multi), "system", "system", 0, 0, None)
             v2_subs = (
                 await session.execute(
                     select(tables.version_subjects).where(

@@ -116,8 +116,8 @@ async def test_private_read_versions_seam_supports_gaps_tombstones_holding_and_p
     await storage.close()
 
 
-async def test_read_version_handles_snapshot_false_and_live_hash_disagreement(tmp_path: FsPath) -> None:
-    """is_snapshot=False yields integrity(chain) publicly and not_found privately; live hash mismatch faults."""
+async def test_read_version_handles_diff_row_and_live_hash_disagreement(tmp_path: FsPath) -> None:
+    """payload_kind='diff' yields integrity(chain) publicly and not_found privately; live hash mismatch faults."""
     storage = DatabaseStorage(url=_url(tmp_path))
     await storage.first_touch()
 
@@ -131,7 +131,7 @@ async def test_read_version_handles_snapshot_false_and_live_hash_disagreement(tm
         await conn.execute(
             update(tables.versions)
             .where(tables.versions.c.version_number == 1)
-            .values(is_snapshot=False, content=None, version_diff="--- a\n+++ b\n")
+            .values(payload_kind="diff", content=None, version_diff="--- a\n+++ b\n")
         )
 
     pub = await storage.read(path=Path("/c.txt"), version=1, authority=ALICE)
@@ -296,7 +296,7 @@ async def test_read_version_non_utf8_text_and_missing_or_unhashed_bodies(tmp_pat
     assert unhashed.errors[0].data is not None and unhashed.errors[0].data["reason"] == "unhashed"
     assert unhashed.errors[0].data["expected_hash"] is None and unhashed.errors[0].data["actual_hash"] is None
 
-    # Missing historical body (is_snapshot=True, content=NULL) -> integrity(reason="missing").
+    # Missing historical body (payload_kind='snapshot', content=NULL) -> integrity(reason="missing").
     assert (await storage.write(entries=[Entry(path=Path("/miss.txt"), content="m1")], authority=ALICE)).success
     assert (await storage.write(entries=[Entry(path=Path("/miss.txt"), content="m2")], authority=ALICE)).success
     async with writer_engine(storage._host.engine).begin() as conn:
@@ -312,6 +312,18 @@ async def test_read_version_non_utf8_text_and_missing_or_unhashed_bodies(tmp_pat
     assert missing.success is False and missing.rows == ()
     assert missing.errors[0].kind == ErrorKind.integrity and missing.errors[0].retryable is False
     assert missing.errors[0].data is not None and missing.errors[0].data["reason"] == "missing"
+
+    # Non-head row corrupted to payload_kind='live' -> integrity(reason="missing") without reading live body.
+    async with writer_engine(storage._host.engine).begin() as conn:
+        await conn.execute(
+            update(tables.versions)
+            .where(tables.versions.c.entry_id == eid, tables.versions.c.version_number == 1)
+            .values(payload_kind="live")
+        )
+    stale_live = await storage.read(path=Path("/miss.txt"), version=1, authority=ALICE)
+    assert stale_live.success is False and stale_live.rows == ()
+    assert stale_live.errors[0].kind == ErrorKind.integrity and stale_live.errors[0].retryable is False
+    assert stale_live.errors[0].data is not None and stale_live.errors[0].data["reason"] == "missing"
     await storage.close()
 
 
@@ -333,7 +345,7 @@ async def test_read_versions_duplicate_path_faults_and_multi_page_confirmation(
         await conn.execute(
             update(tables.versions)
             .where(tables.versions.c.entry_id == dup_eid, tables.versions.c.version_number.in_([1, 2]))
-            .values(is_snapshot=False, content=None, version_diff="diff")
+            .values(payload_kind="diff", content=None, version_diff="diff")
         )
 
     # Healthy v3 survives alongside broken v1 at the same path.
@@ -450,8 +462,8 @@ async def test_fetch_version_meta_batches_queries_and_uses_indexed_plans(tmp_pat
     assert res.success is True and len(res.rows) == 90
 
     version_meta_stmts = [sql for sql, _ in captured if "FROM vfs_versions" in sql or "JOIN vfs_versions" in sql]
-    # 1 live-head + 1 exact public + 1 private floor-seek + 1 historical body fetch = 4 statements for 90 targets.
-    assert len(version_meta_stmts) <= 4
+    # 1 PK pair fetch (live-head + exact public folded) + 1 private floor-seek + 1 historical body fetch = 3 statements.
+    assert len(version_meta_stmts) <= 3
 
     # Pin SQLite EXPLAIN QUERY PLAN for batch_floor_meta_statement: materialized req + covering index seek.
     floor_entry = next((sql, params) for sql, params in captured if "MATERIALIZED" in sql and "v_seek" in sql)
@@ -526,7 +538,7 @@ async def test_read_version_salvage_serves_damaged_snapshot_and_live_head_with_w
         await conn.execute(
             update(tables.versions)
             .where(tables.versions.c.entry_id == chain_eid, tables.versions.c.version_number == 1)
-            .values(is_snapshot=False, content=None, version_diff="diff")
+            .values(payload_kind="diff", content=None, version_diff="diff")
         )
 
     # 1. Historical mismatched invalid UTF-8 -> U+FFFD text + integrity warning.
@@ -658,7 +670,7 @@ async def test_tail_chain_statements_and_reconstruct_edges(tmp_path: FsPath) -> 
     assert rec([], target_vnum=2, target_source="text", content_bytes=False) is None
     assert (
         rec(
-            [{"version_number": 1, "source": "text", "is_snapshot": True, "has_diff": False, "content": "a"}],
+            [{"version_number": 1, "source": "text", "payload_kind": "snapshot", "content": "a"}],
             target_vnum=2,
             target_source="text",
             content_bytes=False,
@@ -667,7 +679,7 @@ async def test_tail_chain_statements_and_reconstruct_edges(tmp_path: FsPath) -> 
     )
     assert (
         rec(
-            [{"version_number": 2, "source": "bytes", "is_snapshot": True, "has_diff": False, "content": "a"}],
+            [{"version_number": 2, "source": "bytes", "payload_kind": "snapshot", "content": "a"}],
             target_vnum=2,
             target_source="text",
             content_bytes=False,
@@ -676,7 +688,7 @@ async def test_tail_chain_statements_and_reconstruct_edges(tmp_path: FsPath) -> 
     )
     assert (
         rec(
-            [{"version_number": 2, "source": "text", "is_snapshot": False, "has_diff": True, "content": "a"}],
+            [{"version_number": 2, "source": "text", "payload_kind": "diff", "content": "a"}],
             target_vnum=2,
             target_source="text",
             content_bytes=False,
@@ -685,7 +697,7 @@ async def test_tail_chain_statements_and_reconstruct_edges(tmp_path: FsPath) -> 
     )
     assert (
         rec(
-            [{"version_number": 2, "source": "text", "is_snapshot": True, "has_diff": False, "content": None}],
+            [{"version_number": 2, "source": "text", "payload_kind": "snapshot", "content": None}],
             target_vnum=2,
             target_source="text",
             content_bytes=False,
@@ -695,8 +707,8 @@ async def test_tail_chain_statements_and_reconstruct_edges(tmp_path: FsPath) -> 
     assert (
         rec(
             [
-                {"version_number": 2, "source": "text", "is_snapshot": False, "has_diff": False, "content": "world"},
-                {"version_number": 1, "source": "text", "is_snapshot": True, "has_diff": False, "content": "hello "},
+                {"version_number": 2, "source": "text", "payload_kind": "tail", "content": "world"},
+                {"version_number": 1, "source": "text", "payload_kind": "snapshot", "content": "hello "},
             ],
             target_vnum=2,
             target_source="text",

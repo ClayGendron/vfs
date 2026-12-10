@@ -38,7 +38,9 @@ from vfs.models.entry import (
 from vfs.models.media import RENDER_STATUSES, RENDERED_STATUSES, SOURCES, RenderStatus, Source, sniff_mime
 from vfs.models.version import (
     MEASURE_OFFLOAD_BYTES,
+    PAYLOAD_KINDS,
     BodyMetrics,
+    PayloadKind,
     Version,
     content_digest,
     line_count,
@@ -55,6 +57,7 @@ __all__ = [
     "ENTRY_ROW_QUERY_FIELDS",
     "MEASURED_BODY",
     "MEASURE_OFFLOAD_BYTES",
+    "PAYLOAD_KINDS",
     "RENDERED_STATUSES",
     "RENDER_STATUSES",
     "SOURCES",
@@ -72,6 +75,7 @@ __all__ = [
     "GrepHit",
     "GrepLine",
     "Node",
+    "PayloadKind",
     "RenderStatus",
     "Row",
     "SearchHit",

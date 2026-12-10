@@ -452,7 +452,7 @@ class TestWriteAtADeletedPath:
         assert (await storage.read(path=Path("/.vfs/trash/f.md"))).rows[0].content == "one"
         assert (await storage.stat(path=Path("/"))).rows[0].version == (parent or 0) + 1
         [created_v1] = await _versions(storage, "/f.md")
-        assert created_v1["version_number"] == 1 and created_v1["body_is_live"] is True
+        assert created_v1["version_number"] == 1 and created_v1["payload_kind"] == "live"
         assert created_v1["actor"] == "ann" and created_v1["content"] is None
         await storage.close()
 
@@ -486,8 +486,8 @@ class TestWriteAtADeletedPath:
             "subjects": ["member-7"],
         }
         assert v1_before == v1_after and v2_before == v2_after
-        assert v1_before["content"] == "one" and v1_before["body_is_live"] is False
-        assert v2_before["content"] is None and v2_before["body_is_live"] is True
+        assert v1_before["content"] == "one" and v1_before["payload_kind"] == "snapshot"
+        assert v2_before["content"] is None and v2_before["payload_kind"] == "live"
         shown = json.dumps(payload, default=str) + repr(v1_before) + repr(v2_before) + caplog.text
         assert bearer not in shown and "canary-1729" not in shown
         await storage.close()
@@ -497,10 +497,10 @@ class TestWriteAtADeletedPath:
         for body in ("one", "two", "three"):
             assert (await storage.write(entries=[Entry(path=Path("/f.md"), content=body)])).success is True
         versions = await _versions(storage, "/f.md")
-        assert [(v["version_number"], v["content"], v["body_is_live"]) for v in versions] == [
-            (1, "one", False),
-            (2, "two", False),
-            (3, None, True),
+        assert [(v["version_number"], v["content"], v["payload_kind"]) for v in versions] == [
+            (1, "one", "snapshot"),
+            (2, "two", "snapshot"),
+            (3, None, "live"),
         ]
         # A direct storage write naming no authority is trusted code: the
         # system actor, attributed as such, acting for no subject.
@@ -522,13 +522,13 @@ class TestWriteAtADeletedPath:
         for _ in range(3):
             assert (await storage.write(entries=[entry(body)])).success is True
         [live_v1] = await _versions(storage, "/f")
-        assert live_v1["version_number"] == 1 and live_v1["body_is_live"] is True and live_v1[column] is None
+        assert live_v1["version_number"] == 1 and live_v1["payload_kind"] == "live" and live_v1[column] is None
         changed = b"\x00changed" if isinstance(body, bytes) else "changed"
         assert (await storage.write(entries=[entry(changed)])).success is True
         version, live_v2 = await _versions(storage, "/f")
         encoded = body if isinstance(body, bytes) else body.encode()
         assert version[column] == body and version["content_hash"] == hashlib.sha256(encoded).hexdigest()
-        assert version["body_is_live"] is False and live_v2["body_is_live"] is True
+        assert version["payload_kind"] == "snapshot" and live_v2["payload_kind"] == "live"
         await storage.close()
 
     async def test_a_bytes_overwrite_snapshots_the_bytes(self, tmp_path) -> None:
@@ -537,7 +537,7 @@ class TestWriteAtADeletedPath:
         assert (await storage.write(entries=[Entry(path=Path("/b.bin"), data=b"\x00new")])).success is True
         version, live_v2 = await _versions(storage, "/b.bin")
         assert version["data"] == b"\x00old" and version["content"] is None and version["size_bytes"] == 4
-        assert version["body_is_live"] is False and live_v2["body_is_live"] is True and live_v2["data"] is None
+        assert version["payload_kind"] == "snapshot" and live_v2["payload_kind"] == "live" and live_v2["data"] is None
         await storage.close()
 
     async def test_a_row_with_no_body_mints_nothing(self, tmp_path) -> None:
@@ -550,7 +550,12 @@ class TestWriteAtADeletedPath:
             await conn.execute(delete(content))
         assert (await storage.write(entries=[Entry(path=Path("/f.md"), content="two")])).success is True
         v1, v2 = await _versions(storage, "/f.md")
-        assert (v1["body_is_live"], v1["content"], v2["body_is_live"], v2["content"]) == (False, None, True, None)
+        assert (v1["payload_kind"], v1["content"], v2["payload_kind"], v2["content"]) == (
+            "snapshot",
+            None,
+            "live",
+            None,
+        )
         await storage.close()
 
     async def test_a_create_and_a_directory_mint_nothing(self, tmp_path) -> None:
@@ -585,7 +590,7 @@ class TestWriteAtADeletedPath:
         sample: dict[str, object] = {
             "entry_id": "x" * 26,
             "version_number": 1,
-            "is_snapshot": True,
+            "payload_kind": "live",
             "content_hash": "h",
             "lines": 1,
             "size_bytes": 1,
@@ -595,7 +600,6 @@ class TestWriteAtADeletedPath:
             "grant_revision": 0,
             "created_at": None,
             "source": "text",
-            "body_is_live": True,
             "lines_added": 1,
             "lines_removed": 0,
             "content": "x",
@@ -765,12 +769,12 @@ class TestStaleSnapshotGuards:
         result = await storage.write(entries=both)
         assert result.success is True and [o.status for o in result.rows] == ["updated", "created"]
         assert await _sides(storage, "/gone.md") == (1, 1)
-        assert [(v["version_number"], v["body_is_live"]) for v in await _versions(storage, "/gone.md")] == [(1, True)]
+        assert [(v["version_number"], v["payload_kind"]) for v in await _versions(storage, "/gone.md")] == [(1, "live")]
         assert [
-            (v["version_number"], v["content"], v["body_is_live"]) for v in await _versions(storage, "/live.md")
+            (v["version_number"], v["content"], v["payload_kind"]) for v in await _versions(storage, "/live.md")
         ] == [
-            (1, "one", False),
-            (2, None, True),
+            (1, "one", "snapshot"),
+            (2, None, "live"),
         ]
         await storage.close()
 
@@ -2033,13 +2037,12 @@ class TestRetentionSlices:
                     insert(tables.versions).values(
                         entry_id=str(ULID()),
                         version_number=1,
-                        is_snapshot=True,
+                        payload_kind="snapshot",
                         content_hash="a" * 64,
                         lines=1,
                         size_bytes=1,
                         created_at=aged,
                         source="text",
-                        body_is_live=False,
                         content="v",
                     )
                 )
@@ -2205,13 +2208,12 @@ class TestRetentionSlices:
                         insert(tables.versions).values(
                             entry_id=vid,
                             version_number=ver,
-                            is_snapshot=True,
+                            payload_kind="snapshot",
                             content_hash="a" * 64,
                             lines=1,
                             size_bytes=1,
                             created_at=aged,
                             source="text",
-                            body_is_live=False,
                             content=f"v{ver}",
                         )
                     )
@@ -2811,13 +2813,12 @@ class TestRetentionSlices:
                     insert(tables.versions).values(
                         entry_id=e1,
                         version_number=ver,
-                        is_snapshot=True,
+                        payload_kind="snapshot",
                         content_hash="a" * 64,
                         lines=1,
                         size_bytes=1,
                         created_at=aged,
                         source="text",
-                        body_is_live=False,
                         content=f"v{ver}",
                     )
                 )
@@ -2825,13 +2826,12 @@ class TestRetentionSlices:
                 insert(tables.versions).values(
                     entry_id=e2,
                     version_number=1,
-                    is_snapshot=True,
+                    payload_kind="snapshot",
                     content_hash="b" * 64,
                     lines=1,
                     size_bytes=1,
                     created_at=aged,
                     source="text",
-                    body_is_live=False,
                     content="only",
                 )
             )

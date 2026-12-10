@@ -500,6 +500,7 @@ async def _fetch_committed(
         entry.c.path,
         entry.c.kind,
         entry.c.version,
+        entry.c.body_version,
         entry.c.ext,
         entry.c.mime_type,
         entry.c.owner_id,
@@ -601,7 +602,7 @@ async def _apply(
     ):
         return errors, []
     fresh_ids = frozenset(staged.entry_id for staged in fresh)
-    _, warnings = await mint_versions(
+    minted_ids, warnings = await mint_versions(
         session,
         tables,
         profile,
@@ -612,6 +613,13 @@ async def _apply(
         now=now,
         mint=plan.mint,
     )
+    for staged in updates:
+        if _same_body_candidate(staged) and staged.entry_id in minted_ids:
+            await session.execute(
+                update(tables.entry)
+                .where(tables.entry.c.entry_id == staged.entry_id)
+                .values(body_version=staged.version)
+            )
     page = _BlobPage(BLOB_PAGE_BYTES, _blob_row_size)
     await _replace_bodies(session, tables, profile, membership_budget, ordered, now, page, fresh_ids=fresh_ids)
     bump_errors = await _bump_parents(session, tables.entry, profile, parameter_budget, membership_budget, plan)
@@ -911,7 +919,13 @@ async def _values_update(
     for entry_row in staged:
         material = _material_values(entry_row, now)
         ordered = tuple(material[name] for name in _CLOBBER_COLUMNS)
-        address = (entry_row.entry_id, entry_row.base_version, entry_row.version, str(entry_row.path))
+        address = (
+            entry_row.entry_id,
+            entry_row.base_version,
+            entry_row.version,
+            _target_body_version(entry_row),
+            str(entry_row.path),
+        )
         rows.append((*address, entry_row.executable, *ordered))
     per_statement = statement_budget(
         lambda probe: _values_update_stmt(entry, probe),
@@ -934,6 +948,7 @@ def _values_update_stmt(entry: Table, rows: Sequence[tuple[object, ...]]) -> Upd
         column("v_id", entry.c.entry_id.type),
         column("v_base", entry.c.version.type),
         column("v_ver", entry.c.version.type),
+        column("v_body_ver", entry.c.body_version.type),
         column("v_path", entry.c.path.type),
         column("v_executable", entry.c.executable.type),
         *(column(f"v_{name}", entry.c[name].type) for name in _CLOBBER_COLUMNS),
@@ -943,6 +958,7 @@ def _values_update_stmt(entry: Table, rows: Sequence[tuple[object, ...]]) -> Upd
     # A row that states no bit carries NULL here and keeps the stored one; the NOT NULL column is never offered NULL.
     set_["executable"] = func.coalesce(_typed_cell(incoming.c.v_executable, entry.c.executable), entry.c.executable)
     set_["version"] = incoming.c.v_ver
+    set_["body_version"] = _typed_cell(incoming.c.v_body_ver, entry.c.body_version)
     where = [
         entry.c.entry_id == incoming.c.v_id,
         entry.c.path == incoming.c.v_path,
@@ -1066,7 +1082,9 @@ def _guarded_stmt(entry: Table) -> Update:
             entry.c.path == bindparam("b_path"),
             tombstone_side(entry, trashed=False),
         )
-        .values(**material, executable=_stated_bit(entry), version=bindparam("b_ver"))
+        .values(
+            **material, executable=_stated_bit(entry), version=bindparam("b_ver"), body_version=bindparam("b_body_ver")
+        )
     )
 
 
@@ -1076,7 +1094,12 @@ def _stated_bit(entry: Table) -> ColumnElement[Any]:
 
 
 def _guarded_params(staged: StagedEntry, now: datetime) -> dict[str, object]:
-    guard = {"b_base": staged.base_version, "b_ver": staged.version, "b_path": str(staged.path)}
+    guard = {
+        "b_base": staged.base_version,
+        "b_ver": staged.version,
+        "b_body_ver": _target_body_version(staged),
+        "b_path": str(staged.path),
+    }
     return _update_params(staged, now) | guard
 
 
@@ -1305,6 +1328,24 @@ def _material_values(staged: StagedEntry, now: datetime) -> dict[str, object]:
     }
 
 
+def _same_body_candidate(staged: StagedEntry) -> bool:
+    """Whether *staged* appears to be a metadata-only overwrite with an unchanged body."""
+    return (
+        staged.persistence == "update"
+        and staged.source == staged.base_source
+        and staged.content_hash is not None
+        and staged.content_hash == staged.base_content_hash
+        and staged.base_body_version is not None
+    )
+
+
+def _target_body_version(staged: StagedEntry) -> int:
+    """The ``body_version`` stamped during an update: preserve ``base_body_version`` for same-body metadata writes."""
+    if _same_body_candidate(staged) and staged.base_body_version is not None:
+        return staged.base_body_version
+    return staged.version
+
+
 def _entry_values(
     staged: StagedEntry, parent_id: str, authority: Authority | None, now: datetime, everyone_level: int
 ) -> dict[str, object]:
@@ -1314,6 +1355,7 @@ def _entry_values(
         "path": str(staged.path),
         "name": staged.path.name,
         "version": staged.version,
+        "body_version": staged.version if staged.kind != "directory" else None,
         "everyone_level": everyone_level,
         "created_at": now,
         "owner_id": owner_for(authority, staged.owner_id),

@@ -3,27 +3,31 @@
 from __future__ import annotations
 
 import hashlib
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, select, update
+import pytest
+from sqlalchemy import delete, event, select, update
+from sqlalchemy.dialects import postgresql
 
-from tests.support.database_helpers import _url, writer_engine
+from tests.support.database_helpers import _ReturningSession, _url, writer_engine
+from tests.support.integrity_contract import plant_rewrite
+from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from vfs.authority import Authority, Principal
 from vfs.models import Entry
-from vfs.models.rows import SCHEMA_FORMAT_VERSION
+from vfs.models.rows import SCHEMA_FORMAT_VERSION, build_vfs_tables
 from vfs.models.versioning import SNAPSHOT_INTERVAL
 from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import versions as versions_module
+from vfs.storage.backends.database.dialects import POSTGRESQL
 from vfs.storage.protocol import VersionTarget
 from vfs.storage.replace import EditOperation
 
 if TYPE_CHECKING:
     from pathlib import Path as FsPath
-
-    import pytest
 
 ALICE = Authority.of(Principal("alice"))
 BOB = Authority.of(Principal("bob"))
@@ -63,8 +67,7 @@ async def test_create_copy_and_replace_record_body_start_attribution_and_diff_st
     assert created.success is True
     [v1] = await _version_rows(storage, "/a.md")
     assert v1["version_number"] == 1
-    assert v1["body_is_live"] is True
-    assert v1["is_snapshot"] is True
+    assert v1["payload_kind"] == "live"
     assert v1["source"] == "text"
     assert v1["content"] is None and v1["data"] is None and v1["version_diff"] is None
     assert v1["actor"] == "alice" and v1["subjects"] == ["alice"]
@@ -84,10 +87,10 @@ async def test_create_copy_and_replace_record_body_start_attribution_and_diff_st
     rows = await _version_rows(storage, "/b.md")
     assert [r["version_number"] for r in rows] == [1, 4]
     r1, r4 = rows
-    assert r1["body_is_live"] is False and r1["content"] == "line1\nline2\n"
+    assert r1["payload_kind"] == "snapshot" and r1["content"] == "line1\nline2\n"
     assert r1["actor"] == "alice" and r1["subjects"] == ["alice"]
     assert r1["lines_added"] == 2 and r1["lines_removed"] == 0
-    assert r4["body_is_live"] is True and r4["content"] is None
+    assert r4["payload_kind"] == "live" and r4["content"] is None
     assert r4["actor"] == "bob" and r4["subjects"] == ["bob"]
     assert r4["lines_added"] == 2 and r4["lines_removed"] == 1
 
@@ -97,16 +100,16 @@ async def test_create_copy_and_replace_record_body_start_attribution_and_diff_st
     ).success is True
     rows = await _version_rows(storage, "/b.md")
     assert [r["version_number"] for r in rows] == [1, 4, 5]
-    assert rows[1]["body_is_live"] is False and rows[1]["content"] == "line1\nchanged\nline3\n"
+    assert rows[1]["payload_kind"] == "snapshot" and rows[1]["content"] == "line1\nchanged\nline3\n"
     assert rows[1]["actor"] == "bob"
-    assert rows[2]["body_is_live"] is True and rows[2]["content"] is None
+    assert rows[2]["payload_kind"] == "live" and rows[2]["content"] is None
     assert rows[2]["actor"] == "carol" and rows[2]["subjects"] == ["carol"]
     assert rows[2]["lines_added"] == 2 and rows[2]["lines_removed"] == 0
 
     # 5. Copy as Dave: fresh entry gets v1 live-body row credited to Dave with lines_added=5, lines_removed=0.
     assert (await storage.copy(operations=[ResolvedPair(Path("/b.md"), Path("/c.md"))], authority=DAVE)).success is True
     [copied] = await _version_rows(storage, "/c.md")
-    assert copied["version_number"] == 1 and copied["body_is_live"] is True
+    assert copied["version_number"] == 1 and copied["payload_kind"] == "live"
     assert copied["actor"] == "dave" and copied["subjects"] == ["dave"]
     assert copied["lines_added"] == 5 and copied["lines_removed"] == 0
     assert copied["content"] is None
@@ -114,15 +117,15 @@ async def test_create_copy_and_replace_record_body_start_attribution_and_diff_st
     # 6. Bytes create, bytes overwrite, and text<->bytes source switch with identical bytes.
     assert (await storage.write(entries=[Entry(path=Path("/raw.bin"), data=b"same")], authority=ALICE)).success is True
     [b1] = await _version_rows(storage, "/raw.bin")
-    assert b1["source"] == "bytes" and b1["body_is_live"] is True
+    assert b1["source"] == "bytes" and b1["payload_kind"] == "live"
     assert b1["lines_added"] is None and b1["lines_removed"] is None
 
     # Switch bytes -> text with the exact same bytes: must mint a new version (different source).
     assert (await storage.write(entries=[Entry(path=Path("/raw.bin"), content="same")], authority=BOB)).success is True
     b_rows = await _version_rows(storage, "/raw.bin")
     assert [r["version_number"] for r in b_rows] == [1, 2]
-    assert b_rows[0]["source"] == "bytes" and b_rows[0]["body_is_live"] is False and b_rows[0]["data"] == b"same"
-    assert b_rows[1]["source"] == "text" and b_rows[1]["body_is_live"] is True and b_rows[1]["content"] is None
+    assert b_rows[0]["source"] == "bytes" and b_rows[0]["payload_kind"] == "snapshot" and b_rows[0]["data"] == b"same"
+    assert b_rows[1]["source"] == "text" and b_rows[1]["payload_kind"] == "live" and b_rows[1]["content"] is None
     assert b_rows[1]["lines_added"] is None and b_rows[1]["lines_removed"] is None
 
     # 7. Directories (including empty-directory copies) and metadata-only overwrites mint zero version rows.
@@ -148,9 +151,9 @@ async def test_null_entry_hash_recomputes_pre_image_hash_on_replace(tmp_path: Fs
 
     assert (await storage.write(entries=[Entry(path=Path("/f.txt"), content="updated\n")], authority=BOB)).success
     v1, v2 = await _version_rows(storage, "/f.txt")
-    assert v1["body_is_live"] is False and v1["content"] == "original\n"
+    assert v1["payload_kind"] == "snapshot" and v1["content"] == "original\n"
     assert v1["content_hash"] == hashlib.sha256(b"original\n").hexdigest()
-    assert v2["body_is_live"] is True and v2["content_hash"] == hashlib.sha256(b"updated\n").hexdigest()
+    assert v2["payload_kind"] == "live" and v2["content_hash"] == hashlib.sha256(b"updated\n").hexdigest()
     await storage.close()
 
 
@@ -165,7 +168,7 @@ async def test_missing_body_on_overwrite_clears_prior_live_flag_and_opens_new_li
     assert (await storage.write(entries=[Entry(path=Path("/f.txt"), content="two")], authority=BOB)).success
     rows = await _version_rows(storage, "/f.txt")
     assert [r["version_number"] for r in rows] == [1, 2]
-    assert [r["body_is_live"] for r in rows] == [False, True]
+    assert [r["payload_kind"] for r in rows] == ["snapshot", "live"]
     assert rows[0]["content"] is None and rows[0]["actor"] == "alice"
     assert rows[1]["content"] is None and rows[1]["actor"] == "bob"
     await storage.close()
@@ -217,13 +220,13 @@ async def test_missing_live_version_row_falls_back_for_text_and_bytes(tmp_path: 
     ).success
     t_rows = await _version_rows(storage, "/t.txt")
     b_rows = await _version_rows(storage, "/b.bin")
-    assert [(r["version_number"], r["body_is_live"], r["content"]) for r in t_rows] == [
-        (1, False, "v1\n"),
-        (2, True, None),
+    assert [(r["version_number"], r["payload_kind"], r["content"]) for r in t_rows] == [
+        (1, "snapshot", "v1\n"),
+        (2, "live", None),
     ]
-    assert [(r["version_number"], r["body_is_live"], r["data"]) for r in b_rows] == [
-        (1, False, b"\x00\x01\x02"),
-        (2, True, None),
+    assert [(r["version_number"], r["payload_kind"], r["data"]) for r in b_rows] == [
+        (1, "snapshot", b"\x00\x01\x02"),
+        (2, "live", None),
     ]
     await storage.close()
 
@@ -287,28 +290,28 @@ async def test_edit_pages_in_hand_pre_images_and_text_completions(
     assert edited.success is True
     for p in paths:
         v1, v2 = await _version_rows(storage, str(p))
-        assert v1["body_is_live"] is False and v1["actor"] == "alice" and v1["content"] is not None
+        assert v1["payload_kind"] == "snapshot" and v1["actor"] == "alice" and v1["content"] is not None
         assert (
-            v2["body_is_live"] is True and v2["actor"] == "bob" and (v2["lines_added"], v2["lines_removed"]) == (2, 1)
+            v2["payload_kind"] == "live" and v2["actor"] == "bob" and (v2["lines_added"], v2["lines_removed"]) == (2, 1)
         )
     await storage.close()
 
 
-async def test_schema_v34_refuses_v33_mount(tmp_path: FsPath) -> None:
-    """Opening a format-33 database fails on first touch with vfs.unavailable.schema."""
-    assert SCHEMA_FORMAT_VERSION == 34
+async def test_schema_v35_refuses_v34_mount(tmp_path: FsPath) -> None:
+    """Opening a format-34 database fails on first touch with vfs.unavailable.schema."""
+    assert SCHEMA_FORMAT_VERSION == 35
     storage = DatabaseStorage(url=_url(tmp_path))
     await storage.first_touch()
     meta = storage._host.tables.meta
     async with writer_engine(storage._host.engine).begin() as conn:
-        await conn.execute(update(meta).values(schema_format_version=33))
+        await conn.execute(update(meta).values(schema_format_version=34))
     await storage.close()
 
     reopened = DatabaseStorage(url=_url(tmp_path))
     result = await reopened.stat(path=Path("/"))
     assert result.success is False
     assert result.errors[0].kind == ErrorKind.schema_mismatch
-    assert result.errors[0].data == {"found": 33, "expected": 34}
+    assert result.errors[0].data == {"found": 34, "expected": 35}
     await reopened.close()
 
 
@@ -358,11 +361,11 @@ async def test_appends_keep_their_tails(tmp_path: FsPath) -> None:
     for path, is_bytes in ((text_path, False), (utf8_path, False), (bin_path, True)):
         rows = await _version_rows(storage, str(path))
         assert len(rows) == 201
-        archived = [r for r in rows if not r["body_is_live"]]
-        live = [r for r in rows if r["body_is_live"]]
+        archived = [r for r in rows if r["payload_kind"] != "live"]
+        live = [r for r in rows if r["payload_kind"] == "live"]
         assert len(archived) == 200 and len(live) == 1
-        snapshots = [r for r in archived if r["is_snapshot"]]
-        tails = [r for r in archived if not r["is_snapshot"]]
+        snapshots = [r for r in archived if r["payload_kind"] == "snapshot"]
+        tails = [r for r in archived if r["payload_kind"] == "tail"]
         assert len(snapshots) == 200 // SNAPSHOT_INTERVAL  # 20 snapshots (v1, v11, ..., v191)
         assert len(tails) == 200 - len(snapshots)  # 180 tails
         assert all(r["version_diff"] is None for r in archived)
@@ -416,10 +419,10 @@ async def test_appends_keep_their_tails(tmp_path: FsPath) -> None:
         await storage.write(entries=[Entry(path=gap_path, content="t2-")], append=True, authority=BOB)
     ).success  # v4
     gap_rows = await _version_rows(storage, "/gap.txt")
-    assert [(r["version_number"], r["is_snapshot"], r["body_is_live"]) for r in gap_rows] == [
-        (1, True, False),
-        (3, False, False),
-        (4, True, True),
+    assert [(r["version_number"], r["payload_kind"]) for r in gap_rows] == [
+        (1, "snapshot"),
+        (3, "tail"),
+        (4, "live"),
     ]
     assert (await storage.read(path=gap_path, version=1)).one().content == "base-"
     assert (await storage.read(path=gap_path, version=3)).one().content == "base-t1-"
@@ -462,7 +465,9 @@ async def test_appends_keep_their_tails(tmp_path: FsPath) -> None:
     fb_rows = await _version_rows(storage, "/fallback.txt")
     # v2 fell back to a whole snapshot because v1's recorded hash did not prove the prefix.
     assert (
-        fb_rows[1]["version_number"] == 2 and fb_rows[1]["is_snapshot"] is True and fb_rows[1]["content"] == "head-mid-"
+        fb_rows[1]["version_number"] == 2
+        and fb_rows[1]["payload_kind"] == "snapshot"
+        and fb_rows[1]["content"] == "head-mid-"
     )
 
     # 4. Mismatched reconstructed tail body refuses mismatch and salvages with verify=False.
@@ -519,7 +524,7 @@ async def test_tail_anchor_and_prefix_proof_defensive_branches(tmp_path: FsPath)
     assert versions_module._tail_anchor([], "text", 10) is None
     assert (
         versions_module._tail_anchor(
-            [{**base, "source": "bytes", "size_bytes": 5, "is_snapshot": True, "content_hash": "a", "no_diff": True}],
+            [{**base, "source": "bytes", "size_bytes": 5, "payload_kind": "snapshot", "content_hash": "a"}],
             "text",
             10,
         )
@@ -527,7 +532,7 @@ async def test_tail_anchor_and_prefix_proof_defensive_branches(tmp_path: FsPath)
     )
     assert (
         versions_module._tail_anchor(
-            [{**base, "source": "text", "size_bytes": 20, "is_snapshot": True, "content_hash": "a", "no_diff": True}],
+            [{**base, "source": "text", "size_bytes": 20, "payload_kind": "snapshot", "content_hash": "a"}],
             "text",
             10,
         )
@@ -537,8 +542,19 @@ async def test_tail_anchor_and_prefix_proof_defensive_branches(tmp_path: FsPath)
     assert (
         versions_module._tail_anchor(
             [
-                {**base, "source": "text", "size_bytes": 5, "is_snapshot": False, "content_hash": "a", "no_diff": True},
-                {**base, "source": "bytes", "size_bytes": 2, "is_snapshot": True, "content_hash": "b", "no_diff": True},
+                {**base, "source": "text", "size_bytes": 5, "payload_kind": "tail", "content_hash": "a"},
+                {**base, "source": "bytes", "size_bytes": 2, "payload_kind": "snapshot", "content_hash": "b"},
+            ],
+            "text",
+            10,
+        )
+        is None
+    )
+    assert (
+        versions_module._tail_anchor(
+            [
+                {**base, "source": "text", "size_bytes": 5, "payload_kind": "diff", "content_hash": "a"},
+                {**base, "source": "text", "size_bytes": 2, "payload_kind": "snapshot", "content_hash": "b"},
             ],
             "text",
             10,
@@ -552,27 +568,8 @@ async def test_tail_anchor_and_prefix_proof_defensive_branches(tmp_path: FsPath)
                     **base,
                     "source": "text",
                     "size_bytes": 5,
-                    "is_snapshot": False,
+                    "payload_kind": "snapshot",
                     "content_hash": "a",
-                    "no_diff": False,
-                },
-                {**base, "source": "text", "size_bytes": 2, "is_snapshot": True, "content_hash": "b", "no_diff": True},
-            ],
-            "text",
-            10,
-        )
-        is None
-    )
-    assert (
-        versions_module._tail_anchor(
-            [
-                {
-                    **base,
-                    "source": "text",
-                    "size_bytes": 5,
-                    "is_snapshot": True,
-                    "content_hash": "a",
-                    "no_diff": True,
                     "not_accepted": False,
                 }
             ],
@@ -583,7 +580,7 @@ async def test_tail_anchor_and_prefix_proof_defensive_branches(tmp_path: FsPath)
     )
     assert (
         versions_module._tail_anchor(
-            [{**base, "source": "text", "size_bytes": 5, "is_snapshot": False, "content_hash": "a", "no_diff": True}],
+            [{**base, "source": "text", "size_bytes": 5, "payload_kind": "tail", "content_hash": "a"}],
             "text",
             10,
         )
@@ -623,7 +620,7 @@ async def test_tail_anchor_and_prefix_proof_defensive_branches(tmp_path: FsPath)
     assert (await storage.write(entries=[Entry(path=big, content="y" * 10)], append=True, authority=BOB)).success
     assert (await storage.write(entries=[Entry(path=big, content="z" * 10)], append=True, authority=BOB)).success
     rows = await _version_rows(storage, "/big.txt")
-    assert rows[1]["is_snapshot"] is False and rows[1]["content"] == "y" * 10
+    assert rows[1]["payload_kind"] == "tail" and rows[1]["content"] == "y" * 10
     assert (await storage.read(path=big, version=2)).one().content == "x" * 100_000 + "y" * 10
     async with storage._host.session_factory() as s:
         missing_ok = await versions_module._verify_snapshot_anchor(
@@ -651,7 +648,7 @@ async def test_append_never_anchors_on_corrupted_or_missing_payload_snapshot(tmp
     assert (await storage.write(entries=[Entry(path=rot, content="line1\nline2\n")], authority=ALICE)).success
     assert (await storage.write(entries=[Entry(path=rot, content="line3\n")], append=True, authority=BOB)).success
     rot_rows = await _version_rows(storage, "/rot.txt")
-    assert rot_rows[1]["version_number"] == 2 and rot_rows[1]["is_snapshot"] is True
+    assert rot_rows[1]["version_number"] == 2 and rot_rows[1]["payload_kind"] == "snapshot"
     v2_read = await storage.read(path=rot, version=2)
     assert v2_read.success is True and v2_read.one().content == "line1\nline2\n"
 
@@ -667,8 +664,270 @@ async def test_append_never_anchors_on_corrupted_or_missing_payload_snapshot(tmp
     assert (await storage.write(entries=[Entry(path=empty, content="hello")], authority=ALICE)).success
     assert (await storage.write(entries=[Entry(path=empty, content="!")], append=True, authority=BOB)).success
     empty_rows = await _version_rows(storage, "/empty_miss.txt")
-    assert empty_rows[1]["version_number"] == 2 and empty_rows[1]["is_snapshot"] is True
+    assert empty_rows[1]["version_number"] == 2 and empty_rows[1]["payload_kind"] == "snapshot"
     v2_empty = await storage.read(path=empty, version=2)
     assert v2_empty.success is True and v2_empty.one().content == "hello"
 
     await storage.close()
+
+
+async def _assert_zero_version_selects(storage: DatabaseStorage) -> None:
+    """Assert that overwriting write, edit, replacing copy, and accept_body issue zero SELECTs on vfs_versions."""
+    hot = Path("/hot.txt")
+    src = Path("/src.txt")
+    assert (await storage.write(entries=[Entry(path=src, content="copied-body\n")], authority=ALICE)).success
+    for n in range(1, 51):
+        assert (await storage.write(entries=[Entry(path=hot, content=f"rev-{n}\n")], authority=ALICE)).success
+
+    version_selects: list[str] = []
+
+    def spy(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
+        normalized = statement.lstrip().upper()
+        if normalized.startswith("SELECT") and "VFS_VERSIONS" in normalized:
+            version_selects.append(statement)
+
+    event.listen(storage._host.engine.sync_engine, "before_cursor_execute", spy)
+    try:
+        version_selects.clear()
+        assert (await storage.write(entries=[Entry(path=hot, content="rev-51\n")], authority=BOB)).success
+        assert version_selects == [], f"overwrite read vfs_versions: {version_selects}"
+
+        version_selects.clear()
+        assert (
+            await storage.edit(
+                edits=[EditOperation(old="rev-51", new="rev-52")],
+                path=hot,
+                authority=BOB,
+            )
+        ).success
+        assert version_selects == [], f"edit read vfs_versions: {version_selects}"
+
+        version_selects.clear()
+        assert (await storage.copy(operations=[ResolvedPair(src=src, dest=hot)], replace=True, authority=BOB)).success
+        assert version_selects == [], f"replacing copy read vfs_versions: {version_selects}"
+
+        await plant_rewrite(storage, "/hot.txt", "accepted-rev\n")
+        version_selects.clear()
+        assert (await storage.accept_body(path=hot, authority=Authority.system())).success
+        assert version_selects == [], f"accept_body read vfs_versions: {version_selects}"
+    finally:
+        event.remove(storage._host.engine.sync_engine, "before_cursor_execute", spy)
+
+
+async def test_replacing_writes_never_select_vfs_versions_sqlite(tmp_path: FsPath) -> None:
+    """SQLite: overwrite, edit, replacing copy, and accept_body never SELECT vfs_versions."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        await _assert_zero_version_selects(storage)
+    finally:
+        await storage.close()
+
+
+@pytest.mark.parametrize("env_var", ENGINE_LEGS)
+async def test_replacing_writes_never_select_vfs_versions_postgres(env_var: str) -> None:
+    """Postgres: overwrite, edit, replacing copy, and accept_body never SELECT vfs_versions."""
+    async with server_storage(env_var) as storage:
+        await _assert_zero_version_selects(storage)
+
+
+async def test_body_version_pointer_and_payload_kind_lifecycle(tmp_path: FsPath) -> None:
+    """body_version tracks body-start across metadata ticks, no-op overwrites, delete/restore, and directories."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        await storage.first_touch()
+        tables = storage._host.tables
+        assert "body_version" in tables.entry.c
+        assert "payload_kind" in tables.versions.c
+        assert "body_is_live" not in tables.versions.c
+        assert "is_snapshot" not in tables.versions.c
+
+        assert (await storage.mkdir(path=Path("/dir"), authority=ALICE)).success
+        assert (await storage.write(entries=[Entry(path=Path("/dir/f.txt"), content="v1\n")], authority=ALICE)).success
+
+        async def _entry_versions(path: str, *, trashed: bool = False) -> tuple[int, int | None]:
+            side = tables.entry.c.deleted_at.is_not(None) if trashed else tables.entry.c.deleted_at.is_(None)
+            async with storage._host.session_factory() as s:
+                row = (
+                    await s.execute(
+                        select(tables.entry.c.version, tables.entry.c.body_version).where(
+                            tables.entry.c.path == path, side
+                        )
+                    )
+                ).one()
+                return int(row.version), None if row.body_version is None else int(row.body_version)
+
+        # Directories hold body_version=None; newly created files hold body_version=1.
+        assert await _entry_versions("/dir") == (2, None)
+        assert await _entry_versions("/dir/f.txt") == (1, 1)
+
+        # Metadata-only overwrite (executable flip, identical healthy body) bumps version but keeps body_version=1.
+        assert (
+            await storage.write(
+                entries=[Entry(path=Path("/dir/f.txt"), content="v1\n", executable=True)], authority=ALICE
+            )
+        ).success
+        assert await _entry_versions("/dir/f.txt") == (2, 1)
+        assert (await storage.read(path=Path("/dir/f.txt"), version=2)).one().content == "v1\n"
+
+        # Replacing copy with same body and different mime_type keeps body_version unchanged.
+        assert (
+            await storage.write(
+                entries=[Entry(path=Path("/src_same.md"), content="v1\n", mime_type="text/markdown")], authority=ALICE
+            )
+        ).success
+        assert (
+            await storage.copy(
+                operations=[ResolvedPair(src=Path("/src_same.md"), dest=Path("/dir/f.txt"))],
+                replace=True,
+                authority=ALICE,
+            )
+        ).success
+        assert await _entry_versions("/dir/f.txt") == (3, 1)
+        assert (await storage.read(path=Path("/dir/f.txt"), version=3)).one().content == "v1\n"
+
+        # Move, chmod, delete, restore preserve body_version while ticking version.
+        assert (
+            await storage.move(
+                operations=[ResolvedPair(src=Path("/dir/f.txt"), dest=Path("/dir/g.txt"))], authority=ALICE
+            )
+        ).success
+        assert await _entry_versions("/dir/g.txt") == (4, 1)
+        assert (await storage.chmod(path=Path("/dir/g.txt"), executable=False, authority=ALICE)).success
+        assert await _entry_versions("/dir/g.txt") == (5, 1)
+        assert (await storage.delete(path=Path("/dir/g.txt"), authority=ALICE)).success
+        assert await _entry_versions("/dir/g.txt", trashed=True) == (6, 1)
+        assert (await storage.restore(path=Path("/dir/g.txt"), authority=ALICE)).success
+        assert await _entry_versions("/dir/g.txt") == (7, 1)
+
+        # Corrupt pre-image with identical incoming body mints a new version and advances body_version.
+        await plant_rewrite(storage, "/dir/g.txt", "corrupt\n")
+        assert (
+            await storage.write(
+                entries=[Entry(path=Path("/dir/g.txt"), content="v1\n", executable=True)], authority=BOB
+            )
+        ).success
+        assert await _entry_versions("/dir/g.txt") == (8, 8)
+        vrows = await _version_rows(storage, "/dir/g.txt")
+        assert [(r["version_number"], r["payload_kind"]) for r in vrows] == [(1, "snapshot"), (8, "live")]
+
+        # Append produces payload_kind='tail' on archived row once anchored.
+        assert (await storage.write(entries=[Entry(path=Path("/dir/g.txt"), content="more\n")], append=True)).success
+        assert (await storage.write(entries=[Entry(path=Path("/dir/g.txt"), content="end\n")], append=True)).success
+        vrows2 = await _version_rows(storage, "/dir/g.txt")
+        assert [(r["version_number"], r["payload_kind"]) for r in vrows2] == [
+            (1, "snapshot"),
+            (8, "snapshot"),
+            (9, "tail"),
+            (10, "live"),
+        ]
+
+        # Replacing copy with identical incoming body over a corrupt pre-image mints and advances body_version.
+        assert (await storage.write(entries=[Entry(path=Path("/copy_src.txt"), content="same\n")])).success
+        assert (await storage.write(entries=[Entry(path=Path("/copy_dst.txt"), content="same\n")])).success
+        await plant_rewrite(storage, "/copy_dst.txt", "tampered\n")
+        assert (
+            await storage.copy(
+                operations=[ResolvedPair(src=Path("/copy_src.txt"), dest=Path("/copy_dst.txt"))],
+                replace=True,
+                authority=BOB,
+            )
+        ).success
+        assert await _entry_versions("/copy_dst.txt") == (2, 2)
+        crows = await _version_rows(storage, "/copy_dst.txt")
+        assert [(r["version_number"], r["payload_kind"]) for r in crows] == [(1, "snapshot"), (2, "live")]
+    finally:
+        await storage.close()
+
+
+async def test_completion_fallback_paths_for_postgres_values_and_sqlite_shortfall(tmp_path: FsPath) -> None:
+    """Cover Postgres VALUES completion RETURNING + fallback, SQLite multi-row shortfall, and body_version=None lock."""
+    tables = build_vfs_tables()
+    now = datetime.now(UTC)
+    text_items: list[dict[str, object]] = [
+        {
+            "b_entry_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "b_version_number": 1,
+            "u_payload_kind": "snapshot",
+            "u_content_hash": "a" * 64,
+            "u_lines": 1,
+            "u_size_bytes": 3,
+            "u_content": "abc",
+            "u_data": None,
+        },
+        {
+            "b_entry_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+            "b_version_number": 1,
+            "u_payload_kind": "snapshot",
+            "u_content_hash": "b" * 64,
+            "u_lines": 1,
+            "u_size_bytes": 3,
+            "u_content": "def",
+            "u_data": None,
+        },
+    ]
+    fake_session = _ReturningSession([{"entry_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV"}])
+    fb_text: list[dict[str, object]] = []
+    fb_bin: list[dict[str, object]] = []
+    await versions_module._apply_completions(
+        fake_session,  # ty: ignore[invalid-argument-type]
+        tables,
+        POSTGRESQL,
+        100,
+        text_items,
+        [],
+        who=ALICE,
+        revision=0,
+        now=now,
+        fallback_texts=fb_text,
+        fallback_binaries=fb_bin,
+    )
+    assert len(fake_session.statements) == 1
+    pg_sql = str(fake_session.statements[0].compile(dialect=postgresql.dialect()))
+    assert "FROM (VALUES" in pg_sql and "RETURNING vfs_versions.entry_id" in pg_sql
+    assert len(fb_text) == 1 and fb_text[0]["entry_id"] == "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+    assert fb_bin == []
+
+    # SQLite multi-row shortfall: 2 files overwritten in one batch, 1 live head row deleted out of band.
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        await storage.first_touch()
+        assert (
+            await storage.write(
+                entries=[Entry(path=Path("/m1.txt"), content="a1"), Entry(path=Path("/m2.txt"), content="a2")],
+                authority=ALICE,
+            )
+        ).success
+        live_tables = storage._host.tables
+        async with writer_engine(storage._host.engine).begin() as conn:
+            m2_eid = (
+                await conn.execute(select(live_tables.entry.c.entry_id).where(live_tables.entry.c.path == "/m2.txt"))
+            ).scalar_one()
+            await conn.execute(delete(live_tables.versions).where(live_tables.versions.c.entry_id == m2_eid))
+        assert (
+            await storage.write(
+                entries=[Entry(path=Path("/m1.txt"), content="b1"), Entry(path=Path("/m2.txt"), content="b2")],
+                authority=BOB,
+            )
+        ).success
+        m1_rows = await _version_rows(storage, "/m1.txt")
+        m2_rows = await _version_rows(storage, "/m2.txt")
+        assert [(r["version_number"], r["payload_kind"], r["content"]) for r in m1_rows] == [
+            (1, "snapshot", "a1"),
+            (2, "live", None),
+        ]
+        assert [(r["version_number"], r["payload_kind"], r["content"]) for r in m2_rows] == [
+            (1, "snapshot", "a2"),
+            (2, "live", None),
+        ]
+
+        # accept_body when entry.body_version is NULL (legacy/damaged row) still locks and succeeds.
+        assert (await storage.write(entries=[Entry(path=Path("/nullbv.txt"), content="orig")], authority=ALICE)).success
+        await plant_rewrite(storage, "/nullbv.txt", "changed")
+        async with writer_engine(storage._host.engine).begin() as conn:
+            await conn.execute(
+                update(live_tables.entry).where(live_tables.entry.c.path == "/nullbv.txt").values(body_version=None)
+            )
+        acc = await storage.accept_body(path=Path("/nullbv.txt"), authority=Authority.system())
+        assert acc.success is True and acc.one().version == 2
+    finally:
+        await storage.close()

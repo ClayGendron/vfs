@@ -126,13 +126,13 @@ async def test_row_copy_survives_integer_renumbering(tmp_path) -> None:
         }
         history = (
             await conn.execute(
-                select(versions.c.version_number, versions.c.content, versions.c.body_is_live)
+                select(versions.c.version_number, versions.c.content, versions.c.payload_kind)
                 .select_from(versions.join(entry, entry.c.entry_id == versions.c.entry_id))
                 .where(entry.c.path == "/projects/docs/a.md")
                 .order_by(versions.c.version_number)
             )
         ).all()
-        assert history == [(1, "alpha", False), (2, None, True)]
+        assert history == [(1, "alpha", "snapshot"), (2, None, "live")]
         pieces = (
             await conn.execute(
                 select(chunks.c.chunk_index, chunks.c.content).select_from(

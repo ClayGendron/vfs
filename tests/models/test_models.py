@@ -568,15 +568,16 @@ class TestVersion:
     def test_v1_row_is_a_snapshot(self) -> None:
         row = _version(1, "hello", None, force_snapshot=True)
         assert row.file == "/a.md"
-        assert row.is_snapshot is True
+        assert row.payload_kind == "snapshot"
         assert row.content == "hello"
         assert row.version_diff is None
 
     def test_diff_row_keeps_full_content_metrics(self) -> None:
         row = _version(2, "hello\nworld", "hello")
-        assert row.is_snapshot is False
+        assert row.payload_kind == "diff"
         assert row.content is None  # diff rows store no snapshot text
         assert row.version_diff
+        assert row.stored_payload() == row.version_diff
         # metrics describe the full version content, not the stored diff
         full_hash, full_size, full_lines = _full_metrics("hello\nworld")
         assert row.content_hash == full_hash
@@ -591,57 +592,10 @@ class TestVersion:
         assert hydrated.content_hash == row.content_hash
         assert hydrated.size_bytes == row.size_bytes
         assert hydrated.lines == row.lines
-
-    def test_reconstruction_walks_snapshot_plus_diffs(self) -> None:
-        contents = ["one", "one\ntwo", "one\ntwo\nthree"]
-        rows = [_version(n + 1, contents[n], contents[n - 1] if n else None) for n in range(3)]
-        assert Version.reconstruct(rows, 3) == "one\ntwo\nthree"
-        assert Version.reconstruct(rows, 2) == "one\ntwo"
-
-    def test_reconstruction_detects_missing_rows(self) -> None:
-        v1 = _version(1, "one", None)
-        with pytest.raises(ValueError, match="Missing version row"):
-            Version.reconstruct([v1], 2)
-
-    def test_reconstruction_with_no_eligible_rows_is_a_missing_row(self) -> None:
-        # Both empty history and all-newer rows leave nothing at or below
-        # the target — the same missing-row refusal, before any walk.
-        with pytest.raises(ValueError, match="Missing version row"):
-            Version.reconstruct([], 1)
-        with pytest.raises(ValueError, match="Missing version row"):
-            Version.reconstruct([_version(2, "two", None)], 1)
-
-    def test_reconstruction_requires_a_snapshot(self) -> None:
-        diff_only = _version(2, "two", "one")
-        with pytest.raises(ValueError, match="Missing snapshot"):
-            Version.reconstruct([diff_only], 2)
-
-    def test_gapped_labels_reconstruct_in_row_order(self) -> None:
-        # Labels are version values (ADR 017): a move ticked the version
-        # between v1 and v4, so no row is labeled 2 or 3 — the diff chains
-        # from the previous stored row, whatever the label distance.
-        v1 = _version(1, "one", None)
-        v4 = _version(4, "one\ntwo", "one")
-        assert v4.is_snapshot is False
-        assert Version.reconstruct([v1, v4], 4) == "one\ntwo"
-
-    def test_a_lost_intermediate_row_fails_the_integrity_net(self) -> None:
-        # Numbering continuity is not a signal under gapped labels: a lost
-        # diff row surfaces as a failed diff application or a hash mismatch.
-        v1 = _version(1, "a\nb\nc", None)
-        v2 = _version(2, "a\nb\nc\nd", "a\nb\nc")
-        v3 = _version(3, "a\nb\nc\ne", "a\nb\nc\nd")
-        assert Version.reconstruct([v1, v2, v3], 3) == "a\nb\nc\ne"
-        with pytest.raises(ValueError):
-            Version.reconstruct([v1, v3], 3)  # v2 lost, not a legitimate gap
-
-    def test_reconstruction_verifies_content_hash(self) -> None:
-        tampered = _version(1, "one", None).model_copy(update={"content_hash": "0" * 64})
-        with pytest.raises(ValueError, match="Hash mismatch"):
-            Version.reconstruct([tampered], 1)
+        assert not hasattr(Version, "reconstruct")
 
     def test_stored_payload_must_exist(self) -> None:
-        hollow = Version(file=Path("/a.md"), number=1, is_snapshot=True, content_hash="0" * 64)
+        hollow = Version(file=Path("/a.md"), number=1, payload_kind="snapshot", content_hash="0" * 64)
         with pytest.raises(ValueError, match="missing stored payload"):
             hollow.stored_payload()
 
@@ -650,7 +604,7 @@ class TestVersion:
             Version(
                 file=Path("/a.md"),
                 number=1,
-                is_snapshot=True,
+                payload_kind="snapshot",
                 content="x",
                 version_diff="y",
                 content_hash="0" * 64,
@@ -658,55 +612,40 @@ class TestVersion:
 
     def test_null_bytes_in_payloads_rejected(self) -> None:
         with pytest.raises(ValidationError, match="null bytes"):
-            Version(file=Path("/a.md"), number=1, is_snapshot=False, version_diff="a\x00b", content_hash="0" * 64)
+            Version(file=Path("/a.md"), number=1, payload_kind="diff", version_diff="a\x00b", content_hash="0" * 64)
 
     def test_number_and_file_are_validated(self) -> None:
         with pytest.raises(ValidationError, match="number must be >= 1"):
-            Version(file=Path("/a.md"), number=0, is_snapshot=True, content="x", content_hash="0" * 64)
+            Version(file=Path("/a.md"), number=0, payload_kind="snapshot", content="x", content_hash="0" * 64)
         with pytest.raises(ValidationError, match="file must reference a file"):
-            Version(file=Path("/"), number=1, is_snapshot=True, content="x", content_hash="0" * 64)
+            Version(file=Path("/"), number=1, payload_kind="snapshot", content="x", content_hash="0" * 64)
 
-    def test_version_live_body_shape_validation(self) -> None:
+    def test_version_payload_kind_shape_validation(self) -> None:
         live = Version(
             file=Path("/a.md"),
             number=1,
-            is_snapshot=True,
-            body_is_live=True,
+            payload_kind="live",
             source="text",
             lines_added=3,
             lines_removed=0,
             content_hash="0" * 64,
         )
-        assert live.body_is_live is True and live.source == "text"
+        assert live.payload_kind == "live" and live.source == "text"
         assert (live.lines_added, live.lines_removed) == (3, 0)
         with pytest.raises(ValueError, match="live-body"):
             live.stored_payload()
         with pytest.raises(ValidationError, match="live-body"):
-            Version(
-                file=Path("/a.md"),
-                number=1,
-                is_snapshot=True,
-                body_is_live=True,
-                content="x",
-                content_hash="0" * 64,
-            )
+            Version(file=Path("/a.md"), number=1, payload_kind="live", content="x", content_hash="0" * 64)
         with pytest.raises(ValidationError, match="live-body"):
-            Version(
-                file=Path("/a.md"),
-                number=1,
-                is_snapshot=True,
-                body_is_live=True,
-                data=b"x",
-                content_hash="0" * 64,
-            )
-        with pytest.raises(ValidationError, match="live-body"):
-            Version(
-                file=Path("/a.md"),
-                number=1,
-                is_snapshot=False,
-                body_is_live=True,
-                content_hash="0" * 64,
-            )
+            Version(file=Path("/a.md"), number=1, payload_kind="live", data=b"x", content_hash="0" * 64)
+        with pytest.raises(ValidationError, match="diff version row"):
+            Version(file=Path("/a.md"), number=1, payload_kind="diff", content="x", content_hash="0" * 64)
+        with pytest.raises(ValidationError, match="diff version row"):
+            Version(file=Path("/a.md"), number=1, payload_kind="diff", data=b"x", content_hash="0" * 64)
+        with pytest.raises(ValidationError, match="snapshot version row"):
+            Version(file=Path("/a.md"), number=1, payload_kind="snapshot", version_diff="d", content_hash="0" * 64)
+        with pytest.raises(ValidationError, match="tail version row"):
+            Version(file=Path("/a.md"), number=2, payload_kind="tail", version_diff="d", content_hash="0" * 64)
 
 
 # ---------------------------------------------------------------------------
@@ -1021,42 +960,39 @@ class TestBytesEntries:
 
 class TestBytesVersions:
     def test_a_bytes_version_is_a_snapshot_with_no_text_payload(self) -> None:
-        row = Version(file=Path("/r.pdf"), number=1, is_snapshot=True, data=b"%PDF-", content_hash="0" * 64)
+        row = Version(file=Path("/r.pdf"), number=1, payload_kind="snapshot", data=b"%PDF-", content_hash="0" * 64)
         assert row.data == b"%PDF-"
 
     def test_bytes_beside_a_text_payload_are_refused(self) -> None:
         with pytest.raises(ValidationError, match="data beside content"):
-            Version(file=Path("/r.pdf"), number=1, is_snapshot=True, data=b"x", content="x", content_hash="0" * 64)
+            Version(
+                file=Path("/r.pdf"), number=1, payload_kind="snapshot", data=b"x", content="x", content_hash="0" * 64
+            )
         with pytest.raises(ValidationError, match="data beside content"):
             Version(
-                file=Path("/r.pdf"), number=2, is_snapshot=False, data=b"x", version_diff="d", content_hash="0" * 64
+                file=Path("/r.pdf"),
+                number=2,
+                payload_kind="diff",
+                data=b"x",
+                version_diff="d",
+                content_hash="0" * 64,
             )
 
     def test_a_bytes_tail_row_is_allowed(self) -> None:
-        row = Version(file=Path("/r.pdf"), number=2, is_snapshot=False, data=b"x", content_hash="0" * 64)
-        assert (row.is_snapshot, row.data, row.version_diff) == (False, b"x", None)
+        row = Version(file=Path("/r.pdf"), number=2, payload_kind="tail", data=b"x", content_hash="0" * 64)
+        assert (row.payload_kind, row.data, row.version_diff) == ("tail", b"x", None)
 
-    def test_text_tail_row_stored_payload_and_reconstruct(self) -> None:
-        v1 = Version(
-            file=Path("/log.txt"),
-            number=1,
-            is_snapshot=True,
-            content="hello ",
-            content_hash=hashlib.sha256(b"hello ").hexdigest(),
-            size_bytes=6,
-            lines=1,
-        )
+    def test_text_tail_row_stored_payload(self) -> None:
         v2 = Version(
             file=Path("/log.txt"),
             number=2,
-            is_snapshot=False,
+            payload_kind="tail",
             content="world",
             content_hash=hashlib.sha256(b"hello world").hexdigest(),
             size_bytes=11,
             lines=1,
         )
         assert v2.stored_payload() == "world"
-        assert Version.reconstruct([v1, v2], 2) == "hello world"
 
 
 class TestLineCount:
@@ -1075,6 +1011,3 @@ class TestContentDigest:
             assert content_digest(text) == content_digest(text.encode()) == hashlib.sha256(text.encode()).hexdigest()
         data = b"\x00\xffbinary"
         assert measure_bytes(data).content_hash == content_digest(data)
-        row = _version(1, "one", None).model_copy(update={"content_hash": content_digest("other")})
-        with pytest.raises(ValueError, match="Hash mismatch"):
-            Version.reconstruct([row], 1)

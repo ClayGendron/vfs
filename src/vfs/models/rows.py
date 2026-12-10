@@ -84,7 +84,7 @@ if TYPE_CHECKING:
 # destroy act on as a set) and its generation, and the per-entry version — minted and guarded
 # storage-side, reported on observations, never authored on an Entry.
 ENTRY_ROW_ONLY_COLUMNS: Final[frozenset[str]] = frozenset(
-    {"id", "entry_id", "parent_id", "trash_root_id", "name_generation", "version"}
+    {"id", "entry_id", "parent_id", "trash_root_id", "name_generation", "version", "body_version"}
     | {"chunked", "encoded", "indexable", "indexed_epoch", "chunk_source_hash", "chunk_generation"}
     | {"link_source_hash", "link_generation", "everyone_level"}
     | {"render_source_hash", "render_generation", "render_detail", "render_units", "media_width", "media_height"},
@@ -140,7 +140,7 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 34
+SCHEMA_FORMAT_VERSION: Final = 35
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
@@ -422,6 +422,9 @@ def build_vfs_tables(
         Column("name", BytewiseString(MAX_SEGMENT_LENGTH), nullable=False),
         Column("kind", String(32), nullable=False, index=True),
         Column("version", BigInteger),
+        # The version number at which this entry's current body started (NULL on directories).
+        # Metadata-only ticks advance ``version`` alone, leaving ``body_version`` pointing at the live head row.
+        Column("body_version", BigInteger),
         Column("content_hash", String(64)),
         Column("mime_type", String(MAX_SEGMENT_LENGTH)),
         Column("ext", String(32), index=True),
@@ -545,19 +548,19 @@ def build_vfs_tables(
     )
     _attach_blob_storage_ddl(blobs)
 
-    # Version history. The write path stores full snapshots
-    # (``is_snapshot=True``, body in ``content``); the batch pack verb
-    # rewrites cold ranges into snapshot-every-N + forward diffs
-    # (``version_diff``). Every row names who acted (``actor``), how the
-    # authority was proven (``provenance``), and the edge identity it came
-    # in under; the subjects it acted for sit one per row in the side
-    # table below. Bodies last, metadata first.
+    # Version history. Every row carries an explicit ``payload_kind``: ``live``
+    # for the current body-start metadata header (no duplicated body bytes),
+    # ``snapshot`` for a complete archived body, ``tail`` for an append delta
+    # slice, or ``diff`` for a forward unified diff. Every row names who acted
+    # (``actor``), how the authority was proven (``provenance``), and the edge
+    # identity it came in under; the subjects it acted for sit one per row in
+    # the side table below. Bodies last, metadata first.
     versions = Table(
         "vfs_versions",
         metadata,
         Column("entry_id", ULIDKey(), primary_key=True),
         Column("version_number", Integer, primary_key=True, autoincrement=False),
-        Column("is_snapshot", Boolean, nullable=False),
+        Column("payload_kind", String(16), nullable=False),
         Column("content_hash", String(64), nullable=False),
         Column("lines", Integer, nullable=False, default=0),
         Column("size_bytes", Integer, nullable=False, default=0),
@@ -569,14 +572,17 @@ def build_vfs_tables(
         Column("grant_revision", BigInteger),
         Column("created_at", _timestamp()),
         Column("source", String(8), nullable=False, default="text"),
-        Column("body_is_live", Boolean, nullable=False, default=False),
         Column("lines_added", Integer),
         Column("lines_removed", Integer),
         Column("accepted_as_version", Integer),
         Column("content", _body_text()),
         Column("version_diff", _body_text()),
-        # A bytes-sourced entry's full snapshot or append tail bytes (with ``is_snapshot=False``).
+        # A bytes-sourced entry's full snapshot or append tail bytes (``payload_kind='tail'``).
         Column("data", _body_bytes()),
+        CheckConstraint(
+            "payload_kind IN ('live', 'snapshot', 'diff', 'tail')",
+            name="ck_vfs_versions_payload_kind",
+        ),
         schema=schema,
     )
 

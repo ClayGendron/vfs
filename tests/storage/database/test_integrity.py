@@ -508,7 +508,7 @@ async def test_accept_body_sqlite_invalid_utf8_offload_bounds_fallback_and_diale
     assert (await storage.accept_body(path=Path("/b.bin"), authority=system)).one().status == "unchanged"
     assert not any("vfs_content" in sql for sql in b_stmts)
 
-    # 3. Fallback archival when no body_is_live=True row exists in vfs_versions.
+    # 3. Fallback archival when no live head row exists in vfs_versions.
     tables = storage._host.tables
     assert (await storage.write(entries=[Entry(path=Path("/fb.txt"), content="v1")], authority=system)).success
     await plant_rewrite(storage, "/fb.txt", "v1-edited")
@@ -539,6 +539,7 @@ async def test_accept_body_sqlite_invalid_utf8_offload_bounds_fallback_and_diale
         entry_id="01ARZ3NDEKTSV4RRFFQ69G5FAV",
         path=Path("/pg.txt"),
         version=1,
+        body_version=1,
         vid=VidMint("test").mint(bytes(16), 1),
         source="text",
         old_hash="a" * 64,
