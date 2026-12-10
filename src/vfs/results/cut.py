@@ -62,7 +62,7 @@ class Cut(NamedTuple):
     text: str
     """The kept body: whole blocks, then whole lines of the first block that did not fit."""
     characters_removed: int
-    """The body's length less the kept text's length."""
+    """The body's length less the kept text and uncut footer's length."""
     rows_remaining: int
     """The rows of every block not kept whole, so a row cut part way counts."""
     shown: frozenset[str]
@@ -112,10 +112,11 @@ def cut_body(body: Body, allowance: int) -> Cut:
     cut_footer = ""
     for block in body.blocks:
         start = used + (len(body.separator) if kept else 0)
-        full = _with_footer(block.text, block.footer)
-        if start + len(full) <= allowance:
+        full_len = _with_footer_len(block.text, block.footer)
+        if start + full_len <= allowance:
+            full = _with_footer(block.text, block.footer)
             kept.append(full)
-            used = start + len(full)
+            used = start + full_len
             rows += block.rows
             shown.update(block.paths)
             open_line = not full.endswith("\n")
@@ -124,16 +125,25 @@ def cut_body(body: Body, allowance: int) -> Cut:
         if head is not None:
             kept.append(head)
             open_line = True
-        if block.footer and (head is not None or not kept):
+        if block.footer and (head is not None or len(body.blocks) == 1):
             cut_footer = block.footer
         break
     text = body.separator.join(kept)
     total = sum(block.rows for block in body.blocks)
-    length = sum(len(_with_footer(block.text, block.footer)) for block in body.blocks) + len(body.separator) * max(
+    length = sum(_with_footer_len(block.text, block.footer) for block in body.blocks) + len(body.separator) * max(
         0, len(body.blocks) - 1
     )
-    kept_len = len(_with_footer(text, cut_footer))
+    kept_len = _with_footer_len(text, cut_footer)
     return Cut(text, max(0, length - kept_len), total - rows, frozenset(shown), open_line, cut_footer)
+
+
+def _with_footer_len(text: str, footer: str) -> int:
+    """Length of :func:`_with_footer` without allocating a concatenated string."""
+    if not footer:
+        return len(text)
+    if not text:
+        return len(footer)
+    return len(text) + len(footer) + (0 if text.endswith("\n") else 1)
 
 
 def _with_footer(text: str, footer: str) -> str:

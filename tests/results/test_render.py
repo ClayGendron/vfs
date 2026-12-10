@@ -1619,6 +1619,10 @@ def test_read_marks_each_slice_with_only_known_bounds() -> None:
     assert "[output truncated:" in cut_block and cut_block.endswith(f"\n{real}")
     cut_multi = Rows[EntryRow](ops=("read",), rows=[big_slice, entry("/z.txt", content="tail")]).to_str(budget=200)
     assert "[output truncated:" in cut_multi and cut_multi.endswith(f"\n{real}")
+    # Multi-row tight budget where Block 0's header does not fit must not emit an unattributed Block 0 slice marker.
+    empty_a = entry("/a.txt", content="", source="text", size_bytes=0, version=1, range_start=0, range_length=0)
+    cut_zero = Rows[EntryRow](ops=("read",), rows=[empty_a, big_slice]).to_str(budget=100)
+    assert "[output truncated:" in cut_zero and "[slice:" not in cut_zero
 
 
 def test_only_an_unverified_slice_has_the_hash_note() -> None:

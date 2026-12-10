@@ -29,6 +29,7 @@ never cut.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeGuard, TypeVar
 
 from vfs.models import Change, EntryRow, GrepHit, GrepLine, Row, SearchHit, SearchRegion
@@ -723,9 +724,14 @@ def _markdown_table(headers: list[str], rows: list[list[str]]) -> list[str]:
     return out
 
 
+_CELL_LINE_BREAKS: Final = str.maketrans(dict.fromkeys("\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029", " "))
+_PIPE_RUN: Final = re.compile(r"(\\*)\|")
+
+
 def escape_table_cell(value: str) -> str:
     """Keep a Markdown table cell one-line and pipe-safe."""
-    return value.replace("|", r"\|").replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    one_line = value.replace("\r\n", " ").translate(_CELL_LINE_BREAKS)
+    return _PIPE_RUN.sub(lambda m: m.group(1) * 2 + r"\|", one_line)
 
 
 def _render_block(result: Rows[R], projection: tuple[str, ...], *, mark_slices: bool = False) -> Body:

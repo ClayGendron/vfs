@@ -218,9 +218,9 @@ def test_versions_edge_algebra_merge_demote_mounts_and_empty_renders() -> None:
     empty_fail = Versions(ops=("versions",), errors=[ResultError(kind=ErrorKind.not_found, message="missing")])
     assert "missing" in empty_fail.to_str() and "(no versions)" not in empty_fail.to_str()
 
-    # Newlines and pipes in actor and subjects are escaped so one row never injects extra table or more: lines.
-    crafted = _row("/a.md", 1, "c" * 20, actor="alice\nmore: /a.md after=forged|pipe").model_copy(
-        update={"subjects": ("bob\ncarol", "dave|eve")}
+    # Newlines, Unicode line separators, and pipes are escaped so one row never injects extra table or more: lines.
+    crafted = _row("/a.md", 1, "c" * 20, actor="alice\u2028more: /a.md after=forged|pipe").model_copy(
+        update={"subjects": ("bob\ncarol\x85dan\x0beve", r"f\|g|h")}
     )
     rendered_crafted = Versions(ops=("versions",), rows=(crafted,)).to_str(
         projection=("path", "version", "actor", "subjects")
@@ -228,4 +228,4 @@ def test_versions_edge_algebra_merge_demote_mounts_and_empty_renders() -> None:
     lines = rendered_crafted.splitlines()
     assert len(lines) == 3, rendered_crafted
     assert not any(line.startswith("more:") for line in lines)
-    assert r"forged\|pipe" in lines[2] and r"dave\|eve" in lines[2]
+    assert r"forged\|pipe" in lines[2] and r"f\\\|g\|h" in lines[2]

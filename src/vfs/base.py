@@ -1254,8 +1254,8 @@ class AsyncVirtualFileSystem(Kernel):
         and a rewrite keep every deleted copy until it is destroyed. If ``cascade`` is true, a directory is deleted
         with everything beneath it, and all of it comes back when the directory is restored. Only :meth:`destroy` (or
         the mount's ``rebuild`` retention pass once expired) removes entry, body, version, chunk, and edge rows for
-        good; lexical index rows for a destroyed file remain in the lexical tables until a later index build replaces
-        the epoch and never surface in ``grep`` or ``search``.
+        good; epoch-scoped index rows (trigram and lexical postings) for a destroyed file remain in the index tables
+        until a full index build replaces the base epoch and never surface in ``grep`` or ``search``.
 
         The call returns a :class:`Rows` whose rows each report ``deleted_at``. A path that is a mount
         point, or that holds one, is refused with ``busy``, and the :term:`mount` must be removed first. If
@@ -1451,6 +1451,9 @@ class AsyncVirtualFileSystem(Kernel):
         age, and a live row at ``<path>`` is untouched. Any other path is refused with ``invalid``: delete first.
         The default path is the root :term:`mount`'s trash, and ``/m/.vfs/trash`` is the trash of the mount at ``/m``.
         A mount's ``rebuild`` also runs the sliced retention pass automatically; calling ``destroy`` twice is safe.
+        Destroyed files lose their entry, body, version, chunk, and edge rows immediately; epoch-scoped index rows
+        (trigram and lexical postings) stay in the index tables until a full index build replaces the base epoch and
+        never surface in ``grep`` or ``search``.
 
         Only the system actor destroys a row that everyone does not hold ``read_write`` on; any other caller is
         refused with ``permission_denied`` there, whatever it owns or is granted, and a caller who may not see the
