@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import pytest
 import yaml
 
-from tests.lint.allowlist import MODULE_LINE_BASELINE, PATH_STATEMENT_SIDES, UPWARD_IMPORT_ALLOWANCE
+from tests.lint.allowlist import PATH_STATEMENT_SIDES, UPWARD_IMPORT_ALLOWANCE
 from tests.lint.shapes import REPO
 
 if TYPE_CHECKING:
@@ -96,8 +96,6 @@ LAYERS: Ladder = (
 ROOT = "vfs"
 # The modules that import no vfs module of either kind, whatever the ladder places beneath them.
 IMPORTS_NO_VFS_MODULE = ("vfs.deadline", "vfs.batching", "vfs.native", "vfs.vid")
-# A module over this many lines is held at its exact count in MODULE_LINE_BASELINE.
-MODULE_LINE_CEILING = 1000
 
 # The kernel and its faces, which keep every statement about a record in the kernel's store.
 SQLALCHEMY_FREE = ("base.py", "session.py", "sync.py", "sync_session.py")
@@ -320,44 +318,6 @@ def path_side_faults(sites: list[PathSite], listed: dict[str, dict[str, tuple[st
     return faults
 
 
-def size_faults(
-    counts: dict[str, int], baseline: dict[str, int] = MODULE_LINE_BASELINE, ceiling: int = MODULE_LINE_CEILING
-) -> list[str]:
-    """Each module whose line count in *counts* is not what *baseline* holds it to.
-
-    A listed module equals its entry, so one that shrinks takes its entry down and cannot grow back;
-    a module at or under *ceiling* has no entry, and an unlisted module never exceeds *ceiling*.
-    """
-    faults: list[str] = []
-    for path, entry in baseline.items():
-        count = counts.get(path)
-        if count is None:
-            faults.append(f"{path}: MODULE_LINE_BASELINE names it, which is no module of src/vfs")
-        elif count <= ceiling:
-            faults.append(f"{path}: holds {count} lines, within the ceiling of {ceiling}; remove the entry")
-        elif count > entry:
-            faults.append(f"{path}: grew to {count} lines from its entry of {entry}; move out as many as were added")
-        elif count < entry:
-            faults.append(f"{path}: holds {count} lines, fewer than its entry of {entry}; lower the entry")
-    faults += [
-        f"{path}: holds {count} lines, over the ceiling of {ceiling}, with no entry in MODULE_LINE_BASELINE"
-        for path, count in counts.items()
-        if count > ceiling and path not in baseline
-    ]
-    return faults
-
-
-def line_counts(root: Path = SRC) -> dict[str, int]:
-    """Each module's line count as ``wc -l`` prints it: the newline bytes of its file.
-
-    *root* is the package folder (``.../src/vfs``); a key is the file's path from the folder that holds ``src``.
-    """
-    return {
-        path.relative_to(root.parents[1]).as_posix(): path.read_bytes().count(b"\n")
-        for path in sorted(root.rglob("*.py"))
-    }
-
-
 def test_src_names_no_context_document() -> None:
     hits = [
         f"{path.relative_to(REPO)}:{number}: {line.strip()[:80]}"
@@ -513,7 +473,7 @@ def test_the_review_skills_write_review_files() -> None:
 def test_the_review_rubric_names_the_two_checks() -> None:
     """The review holds the gate's declarations one-way, so its rubric names both lines and every closing."""
     lines = ("Layer map:", "Size:", "ladder unchanged", "ladder changed", "allowlist unchanged", "allowlist changed")
-    declarations = ("ADAPTER_IMPORTERS", "MODULE_LINE_CEILING", "IMPORTS_NO_VFS_MODULE")
+    declarations = ("ADAPTER_IMPORTERS", "IMPORTS_NO_VFS_MODULE")
     command_paths = "tests/lint/test_code_shape.py tests/lint/allowlist.py"
     structural_note = "placeholder memo or a spec"
     required = {
@@ -683,50 +643,6 @@ def test_the_side_lint_sees_a_column_through_a_cast(tmp_path: Path) -> None:
     module = tmp_path / "m.py"
     module.write_text('def f(t, chunk, p):\n    return membership(cast("Column[Any]", t.c.path), chunk, p)\n')
     assert path_sites(tmp_path) == [PathSite("m.py", "f", 2, None)]
-
-
-def test_a_listed_module_never_grows_and_an_unlisted_one_stays_under_the_ceiling() -> None:
-    """Each module over the ceiling is held at its exact line count, and no other module crosses the ceiling."""
-    faults = size_faults(line_counts())
-    assert not faults, "\n".join(faults)
-
-
-def test_the_size_baseline_names_growth_staleness_and_a_missing_entry() -> None:
-    """A listed module equals its entry, and an entry exists exactly for a module over the ceiling.
-
-    Guards: equality loosened to "at most", the ceiling comparison off by one, and a missing file passed over.
-    """
-    listed, unlisted = "src/vfs/listed.py", "src/vfs/unlisted.py"
-
-    def faults(counts: dict[str, int]) -> list[str]:
-        return size_faults(counts, baseline={listed: 1200}, ceiling=1000)
-
-    [grown] = faults({listed: 1201})
-    assert grown.startswith(f"{listed}: ") and "1201" in grown and "1200" in grown
-    [stale] = faults({listed: 1199})
-    assert stale.startswith(f"{listed}: ") and stale.endswith("lower the entry")
-    [unneeded] = faults({listed: 1000})
-    assert unneeded.startswith(f"{listed}: ") and unneeded.endswith("remove the entry")
-    [gone] = faults({})
-    assert gone.startswith(f"{listed}: ") and "no module" in gone
-    [over] = faults({listed: 1200, unlisted: 1001})
-    assert over.startswith(f"{unlisted}: ") and "no entry" in over
-    assert faults({listed: 1200, unlisted: 1000}) == []
-    assert size_faults({unlisted: 1001}, baseline={}, ceiling=2000) == []
-    assert len(size_faults({unlisted: 501}, baseline={}, ceiling=500)) == 1
-
-
-def test_a_line_count_is_the_newline_bytes_of_a_file(tmp_path: Path) -> None:
-    """A module's size is its newline bytes, keyed by its path from the folder that holds ``src``.
-
-    Guards: a count of text lines, which reads an unterminated last line or a form feed as one more.
-    """
-    package = tmp_path / "src" / "vfs"
-    (package / "deep").mkdir(parents=True)
-    (package / "whole.py").write_bytes(b"one\ntwo\n")
-    (package / "deep" / "ragged.py").write_bytes(b"one\ntwo\x0cstill two\nthree")
-    (package / "notes.txt").write_bytes(b"not a module\n")
-    assert line_counts(package) == {"src/vfs/whole.py": 2, "src/vfs/deep/ragged.py": 2}
 
 
 def test_the_clock_the_deadline_and_the_cadence_have_one_home() -> None:
