@@ -581,9 +581,29 @@ async def test_tail_anchor_and_prefix_proof_defensive_branches(tmp_path: FsPath)
         is None
     )
 
-    # _prove_and_slice_tail: prev_size > len(occ_bytes) and multibyte UTF-8 split boundary.
+    # _prove_and_slice_tail: prev_size > len(occ_bytes), missing payload, and multibyte UTF-8 split boundary.
     assert (
-        versions_module._prove_and_slice_tail("abc", is_text=True, prev_size=10, prev_hash="0" * 64, want_bytes=False)
+        versions_module._prove_and_slice_tail(
+            "abc",
+            is_text=True,
+            prev_size=10,
+            prev_hash="0" * 64,
+            chain_steps=[(1, 10)],
+            payloads={1: "a" * 10},
+            want_bytes=False,
+        )
+        is None
+    )
+    assert (
+        versions_module._prove_and_slice_tail(
+            "abc",
+            is_text=True,
+            prev_size=2,
+            prev_hash=hashlib.sha256(b"ab").hexdigest(),
+            chain_steps=[(1, 2)],
+            payloads={},
+            want_bytes=False,
+        )
         is None
     )
     # Split inside 3-byte UTF-8 character '漢' (b'\xe6\xbc\xa2'): prefix is first byte b'\xe6'.
@@ -593,6 +613,8 @@ async def test_tail_anchor_and_prefix_proof_defensive_branches(tmp_path: FsPath)
         is_text=True,
         prev_size=1,
         prev_hash=hashlib.sha256(raw_cjk[:1]).hexdigest(),
+        chain_steps=[(1, 1)],
+        payloads={1: raw_cjk[:1]},
         want_bytes=False,
     )
     assert bad_split is None
@@ -602,11 +624,13 @@ async def test_tail_anchor_and_prefix_proof_defensive_branches(tmp_path: FsPath)
         is_text=True,
         prev_size=6,
         prev_hash=hashlib.sha256(b"hello ").hexdigest(),
+        chain_steps=[(1, 6)],
+        payloads={1: "hello "},
         want_bytes=False,
     )
     assert ok_pg == ("world", None)
 
-    # Offloaded prefix proof when live body >= MEASURE_OFFLOAD_BYTES, plus _verify_snapshot_anchor missing row.
+    # Offloaded prefix proof when live body >= MEASURE_OFFLOAD_BYTES.
     storage = DatabaseStorage(url=_url(tmp_path))
     await storage.first_touch()
     big = Path("/big.txt")
@@ -616,11 +640,6 @@ async def test_tail_anchor_and_prefix_proof_defensive_branches(tmp_path: FsPath)
     rows = await _version_rows(storage, "/big.txt")
     assert rows[1]["payload_kind"] == "tail" and rows[1]["content"] == "y" * 10
     assert (await storage.read(path=big, version=2)).one().content == "x" * 100_000 + "y" * 10
-    async with storage._host.session_factory() as s:
-        missing_ok = await versions_module._verify_snapshot_anchor(
-            s, storage._host.tables, storage._host.profile, "01ARZ3NDEKTSV4RRFFQ69G5FAV", 99, "text", "0" * 64
-        )
-    assert missing_ok is False
     await storage.close()
 
 
@@ -1106,3 +1125,86 @@ async def test_null_body_version_healing_generic_rowcount_and_batched_repair(
         assert fb_u == []
     finally:
         await storage.close()
+
+
+async def _assert_cb1_damaged_chain_falls_back_to_snapshot(storage: DatabaseStorage) -> None:
+    """Appending above a damaged tail row or a damaged anchor with tails above stores a readable snapshot."""
+    tables = storage._host.tables
+
+    # 1. Damage a mid-chain tail row (v4) and append through v12 -> v5..v12 must all remain readable!
+    tail_dmg = Path("/cb1_tail.txt")
+    assert (await storage.write(entries=[Entry(path=tail_dmg, content="base-")], authority=ALICE)).success
+    for step in range(2, 6):
+        assert (
+            await storage.write(entries=[Entry(path=tail_dmg, content=f"t{step}-")], append=True, authority=BOB)
+        ).success
+    # Currently v1=snapshot, v2..v4=tail, v5=live. Corrupt v4's tail payload in place.
+    async with storage._host.session_factory() as s:
+        t_eid = (
+            await s.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == str(tail_dmg)))
+        ).scalar_one()
+    async with writer_engine(storage._host.engine).begin() as conn:
+        await conn.execute(
+            update(tables.versions)
+            .where(tables.versions.c.entry_id == t_eid, tables.versions.c.version_number == 4)
+            .values(content="XXXX")
+        )
+    # Next append archives v5; because v4 in the chain below is damaged, v5 must be stored as a snapshot.
+    for step in range(6, 9):
+        assert (
+            await storage.write(entries=[Entry(path=tail_dmg, content=f"t{step}-")], append=True, authority=BOB)
+        ).success
+    rows = await _version_rows(storage, str(tail_dmg))
+    by_v = {r["version_number"]: r for r in rows}
+    assert by_v[5]["payload_kind"] == "snapshot"
+    assert by_v[6]["payload_kind"] == "tail"  # new chain anchors cleanly on healthy v5!
+    assert (await storage.read(path=tail_dmg, version=4)).errors[0].kind == ErrorKind.integrity
+    expected = "base-t2-t3-t4-t5-"
+    assert (await storage.read(path=tail_dmg, version=5)).one().content == expected
+    assert (await storage.read(path=tail_dmg, version=6)).one().content == expected + "t6-"
+    assert (await storage.read(path=tail_dmg, version=7)).one().content == expected + "t6-t7-"
+    assert (await storage.read(path=tail_dmg, version=8)).one().content == expected + "t6-t7-t8-"
+
+    # 2. Damage the snapshot anchor (v1) AFTER tails (v2, v3) exist above it -> next append archives v4 as snapshot.
+    anc_dmg = Path("/cb1_anchor.bin")
+    assert (await storage.write(entries=[Entry(path=anc_dmg, data=b"BASE-")], authority=ALICE)).success
+    for step in range(2, 5):
+        assert (
+            await storage.write(entries=[Entry(path=anc_dmg, data=f"B{step}-".encode())], append=True, authority=BOB)
+        ).success
+    async with storage._host.session_factory() as s:
+        a_eid = (
+            await s.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == str(anc_dmg)))
+        ).scalar_one()
+    async with writer_engine(storage._host.engine).begin() as conn:
+        await conn.execute(
+            update(tables.versions)
+            .where(tables.versions.c.entry_id == a_eid, tables.versions.c.version_number == 1)
+            .values(data=b"ROTT!")
+        )
+    assert (await storage.write(entries=[Entry(path=anc_dmg, data=b"B5-")], append=True, authority=BOB)).success
+    assert (await storage.write(entries=[Entry(path=anc_dmg, data=b"B6-")], append=True, authority=BOB)).success
+    arows = {r["version_number"]: r for r in await _version_rows(storage, str(anc_dmg))}
+    assert arows[4]["payload_kind"] == "snapshot"
+    assert arows[5]["payload_kind"] == "tail"
+    assert (await storage.read(path=anc_dmg, version=1)).errors[0].kind == ErrorKind.integrity
+    assert (await storage.read(path=anc_dmg, version=4)).one().data == b"BASE-B2-B3-B4-"
+    assert (await storage.read(path=anc_dmg, version=5)).one().data == b"BASE-B2-B3-B4-B5-"
+    assert (await storage.read(path=anc_dmg, version=6)).one().data == b"BASE-B2-B3-B4-B5-B6-"
+
+
+async def test_cb1_append_above_damaged_chain_falls_back_to_snapshot_sqlite(tmp_path: FsPath) -> None:
+    """SQLite: appending above a damaged tail or anchor stores a full snapshot so new versions stay readable."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        await storage.first_touch()
+        await _assert_cb1_damaged_chain_falls_back_to_snapshot(storage)
+    finally:
+        await storage.close()
+
+
+@pytest.mark.parametrize("env_var", ENGINE_LEGS)
+async def test_cb1_append_above_damaged_chain_falls_back_to_snapshot_postgres(env_var: str) -> None:
+    """Postgres: appending above a damaged tail or anchor stores a full snapshot so new versions stay readable."""
+    async with server_storage(env_var) as storage:
+        await _assert_cb1_damaged_chain_falls_back_to_snapshot(storage)

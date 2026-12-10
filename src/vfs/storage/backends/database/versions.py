@@ -578,29 +578,24 @@ async def _mint_replaced_page(
             recent = await _recent_archived_meta(session, tables, entry_id, live_num)
             anchor = _tail_anchor(recent, old_source, m.size_bytes)
             if anchor is not None:
-                prev_size, prev_hash, verify_anchor_vnum = anchor
-                anchor_ok = (
-                    True
-                    if verify_anchor_vnum is None
-                    else await _verify_snapshot_anchor(
-                        session, tables, profile, entry_id, verify_anchor_vnum, old_source, prev_hash
-                    )
+                prev_size, prev_hash, chain_steps = anchor
+                payloads = await _fetch_chain_payloads(
+                    session, tables, profile, entry_id, chain_steps[0][0], chain_steps[-1][0], old_source
                 )
-                if anchor_ok:
-                    work = partial(
-                        _prove_and_slice_tail,
-                        raw_body,
-                        is_text=old_source == "text",
-                        prev_size=prev_size,
-                        prev_hash=prev_hash,
-                        want_bytes=profile.content_bytes,
-                    )
-                    sliced = (
-                        await call_offloaded(offload_pool(), work) if m.size_bytes >= MEASURE_OFFLOAD_BYTES else work()
-                    )
-                    if sliced is not None:
-                        stored_content, stored_data = sliced
-                        payload_kind = "tail"
+                work = partial(
+                    _prove_and_slice_tail,
+                    raw_body,
+                    is_text=old_source == "text",
+                    prev_size=prev_size,
+                    prev_hash=prev_hash,
+                    chain_steps=chain_steps,
+                    payloads=payloads,
+                    want_bytes=profile.content_bytes,
+                )
+                sliced = await call_offloaded(offload_pool(), work) if m.size_bytes >= MEASURE_OFFLOAD_BYTES else work()
+                if sliced is not None:
+                    stored_content, stored_data = sliced
+                    payload_kind = "tail"
 
         if payload_kind == "snapshot":
             if old_source == "bytes":
@@ -697,8 +692,8 @@ async def _recent_archived_meta(
 
 def _tail_anchor(
     recent: Sequence[Mapping[Any, Any]], old_source: Source, live_size: int
-) -> tuple[int, str, int | None] | None:
-    """Return ``(prev_size, prev_hash, verify_anchor_vnum)`` when *recent* holds a valid anchor."""
+) -> tuple[int, str, list[tuple[int, int]]] | None:
+    """Return ``(prev_size, prev_hash, chain_steps)`` when *recent* holds a valid anchor within the interval."""
     if not recent:
         return None
     prev = recent[0]
@@ -706,41 +701,58 @@ def _tail_anchor(
     if prev["source"] != old_source or prev_size < 0 or prev_size > live_size:
         return None
     payload_flag = "has_data" if old_source == "bytes" else "has_content"
+    steps_desc: list[tuple[int, int]] = []
+    upper_size = live_size
     for tails_above, row in enumerate(recent):
-        if row["source"] != old_source or not row["not_accepted"] or not row[payload_flag]:
+        row_size = int(row["size_bytes"])
+        if (
+            row["source"] != old_source
+            or not row["not_accepted"]
+            or not row[payload_flag]
+            or row_size < 0
+            or row_size > upper_size
+        ):
             return None
+        upper_size = row_size
+        steps_desc.append((int(row["version_number"]), row_size))
         kind = row["payload_kind"]
         if kind == "snapshot":
             if tails_above >= SNAPSHOT_INTERVAL - 1:
                 return None
-            verify_vnum = int(row["version_number"]) if tails_above == 0 else None
-            return (prev_size, str(prev["content_hash"]), verify_vnum)
+            steps_desc.reverse()
+            return (prev_size, str(prev["content_hash"]), steps_desc)
         if kind != "tail":
             return None
     return None
 
 
-async def _verify_snapshot_anchor(
+async def _fetch_chain_payloads(
     session: AsyncSession,
     tables: VFSTables,
     profile: DialectProfile,
     entry_id: str,
-    version_number: int,
+    anchor_vnum: int,
+    prev_vnum: int,
     source: Source,
-    expected_hash: str,
-) -> bool:
-    """Prove the snapshot row at ``(entry_id, version_number)`` actually hashes to *expected_hash*."""
+) -> dict[int, str | bytes]:
+    """Fetch stored payloads for archived rows in ``[anchor_vnum, prev_vnum]``."""
     v = tables.versions
     body_col = (
         v.c.data
         if source == "bytes"
         else (sql_cast(v.c.content, LargeBinary).label("content") if profile.content_bytes else v.c.content)
     )
-    stmt = select(body_col).where(v.c.entry_id == entry_id, v.c.version_number == version_number)
-    raw = (await session.execute(stmt)).scalar_one_or_none()
-    if raw is None:
-        return False
-    return await digest_raw(raw) == expected_hash
+    stmt = (
+        select(v.c.version_number, body_col.label("body"))
+        .where(
+            v.c.entry_id == entry_id,
+            v.c.payload_kind != "live",
+            v.c.version_number >= anchor_vnum,
+            v.c.version_number <= prev_vnum,
+        )
+        .order_by(v.c.version_number.asc())
+    )
+    return {int(row.version_number): row.body for row in await session.execute(stmt) if row.body is not None}
 
 
 def _prove_and_slice_tail(
@@ -749,13 +761,25 @@ def _prove_and_slice_tail(
     is_text: bool,
     prev_size: int,
     prev_hash: str,
+    chain_steps: Sequence[tuple[int, int]],
+    payloads: Mapping[int, str | bytes],
     want_bytes: bool,
 ) -> tuple[str | bytes | None, bytes | None] | None:
-    """Prove *raw_body*'s first *prev_size* bytes match *prev_hash* and return the stored tail slice."""
+    """Prove every row in *chain_steps* matches *raw_body*'s prefix and return the stored tail slice."""
     occ_bytes = raw_body.encode() if isinstance(raw_body, str) else raw_body
     if prev_size > len(occ_bytes):
         return None
-    if hashlib.sha256(memoryview(occ_bytes)[:prev_size]).hexdigest() != prev_hash:
+    mv = memoryview(occ_bytes)
+    offset = 0
+    for vnum, end_size in chain_steps:
+        piece = payloads.get(vnum)
+        if piece is None:
+            return None
+        piece_bytes = piece.encode() if isinstance(piece, str) else piece
+        if len(piece_bytes) != end_size - offset or mv[offset:end_size] != piece_bytes:
+            return None
+        offset = end_size
+    if hashlib.sha256(mv[:prev_size]).hexdigest() != prev_hash:
         return None
     tail_bytes = occ_bytes[prev_size:]
     if not is_text:
