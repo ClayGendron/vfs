@@ -783,10 +783,15 @@ class SupportsTraits(Protocol):
     :class:`vfs.vid.VidMint` over any identity that is its own.
 
     ``read_check``, declared as ``content_hash``, promises that a read
-    that serves a whole body with a recorded hash checks it, refuses one
-    that fails as ``integrity`` once a second read agrees, and serves a
+    serving a whole body with a recorded hash checks it, refuses one that
+    fails as ``integrity`` once a second read agrees, and serves a
     mismatched or unhashed body with that warning under ``verify=False``.
-    A backend that does not declare it serves its bodies unchecked.
+    Combined with ``read_range`` (declared as ``engine``), ranged reads
+    still report structural faults on any range, verify complete windows
+    (``range_verified=True``), and mark proper partial slices and
+    renderings ``range_verified=False``. A backend without ``read_check``
+    serves its bodies unchecked and stamps ``range_verified=False`` on
+    every delivered slice.
 
     ``replay``, declared as ``keyed``, promises that the backend takes a
     keyword-only ``request_key`` on each method of ``KEYED_OPS`` it serves,

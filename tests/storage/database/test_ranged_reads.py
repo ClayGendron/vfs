@@ -654,3 +654,17 @@ async def test_ranged_salvage_missing_full_fetch_and_unchecked_read_rows(
             )
         assert len(unchecked.rows) == 1 and unchecked.rows[0].range_verified is False
         assert [(e.kind, e.severity) for e in unchecked.errors] == [(ErrorKind.unavailable, Severity.error)]
+
+        # Concurrent valid full body matching recorded hash on malformed_hashed decodes cleanly and verifies.
+        async def _healed_body(*_args: Any, **_kwargs: Any) -> dict[Any, Any]:
+            async with storage._host.session_factory() as s:
+                tables = storage._host.tables
+                row_id = (
+                    await s.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/p_hash.txt"))
+                ).scalar_one()
+            return {row_id: "seed text content"}
+
+        monkeypatch.setattr(integrity_module, "content_for_entries", _healed_body)
+        fixed = await root.read("/m/p_hash.txt", range=(0, 4), verify=False)
+        assert fixed.success and fixed.errors == []
+        assert (fixed.one().content, fixed.one().range_verified) == ("seed", True)

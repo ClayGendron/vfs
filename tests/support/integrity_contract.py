@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import math
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from sqlalchemy import delete, insert, literal, select, update
+from sqlalchemy import delete, event, insert, literal, select, update
 
 from tests.support.statements import recorded
 from vfs import offload as offload_module
@@ -23,9 +25,10 @@ from vfs.models import Entry
 from vfs.ops import ByteRange
 from vfs.paths import TRASH_ROOT, Path
 from vfs.results import ErrorKind, Severity
-from vfs.storage import ResolvedPair
+from vfs.storage import ResolvedPair, slicing
 from vfs.storage.backends.database import integrity as integrity_module
 from vfs.storage.backends.database import seams
+from vfs.storage.backends.database.descent import targets_with_ancestors
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.replace import EditOperation
 
@@ -1228,23 +1231,33 @@ class IntegrityContract:
         max_res = await storage.read(path=Path("/short.txt"), range=ByteRange(0, 2**31 - 1))
         assert max_res.success and max_res.one().range_verified is True
 
-    async def test_ranged_confirmation_rechecks_admission_and_version(self, storage: DatabaseStorage) -> None:
-        """Confirmation redrive rechecks repair and rights; list-only and hidden targets leak zero integrity facts."""
-        # List-only and hidden targets leak zero hashes, range facts, or integrity data on all legs.
+    async def test_ranged_confirmation_rechecks_admission_and_version(
+        self, storage: DatabaseStorage, counts: dict[str, int]
+    ) -> None:
+        """Confirmation redrive rechecks repair, replace, and revoke; hidden/list targets leak nothing."""
         assert (await storage.mkdir(path=Path("/sec"), authority=SYSTEM)).success
         assert (await storage.set_posture(path=Path("/sec"), posture="none", authority=SYSTEM)).success
         await _seeded(storage, "/sec/secret.txt", "classified")
-        await plant_delete(storage, "/sec/secret.txt", "content")
         assert (
             await storage.grant(path=Path("/sec/secret.txt"), principal="lister", level="list", authority=SYSTEM)
         ).success
-        hidden = await storage.read(path=Path("/sec/secret.txt"), range=ByteRange(0, 4), authority=CAROL)
-        assert hidden.rows == () and [e.kind for e in hidden.errors] == [ErrorKind.not_found]
-        listed = await storage.read(path=Path("/sec/secret.txt"), range=ByteRange(0, 4), authority=LISTER)
-        assert listed.rows == () and [e.kind for e in listed.errors] == [ErrorKind.permission_denied]
+        healthy_hidden = await storage.read(path=Path("/sec/secret.txt"), range=ByteRange(0, 20), authority=CAROL)
+        healthy_listed = await storage.read(path=Path("/sec/secret.txt"), range=ByteRange(0, 20), authority=LISTER)
 
-        # Repair at read:before-confirm serves repaired fresh slice (skip single-connection InMemoryStorage).
+        await plant_delete(storage, "/sec/secret.txt", "content")
+        counts["hashes"] = 0
+        counts["hops"] = 0
+        damaged_hidden = await storage.read(path=Path("/sec/secret.txt"), range=ByteRange(0, 20), authority=CAROL)
+        damaged_listed = await storage.read(path=Path("/sec/secret.txt"), range=ByteRange(0, 20), authority=LISTER)
+        assert counts["hashes"] == 0 and counts["hops"] == 0
+        assert damaged_hidden.rows == () and damaged_hidden.errors == healthy_hidden.errors
+        assert damaged_listed.rows == () and damaged_listed.errors == healthy_listed.errors
+        assert [e.kind for e in damaged_hidden.errors] == [ErrorKind.not_found]
+        assert [e.kind for e in damaged_listed.errors] == [ErrorKind.permission_denied]
+
+        # Repair, replace, and revoke at read:before-confirm (skip single-connection InMemoryStorage).
         if not isinstance(storage, InMemoryStorage):
+            # 1. Repair: healed body serves fresh verified slice.
             await _seeded(storage, "/heal.txt", "v1")
             await plant_rewrite(storage, "/heal.txt", "rotten")
 
@@ -1257,22 +1270,107 @@ class IntegrityContract:
             assert healed.success and healed.errors == []
             assert (healed.one().content, healed.one().range_verified) == ("healed", True)
 
+            # 2. Replace with a new damaged version: confirmation settles on the new version/vid.
+            await _seeded(storage, "/rep.txt", "v1")
+            await plant_rewrite(storage, "/rep.txt", "bad1")
+
+            async def replace_and_damage() -> None:
+                seams.clear("read:before-confirm")
+                assert (await storage.write(entries=[Entry(path=Path("/rep.txt"), content="v2")])).success
+                await plant_rewrite(storage, "/rep.txt", "bad2")
+
+            with seams.installed("read:before-confirm", replace_and_damage):
+                replaced = await storage.read(path=Path("/rep.txt"), range=ByteRange(0, 10))
+            assert replaced.rows == () and [e.kind for e in replaced.errors] == [ErrorKind.integrity]
+            stat_v2 = (await storage.stat(path=Path("/rep.txt"))).one()
+            assert _data(replaced.errors[0])["version"] == stat_v2.version == 2
+            assert _data(replaced.errors[0])["vid"] == stat_v2.vid
+
+            # 3. Revoke to hidden and downgrade to list at read:before-confirm.
+            assert (await storage.mkdir(path=Path("/rev"), authority=SYSTEM)).success
+            assert (await storage.set_posture(path=Path("/rev"), posture="none", authority=SYSTEM)).success
+            await _seeded(storage, "/rev/a.txt", "secret-a")
+            await _seeded(storage, "/rev/b.txt", "secret-b")
+            assert (
+                await storage.grant(path=Path("/rev/a.txt"), principal="carol", level="read", authority=SYSTEM)
+            ).success
+            assert (
+                await storage.grant(path=Path("/rev/b.txt"), principal="carol", level="read", authority=SYSTEM)
+            ).success
+            await plant_rewrite(storage, "/rev/a.txt", "bad-a")
+            await plant_rewrite(storage, "/rev/b.txt", "bad-b")
+
+            async def revoke_hidden() -> None:
+                seams.clear("read:before-confirm")
+                assert (await storage.revoke(path=Path("/rev/a.txt"), principal="carol", authority=SYSTEM)).success
+
+            with seams.installed("read:before-confirm", revoke_hidden):
+                rev_a = await storage.read(path=Path("/rev/a.txt"), range=ByteRange(0, 20), authority=CAROL)
+            assert rev_a.rows == () and [e.kind for e in rev_a.errors] == [ErrorKind.not_found]
+
+            async def downgrade_list() -> None:
+                seams.clear("read:before-confirm")
+                assert (
+                    await storage.grant(path=Path("/rev/b.txt"), principal="carol", level="list", authority=SYSTEM)
+                ).success
+
+            with seams.installed("read:before-confirm", downgrade_list):
+                rev_b = await storage.read(path=Path("/rev/b.txt"), range=ByteRange(0, 20), authority=CAROL)
+            assert rev_b.rows == () and [e.kind for e in rev_b.errors] == [ErrorKind.permission_denied]
+
     @pytest.mark.slow
     async def test_native_range_integrity_uses_the_declared_budgets(
-        self, storage: DatabaseStorage, counts: dict[str, int]
+        self, storage: DatabaseStorage, counts: dict[str, int], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Proper prefixes over 10,000 raw siblings run zero digests/offloads; complete large reads offload once."""
+        """Proper prefixes over 10k siblings obey SQL/bind/byte budgets and run zero digests; big reads offload once."""
         count = 10_000
         paths = [Path(f"/bulk/f{i:05d}.bin") for i in range(count)]
         assert (
             await storage.write(entries=[Entry(path=p, data=b"0123456789abcdef" * 4) for p in paths], parents=True)
         ).success
-        counts["hashes"] = 0
-        counts["hops"] = 0
-        res = await storage.read(paths=[*paths, paths[0]], columns=frozenset({"data"}), range=ByteRange(0, 8))
-        assert res.success and len(res.rows) == count + 1
-        assert all(r.range_verified is False for r in res.rows)
-        assert counts["hashes"] == 0 and counts["hops"] == 0
+
+        seen_bytes = 0
+        real_served = slicing.served_window
+
+        def count_window(body: bytes) -> bytes:
+            nonlocal seen_bytes
+            seen_bytes += len(body)
+            return real_served(body)
+
+        monkeypatch.setattr(slicing, "served_window", count_window)
+        max_params = 0
+
+        def track_params(conn: Any, cursor: Any, stmt: str, parameters: Any, context: Any, executemany: bool) -> None:
+            nonlocal max_params
+            if not executemany and hasattr(parameters, "__len__"):
+                max_params = max(max_params, len(parameters))
+
+        expected_k = len(targets_with_ancestors(paths))
+        sync_engine = storage._host.engine.sync_engine
+        orig_profile = storage._host.profile
+        event.listen(sync_engine, "before_cursor_execute", track_params)
+        try:
+            for reduced in (False, True):
+                if reduced:
+                    storage._host._profile = replace(orig_profile, in_list_budget=1_000)
+                budget = storage._host.membership_budget
+                expected_chunks = math.ceil(expected_k / budget)
+                stmts = recorded(storage)
+                seen_bytes = 0
+                max_params = 0
+                counts["hashes"] = 0
+                counts["hops"] = 0
+                res = await storage.read(paths=[*paths, paths[0]], columns=frozenset({"data"}), range=ByteRange(0, 8))
+                assert res.success and len(res.rows) == count + 1
+                assert all(r.range_verified is False for r in res.rows)
+                assert counts["hashes"] == 0 and counts["hops"] == 0
+                sliced_sql = [s for s in stmts if "substr" in s]
+                assert len(sliced_sql) == expected_chunks
+                assert max_params <= storage._host.parameter_budget
+                assert seen_bytes == count * 8
+        finally:
+            storage._host._profile = orig_profile
+            event.remove(sync_engine, "before_cursor_execute", track_params)
 
         # Complete body straddling MEASURE_OFFLOAD_BYTES offloads in a single hop.
         big_data = b"Z" * 120_000

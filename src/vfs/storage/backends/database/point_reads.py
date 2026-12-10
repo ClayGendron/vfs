@@ -237,7 +237,7 @@ def render_notes(rows: Sequence[EntryRow]) -> tuple[list[EntryRow], list[ResultE
     notes: list[ResultError] = []
     for row in rows:
         status = row.render_status
-        if row.source != "bytes" or status in (None, "ok"):
+        if row.source == "text" or status in (None, "ok"):
             shown.append(row)
             continue
         if status == "empty":

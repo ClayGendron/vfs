@@ -283,7 +283,8 @@ class BodyCheck:
                 if entry_id not in full_bodies:
                     findings[target] = _finding(mint, target, rows[target], "missing", None, projected)
                 else:
-                    hashed[target] = (full_bodies[entry_id], True)
+                    full_body = full_bodies[entry_id]
+                    hashed[target] = (full_body.encode() if isinstance(full_body, str) else full_body, True)
             for target, entry_id in malformed_unhashed.items():
                 if entry_id not in full_bodies:
                     findings[target] = _finding(mint, target, rows[target], "missing", None, projected)
@@ -328,6 +329,8 @@ class BodyCheck:
                     )
             else:
                 verified.add(target)
+                if target in malformed_hashed:
+                    salvaged_text[target] = cast("str", outcome.text)
 
         confirmed = await self.confirm(list(findings.values()))
         refused |= {

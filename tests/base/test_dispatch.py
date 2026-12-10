@@ -7,9 +7,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from sqlalchemy import update
 from sqlalchemy.exc import DBAPIError
 
 from tests.base.test_authority import ALICE
@@ -2629,7 +2631,7 @@ async def test_ranged_verification_follows_the_mount_that_supplied_the_bytes() -
             self._errors = errors or []
 
         def traits(self) -> dict[str, Any]:
-            return {"read_check": True}
+            return {"read_check": "content_hash"}
 
         async def read(self, **kwargs: Any) -> Rows[EntryRow]:
             self.calls.append(("read", kwargs))
@@ -2646,6 +2648,24 @@ async def test_ranged_verification_follows_the_mount_that_supplied_the_bytes() -
         async def read(self, **kwargs: Any) -> Rows[EntryRow]:
             self.calls.append(("read", kwargs))
             return Rows[EntryRow](ops=("read",), rows=[self._row])
+
+    class _CheckedEngineRange(_UncheckedEngineRange):
+        def traits(self) -> dict[str, Any]:
+            return {"read_range": "engine", "read_check": "content_hash"}
+
+    class _WrappedCheckedDerived(RecorderStorage):
+        """Forwards ordinary reads to a DatabaseStorage without exposing read_range='engine'."""
+
+        def __init__(self, inner: DatabaseStorage) -> None:
+            super().__init__()
+            self._inner = inner
+
+        def traits(self) -> dict[str, Any]:
+            return {"read_check": "content_hash"}
+
+        async def read(self, **kwargs: Any) -> Rows[EntryRow]:
+            self.calls.append(("read", kwargs))
+            return await self._inner.read(**kwargs)
 
     root = AsyncVirtualFileSystem(storage=InMemoryStorage())
     # 1. Native mount (InMemoryStorage): complete range -> True, proper partial -> False.
@@ -2707,12 +2727,109 @@ async def test_ranged_verification_follows_the_mount_that_supplied_the_bytes() -
     res_unc = await root.read("/unchecked/u.txt", range=(0, 4))
     assert res_unc.one().range_verified is False
 
-    # 4. Unchecked engine-range mount attempting to claim range_verified=True is forced to False.
+    # 4. Unchecked engine-range mount: spoofed range_verified=True forced to False; stray on bodiless row stripped.
     spoof = _UncheckedEngineRange(
         EntryRow(path=Path("/e.txt"), content="0123", range_start=0, range_length=4, range_verified=True)
     )
     await root.add_mount(spoof, "/eng_unc")
     res_spoof = await root.read("/eng_unc/e.txt", range=(0, 4))
     assert res_spoof.one().range_verified is False
+
+    stray_bodiless = _UncheckedEngineRange(
+        EntryRow.model_validate(
+            {
+                "path": "/b.pdf",
+                "content": None,
+                "range_verified": True,
+                "populated": frozenset({"path", "content", "range_verified"}),
+            }
+        )
+    )
+    await root.add_mount(stray_bodiless, "/eng_stray")
+    res_stray = await root.read("/eng_stray/b.pdf", range=(0, 4))
+    assert res_stray.one().range_verified is None and "range_verified" not in res_stray.one().populated
+
+    # 5. Checked engine-range mount returning range_verified=None (even in populated) is normalized to False.
+    null_rv = _CheckedEngineRange(
+        EntryRow.model_validate(
+            {
+                "path": "/n.txt",
+                "content": "0123",
+                "range_start": 0,
+                "range_length": 4,
+                "range_verified": None,
+                "populated": frozenset({"path", "content", "range_start", "range_length", "range_verified"}),
+            }
+        )
+    )
+    await root.add_mount(null_rv, "/eng_null")
+    res_null = await root.read("/eng_null/n.txt", range=(0, 4))
+    assert res_null.one().range_verified is False and "range_verified" in res_null.one().populated
+
+    # 6. Direct generic database floor & checked derived wrapper: damaged suffix refuses/salvages;
+    #    columns={"content", "render_status"} without "source" matches whole and native reads on every render_status.
+    gen_storage = InMemoryStorage()
+    await root.add_mount(gen_storage, "/gen")
+    wrapper = _WrappedCheckedDerived(gen_storage)
+    await root.add_mount(wrapper, "/wrap")
+    assert (await root.write(path="/gen/good.txt", content="0123456789abcdef")).success
+    assert (await root.write(path="/gen/dmg.txt", content="0123456789abcdef")).success
+    assert (await root.write(path="/gen/r.bin", data=b"\x01\x02")).success
+    # Damage suffix of /gen/dmg.txt directly in storage.
+    async with gen_storage._host.session_factory() as session:
+        tables = gen_storage._host.tables
+        dmg_id = await session.execute(
+            update(tables.content)
+            .where(
+                tables.content.c.entry_id.in_(
+                    tables.entry.select()
+                    .with_only_columns(tables.entry.c.entry_id)
+                    .where(tables.entry.c.path == "/dmg.txt")
+                )
+            )
+            .values(content="0123456789abcdeX")
+        )
+        del dmg_id
+        await session.commit()
+
+    # Check whole vs native vs generic floor vs checked derived wrapper on narrow {"content", "render_status"}.
+    narrow = frozenset({"content", "render_status"})
+    orig_profile = gen_storage._host.profile
+    for status in ("empty", "pending", "truncated", "unsupported"):
+        async with gen_storage._host.session_factory() as session:
+            tables = gen_storage._host.tables
+            await session.execute(
+                update(tables.entry).where(tables.entry.c.path == "/r.bin").values(render_status=status)
+            )
+            await session.commit()
+        whole_r = await root.read("/gen/r.bin", columns=narrow)
+        native_r = await root.read("/gen/r.bin", columns=narrow, range=(0, 4))
+        derived_r = await root.read("/wrap/r.bin", columns=narrow, range=(0, 4))
+        gen_storage._host._profile = replace(orig_profile, body_slice=None)
+        try:
+            generic_r = await root.read("/gen/r.bin", columns=narrow, range=(0, 4))
+        finally:
+            gen_storage._host._profile = orig_profile
+        assert [(e.kind, e.severity) for e in native_r.errors] == [(e.kind, e.severity) for e in whole_r.errors]
+        assert [(e.kind, e.severity) for e in generic_r.errors] == [(e.kind, e.severity) for e in native_r.errors]
+        assert [(e.kind, e.severity) for e in derived_r.errors] == [(e.kind, e.severity) for e in native_r.errors]
+        assert native_r.one().content == generic_r.one().content == derived_r.one().content == whole_r.one().content
+        for r in (native_r, generic_r, derived_r):
+            assert "source" not in r.one().populated and r.one().source is None
+            assert ("range_verified" in r.one().populated) == (status == "empty")
+
+    # Generic floor damaged suffix: verify=True refuses integrity, verify=False salvages with range_verified=False.
+    gen_storage._host._profile = replace(orig_profile, body_slice=None)
+    try:
+        g_good = await root.read("/gen/good.txt", columns=frozenset({"content"}), range=(0, 4))
+        assert g_good.success and (g_good.one().content, g_good.one().range_verified) == ("0123", True)
+        assert "source" not in g_good.one().populated
+        g_ref = await root.read("/gen/dmg.txt", range=(0, 4))
+        assert g_ref.rows == () and [e.kind for e in g_ref.errors] == [ErrorKind.integrity]
+        g_salv = await root.read("/gen/dmg.txt", range=(0, 4), verify=False)
+        assert g_salv.success and (g_salv.one().content, g_salv.one().range_verified) == ("0123", False)
+        assert [(e.kind, e.severity) for e in g_salv.errors] == [(ErrorKind.integrity, Severity.warning)]
+    finally:
+        gen_storage._host._profile = orig_profile
 
     await root.close()

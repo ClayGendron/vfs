@@ -158,7 +158,7 @@ def cut_row(row: EntryRow, span: ByteRange, *, account: bool = True, verified: b
         value: object = body
     elif row.content is not None:
         encoded = row.content.encode()
-        synthesized_empty = row.source == "bytes" and row.render_status == "empty" and row.content == ""
+        synthesized_empty = row.source != "text" and row.render_status == "empty" and row.content == ""
         raw = served_window(encoded) if (account and not synthesized_empty) else encoded
         snapped = snap_text(raw, 0, offset, length)
         body, start, served = snapped.body, snapped.start, "content"
@@ -181,16 +181,20 @@ def cut_row(row: EntryRow, span: ByteRange, *, account: bool = True, verified: b
 
 
 def _normalize_engine_range(result: Rows[EntryRow], *, checked: bool) -> Rows[EntryRow]:
-    """Ensure every delivered engine-cut slice carries ``range_verified`` (and ``False`` when unchecked)."""
+    """Ensure delivered engine slices carry boolean ``range_verified`` and bodiless rows carry none."""
     changed = False
     rows: list[EntryRow] = []
     for row in result.rows:
         if "range_start" not in row.populated or row.range_start is None:
+            if row.range_verified is not None or "range_verified" in row.populated:
+                row = row.model_copy(update={"range_verified": None, "populated": row.populated - {"range_verified"}})
+                changed = True
             rows.append(row)
             continue
-        if (not checked and (row.range_verified is not False or "range_verified" not in row.populated)) or (
-            checked and "range_verified" not in row.populated
-        ):
+        needs_false = (not checked and (row.range_verified is not False or "range_verified" not in row.populated)) or (
+            checked and ("range_verified" not in row.populated or row.range_verified is None)
+        )
+        if needs_false:
             row = row.model_copy(update={"range_verified": False, "populated": row.populated | {"range_verified"}})
             changed = True
         rows.append(row)
