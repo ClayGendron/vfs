@@ -445,6 +445,11 @@ class _RestoreClaim(NamedTuple):
     dest: Path
     parent_id: str
 
+    @property
+    def in_place(self) -> bool:
+        """Whether the row comes back at the path it holds, so it is cleared where it is and no path is rewritten."""
+        return str(self.dest) == self.row["path"]
+
 
 class _Judged(NamedTuple):
     """What judging a restore batch in request order leaves.
@@ -517,7 +522,7 @@ async def restore_rows(
         return refused("restore", *refusals)
     reached = await _read_reached(call, targets, to, reach)
     judged = await _judge_targets(call, reached, targets, permit, if_vids or {}, parents=parents)
-    errors = judged.errors
+    errors = [*judged.errors]
     if not errors:
         plan = await _plan_restore(call, judged)
         if isinstance(plan, _RestorePlan):
@@ -525,7 +530,6 @@ async def restore_rows(
         errors.append(plan)
     # The ladder's own answers, which no permit reworded, carry the hint; one lookup for all of them.
     answers = await hint(session, [errors[n] for n in sorted(judged.ladder_answers)])
-    errors = [*errors]
     for n, answer in zip(sorted(judged.ladder_answers), answers, strict=True):
         errors[n] = answer
     return refused("restore", *errors)
@@ -543,7 +547,7 @@ async def destroy_expired_roots(
     membership_budget: int,
     *,
     path: Path,
-    cutoff: datetime | Callable[[AsyncSession], Awaitable[datetime]],
+    cutoff: datetime | Callable[[AsyncSession], Awaitable[datetime | ResultError]],
     authority: Authority,
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
     mint: VidMint,
@@ -554,7 +558,8 @@ async def destroy_expired_roots(
     Returns the slice's ``Rows[Change]`` (ordered by trash path, then
     ``deleted_at``) and whether another slice of expired roots remains.
     When *cutoff* is a callable, it is awaited inside the serialized
-    transaction after authorization and posture checks pass.
+    transaction after authorization and posture checks pass, and a
+    refusal it answers in place of a cutoff refuses the slice.
     """
     if limit < 1:
         raise ValueError(f"limit must be at least 1, got {limit}")
@@ -567,6 +572,8 @@ async def destroy_expired_roots(
     if open_only and await posture_below_open(session, tables):
         return refused("destroy", classified(ErrorKind.permission_denied, path)), False
     cutoff_at = cutoff if isinstance(cutoff, datetime) else await cutoff(session)
+    if isinstance(cutoff_at, ResultError):
+        return refused("destroy", cutoff_at), False
     expired = (
         select(*snapshot_columns(entry))
         .where(entry.c.deleted_at < cutoff_at, tombstoned_roots(entry))
@@ -777,7 +784,7 @@ async def _plan_restore(call: _Restore, judged: _Judged) -> _RestorePlan | Resul
         if barred is not None:
             return barred
     moved: _MovedRestore | None = None
-    moved_claims = [c for c in judged.claims if str(c.dest) != c.row["path"]]
+    moved_claims = [c for c in judged.claims if not c.in_place]
     if moved_claims:
         [moved_claim] = moved_claims
         planned = await _plan_moved_restore(call, moved_claim, create_rung, create_rights)
@@ -877,7 +884,7 @@ async def _claim_restores(
     """
     session, tables, profile = call.session, call.tables, call.profile
     anchor_parents: list[str] = []
-    in_place = [c.row for c in judged.claims if str(c.dest) == c.row["path"]]
+    in_place = [c.row for c in judged.claims if c.in_place]
     try:
         async with session.begin_nested():
             if judged.mint_ids:
@@ -922,7 +929,7 @@ async def _rewire_restored(
         await rehome_fs_rows(session, tables.edges, profile, [(moved.parent_id, moved.row["entry_id"])])
         moves = [(moved.row["entry_id"], moved.row["path"], str(moved.dest)), *moved.descendants]
         await move_postings(session, tables.segments, profile, membership_budget, moves)
-    in_place = [c for c in claims if str(c.dest) == c.row["path"]]
+    in_place = [c for c in claims if c.in_place]
     repointed = [(c.row["entry_id"], c.parent_id) for c in in_place if c.row["parent_id"] != c.parent_id]
     if repointed:
         await _repoint_roots(session, tables, profile, membership_budget, repointed)

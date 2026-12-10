@@ -202,7 +202,9 @@ Records: none confirmed. Candidates raised and rejected:
 ## Disposition
 
 - L1: fixed: the docstring of `_transfer_pair` now says that the checks on the source, the destination and its occupant run before the pair's first write, and that a move judges the rows beneath its source in `_rewrite_descendants` after that write. The change is the docstring alone, in the commit that adds this file. The message of `72e67ea1` keeps its wording, since a pushed commit is not rewritten.
-- L2, L3, L4: not answered in this range. L2 is a test gap the base had as well; L3 and L4 change no behaviour.
+- L2: fixed: `tests/support/storage_contract.py` gains `test_a_pair_that_changed_nothing_leaves_its_path_open_to_a_later_condition`, which runs on every engine leg of the conformance suite. It lands `[(a, a), (a, n)]` with `if_vids` naming `a`, with and without `replace`, and `[(a, same), (same, n)]` with `if_vids` naming `same` where the two bodies are equal. EXECUTED: with `mutated=True` forced at the self-transfer landing the test fails with "if_vids names a source that an earlier pair in this call already moved or wrote" at `/a.txt`; with it forced at the replacing-copy landing it fails with the same refusal at `/same.txt`; on the tree as it stands it passes on SQLite, in memory and on Postgres 16.
+- L3: fixed: `_RestoreClaim.in_place` holds the predicate, and `_plan_restore`, `_claim_restores` and `_rewire_restored` read it.
+- L4: fixed: `restore_rows` copies the judged refusals once, `errors = [*judged.errors]`, and the later copy is gone, so the value the judging phase returned is no longer written through an alias. The three notes of the same family (`_Transfer` a dataclass where `_Restore` is a `NamedTuple`, `_execute_move` taking unpacked plan fields, `ledger.own` handed down as a set) are not answered: none was ranked, and each is a change of shape across several helpers.
 
 ## Verdict
 

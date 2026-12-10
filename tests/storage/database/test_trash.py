@@ -19,6 +19,7 @@ import sqlite3
 import subprocess
 import sys
 from collections import Counter
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta, timezone
 from math import ceil
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -2223,7 +2224,11 @@ class TestRetentionSlices:
                     insert(tables.version_subjects).values(entry_id=vid, version_number=1, principal_id="alice")
                 )
             await session.commit()
+        # The plans below are judged on statistics of the seeded tables: one analysis lands here, and none
+        # starts inside the pass, where it would record a table of one or two rows, which SQLite scans.
+        host.request_analysis()
         await host.settle_statistics()
+        monkeypatch.setattr(host, "request_analysis", lambda: None)
         _pin_budget(monkeypatch, 2)
         async with _TxLog(storage) as log:
             result = await storage.destroy(path=Path("/.vfs/trash"))
@@ -3480,6 +3485,44 @@ class TestStoredTrashRetention:
         # Two warnings on result.errors (1 orphan + 1 unrelated), yet orphans_reclaimed is strictly 1.
         assert len(outcome.result.errors) == 2
         await storage.close()
+
+    @pytest.mark.parametrize(
+        "engine", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], ids=["sqlite", "postgres"]
+    )
+    async def test_a_missing_metadata_row_is_one_refusal_that_no_retry_can_clear(self, tmp_path, engine: str) -> None:
+        """Every call that reads or writes the stored period names the missing row, and asks for no retry."""
+        async with AsyncExitStack() as stack:
+            if engine == "postgres":
+                storage = await stack.enter_async_context(server_storage("VFS_TEST_POSTGRES_URL", trash_days=0))
+            else:
+                storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
+                stack.push_async_callback(storage.close)
+            assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="hello")])).success is True
+            assert (await storage.delete(path=Path("/a.txt"))).success is True
+            tables = storage._host.tables
+            async with storage._host.session_factory() as session:
+                conn = await begin_as_writer(session)
+                await conn.execute(delete(tables.meta))
+                await session.commit()
+
+            answers = {
+                "set_trash_days": await storage.set_trash_days(15),
+                "destroy": await storage.destroy(path=Path("/.vfs/trash")),
+                "rebuild": await storage.rebuild(),
+            }
+            for verb, answer in answers.items():
+                assert answer.success is False, verb
+                refusal = answer.errors[0]
+                assert refusal.kind == ErrorKind.unavailable, verb
+                assert refusal.retryable is False, verb
+                assert refusal.message == f"Unavailable: {retention_module.META_ROW_MISSING}", verb
+            assert "metadata row is missing" in retention_module.META_ROW_MISSING
+            # The expired file is still in the trash: a pass that cannot read its period destroys nothing.
+            async with storage._host.session_factory() as session:
+                kept = await session.execute(
+                    select(func.count()).select_from(tables.entry).where(tables.entry.c.name == "a.txt")
+                )
+                assert kept.scalar_one() == 1
 
     async def test_trash_days_warning_latch_missing_meta_legacy_schema_and_int_subclass(
         self, tmp_path, caplog: pytest.LogCaptureFixture

@@ -4307,6 +4307,39 @@ class StorageContract:
             (ErrorKind.not_found, "/a.txt")
         ]
 
+    @needs("write", "copy", "stat", "read")
+    async def test_a_pair_that_changed_nothing_leaves_its_path_open_to_a_later_condition(
+        self, storage: ConformanceBackend
+    ) -> None:
+        """A copy onto itself, or a replacing copy of an equal body, changes no row: a later pair may require a vid."""
+        for path in ("/a.txt", "/same.txt"):
+            assert (await storage.write(entries=[_file(path, "a")])).success is True
+        a_vid = await _vid_of(storage, "/a.txt")
+        for replace, dest in ((False, "/plain.txt"), (True, "/replacing.txt")):
+            onto_itself = await storage.copy(
+                operations=[ResolvedPair(Path("/a.txt"), Path("/a.txt")), ResolvedPair(Path("/a.txt"), Path(dest))],
+                replace=replace,
+                if_vids={Path("/a.txt"): a_vid},
+            )
+            assert onto_itself.success is True, onto_itself.errors
+            assert {str(row.path): row.status for row in onto_itself.rows} == {"/a.txt": "unchanged", dest: "created"}
+        same_vid = await _vid_of(storage, "/same.txt")
+        equal_body = await storage.copy(
+            operations=[
+                ResolvedPair(Path("/a.txt"), Path("/same.txt")),
+                ResolvedPair(Path("/same.txt"), Path("/next.txt")),
+            ],
+            replace=True,
+            if_vids={Path("/same.txt"): same_vid},
+        )
+        assert equal_body.success is True, equal_body.errors
+        assert {str(row.path): row.status for row in equal_body.rows} == {
+            "/same.txt": "unchanged",
+            "/next.txt": "created",
+        }
+        assert await _vid_of(storage, "/same.txt") == same_vid
+        assert (await storage.read(path=Path("/next.txt"))).one().content == "a"
+
     @needs("write", "mkdir", "move", "copy", "stat")
     async def test_replacing_transfer_parent_version_bumps(self, storage: ConformanceBackend) -> None:
         for path in ("/d1/a.txt", "/d1/b.txt", "/d2/c.txt", "/d2/d.txt"):

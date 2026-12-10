@@ -65,6 +65,9 @@ ORPHAN_AGE_FENCE: Final = timedelta(hours=24)
 DEFAULT_TRASH_DAYS: Final = 90
 """Default trash retention window seeded on a newly provisioned mount."""
 
+META_ROW_MISSING: Final = "the mount's metadata row is missing; repair or re-provision the mount"
+"""Detail of the refusal a call gives when ``vfs_meta`` holds no row, so no stored period can be read or set."""
+
 _EARLIEST_UTC: Final = datetime.min.replace(tzinfo=UTC)
 _TRASH_ROOT_PATH: Final = Path._brand(TRASH_ROOT)
 
@@ -86,6 +89,11 @@ def checked_trash_days(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > SQL_INT_MAX:
         raise ValueError(f"trash_days must be an int between 0 and {SQL_INT_MAX}, got {value!r}")
     return int.__int__(value)
+
+
+def meta_row_missing() -> ResultError:
+    """The refusal of a call that found no ``vfs_meta`` row: not retryable, since no retry brings the row back."""
+    return classified(ErrorKind.unavailable, retryable=False, detail=META_ROW_MISSING)
 
 
 def retention_cutoff(instant: datetime, trash_days: int) -> datetime:
@@ -359,9 +367,12 @@ def _report(rows: list[Change], errors: list[ResultError], orphans_reclaimed: in
     return RetentionOutcome(Rows[Change](ops=("destroy",), rows=rows, errors=errors), orphans_reclaimed)
 
 
-async def _stored_cutoff(tables: VFSTables, utc: datetime, session: AsyncSession) -> datetime:
-    """Read ``vfs_meta.trash_days`` inside the serialized slice and turn it into the UTC cutoff."""
-    stored_days = (await session.execute(select(tables.meta.c.trash_days).where(tables.meta.c.id == 1))).scalar_one()
+async def _stored_cutoff(tables: VFSTables, utc: datetime, session: AsyncSession) -> datetime | ResultError:
+    """Read ``vfs_meta.trash_days`` inside the serialized slice: the UTC cutoff, or the refusal when no row holds it."""
+    stored = select(tables.meta.c.trash_days).where(tables.meta.c.id == 1)
+    stored_days = (await session.execute(stored)).scalar_one_or_none()
+    if stored_days is None:
+        return meta_row_missing()
     return retention_cutoff(utc, int(stored_days))
 
 
