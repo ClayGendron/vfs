@@ -283,7 +283,7 @@ KIND_CONTRACTS: dict[ErrorKind, KindContract] = {
     ErrorKind.cross_mount: KindContract(
         "Crosses a mount boundary",
         RetryClass.never,
-        "Move within one mount, or copy then delete across mounts.",
+        "Only a file copy crosses a mount boundary, as a read and a write that are not one atomic step.",
         "the entry on the far side of the mount boundary",
     ),
     ErrorKind.budget_exhausted: KindContract(

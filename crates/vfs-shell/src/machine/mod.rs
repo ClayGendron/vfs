@@ -206,10 +206,12 @@ pub enum Request {
         from: String,
         to: String,
         recursive: bool,
+        replace: bool,
     },
     Move {
         from: String,
         to: String,
+        replace: bool,
     },
     /// Set or clear a file's executable bit. A directory answers `Done` and changes nothing.
     Chmod {
@@ -258,6 +260,7 @@ pub enum HostError {
     Io,
     Invalid,
     Unsupported,
+    CrossDevice,
 }
 
 impl HostError {
@@ -273,6 +276,7 @@ impl HostError {
             HostError::Io => "Input/output error",
             HostError::Invalid => "Invalid argument",
             HostError::Unsupported => "Operation not supported",
+            HostError::CrossDevice => "Invalid cross-device link",
         }
     }
 }

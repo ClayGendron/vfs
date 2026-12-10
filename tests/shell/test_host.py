@@ -1169,3 +1169,71 @@ async def test_a_sandboxed_sed_writes_no_file_through_the_router() -> None:
     result = await fs.cli("sed --sandbox 'w /work/out' /work/f.txt; echo st=$?", authority=ADA)
     assert result.stdout == "st=1\n"
     assert not (await fs.stat("/work/out", authority=SYSTEM)).rows
+
+
+async def test_shell_cp_across_mounts_and_exdev_for_mv_and_cp_r() -> None:
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mount(InMemoryStorage(), "/a", authority=SYSTEM)
+    await fs.add_mount(InMemoryStorage(), "/b", authority=SYSTEM)
+    ok(await fs.write(path="/a/run.sh", content="#!/bin/sh\necho hi\n", executable=True, authority=SYSTEM))
+    ok(await fs.write(path="/a/dir/f.txt", content="inside\n", parents=True, authority=SYSTEM))
+
+    # cp file across mounts succeeds and preserves +x on new file.
+    cp_ok = await fs.cli("cp /a/run.sh /b/run.sh", authority=ADA)
+    assert cp_ok.exit_code == 0, cp_ok.stderr
+    assert (await fs.read("/b/run.sh", authority=SYSTEM)).rows[0].content == "#!/bin/sh\necho hi\n"
+    assert (await fs.stat("/b/run.sh", authority=SYSTEM)).rows[0].executable is True
+
+    # mv across mounts fails exit 1 with EXDEV ("Invalid cross-device link").
+    mv_xdev = await fs.cli("mv /a/run.sh /b/moved.sh", authority=ADA)
+    assert mv_xdev.exit_code == 1
+    assert "Invalid cross-device link" in mv_xdev.stderr
+
+    # cp -r directory across mounts fails exit 1 with EXDEV ("Invalid cross-device link").
+    cp_dir = await fs.cli("cp -r /a/dir /b/dir", authority=ADA)
+    assert cp_dir.exit_code == 1
+    assert "Invalid cross-device link" in cp_dir.stderr
+    await fs.close()
+
+
+async def test_shell_mv_and_cp_overwrite_by_default_and_respect_n_and_f() -> None:
+    fs = AsyncVirtualFileSystem()
+    ok(await fs.write(path="/src.txt", content="from-src\n", authority=SYSTEM))
+    ok(await fs.write(path="/dst.txt", content="old-dst\n", authority=SYSTEM))
+
+    # cp -n does not clobber existing destination.
+    no_clobber_cp = await fs.cli("cp -n /src.txt /dst.txt", authority=ADA)
+    assert no_clobber_cp.exit_code == 0, no_clobber_cp.stderr
+    assert (await fs.read("/dst.txt", authority=SYSTEM)).rows[0].content == "old-dst\n"
+
+    # cp overwrites existing destination by default, archiving old body in version history.
+    cp_over = await fs.cli("cp /src.txt /dst.txt", authority=ADA)
+    assert cp_over.exit_code == 0, cp_over.stderr
+    assert (await fs.read("/dst.txt", authority=SYSTEM)).rows[0].content == "from-src\n"
+    assert len((await fs.versions("/dst.txt", authority=SYSTEM)).rows) == 2
+
+    # cp --force overrides -n (last of -n/-f wins).
+    ok(await fs.write(path="/src2.txt", content="forced\n", authority=SYSTEM))
+    cp_force = await fs.cli("cp -n --force /src2.txt /dst.txt", authority=ADA)
+    assert cp_force.exit_code == 0, cp_force.stderr
+    assert (await fs.read("/dst.txt", authority=SYSTEM)).rows[0].content == "forced\n"
+
+    # mv -n does not clobber; mv -n -f and plain mv overwrite keeping displaced file in trash!
+    ok(await fs.write(path="/m1.txt", content="moved1\n", authority=SYSTEM))
+    ok(await fs.write(path="/m2.txt", content="moved2\n", authority=SYSTEM))
+    ok(await fs.write(path="/target.txt", content="displaced\n", authority=SYSTEM))
+
+    mv_n = await fs.cli("mv -n /m1.txt /target.txt", authority=ADA)
+    assert mv_n.exit_code == 0, mv_n.stderr
+    assert (await fs.read("/target.txt", authority=SYSTEM)).rows[0].content == "displaced\n"
+    assert (await fs.stat("/m1.txt", authority=SYSTEM)).success is True
+
+    mv_over = await fs.cli("mv /m1.txt /target.txt", authority=ADA)
+    assert mv_over.exit_code == 0, mv_over.stderr
+    assert (await fs.read("/target.txt", authority=SYSTEM)).rows[0].content == "moved1\n"
+    assert (await fs.read("/.vfs/trash/target.txt", authority=SYSTEM)).rows[0].content == "displaced\n"
+
+    mv_nf = await fs.cli("mv -n -f /m2.txt /target.txt", authority=ADA)
+    assert mv_nf.exit_code == 0, mv_nf.stderr
+    assert (await fs.read("/target.txt", authority=SYSTEM)).rows[0].content == "moved2\n"
+    await fs.close()

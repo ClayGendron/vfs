@@ -228,6 +228,24 @@ class TestErrorRendering:
         own = [ResultError(kind=ErrorKind.unavailable, message="down", path=Path(f"/f{i}")) for i in range(10_000)]
         assert _error_section(own).count("\n") == 9_999 and len(calls) == 10_000
 
+    def test_cross_mount_hint_and_info_line_render(self) -> None:
+        msg = (
+            "Crosses a mount boundary: 2 of 2 pairs copied, each as a read of the source mount and a write of this one"
+        )
+        info = ResultError(
+            kind=ErrorKind.cross_mount,
+            message=msg,
+            path=Path("/dst"),
+            source=Path("/dst"),
+            severity=Severity.info,
+            data={"copied": 2, "pairs": 2, "vfs.target": "/src"},
+        )
+        rendered = _error_section([info])
+        hint = "Only a file copy crosses a mount boundary, as a read and a write that are not one atomic step."
+        assert "INFO /dst: Crosses a mount boundary:" in rendered
+        assert "(target /src)" in rendered
+        assert hint in rendered
+
     def test_a_group_keeps_its_first_members_place_in_both_error_blocks(self) -> None:
         other = ResultError(kind=ErrorKind.timeout, message="slow", severity=Severity.warning)
         errors = [other, _fanned("/a"), ResultError(kind=ErrorKind.timeout, message="late"), _fanned("/b")]

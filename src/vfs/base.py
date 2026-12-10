@@ -100,6 +100,7 @@ from vfs.ops import (
     GrepOutputMode,
     TwoPathOperation,
 )
+from vfs.pairs import coerce_pairs, plan_two_path, run_cross_groups
 from vfs.params import param_violation
 from vfs.paths import (
     ROOT,
@@ -117,7 +118,7 @@ from vfs.permissions import (
     coerce_permissions,
     reaches_beneath,
 )
-from vfs.preconditions import Site, coerce_pairs, routed_pair_vids, routed_vids, single_or_batch
+from vfs.preconditions import Site, routed_pair_vids, routed_vids, single_or_batch
 from vfs.rerank import BM25Rerank, Reranker, fanout_depth, merge_ranked
 from vfs.results import (
     ANSWERS,
@@ -141,7 +142,7 @@ from vfs.results.kinds import Severity
 from vfs.session import AsyncSession
 from vfs.session_ids import new_session_id
 from vfs.shell.host import host_budgets, run_cli
-from vfs.storage import ResolvedPair, StorageBackend, SupportsClose, SupportsInstallExtensions
+from vfs.storage import StorageBackend, SupportsClose, SupportsInstallExtensions
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.dispatch import dispatch_storage
 from vfs.storage.replace import EditOperation
@@ -1593,8 +1594,10 @@ class AsyncVirtualFileSystem(Kernel):
         and executable bit while its displaced body is archived as a version (requiring ``contribute`` or ownership on
         the occupant; an identical healthy body returns ``unchanged``). ``if_vids`` (with ``copies`` and
         ``replace=True``) guards named destinations against concurrent changes (unkeyed destinations are
-        last-writer-wins). Directories never replace (``exists``). ``request_key`` makes the call safe to resend where
-        the storage keeps answers.
+        last-writer-wins). Directories never replace (``exists``). A file ``copy`` across two mounts runs as a
+        byte-paged verified ``read`` on the source mount and ``write`` on the destination mount, returning one ``INFO``
+        ``cross_mount`` record per mount pair; directory copies and keyed copies across mounts stay ``cross_mount``.
+        ``request_key`` makes an in-mount call safe to resend where the storage keeps answers.
         """
         wrong = self._gate_params(
             "copy",
@@ -2656,83 +2659,6 @@ class AsyncVirtualFileSystem(Kernel):
         branches = answer.merge_branches(demotable, op=op)
         return answer.merge([*named, *pinned, branches], op=op)
 
-    async def _route_two_path(
-        self,
-        op: _PairOp,
-        operations: list[TwoPathOperation],
-        *,
-        replace: bool = False,
-        required: Mapping[str, VidOrAbsent] | None = None,
-        source_only: bool = False,
-        request_key: str | None = None,
-        authority: Authority | None = None,
-        **kwargs: object,
-    ) -> Rows[Change]:
-        """Send move/copy pairs to their mounts after checking every pair (cross-mount, busy, gate, vids, traits)."""
-        if not self._mounts:
-            return refused(op, _closed())
-        if not operations and not required:
-            return Rows[Change](ops=(op,))
-
-        groups: dict[Path, tuple[Mount, list[ResolvedPair]]] = {}
-        sources: dict[Path, Site] = {}
-        dests: dict[Path, Site] = {}
-        for pair in operations:
-            src = resolve_path(pair.src, mutation=op == "move")
-            if src.path is None:
-                return refused(op, _invalid_path(src, pair.src))
-            dest = resolve_path(pair.dest, mutation=True)
-            if dest.path is None:
-                return refused(op, _invalid_path(dest, pair.dest))
-            src_full, dest_full = src.path, dest.path
-
-            if op == "move" and (busy := self._busy_guard(src_full, subtree=True)) is not None:
-                return refused(op, busy)
-            if (busy := self._busy_guard(dest_full, subtree=True)) is not None:
-                return refused(op, busy)
-
-            src_terminal = self._resolve_terminal(src_full)
-            dest_terminal = self._resolve_terminal(dest_full)
-            if src_terminal.mount.path != dest_terminal.mount.path:
-                return refused(op, classified(ErrorKind.cross_mount, src_full, target=dest_full))
-            write_rels = (src_terminal.rel, dest_terminal.rel) if op == "move" else (dest_terminal.rel,)
-            read_rels = () if op == "move" else (src_terminal.rel,)
-            subtree = reaches_beneath(op, dest_terminal.rel, {})
-            err = self._gate_entry(src_terminal.mount, op, write_rels=write_rels, read_rels=read_rels, subtree=subtree)
-            if err is not None:
-                return refused(op, err)
-
-            _b, pairs = groups.setdefault(src_terminal.mount.path, (src_terminal.mount, []))
-            pairs.append(ResolvedPair(src=src_terminal.rel, dest=dest_terminal.rel))
-            sources[src_full] = Site(src_terminal.mount.path, src_terminal.rel)
-            dests[dest_full] = Site(dest_terminal.mount.path, dest_terminal.rel)
-
-        mounts = {mount.path: mount for mount, _ in groups.values()}
-        keyed = routed_pair_vids(
-            required or {}, sources, dests, mounts, op=op, replace=replace, source_only=source_only
-        )
-        if isinstance(keyed, ResultError):
-            return refused(op, keyed)
-        if request_key is not None and (unkept := replay_refusal(mounts.values())) is not None:
-            return refused(op, unkept)
-        if replace and (no_replace := transfer_replace_refusal(mounts.values())) is not None:
-            return refused(op, no_replace)
-        results = await gather_settled(
-            self._dispatch_entry(
-                mount,
-                op,
-                Rows[Change],
-                operations=group,
-                authority=authority,
-                **({"replace": True} if replace else {}),
-                **({"if_vids": keyed[mount.path]} if mount.path in keyed else {}),
-                **({"request_key": request_key} if request_key is not None else {}),
-                **kwargs,
-            )
-            for mount, group in groups.values()
-        )
-        return Rows[Change].merge(results, op=op)
-
     async def _route_pairs(
         self,
         op: _PairOp,
@@ -2746,19 +2672,72 @@ class AsyncVirtualFileSystem(Kernel):
         request_key: str | None = None,
         authority: Authority | None,
     ) -> Rows[Change]:
-        """Normalize single or batch move/copy pairs and forward them to :meth:`_route_two_path`."""
+        """Coerce, check, and route move/copy pairs across mounts (in-mount batches and cross-mount file copies)."""
         operations = coerce_pairs(op, src, dest, batch)
         if isinstance(operations, ResultError):
             return refused(op, operations)
-        return await self._route_two_path(
+        if not self._mounts:
+            return refused(op, _closed())
+        if not operations and not required:
+            return Rows[Change](ops=(op,))
+
+        plan = plan_two_path(
             op,
             operations,
             replace=replace,
-            required=required,
-            source_only=source_only,
             request_key=request_key,
-            authority=authority,
+            resolve_terminal=self._resolve_terminal,
+            busy_guard=self._busy_guard,
+            gate_entry=self._gate_entry,
+            permission_layers=self._permission_layers,
+            invalid_path=_invalid_path,
         )
+        if isinstance(plan, ResultError):
+            return refused(op, plan)
+
+        in_mounts = {mount.path: mount for mount, _ in plan.in_groups.values()}
+        vid_mounts = {**in_mounts, **{grp.dest_mount.path: grp.dest_mount for grp in plan.cross_groups.values()}}
+        sources = {k: Site(*v) for k, v in plan.sources.items()}
+        dests = {k: Site(*v) for k, v in plan.dests.items()}
+        keyed = routed_pair_vids(
+            required or {}, sources, dests, vid_mounts, op=op, replace=replace, source_only=source_only
+        )
+        if isinstance(keyed, ResultError):
+            return refused(op, keyed)
+        if request_key is not None and (unkept := replay_refusal(in_mounts.values())) is not None:
+            return refused(op, unkept)
+        if replace and (no_replace := transfer_replace_refusal(in_mounts.values())) is not None:
+            return refused(op, no_replace)
+
+        dispatches: list[Coroutine[Any, Any, Rows[Change]]] = []
+        for mount, group in plan.in_groups.values():
+            mount_vids = keyed.get(mount.path)
+            if mount_vids and op == "copy":
+                group_dests = {p.dest for p in group}
+                mount_vids = {k: v for k, v in mount_vids.items() if k in group_dests}
+            dispatches.append(
+                self._dispatch_entry(
+                    mount,
+                    op,
+                    Rows[Change],
+                    operations=group,
+                    authority=authority,
+                    **({"replace": True} if replace else {}),
+                    **({"if_vids": mount_vids} if mount_vids else {}),
+                    **({"request_key": request_key} if request_key is not None else {}),
+                )
+            )
+        if plan.cross_groups:
+            dispatches.append(
+                run_cross_groups(
+                    list(plan.cross_groups.values()),
+                    self._dispatch_entry,
+                    replace=replace,
+                    keyed=keyed,
+                    authority=authority,
+                )
+            )
+        return Rows[Change].merge(await gather_settled(dispatches), op=op)
 
     async def _route_entry_batch(
         self,

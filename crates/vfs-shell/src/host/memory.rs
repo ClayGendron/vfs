@@ -475,6 +475,7 @@ impl MemoryHost {
                 from,
                 to,
                 recursive,
+                replace,
             } => {
                 self.parent_ok(to)?;
                 match self.nodes.get(from).cloned() {
@@ -482,6 +483,9 @@ impl MemoryHost {
                     Some(file @ Node::File { .. }) => {
                         if self.nodes.get(to) == Some(&Node::Directory) {
                             return Err(HostError::IsADirectory);
+                        }
+                        if !*replace && self.nodes.contains_key(to) {
+                            return Err(HostError::Exists);
                         }
                         self.copy_onto(to, file);
                         Ok(Reply::Done)
@@ -492,6 +496,9 @@ impl MemoryHost {
                         }
                         if to.starts_with(&format!("{from}/")) || to == from {
                             return Err(HostError::Invalid);
+                        }
+                        if !*replace && self.nodes.contains_key(to) {
+                            return Err(HostError::Exists);
                         }
                         for key in self.subtree(from) {
                             let target =
@@ -504,7 +511,7 @@ impl MemoryHost {
                     }
                 }
             }
-            Request::Move { from, to } => {
+            Request::Move { from, to, replace } => {
                 self.parent_ok(to)?;
                 if !self.nodes.contains_key(from) {
                     return Err(HostError::NotFound);
@@ -516,6 +523,9 @@ impl MemoryHost {
                     && self.nodes.get(from) != Some(&Node::Directory)
                 {
                     return Err(HostError::IsADirectory);
+                }
+                if !*replace && self.nodes.contains_key(to) {
+                    return Err(HostError::Exists);
                 }
                 let keys = self.subtree(from);
                 if self.nodes.get(to) == Some(&Node::Directory) {

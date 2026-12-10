@@ -165,6 +165,7 @@ fn error_of(name: &str) -> HostError {
         "permission_denied" => HostError::PermissionDenied,
         "io" => HostError::Io,
         "unsupported" => HostError::Unsupported,
+        "cross_device" => HostError::CrossDevice,
         _ => HostError::Invalid,
     }
 }
@@ -340,14 +341,15 @@ pub fn encode_request(key: &RequestKey, request: &Request) -> String {
             from,
             to,
             recursive,
+            replace,
         } => format!(
-            "{{\"key\":{key},\"op\":\"copy\",\"from\":{},\"to\":{},\"recursive\":{recursive}}}",
+            "{{\"key\":{key},\"op\":\"copy\",\"from\":{},\"to\":{},\"recursive\":{recursive},\"replace\":{replace}}}",
             quote(from),
             quote(to)
         ),
-        Request::Move { from, to } => {
+        Request::Move { from, to, replace } => {
             format!(
-                "{{\"key\":{key},\"op\":\"move\",\"from\":{},\"to\":{}}}",
+                "{{\"key\":{key},\"op\":\"move\",\"from\":{},\"to\":{},\"replace\":{replace}}}",
                 quote(from),
                 quote(to)
             )
@@ -635,10 +637,12 @@ pub fn decode_request(item: &Json) -> Option<(RequestKey, Request)> {
             from: text("from")?,
             to: text("to")?,
             recursive: flag("recursive"),
+            replace: flag("replace"),
         },
         "move" => Request::Move {
             from: text("from")?,
             to: text("to")?,
+            replace: flag("replace"),
         },
         "chmod" => Request::Chmod {
             path: text("path")?,
@@ -724,6 +728,7 @@ fn error_name(error: HostError) -> &'static str {
         HostError::PermissionDenied => "permission_denied",
         HostError::Io => "io",
         HostError::Unsupported => "unsupported",
+        HostError::CrossDevice => "cross_device",
         HostError::Invalid => "invalid",
     }
 }

@@ -214,14 +214,12 @@ async def test_move_same_terminal_dispatches_localized_pair() -> None:
     ]
 
 
-@pytest.mark.parametrize("op", ["move", "copy"])
-async def test_two_path_cross_mount_rejected(op: str) -> None:
+async def test_two_path_cross_mount_move_rejected() -> None:
     root = AsyncVirtualFileSystem()
     a, b = RecorderStorage(), RecorderStorage()
     await root.add_mount(a, "/a")
     await root.add_mount(b, "/b")
-    method = getattr(root, op)
-    result = await method(src="/a/x.txt", dest="/b/y.txt")
+    result = await root.move(src="/a/x.txt", dest="/b/y.txt")
     assert result.success is False
     assert result.errors[0].kind is ErrorKind.cross_mount
     assert a.calls == [] and b.calls == []

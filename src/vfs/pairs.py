@@ -1,0 +1,457 @@
+"""Two-path pair coercion and cross-mount file copy orchestration.
+
+A file ``copy`` across two mounts runs as a bounded, byte-paged verified
+``read`` on the source mount and ``write`` on the destination mount, returning
+``ops=("copy",)`` with one ``INFO cross_mount`` record per ``(src_mount,
+dest_mount)`` pair that landed at least one file. ``move`` across mounts and
+``copy`` of a directory across mounts stay refused with ``cross_mount``.
+
+This module is private to ``vfs.base``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
+
+from pydantic import ValidationError
+
+from vfs.batching import byte_chunked
+from vfs.models import MEASURED_BODY, BodyMetrics, Change, Entry, EntryRow, measure_bytes, measure_text
+from vfs.offload import offload_pool, offloaded_per_call
+from vfs.ops import Op, TwoPathOperation
+from vfs.paths import Path, check_target_path, resolve_path
+from vfs.permissions import PermissionLayer, check_writable_composed, reaches_beneath
+from vfs.results import A, ErrorKind, ResultError, Rows, Severity, classified, validation_message
+from vfs.storage import ResolvedPair
+from vfs.vid import ABSENT
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
+
+    from vfs.authority import Authority
+    from vfs.mounts import Mount
+    from vfs.vid import VidOrAbsent
+
+TRANSFER_PAGE_BYTES: Final = 8 * 1024 * 1024
+"""Byte budget bounding one cross-mount copy page's peak body residency."""
+
+_SIZING_COLUMNS: Final = frozenset({"kind", "source", "size_bytes", "mime_type", "version", "executable"})
+_TEXT_COLUMNS: Final = frozenset({"content", "source", "mime_type", "version"})
+_BYTES_COLUMNS: Final = frozenset({"data", "source", "mime_type", "version"})
+_KIND_ONLY: Final = frozenset({"kind"})
+
+MOVE_CROSS_DETAIL: Final = "a move stays within one mount; copy each file, then delete the source"
+KEYED_CROSS_DETAIL: Final = "a keyed copy stays within one mount; send the pair without request_key"
+DIR_CROSS_DETAIL: Final = "a directory does not cross a mount boundary; copy its files"
+
+
+class CrossPair(NamedTuple):
+    """One cross-mount copy pair carrying both kernel-global and mount-local paths."""
+
+    src_full: Path
+    src_rel: Path
+    dest_full: Path
+    dest_rel: Path
+
+
+class CrossMountGroup(NamedTuple):
+    """All pairs sharing one ordered ``(src_mount, dest_mount)`` boundary."""
+
+    src_mount: Mount
+    dest_mount: Mount
+    pairs: list[CrossPair]
+
+
+class TwoPathPlan(NamedTuple):
+    """Validated in-mount and cross-mount groups plus endpoint sites for ``move`` or ``copy``."""
+
+    in_groups: dict[Path, tuple[Mount, list[ResolvedPair]]]
+    cross_groups: dict[tuple[Path, Path], CrossMountGroup]
+    sources: dict[Path, tuple[Path, Path]]
+    dests: dict[Path, tuple[Path, Path]]
+
+
+class GateEntry(Protocol):
+    """Router gate callback matching ``AsyncVirtualFileSystem._gate_entry``."""
+
+    def __call__(
+        self,
+        mount: Mount,
+        op: Op,
+        *,
+        write_rels: Sequence[Path] = (),
+        read_rels: Sequence[Path] = (),
+        subtree: bool = False,
+    ) -> ResultError | None: ...
+
+
+class BusyGuard(Protocol):
+    """Router busy check matching ``AsyncVirtualFileSystem._busy_guard``."""
+
+    def __call__(self, full: Path, *, subtree: bool) -> ResultError | None: ...
+
+
+class DispatchEntry(Protocol):
+    """Router dispatch callback matching ``AsyncVirtualFileSystem._dispatch_entry``."""
+
+    async def __call__(
+        self, mount: Mount, op: Op, answer: type[A], *, authority: Authority | None = None, **kwargs: Any
+    ) -> A: ...
+
+
+# ---------------------------------------------------------------------------
+# Pair coercion and cross-mount endpoint gates
+# ---------------------------------------------------------------------------
+
+
+def coerce_pairs(
+    op: Literal["move", "copy"], src: str | None, dest: str | None, batch: object
+) -> list[TwoPathOperation] | ResultError:
+    """Turn single or batch move/copy inputs into :class:`TwoPathOperation` rows, or an ``invalid`` refusal."""
+    if batch is not None:
+        if isinstance(batch, (str, bytes)) or not isinstance(batch, Iterable):
+            detail = f"{op} batch must be an iterable of (src, dest) pairs, got {type(batch).__name__}"
+            return classified(ErrorKind.invalid, detail=detail)
+        raw = list(batch)
+    else:
+        assert src is not None and dest is not None
+        raw = [TwoPathOperation(src=src, dest=dest)]
+    operations: list[TwoPathOperation] = []
+    for item in raw:
+        if isinstance(item, TwoPathOperation):
+            operations.append(item)
+        elif (
+            isinstance(item, (tuple, list)) and len(item) == 2 and isinstance(item[0], str) and isinstance(item[1], str)
+        ):
+            operations.append(TwoPathOperation(src=item[0], dest=item[1]))
+        else:
+            detail = f"{op} pair must be (src, dest) of two strings: {item!r}"
+            return classified(ErrorKind.invalid, detail=detail)
+    return operations
+
+
+def gate_cross_copy(
+    src_mount: Mount,
+    dest_mount: Mount,
+    pair: CrossPair,
+    dest_layers: list[PermissionLayer],
+) -> ResultError | None:
+    """Gate source read and destination write endpoints of a cross-mount copy before dispatch."""
+    if "read" not in src_mount.caps:
+        detail = "operation 'read' is not declared by the storage mounted here"
+        return classified(ErrorKind.unsupported, src_mount.path, detail=detail)
+    ok, reason = check_target_path(pair.src_rel, verb="copy")
+    if not ok:
+        return classified(ErrorKind.invalid, pair.src_full, detail=reason)
+    if "copy" in dest_mount.deny_ops:
+        detail = "operation 'copy' is not declared by the storage mounted here"
+        return classified(ErrorKind.unsupported, dest_mount.path, detail=detail)
+    if "write" not in dest_mount.caps:
+        detail = "operation 'write' is not declared by the storage mounted here"
+        return classified(ErrorKind.unsupported, dest_mount.path, detail=detail)
+    ok, reason = check_target_path(pair.dest_rel, verb="copy")
+    if not ok:
+        return classified(ErrorKind.invalid, pair.dest_full, detail=reason)
+    return check_writable_composed(dest_layers, "copy", subtree=False)
+
+
+def plan_two_path(
+    op: Literal["move", "copy"],
+    operations: Sequence[TwoPathOperation],
+    *,
+    replace: bool,
+    request_key: str | None,
+    resolve_terminal: Callable[[Path], tuple[Mount, Path]],
+    busy_guard: BusyGuard,
+    gate_entry: GateEntry,
+    permission_layers: Callable[[Path], list[PermissionLayer]],
+    invalid_path: Callable[[Any, str], ResultError],
+) -> TwoPathPlan | ResultError:
+    """Resolve, busy-check, gate, and group every move/copy pair before any storage is called."""
+    in_groups: dict[Path, tuple[Mount, list[ResolvedPair]]] = {}
+    cross_groups: dict[tuple[Path, Path], CrossMountGroup] = {}
+    dest_seen: dict[Path, bool] = {}
+    sources: dict[Path, tuple[Path, Path]] = {}
+    dests: dict[Path, tuple[Path, Path]] = {}
+    for pair in operations:
+        src = resolve_path(pair.src, mutation=op == "move")
+        if src.path is None:
+            return invalid_path(src, pair.src)
+        dest = resolve_path(pair.dest, mutation=True)
+        if dest.path is None:
+            return invalid_path(dest, pair.dest)
+        src_full, dest_full = src.path, dest.path
+
+        if op == "move" and (busy := busy_guard(src_full, subtree=True)) is not None:
+            return busy
+        if (busy := busy_guard(dest_full, subtree=True)) is not None:
+            return busy
+
+        src_mount, src_rel = resolve_terminal(src_full)
+        dest_mount, dest_rel = resolve_terminal(dest_full)
+        same_mount = src_mount.path == dest_mount.path
+        if not same_mount:
+            if op == "move":
+                return classified(ErrorKind.cross_mount, src_full, target=dest_full, detail=MOVE_CROSS_DETAIL)
+            if request_key is not None:
+                return classified(ErrorKind.cross_mount, src_full, target=dest_full, detail=KEYED_CROSS_DETAIL)
+            cross_pair = CrossPair(src_full, src_rel, dest_full, dest_rel)
+            if (err := gate_cross_copy(src_mount, dest_mount, cross_pair, permission_layers(dest_full))) is not None:
+                return err
+        else:
+            write_rels = (src_rel, dest_rel) if op == "move" else (dest_rel,)
+            read_rels = () if op == "move" else (src_rel,)
+            subtree = reaches_beneath(op, dest_rel, {})
+            if (
+                err := gate_entry(src_mount, op, write_rels=write_rels, read_rels=read_rels, subtree=subtree)
+            ) is not None:
+                return err
+
+        if op == "copy" and dest_full in dest_seen and (not same_mount or dest_seen[dest_full]):
+            return (
+                classified(ErrorKind.invalid, dest_full, detail="duplicate destination in copy batch")
+                if replace
+                else classified(ErrorKind.exists, dest_full, target=src_full)
+            )
+        dest_seen[dest_full] = not same_mount
+
+        if same_mount:
+            _b, pairs = in_groups.setdefault(src_mount.path, (src_mount, []))
+            pairs.append(ResolvedPair(src=src_rel, dest=dest_rel))
+        else:
+            key = (src_mount.path, dest_mount.path)
+            grp = cross_groups.setdefault(key, CrossMountGroup(src_mount, dest_mount, []))
+            grp.pairs.append(CrossPair(src_full, src_rel, dest_full, dest_rel))
+        sources[src_full] = (src_mount.path, src_rel)
+        dests[dest_full] = (dest_mount.path, dest_rel)
+    return TwoPathPlan(in_groups, cross_groups, sources, dests)
+
+
+# ---------------------------------------------------------------------------
+# Cross-mount copy execution
+# ---------------------------------------------------------------------------
+
+
+def _measure_body(body: str | bytes) -> BodyMetrics:
+    return measure_bytes(body) if isinstance(body, bytes) else measure_text(body)
+
+
+def _dir_cross_mount(pair: CrossPair) -> ResultError:
+    return classified(ErrorKind.cross_mount, pair.src_full, target=pair.dest_full, detail=DIR_CROSS_DETAIL)
+
+
+def _is_dir_wrong_kind(error: ResultError) -> bool:
+    return error.kind == ErrorKind.wrong_kind and (error.data or {}).get("kind") == "directory"
+
+
+async def _probe_absent(
+    dispatch: DispatchEntry,
+    dest_mount: Mount,
+    pairs: Sequence[CrossPair],
+    authority: Authority | None,
+) -> set[Path]:
+    """Return the subset of *pairs*' global destination paths reported absent by a bodiless ``stat``."""
+    stat_res = await dispatch(
+        dest_mount, "stat", Rows[EntryRow], paths=[p.dest_rel for p in pairs], columns=_KIND_ONLY, authority=authority
+    )
+    if stat_res.success:
+        present = {row.path for row in stat_res.rows}
+        return {p.dest_full for p in pairs if p.dest_full not in present}
+    return {err.path for err in stat_res.errors if err.kind == ErrorKind.not_found and err.path is not None}
+
+
+async def _size_group(
+    group: CrossMountGroup,
+    dispatch: DispatchEntry,
+    authority: Authority | None,
+) -> tuple[dict[Path, EntryRow] | None, list[ResultError]]:
+    """Run one bodiless sizing read over the group's deduplicated sources."""
+    pairs_by_src: dict[Path, list[CrossPair]] = {}
+    for pair in group.pairs:
+        pairs_by_src.setdefault(pair.src_full, []).append(pair)
+    unique_rels = list(dict.fromkeys(p.src_rel for p in group.pairs))
+    sizing = await dispatch(
+        group.src_mount, "read", Rows[EntryRow], paths=unique_rels, columns=_SIZING_COLUMNS, authority=authority
+    )
+    errors: list[ResultError] = []
+    for err in sizing.errors:
+        if _is_dir_wrong_kind(err) and err.path in pairs_by_src:
+            errors.extend(_dir_cross_mount(p) for p in pairs_by_src[err.path])
+        else:
+            errors.append(err)
+    sized: dict[Path, EntryRow] = {}
+    for row in sizing.rows:
+        if row.kind == "directory" and row.path in pairs_by_src:
+            errors.extend(_dir_cross_mount(p) for p in pairs_by_src[row.path])
+        else:
+            sized[row.path] = row
+    if not sizing.success or any(e.is_fatal for e in errors):
+        return None, errors
+    errors.extend(classified(ErrorKind.not_found, src_full) for src_full in pairs_by_src if src_full not in sized)
+    if any(e.is_fatal for e in errors):
+        return None, errors
+    return sized, errors
+
+
+async def _read_page_bodies(
+    src_mount: Mount,
+    page: Sequence[CrossPair],
+    sized: Mapping[Path, EntryRow],
+    dispatch: DispatchEntry,
+    authority: Authority | None,
+) -> tuple[dict[Path, tuple[str | bytes, str | None]] | None, list[ResultError]]:
+    """Fetch verified text and/or bytes bodies for *page*, checking drift and non-null bodies."""
+    text_rels = list(dict.fromkeys(p.src_rel for p in page if sized[p.src_full].source != "bytes"))
+    bytes_rels = list(dict.fromkeys(p.src_rel for p in page if sized[p.src_full].source == "bytes"))
+    errors: list[ResultError] = []
+    rows_by_path: dict[Path, EntryRow] = {}
+    for rels, cols in ((text_rels, _TEXT_COLUMNS), (bytes_rels, _BYTES_COLUMNS)):
+        if not rels:
+            continue
+        res = await dispatch(src_mount, "read", Rows[EntryRow], paths=rels, columns=cols, authority=authority)
+        for err in res.errors:
+            if _is_dir_wrong_kind(err):
+                detail = "source changed to a directory during copy"
+                errors.append(classified(ErrorKind.conflict, err.path, detail=detail, retryable=True))
+            else:
+                errors.append(err)
+        if not res.success:
+            return None, errors
+        for row in res.rows:
+            rows_by_path[row.path] = row
+
+    bodies: dict[Path, tuple[str | bytes, str | None]] = {}
+    for src_full in dict.fromkeys(p.src_full for p in page):
+        row = rows_by_path.get(src_full)
+        if row is None:
+            errors.append(classified(ErrorKind.not_found, src_full))
+            return None, errors
+        sizing_row = sized[src_full]
+        was_bytes = sizing_row.source == "bytes"
+        if row.version != sizing_row.version or (row.source == "bytes") != was_bytes:
+            data = {"version": row.version} if row.version is not None else None
+            errors.append(
+                classified(ErrorKind.conflict, src_full, detail="source changed during copy", retryable=True, data=data)
+            )
+            return None, errors
+        body: str | bytes | None = row.data if was_bytes else row.content
+        if body is None:
+            errors.append(classified(ErrorKind.unavailable, src_full, detail="source returned no body during copy"))
+            return None, errors
+        bodies[src_full] = (body, row.mime_type)
+    return bodies, errors
+
+
+async def copy_across_mounts(
+    group: CrossMountGroup,
+    dispatch: DispatchEntry,
+    *,
+    replace: bool,
+    dest_vids: Mapping[Path, VidOrAbsent],
+    authority: Authority | None,
+) -> Rows[Change]:
+    """Copy one ``(src_mount, dest_mount)`` group in ``TRANSFER_PAGE_BYTES`` pages."""
+    sized, errors = await _size_group(group, dispatch, authority)
+    if sized is None:
+        return Rows[Change](ops=("copy",), errors=errors)
+
+    def _size_of(pair: CrossPair) -> int:
+        size = sized[pair.src_full].size_bytes
+        return TRANSFER_PAGE_BYTES + 1 if size is None else size
+
+    landed: list[Change] = []
+    can_chmod = "chmod" in group.dest_mount.caps
+    can_stat = "stat" in group.dest_mount.caps
+
+    for page in byte_chunked(group.pairs, _size_of, TRANSFER_PAGE_BYTES):
+        bodies, read_errors = await _read_page_bodies(group.src_mount, page, sized, dispatch, authority)
+        errors.extend(read_errors)
+        if bodies is None:
+            break
+
+        page_vids = {p.dest_rel: dest_vids[p.dest_rel] for p in page if p.dest_rel in dest_vids}
+        absent_dests: set[Path] = set()
+        if can_chmod and replace and can_stat:
+            to_probe = [p for p in page if sized[p.src_full].executable is True and page_vids.get(p.dest_rel) != ABSENT]
+            if to_probe:
+                absent_dests = await _probe_absent(dispatch, group.dest_mount, to_probe, authority)
+
+        raw_bodies = [bodies[p.src_full][0] for p in page]
+        metrics = await offloaded_per_call(offload_pool(), raw_bodies, _measure_body, size=len)
+
+        entries: list[Entry] = []
+        valid = True
+        for pair, metric in zip(page, metrics, strict=True):
+            body, mime_type = bodies[pair.src_full]
+            if not can_chmod or sized[pair.src_full].executable is not True:
+                exe: bool | None = None
+            elif not replace or page_vids.get(pair.dest_rel) == ABSENT:
+                exe = True
+            else:
+                exe = True if pair.dest_full in absent_dests else None
+            fields: dict[str, Any] = {"path": str(pair.dest_rel), "executable": exe}
+            fields["data" if isinstance(body, bytes) else "content"] = body
+            if mime_type is not None:
+                fields["mime_type"] = mime_type
+            try:
+                entries.append(Entry.model_validate(fields, context={MEASURED_BODY: metric}))
+            except ValidationError as exc:
+                errors.append(classified(ErrorKind.invalid, pair.dest_full, detail=validation_message(exc)))
+                valid = False
+                break
+        if not valid:
+            break
+
+        write_res = await dispatch(
+            group.dest_mount,
+            "write",
+            Rows[Change],
+            entries=entries,
+            if_absent=not replace,
+            parents=False,
+            authority=authority,
+            **({"if_vids": page_vids} if replace and page_vids else {}),
+        )
+        landed.extend(write_res.rows)
+        errors.extend(write_res.errors)
+        if not write_res.success:
+            break
+
+    if landed:
+        copied, total = len(landed), len(group.pairs)
+        detail = f"{copied} of {total} pairs copied, each as a read of the source mount and a write of this one"
+        errors.append(
+            classified(
+                ErrorKind.cross_mount,
+                group.dest_mount.path,
+                target=group.src_mount.path,
+                source=group.dest_mount.path,
+                severity=Severity.info,
+                detail=detail,
+                data={"copied": copied, "pairs": total},
+            )
+        )
+    return Rows[Change](ops=("copy",), rows=tuple(landed), errors=errors)
+
+
+async def run_cross_groups(
+    groups: Sequence[CrossMountGroup],
+    dispatch: DispatchEntry,
+    *,
+    replace: bool,
+    keyed: Mapping[Path, Mapping[Path, VidOrAbsent]],
+    authority: Authority | None,
+) -> Rows[Change]:
+    """Run all cross-mount copy groups sequentially so peak body residency stays at one page."""
+    results = [
+        await copy_across_mounts(
+            group,
+            dispatch,
+            replace=replace,
+            dest_vids=keyed.get(group.dest_mount.path, {}),
+            authority=authority,
+        )
+        for group in groups
+    ]
+    return Rows[Change].merge(results, op="copy")

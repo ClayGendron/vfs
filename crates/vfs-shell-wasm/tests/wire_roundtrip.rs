@@ -47,10 +47,12 @@ fn every_request_reads_back_as_itself() {
             from: "/c".to_owned(),
             to: "/d".to_owned(),
             recursive: true,
+            replace: true,
         },
         Request::Move {
             from: "/m".to_owned(),
             to: "/n".to_owned(),
+            replace: false,
         },
         Request::Chmod {
             path: "/s.sh".to_owned(),
@@ -138,6 +140,7 @@ fn every_reply_reads_back_as_itself() {
         (key(4), Reply::Text("t".to_owned())),
         (key(5), Reply::Error(HostError::NotEmpty)),
         (key(12), Reply::Error(HostError::Io)),
+        (key(13), Reply::Error(HostError::CrossDevice)),
         (key(6), Reply::Library),
         (key(7), Reply::Started { input: true }),
         (key(11), Reply::Started { input: false }),

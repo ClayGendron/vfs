@@ -126,6 +126,7 @@ _HOST_ERROR: Final[dict[str, str]] = {
     ErrorKind.integrity: "io",
     ErrorKind.unavailable: "io",
     ErrorKind.unsupported: "unsupported",
+    ErrorKind.cross_mount: "cross_device",
 }
 """The host error a router refusal reads as; ``wrong_kind`` reads by the kind it names."""
 
@@ -603,9 +604,13 @@ class _Host:
         elif op == "remove":
             result = await fs.delete(args["path"], cascade=args["recursive"], authority=who)
         elif op == "copy":
-            result = await fs.copy(args["source"], args["target"], authority=who)
+            result = await fs.copy(
+                args["source"], args["target"], replace=bool(args.get("replace", False)), authority=who
+            )
         elif op == "move":
-            result = await fs.move(args["source"], args["target"], authority=who)
+            result = await fs.move(
+                args["source"], args["target"], replace=bool(args.get("replace", False)), authority=who
+            )
         elif op == "chmod":
             result = await fs.chmod(args["path"], executable=args["executable"], authority=who)
             # A directory keeps no bit, as on a mount with no permission bits: its operand succeeds.

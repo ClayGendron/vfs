@@ -646,6 +646,7 @@ fn error_of(name: &str) -> HostError {
         "permission_denied" => HostError::PermissionDenied,
         "io" => HostError::Io,
         "unsupported" => HostError::Unsupported,
+        "cross_device" => HostError::CrossDevice,
         _ => HostError::Invalid,
     }
 }
@@ -762,15 +763,18 @@ fn encode_request<'py>(
             from,
             to,
             recursive,
+            replace,
         } => {
             args.set_item("source", from)?;
             args.set_item("target", to)?;
             args.set_item("recursive", recursive)?;
+            args.set_item("replace", replace)?;
             "copy"
         }
-        Request::Move { from, to } => {
+        Request::Move { from, to, replace } => {
             args.set_item("source", from)?;
             args.set_item("target", to)?;
+            args.set_item("replace", replace)?;
             "move"
         }
         Request::Chmod { path, executable } => {

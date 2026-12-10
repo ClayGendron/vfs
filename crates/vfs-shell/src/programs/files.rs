@@ -510,6 +510,7 @@ async fn copy_or_move(prog: &mut Prog<'_>, args: &[String], moving: bool) -> Res
         match option.as_str() {
             "--recursive" => recursive = true,
             "--no-clobber" => no_clobber = true,
+            "--force" => no_clobber = false,
             "--verbose" => verbose = true,
             _ if option.starts_with("--target-directory=") => {
                 target_dir = option.get(19..).map(str::to_owned)
@@ -519,8 +520,9 @@ async fn copy_or_move(prog: &mut Prog<'_>, args: &[String], moving: bool) -> Res
                     match flag {
                         'r' | 'R' | 'a' => recursive = true,
                         'n' => no_clobber = true,
+                        'f' => no_clobber = false,
                         'v' => verbose = true,
-                        'f' | 'i' | 'p' | 'P' | 'L' | 'd' | 'u' => {}
+                        'i' | 'p' | 'P' | 'L' | 'd' | 'u' => {}
                         other => {
                             prog.err(&format!("invalid option -- '{other}'")).await?;
                             let name = prog.name.clone();
@@ -604,12 +606,17 @@ async fn copy_or_move(prog: &mut Prog<'_>, args: &[String], moving: bool) -> Res
             continue;
         }
         let request = if moving {
-            Request::Move { from, to }
+            Request::Move {
+                from,
+                to,
+                replace: !no_clobber,
+            }
         } else {
             Request::Copy {
                 from,
                 to,
                 recursive: kind == EntryKind::Directory,
+                replace: !no_clobber,
             }
         };
         match done_or(prog, request).await? {

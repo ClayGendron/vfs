@@ -22,10 +22,8 @@ requires something.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
-from vfs.ops import TwoPathOperation
 from vfs.paths import Path, resolve_path
 from vfs.results import ErrorKind, ResultError, classified
 from vfs.storage import SupportsTraits
@@ -103,32 +101,6 @@ def routed_vids(
     if isinstance(required, ResultError):
         return required
     return vids_unissued(required, mounts) or required
-
-
-def coerce_pairs(
-    op: Literal["move", "copy"], src: str | None, dest: str | None, batch: object
-) -> list[TwoPathOperation] | ResultError:
-    """Turn single or batch move/copy inputs into :class:`TwoPathOperation` rows, or an ``invalid`` refusal."""
-    if batch is not None:
-        if isinstance(batch, (str, bytes)) or not isinstance(batch, Iterable):
-            detail = f"{op} batch must be an iterable of (src, dest) pairs, got {type(batch).__name__}"
-            return classified(ErrorKind.invalid, detail=detail)
-        raw = list(batch)
-    else:
-        assert src is not None and dest is not None
-        raw = [TwoPathOperation(src=src, dest=dest)]
-    operations: list[TwoPathOperation] = []
-    for item in raw:
-        if isinstance(item, TwoPathOperation):
-            operations.append(item)
-        elif (
-            isinstance(item, (tuple, list)) and len(item) == 2 and isinstance(item[0], str) and isinstance(item[1], str)
-        ):
-            operations.append(TwoPathOperation(src=item[0], dest=item[1]))
-        else:
-            detail = f"{op} pair must be (src, dest) of two strings: {item!r}"
-            return classified(ErrorKind.invalid, detail=detail)
-    return operations
 
 
 def routed_pair_vids(

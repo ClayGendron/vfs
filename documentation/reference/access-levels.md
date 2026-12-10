@@ -28,6 +28,7 @@ The table shows each call on a file that someone else created. "Yes" means the c
 | `grants` | Not found | Not found | Yes | Yes | Yes | Yes |
 | `write` to a new path, `mkdir` | Permission denied | Permission denied | Permission denied | Yes | Yes | Yes |
 | `copy` to a new path | Not found | Permission denied | Permission denied | Yes | Yes | Yes |
+| `copy` with `replace=True` over the file | Not found | Permission denied | Permission denied | Permission denied | Yes | Yes |
 | `write` over the file | Permission denied | Permission denied | Permission denied | Permission denied | Yes | Yes |
 | `write` with `append=True` | Permission denied | Permission denied | Permission denied | Yes | Yes | Yes |
 | `write` with `if_absent=True` | Permission denied | Permission denied | Permission denied | Already exists | Already exists | Already exists |
