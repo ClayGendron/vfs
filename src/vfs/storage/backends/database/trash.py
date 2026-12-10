@@ -65,7 +65,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol, cast
 
 from sqlalchemy import bindparam, case, delete, false, func, literal, select, true, update
 from sqlalchemy.exc import IntegrityError
@@ -382,6 +382,103 @@ class _RestoreLadder:
                 self._restored[mapped] = member["entry_id"]
 
 
+class _Permit(Protocol):
+    """The caller's say on one restore target, asked before the ladder's refusal is worded.
+
+    It is given the target, its destination, the row the caller is
+    shown there (or ``None``) and the ladder's verdict (or ``None``);
+    an answer other than ``None`` refuses the target in its own words.
+    """
+
+    async def __call__(
+        self,
+        session: AsyncSession,
+        target: Path,
+        dest: Path,
+        shown: Mapping[Any, Any] | None,
+        verdict: ResultError | None,
+        /,
+    ) -> ResultError | None: ...
+
+
+class _Restore(NamedTuple):
+    """The fixed terms of one restore call, read by each of its phases; *owner* is the caller where rows have one."""
+
+    session: AsyncSession
+    tables: VFSTables
+    profile: DialectProfile
+    parameter_budget: int
+    membership_budget: int
+    authority: Authority | None
+    owner: str | None
+    mint: VidMint
+
+
+class _Reached(NamedTuple):
+    """What a restore reads before it judges, keyed by target or by path.
+
+    *stored* is the path each target's row lies at and *dest_of* the
+    path it comes back at. *live* are the live rows on those paths and
+    their ancestors, *gone* the newest deleted row at each stored path
+    and its ancestors, *reached* those of them the caller reaches, and
+    *reached_own* the rows it reaches as their owner.
+    """
+
+    stored: dict[Path, Path]
+    dest_of: dict[Path, Path]
+    live: dict[str, RowMapping]
+    gone: dict[str, RowMapping]
+    reached: dict[str, RowMapping]
+    reached_own: dict[str, RowMapping]
+
+    def row(self, target: Path) -> RowMapping | None:
+        """The deleted row the caller reaches for *target*; one reached as its owner serves its own path alone."""
+        at = self.stored[target]
+        return self.reached.get(str(at)) or (self.reached_own.get(str(at)) if at == target else None)
+
+
+class _RestoreClaim(NamedTuple):
+    """One target the ladder passed: its deleted row, where it comes back, and the live parent it comes back under."""
+
+    target: Path
+    row: RowMapping
+    dest: Path
+    parent_id: str
+
+
+class _Judged(NamedTuple):
+    """What judging a restore batch in request order leaves.
+
+    *claims* are the targets that passed, *mint_ids* the fresh id of
+    each missing ancestor they need and *mint_targets* the destination
+    that first needed it. *errors* are the refusals, and
+    *ladder_answers* the places in it of the ladder's own.
+    """
+
+    claims: list[_RestoreClaim]
+    mint_ids: dict[Path, str]
+    mint_targets: dict[Path, Path]
+    errors: list[ResultError]
+    ladder_answers: set[int]
+
+
+class _MovedRestore(NamedTuple):
+    """The one entry a call restores at another path: its row, where it lands, and the rewrite of its delete set."""
+
+    row: RowMapping
+    dest: Path
+    parent_id: str
+    postures: PostureRows
+    descendants: list[tuple[str, str, str]]
+
+
+class _RestorePlan(NamedTuple):
+    """What a judged batch will write beyond its claims: each minted ancestor's label, and its moved entry, if any."""
+
+    ancestor_labels: dict[str, int]
+    moved: _MovedRestore | None
+
+
 async def restore_rows(
     session: AsyncSession,
     tables: VFSTables,
@@ -394,10 +491,7 @@ async def restore_rows(
     parents: bool = False,
     authority: Authority | None,
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
-    permit: Callable[
-        [AsyncSession, Path, Path, Mapping[Any, Any] | None, ResultError | None], Awaitable[ResultError | None]
-    ]
-    | None = None,
+    permit: _Permit | None = None,
     reach: Admits | None = None,
     hint: Callable[[AsyncSession, Sequence[ResultError]], Awaitable[list[ResultError]]],
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
@@ -412,166 +506,29 @@ async def restore_rows(
     deleted entry (and its delete-set descendants when a directory) is
     restored at *to* with its labels, ``vfs_segments`` postings, and fs
     edge updated synchronously.
+
+    The call runs in phases: read what the ladder judges against, judge
+    every target, plan what the claims will write, and only then write.
     """
-    entry = tables.entry
-    required = if_vids or {}
     owner = None if authority is None or authority.is_system else authority.owner_subject
+    call = _Restore(session, tables, profile, parameter_budget, membership_budget, authority, owner, mint)
     await serialize(session, tables.lock)
     if gate is not None and (refusals := await gate(session)):
         return refused("restore", *refusals)
-    columns = snapshot_columns(entry, _TOMBSTONE_COLUMNS)
-    stored = {target: Path._brand(address_of(str(target)).stored) for target in targets}
-    dest_of = {target: (to if to is not None else stored[target]) for target in targets}
-    live_paths = targets_with_ancestors([*dest_of.values(), *stored.values()])
-    gone_paths = targets_with_ancestors(stored.values()) - {str(ROOT)}
-    live = await rows_by_path(session, entry, live_paths, columns, profile, membership_budget, side="live")
-    gone = await newest_deleted(session, entry, gone_paths, columns, profile, membership_budget)
-    reached = {path: row for path, row in gone.items() if reach is None or reach(row)}
-    # The second step serves a row's own path alone: a trash path names the newest, and no other row.
-    unreached = [str(target) for target in targets if stored[target] == target and str(target) in gone]
-    unreached = [path for path in unreached if path not in reached]
-    reached_own: dict[str, RowMapping] = {}
-    if reach is not None and owner is not None and unreached:
-        mine = await newest_deleted(session, entry, unreached, columns, profile, membership_budget, owner=owner)
-        reached_own = {path: row for path, row in mine.items() if reach(row)}
-    ladder = _RestoreLadder(live, gone, mint, judging(session, "read"), parents=parents)
-    pending: list[PendingRow] = []
-    claims: list[_RestoreClaim] = []
-    mint_ids: dict[Path, str] = {}
-    mint_targets: dict[Path, Path] = {}
-    errors: list[ResultError] = []
-    ladder_answers: set[int] = set()
-    for target in targets:
-        at = stored[target]
-        dest = dest_of[target]
-        row = reached.get(str(at)) or (reached_own.get(str(at)) if at == target else None)
-        verdict = ladder.verdict(target, at, dest, row)
-        if permit is not None:
-            shown = (
-                (row or gone.get(str(at))) if dest != at else (ladder.occupant(str(dest)) or row or gone.get(str(at)))
-            )
-            if (reworded := await permit(session, target, dest, shown, verdict)) is not None:
-                errors.append(reworded)
-                continue
-        if verdict is not None:
-            ladder_answers.add(len(errors))
-            errors.append(verdict)
-            continue
-        assert row is not None
-        # The mark adds nothing to a restore: the ladder already answers a live row.
-        if (key := required.get(target)) != ABSENT and (stale := required_refusal(mint, target, row, key)):
-            errors.append(stale)
-            continue
-        if parents:
-            missing = ladder.missing_ancestors(dest)
-            for ancestor in missing:
-                if ancestor not in mint_ids:
-                    mint_ids[ancestor] = str(ULID())
-                    mint_targets[ancestor] = dest
-            ladder.mint_ancestors(missing, mint_ids)
-        claims.append(_RestoreClaim(target, row, dest, ladder.parent_of(dest)))
-        ladder.restore(row, dest)
-        version = row["version"] + 1
-        pending.append(PendingRow(dest, "created", row["kind"], version, row["size_bytes"], row["entry_id"]))
-
-    create_rung = VERB_RUNGS["restore"].create
-    assert create_rung is not None
-    create_rights = judging(session, create_rung)
-    ancestor_labels: dict[str, int] = {}
-    if not errors and mint_ids:
-        ancestor_labels = await labels_for(session, tables, profile, membership_budget, [str(p) for p in mint_ids])
-        if create_rights is not None:
-            for ancestor in sorted(mint_ids, key=lambda p: (p.depth, p)):
-                level = ancestor_labels[str(ancestor)]
-                if not create_rights.reaches(str(ancestor), level):
-                    if authority is not None and authority.is_anonymous and level < LEVEL_RANK[create_rung]:
-                        errors.append(classified(ErrorKind.unauthenticated, ancestor))
-                    else:
-                        errors.append(denied(ancestor, target=mint_targets[ancestor]))
-                    break
-
-    moved_plan: _MovedRestore | None = None
+    reached = await _read_reached(call, targets, to, reach)
+    judged = await _judge_targets(call, reached, targets, permit, if_vids or {}, parents=parents)
+    errors = judged.errors
     if not errors:
-        moved_claims = [c for c in claims if str(c.dest) != c.row["path"]]
-        if moved_claims:
-            [moved_claim] = moved_claims
-            planned = await _plan_moved_restore(
-                session,
-                tables,
-                profile,
-                membership_budget,
-                moved_claim,
-                authority=authority,
-                create_rung=create_rung,
-                create_rights=create_rights,
-            )
-            if isinstance(planned, ResultError):
-                errors.append(planned)
-            else:
-                moved_plan = planned
-
-    if not errors:
-        directories = [str(c.dest) for c in claims if c.row["kind"] == "directory"]
-        if beneath := await live_beneath(session, entry, profile, parameter_budget, directories):
-            errors.append(already_exists(Path._brand(beneath)))
-    if errors:
-        # The ladder's own answers, which no permit reworded, carry the hint; one lookup for all of them.
-        answers = await hint(session, [errors[n] for n in sorted(ladder_answers)])
-        errors = [*errors]
-        for n, answer in zip(sorted(ladder_answers), answers, strict=True):
-            errors[n] = answer
-        return refused("restore", *errors)
-
-    # The claim window: ladder passed, rows not yet cleared — a rival
-    # create at the name here makes the claim break the name key.
-    await seam("restore:post-resolve")
-    now = datetime.now(UTC)
-    anchor_parents: list[str] = []
-    in_place = [c for c in claims if str(c.dest) == c.row["path"]]
-    try:
-        async with session.begin_nested():
-            if mint_ids:
-                anchor_parents = await _mint_missing_parents(
-                    session, tables, live, mint_ids, ancestor_labels, owner=owner, now=now
-                )
-            refusal: ResultError | None = None
-            if in_place:
-                refusal = await _restore_roots(
-                    session, entry, profile, parameter_budget, membership_budget, [c.row for c in in_place]
-                )
-                if refusal is None:
-                    root_dir_ids = [
-                        c.row["entry_id"]
-                        for c in in_place
-                        if c.row["kind"] == "directory" and c.row["trash_root_id"] == c.row["entry_id"]
-                    ]
-                    if root_dir_ids:
-                        await _restore_sets(session, entry, profile, membership_budget, root_dir_ids)
-                    member_dirs = [
-                        c.row
-                        for c in in_place
-                        if c.row["kind"] == "directory" and c.row["trash_root_id"] != c.row["entry_id"]
-                    ]
-                    if member_dirs:
-                        await _restore_member_subtrees(session, entry, profile, membership_budget, member_dirs)
-            if refusal is None and moved_plan is not None:
-                refusal = await _restore_moved_entry(session, entry, profile, moved_plan, now=now)
-    except IntegrityError as exc:
-        raise StaleSnapshot("a rival write took the name before this restore's claim") from exc
-    if refusal is not None:
-        return refused("restore", refusal)
-    if moved_plan is not None:
-        await rehome_fs_rows(session, tables.edges, profile, [(moved_plan.parent_id, moved_plan.row["entry_id"])])
-        moves = [(moved_plan.row["entry_id"], moved_plan.row["path"], str(moved_plan.dest)), *moved_plan.descendants]
-        await move_postings(session, tables.segments, profile, membership_budget, moves)
-    repointed = [(c.row["entry_id"], c.parent_id) for c in in_place if c.row["parent_id"] != c.parent_id]
-    if repointed:
-        await _repoint_roots(session, tables, profile, membership_budget, repointed)
-    existing_parents = [c.parent_id for c in claims if str(c.dest.parent_dir) in live]
-    await bump_many(session, entry, profile, membership_budget, [*anchor_parents, *existing_parents])
-    finals = await final_rows(session, entry, profile, membership_budget, [str(p.path) for p in pending])
-    rows = [observe_final(p, finals.get(str(p.path)), mint) for p in pending]
-    return Rows[Change](ops=("restore",), rows=rows)
+        plan = await _plan_restore(call, judged)
+        if isinstance(plan, _RestorePlan):
+            return await _apply_restore(call, reached.live, judged, plan)
+        errors.append(plan)
+    # The ladder's own answers, which no permit reworded, carry the hint; one lookup for all of them.
+    answers = await hint(session, [errors[n] for n in sorted(judged.ladder_answers)])
+    errors = [*errors]
+    for n, answer in zip(sorted(judged.ladder_answers), answers, strict=True):
+        errors[n] = answer
+    return refused("restore", *errors)
 
 
 # ---------------------------------------------------------------------------
@@ -723,35 +680,142 @@ async def posture_below_open(session: AsyncSession, tables: VFSTables) -> bool:
 # ---------------------------------------------------------------------------
 
 
-class _RestoreClaim(NamedTuple):
-    target: Path
-    row: RowMapping
-    dest: Path
-    parent_id: str
+async def _read_reached(call: _Restore, targets: list[Path], to: Path | None, reach: Admits | None) -> _Reached:
+    """Read what the ladder judges *targets* against: two bounded fetches, and a third for the caller's own rows."""
+    session, entry, profile, membership_budget = call.session, call.tables.entry, call.profile, call.membership_budget
+    columns = snapshot_columns(entry, _TOMBSTONE_COLUMNS)
+    stored = {target: Path._brand(address_of(str(target)).stored) for target in targets}
+    dest_of = {target: (to if to is not None else stored[target]) for target in targets}
+    live_paths = targets_with_ancestors([*dest_of.values(), *stored.values()])
+    gone_paths = targets_with_ancestors(stored.values()) - {str(ROOT)}
+    live = await rows_by_path(session, entry, live_paths, columns, profile, membership_budget, side="live")
+    gone = await newest_deleted(session, entry, gone_paths, columns, profile, membership_budget)
+    reached = {path: row for path, row in gone.items() if reach is None or reach(row)}
+    # The second step serves a row's own path alone: a trash path names the newest, and no other row.
+    unreached = [str(target) for target in targets if stored[target] == target and str(target) in gone]
+    unreached = [path for path in unreached if path not in reached]
+    reached_own: dict[str, RowMapping] = {}
+    if reach is not None and call.owner is not None and unreached:
+        mine = await newest_deleted(session, entry, unreached, columns, profile, membership_budget, owner=call.owner)
+        reached_own = {path: row for path, row in mine.items() if reach(row)}
+    return _Reached(stored, dest_of, live, gone, reached, reached_own)
 
 
-class _MovedRestore(NamedTuple):
-    row: RowMapping
-    dest: Path
-    parent_id: str
-    postures: PostureRows
-    descendants: list[tuple[str, str, str]]
+async def _judge_targets(
+    call: _Restore,
+    reached: _Reached,
+    targets: list[Path],
+    permit: _Permit | None,
+    required: Mapping[Path, VidOrAbsent],
+    *,
+    parents: bool,
+) -> _Judged:
+    """Judge every target down the restore ladder in request order, each seeing what earlier ones restored.
+
+    The caller's permit sees a target before its refusal is worded, the
+    ladder's verdict comes next, and the target's condition last. A
+    target that passes claims its row and, with *parents*, a fresh id
+    for each ancestor its destination lacks.
+    """
+    session, mint, gone = call.session, call.mint, reached.gone
+    ladder = _RestoreLadder(reached.live, gone, mint, judging(session, "read"), parents=parents)
+    claims: list[_RestoreClaim] = []
+    mint_ids: dict[Path, str] = {}
+    mint_targets: dict[Path, Path] = {}
+    errors: list[ResultError] = []
+    ladder_answers: set[int] = set()
+    for target in targets:
+        at = reached.stored[target]
+        dest = reached.dest_of[target]
+        row = reached.row(target)
+        verdict = ladder.verdict(target, at, dest, row)
+        if permit is not None:
+            shown = (
+                (row or gone.get(str(at))) if dest != at else (ladder.occupant(str(dest)) or row or gone.get(str(at)))
+            )
+            if (reworded := await permit(session, target, dest, shown, verdict)) is not None:
+                errors.append(reworded)
+                continue
+        if verdict is not None:
+            ladder_answers.add(len(errors))
+            errors.append(verdict)
+            continue
+        assert row is not None
+        # The mark adds nothing to a restore: the ladder already answers a live row.
+        if (key := required.get(target)) != ABSENT and (stale := required_refusal(mint, target, row, key)):
+            errors.append(stale)
+            continue
+        if parents:
+            missing = ladder.missing_ancestors(dest)
+            for ancestor in missing:
+                if ancestor not in mint_ids:
+                    mint_ids[ancestor] = str(ULID())
+                    mint_targets[ancestor] = dest
+            ladder.mint_ancestors(missing, mint_ids)
+        claims.append(_RestoreClaim(target, row, dest, ladder.parent_of(dest)))
+        ladder.restore(row, dest)
+    return _Judged(claims, mint_ids, mint_targets, errors, ladder_answers)
+
+
+async def _plan_restore(call: _Restore, judged: _Judged) -> _RestorePlan | ResultError:
+    """Plan what an error-free batch's claims will write, or the first refusal the plan meets.
+
+    Three checks, in order: each ancestor the batch mints, by the label
+    it will carry; the one entry restored at another path, with all it
+    carries there; and that no live row lies beneath a directory about
+    to come back.
+    """
+    session, tables, profile, membership_budget = call.session, call.tables, call.profile, call.membership_budget
+    create_rung = VERB_RUNGS["restore"].create
+    assert create_rung is not None
+    create_rights = judging(session, create_rung)
+    ancestor_labels: dict[str, int] = {}
+    if judged.mint_ids:
+        minted = [str(p) for p in judged.mint_ids]
+        ancestor_labels = await labels_for(session, tables, profile, membership_budget, minted)
+        barred = _barred_ancestor(call.authority, judged.mint_targets, ancestor_labels, create_rung, create_rights)
+        if barred is not None:
+            return barred
+    moved: _MovedRestore | None = None
+    moved_claims = [c for c in judged.claims if str(c.dest) != c.row["path"]]
+    if moved_claims:
+        [moved_claim] = moved_claims
+        planned = await _plan_moved_restore(call, moved_claim, create_rung, create_rights)
+        if isinstance(planned, ResultError):
+            return planned
+        moved = planned
+    directories = [str(c.dest) for c in judged.claims if c.row["kind"] == "directory"]
+    if beneath := await live_beneath(session, tables.entry, profile, call.parameter_budget, directories):
+        return already_exists(Path._brand(beneath))
+    return _RestorePlan(ancestor_labels, moved)
+
+
+def _barred_ancestor(
+    authority: Authority | None,
+    mint_targets: Mapping[Path, Path],
+    labels: Mapping[str, int],
+    create_rung: Rung,
+    create_rights: Rights | None,
+) -> ResultError | None:
+    """The refusal at the shallowest ancestor a restore would mint where its caller may not create, or ``None``."""
+    if create_rights is None:
+        return None
+    for ancestor in sorted(mint_targets, key=lambda p: (p.depth, p)):
+        level = labels[str(ancestor)]
+        if not create_rights.reaches(str(ancestor), level):
+            if authority is not None and authority.is_anonymous and level < LEVEL_RANK[create_rung]:
+                return classified(ErrorKind.unauthenticated, ancestor)
+            return denied(ancestor, target=mint_targets[ancestor])
+    return None
 
 
 async def _plan_moved_restore(
-    session: AsyncSession,
-    tables: VFSTables,
-    profile: DialectProfile,
-    membership_budget: int,
-    moved: _RestoreClaim,
-    *,
-    authority: Authority | None,
-    create_rung: Rung,
-    create_rights: Rights | None,
+    call: _Restore, moved: _RestoreClaim, create_rung: Rung, create_rights: Rights | None
 ) -> _MovedRestore | ResultError:
     """Resolve destination postures, descendant path rewrites, byte budget, and create rights for a moved restore."""
+    session, tables, profile, authority = call.session, call.tables, call.profile, call.authority
     entry = tables.entry
-    postures = await destination_postures(session, tables, profile, membership_budget, str(moved.dest))
+    postures = await destination_postures(session, tables, profile, call.membership_budget, str(moved.dest))
     descendants: list[tuple[str, str, str]] = []
     if moved.row["kind"] == "directory":
         desc_rows = (
@@ -778,6 +842,92 @@ async def _plan_moved_restore(
         unauth = unauthenticated_at(authority, postures, blocked, create_rung) if authority is not None else None
         return unauth or denied(Path._brand(blocked), target=moved.dest)
     return _MovedRestore(moved.row, moved.dest, moved.parent_id, postures, descendants)
+
+
+async def _apply_restore(
+    call: _Restore, live: Mapping[str, RowMapping], judged: _Judged, plan: _RestorePlan
+) -> Rows[Change]:
+    """Write a planned batch inside its claim window, and answer each restored row as it stands afterwards."""
+    session, entry, profile, membership_budget = call.session, call.tables.entry, call.profile, call.membership_budget
+    # The claim window: ladder passed, rows not yet cleared — a rival
+    # create at the name here makes the claim break the name key.
+    await seam("restore:post-resolve")
+    now = datetime.now(UTC)
+    anchor_parents = await _claim_restores(call, live, judged, plan, now)
+    if isinstance(anchor_parents, ResultError):
+        return refused("restore", anchor_parents)
+    await _rewire_restored(call, live, judged.claims, plan.moved, anchor_parents)
+    pending = [
+        PendingRow(c.dest, "created", c.row["kind"], c.row["version"] + 1, c.row["size_bytes"], c.row["entry_id"])
+        for c in judged.claims
+    ]
+    finals = await final_rows(session, entry, profile, membership_budget, [str(p.path) for p in pending])
+    rows = [observe_final(p, finals.get(str(p.path)), call.mint) for p in pending]
+    return Rows[Change](ops=("restore",), rows=rows)
+
+
+async def _claim_restores(
+    call: _Restore, live: Mapping[str, RowMapping], judged: _Judged, plan: _RestorePlan, now: datetime
+) -> list[str] | ResultError:
+    """Mint the missing parents and clear every claimed tombstone inside one savepoint.
+
+    Answers the ids of the live parents the minted ancestors hang from,
+    or the refusal of a guard that missed. A name key broken inside the
+    savepoint is a rival's create at the name, and redrives.
+    """
+    session, tables, profile = call.session, call.tables, call.profile
+    anchor_parents: list[str] = []
+    in_place = [c.row for c in judged.claims if str(c.dest) == c.row["path"]]
+    try:
+        async with session.begin_nested():
+            if judged.mint_ids:
+                anchor_parents = await _mint_missing_parents(
+                    session, tables, live, judged.mint_ids, plan.ancestor_labels, owner=call.owner, now=now
+                )
+            refusal = await _restore_in_place(call, in_place)
+            if refusal is None and plan.moved is not None:
+                refusal = await _restore_moved_entry(session, tables.entry, profile, plan.moved, now=now)
+    except IntegrityError as exc:
+        raise StaleSnapshot("a rival write took the name before this restore's claim") from exc
+    return anchor_parents if refusal is None else refusal
+
+
+async def _restore_in_place(call: _Restore, rows: Sequence[RowMapping]) -> ResultError | None:
+    """Clear the tombstone of each row restored at its own path, then of the delete set beneath each directory."""
+    if not rows:
+        return None
+    session, entry, profile, membership_budget = call.session, call.tables.entry, call.profile, call.membership_budget
+    refusal = await _restore_roots(session, entry, profile, call.parameter_budget, membership_budget, rows)
+    if refusal is None:
+        directories = [row for row in rows if row["kind"] == "directory"]
+        root_dir_ids = [row["entry_id"] for row in directories if row["trash_root_id"] == row["entry_id"]]
+        if root_dir_ids:
+            await _restore_sets(session, entry, profile, membership_budget, root_dir_ids)
+        member_dirs = [row for row in directories if row["trash_root_id"] != row["entry_id"]]
+        if member_dirs:
+            await _restore_member_subtrees(session, entry, profile, membership_budget, member_dirs)
+    return refusal
+
+
+async def _rewire_restored(
+    call: _Restore,
+    live: Mapping[str, RowMapping],
+    claims: Sequence[_RestoreClaim],
+    moved: _MovedRestore | None,
+    anchor_parents: Sequence[str],
+) -> None:
+    """Settle what the cleared rows hang from: the moved entry's edge and postings, new parents, and the bumps."""
+    session, tables, profile, membership_budget = call.session, call.tables, call.profile, call.membership_budget
+    if moved is not None:
+        await rehome_fs_rows(session, tables.edges, profile, [(moved.parent_id, moved.row["entry_id"])])
+        moves = [(moved.row["entry_id"], moved.row["path"], str(moved.dest)), *moved.descendants]
+        await move_postings(session, tables.segments, profile, membership_budget, moves)
+    in_place = [c for c in claims if str(c.dest) == c.row["path"]]
+    repointed = [(c.row["entry_id"], c.parent_id) for c in in_place if c.row["parent_id"] != c.parent_id]
+    if repointed:
+        await _repoint_roots(session, tables, profile, membership_budget, repointed)
+    existing_parents = [c.parent_id for c in claims if str(c.dest.parent_dir) in live]
+    await bump_many(session, tables.entry, profile, membership_budget, [*anchor_parents, *existing_parents])
 
 
 async def _live_child_counts(
