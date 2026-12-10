@@ -1,5 +1,7 @@
 # Shell wire messages decode exactly or not at all
 
+Status on 2026-12-09: not built. Landing 3 of the 0.1.0 shell built the [runtime termination spec](../2026-11-22-shell-runtime-termination/spec.md) without it, since the deadline, the fatal latch and the fork-safe runtime need no change to the wire. Every decision below is still open to build.
+
 Draft implementation contract from the November 22, 2026 review of `cbda2721`. Verified against `dev` at `5a823ea` and amended on 2026-11-22 (`agents/2026-11-22-shell-review/reviews/verification.md`): the shell is no platform for third-party hosts, and the module and its host ship together in one wheel, so the draft's feature negotiation, legacy pairs, restart rules for a reused instance and the `bounded-io-v1`, `timer-v1` and `writer-v1` operations are withdrawn. What remains is the decoder's exactness, which the binary carrier of `agents/2026-11-21-the-shell-crosses-its-boundary-in-binary/` must keep too.
 
 ## The outcome wanted

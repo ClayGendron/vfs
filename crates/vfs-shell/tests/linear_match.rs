@@ -202,6 +202,12 @@ fn the_four_constructs_answer_as_the_manual_says() {
         ),
         ("x=abcabc; echo ${x//b*/-} ${x//?/.}", "a- ......\n"),
         ("x=abc; echo \"${x//x*/-}\" \"${x/#/-}\"", "abc -abc\n"),
+        // `nocasematch` folds case for the four `/` forms only, never for `#` or `%`.
+        (
+            "shopt -s nocasematch; x=ABC; echo ${x#a} ${x%c} ${x/b/-} ${x//[b]/-} ${x/#a/-} \
+             ${x/%c/-} ${x##a*} ${x%%b*}",
+            "ABC ABC A-C A-C -BC AB- ABC ABC\n",
+        ),
     ];
     for (source, expected) in cases {
         assert_eq!(line(source), expected, "{source}");

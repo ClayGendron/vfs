@@ -3,7 +3,7 @@
 //! `which`. None asks its host anything but the files it is named. `which`
 //! finds no file for a builtin of the shell, since none is at a path.
 //!
-//! Options are read as getopt reads them, a long option by any unique prefix.
+//! Options are read by the library's one getopt, a long option by any unique prefix.
 //! An option GNU's program does not know prints GNU's message and a `Try`
 //! line; one it knows and this library does not serve prints `option '-X' is
 //! not supported`. Both exit with GNU's usage status: 1, but 2 for `printenv`
@@ -13,182 +13,16 @@
 //! host's slice at each flush, so a long run is bounded by the line's budgets
 //! and its slice, never held in one string.
 
-use crate::machine::{Flow, io};
+use crate::machine::Flow;
 
-use super::{Prog, describe};
+use super::{OptKey, Parsed, Prog, describe, usage};
 
 /// The status of a misuse for most of these programs.
 const USAGE: i32 = 1;
-/// The status `printenv` and `which` exit with on a misuse.
-const USAGE_TWO: i32 = 2;
-/// The status `env` exits with when it cannot do what it was asked.
-const ENV_FAILED: i32 = 125;
 /// Bytes a program gathers before it writes and returns to the slice.
 pub const CHUNK: usize = 4096;
 /// The widest `nl -w` GNU takes: C's `INT_MAX`.
 const WIDEST: u64 = 2_147_483_647;
-
-// ---------------------------------------------------------------------------
-// Options
-// ---------------------------------------------------------------------------
-
-/// A long option: its name, the short letter it stands for (none when this library does not
-/// serve it), and whether it takes a value. Listed in GNU's order, which its messages follow.
-struct Long {
-    name: &'static str,
-    letter: Option<char>,
-    takes: bool,
-}
-
-const fn long(name: &'static str, letter: char, takes: bool) -> Long {
-    Long {
-        name,
-        letter: Some(letter),
-        takes,
-    }
-}
-
-const fn unserved(name: &'static str) -> Long {
-    Long {
-        name,
-        letter: None,
-        takes: false,
-    }
-}
-
-/// What a program takes: short flags, short options with a value, long names, the short forms
-/// GNU's program knows that this one does not serve, and the status of a misuse.
-struct Forms {
-    flags: &'static str,
-    valued: &'static str,
-    long: &'static [Long],
-    unserved: &'static str,
-    /// `seq` reads `-1` as a number, not an option.
-    numbers: bool,
-    status: i32,
-}
-
-enum Misuse {
-    Invalid(char),
-    /// A message GNU follows with its `Try` line.
-    Usage(String),
-    Unserved(String),
-}
-
-type Parsed = (Vec<(char, String)>, Vec<String>);
-
-fn getopt(args: &[String], forms: &Forms) -> Result<Parsed, Misuse> {
-    let mut options = Vec::new();
-    let mut operands = Vec::new();
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        if arg == "--" {
-            operands.extend(rest.by_ref().cloned());
-            break;
-        }
-        if let Some(text) = arg.strip_prefix("--") {
-            let (name, inline) = match text.split_once('=') {
-                Some((name, value)) => (name, Some(value.to_owned())),
-                None => (text, None),
-            };
-            let option = resolve(arg, name, forms.long)?;
-            let Some(letter) = option.letter else {
-                return Err(Misuse::Unserved(format!("--{}", option.name)));
-            };
-            let value = match (option.takes, inline) {
-                (false, None) => String::new(),
-                (false, Some(_)) => {
-                    return Err(Misuse::Usage(format!(
-                        "option '--{}' doesn't allow an argument",
-                        option.name
-                    )));
-                }
-                (true, Some(value)) => value,
-                (true, None) => rest.next().cloned().ok_or_else(|| {
-                    Misuse::Usage(format!("option '--{}' requires an argument", option.name))
-                })?,
-            };
-            options.push((letter, value));
-            continue;
-        }
-        let numeric = forms.numbers
-            && arg
-                .chars()
-                .nth(1)
-                .is_some_and(|c| c.is_ascii_digit() || c == '.');
-        let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty() && !numeric) else {
-            operands.push(arg.clone());
-            continue;
-        };
-        for (at, letter) in cluster.char_indices() {
-            if forms.unserved.contains(letter) {
-                return Err(Misuse::Unserved(format!("-{letter}")));
-            }
-            if forms.valued.contains(letter) {
-                let attached = cluster.get(at.saturating_add(letter.len_utf8())..);
-                let value = match attached.filter(|text| !text.is_empty()) {
-                    Some(text) => text.to_owned(),
-                    None => rest.next().cloned().ok_or_else(|| {
-                        Misuse::Usage(format!("option requires an argument -- '{letter}'"))
-                    })?,
-                };
-                options.push((letter, value));
-                break;
-            }
-            if !forms.flags.contains(letter) {
-                return Err(Misuse::Invalid(letter));
-            }
-            options.push((letter, String::new()));
-        }
-    }
-    Ok((options, operands))
-}
-
-/// The long option `name` names exactly or by a unique prefix, as getopt_long resolves it.
-fn resolve<'f>(arg: &str, name: &str, table: &'f [Long]) -> Result<&'f Long, Misuse> {
-    if let Some(exact) = table.iter().find(|option| option.name == name) {
-        return Ok(exact);
-    }
-    let candidates: Vec<&Long> = table
-        .iter()
-        .filter(|option| option.name.starts_with(name))
-        .collect();
-    match candidates.as_slice() {
-        [one] => Ok(one),
-        [] => Err(Misuse::Usage(format!("unrecognized option '{arg}'"))),
-        many => {
-            let names: Vec<String> = many.iter().map(|o| format!("'--{}'", o.name)).collect();
-            Err(Misuse::Usage(format!(
-                "option '{arg}' is ambiguous; possibilities: {}",
-                names.join(" ")
-            )))
-        }
-    }
-}
-
-/// Print a misuse as GNU's program prints it, and its status.
-async fn misuse(prog: &mut Prog<'_>, forms: &Forms, misuse: Misuse) -> Result<i32, Flow> {
-    match misuse {
-        Misuse::Invalid(letter) => {
-            let message = format!("invalid option -- '{letter}'");
-            usage(prog, &message, forms.status).await
-        }
-        Misuse::Usage(message) => usage(prog, &message, forms.status).await,
-        Misuse::Unserved(form) => {
-            prog.err(&format!("option '{form}' is not supported"))
-                .await?;
-            Ok(forms.status)
-        }
-    }
-}
-
-/// `name: message`, then GNU's pointer to `--help`, and `status`.
-async fn usage(prog: &mut Prog<'_>, message: &str, status: i32) -> Result<i32, Flow> {
-    prog.err(message).await?;
-    let hint = format!("Try '{} --help' for more information.\n", prog.name);
-    prog.sh.error_text(&hint).await?;
-    Ok(status)
-}
 
 // ---------------------------------------------------------------------------
 // Output
@@ -234,7 +68,7 @@ impl Sink {
     async fn flush(&mut self, prog: &mut Prog<'_>) -> Result<(), Flow> {
         prog.out(&self.buffer).await?;
         self.buffer.clear();
-        io::checkpoint(&prog.sh.hub).await?;
+        prog.checkpoint().await?;
         Ok(())
     }
 }
@@ -243,40 +77,21 @@ impl Sink {
 // basename and dirname
 // ---------------------------------------------------------------------------
 
-const BASENAME: Forms = Forms {
-    flags: "az",
-    valued: "s",
-    long: &[
-        long("multiple", 'a', false),
-        long("suffix", 's', true),
-        long("zero", 'z', false),
-        unserved("help"),
-        unserved("version"),
-    ],
-    unserved: "",
-    numbers: false,
-    status: USAGE,
-};
-
-pub async fn basename(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, operands) = match getopt(args, &BASENAME) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &BASENAME, error).await,
-    };
+pub async fn basename(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut multiple = false;
     let mut suffix = String::new();
     let mut end = '\n';
-    for (letter, value) in options {
-        match letter {
-            'a' => multiple = true,
-            's' => {
+    for (key, value) in parsed.options {
+        match key {
+            OptKey::Short('a') => multiple = true,
+            OptKey::Short('s') => {
                 multiple = true;
-                suffix = value;
+                suffix = value.unwrap_or_default();
             }
             _ => end = '\0',
         }
     }
-    let names: Vec<&String> = match operands.as_slice() {
+    let names: Vec<&String> = match parsed.operands.as_slice() {
         [] => return usage(prog, "missing operand", USAGE).await,
         [name, given] if !multiple => {
             suffix = given.clone();
@@ -312,30 +127,17 @@ pub fn base_of(name: &str, suffix: &str) -> String {
     }
 }
 
-const DIRNAME: Forms = Forms {
-    flags: "z",
-    valued: "",
-    long: &[
-        long("zero", 'z', false),
-        unserved("help"),
-        unserved("version"),
-    ],
-    unserved: "",
-    numbers: false,
-    status: USAGE,
-};
-
-pub async fn dirname(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, operands) = match getopt(args, &DIRNAME) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &DIRNAME, error).await,
-    };
-    if operands.is_empty() {
+pub async fn dirname(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    if parsed.operands.is_empty() {
         return usage(prog, "missing operand", USAGE).await;
     }
-    let end = if options.is_empty() { '\n' } else { '\0' };
+    let end = if parsed.options.is_empty() {
+        '\n'
+    } else {
+        '\0'
+    };
     let mut out = String::new();
-    for name in &operands {
+    for name in &parsed.operands {
         out.push_str(dir_of(name));
         out.push(end);
     }
@@ -360,35 +162,17 @@ pub fn dir_of(name: &str) -> &str {
 // seq
 // ---------------------------------------------------------------------------
 
-const SEQ: Forms = Forms {
-    flags: "w",
-    valued: "s",
-    long: &[
-        unserved("format"),
-        long("separator", 's', true),
-        long("equal-width", 'w', false),
-        unserved("help"),
-        unserved("version"),
-    ],
-    unserved: "f",
-    numbers: true,
-    status: USAGE,
-};
-
-pub async fn seq(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, operands) = match getopt(args, &SEQ) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &SEQ, error).await,
-    };
+pub async fn seq(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mut separator = "\n".to_owned();
     let mut equal = false;
-    for (letter, value) in options {
-        if letter == 's' {
-            separator = value;
+    for (key, value) in parsed.options {
+        if key == OptKey::Short('s') {
+            separator = value.unwrap_or_default();
         } else {
             equal = true;
         }
     }
+    let operands = parsed.operands;
     let mut numbers = Vec::new();
     for operand in &operands {
         let text = operand.trim_start();
@@ -478,29 +262,6 @@ fn padded(value: i128, width: usize) -> String {
 // nl
 // ---------------------------------------------------------------------------
 
-const NL: Forms = Forms {
-    flags: "p",
-    valued: "bhfnwsvi",
-    long: &[
-        long("body-numbering", 'b', true),
-        long("header-numbering", 'h', true),
-        long("footer-numbering", 'f', true),
-        long("starting-line-number", 'v', true),
-        long("line-increment", 'i', true),
-        long("no-renumber", 'p', false),
-        unserved("join-blank-lines"),
-        long("number-separator", 's', true),
-        long("number-width", 'w', true),
-        long("number-format", 'n', true),
-        unserved("section-delimiter"),
-        unserved("help"),
-        unserved("version"),
-    ],
-    unserved: "dl",
-    numbers: false,
-    status: USAGE,
-};
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Style {
     All,
@@ -534,12 +295,8 @@ struct Place {
     overflow: bool,
 }
 
-pub async fn nl(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let (options, mut operands) = match getopt(args, &NL) {
-        Ok(parsed) => parsed,
-        Err(error) => return misuse(prog, &NL, error).await,
-    };
-    let numbering = match numbering(options) {
+pub async fn nl(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    let numbering = match numbering(parsed.options) {
         Ok(numbering) => numbering,
         Err((message, hint)) if hint => return usage(prog, &message, USAGE).await,
         Err((message, _)) => {
@@ -547,6 +304,7 @@ pub async fn nl(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
             return Ok(USAGE);
         }
     };
+    let mut operands = parsed.operands;
     if operands.is_empty() {
         operands.push("-".to_owned());
     }
@@ -654,7 +412,7 @@ async fn number_line(
 
 /// `nl`'s options read into how it numbers, or the message it refuses one with and whether
 /// GNU follows that message with its `Try` line.
-fn numbering(options: Vec<(char, String)>) -> Result<Numbering, (String, bool)> {
+fn numbering(options: Vec<(OptKey, Option<String>)>) -> Result<Numbering, (String, bool)> {
     let mut numbering = Numbering {
         styles: [Style::None, Style::NonEmpty, Style::None],
         format: Format::Right,
@@ -664,7 +422,11 @@ fn numbering(options: Vec<(char, String)>) -> Result<Numbering, (String, bool)> 
         increment: 1,
         renumber: true,
     };
-    for (letter, value) in options {
+    for (key, value) in options {
+        let value = value.unwrap_or_default();
+        let OptKey::Short(letter) = key else {
+            continue;
+        };
         let section = match letter {
             'h' => 0,
             'b' => 1,
@@ -754,25 +516,12 @@ fn width(value: &str) -> Result<u64, (String, bool)> {
 // printenv, env and which
 // ---------------------------------------------------------------------------
 
-const PRINTENV: Forms = Forms {
-    flags: "",
-    valued: "",
-    long: &[unserved("null"), unserved("help"), unserved("version")],
-    unserved: "0",
-    numbers: false,
-    status: USAGE_TWO,
-};
-
-pub async fn printenv(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let names = match getopt(args, &PRINTENV) {
-        Ok((_, names)) => names,
-        Err(error) => return misuse(prog, &PRINTENV, error).await,
-    };
-    print_exported(prog, &names).await
+pub async fn printenv(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
+    print_exported(prog, &parsed.operands).await
 }
 
-async fn print_exported(prog: &mut Prog<'_>, names: &[String]) -> Result<i32, Flow> {
-    let exported = prog.sh.exported();
+pub(super) async fn print_exported(prog: &mut Prog<'_>, names: &[String]) -> Result<i32, Flow> {
+    let exported = prog.exported();
     let mut out = String::new();
     let mut status = 0;
     if names.is_empty() {
@@ -793,53 +542,12 @@ async fn print_exported(prog: &mut Prog<'_>, names: &[String]) -> Result<i32, Fl
     Ok(status)
 }
 
-const ENV: Forms = Forms {
-    flags: "",
-    valued: "",
-    long: &[
-        unserved("ignore-environment"),
-        unserved("null"),
-        unserved("unset"),
-        unserved("chdir"),
-        unserved("split-string"),
-        unserved("debug"),
-        unserved("help"),
-        unserved("version"),
-    ],
-    unserved: "i0uCSv",
-    numbers: false,
-    status: ENV_FAILED,
-};
-
-pub async fn env(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    match getopt(args, &ENV) {
-        Ok((_, operands)) if operands.is_empty() => print_exported(prog, &[]).await,
-        Ok(_) => {
-            prog.err("an argument is not supported; env prints the exported variables")
-                .await?;
-            Ok(ENV_FAILED)
-        }
-        Err(error) => misuse(prog, &ENV, error).await,
-    }
-}
-
-const WHICH: Forms = Forms {
-    flags: "",
-    valued: "",
-    long: &[],
-    unserved: "as",
-    numbers: false,
-    status: USAGE_TWO,
-};
-
 /// `which NAME...` prints the file each NAME runs. A command word of the shell
 /// is a builtin, at no path, so no NAME has a file: it prints nothing and exits
 /// 1 when any NAME was given, 0 when none was.
-pub async fn which(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    match getopt(args, &WHICH) {
-        Ok((_, names)) => Ok(i32::from(!names.is_empty())),
-        Err(error) => misuse(prog, &WHICH, error).await,
-    }
+pub async fn which(_prog: &mut Prog<'_>, _parsed: Parsed) -> Result<i32, Flow> {
+    // No name has a file, and GNU's which with none to look up also exits 1.
+    Ok(1)
 }
 
 #[cfg(test)]

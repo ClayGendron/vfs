@@ -37,6 +37,8 @@ _ENTRY_FACTS = frozenset(
         "mime_type",
         "size_bytes",
         "executable",
+        "can_read",
+        "can_write",
         "version",
         "vid",
         "created_at",

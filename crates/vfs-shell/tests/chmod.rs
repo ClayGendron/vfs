@@ -195,8 +195,6 @@ fn each_unserved_option_is_refused_by_its_spelling() {
         "--reference=run",
         "--preserve-root",
         "--no-preserve-root",
-        "--help",
-        "--version",
     ] {
         let mut host = host();
         let outcome = run_on(&mut host, &format!("chmod {option} +x plain"));
@@ -269,7 +267,7 @@ fn ls_classify_marks_an_executable_and_ls_p_does_not() {
     assert_eq!(out("ls -F").0, "d/\nplain\nrun*\n");
     assert_eq!(out("ls --classify run plain").0, "plain\nrun*\n");
     assert_eq!(out("ls -p").0, "d/\nplain\nrun\n");
-    assert_eq!(out("ls -lF run").0, "file      run*\n");
+    assert_eq!(out("ls -lF run").0, "-rwxrwxrwx file      run*\n");
     assert_eq!(out("ls").0, "d\nplain\nrun\n");
 }
 
@@ -320,4 +318,25 @@ fn an_overwrite_and_an_append_keep_the_bit() {
 fn chmod_is_named_a_builtin_at_no_path() {
     assert_eq!(out("type chmod").0, "chmod is a shell builtin\n");
     assert_eq!(out("which chmod").0, "");
+}
+
+#[test]
+fn chmod_respects_the_shells_umask() {
+    let mut mem = host();
+    let outcome = run_on(&mut mem, "umask 0111; chmod +x plain");
+    assert_eq!(outcome.status, 0);
+    assert_eq!(mem.executable("/work/plain"), Some(false));
+
+    let outcome = run_on(&mut mem, "umask 0111; chmod -x run");
+    assert_eq!(outcome.status, 0);
+    assert_eq!(mem.executable("/work/run"), Some(true));
+
+    let outcome = run_on(&mut mem, "umask 0111; chmod u+x plain");
+    assert_eq!(outcome.status, 0);
+    assert_eq!(mem.executable("/work/plain"), Some(true));
+
+    let mut mem = host();
+    let outcome = run_on(&mut mem, "umask 0022; chmod +x plain");
+    assert_eq!(outcome.status, 0);
+    assert_eq!(mem.executable("/work/plain"), Some(true));
 }

@@ -20,6 +20,7 @@ _MARKER = re.compile(r"\[output truncated: (\d+) characters? removed, (\d+) rows
 _EXPECTED: dict[ErrorKind, int] = {
     ErrorKind.invalid: 2,
     ErrorKind.unindexable_pattern: 2,
+    ErrorKind.syntax: 2,
     ErrorKind.not_found: 127,
     ErrorKind.timeout: 124,
     ErrorKind.cancelled: 130,
@@ -52,7 +53,7 @@ def _errors() -> list[ResultError]:
 
 def test_exit_status_reads_the_kind_and_its_parents() -> None:
     members = list(ErrorKind)
-    assert len(members) == 27
+    assert len(members) == 28
     assert {kind: exit_status(kind) for kind in members} == {kind: _EXPECTED.get(kind, 126) for kind in members}
     assert exit_status("vfs.invalid.unindexable_pattern") == 2
     assert exit_status("vfs.budget_exhausted.truncated") == 137

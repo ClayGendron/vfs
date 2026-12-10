@@ -59,7 +59,8 @@ class ErrorKind(StrEnum):
     in ``_KIND_ALIASES`` (``vfs.backend_unavailable`` is the first).
 
     **Producer exclusivity:** only capability gates emit ``unsupported``;
-    only dispatch emits ``unrecognized``.
+    ``unrecognized`` is emitted by dispatch for a verb name, and by the
+    shell's host for a command name it knows and never runs.
 
     ``unavailable.in_doubt`` answers a change whose commit did not report
     an outcome: it is wholly present or wholly absent, and the caller
@@ -79,6 +80,11 @@ class ErrorKind(StrEnum):
     (the hash of the body as stored), ``body`` (the field that failed,
     ``content`` or ``data``), ``version`` and ``vid``, and never a byte of
     the body.
+    ``invalid.syntax`` carries ``line``, ``column`` and ``offset`` (the
+    place: line from 1, column in bytes from 1, offset in bytes from 0),
+    ``expected`` (what the parser wanted there), ``incomplete`` (whether
+    the line's text ran out with a construct open), ``text`` (the source
+    line around the place) and ``caret`` (the place's index in ``text``).
     ``replayed`` carries ``first_at`` and ``expires_at``, UTC ISO 8601
     text: when the answer was kept, and when it stops being kept.
     A failure of any kind classified from a database engine's error may
@@ -113,6 +119,7 @@ class ErrorKind(StrEnum):
     # request validity
     invalid = "vfs.invalid"  # EINVAL / ENAMETOOLONG: the caller's input is wrong and the caller can fix it
     unindexable_pattern = "vfs.invalid.unindexable_pattern"  # EINVAL: no gram predicate; the scan tier overrides
+    syntax = "vfs.invalid.syntax"  # EINVAL: a shell line does not parse; data says where and what was expected
     unaddressable = "vfs.unaddressable"  # ENAMETOOLONG: a real row exceeds MAX_PATH_LENGTH through this mount
 
     # concurrency / preconditions
@@ -261,6 +268,12 @@ KIND_CONTRACTS: dict[ErrorKind, KindContract] = {
         RetryClass.never,
         "Include a literal of 3+ characters in the pattern, or request the scan tier (`allow_scan`).",
         "None — source carries the locus",
+    ),
+    ErrorKind.syntax: KindContract(
+        "Does not parse",
+        RetryClass.never,
+        "Fix the line where the caret points; the parser names what it expected there.",
+        "None — data carries line, column and offset",
     ),
     ErrorKind.unaddressable: KindContract(
         "Unaddressable",

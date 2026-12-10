@@ -1,0 +1,5 @@
+{
+  "status": 0,
+  "stdout": "a\nb\nstatus=1\nstatus=1\nstatus=1\nstatus=1\n",
+  "stderr": "sed: option '--s' is ambiguous; possibilities: '--silent' '--sandbox' '--separate'\nUsage: sed [OPTION]... {script-only-if-no-other-script} [input-file]...\nTry 'sed --help' for more information.\nsed: invalid option -- 'j'\nUsage: sed [OPTION]... {script-only-if-no-other-script} [input-file]...\nTry 'sed --help' for more information.\nsed: unrecognized option '--nosuch'\nUsage: sed [OPTION]... {script-only-if-no-other-script} [input-file]...\nTry 'sed --help' for more information.\nsed: option requires an argument -- 'e'\nUsage: sed [OPTION]... {script-only-if-no-other-script} [input-file]...\nTry 'sed --help' for more information.\n"
+}

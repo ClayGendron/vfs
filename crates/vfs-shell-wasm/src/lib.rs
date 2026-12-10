@@ -96,17 +96,6 @@ pub extern "C" fn step(len: u32) -> u32 {
     })
 }
 
-/// Stop the line: its next step ends it.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub extern "C" fn cancel() {
-    STATE.with(|state| {
-        if let Some(machine) = state.borrow_mut().machine.as_mut() {
-            machine.cancel();
-        }
-    });
-}
-
 fn take_text(buffer: &[u8], len: u32) -> String {
     let len = usize::try_from(len).unwrap_or(0).min(buffer.len());
     String::from_utf8_lossy(buffer.get(..len).unwrap_or_default()).into_owned()

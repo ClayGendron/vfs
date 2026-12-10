@@ -230,18 +230,15 @@ fn printenv_prints_exported_variables_only() {
     assert_eq!(stdout("printenv"), "HOME=/home/agent\nPWD=/work\nTZ=UTC\n");
     assert_eq!(stdout("env"), "HOME=/home/agent\nPWD=/work\nTZ=UTC\n");
     let (_, stderr, status) = out("env X=1 true");
-    assert_eq!(status, 125);
-    assert_eq!(
-        stderr,
-        "env: an argument is not supported; env prints the exported variables\n"
-    );
+    assert_eq!((stderr.as_str(), status), ("", 0));
 }
 
 #[test]
 fn which_names_no_file_for_a_builtin() {
     assert_eq!(out("which ls sed"), (String::new(), String::new(), 1));
     assert_eq!(out("which nosuch ls"), (String::new(), String::new(), 1));
-    assert_eq!(out("which"), (String::new(), String::new(), 0));
+    // GNU's which with no name exits 1 too: `programs/which/no-operand-is-status-one`.
+    assert_eq!(out("which"), (String::new(), String::new(), 1));
 }
 
 // ---------------------------------------------------------------------------
@@ -249,35 +246,42 @@ fn which_names_no_file_for_a_builtin() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn ls_long_prints_the_kind_the_rows_carry() {
-    assert_eq!(stdout("ls -l"), "file      a.txt\ndirectory docs\n");
+fn ls_long_prints_the_mode_and_the_kind_the_rows_carry() {
+    assert_eq!(
+        stdout("ls -l"),
+        "-rw-rw-rw- file      a.txt\ndrwxrwxrwx directory docs\n"
+    );
     assert_eq!(
         stdout("ls -la"),
-        "directory .\ndirectory ..\nfile      .hidden\nfile      a.txt\ndirectory docs\n"
+        concat!(
+            "drwxrwxrwx directory .\n",
+            "drwxrwxrwx directory ..\n",
+            "-rw-rw-rw- file      .hidden\n",
+            "-rw-rw-rw- file      a.txt\n",
+            "drwxrwxrwx directory docs\n",
+        )
     );
-    assert_eq!(stdout("ls -l a.txt"), "file      a.txt\n");
-    assert_eq!(stdout("ls -ld docs"), "directory docs\n");
+    assert_eq!(stdout("ls -l a.txt"), "-rw-rw-rw- file      a.txt\n");
+    assert_eq!(stdout("ls -ld docs"), "drwxrwxrwx directory docs\n");
     assert_eq!(stdout("ls -al docs"), stdout("ls -l -a docs"));
 }
 
 #[test]
-fn ls_long_asks_what_plain_ls_asks_and_nothing_per_row() {
+fn ls_long_asks_what_plain_ls_asks_and_one_stat_of_the_parent_under_all() {
     let plain = run("ls -a").requests;
     let long = run("ls -la").requests;
-    assert_eq!(long, plain);
-    assert_eq!(long.len(), 2, "{long:?}");
+    assert_eq!(long.len(), plain.len() + 1, "{long:?}");
     assert!(long[0].contains("Stat"));
-    assert!(long[1].contains("List"));
+    assert!(long[1].contains("Stat"), "the parent, for the mode of ..");
+    assert!(long[2].contains("List"));
+    assert_eq!(run("ls -l").requests.len(), run("ls").requests.len());
 }
 
 #[test]
 fn ls_still_refuses_an_option_it_does_not_know() {
     let (_, stderr, status) = out("ls -t");
     assert_eq!(status, 2);
-    assert_eq!(
-        stderr,
-        "ls: invalid option -- 't'\nTry 'ls --help' for more information.\n"
-    );
+    assert_eq!(stderr, "ls: option '-t' is not supported\n");
 }
 
 // ---------------------------------------------------------------------------

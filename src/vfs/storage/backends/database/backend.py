@@ -59,6 +59,7 @@ from vfs.results.grants import RelabelReport
 from vfs.storage.backends.database.acceptance import accept_body_row
 from vfs.storage.backends.database.addressing import addressed_by
 from vfs.storage.backends.database.authorized import fenced, gate_transfer, opening, remember
+from vfs.storage.backends.database.caller_rights import names_caller_fields, stamped, view_for
 from vfs.storage.backends.database.commits import CommitInDoubt, commit
 from vfs.storage.backends.database.descent import ROOT
 from vfs.storage.backends.database.dialects import (
@@ -390,6 +391,7 @@ class DatabaseStorage:
                 s, host.tables, host.profile, host.membership_budget, targets, columns, v, mint=host.mint
             ),
             Rows[EntryRow],
+            stamps=names_caller_fields(columns),
         )
 
     async def versions(
@@ -453,6 +455,7 @@ class DatabaseStorage:
                 mint=host.mint,
             ),
             Rows[EntryRow],
+            stamps=names_caller_fields(columns),
         )
 
     async def tree(
@@ -1380,6 +1383,7 @@ class DatabaseStorage:
         answer: type[A],
         *,
         scoped: ScopedGate | None = None,
+        stamps: bool = False,
     ) -> A:
         """A read verb's *answer*: its body run under the call's view — ``None`` when the view is the whole mount.
 
@@ -1412,20 +1416,11 @@ class DatabaseStorage:
                 )
             if refusals:
                 return refused(op, *refusals, answer=answer)
-            if resolution.at("read").whole:
+            if resolution.at("read").whole and not stamps:
                 return await build(session, None)
-            view = Visibility(
-                resolution,
-                rung,
-                host.tables,
-                host.profile,
-                host.membership_budget,
-                host.parameter_budget,
-                road=not who.is_anonymous,
-                owner=None if who.is_system else who.owner_subject,
-            )
+            view = view_for(resolution, rung, host, who, stamps=stamps)
             await view.prepare(session)
-            return await build(session, view)
+            return stamped(await build(session, view), view)
 
         return await self._execute_as(op, run, answer)
 

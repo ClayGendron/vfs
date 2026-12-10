@@ -1,0 +1,64 @@
+# Code review of the fixes after the review of the search bounds
+
+A fresh review by one reviewer that did not write the change, of `git diff 19191c33 90fb2595` (`src/vfs/shell/served.py`, `src/vfs/shell/patterns.py`, `src/vfs/shell/invocation.py`, three test files, two specs, the shell page), against the spec beside this folder and the disposition of `2026-12-09-a-search-runs-from-the-index-scans-or-walks-under-a-bound-code-review.md`. Method: the five lenses in order, each finding put through a refutation attempt, then the security lens in guidance mode. Time box 30 minutes, 14:59 to 15:29 EST; the box held about 100 executed probe lines, one mutation and the change's two test files. The Debian oracle container was not reachable (no Docker daemon on the machine), so the host's GNU grep 3.11 in `C.UTF-8` served as the GNU oracle.
+
+## Disposition
+
+High, a long-option prefix the library resolves by meaning walks ungated: fixed. `_grep_long_name` resolves a prefix when every name it starts stands for one option, as the library's `resolve` does: `fixed-regexp` stands for `fixed-strings` and `colour` for `color`, and no other two names of `grep` share an option and a prefix. `--fixed`, `--fixe`, `--colo` and `--col=never` are each one `grep` call and print what the full name prints; `-ro --col`, `--fixed -o` and `--fixe -b` over a tree past the walk bound are one `glob` and a refusal, in `test_a_prefix_of_names_that_stand_for_one_option_is_read_and_its_walk_counted`, seen failing with 5 `ls` and the reads before the fix. The other forms the served reader hands to the library unread were looked for by running 65 lines, 41 of `grep` and 24 of `find`, of options and predicates the reader does not serve, with both bounds at 5 over 40 files: each one handed back is a misuse the library refuses before it lists or reads anything, and the rest are served or counted. Sixteen of them are pinned at a walk bound of 0 in `test_a_line_handed_to_the_library_unread_is_one_it_refuses_before_any_walk`, so a form that begins to walk there fails a test.
+
+Low, the written account of `-i`: fixed. The docstring of `case_folds_alike`, decision 10 of the spec, the shell page and the test's docstring say the verb folds as GNU does except at the dotless `ı` and the Kelvin sign, and no longer say the library folds alike. The library's own fold under `-i`, no bracket range and not the long `ſ`, is a row and a decision of the program-options spec of 2026-12-09.
+
+Low, an orphaned docstring in `patterns.py`: fixed; the line is deleted.
+
+## Verdict
+
+Does not land yet. One High: the served option reader resolves a long-option prefix only when one name starts with it, where the library's reader, like getopt_long, also resolves a prefix shared by names that stand for one option; so `grep -r --fixed`, `--col`, `--colo` and `--colo=never` are handed to the library uncounted and walk a tree of any size. The fix is a few lines in `_grep_long_name`. Every earlier finding is closed as its disposition says, and the `-i` widening prints what GNU prints outside the two documented characters, closer to GNU than the walk it replaces. Two Lows are written words that no longer say what the code does.
+
+## Findings
+
+### High: a long-option prefix the library resolves by meaning walks ungated (EXECUTED)
+
+What a caller sees: with both bounds lowered to 5 over 40 files beneath `/t`, `grep -r --fixed token /t`, `grep -r --fixed- token /t`, `grep -r --col token /t`, `grep -r --colo token /t`, `grep -r --colo=never token /t`, `grep -ro --col token /t`, `grep -r --fixed -o token /t` and `grep -r --fixe -v token /t` each ran 5 `ls` and 40 `read` and no `glob`: the walk ran with no count (probe `review-grep3-probes/gate.py`). Cause: `_grep_long_name` (`served.py`, near line 582) keeps a prefix unresolved when more than one name starts with it, and the line then reaches `return None` in `_grep_form`. The library's `resolve` (`crates/vfs-shell/src/programs/mod.rs`, near line 554) resolves a prefix whose candidates all stand for one option (`same`): `fixed-regexp` and `fixed-strings` are both `F`, `color` and `colour` are both `K`. So the library reads the line as `-F` or `--color` and walks. The form predates this change, but the change set out to close the prefixes the library reads (`--recur` is pinned), and these are the remaining ones; the spec's title promises the line never walks uncounted. Smallest fix: in `_grep_long_name`, resolve to the first candidate when every candidate maps to the same served meaning (`_GREP_LONG` value, or membership of `_GREP_IGNORED`), mirroring `resolve`; pin `--fixed` and `--colo` in `test_a_long_option_with_its_value_as_the_next_word_or_a_prefix_is_served`.
+
+### Low: the written account of `-i` says the verb and the library fold alike, and they do not (EXECUTED)
+
+`case_folds_alike`'s docstring says the two "fold every ASCII letter alike, `s` with the long s (U+017F) included", the spec's decision 10 says "The verb and the library fold every ASCII letter alike", the shell page says the served fold is "as the shell's own `grep` does", and `test_i_beside_a_dotless_i_or_a_kelvin_sign_is_the_documented_difference` says "The library folds as the verb does". Measured over one tree, served against the library reached by handing `grep` back (probe `review-grep3-probes/fold.py`): `grep -ri stop /u` over `ſtop` prints the line served and nothing from the library; `grep -ri '[A-Z]e'`, `grep -ri '[h-j]'`, `grep -ri '[^a-z0-9 ]'` and `grep -rixE '[a-z]+ [a-z]+'` differ on plain ASCII text such as `TOKEN Here`, because the library does not fold a bracket range under `-i` at all. GNU grep 3.11 agrees with the served answer in each of these, except at the Kelvin sign and the dotless i, which is the documented difference. So the served behaviour is right against GNU and the defect is in the words: the served `grep -ri` and the shell's own `grep -i` over a single file now differ on any bracket under `-i` and on the long s. Smallest fix: say that the verb folds as GNU does but for the two characters, and drop the claims that the library folds alike; the library's bracket and long-s folding under `-i` is a separate defect of the library, for a spec of its own.
+
+### Low: an orphaned docstring in `patterns.py` (READ)
+
+`src/vfs/shell/patterns.py` line 40: removing `_UNFOLDED` left its docstring, "What keeps an ASCII pattern from `-i`: the two letters the two sides fold apart, and a bracket", as a bare string under `_BRE_ESCAPABLE`'s docstring, describing a constant that no longer exists. Fix: delete the line.
+
+## Each earlier finding
+
+- High, the count reads the whole tree: closed. `_over` and the `-c`/`-L` listing pass `limit`. The mutant that puts `max_count` back in `_over` fails `test_a_count_fetches_the_same_rows_whatever_the_tree_holds` for `-v`, `-o` and `find -size` (3 failed, 2 passed; the two passing are the listing's cases, which the disposition says fail when the listing's cap is removed). The file was restored from a backup outside the worktree and `git diff` was empty after.
+- A count that carries an error: closed. A warning refuses in the verb's words (pinned by a test that injects `truncated`); a missing root is left to the program (`grep -ro token /nope` prints `grep: /nope: No such file or directory`, exit 2).
+- A refusal drops the lines written: closed; `grep -rv token /nope /t` keeps the `/nope` line.
+- No noun: closed; the three refusals say "files".
+- The `-i` advice: closed and widened, as above.
+- The docstring off its constant: closed for `_GREP_VALUED` and `_LIBRARY_COUNT`; the new orphan above is a different line.
+
+## What held
+
+The count against rights: under posture `none`, with 30 hidden files under `/m/a` ahead in key order of 30 granted files under `/m/z`, `grep -ro`, `-v`, `-c`, `-L` and `find -empty` over `/m` are each refused after one `glob`, so the page is not cut before rights are judged. A root the caller cannot see (`/h`, `/h/secret`, `/m/a`) prints `No such file or directory`, as a root that does not exist does, so the refusal confirms nothing hidden. Several roots, a root given three times, nested roots (`/t /t/d0`) and a file beside a directory are counted on the directories, and a nested root can only raise the count, never lower it. The option reader: `--reg=tok`, `--reg tok`, `--rege tok -o`, `--ig -o`, `--line-b -o`, `--file X` and `- beside a directory` (in either order) are served or counted; `--f`, `--fil`, `--files-w` and `--i` are the library's ambiguity misuses with no verb call; `grep -r token -` alone reads input and no tree; `-- -o` reads `-o` as the pattern. `_GREP_LIBRARY_LONG` holds the same 48 names as the library's table. The `-i` widening against GNU: `[^a-z]`, `\S`, `\w`, `\W`, `[[:upper:]]`, `[[:lower:]]`, `[[:alpha:]]{3}`, `-x`, `-w`, `-F` with regex characters, several `-e`, `-c`, `-L`, `-v`, `-y`, `[]a]`, `ß` against `ss`, and the ligatures `ﬀ` and `ﬁ` print alike served and from the library, and the bracket cases where the two differ print as GNU does. `tests/shell/test_search_bounds.py` and `tests/shell/test_patterns.py` pass (143).
+
+## Not reached
+
+The Postgres leg; `tests/shell/test_programs.py`; `ruff`, `ty` and the docs build (CI is green on this head); the Debian oracle container, replaced by the host's GNU grep 3.11; a root holding a quote or newline in the refusal's words.
+
+## The fixes, read again
+
+Lands. `git diff 90fb2595 c7c1a0f0` closes the High and both Lows as the disposition says; a second probe pass of about 50 recursive lines with both bounds at 5 found no line that reaches the library and lists or reads without a count, no ambiguous prefix served in place of the library's misuse, and no new defect. Time box 15 minutes, 15:18 to 15:33 EST.
+
+No finding is High, Medium or Low.
+
+Note (EXECUTED): `grep -r --color=bogus Key /u` and `grep -r --colour= Key /u` are served as if the value were valid, and the library answers the same; GNU grep 3.11 prints its help instead. The served layer and the library agree, so this is no defect of this change; it is a difference of the library from GNU for the program-options spec.
+
+What held, the prefix fix (EXECUTED): `--fixed`, `--fixed-`, `--fix`, `--fixe`, `--col`, `--colo`, `--colo=never` and `--colour=` are one `grep` call; `--col=always -o`, `-o --col`, `--fixed -o`, `--fixe -v`, `--max=1 -o`, `--reg=tok -o`, `--rec -o`, `--dereference -o`, `--line-n -o`, `--with -o` and `--only` are one `glob` and a refusal in words, exit 2. The valued prefixes `--max 1`, `--after 1`, `--aft=1`, `--con 1`, `--con=1`, `--cont=1`, `--reg tok` and `--deref` are served as their full names. `--ex`, `--exclude-`, `--no-`, `--nu`, `--c`, `--line`, `--f`, `--fil`, `--files-w` and `--i` remain the library's ambiguity misuse with no verb call; `--recursive=x`, `--quiet=x` and `--fixed=x` are the library's "doesn't allow an argument" with no verb call. The short clusters `-rFo`, `-rio`, `-rlo`, `-rm0`, `-rRo`, `-Ro` and `-r -A x` are counted and refused.
+
+What held, the table (READ): the library's `same` in `crates/vfs-shell/src/programs/mod.rs` joins two names only when both carry the same letter, value and optional value, and an unserved name carries no letter; in the table of `crates/vfs-shell/src/programs/grep.rs` the only such pairs are `fixed-regexp` with `fixed-strings`, `color` with `colour`, and `quiet` with `silent`, which share no prefix. `_GREP_LONG_SAME` holds the first two, so the served reader and `resolve` agree on every prefix.
+
+What held, the tests (EXECUTED): with `_grep_long_name` put back to resolving only a single candidate, from a backup outside the worktree and restored after with `git diff` empty, all three cases of `test_a_prefix_of_names_that_stand_for_one_option_is_read_and_its_walk_counted` fail with a walk of `ls` and `read` in place of one `glob`. `test_a_line_handed_to_the_library_unread_is_one_it_refuses_before_any_walk` passes under that mutant, as it should: it pins that each sampled line returned unread is a library refusal with no verb call and no output, a guard of the `None` paths, not of the prefix fix; the served-equality cases added for `--fixed`, `--fixe`, `--colo` and `--col=never` cover the fix on the served side.
+
+What held, the `-i` account (READ against the measurements above): the `case_folds_alike` docstring, decision 10 of the spec, the shell page's row and the test docstring now say the verb folds as GNU does, in a bracket and with `ſ`, but for the Kelvin sign and the dotless i, which is what was measured; the program-options spec's new row and decision 16 name the library's missing fold of bracket ranges and `ſ` under `-i` with the two examples that were measured. The orphaned docstring in `patterns.py` is gone.
+
+Not reached in this pass: `ruff`, `ty`, the whole test files and the docs build, left to CI on the pushed head.

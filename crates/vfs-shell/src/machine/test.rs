@@ -5,14 +5,13 @@
 use std::collections::BTreeMap;
 
 use super::EntryKind;
+use super::Reply;
 use super::exec::{Ctx, Flow, absolute, set_value};
 use super::expand::{Mode, compile_pattern, eval_arith, expand_pattern, expand_single};
-use super::io;
 use super::pattern::MatchOptions;
 use super::regex::Regex;
 use super::shell::Shell;
 use super::vars::Value;
-use super::{Reply, Request};
 use crate::syntax::ast::CondExpr;
 
 /// What a file test knows about a path.
@@ -21,6 +20,9 @@ struct FileFacts {
     kind: Option<EntryKind>,
     size: u64,
     executable: bool,
+    readable: bool,
+    writable: bool,
+    modified: Option<i64>,
 }
 
 /// What a file test knows about a path where nothing stands.
@@ -28,6 +30,9 @@ const ABSENT: FileFacts = FileFacts {
     kind: None,
     size: 0,
     executable: false,
+    readable: false,
+    writable: false,
+    modified: None,
 };
 
 async fn stat(sh: &mut Shell, path: &str) -> Result<FileFacts, Flow> {
@@ -41,13 +46,13 @@ async fn stat(sh: &mut Shell, path: &str) -> Result<FileFacts, Flow> {
     {
         return Ok(FileFacts {
             kind: Some(EntryKind::File),
+            readable: true,
+            writable: true,
             ..ABSENT
         });
     }
     let absolute = absolute(sh, path);
-    super::exec::sync_path(sh, &absolute).await?;
-    let key = sh.key();
-    let reply = io::host_call(&sh.hub, key, Request::Stat { path: absolute }).await?;
+    let reply = sh.stat_path(&absolute).await?;
     // A trailing slash names a directory: a file with one is not there at all.
     let wants_directory = path.len() > 1 && path.ends_with('/');
     Ok(match reply {
@@ -59,13 +64,31 @@ async fn stat(sh: &mut Shell, path: &str) -> Result<FileFacts, Flow> {
             kind,
             size,
             executable,
+            readable,
+            writable,
+            modified,
         } => FileFacts {
             kind: Some(kind),
             size,
             executable,
+            readable,
+            writable,
+            modified,
         },
         _ => ABSENT,
     })
+}
+
+/// Whether `left` is newer than `right`, as `-nt` reads it: a later time, or a file where the other
+/// is absent. Equal times, or a time the host does not keep, are neither newer nor older.
+fn newer(left: FileFacts, right: FileFacts) -> bool {
+    match (left.kind, right.kind) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(_), Some(_)) => {
+            matches!((left.modified, right.modified), (Some(l), Some(r)) if l > r)
+        }
+    }
 }
 
 async fn unary(sh: &mut Shell, op: &str, operand: &str) -> Result<bool, Flow> {
@@ -86,7 +109,9 @@ async fn unary(sh: &mut Shell, op: &str, operand: &str) -> Result<bool, Flow> {
             let facts = stat(sh, operand).await?;
             facts.kind.is_some() && (facts.size > 0 || facts.kind == Some(EntryKind::Directory))
         }
-        "-r" | "-w" | "-O" | "-G" => stat(sh, operand).await?.kind.is_some(),
+        "-r" => stat(sh, operand).await?.readable,
+        "-w" => stat(sh, operand).await?.writable,
+        "-O" | "-G" => stat(sh, operand).await?.kind.is_some(),
         "-x" => {
             let facts = stat(sh, operand).await?;
             match facts.kind {
@@ -213,12 +238,11 @@ pub fn eval_cond<'b>(
                     }
                     "-nt" | "-ot" => {
                         let b = expand_single(ctx, sh, right, Mode::Single).await?;
-                        let left_exists = stat(sh, &a).await?.kind.is_some();
-                        let right_exists = stat(sh, &b).await?.kind.is_some();
+                        let (left, right) = (stat(sh, &a).await?, stat(sh, &b).await?);
                         let ok = if op == "-nt" {
-                            left_exists && !right_exists
+                            newer(left, right)
                         } else {
-                            right_exists && !left_exists
+                            newer(right, left)
                         };
                         i32::from(!ok)
                     }
@@ -439,11 +463,10 @@ impl Test<'_> {
                 stat(self.sh, a).await?.kind.is_some()
                     && absolute(self.sh, a) == absolute(self.sh, b)
             }
-            "-nt" => {
-                stat(self.sh, a).await?.kind.is_some() && stat(self.sh, b).await?.kind.is_none()
-            }
+            "-nt" => newer(stat(self.sh, a).await?, stat(self.sh, b).await?),
             "-ot" => {
-                stat(self.sh, b).await?.kind.is_some() && stat(self.sh, a).await?.kind.is_none()
+                let left = stat(self.sh, a).await?;
+                newer(stat(self.sh, b).await?, left)
             }
             _ => {
                 let Some(x) = self.integer(a) else {

@@ -12,7 +12,9 @@
 #![allow(clippy::arithmetic_side_effects)]
 
 use shell::host::{MemoryHost, Outcome};
-use shell::machine::{Config, Fatal, Limits, Machine, ProgramKind, Reply, Request, Status};
+use shell::machine::{
+    BudgetKey, Config, Fatal, Limits, Machine, ProgramKind, Reply, Request, Status,
+};
 use shell::syntax::{ParseError, ParseLimits, parse};
 
 fn world() -> MemoryHost {
@@ -35,6 +37,20 @@ fn run(source: &str, limits: Limits, setup: impl Fn(&mut MemoryHost)) -> Outcome
     setup(&mut host);
     let config = config(&host, limits);
     host.run(source, config)
+}
+
+// A debug build's frames carry 50 nested shell functions, and the regex walk's `SEARCH_DEPTH`
+// of 4,000 frames, past the default 2 MiB stack.
+const STACK: usize = 16 * 1024 * 1024;
+
+/// Run `body` on a thread of `STACK` bytes, so a debug build passes as a release build does.
+fn on_a_named_stack(body: fn()) {
+    std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(body)
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 const LINE: &str = "for f in *.txt; do wc -l < \"$f\"; done | sort -n; cat a.txt | head -2 | tr a-z A-Z; \
@@ -70,11 +86,68 @@ fn output_is_the_same_whatever_the_chunk_boundaries() {
             host.read_chunk = Some(chunk)
         });
         assert_eq!(whole.stdout, chunked.stdout, "chunk {chunk}");
+        if chunk == 1 {
+            assert!(
+                chunked.requests.len() > whole.requests.len(),
+                "read_chunk=1 did not split reads ({} vs {})",
+                chunked.requests.len(),
+                whole.requests.len()
+            );
+        }
     }
     assert_eq!(
         String::from_utf8_lossy(&whole.stdout).lines().next(),
         Some("47")
     );
+}
+
+#[test]
+fn a_host_error_on_a_later_read_chunk_is_reported_and_exits_non_zero() {
+    let host = world();
+    for line in [
+        "cat < a.txt",
+        "tr a-z A-Z < a.txt",
+        "head -n 10 < a.txt",
+        "grep a < a.txt",
+        "{ read -r a; read -r b; } < a.txt",
+        "mapfile -t arr < a.txt",
+    ] {
+        let mut machine = Machine::new(line, config(&host, Limits::default())).unwrap();
+        let mut replies = Vec::new();
+        let mut stderr = Vec::new();
+        let status = loop {
+            let step = machine.step(std::mem::take(&mut replies));
+            for (stream, bytes) in step.output {
+                if stream == shell::machine::Stream::Stderr {
+                    stderr.extend_from_slice(&bytes);
+                }
+            }
+            match step.status {
+                Status::Running => {
+                    for (key, request) in step.requests {
+                        let reply = match request {
+                            Request::Read { offset: 0, .. } => Reply::Data {
+                                bytes: b"alpha\n".to_vec(),
+                                eof: false,
+                            },
+                            Request::Read { .. } => {
+                                Reply::Error(shell::machine::HostError::Invalid)
+                            }
+                            _ => Reply::Done,
+                        };
+                        replies.push((key, reply));
+                    }
+                }
+                Status::Done(code) => break code,
+                Status::Ended(fatal, _) => panic!("{line} ended fatally: {fatal:?}"),
+            }
+        };
+        assert_ne!(status, 0, "{line} exited 0 despite mid-read host error");
+        assert!(
+            !stderr.is_empty(),
+            "{line} printed nothing to stderr on mid-read host error"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -90,7 +163,7 @@ fn the_source_budget_admits_its_count_and_refuses_one_more() {
     assert!(parse("echo 12345", &limits).is_ok());
     assert_eq!(
         parse("echo 123456", &limits).err(),
-        Some(ParseError::Budget("source", 10))
+        Some(ParseError::Budget(BudgetKey::SourceBytes, 10))
     );
 }
 
@@ -103,7 +176,7 @@ fn the_token_budget_admits_its_count_and_refuses_one_more() {
     assert!(parse("a b c d e", &limits).is_ok());
     assert_eq!(
         parse("a b c d e f", &limits).err(),
-        Some(ParseError::Budget("tokens", 5))
+        Some(ParseError::Budget(BudgetKey::Tokens, 5))
     );
 }
 
@@ -117,14 +190,17 @@ fn the_depth_budget_refuses_deep_input_before_the_stack_does() {
         if !ok {
             assert_eq!(
                 result.err(),
-                Some(ParseError::Budget("depth", u64::from(limits.depth)))
+                Some(ParseError::Budget(
+                    BudgetKey::Depth,
+                    u64::from(limits.depth)
+                ))
             );
         }
     }
     let deep_word = format!("echo {}x{}", "\"$(".repeat(50_000), ")\"".repeat(50_000));
     assert!(matches!(
         parse(&deep_word, &limits),
-        Err(ParseError::Budget("depth", _))
+        Err(ParseError::Budget(BudgetKey::Depth, _))
     ));
 }
 
@@ -135,7 +211,7 @@ fn the_pipeline_budget_admits_its_count_and_refuses_one_more() {
     assert!(parse(&stages(64), &limits).is_ok());
     assert_eq!(
         parse(&stages(65), &limits).err(),
-        Some(ParseError::Budget("pipeline_stages", 64))
+        Some(ParseError::Budget(BudgetKey::PipelineStages, 64))
     );
 }
 
@@ -158,8 +234,8 @@ fn the_loop_budget_admits_its_count_and_refuses_one_more() {
     );
     assert_eq!(over.status, 137);
     assert_eq!(
-        over.ended.as_deref(),
-        Some("Budget(\"loop_iterations\", 100)")
+        over.ended,
+        Some(Fatal::Budget(BudgetKey::LoopIterations, 100))
     );
 }
 
@@ -180,7 +256,7 @@ fn the_verb_call_budget_admits_its_count_and_refuses_one_more() {
     assert_eq!(over.status, 137);
     assert_eq!(over.requests.len(), 50, "the line sends exactly its budget");
     assert_eq!(over.stdout, b"");
-    assert_eq!(over.ended.as_deref(), Some("Budget(\"verb_calls\", 50)"));
+    assert_eq!(over.ended, Some(Fatal::Budget(BudgetKey::VerbCalls, 50)));
 }
 
 #[test]
@@ -213,11 +289,15 @@ fn a_spent_verb_budget_ends_every_job_of_the_line() {
     assert_eq!(over.status, 137);
     assert_eq!(over.requests.len(), 5);
     assert_eq!(over.stdout, b"");
-    assert_eq!(over.ended.as_deref(), Some("Budget(\"verb_calls\", 5)"));
+    assert_eq!(over.ended, Some(Fatal::Budget(BudgetKey::VerbCalls, 5)));
 }
 
 #[test]
 fn the_function_budget_admits_its_count_and_refuses_one_more() {
+    on_a_named_stack(the_function_budget_admits_its_count);
+}
+
+fn the_function_budget_admits_its_count() {
     let limits = Limits {
         function_depth: 50,
         ..Limits::default()
@@ -229,8 +309,8 @@ fn the_function_budget_admits_its_count_and_refuses_one_more() {
     let over = run(&line(51), limits, |_| {});
     assert_eq!(over.status, 137);
     assert_eq!(
-        over.ended.as_deref(),
-        Some("Budget(\"function_depth\", 50)")
+        over.ended,
+        Some(Fatal::Budget(BudgetKey::FunctionDepth, 50))
     );
 }
 
@@ -242,7 +322,10 @@ fn the_memory_budget_ends_a_line_before_it_holds_more() {
     };
     let over = run("x=a; while :; do x=$x$x; done", limits, |_| {});
     assert_eq!(over.status, 137);
-    assert_eq!(over.ended.as_deref(), Some("Budget(\"memory\", 1048576)"));
+    assert_eq!(
+        over.ended,
+        Some(Fatal::Budget(BudgetKey::MemoryBytes, 1_048_576))
+    );
     let brace = run("echo {1..2000000000}", Limits::default(), |_| {});
     assert_eq!(
         brace.status, 137,
@@ -271,7 +354,7 @@ fn the_output_budget_admits_its_count_and_refuses_one_more() {
         100,
         "what fits is kept, and nothing past it"
     );
-    assert_eq!(over.ended.as_deref(), Some("Budget(\"output\", 100)"));
+    assert_eq!(over.ended, Some(Fatal::Budget(BudgetKey::OutputBytes, 100)));
 }
 
 #[test]
@@ -290,6 +373,10 @@ fn a_width_or_precision_past_the_formatters_limit_is_written_not_a_panic() {
 
 #[test]
 fn a_regex_search_that_spends_its_budget_fails_and_never_answers_no_match() {
+    on_a_named_stack(a_regex_search_that_spends_its_budget);
+}
+
+fn a_regex_search_that_spends_its_budget() {
     // Past the program limit an expression is walked, and the walk can spend its budget.
     let line = "x=$(printf 'a%.0s' {1..5000}); [[ $x =~ ((a{255}){255}){2} ]]; echo $?; echo $x > big; grep -cE '((a{255}){255}){2}' big; echo $?";
     let outcome = run(line, Limits::default(), |_| {});
@@ -393,6 +480,56 @@ fn a_name_the_host_resolves_runs_as_the_host_answers() {
             .count(),
         4
     );
+}
+
+#[test]
+fn a_refused_or_hinted_program_under_timeout_env_or_xargs_keeps_its_hosts_words() {
+    let setup = |host: &mut MemoryHost| {
+        host.refuse_program("curl", 126, "network access is not available here");
+        host.refuse_program("git", 127, "command not found; versions are kept by host");
+        host.refuse_program("rg", 127, "command not found; use grep -r");
+    };
+    let cases = [
+        (
+            "timeout 5 curl x",
+            126,
+            "timeout: curl: network access is not available here\n",
+        ),
+        (
+            "env git status",
+            127,
+            "env: git: command not found; versions are kept by host\n",
+        ),
+        (
+            "echo a | xargs rg",
+            127,
+            "xargs: rg: command not found; use grep -r\n",
+        ),
+        (
+            "timeout 5 nosuchprog",
+            127,
+            "timeout: failed to run command ‘nosuchprog’: No such file or directory\n",
+        ),
+        (
+            "env nosuchprog",
+            127,
+            "env: ‘nosuchprog’: No such file or directory\n",
+        ),
+        (
+            "echo a | xargs nosuchprog",
+            127,
+            "xargs: failed to run command ‘nosuchprog’: No such file or directory\n",
+        ),
+    ];
+    for (line, expected_status, expected_stderr) in cases {
+        let outcome = run(line, Limits::default(), setup);
+        assert_eq!(outcome.status, expected_status, "{line}");
+        assert_eq!(
+            String::from_utf8_lossy(&outcome.stderr),
+            expected_stderr,
+            "{line}"
+        );
+    }
 }
 
 #[test]
@@ -539,7 +676,17 @@ fn random_reply(rng: &mut Rng, host: &mut MemoryHost, request: &Request) -> Repl
             eof: rng.below(2) == 0,
         },
         2 => match request {
-            Request::List { .. } => Reply::Entries(Vec::new()),
+            Request::List { .. } => Reply::Entries {
+                entries: Vec::new(),
+                next: match rng.below(3) {
+                    0 => None,
+                    _ => Some(
+                        (0..rng.below(4))
+                            .map(|_| (b'a' + rng.below(3) as u8) as char)
+                            .collect(),
+                    ),
+                },
+            },
             _ => Reply::Done,
         },
         _ => host.answer(request),
@@ -636,4 +783,215 @@ fn a_program_writing_into_a_pipe_hands_control_back_within_its_slice() {
         machine.step(Vec::new()).status,
         Status::Ended(Fatal::Cancelled, _)
     ));
+}
+
+#[test]
+fn every_library_program_hands_control_back_within_its_slice() {
+    let host = world();
+    let limits = Limits {
+        slice: 100,
+        ..Limits::default()
+    };
+    let mut in_one_step = Vec::new();
+    for program in [
+        "cat",
+        "tr 0 1",
+        "sort",
+        "grep 0",
+        "sed s/0/1/",
+        "head -c 7000000",
+        "tail -c 1",
+    ] {
+        let line = format!("printf %08000000d 0 | {program}");
+        let steps = steps_to_end(&line, config(&host, limits));
+        if steps <= 1 {
+            in_one_step.push(program);
+        }
+    }
+    assert!(in_one_step.is_empty(), "ran in one step: {in_one_step:?}");
+}
+
+#[test]
+fn a_program_reading_a_here_string_hands_control_back_within_its_slice() {
+    let host = world();
+    let limits = Limits {
+        slice: 10,
+        ..Limits::default()
+    };
+    let assign = "x=$(printf %08000000d 0)";
+    let alone = steps_to_end(assign, config(&host, limits));
+    let mut within_the_assignment = Vec::new();
+    for line in [
+        format!("{assign}; cat <<<\"$x\""),
+        format!("{assign}; tr 0 1 <<<\"$x\""),
+        format!("{assign}; sort <<<\"$x\""),
+        format!("{assign}; grep 0 <<<\"$x\""),
+        format!("{assign}; sed s/0/1/ <<<\"$x\""),
+        format!("{assign}; head -c 7000000 <<<\"$x\""),
+        format!("{assign}; tail -c 1 <<<\"$x\""),
+        format!("{assign}; cat <<EOF\n$x\nEOF\n"),
+    ] {
+        let steps = steps_to_end(&line, config(&host, limits));
+        if steps <= alone + 2 {
+            within_the_assignment.push((line.replace(assign, "x=..."), alone, steps));
+        }
+    }
+    assert!(
+        within_the_assignment.is_empty(),
+        "(line, steps of the assignment alone, steps): {within_the_assignment:?}"
+    );
+}
+
+/// The steps a line takes to end over a host that is never asked, and that it ends with 0.
+fn steps_to_end(line: &str, config: Config) -> usize {
+    let mut machine = Machine::new(line, config).unwrap();
+    let mut steps = 0;
+    loop {
+        let step = machine.step(Vec::new());
+        steps += 1;
+        assert!(step.requests.is_empty(), "{line} asked the host");
+        if !matches!(step.status, Status::Running) {
+            assert_eq!(step.status, Status::Done(0), "{line}");
+            return steps;
+        }
+        assert!(steps < 100_000, "{line} never ended");
+    }
+}
+
+#[test]
+fn a_lastpipe_stage_that_stops_reading_ends_its_writer() {
+    for (line, stdout) in [
+        (
+            "shopt -s lastpipe; seq 1 200000 | head -1; echo ${PIPESTATUS[@]}",
+            "1\n141 0\n",
+        ),
+        (
+            "shopt -s lastpipe; seq 1 200000 | true; echo ${PIPESTATUS[@]}",
+            "141 0\n",
+        ),
+        (
+            "shopt -s lastpipe; seq 1 200000 | while read l; do :; done; echo ${PIPESTATUS[@]}",
+            "0 0\n",
+        ),
+        (
+            "shopt -s lastpipe; seq 1 200000 | { read a; x=$a; }; echo ${PIPESTATUS[@]} $x",
+            "141 0 1\n",
+        ),
+    ] {
+        let outcome = run(line, Limits::default(), |_| {});
+        assert_eq!(outcome.ended, None, "{line}");
+        assert_eq!(String::from_utf8(outcome.stdout).unwrap(), stdout, "{line}");
+        assert_eq!(outcome.status, 0, "{line}");
+    }
+}
+
+#[test]
+fn grep_q_and_m_stop_reading_a_pipe_at_their_answer() {
+    for (line, stdout) in [
+        ("seq 1 200000 | grep -q 5; echo ${PIPESTATUS[@]}", "141 0\n"),
+        (
+            "seq 1 200000 | grep -m1 5; echo ${PIPESTATUS[@]}",
+            "5\n141 0\n",
+        ),
+        (
+            "seq 1 200000 | grep -m2 5; echo ${PIPESTATUS[@]}",
+            "5\n15\n141 0\n",
+        ),
+        ("seq 1 10 | grep -q 5; echo ${PIPESTATUS[@]}", "0 0\n"),
+        (
+            "seq 1 200000 | grep -l -m1 5; echo ${PIPESTATUS[@]}",
+            "(standard input)\n0 0\n",
+        ),
+        (
+            "seq 1 200000 | grep -L -m1 5; echo ${PIPESTATUS[@]}",
+            "0 0\n",
+        ),
+        (
+            "shopt -s lastpipe; seq 1 200000 | grep -q 5; echo ${PIPESTATUS[@]}",
+            "141 0\n",
+        ),
+    ] {
+        let outcome = run(line, Limits::default(), |_| {});
+        assert_eq!(outcome.ended, None, "{line}");
+        assert_eq!(String::from_utf8(outcome.stdout).unwrap(), stdout, "{line}");
+    }
+}
+
+#[test]
+fn grep_q_reads_a_bounded_number_of_chunks_whatever_its_writer_has_left() {
+    // With a slice of 1 each chunk read is a step, so the steps count the chunks.
+    let host = world();
+    let limits = Limits {
+        slice: 1,
+        ..Limits::default()
+    };
+    for line in [
+        "seq 1 1000000000000 | grep -q 5",
+        "seq 1 1000000000000 | grep -m3 5 >/dev/null",
+        "seq 1 1000000000000 | grep -m2 -A1 -c 5 >/dev/null",
+    ] {
+        let steps = steps_to_end(line, config(&host, limits));
+        assert!(steps < 20, "{line} took {steps} steps");
+    }
+}
+
+#[test]
+fn grep_m_matches_a_line_that_spans_two_chunks_whole() {
+    let x = "x=$(printf %070000d 0); f() { echo a; echo \"${x}5\"; echo b5; }";
+    for (line, stdout) in [
+        (format!("{x}; f | grep -m1 5 | wc -c"), "70002\n"),
+        (format!("{x}; f | grep -m1 -c 5"), "1\n"),
+        (format!("{x}; f | grep -m2 -o 5"), "5\n5\n"),
+        ("printf '1\\n25' | grep -m1 5".to_owned(), "25\n"),
+        ("printf '1\\n25' | grep -q 5; echo $?".to_owned(), "0\n"),
+    ] {
+        let outcome = run(&line, Limits::default(), |_| {});
+        assert_eq!(outcome.ended, None, "{line}");
+        assert_eq!(String::from_utf8(outcome.stdout).unwrap(), stdout, "{line}");
+    }
+}
+
+#[test]
+fn list_all_respects_the_memory_budget() {
+    let mut host = MemoryHost::new();
+    host.add_dir("/big");
+    for i in 0..200 {
+        host.add_file(&format!("/big/entry_{i:04}_with_a_long_name.txt"), b"x");
+    }
+    let limits = Limits {
+        memory_bytes: 512,
+        ..Limits::default()
+    };
+    for line in ["ls -r /big >/dev/null", "echo /big/* >/dev/null"] {
+        let mut cfg = config(&host, limits);
+        cfg.cwd = "/big".to_owned();
+        let outcome = host.run(line, cfg);
+        assert_eq!(
+            outcome.ended,
+            Some(Fatal::Budget(BudgetKey::MemoryBytes, 512)),
+            "{line}: expected memory budget stop, got ended={:?} status={}",
+            outcome.ended,
+            outcome.status
+        );
+    }
+}
+
+#[test]
+fn pipeline_stages_keep_their_own_substitution_status() {
+    let line = "x=$(cat a.txt >/dev/null; exit 7) | y=$(exit 3); echo \"${PIPESTATUS[@]}\"";
+    let normal = run(line, Limits::default(), |_| {});
+    let reversed = run(line, Limits::default(), |host| host.reverse_replies = true);
+    assert_eq!(String::from_utf8(normal.stdout).unwrap(), "7 3\n");
+    assert_eq!(String::from_utf8(reversed.stdout).unwrap(), "7 3\n");
+
+    let trace = run(
+        "set -x; x=$(cat a.txt >/dev/null) | y=$(cat b.txt >/dev/null)",
+        Limits::default(),
+        |_| {},
+    );
+    let stderr = String::from_utf8(trace.stderr).unwrap();
+    assert!(
+        !stderr.contains("+++"),
+        "sibling pipeline substitutions inflated each other's xtrace depth:\n{stderr}"
+    );
 }

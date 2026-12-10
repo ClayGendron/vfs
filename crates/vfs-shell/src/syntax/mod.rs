@@ -4,7 +4,97 @@ pub mod arith;
 pub mod ast;
 mod parser;
 
-pub use parser::{REFUSED, is_name, line_starts, parse};
+use std::fmt;
+
+pub use parser::{EXPECTED, REFUSED, is_name, line_starts, parse};
+
+/// Bash reserved words recognized by the shell grammar.
+pub const KEYWORDS: &[&str] = &[
+    "if", "then", "else", "elif", "fi", "case", "esac", "for", "select", "while", "until", "do",
+    "done", "in", "function", "time", "{", "}", "!", "[[", "]]", "coproc",
+];
+
+/// Every budget enforced by the parser or the machine, spelled as its `limits` key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BudgetKey {
+    MemoryBytes,
+    LoopIterations,
+    FunctionDepth,
+    Nesting,
+    Slice,
+    OutputBytes,
+    VerbCalls,
+    SourceBytes,
+    Tokens,
+    Depth,
+    PipelineStages,
+    BraceWords,
+    GlobVisits,
+}
+
+impl BudgetKey {
+    /// Every budget key enforced by the parser or the machine.
+    pub const ALL: &[BudgetKey] = &[
+        BudgetKey::MemoryBytes,
+        BudgetKey::LoopIterations,
+        BudgetKey::FunctionDepth,
+        BudgetKey::Nesting,
+        BudgetKey::Slice,
+        BudgetKey::OutputBytes,
+        BudgetKey::VerbCalls,
+        BudgetKey::SourceBytes,
+        BudgetKey::Tokens,
+        BudgetKey::Depth,
+        BudgetKey::PipelineStages,
+        BudgetKey::BraceWords,
+        BudgetKey::GlobVisits,
+    ];
+
+    /// The canonical `limits` key name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            BudgetKey::MemoryBytes => "memory_bytes",
+            BudgetKey::LoopIterations => "loop_iterations",
+            BudgetKey::FunctionDepth => "function_depth",
+            BudgetKey::Nesting => "nesting",
+            BudgetKey::Slice => "slice",
+            BudgetKey::OutputBytes => "output_bytes",
+            BudgetKey::VerbCalls => "verb_calls",
+            BudgetKey::SourceBytes => "source_bytes",
+            BudgetKey::Tokens => "tokens",
+            BudgetKey::Depth => "depth",
+            BudgetKey::PipelineStages => "pipeline_stages",
+            BudgetKey::BraceWords => "brace_words",
+            BudgetKey::GlobVisits => "glob_visits",
+        }
+    }
+
+    /// Decode a canonical `limits` key name from the wire.
+    pub fn from_wire(name: &str) -> Option<BudgetKey> {
+        Some(match name {
+            "memory_bytes" => BudgetKey::MemoryBytes,
+            "loop_iterations" => BudgetKey::LoopIterations,
+            "function_depth" => BudgetKey::FunctionDepth,
+            "nesting" => BudgetKey::Nesting,
+            "slice" => BudgetKey::Slice,
+            "output_bytes" => BudgetKey::OutputBytes,
+            "verb_calls" => BudgetKey::VerbCalls,
+            "source_bytes" => BudgetKey::SourceBytes,
+            "tokens" => BudgetKey::Tokens,
+            "depth" => BudgetKey::Depth,
+            "pipeline_stages" => BudgetKey::PipelineStages,
+            "brace_words" => BudgetKey::BraceWords,
+            "glob_visits" => BudgetKey::GlobVisits,
+            _ => return None,
+        })
+    }
+}
+
+impl fmt::Display for BudgetKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// The budgets a parse runs under. A host may set any of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,11 +126,24 @@ impl Default for ParseLimits {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParseError {
     /// Malformed text: where it went wrong and what was expected there.
-    Syntax(Position, String),
+    Syntax(SyntaxError),
     /// A construct this shell does not run, named with its reason.
     Refused(Position, &'static str, &'static str),
     /// A parse budget was spent: which one, and its limit.
-    Budget(&'static str, u64),
+    Budget(BudgetKey, u64),
+}
+
+/// Malformed text, as the parser that stopped on it saw it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyntaxError {
+    /// Where the text went wrong.
+    pub at: Position,
+    /// What bash prints for it, without the `bash: line N: ` prefix.
+    pub message: String,
+    /// What the failing rule wanted there, each spelled as one of [`EXPECTED`]; never empty.
+    pub expected: &'static [&'static str],
+    /// Whether the whole line ran out with a construct still open, where bash would read on.
+    pub incomplete: bool,
 }
 
 /// A point in the source.
@@ -55,7 +158,7 @@ impl ParseError {
     /// The message bash would print for it, without the `bash: ` prefix.
     pub fn message(&self) -> String {
         match self {
-            ParseError::Syntax(at, what) => format!("line {}: {}", at.line, what),
+            ParseError::Syntax(error) => format!("line {}: {}", error.at.line, error.message),
             ParseError::Refused(at, construct, reason) => {
                 format!("line {}: {}: refused: {}", at.line, construct, reason)
             }

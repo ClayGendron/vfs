@@ -117,6 +117,8 @@ Today: the language works. About 25 programs are missing, 120 recorded cases sti
 
 It folds: the rest of the program table, the known failures, the words the shell refused, the binary boundary, one option reader, the manuals, paging in pipes, the eight contracts of the shell review, and the published numbers.
 
+Written out on 2026-12-09 as [the shell of 0.1.0 runs what agents type](../2026-12-09-the-shell-of-0-1-0-runs-what-agents-type-and-refuses-the-rest-in-words/spec.md), which rules its two choices below and puts 26 of the 38 directories in 0.1.0, in eight landings.
+
 ### 9. Search and both engines hold at production scale
 
 A read costs what it returns on both engines, a lock is held for a commit and no longer, every failure of the engine is a classified answer, and the index is built with one call from either face. The top ten is the same on SQLite and Postgres, and a change of stored format says which side is older and what to do.

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -15,11 +15,14 @@ from tests.support.statements import recorded
 from vfs import AsyncVirtualFileSystem, SQLiteStorage
 from vfs.authority import Authority, Principal
 from vfs.models.entry import Entry
+from vfs.shell import host as host_module
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
     from pathlib import Path
 
+    from vfs.models import EntryRow
+    from vfs.results import Rows
     from vfs.storage.backends.database import DatabaseStorage
 
 SYSTEM = Authority.system()
@@ -58,6 +61,15 @@ async def _engine(name: str, tmp_path: Path) -> AsyncIterator[AsyncVirtualFileSy
 
 
 ENGINES = [pytest.param("sqlite", id="sqlite"), pytest.param("postgres", marks=pytest.mark.postgres, id="postgres")]
+
+ORDER_PAGE = 7
+"""The listing page of the order test: small, so its names cross several pages on each engine."""
+
+ORDER_NAMES = (
+    "B", "Z", "a", "z", "0", "9", "-x", "_u", "a b", ".h", ".é", "..b", "é", "Ä", "ß", "ñ", "日本", "~t", "A-1",
+    "a_2", "b.c", "C", "Z9", "y", "x0", "x-", ".z",
+)  # fmt: skip
+"""Names whose byte order differs from a case-folded, locale or code-point-unaware order."""
 
 
 async def _body(fs: AsyncVirtualFileSystem, path: str) -> str:
@@ -152,3 +164,32 @@ async def test_a_statement_count_grows_with_the_chunks_of_the_list(
         first, second, third = counts
         assert second - first == third - second
         assert 0 <= second - first <= STATEMENTS_A_STEP
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+async def test_a_listing_pages_in_the_order_ls_prints(
+    engine: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pages cross the engine's order: ``ls -a`` prints byte order across them, and a reader that stops asks one."""
+    monkeypatch.setattr(host_module, "LISTING_PAGE", ORDER_PAGE)
+    async with _engine(engine, tmp_path) as fs:
+        files = [Entry(path=f"/d/{name}", content="x\n") for name in ORDER_NAMES]
+        assert (await fs.write(files, parents=True, authority=SYSTEM)).success
+        assert (await fs.grant("/", "ada", "read", authority=SYSTEM)).success
+        calls: list[Rows[EntryRow]] = []
+        real_ls = fs.ls
+
+        async def spy(*args: Any, **kwargs: Any) -> Rows[EntryRow]:
+            result = await real_ls(*args, **kwargs)
+            calls.append(result)
+            return result
+
+        monkeypatch.setattr(fs, "ls", spy)
+        result = await fs.cli("ls -a /d", authority=ADA)
+        want = sorted([*ORDER_NAMES, ".", ".."], key=lambda name: name.encode())
+        assert (result.stdout, result.stderr) == ("".join(f"{name}\n" for name in want), "")
+        assert len(calls) == -(-len(ORDER_NAMES) // ORDER_PAGE)
+        calls.clear()
+        result = await fs.cli("ls /d | head -3", authority=ADA)
+        assert result.stdout == "".join(f"{name}\n" for name in [n for n in want if not n.startswith(".")][:3])
+        assert len(calls) == 1

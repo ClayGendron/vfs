@@ -1,0 +1,196 @@
+"""Shell budgets, validation, lowering, and structured terminal-reason formatting.
+
+All machine and runtime budget defaults come from the compiled extension
+(:data:`vfs._native.SHELL_BUDGETS`); this module adds the router's ``lines``
+concurrency budget and exposes a typed :class:`ShellBudgets` record alongside
+the mapping-based edge helpers.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Mapping
+from typing import Any, Final, NamedTuple
+
+from vfs.native import extension
+from vfs.offload import SHELL_WORKERS
+from vfs.results import ErrorKind, ResultError, classified
+
+BUDGETS: Final[frozenset[str]] = frozenset(name for name, _ in extension().SHELL_BUDGETS)
+"""The budgets a host sets for every line on its router, by name: :data:`LIMITS` and ``fuel``. One left
+unset keeps its default, which the extension reports as ``SHELL_BUDGETS``. ``verb_calls`` counts every
+request a line sends but a clock reading and a builtin's next output, and every verb a builtin the host
+runs calls, against one count; the call past it is never made, and the line ends 137, ``budget_exhausted``."""
+
+LIMITS: Final[frozenset[str]] = BUDGETS - {"fuel"}
+"""The budgets ``run_line`` takes by name in ``limits``."""
+
+RUNNING_LINES: Final = 4 * SHELL_WORKERS
+"""How many lines one router runs at once unless its host says otherwise: four a core. A line spends most of
+its life awaiting verbs on the loop, not holding a worker, so more lines than workers is right; the figure is a
+starting point, which a counted measurement at the reference deployment replaces."""
+
+HOST_BUDGETS: Final[frozenset[str]] = BUDGETS | {"lines"}
+"""The budgets a host sets on its router by name: :data:`BUDGETS`, and ``lines``, how many lines the router
+runs at once, :data:`RUNNING_LINES` by default and a count from 1. A line past it waits for its turn, in
+arrival order, under its own deadline. No ``cli`` call names ``lines``: one caller's line does not choose
+how many others run."""
+
+LOWERABLE: Final[frozenset[str]] = BUDGETS - {"module_memory_bytes"}
+"""The budgets a ``cli`` call may lower: a module too small to start fails as a fault, not as a budget."""
+
+BUDGET_STATUS: Final[int] = extension().SHELL_BUDGET_STATUS
+"""The status of a line a budget ended, as the machine's own budgets end one."""
+
+DEADLINE_STATUS: Final[int] = extension().SHELL_DEADLINE_STATUS
+"""The status of a line its deadline ended, as ``timeout`` exits."""
+
+CANCELLED_STATUS: Final[int] = extension().SHELL_CANCELLED_STATUS
+"""The status of a line a cancel ended."""
+
+RAISED: Final = "a line may lower a budget, never raise it: "
+"""How the refusal of a ``cli`` call that names a budget above its host's begins."""
+
+UNKEYED_BUDGETS: Final[frozenset[str]] = frozenset({"stack", "brace_words", "glob_visits"})
+"""Budgets that can end a line and that no ``limits`` key sets: a line they end names them with no size."""
+
+
+class ShellBudgets(NamedTuple):
+    """Typed, immutable budget set for a router's shell execution."""
+
+    memory_bytes: int
+    loop_iterations: int
+    function_depth: int
+    nesting: int
+    slice: int
+    output_bytes: int
+    verb_calls: int
+    source_bytes: int
+    tokens: int
+    depth: int
+    pipeline_stages: int
+    fuel_slice: int
+    module_memory_bytes: int
+    fuel: int
+    lines: int
+
+    @classmethod
+    def from_mapping(cls, given: Mapping[str, int] | None = None) -> ShellBudgets:
+        """Build a validated :class:`ShellBudgets` from ``given`` overlaid on engine defaults."""
+        given = {} if given is None else given
+        detail = validate_budget_mapping(given, HOST_BUDGETS)
+        if detail is not None:
+            raise ValueError(detail)
+        if given.get("lines") == 0:
+            raise ValueError("lines is a count from 1: a router that runs no line would answer every cli call 124")
+        merged = {**dict(extension().SHELL_BUDGETS), "lines": RUNNING_LINES, **given}
+        return cls(**merged)
+
+    def to_limits(self) -> dict[str, int]:
+        """Machine and module limits passed to ``ShellMachine`` (excluding ``fuel`` and ``lines``)."""
+        return {name: value for name, value in self._asdict().items() if name in LIMITS}
+
+    def lower(self, asked: Mapping[str, int] | None) -> tuple[ShellBudgets | None, str | None]:
+        """Lower budgets by ``asked``; return ``(lowered, None)`` or ``(None, refusal_detail)``."""
+        given = {} if asked is None else asked
+        detail = validate_budget_mapping(given, LOWERABLE)
+        if detail is not None:
+            return None, detail
+        current = self._asdict()
+        requested = dict(given)
+        raised = sorted(name for name, value in requested.items() if value > current[name])
+        if raised:
+            detail = RAISED + ", ".join(f"{name} {requested[name]} is above {current[name]}" for name in raised)
+            return None, detail
+        return ShellBudgets(**{**current, **requested}), None
+
+
+class RouterLines:
+    """A router's shell side: typed budgets and a lazily created concurrency semaphore."""
+
+    def __init__(self, budgets: ShellBudgets) -> None:
+        self.budgets = budgets
+        self._turns: asyncio.Semaphore | None = None
+
+    @property
+    def turns(self) -> asyncio.Semaphore:
+        """Concurrency semaphore for lines on this router, created on first use."""
+        if self._turns is None:
+            self._turns = asyncio.Semaphore(self.budgets.lines)
+        return self._turns
+
+
+def is_budget_count(value: object) -> bool:
+    """Whether ``value`` is a count the machine can hold: a plain integer (no bool, no subclass) under 2**64."""
+    return type(value) is int and 0 <= value < 1 << 64
+
+
+def validate_budget_mapping(given: object, names: frozenset[str]) -> str | None:
+    """What is wrong with ``given``: no mapping, or each name not in ``names`` or whose value is no count;
+    ``None`` when nothing is."""
+    if not isinstance(given, Mapping):
+        return f"the budgets are a mapping of names to counts, not {type(given).__name__}"
+    refused = sorted(
+        (name for name, value in given.items() if name not in names or not is_budget_count(value)), key=str
+    )
+    if not refused:
+        return None
+    return f"no such budget, or no count: {', '.join(map(str, refused))}; the budgets are {', '.join(sorted(names))}"
+
+
+def host_budgets(given: Mapping[str, int] | None = None) -> dict[str, int]:
+    """Every budget of :data:`HOST_BUDGETS` for one router: ``given`` where it names one, else its default.
+
+    A host may set a budget above or below its default. A name outside :data:`HOST_BUDGETS`, a value that
+    is no integer from 0 to 2**64 (a bool is none), or ``lines`` of 0 raises ``ValueError`` naming it.
+    """
+    return ShellBudgets.from_mapping(given)._asdict()
+
+
+def router_lines(given: Mapping[str, int] | None = None) -> RouterLines:
+    """The budgets :class:`ShellBudgets` gives for ``given``, and a lazy turn semaphore for its ``lines``."""
+    return RouterLines(ShellBudgets.from_mapping(given))
+
+
+def _budget_parts(ended: Mapping[str, Any] | None) -> tuple[str, int | None] | None:
+    """Extract ``(budget, limit_or_none)`` from a structured ended dict of kind ``budget``."""
+    if not isinstance(ended, Mapping) or ended.get("kind") != "budget":
+        return None
+    budget = ended.get("budget")
+    if not isinstance(budget, str) or not budget:
+        return None
+    raw_limit = ended.get("limit")
+    limit = raw_limit if budget in BUDGETS and type(raw_limit) is int else None
+    return budget, limit
+
+
+def budget_sentence(ended: Mapping[str, Any] | None, *, shell_name: str = "bash") -> str:
+    """What a line a budget ended prints on standard error, naming the budget and its size: one line in
+    the form of the shell's own diagnostics. Empty when ``ended`` is no budget."""
+    parts = _budget_parts(ended)
+    if parts is None:
+        return ""
+    budget, limit = parts
+    size = "" if limit is None else f" of {limit}"
+    return f"{shell_name}: the line stopped at its {budget} budget{size}\n"
+
+
+def ended_fact(ended: Mapping[str, Any] | None) -> ResultError:
+    """The fact for a line a budget, a cancel, a timeout, or a fault ended."""
+    if not isinstance(ended, Mapping):
+        return classified(ErrorKind.internal, detail="")
+    kind = ended.get("kind")
+    if kind == "budget":
+        parts = _budget_parts(ended)
+        if parts is None:
+            return classified(ErrorKind.budget_exhausted, detail=str(ended.get("message", "")))
+        budget, limit = parts
+        size = "" if limit is None else f" of {limit}"
+        sentence = f"the line stopped at its {budget} budget{size}"
+        data: dict[str, object] = {"budget": budget} if limit is None else {"budget": budget, "limit": limit}
+        return classified(ErrorKind.budget_exhausted, detail=sentence, data=data)
+    if kind == "cancelled":
+        return classified(ErrorKind.cancelled)
+    if kind == "timeout":
+        return classified(ErrorKind.timeout, detail="the line's deadline passed")
+    return classified(ErrorKind.internal, detail=str(ended.get("message", "")))

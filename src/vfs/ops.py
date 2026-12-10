@@ -255,6 +255,9 @@ CaseMode = Literal["sensitive", "insensitive", "smart"]
 GrepOutputMode = Literal["lines", "files", "count"]
 """What ``grep`` returns. The matching lines, the files that hold a match, or the number of matches in each file."""
 
+SCAN_TIER_BUDGET: Final = 25_000
+"""The candidate cap shared by the ``grep`` and ``search`` verbs' scan tier and the shell's scan gate."""
+
 # The graph walk's defaults, carried by the verb's signature and by the
 # params table alike: the gate never substitutes a schema default.
 TRAVERSE_DEPTH_DEFAULT: Final = 1

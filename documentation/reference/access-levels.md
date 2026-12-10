@@ -42,6 +42,8 @@ The table shows each call on a file that someone else created. "Yes" means the c
 
 An append at `add` keeps every byte the file held, and the file keeps its old body as a version. Bytes that are not text turn a text file into a bytes file, and a read of it then returns no text.
 
+The shell shows these levels as the `r` and `w` of a mode: `r` on a file where `read` passes, `w` on a file where an overwrite passes, and `w` on a directory where a fresh name beneath it may be created. The shell reference's *Modes* section has the whole rule.
+
 `chmod` sets or clears a file's executable bit, and needs what `edit` needs. The bit marks a file as meant to be run; it is not a right. An append keeps the bit and may not state one, so a caller at `add` never changes another's bit. A caller at `add` may state the bit on a file it creates, since that file is its own.
 
 ## Files the Caller Created

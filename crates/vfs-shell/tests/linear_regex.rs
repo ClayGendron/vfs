@@ -20,6 +20,20 @@ use shell::machine::regex::{Captures, RUN_BUDGET, Regex, RunLimits, STEP_BUDGET,
 /// The work counter is shared by the process, so the tests of this file run one at a time.
 static SERIAL: Mutex<()> = Mutex::new(());
 
+// The regex builder and walk recurse to their counted bounds, `TREE_DEPTH` and `SEARCH_DEPTH`;
+// a debug build's frames carry that past a 2 MiB stack.
+const STACK: usize = 16 * 1024 * 1024;
+
+/// Run `body` on a thread of `STACK` bytes, so a debug build passes as a release build does.
+fn on_a_named_stack(body: fn()) {
+    std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(body)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 fn serial() -> MutexGuard<'static, ()> {
     SERIAL
         .lock()
@@ -136,6 +150,10 @@ fn nested_bounded_repetitions_cost_at_most_the_two_budgets() {
 
 #[test]
 fn stacked_quantifiers_cost_at_most_the_two_budgets() {
+    on_a_named_stack(stacked_quantifiers_cost_at_most);
+}
+
+fn stacked_quantifiers_cost_at_most() {
     let _serial = serial();
     let text = a_run(2);
     let broken: Vec<String> = [50, 100, 200, 400, 1_000, 10_000]
@@ -148,8 +166,13 @@ fn stacked_quantifiers_cost_at_most_the_two_budgets() {
 #[test]
 fn ten_thousand_stacked_quantifiers_answer_on_a_small_stack() {
     let _serial = serial();
+    // The release build answers on 2 MiB; a debug build's frames need the named stack.
     let answers = std::thread::Builder::new()
-        .stack_size(2 << 20)
+        .stack_size(if cfg!(debug_assertions) {
+            STACK
+        } else {
+            2 << 20
+        })
         .spawn(|| {
             [10_000, 20_000].map(|k| {
                 let (_, run, walk) = both(&format!("a{}", "*".repeat(k)), &a_run(2));
@@ -198,6 +221,10 @@ fn the_counter_charges_every_register_a_visit_scans() {
 
 #[test]
 fn the_review_lines_answer_as_the_walk_did() {
+    on_a_named_stack(the_review_lines_answer);
+}
+
+fn the_review_lines_answer() {
     let _serial = serial();
     let nested = Regex::new("((a*){40}){40}b", false).unwrap();
     let mut walked = 0u64;
@@ -221,6 +248,10 @@ fn the_review_lines_answer_as_the_walk_did() {
 
 #[test]
 fn a_run_past_its_live_limit_hands_the_search_to_the_walk() {
+    on_a_named_stack(a_run_past_its_live_limit);
+}
+
+fn a_run_past_its_live_limit() {
     let _serial = serial();
     let source = format!("({}y|)", "(|x)".repeat(1_000));
     for text in ["", "q"] {

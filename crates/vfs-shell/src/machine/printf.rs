@@ -194,7 +194,7 @@ fn one_pass(format: &[u8], args: &[String], next: &mut usize, out: &mut Printed,
                 let zero = flags.contains('0') && !left && precision.is_none();
                 pad_number(&mut out.bytes, &text, width, left, zero);
             }
-            b'e' | b'E' | b'f' | b'F' | b'g' | b'G' | b'a' | b'A' => {
+            b'e' | b'E' | b'f' | b'F' | b'g' | b'G' => {
                 let value = match take(args, next) {
                     Some(arg) => float(arg, out),
                     None => 0.0,

@@ -505,7 +505,12 @@ class EntryRow(Row):
     interval a ranged read served, in bytes of the served body's UTF-8 or
     raw form, and are never persisted. ``executable`` mirrors the entry's
     executable bit; a directory's row, like its ``size_bytes``, carries
-    none. ``name`` / ``ext`` / ``parent_dir`` need no mirrors: ``path`` is
+    none. ``can_read`` and ``can_write`` are the one fact on a row that
+    depends on who asked: whether a ``read`` and an overwrite of a file by
+    the caller would pass, and for a directory whether it may be listed and
+    whether a fresh name may be created directly beneath it. They are stored
+    nowhere, and only ``stat`` and ``ls`` fill them, when ``columns`` names
+    them. ``name`` / ``ext`` / ``parent_dir`` need no mirrors: ``path`` is
     a :class:`Path`, so they come free (``row.path.name``).
 
     ``populated`` is the explicit field mask: the names this call actually
@@ -547,6 +552,11 @@ class EntryRow(Row):
 
     range_start: int | None = None
     range_length: int | None = None
+
+    # --- What the caller may do with it ----------------------------------------
+
+    can_read: bool | None = None
+    can_write: bool | None = None
 
     # --- Populated-field mask ------------------------------------------------
 
@@ -767,9 +777,14 @@ class EdgeChange(EdgeRow):
     status: Literal["created", "updated", "deleted"]
 
 
+CALLER_FIELDS: Final[frozenset[str]] = frozenset({"can_read", "can_write"})
+"""What the caller may do with a row: stored nowhere, filled by ``stat`` and ``ls`` when a projection names them."""
+
 # Mirror/query partition of an entry row's fields. The drift test pins every
 # mirror to its owning model's field type; query fields exist on no model.
-ENTRY_ROW_QUERY_FIELDS: Final[frozenset[str]] = frozenset({"vid", "range_start", "range_length", "populated"})
+ENTRY_ROW_QUERY_FIELDS: Final[frozenset[str]] = frozenset(
+    {"vid", "range_start", "range_length", "populated"} | CALLER_FIELDS
+)
 ENTRY_ROW_MIRROR_FIELDS: Final[frozenset[str]] = frozenset(EntryRow.model_fields) - ENTRY_ROW_QUERY_FIELDS
 
 # Which model owns each mirror, and under what field name there. The drift

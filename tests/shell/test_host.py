@@ -9,6 +9,8 @@ import base64
 import json
 import os
 import signal
+import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -119,6 +121,8 @@ SAMPLE: int = 10
 def _sampled() -> list[tuple[str, str, dict[str, Any], bool, bool]]:
     known = _known_failures()
     chosen = [case for case in _cases() if case[0] not in known and "# tier: program" not in case[1]]
+    # A line's answer is text: a case whose recorded output is not UTF-8 is held on the reference host alone.
+    chosen = [case for case in chosen if "stdout_base64" not in case[2] and "stderr_base64" not in case[2]]
     return chosen[::SAMPLE]
 
 
@@ -609,7 +613,7 @@ async def test_a_line_whose_write_is_in_doubt_keeps_the_fact() -> None:
     with seams.installed("mutate:after-commit", lost):
         result = await fs.cli("echo x > /f.md; echo $?", authority=ADA)
     assert result.stdout == "1\n"
-    assert "/f.md: Invalid argument" in result.stderr
+    assert "/f.md: Input/output error" in result.stderr
     assert [(e.kind, e.severity, e.retryable) for e in result.errors] == [(ErrorKind.in_doubt, Severity.warning, False)]
     assert (await fs.cli("cat /f.md", authority=ADA)).stdout == "x\n"
 
@@ -622,7 +626,7 @@ async def test_a_line_whose_write_is_in_doubt_keeps_the_fact() -> None:
 @pytest.mark.parametrize(
     ("line", "kind"),
     [
-        ("if then", ErrorKind.invalid),
+        ("if then", ErrorKind.syntax),
         ("eval echo hi", ErrorKind.unsupported),
         ("echo " + "x " * 200_000, ErrorKind.budget_exhausted),
     ],
@@ -746,7 +750,7 @@ def _machine(line: str, **options: Any) -> Any:
 
 
 def test_a_deep_line_ends_on_its_budget_on_a_thread_with_a_small_stack() -> None:
-    ended: list[tuple[str, int, str | None]] = []
+    ended: list[tuple[str, int, dict[str, Any] | None]] = []
 
     def run() -> None:
         machine = _machine("f(){ if :; then { ( f ); }; fi; }; f")
@@ -761,7 +765,7 @@ def test_a_deep_line_ends_on_its_budget_on_a_thread_with_a_small_stack() -> None
         worker.join()
     finally:
         threading.stack_size(previous)
-    assert ended == [("ended", 137, 'Budget("nesting", 1000)')]
+    assert ended == [("ended", 137, {"kind": "budget", "budget": "nesting", "limit": 1000})]
 
 
 @pytest.mark.parametrize("fuel", [0, 1000])
@@ -785,7 +789,10 @@ def test_a_forked_child_ends_a_line_at_its_deadline() -> None:
         try:
             signal.alarm(30)
             endless = _machine(
-                "while :; do :; done", limits={**UNBOUNDED_LOOP, "fuel_slice": 10**15}, fuel=10**15, deadline=0.2
+                "while :; do :; done",
+                limits={**UNBOUNDED_LOOP, "fuel_slice": 10**15, "slice": 10**15},
+                fuel=10**15,
+                deadline=0.2,
             )
             code = 0 if endless.step([])[2][1] == 124 else 1
         finally:
@@ -794,14 +801,103 @@ def test_a_forked_child_ends_a_line_at_its_deadline() -> None:
     assert os.waitstatus_to_exitcode(status) == 0, "the child has an epoch thread of its own"
 
 
+_FORK_DURING_START = """
+import os, signal, sys, threading
+from vfs.native import extension
+
+def line():
+    machine = extension().ShellMachine(
+        "echo hi", env=[], cwd="/", name="bash", args=[], stdin=b"", programs=[], pid=1000
+    )
+    return machine.step([])[2]
+
+maker = threading.Thread(target=line)
+maker.start()
+child = os.fork()
+if child == 0:
+    code = 3
+    try:
+        signal.alarm(int(sys.argv[1]))
+        code = 0 if line() == ("done", 0, None) else 1
+    finally:
+        os._exit(code)
+maker.join()
+_, status = os.waitpid(child, 0)
+parent = line() == ("done", 0, None)
+sys.exit(os.waitstatus_to_exitcode(status) if parent else 4)
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="the process forks")
+@pytest.mark.slow
+def test_a_child_forked_while_the_runtime_starts_makes_its_own() -> None:
+    # A fresh interpreter, so the runtime is cold when the fork lands; the alarm bounds a hung child.
+    done = subprocess.run(
+        [sys.executable, "-c", _FORK_DURING_START, "60"], capture_output=True, timeout=180, check=False
+    )
+    assert done.returncode == 0, done.stderr.decode()
+
+
+_TIGHT_FIRST_LINE = """
+import asyncio, os
+from vfs import AsyncVirtualFileSystem
+from vfs.authority import Authority, Principal
+from vfs.deadline import Deadline
+from vfs.shell import run_line
+
+ADA = Authority.of(Principal("ada"))
+
+async def main():
+    fs = AsyncVirtualFileSystem()
+    first = await run_line(fs, "echo first", ADA, deadline=Deadline.after(0.001))
+    later = [await run_line(fs, f"echo {i}", ADA) for i in range(10)]
+    tickers = 0
+    for task in os.listdir("/proc/self/task"):
+        with open(f"/proc/self/task/{task}/comm") as comm:
+            tickers += comm.read().strip() == "vfs-shell-epoch"
+    print(first.exit_code, [line.stdout for line in later] == [f"{i}\\n" for i in range(10)], tickers)
+
+asyncio.run(main())
+"""
+
+
+@pytest.mark.skipif(not Path("/proc/self/task").is_dir(), reason="threads are counted through /proc")
+@pytest.mark.slow
+def test_a_first_line_ended_by_its_deadline_leaves_one_runtime_for_the_process() -> None:
+    # A fresh interpreter, so the 1 ms line lands on the cold compile; each made runtime starts one epoch thread.
+    done = subprocess.run([sys.executable, "-c", _TIGHT_FIRST_LINE], capture_output=True, timeout=180, check=False)
+    assert done.returncode == 0, done.stderr.decode()
+    first_status, later_ran, runtimes = done.stdout.decode().split()
+    assert (first_status, later_ran, runtimes) == ("124", "True", "1")
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="the process forks")
+@pytest.mark.filterwarnings("ignore:This process .* is multi-threaded")
+def test_a_forked_child_never_steps_its_parents_line() -> None:
+    machine = _machine("echo hi")
+    child = os.fork()
+    if child == 0:  # pragma: no cover - runs in the forked child, which reports by its exit code
+        code = 2
+        try:
+            signal.alarm(30)
+            code = 0 if machine.step([])[2][:2] == ("ended", 1) else 1
+        finally:
+            os._exit(code)
+    _, status = os.waitpid(child, 0)
+    assert os.waitstatus_to_exitcode(status) == 0, "the child is refused the parent's instance"
+    assert machine.step([])[2] == ("done", 0, None), "the parent's line is untouched"
+
+
 def test_cancel_ends_a_running_slice_from_another_thread() -> None:
-    machine = _machine("while :; do :; done", limits={**UNBOUNDED_LOOP, "fuel_slice": 10**15}, fuel=10**15)
-    ended: list[tuple[str, int, str | None]] = []
+    machine = _machine(
+        "while :; do :; done", limits={**UNBOUNDED_LOOP, "fuel_slice": 10**15, "slice": 10**15}, fuel=10**15
+    )
+    ended: list[tuple[str, int, dict[str, Any] | None]] = []
     worker = threading.Thread(target=lambda: ended.append(machine.step([])[2]))
     worker.start()
     machine.cancel()
     worker.join()
-    assert ended == [("ended", 130, "Cancelled")]
+    assert ended == [("ended", 130, {"kind": "cancelled"})]
     assert machine.step([])[2][0] == "ended"
 
 
@@ -818,7 +914,9 @@ def test_one_line_spends_the_same_fuel_twice() -> None:
 
 
 def test_a_step_already_running_refuses_a_second() -> None:
-    machine = _machine("while :; do :; done", limits={**UNBOUNDED_LOOP, "fuel_slice": 10**15}, fuel=10**15)
+    machine = _machine(
+        "while :; do :; done", limits={**UNBOUNDED_LOOP, "fuel_slice": 10**15, "slice": 10**15}, fuel=10**15
+    )
     together = threading.Barrier(2)
     refused: list[str] = []
     ended: list[str] = []
@@ -845,16 +943,201 @@ def test_a_step_already_running_refuses_a_second() -> None:
 
 
 @pytest.mark.parametrize(
-    ("reason", "kind"),
+    ("ended", "kind"),
     [
-        ("Deadline", ErrorKind.timeout),
-        ("Cancelled", ErrorKind.cancelled),
-        ('Internal("x")', ErrorKind.internal),
-        ('Budget("memory", 1)', ErrorKind.budget_exhausted),
+        ({"kind": "timeout"}, ErrorKind.timeout),
+        ({"kind": "cancelled"}, ErrorKind.cancelled),
+        ({"kind": "internal", "message": "x"}, ErrorKind.internal),
+        ({"kind": "budget", "budget": "memory_bytes", "limit": 1}, ErrorKind.budget_exhausted),
+        (None, ErrorKind.internal),
     ],
 )
-def test_an_ended_line_names_why(reason: str, kind: ErrorKind) -> None:
-    assert host_module._ended(reason).kind == kind
+def test_an_ended_line_names_why(ended: dict[str, Any] | None, kind: ErrorKind) -> None:
+    assert host_module.ended_fact(ended).kind == kind
+
+
+# ---------------------------------------------------------------------------
+# The deadline bounds the whole call: the queue, each step and each verb
+# ---------------------------------------------------------------------------
+
+
+class _Clock:
+    """The monotonic clock every deadline reads, moved only by the test."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now = 0.0
+        monkeypatch.setattr("vfs.deadline.monotonic", lambda: self.now)
+
+
+def _hops(monkeypatch: pytest.MonkeyPatch, before: Callable[[int], None] = lambda _: None) -> list[int]:
+    """Count the line's hops to the pool; ``before`` runs ahead of each, given its number."""
+    hops: list[int] = []
+    real_hop = host_module.call_offloaded
+
+    async def counted(executor: Any, work: Callable[[], Any]) -> Any:
+        hops.append(len(hops))
+        before(len(hops))
+        return await real_hop(executor, work)
+
+    monkeypatch.setattr(host_module, "call_offloaded", counted)
+    return hops
+
+
+def _answered(monkeypatch: pytest.MonkeyPatch, after: Callable[[str], None]) -> list[str]:
+    """Every request the line's host answered, by op; ``after`` runs once each is answered."""
+    seen: list[str] = []
+    original = host_module._Host.answer
+
+    async def counting(self: Any, op: str, args: dict[str, Any]) -> tuple[str, object]:
+        seen.append(op)
+        answer = await original(self, op, args)
+        after(op)
+        return answer
+
+    monkeypatch.setattr(host_module._Host, "answer", counting)
+    return seen
+
+
+def timed_out(result: Run) -> None:
+    assert result.success is False
+    assert result.exit_code == 124
+    assert result.errors[-1].kind == ErrorKind.timeout
+
+
+async def test_a_deadline_already_past_starts_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    hops = _hops(monkeypatch)
+    fs = AsyncVirtualFileSystem()
+    result = await run_line(fs, "echo made > /made.txt", ADA, deadline=Deadline(at=-1.0))
+    timed_out(result)
+    assert (hops, result.statuses, result.stdout) == ([], (), "")
+    assert (await fs.stat("/made.txt", authority=SYSTEM)).success is False
+
+
+async def test_a_deadline_that_passes_in_the_queue_is_cut_when_the_worker_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = _Clock(monkeypatch)
+
+    def queued(hop: int) -> None:
+        clock.now = 200.0
+
+    hops = _hops(monkeypatch, queued)
+    fs = AsyncVirtualFileSystem()
+    result = await run_line(fs, "echo made > /made.txt", ADA, deadline=Deadline(at=100.0))
+    timed_out(result)
+    assert (hops, result.statuses, result.stderr) == ([0], (), "")
+    assert (await fs.stat("/made.txt", authority=SYSTEM)).success is False
+
+
+def test_a_start_past_its_deadline_is_a_timeout_not_a_fault() -> None:
+    with pytest.raises(ValueError, match="deadline") as raised:
+        _machine("echo hi", deadline=0.0)
+    assert raised.value.args[0] == "timeout"
+
+
+async def test_no_request_is_dispatched_after_the_deadline_and_a_committed_write_stays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = _Clock(monkeypatch)
+
+    def passed(op: str) -> None:
+        if op == "write":
+            clock.now = 200.0
+
+    seen = _answered(monkeypatch, passed)
+    fs = AsyncVirtualFileSystem()
+    ok(await fs.grant("/", "ada", "read_write", authority=SYSTEM))
+    line = "echo one > /one; echo two > /two & echo three > /three & wait; echo four > /four"
+    result = await run_line(fs, line, ADA, deadline=Deadline(at=100.0))
+    timed_out(result)
+    assert seen[-1] == "write", "the write that passed the deadline is the last request answered"
+    assert seen.count("write") == 1
+    made = [(await fs.stat(f"/{name}", authority=SYSTEM)).success for name in ("one", "two", "three", "four")]
+    assert made == [True, False, False, False], "the write committed before the stop stays"
+
+
+async def test_a_verb_awaited_past_the_deadline_is_cancelled_and_ends_the_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settled: list[str] = []
+
+    async def stalled(self: Any, op: str, args: dict[str, Any]) -> tuple[str, object]:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            settled.append(op)
+            raise
+        return "done", None  # pragma: no cover - the event is never set
+
+    monkeypatch.setattr(host_module._Host, "answer", stalled)
+    clock = _Clock(monkeypatch)
+    # The start and the slices run with an hour left; from the first step on, a hundredth of a second.
+    _hops(monkeypatch, before=lambda hop: setattr(clock, "now", 3599.99) if hop > 1 else None)
+    fs = AsyncVirtualFileSystem()
+    # The verb never returns, so only the deadline can end this line, however slow its start was.
+    result = await run_line(fs, "echo hi; cat /nowhere; echo after", ADA, deadline=Deadline.after(3600.0))
+    timed_out(result)
+    assert result.stdout == "hi\n", "what the line printed before the stop is kept"
+    assert len(settled) == 1, "the verb was cancelled and settled before the line answered"
+
+
+async def test_a_timeout_a_verb_raises_itself_is_not_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def failing(self: Any, op: str, args: dict[str, Any]) -> tuple[str, object]:
+        raise TimeoutError("the storage's own")
+
+    monkeypatch.setattr(host_module._Host, "answer", failing)
+    with pytest.raises(TimeoutError, match="the storage's own"):
+        await run_line(AsyncVirtualFileSystem(), "cat /x", ADA)
+
+
+async def test_a_program_the_host_runs_calls_no_verb_after_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = _Clock(monkeypatch)
+    fs = AsyncVirtualFileSystem()
+    ok(await fs.write(path="/d/a.md", content="alpha", parents=True, authority=SYSTEM))
+    ok(await fs.grant("/", "ada", "read_write", authority=SYSTEM))
+    called: list[str] = []
+    stat, glob = fs.stat, fs.glob
+
+    async def stat_then_pass(*args: Any, **kwargs: Any) -> Any:
+        called.append("stat")
+        clock.now = 200.0
+        return await stat(*args, **kwargs)
+
+    async def glob_counted(*args: Any, **kwargs: Any) -> Any:
+        called.append("glob")  # pragma: no cover - asked only if the deadline is missed
+        return await glob(*args, **kwargs)  # pragma: no cover
+
+    monkeypatch.setattr(fs, "stat", stat_then_pass)
+    monkeypatch.setattr(fs, "glob", glob_counted)
+    result = await run_line(fs, "find /d -name '*.md'", ADA, deadline=Deadline(at=100.0))
+    timed_out(result)
+    assert called == ["stat"], "find stats its start, and the deadline passed before its glob"
+
+
+async def test_the_slice_limit_sets_how_often_a_line_hands_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    hops = _hops(monkeypatch)
+    line = "for i in {1..200}; do :; done; echo done"
+    fine = await run_line(AsyncVirtualFileSystem(), line, ADA, limits={"slice": 10})
+    small, hops[:] = len(hops), []
+    coarse = await run_line(AsyncVirtualFileSystem(), line, ADA, limits={"slice": 10**9})
+    assert (fine.stdout, coarse.stdout) == ("done\n", "done\n")
+    assert small > len(hops), "a smaller slice hands control back more often"
+
+
+@pytest.mark.parametrize("fuel", [-1, 1 << 64, 10**30, True, 1.5, "10"])
+async def test_a_fuel_that_is_no_count_is_refused_before_anything_starts(
+    monkeypatch: pytest.MonkeyPatch, fuel: Any
+) -> None:
+    hops = _hops(monkeypatch)
+    result = await run_line(AsyncVirtualFileSystem(), "echo hi", ADA, fuel=fuel)
+    assert (result.success, result.exit_code, hops) == (False, 2, [])
+    assert [error.kind for error in result.errors] == [ErrorKind.invalid]
+    assert "fuel" in (result.errors[0].message or "")
+
+
+async def test_the_largest_fuel_is_a_count() -> None:
+    result = await run_line(AsyncVirtualFileSystem(), "echo hi", ADA, fuel=(1 << 64) - 1)
+    assert (result.stdout, result.exit_code) == ("hi\n", 0)
 
 
 # ---------------------------------------------------------------------------
@@ -935,6 +1218,16 @@ async def test_a_chmod_of_a_directory_is_done() -> None:
     assert host.evidence == []
 
 
+async def test_rmdir_removes_an_empty_directory_and_keeps_a_full_one_as_a_named_caller() -> None:
+    fs = AsyncVirtualFileSystem()
+    ok(await fs.mkdir("/w/empty", parents=True, authority=ADA))
+    ok(await fs.write(path="/w/full/kept.txt", content="x", parents=True, authority=ADA))
+    line = await fs.cli("rmdir /w/empty /w/full; echo st=$?; ls /w /w/full", authority=ADA)
+    assert line.stdout == "st=1\n/w:\nfull\n\n/w/full:\nkept.txt\n"
+    assert line.stderr == "rmdir: failed to remove '/w/full': Directory not empty\n"
+    assert (await fs.read("/w/full/kept.txt", authority=ADA)).one().content == "x"
+
+
 async def test_a_refused_chmod_reads_as_its_unix_error() -> None:
     fs = AsyncVirtualFileSystem()
     ok(await fs.write(path="/theirs.sh", content="x", authority=SYSTEM))
@@ -966,14 +1259,30 @@ async def test_stat_and_list_replies_carry_the_bit() -> None:
     ok(await fs.write(path="/d/s.sh", content="echo hi\n", executable=True, parents=True, authority=SYSTEM))
     ok(await fs.write(path="/d/p.txt", content="x", authority=SYSTEM))
     host = host_module._Host(fs, SYSTEM, 10)
-    assert await host.answer("stat", {"path": "/d/s.sh"}) == ("stat", ("file", 8, True))
-    assert await host.answer("stat", {"path": "/d/p.txt"}) == ("stat", ("file", 1, False))
-    assert await host.answer("stat", {"path": "/d"}) == ("stat", ("directory", 0, False))
-    assert await host.answer("list", {"path": "/d"}) == ("entries", [("p.txt", "file", False), ("s.sh", "file", True)])
+    assert (await _stat_reply(host, "/d/s.sh"))[:3] == ("file", 8, True)
+    assert (await _stat_reply(host, "/d/s.sh"))[4:] == (True, True)
+    assert (await _stat_reply(host, "/d/p.txt"))[:3] == ("file", 1, False)
+    assert (await _stat_reply(host, "/d"))[:3] == ("directory", 0, False)
+    assert await host.answer("list", {"path": "/d"}) == (
+        "entries",
+        ([("p.txt", "file", False, True, True), ("s.sh", "file", True, True, True)], None),
+    )
     ok(await fs.set_posture("/", "list", authority=SYSTEM))
     bare = host_module._Host(fs, ADA, 10)
-    assert await bare.answer("stat", {"path": "/d/s.sh"}) == ("stat", ("file", 0, False))
-    assert await bare.answer("list", {"path": "/d"}) == ("entries", [("p.txt", "file", False), ("s.sh", "file", False)])
+    assert (await _stat_reply(bare, "/d/s.sh"))[:3] == ("file", 0, False)
+    assert (await _stat_reply(bare, "/d/s.sh"))[4:] == (False, False), "a list-only caller may neither read nor write"
+    assert await bare.answer("list", {"path": "/d"}) == (
+        "entries",
+        ([("p.txt", "file", False, False, False), ("s.sh", "file", False, False, False)], None),
+    )
+
+
+async def _stat_reply(host: Any, path: str) -> tuple[Any, ...]:
+    """The fields of a ``stat`` reply; the last is the time, which no test fixes."""
+    kind, reply = await host.answer("stat", {"path": path})
+    assert kind == "stat"
+    assert isinstance(reply, tuple)
+    return reply
 
 
 @pytest.mark.parametrize(
@@ -991,7 +1300,19 @@ def test_the_module_memory_limit_ends_the_line_and_not_the_process() -> None:
     )
     while (status := machine.step([])[2])[0] == "running":
         pass
-    assert status == ("ended", 137, 'Budget("module_memory", 33554432)')
+    assert status == ("ended", 137, {"kind": "budget", "budget": "module_memory_bytes", "limit": 33554432})
+
+
+def test_shell_machine_rejects_short_or_unknown_reply_shapes() -> None:
+    machine = _machine("test -e /a")
+    _, requests, _, _ = machine.step([])
+    key = requests[0][0]
+    with pytest.raises((TypeError, ValueError)):
+        machine.step([(key, "stat", ("file", 0))])
+    with pytest.raises(ValueError, match="host error"):
+        machine.step([(key, "error", "bogus_error")])
+    with pytest.raises(ValueError, match="entry kind"):
+        machine.step([(key, "stat", ("symlink", 0, False, None, True, True))])
 
 
 def test_values_that_are_not_functions_of_the_line() -> None:
@@ -1040,14 +1361,15 @@ async def test_a_program_vfs_refuses_is_a_warning_and_its_own_exit_is_none() -> 
 
 
 async def test_a_refusal_repeated_in_a_loop_is_kept_once() -> None:
-    result = await AsyncVirtualFileSystem().cli("for i in {1..300}; do cat /nope; done 2>/dev/null", authority=ADA)
+    line = "for i in {1..300}; do cat /nope; done 2>/dev/null"
+    result = await run_line(AsyncVirtualFileSystem(), line, ADA, deadline=Deadline.never())
     assert [e.kind for e in result.errors] == [ErrorKind.not_found]
 
 
 async def test_the_facts_a_line_keeps_are_bounded_and_the_rest_counted() -> None:
     refusals = 3 * host_module.LINE_FACTS
     line = f"for i in {{1..{refusals}}}; do cat /nope$i; done 2>/dev/null"
-    result = await AsyncVirtualFileSystem().cli(line, authority=ADA)
+    result = await run_line(AsyncVirtualFileSystem(), line, ADA, deadline=Deadline.never())
     assert len(result.errors) == host_module.LINE_FACTS + 1
     rollup = result.errors[-1]
     assert (rollup.kind, rollup.severity) == (ErrorKind.truncated, Severity.warning)
@@ -1212,11 +1534,11 @@ async def test_shell_mv_and_cp_overwrite_by_default_and_respect_n_and_f() -> Non
     assert (await fs.read("/dst.txt", authority=SYSTEM)).rows[0].content == "from-src\n"
     assert len((await fs.versions("/dst.txt", authority=SYSTEM)).rows) == 2
 
-    # cp --force overrides -n (last of -n/-f wins).
+    # cp --force does not cancel -n in GNU coreutils (unlike mv -n -f below).
     ok(await fs.write(path="/src2.txt", content="forced\n", authority=SYSTEM))
     cp_force = await fs.cli("cp -n --force /src2.txt /dst.txt", authority=ADA)
     assert cp_force.exit_code == 0, cp_force.stderr
-    assert (await fs.read("/dst.txt", authority=SYSTEM)).rows[0].content == "forced\n"
+    assert (await fs.read("/dst.txt", authority=SYSTEM)).rows[0].content == "from-src\n"
 
     # mv -n does not clobber; mv -n -f and plain mv overwrite keeping displaced file in trash!
     ok(await fs.write(path="/m1.txt", content="moved1\n", authority=SYSTEM))

@@ -10,7 +10,7 @@
 //! fresh instance, so a line's fuel is a function of the line and its
 //! replies. A slice runs with the interpreter lock released.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -18,9 +18,11 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 use shell::machine::{
-    Config, Entry, EntryKind, HostError, Limits, ProgramKind, Reply, Request, Stream, WriteMode,
+    BUDGET_STATUS as SHELL_BUDGET_STATUS, BudgetKey, CANCELLED_STATUS as SHELL_CANCELLED_STATUS,
+    Config, Entry, EntryKind, Fatal, HostError, Limits, ProgramKind, Reply, Request, Stream,
+    WriteMode,
 };
-use shell_wasm::wire::{self, WireStatus};
+use shell_wasm::wire::{self, StartField, WireStatus};
 use wasmtime::{
     Caller, Engine, Linker, Memory, Module, ResourceLimiter, Store, Trap, TypedFunc, UpdateDeadline,
 };
@@ -40,27 +42,39 @@ const WASM_STACK_BYTES: usize = 4 << 20;
 /// How often the epoch advances; a deadline or a cancel is seen within one tick.
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 
-/// The status a line exits with when its deadline passes, as `timeout` exits.
-const DEADLINE_STATUS: i32 = 124;
-const BUDGET_STATUS: i32 = 137;
-const CANCELLED_STATUS: i32 = 130;
+/// The status a line exits with when its deadline, budget, or cancel ends it.
+pub const DEADLINE_STATUS: i32 = 124;
+pub const BUDGET_STATUS: i32 = SHELL_BUDGET_STATUS;
+pub const CANCELLED_STATUS: i32 = SHELL_CANCELLED_STATUS;
+
+/// Request op names that do not count against `verb_calls` (matches `Request::is_counted`).
+pub const UNCOUNTED_OPS: &[&str] = &["value", "wait", "feed"];
 
 /// Every budget a line runs under by name, at its default: the machine's, the module's and its fuel.
 pub fn default_budgets() -> Vec<(&'static str, u64)> {
     let limits = Limits::default();
     let size = |v: usize| u64::try_from(v).unwrap_or(u64::MAX);
     vec![
-        ("memory_bytes", size(limits.memory_bytes)),
-        ("loop_iterations", limits.loop_iterations),
-        ("function_depth", u64::from(limits.function_depth)),
-        ("nesting", u64::from(limits.nesting)),
-        ("slice", limits.slice),
-        ("output_bytes", limits.output_bytes),
-        ("verb_calls", limits.verb_calls),
-        ("source_bytes", size(limits.parse.source_bytes)),
-        ("tokens", u64::from(limits.parse.tokens)),
-        ("depth", u64::from(limits.parse.depth)),
-        ("pipeline_stages", u64::from(limits.parse.pipeline_stages)),
+        (BudgetKey::MemoryBytes.as_str(), size(limits.memory_bytes)),
+        (BudgetKey::LoopIterations.as_str(), limits.loop_iterations),
+        (
+            BudgetKey::FunctionDepth.as_str(),
+            u64::from(limits.function_depth),
+        ),
+        (BudgetKey::Nesting.as_str(), u64::from(limits.nesting)),
+        (BudgetKey::Slice.as_str(), limits.slice),
+        (BudgetKey::OutputBytes.as_str(), limits.output_bytes),
+        (BudgetKey::VerbCalls.as_str(), limits.verb_calls),
+        (
+            BudgetKey::SourceBytes.as_str(),
+            size(limits.parse.source_bytes),
+        ),
+        (BudgetKey::Tokens.as_str(), u64::from(limits.parse.tokens)),
+        (BudgetKey::Depth.as_str(), u64::from(limits.parse.depth)),
+        (
+            BudgetKey::PipelineStages.as_str(),
+            u64::from(limits.parse.pipeline_stages),
+        ),
         ("fuel_slice", FUEL_SLICE),
         ("module_memory_bytes", size(MODULE_MEMORY_BYTES)),
         ("fuel", FUEL),
@@ -70,13 +84,15 @@ pub fn default_budgets() -> Vec<(&'static str, u64)> {
 type StepTuple<'py> = (
     Vec<(u8, Bound<'py, PyBytes>)>,
     Vec<(String, &'static str, Bound<'py, PyDict>)>,
-    (&'static str, i32, Option<String>),
+    (&'static str, i32, Option<Bound<'py, PyDict>>),
     Vec<Vec<i32>>,
 );
 
 /// One line of bash, run over requests its Python host answers.
 #[pyclass(frozen, module = "vfs._native")]
 pub struct ShellMachine {
+    /// The process that made the machine: a forked child never steps its parent's instance.
+    pid: u32,
     instance: Mutex<Option<Instance>>,
     cancelled: Arc<AtomicBool>,
     memory_used: AtomicU64,
@@ -86,11 +102,13 @@ pub struct ShellMachine {
 #[pymethods]
 impl ShellMachine {
     /// Parse `source` and make a machine ready to run it. A line that does not
-    /// parse raises `ValueError(kind, message, line, column)`; `fuel` is the
-    /// line's instructions and `deadline` the seconds it may run in all; `host_programs` are
-    /// the program names the host resolves at each start, as `programs` are the library's.
+    /// parse raises `ValueError(kind, message, fields)`, `fields` a dict of what its kind
+    /// carries (its place, what was expected, a refused construct, or budget key and limit);
+    /// `fuel` is the line's instructions and `deadline` the seconds it may run in all;
+    /// `host_programs` are the program names the host resolves at each start, as `programs`
+    /// are the library's.
     #[new]
-    #[pyo3(signature = (source, *, env, cwd, name, args, stdin, programs, pid, host_programs=Vec::new(), limits=None, fuel=None, deadline=None))]
+    #[pyo3(signature = (source, *, env, cwd, name, args, stdin, programs, pid, host_programs=Vec::new(), limits=None, fuel=None, deadline=None, brand=None, host_manuals=Vec::new(), host_spellings=Vec::new()))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -106,6 +124,9 @@ impl ShellMachine {
         limits: Option<std::collections::HashMap<String, u64>>,
         fuel: Option<u64>,
         deadline: Option<f64>,
+        brand: Option<String>,
+        host_manuals: Vec<(String, String)>,
+        host_spellings: Vec<(String, String)>,
     ) -> PyResult<Self> {
         let config = Config {
             env,
@@ -120,6 +141,9 @@ impl ShellMachine {
                 .collect(),
             pid,
             limits: limits_from(limits.as_ref()),
+            brand: brand.unwrap_or_else(|| shell::manuals::DEFAULT_BRAND.to_owned()),
+            host_manuals,
+            host_spellings,
         };
         let start = wire::encode_start(source, &config);
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -140,6 +164,10 @@ impl ShellMachine {
                 .ok()
                 .and_then(|left| Instant::now().checked_add(left))
         });
+        // A deadline already past refuses the line before any instance is made.
+        if deadline.is_some_and(|at| Instant::now() >= at) {
+            return Err(Ended::Timeout.to_start_err(py));
+        }
         let watched = Arc::clone(&cancelled);
         let (instance, answer) = py
             .detach(move || {
@@ -150,24 +178,26 @@ impl ShellMachine {
                 })
                 .and_then(|started| started)
             })
-            .map_err(|Ended(message, status)| {
-                let kind = if status == BUDGET_STATUS {
-                    "budget"
-                } else {
-                    "internal"
-                };
-                PyValueError::new_err((kind, message, 0u32, 0u32))
-            })?;
+            .map_err(|ended| ended.to_start_err(py))?;
         if let Err(refusal) = wire::decode_started(&answer) {
+            let fields = PyDict::new(py);
+            for (name, field) in refusal.fields {
+                match field {
+                    StartField::Count(count) => fields.set_item(name, count)?,
+                    StartField::Flag(flag) => fields.set_item(name, flag)?,
+                    StartField::Text(text) => fields.set_item(name, text)?,
+                    StartField::Texts(texts) => fields.set_item(name, texts)?,
+                }
+            }
             return Err(PyValueError::new_err((
                 refusal.kind,
                 refusal.message,
-                refusal.line,
-                refusal.column,
+                fields.unbind(),
             )));
         }
         let used = instance.fuel_used();
         Ok(ShellMachine {
+            pid: std::process::id(),
             instance: Mutex::new(Some(instance)),
             cancelled,
             memory_used: AtomicU64::new(0),
@@ -177,7 +207,7 @@ impl ShellMachine {
 
     /// Give the replies to what the last step asked, and run on. Returns the
     /// output, the requests, the status: `("running", 0, None)`,
-    /// `("done", status, None)` or `("ended", status, reason)`, and the
+    /// `("done", status, None)` or `("ended", status, ended_dict)`, and the
     /// `PIPESTATUS` of each top-level pipeline that ended in this step.
     fn step<'py>(
         &self,
@@ -194,11 +224,11 @@ impl ShellMachine {
         let document = wire::encode_replies(&decoded);
         let outcome = py.detach(|| self.run_step(document.as_bytes()))?;
         let answer = match outcome {
-            Err(Ended(reason, status)) => {
+            Err(ended) => {
                 return Ok((
                     Vec::new(),
                     Vec::new(),
-                    ("ended", status, Some(reason)),
+                    ("ended", ended.status(), Some(ended.to_py(py)?)),
                     Vec::new(),
                 ));
             }
@@ -208,10 +238,11 @@ impl ShellMachine {
             Ok(step) => step,
             Err(message) => {
                 self.drop_instance();
+                let ended = Ended::Internal(message);
                 return Ok((
                     Vec::new(),
                     Vec::new(),
-                    ("ended", 1, Some(format!("Internal({message:?})"))),
+                    ("ended", ended.status(), Some(ended.to_py(py)?)),
                     Vec::new(),
                 ));
             }
@@ -235,7 +266,9 @@ impl ShellMachine {
         let status = match step.status {
             WireStatus::Running => ("running", 0, None),
             WireStatus::Done(code) => ("done", code, None),
-            WireStatus::Ended(reason, code) => ("ended", code, Some(reason)),
+            WireStatus::Ended(fatal, code) => {
+                ("ended", code, Some(Ended::from_fatal(fatal).to_py(py)?))
+            }
         };
         if status.0 != "running" {
             self.drop_instance();
@@ -263,16 +296,22 @@ impl ShellMachine {
 
 impl ShellMachine {
     fn run_step(&self, document: &[u8]) -> PyResult<Result<String, Ended>> {
+        // A lock a thread of the parent held at the fork is held in the child by no thread.
+        if self.pid != std::process::id() {
+            return Ok(Err(Ended::Internal(
+                "the line belongs to the process that started it".to_owned(),
+            )));
+        }
         let mut guard = self
             .instance
             .try_lock()
             .map_err(|_| PyRuntimeError::new_err("a step of this line is already running"))?;
         let Some(instance) = guard.as_mut() else {
-            return Ok(Err(Ended("Internal(\"the line has ended\")".to_owned(), 1)));
+            return Ok(Err(Ended::Internal("the line has ended".to_owned())));
         };
         if self.cancelled.load(Ordering::SeqCst) {
             *guard = None;
-            return Ok(Err(Ended("Cancelled".to_owned(), CANCELLED_STATUS)));
+            return Ok(Err(Ended::Cancelled));
         }
         let outcome =
             on_slice_thread(|| instance.call(Export::Step, document)).and_then(|called| called);
@@ -295,48 +334,91 @@ impl ShellMachine {
 // The runtime
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 struct Runtime {
     engine: Engine,
     module: Module,
 }
 
+/// One process's runtime: made once in each process, never shared with a child it forks.
+struct ProcessRuntime {
+    pid: u32,
+    /// Whether this process found another's cell: it is a forked child.
+    forked: bool,
+    /// The parent's runtime, when it was whole at the fork: its engine and module serve the child too.
+    inherited: Option<Runtime>,
+    runtime: OnceLock<Result<Runtime, String>>,
+}
+
+/// The runtime of the process that published it last. A child finds its parent's here and
+/// publishes its own, never entering a cell or a lock another process's thread may have held.
+static PROCESS_RUNTIME: AtomicPtr<ProcessRuntime> = AtomicPtr::new(std::ptr::null_mut());
+
 /// The engine and the compiled module, made once a process, and the thread that advances the epoch.
 fn runtime() -> Result<&'static Runtime, String> {
-    static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
-    RUNTIME
+    let held = process_runtime();
+    held.runtime
         .get_or_init(|| {
-            let mut config = wasmtime::Config::new();
-            config.consume_fuel(true);
-            // Unix signals, not Mach ports, catch a trap on macOS, so a forked child can run a line.
-            config.macos_use_mach_ports(false);
-            config.epoch_interruption(true);
-            config.async_stack_size(WASM_STACK_BYTES);
-            config.max_wasm_stack(WASM_STACK_BYTES);
-            let engine =
-                Engine::new(&config).map_err(|e| format!("the runtime did not start: {e}"))?;
-            let module = Module::new(&engine, MODULE)
-                .map_err(|e| format!("the shell module did not compile: {e}"))?;
-            Ok(Runtime { engine, module })
+            let runtime = match &held.inherited {
+                Some(runtime) => runtime.clone(),
+                None => compile(held.forked)?,
+            };
+            start_ticking(&runtime.engine)?;
+            Ok(runtime)
         })
         .as_ref()
         .map_err(Clone::clone)
-        .and_then(|runtime| {
-            ensure_ticking(&runtime.engine)?;
-            Ok(runtime)
-        })
 }
 
-/// Start the thread that advances the epoch, once in each process: a process forked after its
-/// first line inherits the runtime but not the thread, and gets a thread of its own here.
-fn ensure_ticking(engine: &Engine) -> Result<(), String> {
-    static TICKING_IN: Mutex<Option<u32>> = Mutex::new(None);
-    let mut ticking_in = TICKING_IN
-        .lock()
-        .map_err(|_| "the epoch thread's record is poisoned".to_owned())?;
-    let process = std::process::id();
-    if *ticking_in == Some(process) {
-        return Ok(());
+/// This process's runtime cell, published by compare and exchange the first time this process asks.
+fn process_runtime() -> &'static ProcessRuntime {
+    let pid = std::process::id();
+    loop {
+        let seen = PROCESS_RUNTIME.load(Ordering::Acquire);
+        // SAFETY: every pointer published here comes from `Box::leak` and is never freed.
+        let held = unsafe { seen.as_ref() };
+        if let Some(held) = held.filter(|held| held.pid == pid) {
+            return held;
+        }
+        // A parent's runtime still being made is never waited on: its maker is not in this process.
+        let inherited = held.and_then(|held| held.runtime.get()?.as_ref().ok().cloned());
+        let fresh: &'static mut ProcessRuntime = Box::leak(Box::new(ProcessRuntime {
+            pid,
+            forked: held.is_some(),
+            inherited,
+            runtime: OnceLock::new(),
+        }));
+        let fresh: *mut ProcessRuntime = fresh;
+        if PROCESS_RUNTIME
+            .compare_exchange(seen, fresh, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            // SAFETY: `fresh` was leaked above and is never freed.
+            return unsafe { &*fresh };
+        }
+        // Another thread of this process published first; its cell is used, and this one is never freed.
     }
+}
+
+/// Compile the module. A forked child compiles on one thread: the parallel pool its parent
+/// started has no threads in the child.
+fn compile(forked: bool) -> Result<Runtime, String> {
+    let mut config = wasmtime::Config::new();
+    config.consume_fuel(true);
+    // Unix signals, not Mach ports, catch a trap on macOS, so a forked child can run a line.
+    config.macos_use_mach_ports(false);
+    config.epoch_interruption(true);
+    config.async_stack_size(WASM_STACK_BYTES);
+    config.max_wasm_stack(WASM_STACK_BYTES);
+    config.parallel_compilation(!forked);
+    let engine = Engine::new(&config).map_err(|e| format!("the runtime did not start: {e}"))?;
+    let module = Module::new(&engine, MODULE)
+        .map_err(|e| format!("the shell module did not compile: {e}"))?;
+    Ok(Runtime { engine, module })
+}
+
+/// Start the thread that advances the epoch: once in each process, with its runtime.
+fn start_ticking(engine: &Engine) -> Result<(), String> {
     let ticking = engine.clone();
     std::thread::Builder::new()
         .name("vfs-shell-epoch".to_owned())
@@ -347,7 +429,6 @@ fn ensure_ticking(engine: &Engine) -> Result<(), String> {
             }
         })
         .map_err(|e| format!("the epoch thread did not start: {e}"))?;
-    *ticking_in = Some(process);
     Ok(())
 }
 
@@ -362,22 +443,78 @@ fn on_slice_thread<T: Send>(work: impl FnOnce() -> T + Send) -> Result<T, Ended>
             .name("vfs-shell-slice".to_owned())
             .stack_size(SLICE_THREAD_STACK_BYTES)
             .spawn_scoped(scope, work)
-            .map_err(|e| {
-                Ended(
-                    format!(
-                        "Internal({:?})",
-                        format!("the slice thread did not start: {e}")
-                    ),
-                    1,
-                )
-            })?
+            .map_err(|e| Ended::Internal(format!("the slice thread did not start: {e}")))?
             .join()
-            .map_err(|_| Ended("Internal(\"the slice thread panicked\")".to_owned(), 1))
+            .map_err(|_| Ended::Internal("the slice thread panicked".to_owned()))
     })
 }
 
-/// Why the runtime stopped a call: the reason in the machine's own words, and the status.
-struct Ended(String, i32);
+/// Why the machine or runtime stopped a call, in structured form.
+enum Ended {
+    Budget { budget: &'static str, limit: u64 },
+    Cancelled,
+    Timeout,
+    Internal(String),
+}
+
+impl Ended {
+    fn from_fatal(fatal: Fatal) -> Ended {
+        match fatal {
+            Fatal::Budget(budget, limit) => Ended::Budget {
+                budget: budget.as_str(),
+                limit,
+            },
+            Fatal::Cancelled => Ended::Cancelled,
+            Fatal::Internal(message) => Ended::Internal(message),
+        }
+    }
+
+    const fn status(&self) -> i32 {
+        match self {
+            Ended::Budget { .. } => BUDGET_STATUS,
+            Ended::Cancelled => CANCELLED_STATUS,
+            Ended::Timeout => DEADLINE_STATUS,
+            Ended::Internal(_) => 1,
+        }
+    }
+
+    fn to_py<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let dict = PyDict::new(py);
+        match self {
+            Ended::Budget { budget, limit } => {
+                dict.set_item("kind", "budget")?;
+                dict.set_item("budget", *budget)?;
+                dict.set_item("limit", *limit)?;
+            }
+            Ended::Cancelled => {
+                dict.set_item("kind", "cancelled")?;
+            }
+            Ended::Timeout => {
+                dict.set_item("kind", "timeout")?;
+            }
+            Ended::Internal(message) => {
+                dict.set_item("kind", "internal")?;
+                dict.set_item("message", message)?;
+            }
+        }
+        Ok(dict)
+    }
+
+    fn to_start_err(&self, py: Python<'_>) -> PyErr {
+        let fields = PyDict::new(py);
+        let (kind, message) = match self {
+            Ended::Budget { budget, limit } => {
+                let _ = fields.set_item("budget", *budget);
+                let _ = fields.set_item("limit", *limit);
+                ("budget", format!("{budget} budget of {limit} exceeded"))
+            }
+            Ended::Timeout => ("timeout", "the line's deadline passed".to_owned()),
+            Ended::Cancelled => ("cancelled", "cancelled".to_owned()),
+            Ended::Internal(message) => ("internal", message.clone()),
+        };
+        PyValueError::new_err((kind, message, fields.unbind()))
+    }
+}
 
 /// What the epoch callback stopped a call for.
 #[derive(Clone, Copy)]
@@ -445,8 +582,7 @@ impl Instance {
         deadline: Option<Instant>,
         cancelled: Arc<AtomicBool>,
     ) -> Result<Instance, Ended> {
-        let internal = |message: String| Ended(format!("Internal({message:?})"), 1);
-        let runtime = runtime().map_err(internal)?;
+        let runtime = runtime().map_err(Ended::Internal)?;
         let data = Data {
             memory_limit,
             memory_refused: false,
@@ -458,7 +594,9 @@ impl Instance {
         };
         let mut store = Store::new(&runtime.engine, data);
         store.limiter(|data| data);
-        store.set_fuel(fuel).map_err(|e| internal(e.to_string()))?;
+        store
+            .set_fuel(fuel)
+            .map_err(|e| Ended::Internal(e.to_string()))?;
         store.set_epoch_deadline(1);
         store.epoch_deadline_callback(|mut state| {
             let data = state.data_mut();
@@ -479,28 +617,31 @@ impl Instance {
                 let data = caller.data();
                 i32::from(data.step_start.saturating_sub(left) >= data.slice)
             })
-            .map_err(|e| internal(e.to_string()))?;
+            .map_err(|e| Ended::Internal(e.to_string()))?;
         // Instantiating runs the module's own start-up, which spends fuel like any other call.
         let instance = linker
             .instantiate(&mut store, &runtime.module)
             .map_err(|e| match e.downcast_ref::<Trap>() {
-                Some(Trap::OutOfFuel) => Ended(format!("Budget(\"fuel\", {fuel})"), BUDGET_STATUS),
-                _ => internal(e.to_string()),
+                Some(Trap::OutOfFuel) => Ended::Budget {
+                    budget: "fuel",
+                    limit: fuel,
+                },
+                _ => Ended::Internal(e.to_string()),
             })?;
         let memory = instance
             .get_memory(&mut store, "memory")
-            .ok_or_else(|| internal("the module exports no memory".to_owned()))?;
+            .ok_or_else(|| Ended::Internal("the module exports no memory".to_owned()))?;
         let typed = |store: &mut Store<Data>, name: &str| {
             instance
                 .get_typed_func::<u32, u32>(store, name)
-                .map_err(|e| internal(e.to_string()))
+                .map_err(|e| Ended::Internal(e.to_string()))
         };
         let buffer = typed(&mut store, "buffer")?;
         let start = typed(&mut store, "start")?;
         let step = typed(&mut store, "step")?;
         let buffer_address = instance
             .get_typed_func::<(), u32>(&mut store, "buffer_address")
-            .map_err(|e| internal(e.to_string()))?;
+            .map_err(|e| Ended::Internal(e.to_string()))?;
         Ok(Instance {
             store,
             memory,
@@ -519,15 +660,17 @@ impl Instance {
     /// Put `document` in the module's buffer, call the export, and read back what it left.
     fn call(&mut self, export: Export, document: &[u8]) -> Result<String, Ended> {
         self.store.data_mut().step_start = self.store.get_fuel().unwrap_or(0);
-        let len = u32::try_from(document.len())
-            .map_err(|_| Ended("Budget(\"memory\", 4294967295)".to_owned(), BUDGET_STATUS))?;
+        let len = u32::try_from(document.len()).map_err(|_| Ended::Budget {
+            budget: BudgetKey::MemoryBytes.as_str(),
+            limit: u64::from(u32::MAX),
+        })?;
         let at = self
             .buffer
             .call(&mut self.store, len)
             .map_err(|e| self.ended(&e))?;
         self.memory
             .write(&mut self.store, at as usize, document)
-            .map_err(|e| Ended(format!("Internal({:?})", e.to_string()), 1))?;
+            .map_err(|e| Ended::Internal(e.to_string()))?;
         let func = match export {
             Export::Start => &self.start,
             Export::Step => &self.step,
@@ -542,40 +685,38 @@ impl Instance {
         let mut bytes = vec![0u8; out_len as usize];
         self.memory
             .read(&self.store, at as usize, &mut bytes)
-            .map_err(|e| Ended(format!("Internal({:?})", e.to_string()), 1))?;
+            .map_err(|e| Ended::Internal(e.to_string()))?;
         String::from_utf8(bytes).map_err(|_| {
-            Ended(
-                "Internal(\"the module answered with text that is not UTF-8\")".to_owned(),
-                1,
-            )
+            Ended::Internal("the module answered with text that is not UTF-8".to_owned())
         })
     }
 
-    /// Name why the runtime stopped a call, in the words the machine uses for its own ends.
+    /// Name why the runtime stopped a call, as a structured `Ended`.
     fn ended(&self, error: &wasmtime::Error) -> Ended {
         let data = self.store.data();
         if let Some(stop) = data.stopped {
             return match stop {
-                Stop::Cancelled => Ended("Cancelled".to_owned(), CANCELLED_STATUS),
-                Stop::Deadline => Ended("Deadline".to_owned(), DEADLINE_STATUS),
+                Stop::Cancelled => Ended::Cancelled,
+                Stop::Deadline => Ended::Timeout,
             };
         }
         if data.memory_refused {
-            return Ended(
-                format!("Budget(\"module_memory\", {})", data.memory_limit),
-                BUDGET_STATUS,
-            );
+            return Ended::Budget {
+                budget: "module_memory_bytes",
+                limit: u64::try_from(data.memory_limit).unwrap_or(u64::MAX),
+            };
         }
         match error.downcast_ref::<Trap>() {
-            Some(Trap::OutOfFuel) => {
-                Ended(format!("Budget(\"fuel\", {})", self.fuel), BUDGET_STATUS)
-            }
-            Some(Trap::StackOverflow) => Ended("Budget(\"stack\", 0)".to_owned(), BUDGET_STATUS),
-            Some(trap) => Ended(
-                format!("Internal({:?})", format!("the machine trapped: {trap}")),
-                1,
-            ),
-            None => Ended(format!("Internal({:?})", error.to_string()), 1),
+            Some(Trap::OutOfFuel) => Ended::Budget {
+                budget: "fuel",
+                limit: self.fuel,
+            },
+            Some(Trap::StackOverflow) => Ended::Budget {
+                budget: "stack",
+                limit: 0,
+            },
+            Some(trap) => Ended::Internal(format!("the machine trapped: {trap}")),
+            None => Ended::Internal(error.to_string()),
         }
     }
 }
@@ -589,66 +730,53 @@ fn limits_from(given: Option<&std::collections::HashMap<String, u64>>) -> Limits
     let Some(given) = given else {
         return limits;
     };
-    let get = |key: &str| given.get(key).copied();
+    let get = |key: BudgetKey| given.get(key.as_str()).copied();
     let size = |v: u64| usize::try_from(v).unwrap_or(usize::MAX);
     let count = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
-    if let Some(v) = get("memory_bytes") {
+    if let Some(v) = get(BudgetKey::MemoryBytes) {
         limits.memory_bytes = size(v);
     }
-    if let Some(v) = get("loop_iterations") {
+    if let Some(v) = get(BudgetKey::LoopIterations) {
         limits.loop_iterations = v;
     }
-    if let Some(v) = get("function_depth") {
+    if let Some(v) = get(BudgetKey::FunctionDepth) {
         limits.function_depth = count(v);
     }
-    if let Some(v) = get("nesting") {
+    if let Some(v) = get(BudgetKey::Nesting) {
         limits.nesting = count(v);
     }
-    if let Some(v) = get("slice") {
+    if let Some(v) = get(BudgetKey::Slice) {
         limits.slice = v;
     }
-    if let Some(v) = get("output_bytes") {
+    if let Some(v) = get(BudgetKey::OutputBytes) {
         limits.output_bytes = v;
     }
-    if let Some(v) = get("verb_calls") {
+    if let Some(v) = get(BudgetKey::VerbCalls) {
         limits.verb_calls = v;
     }
-    if let Some(v) = get("source_bytes") {
+    if let Some(v) = get(BudgetKey::SourceBytes) {
         limits.parse.source_bytes = size(v);
     }
-    if let Some(v) = get("tokens") {
+    if let Some(v) = get(BudgetKey::Tokens) {
         limits.parse.tokens = count(v);
     }
-    if let Some(v) = get("depth") {
+    if let Some(v) = get(BudgetKey::Depth) {
         limits.parse.depth = count(v);
     }
-    if let Some(v) = get("pipeline_stages") {
+    if let Some(v) = get(BudgetKey::PipelineStages) {
         limits.parse.pipeline_stages = count(v);
     }
     limits
 }
 
-fn kind_of(name: &str) -> EntryKind {
-    if name == "directory" {
-        EntryKind::Directory
-    } else {
-        EntryKind::File
-    }
+fn decode_entry_kind(name: &str) -> PyResult<EntryKind> {
+    EntryKind::from_wire(name)
+        .ok_or_else(|| PyValueError::new_err(format!("not an entry kind: {name}")))
 }
 
-fn error_of(name: &str) -> HostError {
-    match name {
-        "not_found" => HostError::NotFound,
-        "not_a_directory" => HostError::NotADirectory,
-        "is_a_directory" => HostError::IsADirectory,
-        "exists" => HostError::Exists,
-        "not_empty" => HostError::NotEmpty,
-        "permission_denied" => HostError::PermissionDenied,
-        "io" => HostError::Io,
-        "unsupported" => HostError::Unsupported,
-        "cross_device" => HostError::CrossDevice,
-        _ => HostError::Invalid,
-    }
+fn decode_host_error(name: &str) -> PyResult<HostError> {
+    HostError::from_wire(name)
+        .ok_or_else(|| PyValueError::new_err(format!("not a host error: {name}")))
 }
 
 fn decode_reply(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Reply> {
@@ -659,36 +787,39 @@ fn decode_reply(kind: &str, value: &Bound<'_, PyAny>) -> PyResult<Reply> {
         }
         "done" => Reply::Done,
         "stat" => {
-            // A two-field reply, from a host that keeps no bit, reads as a file without it.
-            let (kind, size, executable): (String, u64, bool) = value
-                .extract()
-                .or_else(|_| value.extract().map(|(kind, size)| (kind, size, false)))?;
+            type Facts = (String, u64, bool, Option<i64>, bool, bool);
+            let (kind, size, executable, modified, readable, writable): Facts = value.extract()?;
             Reply::Stat {
-                kind: kind_of(&kind),
+                kind: decode_entry_kind(&kind)?,
                 size,
                 executable,
+                readable,
+                writable,
+                modified,
             }
         }
         "entries" => {
+            let (items, next): (Bound<'_, PyAny>, Option<String>) = value.extract()?;
             let mut entries = Vec::new();
-            for item in value.try_iter()? {
+            for item in items.try_iter()? {
                 let item = item?;
-                let (name, kind, executable): (String, String, bool) = item
-                    .extract()
-                    .or_else(|_| item.extract().map(|(name, kind)| (name, kind, false)))?;
+                type Listed = (String, String, bool, bool, bool);
+                let (name, kind, executable, readable, writable): Listed = item.extract()?;
                 entries.push(Entry {
                     name,
-                    kind: kind_of(&kind),
+                    kind: decode_entry_kind(&kind)?,
                     executable,
+                    readable,
+                    writable,
                 });
             }
-            Reply::Entries(entries)
+            Reply::Entries { entries, next }
         }
         "text" => Reply::Text(value.extract()?),
-        "error" => Reply::Error(error_of(&value.extract::<String>()?)),
+        "error" => Reply::Error(decode_host_error(&value.extract::<String>()?)?),
         "library" => Reply::Library,
         "started" => Reply::Started {
-            input: value.extract::<Option<bool>>()?.unwrap_or(false),
+            input: value.extract()?,
         },
         "output" => {
             let (stdout, stderr, status): (Vec<u8>, Vec<u8>, Option<i32>) = value.extract()?;
@@ -745,8 +876,9 @@ fn encode_request<'py>(
             args.set_item("path", path)?;
             "stat"
         }
-        Request::List { path } => {
+        Request::List { path, after } => {
             args.set_item("path", path)?;
+            args.set_item("after", after)?;
             "list"
         }
         Request::Mkdir { path, parents } => {
@@ -765,15 +897,15 @@ fn encode_request<'py>(
             recursive,
             replace,
         } => {
-            args.set_item("source", from)?;
-            args.set_item("target", to)?;
+            args.set_item("from", from)?;
+            args.set_item("to", to)?;
             args.set_item("recursive", recursive)?;
             args.set_item("replace", replace)?;
             "copy"
         }
         Request::Move { from, to, replace } => {
-            args.set_item("source", from)?;
-            args.set_item("target", to)?;
+            args.set_item("from", from)?;
+            args.set_item("to", to)?;
             args.set_item("replace", replace)?;
             "move"
         }
@@ -782,9 +914,13 @@ fn encode_request<'py>(
             args.set_item("executable", executable)?;
             "chmod"
         }
-        Request::Value { name } => {
-            args.set_item("name", name)?;
+        Request::Value { kind } => {
+            args.set_item("name", kind.as_wire())?;
             "value"
+        }
+        Request::Wait { millis } => {
+            args.set_item("millis", millis)?;
+            "wait"
         }
         Request::Start {
             name,
@@ -806,4 +942,125 @@ fn encode_request<'py>(
         }
     };
     Ok((op, args))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shell::machine::{RequestKey, ValueKind};
+
+    #[test]
+    fn uncounted_ops_matches_request_is_counted() {
+        let key = RequestKey {
+            task: vec![0],
+            ordinal: 0,
+        };
+        let samples: [(&str, Request); 14] = [
+            (
+                "read",
+                Request::Read {
+                    path: "/a".to_owned(),
+                    open: key.clone(),
+                    offset: 0,
+                    length: 1,
+                },
+            ),
+            (
+                "write",
+                Request::Write {
+                    path: "/a".to_owned(),
+                    data: Vec::new(),
+                    mode: WriteMode::Truncate,
+                },
+            ),
+            (
+                "touch",
+                Request::Touch {
+                    path: "/a".to_owned(),
+                },
+            ),
+            (
+                "stat",
+                Request::Stat {
+                    path: "/a".to_owned(),
+                },
+            ),
+            (
+                "list",
+                Request::List {
+                    path: "/".to_owned(),
+                    after: None,
+                },
+            ),
+            (
+                "mkdir",
+                Request::Mkdir {
+                    path: "/a".to_owned(),
+                    parents: false,
+                },
+            ),
+            (
+                "remove",
+                Request::Remove {
+                    path: "/a".to_owned(),
+                    recursive: false,
+                },
+            ),
+            (
+                "copy",
+                Request::Copy {
+                    from: "/a".to_owned(),
+                    to: "/b".to_owned(),
+                    recursive: false,
+                    replace: false,
+                },
+            ),
+            (
+                "move",
+                Request::Move {
+                    from: "/a".to_owned(),
+                    to: "/b".to_owned(),
+                    replace: false,
+                },
+            ),
+            (
+                "chmod",
+                Request::Chmod {
+                    path: "/a".to_owned(),
+                    executable: true,
+                },
+            ),
+            (
+                "value",
+                Request::Value {
+                    kind: ValueKind::Time,
+                },
+            ),
+            ("wait", Request::Wait { millis: 1 }),
+            (
+                "start",
+                Request::Start {
+                    name: "x".to_owned(),
+                    args: Vec::new(),
+                    cwd: "/".to_owned(),
+                    piped: false,
+                },
+            ),
+            (
+                "feed",
+                Request::Feed {
+                    program: key,
+                    data: Vec::new(),
+                    eof: true,
+                },
+            ),
+        ];
+        for (op, req) in &samples {
+            assert_eq!(
+                !req.is_counted(),
+                UNCOUNTED_OPS.contains(op),
+                "op {op} countability mismatch"
+            );
+        }
+    }
 }

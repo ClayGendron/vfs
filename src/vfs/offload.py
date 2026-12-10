@@ -42,7 +42,9 @@ so its hop bounds a stall at the interpreter's switch interval; a Rust
 kernel is the direction for each.
 
 These are the tree's deliberate threads, and there are no others: the
-process pool; the engine's rayon workers, a global pool the Rust kernels
+process pool; the shell's pool (:func:`shell_pool`), as wide, on which
+every line's machine is made and every slice of it runs, so a line can
+delay other lines and never a hop of this pool; the engine's rayon workers, a global pool the Rust kernels
 start on their first parallel call, as wide as the machine, which the
 Python side neither owns nor re-makes; the synchronous face's loop
 thread (``vfs.sync``); the executor a local embedding provider is
@@ -50,10 +52,10 @@ constructed with; and the shell runtime's epoch thread, one per process
 in the extension, which advances the WebAssembly engine's clock every
 10 ms so a deadline or a cancel ends a running slice of a line; and the
 short-lived thread each slice of a line runs on, started by the extension
-from a pool worker with a stack of the module's own size.
+from a shell pool worker with a stack of the module's own size.
 
-Across a fork, a child forgets the inherited pool and makes its own on
-its first hop. The engine's pool is not covered. A forked child may
+Across a fork, a child forgets the inherited pools and makes each anew
+on its first hop to it. The engine's pool is not covered. A forked child may
 write, and may hop pure-Python work. If its parent ran a parallel
 kernel before the fork, the child's own kernel calls (grep, glob,
 search, rebuild) never return once a batch is large enough to go
@@ -94,6 +96,10 @@ R = TypeVar("R")
 # already saturates the cores, so wider only oversubscribes.
 OFFLOAD_WORKERS: Final = os.cpu_count() or 1
 
+# Shell pool width: as the offload pool's, since a slice of a line is CPU
+# work that releases the GIL, and wider only oversubscribes.
+SHELL_WORKERS: Final = os.cpu_count() or 1
+
 # Bytes of bodies one hop holds at once: content is fetched, matched or
 # counted, and released in batches cut to this size.
 CONTENT_BYTE_BUDGET: Final = 32 * 1024 * 1024
@@ -130,6 +136,9 @@ def at_the_wall(record: ResultError) -> bool:
 _pool: ThreadPoolExecutor | None = None
 _lock = threading.Lock()
 
+# The pool the shell's lines run on, made on first use, its slot read under the same lock.
+_shell_pool: ThreadPoolExecutor | None = None
+
 
 def offload_pool() -> ThreadPoolExecutor:
     """The process pool, made on first call: ``OFFLOAD_WORKERS`` threads named ``vfs-offload``.
@@ -158,6 +167,32 @@ def shutdown_offload_pool() -> None:
     global _pool
     with _lock:
         pool, _pool = _pool, None
+    if pool is not None:
+        pool.shutdown(wait=False)
+
+
+def shell_pool() -> ThreadPoolExecutor:
+    """The shell's pool, made on first call: ``SHELL_WORKERS`` threads named ``vfs-shell``.
+
+    Every line's machine is made and every slice of it runs here, never on
+    :func:`offload_pool`. A slice that cannot yield holds its worker until
+    its fuel slice ends, so a line can delay only other lines, and a verb
+    that hops, as grep's verify stage and edit's matching do, never waits
+    behind one. Every router in the process shares it; how many lines each
+    runs at once is that router's own ``lines`` budget.
+    """
+    global _shell_pool
+    with _lock:
+        if _shell_pool is None:
+            _shell_pool = ThreadPoolExecutor(max_workers=SHELL_WORKERS, thread_name_prefix="vfs-shell")
+        return _shell_pool
+
+
+def shutdown_shell_pool() -> None:
+    """Shut the shell pool without waiting and clear its slot; the next line makes a new one."""
+    global _shell_pool
+    with _lock:
+        pool, _shell_pool = _shell_pool, None
     if pool is not None:
         pool.shutdown(wait=False)
 
@@ -319,14 +354,15 @@ class VerifyOffload:
 
 
 def _forget_pool() -> None:  # pragma: no cover - runs only in a forked child; pinned by a subprocess test
-    """Drop the pool and the lock a forked child inherited; its first hop makes a pool of its own.
+    """Drop the pools and the lock a forked child inherited; its first hop to each makes one of its own.
 
-    The inherited executor's threads do not exist in the child, so it is
+    The inherited executors' threads do not exist in the child, so they are
     dropped without a shutdown; and a lock another thread held at the
     fork is held in the child by no thread, so the lock is replaced.
     """
-    global _pool, _lock
+    global _pool, _shell_pool, _lock
     _pool = None
+    _shell_pool = None
     _lock = threading.Lock()
 
 

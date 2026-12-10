@@ -1,6 +1,6 @@
 # Two shell tests of the refusal roll-up run their line under no wall, so their outcome never depends on the machine's speed
 
-A draft, written on 2026-12-06. It is not reviewed, and nothing is built. It was checked against the tree at `657130ec` on branch `a-session-is-stored-named-and-forked`, whose `src/vfs/shell/` and `tests/shell/test_host.py` at the two tests named here equal `dev` at `57c61c88`. It serves no roadmap story: it is a defect in the test suite, found by the code review of the session handle (`agents/2026-11-22-a-session-is-stored-named-and-forked/reviews/2026-12-06-code-review.md`, "Standards checks"), which left it out of that change because that change does not touch what the two tests pin. It rests on the rule in `AGENTS.md`, "Performance tests", that a test never asserts on elapsed time.
+A spec written on 2026-12-06. Built on 2026-12-09: the two tests run their line through `run_line(..., deadline=Deadline.never())` in place of `fs.cli`, with every assertion kept. The one-off check was run: with `host_module.DEADLINE_SECONDS` patched to 0.001, both tests failed before the change (the loop's errors were `[vfs.timeout]`) and both passed after it. Run: `uv run pytest tests/shell/test_host.py -k` on the two tests, 2 passed; `ruff check` and `ruff format --check` on the file, clean. It was checked against the tree at `657130ec` on branch `a-session-is-stored-named-and-forked`, whose `src/vfs/shell/` and `tests/shell/test_host.py` at the two tests named here equal `dev` at `57c61c88`. It serves no roadmap story: it is a defect in the test suite, found by the code review of the session handle (`agents/2026-11-22-a-session-is-stored-named-and-forked/reviews/2026-12-06-code-review.md`, "Standards checks"), which left it out of that change because that change does not touch what the two tests pin. It rests on the rule in `AGENTS.md`, "Performance tests", that a test never asserts on elapsed time.
 
 ## The outcome wanted
 
@@ -50,15 +50,18 @@ Reason: the defect is in two tests, not in the wall a caller's line runs under.
 
 In: the two tests of `tests/shell/test_host.py` named above. Out: every other test that runs a line through `fs.cli` under the default wall, which a sweep for the same defect would list; `src/` is not touched.
 
+## Checked
+
+- `Deadline.never()` through `run_line` reaches the machine as no wall: with the wall patched to 0.001 seconds, the two tests still pass.
+
 ## Not checked
 
 - Whether other tests under `tests/shell/` run lines long enough to reach the wall under load. Only the two the review timed were read.
-- Whether `Deadline.never()` through `run_line` reaches the machine as no wall at every slice; `run_line` passes `deadline.remaining()`, which is `None` for it (`src/vfs/shell/host.py:256`), and the machine's reading of `None` was not run.
 
-## Choices to confirm
+## Decisions taken
 
-1. **How the tests escape the wall.** Taken: `run_line` with `Deadline.never()`, which reads no clock. The other sides are a deadline far beyond any run, such as `Deadline.after(3600)`, which still reads a clock, or patching `DEADLINE_SECONDS` in the test, which ties the test to a module constant. Either can replace the side taken without changing what the tests assert.
-2. **The fewer verb calls side.** Not taken: lowering the line to fewer calls would weaken the roll-up test, which needs more than `LINE_FACTS` refusals.
+1. **How the tests escape the wall.** Decided 2026-12-09: `run_line` with `Deadline.never()`, which reads no clock. The other sides are a deadline far beyond any run, such as `Deadline.after(3600)`, which still reads a clock, or patching `DEADLINE_SECONDS` in the test, which ties the test to a module constant. Either can replace the side taken without changing what the tests assert.
+2. **The fewer verb calls side.** Decided 2026-12-09, not taken: lowering the line to fewer calls would weaken the roll-up test, which needs more than `LINE_FACTS` refusals.
 
 ## One line
 

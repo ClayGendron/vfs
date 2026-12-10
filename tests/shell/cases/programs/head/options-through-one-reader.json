@@ -1,0 +1,7 @@
+{
+  "image": "debian@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b",
+  "bash": "5.3.15(1)-release",
+  "status": 0,
+  "stdout": "1\n# alpha\n1\n2\n1\n2status=1\nstatus=1\nstatus=1\nstatus=1\nstatus=1\n",
+  "stderr": "head: option '--v' is ambiguous; possibilities: '--verbose' '--version'\nTry 'head --help' for more information.\nhead: invalid option -- 'j'\nTry 'head --help' for more information.\nhead: unrecognized option '--nosuch'\nTry 'head --help' for more information.\nhead: option requires an argument -- 'n'\nTry 'head --help' for more information.\nhead: option '--lines' requires an argument\nTry 'head --help' for more information.\n"
+}
