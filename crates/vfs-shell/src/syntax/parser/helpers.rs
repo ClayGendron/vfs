@@ -1,3 +1,5 @@
+//! Parser token lookahead, quoting utilities, and diagnostic helpers.
+
 use super::*;
 
 // ---------------------------------------------------------------------------

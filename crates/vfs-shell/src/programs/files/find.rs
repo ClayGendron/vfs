@@ -1,3 +1,5 @@
+//! GNU `find` expression parser, host-index bridge, and directory tree walker.
+
 use super::*;
 
 // ---------------------------------------------------------------------------

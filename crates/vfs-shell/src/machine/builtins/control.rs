@@ -1,3 +1,5 @@
+//! Shell control, option, lookup, and job builtins: `shift`, `getopts`, `set`, `shopt`, `type`, `command`, `wait`, and `select`.
+
 use super::*;
 
 // ---------------------------------------------------------------------------

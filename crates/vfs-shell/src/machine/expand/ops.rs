@@ -1,3 +1,5 @@
+//! Parameter transformation operations: slicing, pattern removal, replacement, and case conversion.
+
 use super::param::*;
 use super::*;
 

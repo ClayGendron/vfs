@@ -1,3 +1,5 @@
+//! Variable, array, and nameref assignment helpers used by command execution and builtins.
+
 use super::command::*;
 use super::redirect::*;
 use super::*;

@@ -1,3 +1,5 @@
+//! Input-reading builtins: `read` and `mapfile` (`readarray`), plus delimited record reading.
+
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -448,76 +450,137 @@ pub(super) fn split_escaped(line: &str, ifs: &str, max: usize, escaped: &[usize]
         .collect()
 }
 
-pub(super) async fn err_usage(sh: &mut Shell, name: &str, usage: &str) -> Result<(), Flow> {
-    sh.error_text(&format!("{name}: usage: {usage}\n")).await?;
-    Ok(())
+pub(super) async fn mapfile(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: &[String]) -> Status {
+    let Some((flags, operands)) = options(sh, name, &MAPFILE_OPTIONS, args).await? else {
+        return Ok(2);
+    };
+    let args = flags.as_slice();
+    let mut trim = false;
+    let mut count: Option<usize> = None;
+    let mut skip = 0usize;
+    let mut origin: Option<i64> = None;
+    let mut delimiter = b'\n';
+    let mut fd = 0u32;
+    let mut callback: Option<String> = None;
+    let mut quantum = 5000usize;
+    let mut target = "MAPFILE".to_owned();
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        index = index.saturating_add(1);
+        let mut value = || {
+            let v = args.get(index).cloned().unwrap_or_default();
+            index = index.saturating_add(1);
+            v
+        };
+        match arg.as_str() {
+            "-t" => trim = true,
+            "-n" => {
+                let text = value();
+                match text.parse::<usize>() {
+                    Ok(n) => count = Some(n).filter(|n| *n > 0),
+                    Err(_) => {
+                        err(sh, name, &format!("{text}: invalid line count")).await?;
+                        return Ok(1);
+                    }
+                }
+            }
+            "-s" => skip = value().parse().unwrap_or(0),
+            "-O" => origin = value().parse().ok(),
+            "-d" => delimiter = value().bytes().next().unwrap_or(0),
+            "-u" => fd = value().parse().unwrap_or(0),
+            "-C" => callback = Some(value()),
+            "-c" => quantum = value().parse().unwrap_or(5000).max(1),
+            _ => {}
+        }
+    }
+    if let Some(first) = operands.first() {
+        target.clone_from(first);
+    }
+    if !is_name(&target) {
+        err(sh, name, &format!("`{target}': not a valid identifier")).await?;
+        return Ok(1);
+    }
+    if let Some(var) = sh.vars.get(&target) {
+        if var.has(vars::READONLY) {
+            let line = sh.lineno;
+            sh.error_text(&format!("bash: line {line}: {target}: readonly variable\n"))
+                .await?;
+            return Ok(1);
+        }
+        if var.is_assoc() {
+            err(sh, name, &format!("{target}: not an indexed array")).await?;
+            return Ok(1);
+        }
+    }
+    let mut map = match origin {
+        Some(_) => match sh.vars.get(&target).and_then(|v| v.value.clone()) {
+            Some(Value::Indexed(map)) => map,
+            _ => BTreeMap::new(),
+        },
+        None => BTreeMap::new(),
+    };
+    let mut next = origin.unwrap_or(0);
+    let mut read_lines = 0usize;
+    let mut skipped = 0usize;
+    loop {
+        if count.is_some_and(|n| read_lines >= n) {
+            break;
+        }
+        let record = match read_record(sh, fd, Some(delimiter), None).await? {
+            Ok(Some(record)) => record,
+            Ok(None) => {
+                err(
+                    sh,
+                    name,
+                    &format!("{fd}: invalid file descriptor: Bad file descriptor"),
+                )
+                .await?;
+                return Ok(1);
+            }
+            Err(error) => {
+                err(sh, name, &format!("read error: {fd}: {}", error.message())).await?;
+                return Ok(1);
+            }
+        };
+        if record.bytes.is_empty() && !record.delimited {
+            break;
+        }
+        if skipped < skip {
+            skipped = skipped.saturating_add(1);
+            continue;
+        }
+        let mut line = String::from_utf8_lossy(&record.bytes).into_owned();
+        if record.delimited && !trim {
+            line.push(char::from(delimiter));
+        }
+        if let Some(callback) = &callback
+            && read_lines.saturating_add(1).is_multiple_of(quantum)
+        {
+            let words = vec![callback.clone(), next.to_string(), line.clone()];
+            let call: Vec<String> = callback
+                .split_whitespace()
+                .map(str::to_owned)
+                .chain(words.into_iter().skip(1))
+                .collect();
+            if let Some(def) = sh
+                .functions
+                .get(call.first().map_or("", String::as_str))
+                .cloned()
+            {
+                call_function(ctx, sh, &def, call).await?;
+            }
+        }
+        map.insert(next, line);
+        next = next.saturating_add(1);
+        read_lines = read_lines.saturating_add(1);
+        if !record.delimited {
+            break;
+        }
+    }
+    set_value(sh, &target, Value::Indexed(map))?;
+    Ok(0)
 }
 
-/// The options a builtin of bash reads: its letters, those of them that take a value, and
-/// bash's usage line for it after the builtin's name.
-pub(super) struct OptionTable {
-    pub(super) letters: &'static str,
-    pub(super) valued: &'static str,
-    pub(super) usage: &'static str,
-}
-
-pub(super) const PWD_OPTIONS: OptionTable = OptionTable {
-    letters: "LP",
-    valued: "",
-    usage: "[-LP]",
-};
-pub(super) const CD_OPTIONS: OptionTable = OptionTable {
-    letters: "LPe",
-    valued: "",
-    usage: "[-L|[-P [-e]]] [-@] [dir]",
-};
-pub(super) const UNSET_OPTIONS: OptionTable = OptionTable {
-    letters: "fvn",
-    valued: "",
-    usage: "[-f] [-v] [-n] [name ...]",
-};
-pub(super) const GETOPTS_OPTIONS: OptionTable = OptionTable {
-    letters: "",
-    valued: "",
-    usage: "optstring name [arg ...]",
-};
-pub(super) const TIMES_OPTIONS: OptionTable = OptionTable {
-    letters: "",
-    valued: "",
-    usage: "",
-};
-pub(super) const HASH_OPTIONS: OptionTable = OptionTable {
-    letters: "dlrt",
-    valued: "p",
-    usage: "[-lr] [-p pathname] [-dt] [name ...]",
-};
-pub(super) const WAIT_OPTIONS: OptionTable = OptionTable {
-    letters: "nf",
-    valued: "p",
-    usage: "[-fn] [-p var] [id ...]",
-};
-pub(super) const COMMAND_OPTIONS: OptionTable = OptionTable {
-    letters: "pvV",
-    valued: "",
-    usage: "[-pVv] command [arg ...]",
-};
-pub(super) const BUILTIN_OPTIONS: OptionTable = OptionTable {
-    letters: "",
-    valued: "",
-    usage: "[shell-builtin [arg ...]]",
-};
-pub(super) const MAPFILE_OPTIONS: OptionTable = OptionTable {
-    letters: "t",
-    valued: "dnOsuCc",
-    usage: "[-d delim] [-n count] [-O origin] [-s count] [-t] [-u fd] [-C callback] [-c quantum] [array]",
-};
-pub(super) const UMASK_OPTIONS: OptionTable = OptionTable {
-    letters: "pS",
-    valued: "",
-    usage: "[-p] [-S] [mode]",
-};
-pub(super) const SHOPT_OPTIONS: OptionTable = OptionTable {
-    letters: "pqsuo",
-    valued: "",
-    usage: "[-pqsu] [-o] [optname ...]",
-};
+// ---------------------------------------------------------------------------
+// cd
+// ---------------------------------------------------------------------------

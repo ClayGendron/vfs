@@ -1,3 +1,5 @@
+//! Column, deduplication, and character-translation programs: `cut`, `uniq`, and `tr`.
+
 use super::*;
 
 // ---------------------------------------------------------------------------

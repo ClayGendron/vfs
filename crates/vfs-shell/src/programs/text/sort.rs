@@ -1,3 +1,5 @@
+//! GNU `sort` key parser, comparators, and sorting program.
+
 use super::*;
 
 // ---------------------------------------------------------------------------

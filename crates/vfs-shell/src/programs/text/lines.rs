@@ -1,3 +1,5 @@
+//! Line-oriented streaming text programs: `cat`, `head`, `tail`, and `wc`.
+
 use super::*;
 
 // ---------------------------------------------------------------------------

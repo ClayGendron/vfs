@@ -1,3 +1,5 @@
+//! File management library programs: `cp`, `mv`, `rm`, `mkdir`, `rmdir`, `touch`, `chmod`, `tee`, `basename`, `dirname`, `realpath`, and `readlink`.
+
 use super::*;
 
 // ---------------------------------------------------------------------------

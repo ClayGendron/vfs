@@ -1,3 +1,5 @@
+//! Extended regular expression parser and POSIX character class compiler.
+
 use super::vm::{Test, class, holds, same};
 use super::*;
 

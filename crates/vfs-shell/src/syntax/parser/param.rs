@@ -1,3 +1,5 @@
+//! Parser for `${...}` parameter expansion forms and nested expressions.
+
 use super::helpers::*;
 use super::*;
 

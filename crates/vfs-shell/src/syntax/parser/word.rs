@@ -1,3 +1,5 @@
+//! Word, quote, arithmetic, command substitution, and process substitution parser.
+
 use super::helpers::*;
 use super::*;
 

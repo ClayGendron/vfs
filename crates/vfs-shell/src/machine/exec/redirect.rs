@@ -1,3 +1,5 @@
+//! Path normalization, buffered write flushing, file opening, and redirection setup.
+
 use super::*;
 
 // ---------------------------------------------------------------------------

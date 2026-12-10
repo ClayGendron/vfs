@@ -1,3 +1,5 @@
+//! Linear-time Thompson NFA virtual machine with capture group tracking.
+
 use super::*;
 
 // ---------------------------------------------------------------------------

@@ -832,11 +832,33 @@ pub fn split_read(text: &str, ifs: &str, max: usize) -> Vec<String> {
     fields
 }
 
+// ---------------------------------------------------------------------------
+// Arithmetic
+// ---------------------------------------------------------------------------
+
+/// Evaluate arithmetic text; an error ends the rest of the line, as bash does.
+pub async fn eval_arith(ctx: &Ctx<'_>, sh: &mut Shell, text: &str) -> Result<i64, Flow> {
+    let _ = ctx;
+    match arith::evaluate(sh, text) {
+        Ok(value) => Ok(value),
+        Err(ArithFailure::Error(message)) => {
+            sh.error_text(&format!("bash: line {}: {}\n", sh.lineno, message))
+                .await?;
+            Err(Flow::Discard(1))
+        }
+        Err(ArithFailure::Unbound(message)) => {
+            sh.error_text(&format!("bash: line {}: {}\n", sh.lineno, message))
+                .await?;
+            Err(Flow::ExpansionExit)
+        }
+        Err(ArithFailure::Flow(flow)) => Err(flow),
+    }
+}
+
 mod glob;
 mod ops;
 mod param;
 
-pub use glob::eval_arith;
 use glob::glob;
 pub use param::array_values;
 use param::expand_param;

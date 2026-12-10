@@ -688,10 +688,143 @@ mod read;
 pub use control::run_select;
 use control::{command, getopts, set, shift, shopt, type_builtin, wait};
 use declare::{declare, unset};
-use nav::{cd, dirs, mapfile, options, popd, pushd};
+use nav::{cd, dirs, popd, pushd};
 pub(crate) use read::read_answer;
-use read::{
-    BUILTIN_OPTIONS, CD_OPTIONS, COMMAND_OPTIONS, GETOPTS_OPTIONS, HASH_OPTIONS, MAPFILE_OPTIONS,
-    OptionTable, PWD_OPTIONS, SHOPT_OPTIONS, TIMES_OPTIONS, UMASK_OPTIONS, UNSET_OPTIONS,
-    WAIT_OPTIONS, err_usage, read, read_record,
+use read::{mapfile, read, read_record};
+
+/// Read the options before the first operand or `--` as bash's builtins do, a cluster letter
+/// by letter. The options come back one to a word with each value its own word, beside the
+/// operands; an unknown letter is refused with bash's message and usage, and gives `None`.
+pub(super) async fn options(
+    sh: &mut Shell,
+    name: &str,
+    table: &OptionTable,
+    args: &[String],
+) -> Result<Option<(Vec<String>, Vec<String>)>, Flow> {
+    let mut words = Vec::new();
+    let mut index = 0usize;
+    while let Some(word) = args.get(index) {
+        if word == "--" {
+            index = index.saturating_add(1);
+            break;
+        }
+        if !word.starts_with('-') || word == "-" {
+            break;
+        }
+        index = index.saturating_add(1);
+        for (at, letter) in word.char_indices().skip(1) {
+            if table.valued.contains(letter) {
+                let tail = word
+                    .get(at..)
+                    .and_then(|t| t.strip_prefix(letter))
+                    .unwrap_or_default();
+                let value = if !tail.is_empty() {
+                    tail.to_owned()
+                } else if let Some(next) = args.get(index) {
+                    index = index.saturating_add(1);
+                    next.clone()
+                } else {
+                    err(sh, name, &format!("-{letter}: option requires an argument")).await?;
+                    refuse_usage(sh, name, table).await?;
+                    return Ok(None);
+                };
+                words.push(format!("-{letter}"));
+                words.push(value);
+                break;
+            }
+            if !table.letters.contains(letter) {
+                err(sh, name, &format!("-{letter}: invalid option")).await?;
+                refuse_usage(sh, name, table).await?;
+                return Ok(None);
+            }
+            words.push(format!("-{letter}"));
+        }
+    }
+    Ok(Some((
+        words,
+        args.get(index..).unwrap_or_default().to_vec(),
+    )))
+}
+
+pub(super) async fn refuse_usage(
+    sh: &mut Shell,
+    name: &str,
+    table: &OptionTable,
+) -> Result<(), Flow> {
+    let usage = format!("{name} {}", table.usage);
+    err_usage(sh, name, usage.trim_end()).await
+}
+
+pub(super) async fn err_usage(sh: &mut Shell, name: &str, usage: &str) -> Result<(), Flow> {
+    sh.error_text(&format!("{name}: usage: {usage}\n")).await?;
+    Ok(())
+}
+
+/// The options a builtin of bash reads: its letters, those of them that take a value, and
+/// bash's usage line for it after the builtin's name.
+pub(super) struct OptionTable {
+    pub(super) letters: &'static str,
+    pub(super) valued: &'static str,
+    pub(super) usage: &'static str,
+}
+
+pub(super) const PWD_OPTIONS: OptionTable = OptionTable {
+    letters: "LP",
+    valued: "",
+    usage: "[-LP]",
+};
+pub(super) const CD_OPTIONS: OptionTable = OptionTable {
+    letters: "LPe",
+    valued: "",
+    usage: "[-L|[-P [-e]]] [-@] [dir]",
+};
+pub(super) const UNSET_OPTIONS: OptionTable = OptionTable {
+    letters: "fvn",
+    valued: "",
+    usage: "[-f] [-v] [-n] [name ...]",
+};
+pub(super) const GETOPTS_OPTIONS: OptionTable = OptionTable {
+    letters: "",
+    valued: "",
+    usage: "optstring name [arg ...]",
+};
+pub(super) const TIMES_OPTIONS: OptionTable = OptionTable {
+    letters: "",
+    valued: "",
+    usage: "",
+};
+pub(super) const HASH_OPTIONS: OptionTable = OptionTable {
+    letters: "dlrt",
+    valued: "p",
+    usage: "[-lr] [-p pathname] [-dt] [name ...]",
+};
+pub(super) const WAIT_OPTIONS: OptionTable = OptionTable {
+    letters: "nf",
+    valued: "p",
+    usage: "[-fn] [-p var] [id ...]",
+};
+pub(super) const COMMAND_OPTIONS: OptionTable = OptionTable {
+    letters: "pvV",
+    valued: "",
+    usage: "[-pVv] command [arg ...]",
+};
+pub(super) const BUILTIN_OPTIONS: OptionTable = OptionTable {
+    letters: "",
+    valued: "",
+    usage: "[shell-builtin [arg ...]]",
+};
+pub(super) const MAPFILE_OPTIONS: OptionTable = OptionTable {
+    letters: "t",
+    valued: "dnOsuCc",
+    usage: "[-d delim] [-n count] [-O origin] [-s count] [-t] [-u fd] [-C callback] [-c quantum] [array]",
+};
+pub(super) const UMASK_OPTIONS: OptionTable = OptionTable {
+    letters: "pS",
+    valued: "",
+    usage: "[-p] [-S] [mode]",
+};
+pub(super) const SHOPT_OPTIONS: OptionTable = OptionTable {
+    letters: "pqsuo",
+    valued: "",
+    usage: "[-pqsu] [-o] [optname ...]",
 };

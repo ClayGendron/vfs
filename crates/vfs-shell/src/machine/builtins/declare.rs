@@ -1,3 +1,5 @@
+//! Variable and function declaration builtins: `declare`, `local`, `export`, `readonly`, `typeset`, and `unset`.
+
 use super::*;
 
 // ---------------------------------------------------------------------------

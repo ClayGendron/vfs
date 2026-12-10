@@ -243,10 +243,44 @@ impl Options {
 
 mod compile;
 mod exec;
-mod helpers;
 #[cfg(test)]
 mod tests;
 
-use compile::Program;
+use compile::{Program, compile};
 use exec::Machine;
-use helpers::{answered, compile, failure, usage, usage_error};
+
+pub(super) fn failure(message: &str, status: i32) -> SedOutput {
+    SedOutput {
+        stderr: format!("sed: {message}\n").into_bytes(),
+        status,
+        ..SedOutput::default()
+    }
+}
+
+pub(super) fn usage_error(message: &str) -> SedOutput {
+    SedOutput {
+        stderr: format!("sed: {message}\n{}", usage()).into_bytes(),
+        status: 1,
+        ..SedOutput::default()
+    }
+}
+
+/// The synopsis of `sed`, the first line of its manual.
+pub const USAGE: &str = "Usage: sed [OPTION]... {script-only-if-no-other-script} [input-file]...\n";
+
+/// The synopsis of `sed` and the pointer to its manual.
+pub(super) fn usage() -> String {
+    format!("{USAGE}Try 'sed --help' for more information.\n")
+}
+
+/// What `--help` and `--version` print: the manual, or the shell's version.
+pub(super) fn answered(asked: &Misuse) -> SedOutput {
+    let text = match (asked, manuals::entry("sed")) {
+        (Misuse::Help, Some(manual)) => manuals::printed(manual),
+        _ => manuals::version("sed", manuals::DEFAULT_BRAND),
+    };
+    SedOutput {
+        stdout: text.into_bytes(),
+        ..SedOutput::default()
+    }
+}

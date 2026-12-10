@@ -1,3 +1,5 @@
+//! Shell grammar parser for lists, pipelines, commands, compound forms, and redirections.
+
 use super::helpers::*;
 use super::*;
 

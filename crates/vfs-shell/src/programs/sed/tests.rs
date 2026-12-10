@@ -1,3 +1,5 @@
+//! Unit tests for the staged `sed` parser, compiler, and executor.
+
 #![allow(
     clippy::unwrap_used,
     clippy::panic,

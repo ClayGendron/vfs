@@ -1,3 +1,5 @@
+//! Simple command, compound command, function call, and host-program dispatch.
+
 use super::assign::*;
 use super::redirect::*;
 use super::*;

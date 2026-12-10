@@ -1,5 +1,6 @@
+//! `sed` pattern/hold-space virtual machine and line execution engine.
+
 use super::compile::*;
-use super::helpers::*;
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -753,4 +754,142 @@ impl<'a> Machine<'a> {
         let text = format!("sed: {message}\n");
         self.outputs.stderr.bytes.extend_from_slice(text.as_bytes());
     }
+}
+
+/// Each command's range state at the start of an input: only `0,/re/` starts open.
+pub(super) fn fresh_ranges(program: &Program) -> Vec<Range> {
+    program
+        .cmds
+        .iter()
+        .map(|cmd| Range {
+            active: cmd.first == Some(Addr::Line(0)),
+            end: 0,
+        })
+        .collect()
+}
+
+/// Append the replacement for one match, applying GNU's case conversions.
+pub(super) fn expand(parts: &[Part], chars: &[char], caps: &Captures, out: &mut String) {
+    let mut mode: Option<Case> = None;
+    let mut once: Option<Case> = None;
+    for part in parts {
+        match part {
+            Part::Text(text) => push_cased(out, text.chars(), mode, &mut once),
+            Part::Group(group) => {
+                if let Some(Some((start, end))) = caps.get(*group) {
+                    let piece = chars.get(*start..*end).unwrap_or_default();
+                    push_cased(out, piece.iter().copied(), mode, &mut once);
+                }
+            }
+            Part::Case(op) => match op {
+                CaseOp::Lower => {
+                    mode = Some(Case::Lower);
+                    once = None;
+                }
+                CaseOp::Upper => {
+                    mode = Some(Case::Upper);
+                    once = None;
+                }
+                CaseOp::LowerNext => once = Some(Case::Lower),
+                CaseOp::UpperNext => once = Some(Case::Upper),
+                CaseOp::End => {
+                    mode = None;
+                    once = None;
+                }
+            },
+        }
+    }
+}
+
+pub(super) fn push_cased(
+    out: &mut String,
+    chars: impl Iterator<Item = char>,
+    mode: Option<Case>,
+    once: &mut Option<Case>,
+) {
+    for ch in chars {
+        match once.take().or(mode) {
+            Some(Case::Upper) => out.extend(ch.to_uppercase()),
+            Some(Case::Lower) => out.extend(ch.to_lowercase()),
+            None => out.push(ch),
+        }
+    }
+}
+
+pub(super) fn split_lines(bytes: &[u8], delim: char, unit: usize) -> Vec<Line> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut lines = Vec::new();
+    let mut rest: &str = &text;
+    while !rest.is_empty() {
+        match rest.split_once(delim) {
+            Some((line, after)) => {
+                lines.push(Line {
+                    text: line.to_owned(),
+                    chomped: true,
+                    unit,
+                });
+                rest = after;
+            }
+            None => {
+                lines.push(Line {
+                    text: rest.to_owned(),
+                    chomped: false,
+                    unit,
+                });
+                break;
+            }
+        }
+    }
+    lines
+}
+
+/// The `l` command's view of the pattern space: escapes for the unprintable, wrapped at `width`.
+pub(super) fn list(text: &str, width: usize, delim: char) -> String {
+    let mut out = String::new();
+    let mut column = 0usize;
+    for byte in text.bytes() {
+        let piece = match byte {
+            b'\\' => "\\\\".to_owned(),
+            0x07 => "\\a".to_owned(),
+            0x08 => "\\b".to_owned(),
+            0x0c => "\\f".to_owned(),
+            b'\n' => "\\n".to_owned(),
+            b'\r' => "\\r".to_owned(),
+            b'\t' => "\\t".to_owned(),
+            0x0b => "\\v".to_owned(),
+            0x20..=0x7e => char::from(byte).to_string(),
+            _ => format!("\\{byte:03o}"),
+        };
+        if width > 0 && column.saturating_add(piece.len()) > width.saturating_sub(1) {
+            out.push_str("\\\n");
+            column = 0;
+        }
+        column = column.saturating_add(piece.len());
+        out.push_str(&piece);
+    }
+    out.push('$');
+    out.push(delim);
+    out
+}
+
+/// Where `-i` with `suffix` keeps the original: a `*` in the suffix stands for the file's name.
+pub(super) fn backup_name(name: &str, suffix: &str) -> String {
+    if !suffix.contains('*') {
+        return format!("{name}{suffix}");
+    }
+    let (dir, base) = match name.rsplit_once('/') {
+        Some((dir, base)) => (format!("{dir}/"), base),
+        None => (String::new(), name),
+    };
+    let replaced = suffix.replace('*', base);
+    if replaced.contains('/') {
+        replaced
+    } else {
+        format!("{dir}{replaced}")
+    }
+}
+
+pub(super) fn push_char(bytes: &mut Vec<u8>, ch: char) {
+    let mut buffer = [0u8; 4];
+    bytes.extend_from_slice(ch.encode_utf8(&mut buffer).as_bytes());
 }

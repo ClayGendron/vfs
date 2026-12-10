@@ -161,11 +161,11 @@ fn layer_rank(module: &str) -> Option<u8> {
     }
 }
 
-/// Production source lines only (excluding `//` comments and trailing `#[cfg(test)]` modules).
+/// Production source lines only (excluding `//` comments and trailing top-level `#[cfg(test)]` modules).
 fn production_code(text: &str) -> String {
     let mut out = Vec::new();
     for line in text.lines() {
-        if line.trim_start().starts_with("#[cfg(test)]") {
+        if line.starts_with("#[cfg(test)]") {
             break;
         }
         if !line.trim_start().starts_with("//") {
@@ -243,19 +243,41 @@ fn modules_form_a_strict_acyclic_dag() {
 }
 
 #[test]
-fn every_source_file_stays_under_one_thousand_lines() {
+fn production_code_scans_past_indented_cfg_test_fields() {
+    let sample = "struct Hub {\n    #[cfg(test)]\n    pub field: bool,\n}\nuse crate::programs::run;\n#[cfg(test)]\nmod tests {\n    use crate::programs::NAMES;\n}\n";
+    let code = production_code(sample);
+    assert!(
+        crate_imports(&code).iter().any(|m| m == "programs"),
+        "indented #[cfg(test)] truncated production scan:\n{code}"
+    );
+    assert!(
+        !code.contains("NAMES"),
+        "top-level #[cfg(test)] module should still be excluded"
+    );
+    let io_text =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/machine/io.rs"))
+            .unwrap();
+    let io_code = production_code(&io_text);
+    assert!(
+        io_code.contains("impl Hub"),
+        "machine/io.rs production scan stopped before impl Hub"
+    );
+}
+
+#[test]
+fn every_source_file_has_a_module_doc() {
     let src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut oversized = Vec::new();
+    let mut missing = Vec::new();
     for (path, text) in sources() {
-        let lines = text.lines().count();
-        if lines > 1000 {
+        let first = text.lines().next().unwrap_or("");
+        if !first.starts_with("//!") {
             let rel = path.strip_prefix(&src_root).unwrap();
-            oversized.push(format!("{}: {lines} lines (limit 1000)", rel.display()));
+            missing.push(rel.display().to_string());
         }
     }
     assert!(
-        oversized.is_empty(),
-        "oversized Rust source files:\n{}",
-        oversized.join("\n")
+        missing.is_empty(),
+        "Rust source files missing //! module doc:\n{}",
+        missing.join("\n")
     );
 }

@@ -1,3 +1,5 @@
+//! Parameter and array expansion (`$var`, `${var...}`, `${arr[@]}`), including indirect references.
+
 use super::ops::*;
 use super::*;
 
