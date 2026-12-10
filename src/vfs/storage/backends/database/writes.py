@@ -613,13 +613,13 @@ async def _apply(
         now=now,
         mint=plan.mint,
     )
-    for staged in updates:
-        if _same_body_candidate(staged) and staged.entry_id in minted_ids:
-            await session.execute(
-                update(tables.entry)
-                .where(tables.entry.c.entry_id == staged.entry_id)
-                .values(body_version=staged.version)
-            )
+    repair_ids = [s.entry_id for s in updates if _same_body_candidate(s) and s.entry_id in minted_ids]
+    for chunk in chunked(repair_ids, membership_budget):
+        await session.execute(
+            update(tables.entry)
+            .where(membership(tables.entry.c.entry_id, chunk, profile))
+            .values(body_version=tables.entry.c.version)
+        )
     page = _BlobPage(BLOB_PAGE_BYTES, _blob_row_size)
     await _replace_bodies(session, tables, profile, membership_budget, ordered, now, page, fresh_ids=fresh_ids)
     bump_errors = await _bump_parents(session, tables.entry, profile, parameter_budget, membership_budget, plan)

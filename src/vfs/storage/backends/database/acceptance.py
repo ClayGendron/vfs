@@ -335,7 +335,18 @@ async def _record_versions(
     now: datetime,
 ) -> None:
     versions = tables.versions
-    live_num = candidate.body_version if candidate.body_version is not None else candidate.version
+    if candidate.body_version is not None:
+        live_num = candidate.body_version
+    else:
+        found_live = (
+            await session.execute(
+                select(versions.c.version_number)
+                .where(versions.c.entry_id == candidate.entry_id, versions.c.payload_kind == "live")
+                .order_by(versions.c.version_number.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        live_num = int(found_live) if found_live is not None else candidate.version
     result = cast(
         "CursorResult[Any]",
         await session.execute(

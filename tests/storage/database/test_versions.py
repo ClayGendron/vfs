@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -22,7 +23,7 @@ from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import versions as versions_module
-from vfs.storage.backends.database.dialects import POSTGRESQL
+from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL
 from vfs.storage.protocol import VersionTarget
 from vfs.storage.replace import EditOperation
 
@@ -865,7 +866,7 @@ async def test_completion_fallback_paths_for_postgres_values_and_sqlite_shortfal
             "u_data": None,
         },
     ]
-    fake_session = _ReturningSession([{"entry_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV"}])
+    fake_session = _ReturningSession([{"entry_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "version_number": 1}])
     fb_text: list[dict[str, object]] = []
     fb_bin: list[dict[str, object]] = []
     await versions_module._apply_completions(
@@ -883,7 +884,7 @@ async def test_completion_fallback_paths_for_postgres_values_and_sqlite_shortfal
     )
     assert len(fake_session.statements) == 1
     pg_sql = str(fake_session.statements[0].compile(dialect=postgresql.dialect()))
-    assert "FROM (VALUES" in pg_sql and "RETURNING vfs_versions.entry_id" in pg_sql
+    assert "FROM (VALUES" in pg_sql and "RETURNING vfs_versions.entry_id, vfs_versions.version_number" in pg_sql
     assert len(fb_text) == 1 and fb_text[0]["entry_id"] == "01ARZ3NDEKTSV4RRFFQ69G5FAW"
     assert fb_bin == []
 
@@ -929,5 +930,186 @@ async def test_completion_fallback_paths_for_postgres_values_and_sqlite_shortfal
             )
         acc = await storage.accept_body(path=Path("/nullbv.txt"), authority=Authority.system())
         assert acc.success is True and acc.one().version == 2
+    finally:
+        await storage.close()
+
+
+async def test_null_body_version_healing_generic_rowcount_and_batched_repair(
+    tmp_path: FsPath,
+) -> None:
+    """Regressions: NULL body_version heals on same-body/post-chmod writes, generic rowcount works, repair batches."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        await storage.first_touch()
+        tables = storage._host.tables
+
+        # Finding 1: same-body metadata overwrite and replacing copy with body_version=NULL mint and heal.
+        assert (await storage.write(entries=[Entry(path=Path("/h1.txt"), content="hello")], authority=ALICE)).success
+        assert (
+            await storage.write(entries=[Entry(path=Path("/h1_src.md"), content="hello", mime_type="text/markdown")])
+        ).success
+        assert (await storage.write(entries=[Entry(path=Path("/h1_dst.txt"), content="hello")])).success
+        async with writer_engine(storage._host.engine).begin() as conn:
+            await conn.execute(
+                update(tables.entry)
+                .where(tables.entry.c.path.in_(["/h1.txt", "/h1_dst.txt"]))
+                .values(body_version=None)
+            )
+        assert (
+            await storage.write(entries=[Entry(path=Path("/h1.txt"), content="hello", executable=True)], authority=BOB)
+        ).success
+        assert (await storage.read(path=Path("/h1.txt"), version=2)).one().content == "hello"
+        assert [(r["version_number"], r["payload_kind"]) for r in await _version_rows(storage, "/h1.txt")] == [
+            (1, "snapshot"),
+            (2, "live"),
+        ]
+        assert (
+            await storage.copy(
+                operations=[ResolvedPair(src=Path("/h1_src.md"), dest=Path("/h1_dst.txt"))],
+                replace=True,
+                authority=BOB,
+            )
+        ).success
+        assert (await storage.read(path=Path("/h1_dst.txt"), version=2)).one().content == "hello"
+        assert [(r["version_number"], r["payload_kind"]) for r in await _version_rows(storage, "/h1_dst.txt")] == [
+            (1, "snapshot"),
+            (2, "live"),
+        ]
+
+        # Finding 4: body_version=NULL after chmod completes existing v1 live row instead of orphaning it.
+        for name in ("/h4_write.txt", "/h4_copy.txt", "/h4_acc.txt"):
+            assert (await storage.write(entries=[Entry(path=Path(name), content="v1")], authority=ALICE)).success
+            assert (await storage.chmod(path=Path(name), executable=True, authority=ALICE)).success
+        async with writer_engine(storage._host.engine).begin() as conn:
+            await conn.execute(
+                update(tables.entry)
+                .where(tables.entry.c.path.in_(["/h4_write.txt", "/h4_copy.txt", "/h4_acc.txt"]))
+                .values(body_version=None)
+            )
+        assert (await storage.write(entries=[Entry(path=Path("/h4_write.txt"), content="v3")], authority=BOB)).success
+        assert [(r["version_number"], r["payload_kind"]) for r in await _version_rows(storage, "/h4_write.txt")] == [
+            (1, "snapshot"),
+            (3, "live"),
+        ]
+        assert (await storage.read(path=Path("/h4_write.txt"), version=1)).one().content == "v1"
+
+        assert (
+            await storage.copy(
+                operations=[ResolvedPair(src=Path("/h1_src.md"), dest=Path("/h4_copy.txt"))],
+                replace=True,
+                authority=BOB,
+            )
+        ).success
+        assert [(r["version_number"], r["payload_kind"]) for r in await _version_rows(storage, "/h4_copy.txt")] == [
+            (1, "snapshot"),
+            (3, "live"),
+        ]
+        assert (await storage.read(path=Path("/h4_copy.txt"), version=1)).one().content == "v1"
+
+        await plant_rewrite(storage, "/h4_acc.txt", "tampered")
+        assert (await storage.accept_body(path=Path("/h4_acc.txt"), authority=Authority.system())).success
+        assert [(r["version_number"], r["payload_kind"]) for r in await _version_rows(storage, "/h4_acc.txt")] == [
+            (1, "snapshot"),
+            (3, "live"),
+        ]
+
+        # Finding 3: batch same-body corrupt pre-images repair body_version in a single set-based UPDATE.
+        corrupt_paths = [Path(f"/rep_{i}.txt") for i in range(6)]
+        assert (
+            await storage.write(entries=[Entry(path=p, content="same") for p in corrupt_paths], authority=ALICE)
+        ).success
+        for p in corrupt_paths:
+            await plant_rewrite(storage, str(p), "corrupt")
+        entry_updates: list[str] = []
+
+        def spy_updates(conn: Any, cursor: Any, sql: str, *rest: Any) -> None:
+            if sql.lstrip().upper().startswith("UPDATE VFS_ENTRIES"):
+                entry_updates.append(sql)
+
+        event.listen(storage._host.engine.sync_engine, "before_cursor_execute", spy_updates)
+        try:
+            assert (
+                await storage.write(
+                    entries=[Entry(path=p, content="same", executable=True) for p in corrupt_paths], authority=BOB
+                )
+            ).success
+        finally:
+            event.remove(storage._host.engine.sync_engine, "before_cursor_execute", spy_updates)
+        # 1 guarded executemany UPDATE + 1 set-based repair UPDATE = 2 (never 1 + 6).
+        assert len(entry_updates) == 2, entry_updates
+
+        # Finding 2: non-sane multi_rowcount executes per-row; non-sane single rowcount probes without PK crash.
+        item1: dict[str, object] = {
+            "b_entry_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "b_version_number": 1,
+            "u_payload_kind": "snapshot",
+            "u_content_hash": "a" * 64,
+            "u_lines": 1,
+            "u_size_bytes": 1,
+            "u_content": "a",
+            "u_data": None,
+        }
+        item2: dict[str, object] = {**item1, "b_entry_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW"}
+
+        class _FakeDialect:
+            insertmanyvalues_max_parameters = 100
+            update_returning = False
+            update_returning_multifrom = False
+            supports_sane_rowcount = True
+            supports_sane_multi_rowcount = False
+
+        class _PerRowSession:
+            def __init__(self, rowcounts: list[int], dialect: Any) -> None:
+                self._rowcounts = list(rowcounts)
+                self._dialect = dialect
+                self.calls: list[Any] = []
+
+            def get_bind(self) -> SimpleNamespace:
+                return SimpleNamespace(dialect=self._dialect)
+
+            async def execute(self, stmt: Any, params: Any = None) -> Any:
+                self.calls.append((stmt, params))
+                if params is None:
+                    return [SimpleNamespace(entry_id="01ARZ3NDEKTSV4RRFFQ69G5FAV", version_number=1)]
+                return SimpleNamespace(rowcount=self._rowcounts.pop(0))
+
+        # Per-row sane rowcount: item1 hits (rc=1), item2 misses (rc=0) -> only item2 queued as fallback.
+        s_per_row = _PerRowSession([1, 0], _FakeDialect())
+        fb_t: list[dict[str, object]] = []
+        await versions_module._apply_completions(
+            s_per_row,  # ty: ignore[invalid-argument-type]
+            tables,
+            GENERIC,
+            100,
+            [item1, item2],
+            [],
+            who=ALICE,
+            revision=0,
+            now=datetime.now(UTC),
+            fallback_texts=fb_t,
+            fallback_binaries=[],
+        )
+        assert len(s_per_row.calls) == 2
+        assert [row["entry_id"] for row in fb_t] == ["01ARZ3NDEKTSV4RRFFQ69G5FAW"]
+
+        # Unreliable rowcount (-1) on 1-row batch: must probe instead of blindly inserting fallback.
+        bad_dialect = _FakeDialect()
+        bad_dialect.supports_sane_rowcount = False
+        s_unsane = _PerRowSession([-1], bad_dialect)
+        fb_u: list[dict[str, object]] = []
+        await versions_module._apply_completions(
+            s_unsane,  # ty: ignore[invalid-argument-type]
+            tables,
+            GENERIC,
+            100,
+            [item1],
+            [],
+            who=ALICE,
+            revision=0,
+            now=datetime.now(UTC),
+            fallback_texts=fb_u,
+            fallback_binaries=[],
+        )
+        assert fb_u == []
     finally:
         await storage.close()

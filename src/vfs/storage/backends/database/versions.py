@@ -191,7 +191,11 @@ async def mint_replaced_copy_version(
     occ_id: str = occupant["entry_id"]
     old_version: int = occupant["version"]
     live_num: int | None = occupant["body_version"]
-    archived_version = live_num if live_num is not None else old_version
+    if live_num is None:
+        recovered = await _damaged_live_versions(session, tables, profile, membership_budget, [occ_id])
+        archived_version = recovered.get(occ_id, old_version)
+    else:
+        archived_version = live_num
     if occ_body is None:
         (_, occ_text, occ_data) = (await _read_pre_images(session, tables, profile, [occ_id]))[0]
     else:
@@ -257,7 +261,8 @@ async def mint_replaced_copy_version(
             archived_hash = recorded_hash
         else:
             if (
-                old_source == new_source
+                live_num is not None
+                and old_source == new_source
                 and src_actual_digest is not None
                 and src_full["content_hash"] == src_actual_digest
                 and m.digest == src_actual_digest
@@ -482,11 +487,16 @@ async def _mint_replaced_page(
         outcomes = await offloaded_per_call(offload_pool(), work, _measure_raw, size=_raw_size)
         measured_by_id = {entry_id: outcome for (entry_id, _, _), outcome in zip(to_measure, outcomes, strict=True)}
 
+    damaged_ids = [entry_id for entry_id, _, _ in bodies if by_id[entry_id].base_body_version is None]
+    recovered_live = (
+        await _damaged_live_versions(session, tables, profile, membership_budget, damaged_ids) if damaged_ids else {}
+    )
+
     for entry_id, text_val, data_val in bodies:
         staged = by_id[entry_id]
         live_num = staged.base_body_version
         old_version = staged.base_version if staged.base_version is not None else staged.version - 1
-        archived_version = live_num if live_num is not None else old_version
+        archived_version = live_num if live_num is not None else recovered_live.get(entry_id, old_version)
         old_source = staged.base_source or ("bytes" if data_val is not None else "text")
         body_field = "content" if old_source == "text" else "data"
         raw_body = data_val if old_source == "bytes" else text_val
@@ -556,7 +566,7 @@ async def _mint_replaced_page(
             )
             archived_hash = recorded_hash
         else:
-            if old_source == staged.source and m.digest == staged.content_hash:
+            if live_num is not None and old_source == staged.source and m.digest == staged.content_hash:
                 continue
             archived_hash = recorded_hash
             healthy = True
@@ -784,8 +794,29 @@ def _queue_archived(
     (binary_completions if old_source == "bytes" else text_completions).append(completion)
 
 
+async def _damaged_live_versions(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    entry_ids: Sequence[str],
+) -> dict[str, int]:
+    """Slow-path recovery of existing ``payload_kind='live'`` rows for damaged entries lacking ``body_version``."""
+    v = tables.versions
+    out: dict[str, int] = {}
+    for chunk in chunked(entry_ids, membership_budget):
+        stmt = select(v.c.entry_id, v.c.version_number).where(
+            membership(v.c.entry_id, chunk, profile), v.c.payload_kind == "live"
+        )
+        for row in await session.execute(stmt):
+            prev = out.get(row.entry_id)
+            if prev is None or row.version_number > prev:
+                out[row.entry_id] = int(row.version_number)
+    return out
+
+
 def _completion_values_stmt(versions: Table, rows: Sequence[tuple[object, ...]]) -> Update:
-    """One set-based ``VALUES``-join completion ``UPDATE … RETURNING entry_id`` over *rows*."""
+    """One set-based ``VALUES``-join completion ``UPDATE … RETURNING entry_id, version_number`` over *rows*."""
     incoming = values(
         column("v_eid", versions.c.entry_id.type),
         column("v_ver", versions.c.version_number.type),
@@ -808,7 +839,7 @@ def _completion_values_stmt(versions: Table, rows: Sequence[tuple[object, ...]])
             content=incoming.c.v_content,
             data=sql_cast(incoming.c.v_data, versions.c.data.type),
         )
-        .returning(versions.c.entry_id)
+        .returning(versions.c.entry_id, versions.c.version_number)
     )
 
 
@@ -886,9 +917,9 @@ async def _apply_completions(
                     chunked(page, per_statement), chunked(tuples, per_statement), strict=True
                 ):
                     result = await session.execute(_completion_values_stmt(versions, chunk_tuples))
-                    matched = {row.entry_id for row in result}
+                    matched = {(row.entry_id, row.version_number) for row in result}
                     for item in chunk_items:
-                        if item["b_entry_id"] not in matched:
+                        if (item["b_entry_id"], item["b_version_number"]) not in matched:
                             fallbacks.append(_completion_to_fallback(item, source, who, revision, now))
         return
 
@@ -910,14 +941,22 @@ async def _apply_completions(
             data=bindparam("u_data"),
         )
     )
+    multi_rowcount = bool(getattr(dialect, "supports_sane_multi_rowcount", False))
+    single_rowcount = bool(getattr(dialect, "supports_sane_rowcount", False))
     for source, items, size_fn, fallbacks in groups:
         for page in byte_chunked(items, size_fn, BLOB_PAGE_BYTES):
             for chunk in chunked(page, membership_budget):
                 batch = list(chunk)
-                result = cast("CursorResult[Any]", await session.execute(fill_stmt, batch))
-                if result.rowcount == len(batch):
+                if not multi_rowcount and single_rowcount:
+                    for item in batch:
+                        res = cast("CursorResult[Any]", await session.execute(fill_stmt, item))
+                        if res.rowcount == 0:
+                            fallbacks.append(_completion_to_fallback(item, source, who, revision, now))
                     continue
-                if len(batch) == 1:
+                result = cast("CursorResult[Any]", await session.execute(fill_stmt, batch))
+                if multi_rowcount and result.rowcount == len(batch):
+                    continue
+                if multi_rowcount and len(batch) == 1 and result.rowcount == 0:
                     fallbacks.append(_completion_to_fallback(batch[0], source, who, revision, now))
                     continue
                 pairs = [(item["b_entry_id"], item["b_version_number"]) for item in batch]

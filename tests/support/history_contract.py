@@ -190,7 +190,7 @@ class HistoryContract:
         p1, p2, p3 = Path("/doc.md"), Path("/doc-moved.md"), Path("/doc-final.md")
         assert (await storage.write(entries=[Entry(path=p1, content="first")], authority=ALICE)).success
         assert (await storage.move(operations=[ResolvedPair(p1, p2)], authority=BOB)).success
-        # After move (entry.version == 2), both v1 (body_is_live=True) and v2 (current head) return "first".
+        # After move (entry.version == 2), both v1 (payload_kind='live') and v2 (current head) return "first".
         live_v1 = await storage.read(path=p2, version=1, authority=ALICE)
         live_v2 = await storage.read(path=p2, version=2, authority=ALICE)
         assert live_v1.success is True and live_v1.one().version == 1 and live_v1.one().content == "first"

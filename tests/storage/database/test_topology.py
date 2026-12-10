@@ -767,7 +767,7 @@ class TestReplacingTransfers:
         r_unh = await storage.copy(operations=_pair("/src.txt", "/unh.txt"), replace=True)
         assert r_miss.success is True and r_miss.errors and r_miss.errors[0].kind == ErrorKind.integrity
         assert r_unh.success is True and r_unh.errors and r_unh.errors[0].kind == ErrorKind.integrity
-        # 2. Fallback binary archival when occupant lacks a body_is_live row.
+        # 2. Fallback binary archival when occupant lacks a live version row.
         assert (await storage.write(entries=[Entry(path=Path("/b_src.bin"), data=b"\x01\x02")])).success
         assert (await storage.write(entries=[Entry(path=Path("/b_dst.bin"), data=b"\x03\x04")])).success
         async with storage._host.session_factory() as session, session.begin():
