@@ -586,19 +586,29 @@ async def _mint_replaced_page(
             recent = await _recent_archived_meta(session, tables, entry_id, live_num)
             anchor = _tail_anchor(recent, old_source, m.size_bytes)
             if anchor is not None:
-                prev_size, prev_hash = anchor
-                work = partial(
-                    _prove_and_slice_tail,
-                    raw_body,
-                    is_text=old_source == "text",
-                    prev_size=prev_size,
-                    prev_hash=prev_hash,
-                    want_bytes=profile.content_bytes,
+                prev_size, prev_hash, verify_anchor_vnum = anchor
+                anchor_ok = (
+                    True
+                    if verify_anchor_vnum is None
+                    else await _verify_snapshot_anchor(
+                        session, tables, profile, entry_id, verify_anchor_vnum, old_source, prev_hash
+                    )
                 )
-                sliced = await call_offloaded(offload_pool(), work) if m.size_bytes >= MEASURE_OFFLOAD_BYTES else work()
-                if sliced is not None:
-                    stored_content, stored_data = sliced
-                    is_snapshot = False
+                if anchor_ok:
+                    work = partial(
+                        _prove_and_slice_tail,
+                        raw_body,
+                        is_text=old_source == "text",
+                        prev_size=prev_size,
+                        prev_hash=prev_hash,
+                        want_bytes=profile.content_bytes,
+                    )
+                    sliced = (
+                        await call_offloaded(offload_pool(), work) if m.size_bytes >= MEASURE_OFFLOAD_BYTES else work()
+                    )
+                    if sliced is not None:
+                        stored_content, stored_data = sliced
+                        is_snapshot = False
 
         if is_snapshot:
             if old_source == "bytes":
@@ -677,6 +687,9 @@ async def _recent_archived_meta(
             v.c.size_bytes,
             v.c.content_hash,
             v.c.version_diff.is_(None).label("no_diff"),
+            v.c.content.is_not(None).label("has_content"),
+            v.c.data.is_not(None).label("has_data"),
+            v.c.accepted_as_version.is_(None).label("not_accepted"),
         )
         .where(v.c.entry_id == entry_id, v.c.body_is_live.is_(False), v.c.version_number < live_num)
         .order_by(v.c.version_number.desc())
@@ -685,22 +698,51 @@ async def _recent_archived_meta(
     return list((await session.execute(stmt)).mappings())
 
 
-def _tail_anchor(recent: Sequence[Mapping[Any, Any]], old_source: Source, live_size: int) -> tuple[int, str] | None:
-    """Return ``(prev_size, prev_hash)`` when *recent* holds a valid anchor under ``SNAPSHOT_INTERVAL``."""
+def _tail_anchor(
+    recent: Sequence[Mapping[Any, Any]], old_source: Source, live_size: int
+) -> tuple[int, str, int | None] | None:
+    """Return ``(prev_size, prev_hash, verify_anchor_vnum)`` when *recent* holds a valid anchor."""
     if not recent:
         return None
     prev = recent[0]
     prev_size = int(prev["size_bytes"])
     if prev["source"] != old_source or prev_size < 0 or prev_size > live_size:
         return None
+    payload_flag = "has_data" if old_source == "bytes" else "has_content"
     for tails_above, row in enumerate(recent):
-        if row["source"] != old_source:
+        if row["source"] != old_source or not row["not_accepted"] or not row[payload_flag]:
             return None
         if row["is_snapshot"]:
-            return (prev_size, str(prev["content_hash"])) if tails_above < SNAPSHOT_INTERVAL - 1 else None
+            if tails_above >= SNAPSHOT_INTERVAL - 1:
+                return None
+            verify_vnum = int(row["version_number"]) if tails_above == 0 else None
+            return (prev_size, str(prev["content_hash"]), verify_vnum)
         if not row["no_diff"]:
             return None
     return None
+
+
+async def _verify_snapshot_anchor(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    entry_id: str,
+    version_number: int,
+    source: Source,
+    expected_hash: str,
+) -> bool:
+    """Prove the snapshot row at ``(entry_id, version_number)`` actually hashes to *expected_hash*."""
+    v = tables.versions
+    body_col = (
+        v.c.data
+        if source == "bytes"
+        else (sql_cast(v.c.content, LargeBinary).label("content") if profile.content_bytes else v.c.content)
+    )
+    stmt = select(body_col).where(v.c.entry_id == entry_id, v.c.version_number == version_number)
+    raw = (await session.execute(stmt)).scalar_one_or_none()
+    if raw is None:
+        return False
+    return await digest_raw(raw) == expected_hash
 
 
 def _prove_and_slice_tail(

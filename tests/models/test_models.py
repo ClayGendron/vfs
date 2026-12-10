@@ -1036,6 +1036,28 @@ class TestBytesVersions:
         row = Version(file=Path("/r.pdf"), number=2, is_snapshot=False, data=b"x", content_hash="0" * 64)
         assert (row.is_snapshot, row.data, row.version_diff) == (False, b"x", None)
 
+    def test_text_tail_row_stored_payload_and_reconstruct(self) -> None:
+        v1 = Version(
+            file=Path("/log.txt"),
+            number=1,
+            is_snapshot=True,
+            content="hello ",
+            content_hash=hashlib.sha256(b"hello ").hexdigest(),
+            size_bytes=6,
+            lines=1,
+        )
+        v2 = Version(
+            file=Path("/log.txt"),
+            number=2,
+            is_snapshot=False,
+            content="world",
+            content_hash=hashlib.sha256(b"hello world").hexdigest(),
+            size_bytes=11,
+            lines=1,
+        )
+        assert v2.stored_payload() == "world"
+        assert Version.reconstruct([v1, v2], 2) == "hello world"
+
 
 class TestLineCount:
     def test_the_one_line_count_law(self) -> None:

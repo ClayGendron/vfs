@@ -16,9 +16,10 @@ from itertools import pairwise
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import event, update
 
 from tests.support.database_helpers import begin_as_writer
+from tests.support.statements import is_statistics_statement
 from vfs.authority import Authority, Principal
 from vfs.models import Edge, Entry, EntryRow
 from vfs.models.rows import build_vfs_tables
@@ -780,11 +781,26 @@ async def test_add_cannot_turn_anothers_text_file_into_bytes(storage: InMemorySt
     target = Path("/drop/log.txt")
     assert (await storage.write(entries=[Entry(path=target, content="hello\n")], authority=CAROL)).success
 
-    # bob (holding add via posture) cannot append invalid UTF-8 or NUL bytes to carol's text file.
+    # bob (holding add via posture) cannot append invalid UTF-8 or NUL bytes to carol's text file,
+    # and refusal happens before reading or joining the stored body.
+    await storage._host.settle_statistics()
+    sql_seen: list[str] = []
+    sync_engine = storage._host.engine.sync_engine
+
+    def _capture(conn: Any, cursor: Any, stmt: str, *rest: Any) -> None:
+        if not is_statistics_statement(stmt):
+            sql_seen.append(stmt)
+
     for payload in (b"\xff", b"a\x00b"):
-        bad = await storage.write(entries=[Entry(path=target, data=payload)], append=True, authority=BOB)
+        sql_seen.clear()
+        event.listen(sync_engine, "before_cursor_execute", _capture)
+        try:
+            bad = await storage.write(entries=[Entry(path=target, data=payload)], append=True, authority=BOB)
+        finally:
+            event.remove(sync_engine, "before_cursor_execute", _capture)
         assert bad.success is False
         assert [(e.kind, e.path) for e in bad.errors] == [(ErrorKind.permission_denied, "/drop/log.txt")]
+        assert not any("vfs_content" in s or "vfs_blobs" in s for s in sql_seen), sql_seen
 
     # Anonymous at add posture receives unauthenticated.
     anon_bad = await storage.write(entries=[Entry(path=target, data=b"\xff")], append=True, authority=ANON)

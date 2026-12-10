@@ -515,10 +515,11 @@ async def test_appends_keep_their_tails(tmp_path: FsPath) -> None:
 
 async def test_tail_anchor_and_prefix_proof_defensive_branches(tmp_path: FsPath) -> None:
     """Defensive branches of ``_tail_anchor`` and ``_prove_and_slice_tail`` fall back to whole snapshots."""
+    base = {"version_number": 1, "has_content": True, "has_data": False, "not_accepted": True}
     assert versions_module._tail_anchor([], "text", 10) is None
     assert (
         versions_module._tail_anchor(
-            [{"source": "bytes", "size_bytes": 5, "is_snapshot": True, "content_hash": "a", "no_diff": True}],
+            [{**base, "source": "bytes", "size_bytes": 5, "is_snapshot": True, "content_hash": "a", "no_diff": True}],
             "text",
             10,
         )
@@ -526,18 +527,18 @@ async def test_tail_anchor_and_prefix_proof_defensive_branches(tmp_path: FsPath)
     )
     assert (
         versions_module._tail_anchor(
-            [{"source": "text", "size_bytes": 20, "is_snapshot": True, "content_hash": "a", "no_diff": True}],
+            [{**base, "source": "text", "size_bytes": 20, "is_snapshot": True, "content_hash": "a", "no_diff": True}],
             "text",
             10,
         )
         is None
     )
-    # Mixed source in ancestor row, diff row in chain, and no snapshot within SNAPSHOT_INTERVAL.
+    # Mixed source in ancestor row, diff row in chain, accepted row, missing payload, and no snapshot within interval.
     assert (
         versions_module._tail_anchor(
             [
-                {"source": "text", "size_bytes": 5, "is_snapshot": False, "content_hash": "a", "no_diff": True},
-                {"source": "bytes", "size_bytes": 2, "is_snapshot": True, "content_hash": "b", "no_diff": True},
+                {**base, "source": "text", "size_bytes": 5, "is_snapshot": False, "content_hash": "a", "no_diff": True},
+                {**base, "source": "bytes", "size_bytes": 2, "is_snapshot": True, "content_hash": "b", "no_diff": True},
             ],
             "text",
             10,
@@ -547,8 +548,15 @@ async def test_tail_anchor_and_prefix_proof_defensive_branches(tmp_path: FsPath)
     assert (
         versions_module._tail_anchor(
             [
-                {"source": "text", "size_bytes": 5, "is_snapshot": False, "content_hash": "a", "no_diff": False},
-                {"source": "text", "size_bytes": 2, "is_snapshot": True, "content_hash": "b", "no_diff": True},
+                {
+                    **base,
+                    "source": "text",
+                    "size_bytes": 5,
+                    "is_snapshot": False,
+                    "content_hash": "a",
+                    "no_diff": False,
+                },
+                {**base, "source": "text", "size_bytes": 2, "is_snapshot": True, "content_hash": "b", "no_diff": True},
             ],
             "text",
             10,
@@ -557,7 +565,25 @@ async def test_tail_anchor_and_prefix_proof_defensive_branches(tmp_path: FsPath)
     )
     assert (
         versions_module._tail_anchor(
-            [{"source": "text", "size_bytes": 5, "is_snapshot": False, "content_hash": "a", "no_diff": True}],
+            [
+                {
+                    **base,
+                    "source": "text",
+                    "size_bytes": 5,
+                    "is_snapshot": True,
+                    "content_hash": "a",
+                    "no_diff": True,
+                    "not_accepted": False,
+                }
+            ],
+            "text",
+            10,
+        )
+        is None
+    )
+    assert (
+        versions_module._tail_anchor(
+            [{**base, "source": "text", "size_bytes": 5, "is_snapshot": False, "content_hash": "a", "no_diff": True}],
             "text",
             10,
         )
@@ -589,7 +615,7 @@ async def test_tail_anchor_and_prefix_proof_defensive_branches(tmp_path: FsPath)
     )
     assert ok_pg == ("world", None)
 
-    # Offloaded prefix proof when live body >= MEASURE_OFFLOAD_BYTES.
+    # Offloaded prefix proof when live body >= MEASURE_OFFLOAD_BYTES, plus _verify_snapshot_anchor missing row.
     storage = DatabaseStorage(url=_url(tmp_path))
     await storage.first_touch()
     big = Path("/big.txt")
@@ -599,4 +625,50 @@ async def test_tail_anchor_and_prefix_proof_defensive_branches(tmp_path: FsPath)
     rows = await _version_rows(storage, "/big.txt")
     assert rows[1]["is_snapshot"] is False and rows[1]["content"] == "y" * 10
     assert (await storage.read(path=big, version=2)).one().content == "x" * 100_000 + "y" * 10
+    async with storage._host.session_factory() as s:
+        missing_ok = await versions_module._verify_snapshot_anchor(
+            s, storage._host.tables, storage._host.profile, "01ARZ3NDEKTSV4RRFFQ69G5FAV", 99, "text", "0" * 64
+        )
+    assert missing_ok is False
+    await storage.close()
+
+
+async def test_append_never_anchors_on_corrupted_or_missing_payload_snapshot(tmp_path: FsPath) -> None:
+    """Regression: appends fall back to whole snapshot when the prior archived row is corrupted or lacks a payload."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    await storage.first_touch()
+    tables = storage._host.tables
+
+    # 1. Bit-rot recovery: v1 bit-rotted -> overwrite with healthy v2 -> append v3 must NOT anchor v2 on v1.
+    rot = Path("/rot.txt")
+    assert (await storage.write(entries=[Entry(path=rot, content="line1\n")], authority=ALICE)).success
+    async with storage._host.session_factory() as s:
+        rot_eid = (
+            await s.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/rot.txt"))
+        ).scalar_one()
+    async with writer_engine(storage._host.engine).begin() as conn:
+        await conn.execute(update(tables.content).where(tables.content.c.entry_id == rot_eid).values(content="lineX\n"))
+    assert (await storage.write(entries=[Entry(path=rot, content="line1\nline2\n")], authority=ALICE)).success
+    assert (await storage.write(entries=[Entry(path=rot, content="line3\n")], append=True, authority=BOB)).success
+    rot_rows = await _version_rows(storage, "/rot.txt")
+    assert rot_rows[1]["version_number"] == 2 and rot_rows[1]["is_snapshot"] is True
+    v2_read = await storage.read(path=rot, version=2)
+    assert v2_read.success is True and v2_read.one().content == "line1\nline2\n"
+
+    # 2. Missing-body v1 (empty file whose vfs_content row was deleted) -> overwrite v2 -> append v3.
+    empty = Path("/empty_miss.txt")
+    assert (await storage.write(entries=[Entry(path=empty, content="")], authority=ALICE)).success
+    async with storage._host.session_factory() as s:
+        empty_eid = (
+            await s.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/empty_miss.txt"))
+        ).scalar_one()
+    async with writer_engine(storage._host.engine).begin() as conn:
+        await conn.execute(delete(tables.content).where(tables.content.c.entry_id == empty_eid))
+    assert (await storage.write(entries=[Entry(path=empty, content="hello")], authority=ALICE)).success
+    assert (await storage.write(entries=[Entry(path=empty, content="!")], append=True, authority=BOB)).success
+    empty_rows = await _version_rows(storage, "/empty_miss.txt")
+    assert empty_rows[1]["version_number"] == 2 and empty_rows[1]["is_snapshot"] is True
+    v2_empty = await storage.read(path=empty, version=2)
+    assert v2_empty.success is True and v2_empty.one().content == "hello"
+
     await storage.close()

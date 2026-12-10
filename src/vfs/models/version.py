@@ -205,11 +205,11 @@ class Version(BaseModel):
         )
 
     def stored_payload(self) -> str:
-        """Return the snapshot text or diff payload this row stores."""
+        """Return the snapshot text, append tail text, or diff payload this row stores."""
         if self.body_is_live:
             msg = f"Cannot read stored_payload on a live-body version row: {self.file} v{self.number}"
             raise ValueError(msg)
-        payload = self.content if self.is_snapshot else self.version_diff
+        payload = self.content if (self.is_snapshot or self.version_diff is None) else self.version_diff
         if payload is None:
             msg = f"Version row missing stored payload: {self.file} v{self.number}"
             raise ValueError(msg)
@@ -222,9 +222,10 @@ class Version(BaseModel):
         Order-based, never dense-range: labels are the owning entry's per-entry version values and
         may gap where non-content changes ticked the sequence. Walks the stored
         rows labeled ≤ target in ascending order from the nearest snapshot,
-        applying each diff to the previous row's content, then verifies the
-        result against the target row's ``content_hash`` — the hash check,
-        not numbering continuity, is what surfaces a lost intermediate row.
+        applying each append tail or diff to the previous row's content, then
+        verifies the result against the target row's ``content_hash`` — the
+        hash check, not numbering continuity, is what surfaces a lost
+        intermediate row.
         """
         eligible = (row for row in versions if row.number <= target_version)
         ordered = sorted(eligible, key=lambda row: row.number)
@@ -240,8 +241,13 @@ class Version(BaseModel):
             msg = f"Missing snapshot for v{target_version}"
             raise ValueError(msg)
 
-        chain = [(row.is_snapshot, row.stored_payload()) for row in ordered[snapshot_index:]]
-        reconstructed = reconstruct_version(chain)
+        reconstructed = ordered[snapshot_index].stored_payload()
+        for row in ordered[snapshot_index + 1 :]:
+            payload = row.stored_payload()
+            if row.version_diff is None:
+                reconstructed += payload
+            else:
+                reconstructed = reconstruct_version([(True, reconstructed), (False, payload)])
         expected_hash = target_row.content_hash
         actual_hash = content_digest(reconstructed)
         if actual_hash != expected_hash:

@@ -2503,6 +2503,21 @@ class TestAppend:
         assert len(sessions) == 2
         await storage.close()
 
+    async def test_an_append_redrives_when_a_rival_creates_before_snapshot(self, tmp_path, monkeypatch) -> None:
+        """If a rival creates the target between lock (miss) and snapshot, append redrives to lock it."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await storage.first_touch()
+        sessions = attempts(monkeypatch, storage)
+
+        async def rival() -> None:
+            await land(sessions[-1], storage._host.tables, "/log.txt", "eve", "read_write", body="rival\n")
+
+        with installed("write:before-snapshot", clearing("write:before-snapshot", rival)):
+            grown = await storage.write(entries=[Entry(path=Path("/log.txt"), content="mine\n")], append=True)
+        assert grown.success is True, grown.errors
+        assert len(sessions) == 2
+        await storage.close()
+
 
 class TestDeletedNames:
     """A write at a name that holds deleted rows costs what a write at a fresh name costs."""

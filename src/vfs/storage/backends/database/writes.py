@@ -363,21 +363,24 @@ async def append_rows(
     and is refused before verifying or joining the stored body.
     """
     target = entry.path
-    await _lock_live_path(session, tables.entry, target, profile)
+    body = _body(entry)
+    assert body is not None  # measured_entries refused a file with no body
+    locked = await _lock_live_path(session, tables.entry, target, profile)
+    if locked is not None and locked["kind"] in CONTENT_KINDS and expected != ABSENT:
+        admit(judging(session, primary), [locked])
+        if (source_refusal := append_source_change_refusal(session, target, locked, body)) is not None:
+            return refused("write", source_refusal)
     committed = await _fetch_committed(session, tables, profile, membership_budget, {target}, with_data=True)
     plan = WritePlan(
         committed, authority=authority, budget=profile.key_byte_budget, mint=mint, read_rights=judging(session, "read")
     )
-    body = _body(entry)
-    assert body is not None  # measured_entries refused a file with no body
     kind, mime_type = entry.kind, entry.mime_type
     metrics = BodyMetrics(entry.content_hash or "", entry.size_bytes, entry.lines)
     row = committed.get(str(target))
+    if locked is None and row is not None:
+        raise StaleSnapshot(f"a rival created {target} before append read")
     verified_base: tuple[str | bytes, int, int] | None = None
     if row is not None and row["kind"] in CONTENT_KINDS and expected != ABSENT:
-        admit(judging(session, primary), [row])
-        if (source_refusal := append_source_change_refusal(session, target, row, body)) is not None:
-            return refused("write", source_refusal)
         stale = required_refusal(mint, target, row, expected)
         if stale is not None:
             if len(body) > 0 or not await append_base_healthy(row, target, mint, check):
@@ -453,10 +456,20 @@ async def append_rows(
 # ---------------------------------------------------------------------------
 
 
-async def _lock_live_path(session: AsyncSession, entry: Table, target: Path, profile: DialectProfile) -> None:
-    """Lock the live entry row at *target* before reading its body."""
-    lock = locked_lookup(entry.c.path, [str(target)], [entry.c.entry_id], profile)
-    await session.execute(lock.where(tombstone_side(entry, trashed=False)))
+async def _lock_live_path(
+    session: AsyncSession, entry: Table, target: Path, profile: DialectProfile
+) -> RowMapping | None:
+    """Lock the live entry row at *target* before reading its body and return its metadata."""
+    cols = (
+        entry.c.entry_id,
+        entry.c.path,
+        entry.c.kind,
+        entry.c.source,
+        entry.c.owner_id,
+        entry.c.everyone_level,
+    )
+    lock = locked_lookup(entry.c.path, [str(target)], cols, profile)
+    return (await session.execute(lock.where(tombstone_side(entry, trashed=False)))).mappings().one_or_none()
 
 
 async def _fetch_committed(
