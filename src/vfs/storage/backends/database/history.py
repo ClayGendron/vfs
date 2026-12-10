@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final
 
-from sqlalchemy import and_, column, func, or_, select, true, tuple_, values
+from sqlalchemy import and_, column, func, select, true, values
 
 from vfs.models import CONTENT_KINDS, VersionRow
 from vfs.models.rows import ULIDKey, vid_at
@@ -26,8 +26,8 @@ from vfs.results import (
     refused,
     wrong_kind,
 )
-from vfs.storage.backends.database.dialects import arm_budget, chunked
-from vfs.storage.backends.database.membership import membership
+from vfs.storage.backends.database.dialects import chunked
+from vfs.storage.backends.database.membership import membership, pair_select_statements
 from vfs.storage.backends.database.ranges import pinned_join
 from vfs.storage.backends.database.reads import ALWAYS_ON_FIELDS, mappings_by_path, screen
 from vfs.vid import parse_version_key
@@ -331,25 +331,17 @@ async def _fetch_subjects(
     subjects = tables.version_subjects
     found: dict[tuple[str, int], list[str]] = {}
     unique_pairs = list(dict.fromkeys(pairs))
-    if profile.tuple_in:
-        slice_size = max(1, min(membership_budget, parameter_budget // 2))
-        for chunk in chunked(unique_pairs, slice_size):
-            stmt = (
-                select(subjects.c.entry_id, subjects.c.version_number, subjects.c.principal_id)
-                .where(tuple_(subjects.c.entry_id, subjects.c.version_number).in_(list(chunk)))
-                .order_by(subjects.c.entry_id, subjects.c.version_number, subjects.c.principal_id)
-            )
-            for row in await session.execute(stmt):
-                found.setdefault((row.entry_id, row.version_number), []).append(row.principal_id)
-    else:
-        slice_size = max(1, arm_budget(profile, parameter_budget, 2))
-        for chunk in chunked(unique_pairs, slice_size):
-            pred = or_(*(and_(subjects.c.entry_id == eid, subjects.c.version_number == num) for eid, num in chunk))
-            stmt = (
-                select(subjects.c.entry_id, subjects.c.version_number, subjects.c.principal_id)
-                .where(pred)
-                .order_by(subjects.c.entry_id, subjects.c.version_number, subjects.c.principal_id)
-            )
-            for row in await session.execute(stmt):
-                found.setdefault((row.entry_id, row.version_number), []).append(row.principal_id)
+    cols = (subjects.c.entry_id, subjects.c.version_number, subjects.c.principal_id)
+    for stmt in pair_select_statements(
+        subjects.c.entry_id,
+        subjects.c.version_number,
+        cols,
+        profile,
+        parameter_budget,
+        membership_budget,
+        unique_pairs,
+        order_by=cols,
+    ):
+        for row in await session.execute(stmt):
+            found.setdefault((row.entry_id, row.version_number), []).append(row.principal_id)
     return {pair: tuple(principals) for pair, principals in found.items()}

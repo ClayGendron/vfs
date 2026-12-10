@@ -14,7 +14,7 @@ from sqlalchemy import LargeBinary, select
 from sqlalchemy import cast as sql_cast
 
 from vfs.batching import byte_chunked
-from vfs.models import CONTENT_KINDS, Entry, content_digest, measure_text
+from vfs.models import CONTENT_KINDS, Entry, content_digest
 from vfs.models.rows import vid_at
 from vfs.models.version import line_count
 from vfs.offload import call_offloaded
@@ -187,8 +187,7 @@ def _verify_and_apply_edits(
 
     finals: dict[Path, Entry] = {}
     for target, text in current_text.items():
-        metrics = measure_text(text)
-        validated = validated_edit(target, kind=distinct_rows[target]["kind"], content=text, metrics=metrics)
+        validated = validated_edit(target, kind=distinct_rows[target]["kind"], content=text)
         if isinstance(validated, ResultError):
             edit_errors.append(validated)
             continue

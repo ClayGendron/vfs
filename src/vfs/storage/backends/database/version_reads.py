@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
-from sqlalchemy import LargeBinary, and_, column, literal, or_, select, true, tuple_, union_all, values
+from sqlalchemy import LargeBinary, and_, column, literal, select, true, union_all, values
 from sqlalchemy import cast as sql_cast
 
 from vfs.batching import byte_chunked
@@ -20,7 +20,7 @@ from vfs.paths import Path, address_of
 from vfs.results import ErrorKind, ResultError, Rows, classified, wrong_kind
 from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, arm_budget, chunked
 from vfs.storage.backends.database.integrity import BodyCheck, Finding
-from vfs.storage.backends.database.membership import membership
+from vfs.storage.backends.database.membership import membership, pair_select_statements
 from vfs.storage.backends.database.reads import ALWAYS_ON_FIELDS, mappings_by_path, screen
 from vfs.storage.protocol import PublicVersionTarget, VersionTarget
 
@@ -415,17 +415,9 @@ def _version_pair_statements(
     membership_budget: int,
     pairs: Sequence[tuple[str, int]],
 ) -> list[Any]:
-    if profile.tuple_in:
-        slice_size = max(1, min(membership_budget, parameter_budget // 2))
-        return [
-            select(*cols).where(tuple_(v.c.entry_id, v.c.version_number).in_(list(chunk)))
-            for chunk in chunked(pairs, slice_size)
-        ]
-    slice_size = max(1, arm_budget(profile, parameter_budget, 2))
-    return [
-        select(*cols).where(or_(*(and_(v.c.entry_id == eid, v.c.version_number == num) for eid, num in chunk)))
-        for chunk in chunked(pairs, slice_size)
-    ]
+    return pair_select_statements(
+        v.c.entry_id, v.c.version_number, cols, profile, parameter_budget, membership_budget, pairs
+    )
 
 
 async def _fetch_version_meta(

@@ -5,11 +5,13 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+import pytest
 from sqlalchemy import event, select
 from sqlalchemy.dialects import postgresql
 
 from tests.support.database_helpers import _url
 from tests.support.integrity_contract import plant_rewrite
+from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
 from vfs.models import Entry
@@ -18,11 +20,11 @@ from vfs.results import ErrorKind
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database.dialects import POSTGRESQL
 from vfs.storage.backends.database.history import batch_version_meta_statement
+from vfs.storage.backends.database.membership import pair_select_statements
+from vfs.storage.protocol import PublicVersionTarget
 
 if TYPE_CHECKING:
     from pathlib import Path as FsPath
-
-    import pytest
 
 ALICE = Authority.of(Principal("alice"))
 BOB = Authority.of(Principal("bob"))
@@ -80,6 +82,32 @@ async def test_sqlite_batch_query_uses_range_join_and_postgres_compiles_lateral(
     pg_stmt = batch_version_meta_statement(tables, POSTGRESQL, eids, page_size=2)
     pg_sql = str(pg_stmt.compile(dialect=postgresql.dialect()))
     assert "LATERAL" in pg_sql and "VALUES" in pg_sql
+
+    subj = tables.version_subjects
+    subj_cols = (subj.c.entry_id, subj.c.version_number, subj.c.principal_id)
+    pg_subj = pair_select_statements(
+        subj.c.entry_id,
+        subj.c.version_number,
+        subj_cols,
+        POSTGRESQL,
+        32_700,
+        32_668,
+        [(eids[0], 1)],
+        order_by=subj_cols,
+    )
+    assert len(pg_subj) == 1
+    pg_subj_sql = str(pg_subj[0].compile(dialect=postgresql.dialect()))
+    assert "VALUES" in pg_subj_sql and "ORDER BY" in pg_subj_sql
+    pg_unordered = pair_select_statements(
+        subj.c.entry_id,
+        subj.c.version_number,
+        subj_cols,
+        POSTGRESQL,
+        32_700,
+        32_668,
+        [(eids[0], 1)],
+    )
+    assert "VALUES" in str(pg_unordered[0].compile(dialect=postgresql.dialect()))
     await storage.close()
 
 
@@ -162,3 +190,42 @@ async def test_versions_surfaces_accepted_as_version_only_on_marked_rows_and_kee
             assert len(line.split("\t")) == 5
     finally:
         await fs.close()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("env_var", ENGINE_LEGS)
+async def test_postgres_versions_and_read_versions_handle_past_row_constructor_limit(env_var: str) -> None:
+    """versions() serves 7,275 and 10,000 paths and read_versions() serves 7,300 pairs on Postgres in one statement."""
+    async with server_storage(env_var) as storage:
+        assert (await storage.mkdir(path=Path("/bulk"), authority=SYSTEM)).success is True
+        entries = [Entry(path=Path(f"/bulk/f{n:05}.txt"), content=f"body-{n}\n") for n in range(10_000)]
+        assert (await storage.write(entries=entries, authority=ALICE)).success is True
+        paths = [entry.path for entry in entries]
+
+        subject_stmts: list[str] = []
+
+        def spy(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:
+            if "vfs_version_subjects" in statement:
+                subject_stmts.append(statement)
+
+        event.listen(storage._host.engine.sync_engine, "before_cursor_execute", spy)
+        try:
+            for count in (7_275, 10_000):
+                subject_stmts.clear()
+                listed = await storage.versions(paths=paths[:count], authority=ALICE)
+                assert listed.success is True, listed.errors
+                assert len(listed.rows) == count
+                assert all(row.version == 1 and row.actor == "alice" for row in listed.rows)
+                assert len(subject_stmts) == 1
+        finally:
+            event.remove(storage._host.engine.sync_engine, "before_cursor_execute", spy)
+
+        # Also exercise the version_reads.py pair lookup sibling past 7,274 historical targets.
+        re_entries = [Entry(path=p, content=f"v2-{i}\n") for i, p in enumerate(paths[:7_300])]
+        assert (await storage.write(entries=re_entries, authority=ALICE)).success is True
+        targets = [PublicVersionTarget(path=p, version=1) for p in paths[:7_300]]
+        read_res = await storage.read_versions(targets=targets, authority=ALICE)
+        assert read_res.success is True, read_res.errors
+        assert len(read_res.rows) == 7_300
+        assert read_res.rows[0].content == "body-0\n"
+        assert read_res.rows[-1].content == "body-7299\n"

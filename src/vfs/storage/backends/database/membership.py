@@ -23,9 +23,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, column, func, or_, select, tuple_, values
 
-from vfs.storage.backends.database.dialects import chunked, lock_rows
+from vfs.storage.backends.database.dialects import arm_budget, chunked, lock_rows
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -76,3 +76,51 @@ def locked_lookup(
     :func:`membership`.
     """
     return lock_rows(select(*columns).where(membership(key, keys, profile)))
+
+
+def pair_select_statements(
+    first_col: Column[Any],
+    second_col: Column[Any],
+    columns: Sequence[Any],
+    profile: DialectProfile,
+    parameter_budget: int,
+    membership_budget: int,
+    pairs: Sequence[tuple[Any, Any]],
+    *,
+    order_by: Sequence[Any] = (),
+) -> list[Select[Any]]:
+    """Chunked ``SELECT`` statements matching composite ``(first_col, second_col)`` keys in *pairs*.
+
+    Uses a ``VALUES`` join on engines that declare ``values_join`` (avoiding
+    PostgreSQL's row-constructor ``IN`` parser stack limit past ~7,274 pairs),
+    a row-value ``IN`` list on engines with ``tuple_in``, and depth-bounded
+    ``OR`` arms on the generic floor.
+    """
+    table = first_col.table
+    if profile.values_join:
+        slice_size = max(1, min(membership_budget, parameter_budget // 2))
+        stmts: list[Select[Any]] = []
+        for chunk in chunked(pairs, slice_size):
+            req = values(
+                column("k1", first_col.type),
+                column("k2", second_col.type),
+                name="req",
+            ).data(list(chunk))
+            stmt = select(*columns).select_from(req.join(table, and_(first_col == req.c.k1, second_col == req.c.k2)))
+            if order_by:
+                stmt = stmt.order_by(*order_by)
+            stmts.append(stmt)
+        return stmts
+    if profile.tuple_in:
+        slice_size = max(1, min(membership_budget, parameter_budget // 2))
+        stmts = [
+            select(*columns).where(tuple_(first_col, second_col).in_(list(chunk)))
+            for chunk in chunked(pairs, slice_size)
+        ]
+    else:
+        slice_size = max(1, arm_budget(profile, parameter_budget, 2))
+        stmts = [
+            select(*columns).where(or_(*(and_(first_col == k1, second_col == k2) for k1, k2 in chunk)))
+            for chunk in chunked(pairs, slice_size)
+        ]
+    return [stmt.order_by(*order_by) for stmt in stmts] if order_by else stmts

@@ -43,6 +43,7 @@ from tests.support.integrity_contract import plant_rewrite
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import is_statistics_statement, sqlite_steps
 from tests.support.vids import TEST_MINT, vid_in, vids_in
+from vfs import AsyncVirtualFileSystem
 from vfs import offload as offload_module
 from vfs.authority import Authority, Principal
 from vfs.models import MEASURED_BODY, BodyMetrics, Change, Entry, measure_bytes
@@ -2598,6 +2599,43 @@ def _with_parameters(storage: DatabaseStorage) -> list[tuple[str, Any]]:
             seen.append((statement, parameters))
 
     return seen
+
+
+async def test_edit_with_lone_surrogate_returns_invalid_in_every_form(tmp_path) -> None:
+    """edit with a lone surrogate in new answers vfs.invalid (never raises UnicodeEncodeError) across all forms."""
+    system = Authority.system()
+    storage = DatabaseStorage(url=_url(tmp_path))
+    fs = AsyncVirtualFileSystem(storage=storage, default_authority=system)
+    try:
+        assert (await fs.write(path="/a.txt", content="hello world\n", authority=system)).success is True
+        assert (await fs.write(path="/b.txt", content="hello hello\n", authority=system)).success is True
+        assert (await fs.grant("/", "alice", "read_write", authority=system)).success is True
+
+        for label, who in (("system", system), ("alice", Authority.of(Principal("alice")))):
+            single = await fs.edit(path="/a.txt", old="hello", new="\ud800", authority=who)
+            assert single.success is False
+            assert [e.kind for e in single.errors] == [ErrorKind.invalid]
+
+            all_rep = await fs.edit(path="/b.txt", old="hello", new="\ud800", replace_all=True, authority=who)
+            assert all_rep.success is False
+            assert [e.kind for e in all_rep.errors] == [ErrorKind.invalid]
+
+            multi = await fs.edit(
+                paths=["/a.txt", "/b.txt"], old="hello", new="\ud800", replace_all=True, authority=who
+            )
+            assert multi.success is False
+            assert {e.kind for e in multi.errors} == {ErrorKind.invalid}
+
+            keyed = await fs.edit(
+                path="/a.txt", old="hello", new="\ud800", request_key=f"surrogate-{label}", authority=who
+            )
+            assert keyed.success is False
+            assert [e.kind for e in keyed.errors] == [ErrorKind.invalid]
+
+        assert (await fs.read("/a.txt", authority=system)).one().content == "hello world\n"
+        assert (await fs.read("/b.txt", authority=system)).one().content == "hello hello\n"
+    finally:
+        await fs.close()
 
 
 def _holding(path: str, body: str | bytes) -> Entry:
