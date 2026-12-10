@@ -1087,11 +1087,8 @@ class DatabaseStorage:
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
-        call = {"operations": operations, "replace": replace, "if_vids": if_vids}
-        if isinstance(keyed := await self._keyed("move", request_key, authority, call, Rows[Change]), Rows):
-            return keyed
         return await self._execute_transfer(
-            "move", operations, replace=replace, if_vids=if_vids, authority=authority, keyed=keyed
+            "move", operations, replace=replace, if_vids=if_vids, request_key=request_key, authority=authority
         )
 
     async def copy(
@@ -1099,13 +1096,13 @@ class DatabaseStorage:
         *,
         operations: list[ResolvedPair],
         replace: bool = False,
+        if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
-        call = {"operations": operations, "replace": replace}
-        if isinstance(keyed := await self._keyed("copy", request_key, authority, call, Rows[Change]), Rows):
-            return keyed
-        return await self._execute_transfer("copy", operations, replace=replace, authority=authority, keyed=keyed)
+        return await self._execute_transfer(
+            "copy", operations, replace=replace, if_vids=if_vids, request_key=request_key, authority=authority
+        )
 
     async def mkedge(
         self,
@@ -1573,10 +1570,13 @@ class DatabaseStorage:
         *,
         replace: bool = False,
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
+        request_key: str | None = None,
         authority: Authority | None,
-        keyed: KeyedCall[Rows[Change]] | None = None,
     ) -> Rows[Change]:
         """Move or copy under the gate: sources modified/read, destinations created or replaced."""
+        call = {"operations": operations, "replace": replace, "if_vids": if_vids}
+        if isinstance(keyed := await self._keyed(op, request_key, authority, call, Rows[Change]), Rows):
+            return keyed
         needs, host = VERB_RUNGS[op], self._host
 
         async def gate(session: AsyncSession) -> list[ResultError]:

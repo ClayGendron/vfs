@@ -318,6 +318,10 @@ GARBAGE = [
     ("copy-missing-src", lambda fs: fs.copy(dest="/b")),
     ("copy-truthy-replace", lambda fs: fs.copy(src="/a", dest="/b", replace=1)),
     ("copy-null-replace", lambda fs: fs.copy(src="/a", dest="/b", replace=None)),
+    ("copy-vids-with-src-dest", lambda fs: fs.copy(src="/a", dest="/b", replace=True, if_vids={"/b": "0" * 20})),
+    ("copy-vids-without-replace", lambda fs: fs.copy(copies=[("/a", "/b")], if_vids={"/b": "0" * 20})),
+    ("copy-empty-vids-without-replace", lambda fs: fs.copy(copies=[("/a", "/b")], if_vids={})),
+    ("copy-vids-not-a-vid", lambda fs: fs.copy(copies=[("/a", "/b")], replace=True, if_vids={"/b": 1})),
     ("glob-non-str-pattern", lambda fs: fs.glob(123)),
     ("glob-str-paths", lambda fs: fs.glob("*", paths="/m")),
     ("glob-non-str-path-item", lambda fs: fs.glob("*", paths=("/m", 1))),
@@ -556,3 +560,20 @@ async def test_read_version_param_validation() -> None:
     assert (await fs.read(paths=[], version=1)).errors[0].kind is ErrorKind.invalid
     assert (await fs.read("/a", range=(0, 4), version=1)).errors[0].kind is ErrorKind.invalid
     assert fs.calls == []
+
+
+def test_copy_if_vids_param_rules() -> None:
+    vid = "0" * 20
+    no_replace = "copy takes if_vids only with replace=True: a copy without it lands only on a free path"
+    assert param_violation("copy", {"src": "/a", "dest": "/b", "replace": True, "if_vids": {"/b": vid}}) == (
+        "copy takes if_vids with copies"
+    )
+    assert param_violation("copy", {"src": "/a", "dest": "/b", "if_vids": {"/b": vid}}) == (
+        "copy takes if_vids with copies"
+    )
+    assert param_violation("copy", {"copies": [], "if_vids": {"/b": vid}}) == no_replace
+    assert param_violation("copy", {"copies": [], "if_vids": {}}) == no_replace
+    assert param_violation("copy", {"copies": [], "replace": False, "if_vids": {}}) == no_replace
+    assert param_violation("copy", {"copies": [], "replace": False, "if_vids": None}) is None
+    assert param_violation("copy", {"copies": [], "replace": True, "if_vids": {"/b": vid}}) is None
+    assert param_violation("copy", {"copies": [], "replace": True, "if_vids": {}}) is None

@@ -414,6 +414,7 @@ class SupportsMutation(Protocol):
         *,
         operations: list[ResolvedPair],
         replace: bool = False,
+        if_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]: ...
 

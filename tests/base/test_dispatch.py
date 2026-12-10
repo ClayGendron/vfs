@@ -325,6 +325,64 @@ async def test_a_replacing_move_across_mounts_is_cross_mount() -> None:
     assert a.calls == [] and b.calls == []
 
 
+async def test_move_and_copy_destination_if_vids_routing_and_refusals() -> None:
+    root = AsyncVirtualFileSystem()
+    child = RecorderStorage(transfer_replace="undoable")
+    no_vid = RecorderStorage(vid=False, transfer_replace="undoable")
+    await root.add_mount(child, "/m")
+    await root.add_mount(no_vid, "/p")
+    # 1. Replacing move routes both src and dest keys localized to /m.
+    mv_ok = await root.move(
+        moves=[("/m/a.txt", "/m/b.txt")], replace=True, if_vids={"/m/a.txt": VID, "/m/b.txt": OTHER_VID}
+    )
+    assert mv_ok.success is True
+    assert child.calls[-1][1]["if_vids"] == {Path("/a.txt"): VID, Path("/b.txt"): OTHER_VID}
+    # 2. Replacing copy routes dest key localized to /m, omits if_vids when None.
+    cp_ok = await root.copy(copies=[("/m/a.txt", "/m/b.txt")], replace=True, if_vids={"/m/b.txt": VID})
+    assert cp_ok.success is True
+    assert child.calls[-1][1]["if_vids"] == {Path("/b.txt"): VID}
+    cp_none = await root.copy(copies=[("/m/a.txt", "/m/b.txt")], replace=True)
+    assert cp_none.success is True and "if_vids" not in child.calls[-1][1]
+    # 3. Single-form self-move with replace=True and if_vid= passes source-only routing; plain batch self-move too.
+    assert (await root.move("/m/a.txt", "/m/a.txt", replace=True, if_vid=VID)).success is True
+    assert child.calls[-1][1]["if_vids"] == {Path("/a.txt"): VID}
+    assert (await root.move(moves=[("/m/a.txt", "/m/a.txt")], if_vids={"/m/a.txt": VID})).success is True
+    child.calls.clear()
+    # 4. Move dest key without replace=True -> invalid ("a source in moves"), 0 calls.
+    bad_plain = await root.move(moves=[("/m/a.txt", "/m/b.txt")], if_vids={"/m/b.txt": VID})
+    assert bad_plain.errors[0].kind is ErrorKind.invalid
+    assert bad_plain.errors[0].message.endswith("each key of if_vids must be the path of a source in moves")
+    # 5. Unknown key on replacing move / replacing copy -> exact noun.
+    bad_mv = await root.move(moves=[("/m/a.txt", "/m/b.txt")], replace=True, if_vids={"/m/z.txt": VID})
+    assert bad_mv.errors[0].message.endswith("each key of if_vids must be the path of a source or destination in moves")
+    bad_cp = await root.copy(copies=[("/m/a.txt", "/m/b.txt")], replace=True, if_vids={"/m/a.txt": VID})
+    assert bad_cp.errors[0].message.endswith("each key of if_vids must be the path of a destination in copies")
+    # 6. Overlap ambiguity in self-pairs and chained pairs for both move and copy -> invalid.
+    overlap_msg = "if_vids names a path that is both a source and a destination"
+    for bad_call in (
+        root.move(moves=[("/m/a.txt", "/m/a.txt")], replace=True, if_vids={"/m/a.txt": VID}),
+        root.move(moves=[("/m/a.txt", "/m/b.txt"), ("/m/b.txt", "/m/c.txt")], replace=True, if_vids={"/m/b.txt": VID}),
+        root.copy(copies=[("/m/a.txt", "/m/a.txt")], replace=True, if_vids={"/m/a.txt": VID}),
+        root.copy(copies=[("/m/a.txt", "/m/b.txt"), ("/m/b.txt", "/m/c.txt")], replace=True, if_vids={"/m/b.txt": VID}),
+    ):
+        res = await bad_call
+        assert res.success is False and res.errors[0].kind is ErrorKind.invalid
+        assert res.errors[0].message.endswith(overlap_msg)
+    # 7. Duplicate normalized key -> invalid ("if_vids names one path twice").
+    dup = await root.copy(
+        copies=[("/m/a.txt", "/m/b.txt")], replace=True, if_vids={"/m/b.txt": VID, "/m//b.txt": OTHER_VID}
+    )
+    assert dup.success is False and dup.errors[0].message.endswith("if_vids names one path twice")
+    # 8. Empty batch with non-empty if_vids on copy -> invalid.
+    empty_cp = await root.copy(copies=[], replace=True, if_vids={"/m/b.txt": VID})
+    assert empty_cp.success is False and empty_cp.errors[0].kind is ErrorKind.invalid
+    assert child.calls == []
+    # 9. Mount without vid trait -> unsupported at mount path, 0 calls.
+    no_vid_res = await root.copy(copies=[("/p/a.txt", "/p/b.txt")], replace=True, if_vids={"/p/b.txt": VID})
+    assert [(e.kind, e.path) for e in no_vid_res.errors] == [(ErrorKind.unsupported, "/p")]
+    assert no_vid.calls == []
+
+
 # ----------------------------------------------------------------------
 # the busy guard: a verb may not change a live mount point
 # ----------------------------------------------------------------------

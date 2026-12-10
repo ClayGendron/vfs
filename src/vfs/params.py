@@ -177,7 +177,16 @@ class Environment(NamedTuple):
     param: str
 
 
-ValueRule = OnlyWith | NotWith | NotBoth | Disjoint | Segments | OneBody | Words | Environment
+class Requires(NamedTuple):
+    """A parameter lawful only beside another value: ``param is not None`` demands ``other == allowed``."""
+
+    param: str
+    other: str
+    allowed: object
+    msg: str
+
+
+ValueRule = OnlyWith | Requires | NotWith | NotBoth | Disjoint | Segments | OneBody | Words | Environment
 
 
 _AUTHORITY: Final = ParamSpec("authority", "authority", doc="the verified authority behind the call; never on the wire")
@@ -363,7 +372,11 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
             doc="land on an occupied file: a move deletes it, restorably; a copy writes over it",
         ),
         ParamSpec("if_vid", "vid", doc="single form: the vid of the source the move changes, or ABSENT"),
-        ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named source's path, or ABSENT"),
+        ParamSpec(
+            "if_vids",
+            "vids",
+            doc="batch form: the vid required at each named source (or destination under replace=True), or ABSENT",
+        ),
         _REQUEST_KEY,
         _AUTHORITY,
     ),
@@ -378,6 +391,7 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
             default=False,
             doc="land on an occupied file: a move deletes it, restorably; a copy writes over it",
         ),
+        ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named destination's path, or ABSENT"),
         _REQUEST_KEY,
         _AUTHORITY,
     ),
@@ -636,6 +650,7 @@ RULES: Final[dict[Op, tuple[ShapeRule, ...]]] = {
             msg_both="copy takes src/dest or a batch list, not both",
             msg_missing="copy requires src and dest, or a batch list",
         ),
+        ShapeRule((("if_vids",), ("src", "dest")), exactly_one=False, msg_both="copy takes if_vids with copies"),
     ),
     "glob": (
         ShapeRule(
@@ -673,8 +688,11 @@ RULES: Final[dict[Op, tuple[ShapeRule, ...]]] = {
 _ABSENT_HAS_NO_VID: Final = "write if_absent=True takes no if_vid or if_vids: an absent file has no vid"
 _APPEND_CREATES: Final = "write takes append or if_absent, not both: an append to an absent path already creates it"
 
+_COPY_VID_REPLACE: Final = "copy takes if_vids only with replace=True: a copy without it lands only on a free path"
+
 VALUE_RULES: Final[dict[Op, tuple[ValueRule, ...]]] = {
     "read": (OneBody("range", "columns"),),
+    "copy": (Requires("if_vids", "replace", True, _COPY_VID_REPLACE),),
     "traverse": (
         OnlyWith("minimal", True, "method", "meet", "traverse minimal=True is lawful only with method='meet'"),
         Disjoint("edge_types", "edge_types_not", "traverse edge_types and edge_types_not must not share a type"),
@@ -879,6 +897,10 @@ def _check_value_rule(op: Op, rule: ValueRule, params: Mapping[str, object]) -> 
     """Evaluate one cross-parameter value rule; values are already type-checked."""
     if isinstance(rule, OnlyWith):
         if params.get(rule.param) == rule.value and params.get(rule.other) != rule.allowed:
+            return rule.msg
+        return None
+    if isinstance(rule, Requires):
+        if params.get(rule.param) is not None and params.get(rule.other) != rule.allowed:
             return rule.msg
         return None
     if isinstance(rule, NotWith):

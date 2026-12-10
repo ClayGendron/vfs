@@ -39,11 +39,13 @@ from ulid import ULID
 from vfs.authority import owner_for
 from vfs.batching import byte_chunked
 from vfs.models import Change, content_digest, encoded_at_creation
+from vfs.models.rows import vid_at
 from vfs.models.versioning import diff_line_count
 from vfs.ops import VERB_RUNGS
 from vfs.paths import MAX_PATH_LENGTH, ROOT, Path, byte_length
-from vfs.results import ErrorKind, ResultError, Rows, already_exists, classified, refused
+from vfs.results import ErrorKind, ResultError, Rows, already_exists, classified, refused, stale_vid
 from vfs.storage.backends.database.authorized import (
+    ATTEMPT_KEY,
     admit,
     admit_created,
     destination_postures,
@@ -78,9 +80,10 @@ from vfs.storage.backends.database.serialized import (
     point_row,
     serialize,
 )
-from vfs.storage.backends.database.staging import required_refusal
+from vfs.storage.backends.database.staging import occupant_exists, required_refusal
 from vfs.storage.backends.database.trash import tombstone_roots
 from vfs.storage.backends.database.versions import mint_copied_versions, mint_replaced_copy_version
+from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -92,6 +95,7 @@ if TYPE_CHECKING:
 
     from vfs.authority import Authority
     from vfs.models.rows import VFSTables
+    from vfs.storage.backends.database.authorized import Attempt
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.grants import PostureRows
     from vfs.storage.protocol import ResolvedPair
@@ -201,8 +205,8 @@ async def transfer_rows(
             detail = f"{op}: the root directory may be neither source nor destination"
             errors.append(classified(ErrorKind.invalid, src, target=dest, detail=detail))
             continue
-        # A required vid names the source, judged before any fact about the destination.
-        if (stale := required_refusal(mint, src, src_row, required.get(src))) is not None:
+        # A required vid on the source applies to move only; copy keys destinations.
+        if op == "move" and (stale := required_refusal(mint, src, src_row, required.get(src))) is not None:
             errors.append(stale)
             continue
         if dest == src:
@@ -214,6 +218,7 @@ async def transfer_rows(
             errors.append(parent_id)
             continue
         occupant = await point_row(session, entry, str(dest), _OCCUPANT_COLUMNS if replace else SNAPSHOT_COLUMNS)
+        dest_req = required.get(dest) if replace else None
         if occupant is not None:
             if not replace or src_row["kind"] != "file" or occupant["kind"] != "file":
                 errors.append(already_exists(dest, target=src))
@@ -228,6 +233,14 @@ async def transfer_rows(
                 continue
             assert needs.replaced is not None
             admit(judging(session, needs.replaced), [occupant])
+            if dest_req is not None:
+                occ_vid = vid_at(mint, occupant["entry_id"], occupant["version"])
+                if dest_req == ABSENT:
+                    errors.append(occupant_exists(dest, occupant["version"], occupant["content_hash"], occ_vid))
+                    continue
+                if dest_req != occ_vid:
+                    errors.append(stale_vid(dest, occupant["version"], occ_vid))
+                    continue
             if op == "copy":
                 subtree = await _fetch_subtree(session, tables, profile, str(src))
                 admit(judging(session, needs.passing or needs.primary), subtree)
@@ -256,6 +269,14 @@ async def transfer_rows(
                 pending.append(_pending(dest, status, carried, version, occupant["entry_id"]))
                 continue
         else:
+            if dest_req is not None and dest_req != ABSENT:
+                miss = classified(ErrorKind.not_found, dest)
+                attempt: Attempt | None = session.info.get(ATTEMPT_KEY)
+                if attempt is not None and not attempt.gate.whole:
+                    errors.extend(await attempt.gate.view.hint(session, [miss]))
+                else:
+                    errors.extend(await hinted(session, entry, [miss], profile, membership_budget))
+                continue
             if dest.startswith(src + "/"):
                 errors.append(
                     classified(ErrorKind.invalid, src, target=dest, detail=f"{op} of a directory into itself")

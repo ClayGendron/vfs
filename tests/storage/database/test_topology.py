@@ -56,6 +56,7 @@ from vfs.storage.backends.database.serialized import serialize
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.protocol import ResolvedPair
 from vfs.storage.replace import EditOperation
+from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -799,4 +800,86 @@ class TestReplacingTransfers:
         unsup_mv = await storage.move(operations=_pair("/src.txt", "/pg_d.txt"), replace=True)
         assert [e.kind for e in unsup_cp.errors] == [ErrorKind.unsupported]
         assert [e.kind for e in unsup_mv.errors] == [ErrorKind.unsupported]
+        await storage.close()
+
+    async def test_destination_if_vids_redrive_and_self_move_source_vid(self, monkeypatch) -> None:
+        storage = InMemoryStorage()
+        tables = storage._host.tables
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="a")])).success
+        assert (await storage.write(entries=[Entry(path=Path("/b.txt"), content="b")])).success
+        a_vid = vid_in(await storage.stat(path=Path("/a.txt")))
+        # Single-form self-move with replace=True and source if_vid still checks src vid before unchanged.
+        stale_self = await storage.move(
+            operations=_pair("/a.txt", "/a.txt"), replace=True, if_vids={Path("/a.txt"): "0" * 20}
+        )
+        assert [e.kind for e in stale_self.errors] == [ErrorKind.conflict]
+        ok_self = await storage.move(
+            operations=_pair("/a.txt", "/a.txt"), replace=True, if_vids={Path("/a.txt"): a_vid}
+        )
+        assert ok_self.success is True and ok_self.one().status == "unchanged"
+        # Rival write to occupant at post-collect redrives replacing copy/move into stale_vid.
+        b_vid = vid_in(await storage.stat(path=Path("/b.txt")))
+        sessions = attempts(monkeypatch, storage)
+        original_retry = storage._host.with_retry
+        rival_ran = False
+
+        async def retry_with_rival_write(fn: Any) -> Any:
+            nonlocal rival_ran
+            calls = 0
+
+            async def wrapped() -> Any:
+                nonlocal calls, rival_ran
+                calls += 1
+                if calls == 2 and not rival_ran:
+                    rival_ran = True
+                    assert (await storage.write(entries=[Entry(path=Path("/b.txt"), content="b-rival")])).success
+                return await fn()
+
+            return await original_retry(wrapped)
+
+        monkeypatch.setattr(storage._host, "with_retry", retry_with_rival_write)
+        bump_b = clearing(
+            "transfer:post-collect",
+            lambda: sessions[-1].execute(
+                update(tables.entry).where(tables.entry.c.path == "/b.txt").values(version=tables.entry.c.version + 1)
+            ),
+        )
+        with installed("transfer:post-collect", bump_b):
+            stale_cp = await storage.copy(
+                operations=_pair("/a.txt", "/b.txt"), replace=True, if_vids={Path("/b.txt"): b_vid}
+            )
+        assert stale_cp.success is False and [(e.kind, e.path) for e in stale_cp.errors] == [
+            (ErrorKind.conflict, "/b.txt")
+        ]
+        assert rival_ran is True and len(sessions) == 3  # 2 copy attempts + 1 rival write
+        # Rival create at free dest under ABSENT redrives into occupant_exists.
+        rival_created = False
+
+        async def retry_with_rival_create(fn: Any) -> Any:
+            nonlocal rival_created
+            calls = 0
+
+            async def wrapped() -> Any:
+                nonlocal calls, rival_created
+                calls += 1
+                if calls == 2 and not rival_created:
+                    rival_created = True
+                    assert (await storage.write(entries=[Entry(path=Path("/free.txt"), content="r")])).success
+                return await fn()
+
+            return await original_retry(wrapped)
+
+        monkeypatch.setattr(storage._host, "with_retry", retry_with_rival_create)
+        sessions.clear()
+        land_free = clearing(
+            "transfer:post-collect",
+            lambda: land(sessions[-1], tables, "/free.txt", "system", "read_write"),
+        )
+        with installed("transfer:post-collect", land_free):
+            occ = await storage.copy(
+                operations=_pair("/a.txt", "/free.txt"), replace=True, if_vids={Path("/free.txt"): ABSENT}
+            )
+        assert occ.success is False and [(e.kind, e.path) for e in occ.errors] == [(ErrorKind.exists, "/free.txt")]
+        assert occ.errors[0].data is not None and "vid" in occ.errors[0].data
+        assert rival_created is True and len(sessions) == 3  # 2 copy attempts + 1 rival write
         await storage.close()

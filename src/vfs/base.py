@@ -117,7 +117,7 @@ from vfs.permissions import (
     coerce_permissions,
     reaches_beneath,
 )
-from vfs.preconditions import Site, routed_vids, single_or_batch
+from vfs.preconditions import Site, coerce_pairs, routed_pair_vids, routed_vids, single_or_batch
 from vfs.rerank import BM25Rerank, Reranker, fanout_depth, merge_ranked
 from vfs.results import (
     ANSWERS,
@@ -1540,9 +1540,11 @@ class AsyncVirtualFileSystem(Kernel):
         Pipelines replacing file bodies at scale should prefer :meth:`write` or :meth:`copy` with ``replace=True`` so
         they do not accumulate deleted rows.
 
-        ``if_vid`` and ``if_vids`` require each named source's vid (``conflict`` on mismatch; ``unsupported`` where a
-        mount issues no vid). Deleted rows beneath a moved directory stay at their own paths. ``request_key`` makes
-        the call safe to resend where the storage keeps answers.
+        ``if_vid`` requires the source's vid on the single form; ``if_vids`` requires each named source (or
+        destination under ``replace=True``) to hold its vid or ``ABSENT`` (unkeyed destinations are last-writer-wins).
+        Mismatches refuse ``conflict``; a mount issuing no vid refuses ``unsupported``. Deleted rows beneath a moved
+        directory stay at their own paths. ``request_key`` makes the call safe to resend where the storage keeps
+        answers.
         """
         wrong = self._gate_params(
             "move",
@@ -1559,7 +1561,15 @@ class AsyncVirtualFileSystem(Kernel):
             return refused("move", wrong)
         required = single_or_batch(src, if_vid, if_vids)
         return await self._route_pairs(
-            "move", src, dest, moves, replace=replace, required=required, request_key=request_key, authority=authority
+            "move",
+            src,
+            dest,
+            moves,
+            replace=replace,
+            required=required,
+            source_only=if_vid is not None,
+            request_key=request_key,
+            authority=authority,
         )
 
     async def copy(
@@ -1569,6 +1579,7 @@ class AsyncVirtualFileSystem(Kernel):
         copies: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
         replace: bool = False,
+        if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
@@ -1580,16 +1591,25 @@ class AsyncVirtualFileSystem(Kernel):
 
         With ``replace=True``, a file may replace an occupied file in place: the destination keeps its identity, owner,
         and executable bit while its displaced body is archived as a version (requiring ``contribute`` or ownership on
-        the occupant; an identical healthy body returns ``unchanged``). Directories never replace (``exists``).
-        ``request_key`` makes the call safe to resend where the storage keeps answers.
+        the occupant; an identical healthy body returns ``unchanged``). ``if_vids`` (with ``copies`` and
+        ``replace=True``) guards named destinations against concurrent changes (unkeyed destinations are
+        last-writer-wins). Directories never replace (``exists``). ``request_key`` makes the call safe to resend where
+        the storage keeps answers.
         """
         wrong = self._gate_params(
-            "copy", src=src, dest=dest, copies=copies, replace=replace, request_key=request_key, authority=authority
+            "copy",
+            src=src,
+            dest=dest,
+            copies=copies,
+            replace=replace,
+            if_vids=if_vids,
+            request_key=request_key,
+            authority=authority,
         )
         if wrong is not None:
             return refused("copy", wrong)
         return await self._route_pairs(
-            "copy", src, dest, copies, replace=replace, request_key=request_key, authority=authority
+            "copy", src, dest, copies, replace=replace, required=if_vids, request_key=request_key, authority=authority
         )
 
     async def chmod(
@@ -2643,6 +2663,7 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         replace: bool = False,
         required: Mapping[str, VidOrAbsent] | None = None,
+        source_only: bool = False,
         request_key: str | None = None,
         authority: Authority | None = None,
         **kwargs: object,
@@ -2655,6 +2676,7 @@ class AsyncVirtualFileSystem(Kernel):
 
         groups: dict[Path, tuple[Mount, list[ResolvedPair]]] = {}
         sources: dict[Path, Site] = {}
+        dests: dict[Path, Site] = {}
         for pair in operations:
             src = resolve_path(pair.src, mutation=op == "move")
             if src.path is None:
@@ -2683,9 +2705,12 @@ class AsyncVirtualFileSystem(Kernel):
             _b, pairs = groups.setdefault(src_terminal.mount.path, (src_terminal.mount, []))
             pairs.append(ResolvedPair(src=src_terminal.rel, dest=dest_terminal.rel))
             sources[src_full] = Site(src_terminal.mount.path, src_terminal.rel)
+            dests[dest_full] = Site(dest_terminal.mount.path, dest_terminal.rel)
 
         mounts = {mount.path: mount for mount, _ in groups.values()}
-        keyed = routed_vids(required or {}, sources, mounts, noun="a source in moves")
+        keyed = routed_pair_vids(
+            required or {}, sources, dests, mounts, op=op, replace=replace, source_only=source_only
+        )
         if isinstance(keyed, ResultError):
             return refused(op, keyed)
         if request_key is not None and (unkept := replay_refusal(mounts.values())) is not None:
@@ -2708,23 +2733,6 @@ class AsyncVirtualFileSystem(Kernel):
         )
         return Rows[Change].merge(results, op=op)
 
-    @staticmethod
-    def _coerce_two_path(item: object) -> TwoPathOperation | None:
-        """Return ``item`` as a :class:`TwoPathOperation`, or ``None`` when it is not a pair of two strings.
-
-        A :class:`TwoPathOperation` is returned as it is, and a tuple or a list of two strings is
-        converted. Anything else returns ``None``, so the caller answers ``invalid`` and no
-        ``TypeError`` escapes. That covers a pair of the wrong length, a member that is not a string,
-        and a bare string, which would otherwise be read letter by letter.
-        """
-        if isinstance(item, TwoPathOperation):
-            return item
-        if isinstance(item, (tuple, list)) and len(item) == 2:
-            src, dest = item
-            if isinstance(src, str) and isinstance(dest, str):
-                return TwoPathOperation(src=src, dest=dest)
-        return None
-
     async def _route_pairs(
         self,
         op: _PairOp,
@@ -2734,32 +2742,22 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         replace: bool = False,
         required: Mapping[str, VidOrAbsent] | None = None,
+        source_only: bool = False,
         request_key: str | None = None,
         authority: Authority | None,
     ) -> Rows[Change]:
-        """Turn the arguments of a move or a copy into a list of pairs, and send the pairs on.
-
-        The verb's check of its arguments has already made sure that ``src`` and ``dest`` arrived, or
-        ``batch``, and not both. Each item of ``batch`` goes through :meth:`_coerce_two_path`, so an
-        item that is not a pair is refused with ``invalid`` and raises nothing.
-        """
-        if batch is not None:
-            pairs = self._as_list(batch)
-            if pairs is None:
-                detail = f"{op} batch must be an iterable of (src, dest) pairs, got {type(batch).__name__}"
-                return refused(op, classified(ErrorKind.invalid, detail=detail))
-        else:
-            assert src is not None and dest is not None
-            pairs = [TwoPathOperation(src=src, dest=dest)]
-        operations: list[TwoPathOperation] = []
-        for item in pairs:
-            pair = self._coerce_two_path(item)
-            if pair is None:
-                detail = f"{op} pair must be (src, dest) of two strings: {item!r}"
-                return refused(op, classified(ErrorKind.invalid, detail=detail))
-            operations.append(pair)
+        """Normalize single or batch move/copy pairs and forward them to :meth:`_route_two_path`."""
+        operations = coerce_pairs(op, src, dest, batch)
+        if isinstance(operations, ResultError):
+            return refused(op, operations)
         return await self._route_two_path(
-            op, operations, replace=replace, required=required, request_key=request_key, authority=authority
+            op,
+            operations,
+            replace=replace,
+            required=required,
+            source_only=source_only,
+            request_key=request_key,
+            authority=authority,
         )
 
     async def _route_entry_batch(

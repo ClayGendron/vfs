@@ -22,8 +22,10 @@ requires something.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, NamedTuple
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
+from vfs.ops import TwoPathOperation
 from vfs.paths import Path, resolve_path
 from vfs.results import ErrorKind, ResultError, classified
 from vfs.storage import SupportsTraits
@@ -100,6 +102,70 @@ def routed_vids(
     required = required_by_mount(if_vids, sites, noun=noun, verb=verb)
     if isinstance(required, ResultError):
         return required
+    return vids_unissued(required, mounts) or required
+
+
+def coerce_pairs(
+    op: Literal["move", "copy"], src: str | None, dest: str | None, batch: object
+) -> list[TwoPathOperation] | ResultError:
+    """Turn single or batch move/copy inputs into :class:`TwoPathOperation` rows, or an ``invalid`` refusal."""
+    if batch is not None:
+        if isinstance(batch, (str, bytes)) or not isinstance(batch, Iterable):
+            detail = f"{op} batch must be an iterable of (src, dest) pairs, got {type(batch).__name__}"
+            return classified(ErrorKind.invalid, detail=detail)
+        raw = list(batch)
+    else:
+        assert src is not None and dest is not None
+        raw = [TwoPathOperation(src=src, dest=dest)]
+    operations: list[TwoPathOperation] = []
+    for item in raw:
+        if isinstance(item, TwoPathOperation):
+            operations.append(item)
+        elif (
+            isinstance(item, (tuple, list)) and len(item) == 2 and isinstance(item[0], str) and isinstance(item[1], str)
+        ):
+            operations.append(TwoPathOperation(src=item[0], dest=item[1]))
+        else:
+            detail = f"{op} pair must be (src, dest) of two strings: {item!r}"
+            return classified(ErrorKind.invalid, detail=detail)
+    return operations
+
+
+def routed_pair_vids(
+    if_vids: Mapping[str, VidOrAbsent],
+    sources: Mapping[Path, Site],
+    dests: Mapping[Path, Site],
+    mounts: Mapping[Path, Mount],
+    *,
+    op: Literal["move", "copy"],
+    replace: bool,
+    source_only: bool = False,
+) -> Required | ResultError:
+    """Route ``if_vids`` for ``move`` or ``copy``, enforcing endpoint sets, overlap ambiguity, and vid support."""
+    if not if_vids:
+        return {}
+    if op == "move":
+        allow_dest = replace and not source_only
+        sites = {**dests, **sources} if allow_dest else sources
+        noun = "a source or destination in moves" if allow_dest else "a source in moves"
+    else:
+        sites = dests
+        noun = "a destination in copies"
+    overlap = sources.keys() & dests.keys() if replace and not source_only else frozenset[Path]()
+    required: Required = {}
+    for key, vid in if_vids.items():
+        resolved = resolve_path(key, mutation=True)
+        site = sites.get(resolved.path) if resolved.path is not None else None
+        if site is None:
+            detail = f"each key of if_vids must be the path of {noun}"
+            return classified(ErrorKind.invalid, detail=detail, data={"raw": str(key)})
+        if resolved.path in overlap:
+            detail = "if_vids names a path that is both a source and a destination"
+            return classified(ErrorKind.invalid, detail=detail, data={"raw": str(key)})
+        keyed = required.setdefault(site.mount, {})
+        if site.local in keyed:
+            return classified(ErrorKind.invalid, detail="if_vids names one path twice", data={"raw": str(key)})
+        keyed[site.local] = vid
     return vids_unissued(required, mounts) or required
 
 
