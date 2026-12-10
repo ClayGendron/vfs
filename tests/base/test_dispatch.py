@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -28,6 +29,9 @@ from tests.support.base_doubles import (
     TransportFailStorage,
     _fan,
 )
+from tests.support.database_helpers import _url
+from tests.support.server_schemas import ENGINE_LEGS, server_storage
+from tests.support.statements import recorded
 from tests.support.vids import vid_in
 from vfs import offload as offload_module
 from vfs.authority import Authority
@@ -40,7 +44,7 @@ from vfs.pattern_matching import ScopeChannel
 from vfs.permissions import read_write
 from vfs.results import ANSWERS, ErrorKind, Outcome, ResultError, RetryClass, Rows, Severity, refused
 from vfs.storage import ResolvedPair
-from vfs.storage.backends.database import seams
+from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.replace import EditOperation
 from vfs.sync import VirtualFileSystem
@@ -2473,3 +2477,97 @@ async def test_a_vid_guards_a_restore_named_by_its_trash_path() -> None:
         vid = vid_in(await root.stat(trash))
         assert (await root.restore(paths=listed, if_vids={trash: vid})).success is True, mount
         assert await alive() == 1
+
+
+async def test_non_finite_edge_values_are_refused_before_dispatch() -> None:
+    """Bypassed non-finite Edge instances are refused at the router before touching storage."""
+    fs = RecorderFS()
+    for bad in (float("inf"), float("-inf"), float("nan")):
+        bad_weight = Edge.model_construct(source=Path("/a.md"), target=Path("/b.md"), edge_type="ref", weight=bad)
+        bad_dist = Edge.model_construct(source=Path("/a.md"), target=Path("/b.md"), edge_type="ref", distance=bad)
+        for edge in (bad_weight, bad_dist):
+            for verb in (fs.mkedge, fs.rmedge):
+                res_plain = await verb(edges=[edge], authority=ALICE)
+                res_keyed = await verb(edges=[edge], request_key="edge-key-1", authority=ALICE)
+                assert res_plain.success is False and res_plain.errors[0].kind is ErrorKind.invalid
+                assert res_keyed.success is False and res_keyed.errors[0].kind is ErrorKind.invalid
+    assert fs.calls == []
+
+
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+async def test_a_keyed_batch_replays_only_its_committed_mounts(
+    env_var: str | None, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A keyed two-mount write rolled back on mount 2 replays mount 1 and commits mount 2 once on resend."""
+    async with AsyncExitStack() as stack:
+        if env_var is None:
+            dir_a, dir_b = tmp_path / "a", tmp_path / "b"
+            dir_a.mkdir()
+            dir_b.mkdir()
+            mount_a = DatabaseStorage(url=_url(dir_a))
+            mount_b = DatabaseStorage(url=_url(dir_b))
+            stack.push_async_callback(mount_a.close)
+            stack.push_async_callback(mount_b.close)
+        else:
+            mount_a = await stack.enter_async_context(server_storage(env_var))
+            mount_b = await stack.enter_async_context(server_storage(env_var))
+
+        root = AsyncVirtualFileSystem(storage=InMemoryStorage())
+        stack.push_async_callback(root.close)
+        await root.add_mount(mount_a, "/a")
+        await root.add_mount(mount_b, "/b")
+        assert (await root.grant("/a", "alice", "read_write", authority=Authority.system())).success is True
+        assert (await root.grant("/b", "alice", "read_write", authority=Authority.system())).success is True
+
+        real_kept = mount_b._replays.kept
+        failed_once = False
+
+        def fail_once(fn: Any, keyed: Any) -> Any:
+            wrapped = real_kept(fn, keyed)
+
+            async def run(session: Any) -> Any:
+                nonlocal failed_once
+                out = await wrapped(session)
+                if not failed_once:
+                    failed_once = True
+                    raise OSError("injected rollback on mount 2")
+                return out
+
+            return run
+
+        monkeypatch.setattr(mount_b._replays, "kept", fail_once)
+
+        batch = [Entry(path=Path("/a/f.txt"), content="one"), Entry(path=Path("/b/g.txt"), content="two")]
+        first = await root.write(batch, request_key="batch-key-1", authority=ALICE)
+        assert first.success is False
+        assert [row.path for row in first.rows] == [Path("/a/f.txt")]
+        assert [(e.kind, e.source) for e in first.errors] == [(ErrorKind.unavailable, Path("/b"))]
+        assert (await root.stat("/a/f.txt")).success is True
+        assert (await root.stat("/b/g.txt")).success is False
+
+        second = await root.write(batch, request_key="batch-key-1", authority=ALICE)
+        assert second.success is True
+        assert sorted(row.path for row in second.rows) == [Path("/a/f.txt"), Path("/b/g.txt")]
+        replayed_second = [e for e in second.errors if e.kind is ErrorKind.replayed]
+        assert len(replayed_second) == 1 and replayed_second[0].source == Path("/a")
+        assert (await root.read("/a/f.txt")).one().content == "one"
+        assert (await root.read("/b/g.txt")).one().content == "two"
+
+        stmts_a = recorded(mount_a)
+        stmts_b = recorded(mount_b)
+        third = await root.write(batch, request_key="batch-key-1", authority=ALICE)
+        assert third.success is True
+        replayed_third = [e for e in third.errors if e.kind is ErrorKind.replayed]
+        assert {e.source for e in replayed_third} == {Path("/a"), Path("/b")}
+        assert stmts_a.mutations() == [] and stmts_a.verbs() == ["SELECT"]
+        assert stmts_b.mutations() == [] and stmts_b.verbs() == ["SELECT"]
+
+        # Keyed grant at a child mount preserves rebased path_prefix and original granted_at on replay.
+        g1 = await root.grant("/a", "bob", "read", request_key="grant-key-1", authority=Authority.system())
+        g2 = await root.grant("/a", "bob", "read", request_key="grant-key-1", authority=Authority.system())
+        assert g1.success is True and g2.success is True
+        assert g1.grants is not None and g2.grants is not None
+        assert len(g1.grants) == 1 and g2.grants == g1.grants
+        assert g2.grants[0].path_prefix == Path("/a")
+        assert g2.grants[0].granted_at == g1.grants[0].granted_at
+        assert [e.kind for e in g2.errors] == [ErrorKind.replayed]

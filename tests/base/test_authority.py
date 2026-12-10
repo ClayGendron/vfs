@@ -489,3 +489,41 @@ def _enclosing_function(tree: ast.Module, target: ast.AST) -> str | None:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and any(n is target for n in ast.walk(node)):
             return node.name
     return None
+
+
+async def test_a_key_discloses_no_other_callers_receipt() -> None:
+    """A second caller reusing request_key on an unauthorized path learns nothing of the first caller's receipt."""
+    bob = Authority.of(Principal("bob"))
+    root = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    try:
+        assert (await root.mkdir("/team")).success is True
+        assert (await root.set_posture("/team", "none")).success is True
+        assert (await root.grant("/team", "alice", "read_write", authority=SYSTEM)).success is True
+
+        alice_write = await root.write(
+            path="/team/file.txt", content="secret", request_key="shared-write-key", authority=ALICE
+        )
+        assert alice_write.success is True
+        system_grant = await root.grant("/team", "carol", "read", request_key="shared-grant-key", authority=SYSTEM)
+        assert system_grant.success is True
+
+        bob_write_plain = await root.write(path="/team/file.txt", content="secret", authority=bob)
+        bob_write_keyed = await root.write(
+            path="/team/file.txt", content="secret", request_key="shared-write-key", authority=bob
+        )
+        assert bob_write_keyed.success is False and bob_write_keyed.rows == ()
+        assert not [e for e in bob_write_keyed.errors if e.kind is ErrorKind.replayed]
+        assert [(e.kind, e.path, e.message) for e in bob_write_keyed.errors] == [
+            (e.kind, e.path, e.message) for e in bob_write_plain.errors
+        ]
+
+        bob_grant_plain = await root.grant("/team", "carol", "read", authority=bob)
+        bob_grant_keyed = await root.grant("/team", "carol", "read", request_key="shared-grant-key", authority=bob)
+        assert bob_grant_keyed.success is False
+        assert bob_grant_keyed.grants is None and not bob_grant_keyed.model_extra
+        assert not [e for e in bob_grant_keyed.errors if e.kind is ErrorKind.replayed]
+        assert [(e.kind, e.path, e.message) for e in bob_grant_keyed.errors] == [
+            (e.kind, e.path, e.message) for e in bob_grant_plain.errors
+        ]
+    finally:
+        await root.close()

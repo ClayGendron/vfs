@@ -74,6 +74,35 @@ Every node speaks the same small vocabulary. Verbs take paths in, return one ans
 
 Every family follows the same contract — paths in, one answer out.
 
+## Sending a call twice
+
+When a connection drops after a mutating verb runs, a caller can safely resend the same call under a `request_key`: the storage keeps the committed answer for that caller and key, so resending returns the first answer marked with `ErrorKind.replayed` instead of applying the change a second time.
+
+```python
+from vfs import Authority, ErrorKind, Principal
+
+alice = Authority.of(Principal("alice"))
+await kernel.grant("/enterprise", "alice", "read_write")
+
+first = await kernel.write(
+    path="/enterprise/audit.log",
+    content="deploy v1\n",
+    append=True,
+    request_key="deploy-log-1",
+    authority=alice,
+)
+again = await kernel.write(
+    path="/enterprise/audit.log",
+    content="deploy v1\n",
+    append=True,
+    request_key="deploy-log-1",
+    authority=alice,
+)
+assert first.success and again.success
+assert (await kernel.read("/enterprise/audit.log", authority=alice)).one().content == "deploy v1\n"
+assert [e.kind for e in again.errors] == [ErrorKind.replayed]
+```
+
 ## Find anything from every angle: glob, grep, search, traverse
 
 A file carries information four ways — where it sits, what it says, what it means, and how it connects. VFS gives each signal its own verb. Each answer names the paths it found as `paths`, and each of the four takes `paths=`, so one verb's answer is the next verb's scope and they combine instead of competing.

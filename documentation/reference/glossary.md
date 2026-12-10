@@ -222,6 +222,14 @@ A policy that breaks refuses the step. That covers a policy that raises an error
 
 The policy is part of a design that is not yet built. [Policies and Steps](planned-api/policies-and-steps.md) has its details.
 
+## Request key
+
+A request key is a caller-chosen string (1 to 255 printable ASCII characters from `!` to `~`, passed as `request_key`) that names one mutating call so a resend after a lost reply does not apply the change twice.
+
+When a [storage](#storage) declaring the `replay` trait commits a keyed call, it keeps the [answer](#answer) alongside the change for that caller and key. Resending the exact same call by the same caller within the retention window returns the stored answer with one `vfs.replayed` info record and runs no write. Sending different arguments under a live key is refused as `vfs.invalid`; a refused call keeps no answer and runs fresh when retried.
+
+A request key is scoped per caller and per [mount](#mount): an anonymous caller cannot send one, another caller reusing the same key learns nothing of the first caller's receipt, and a batch spanning two mounts replays only the mount that committed.
+
 ## Row
 
 A row is one thing an [answer](#answer) names, at a path. An answer of rows holds its rows in order, as `rows`. For example, `fs.ls("/notes")` over the files `a.md` and `b.md` returns two rows, with the paths `/notes/a.md` and `/notes/b.md`.

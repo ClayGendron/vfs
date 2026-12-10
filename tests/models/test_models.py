@@ -815,6 +815,30 @@ class TestEdge:
         with pytest.raises(ValidationError, match="reserved for the storage-minted hierarchy mirror"):
             Edge(source=Path("/a.md"), target=Path("/b.md"), edge_type="fs")
 
+    @pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
+    def test_non_finite_weight_and_distance_rejected(self, bad: float) -> None:
+        with pytest.raises(ValidationError, match="weight must be finite"):
+            Edge(source=Path("/a.md"), target=Path("/b.md"), edge_type="imports", weight=bad)
+        with pytest.raises(ValidationError, match="distance must be finite"):
+            Edge(source=Path("/a.md"), target=Path("/b.md"), edge_type="imports", distance=bad)
+
+    def test_both_non_finite_fields_report_independently(self) -> None:
+        with pytest.raises(ValidationError) as exc_info:
+            Edge(
+                source=Path("/a.md"),
+                target=Path("/b.md"),
+                edge_type="imports",
+                weight=float("nan"),
+                distance=float("inf"),
+            )
+        locs = {err["loc"] for err in exc_info.value.errors()}
+        assert locs == {("weight",), ("distance",)}
+
+    @pytest.mark.parametrize("value", [0.0, -0.0, 0.5, -2.5, 1.7976931348623157e308, None])
+    def test_finite_weight_and_distance_accepted(self, value: float | None) -> None:
+        edge = Edge(source=Path("/a.md"), target=Path("/b.md"), edge_type="imports", weight=value, distance=value)
+        assert edge.weight == value and edge.distance == value
+
 
 # ---------------------------------------------------------------------------
 # Row behavior

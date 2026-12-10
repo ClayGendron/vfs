@@ -269,7 +269,7 @@ class AsyncVirtualFileSystem(Kernel):
     A verb that changes something can also be refused with ``read_only``, when a permission map forbids
     the change whoever the caller is.
 
-    Sending a call twice. A request key is the caller's name for one call, 1 to 255 characters from ``!`` to
+    Sending a call twice. A :term:`request key` is the caller's name for one call, 1 to 255 characters from ``!`` to
     ``~``, passed as ``request_key``. A mount whose storage declares the ``replay`` trait keeps the answer to a
     keyed call that committed, and the same call sent again with the same key, by the same caller, to the same
     storage, within the time that storage keeps answers, gets the first answer back instead of running again. A

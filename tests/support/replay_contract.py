@@ -232,12 +232,6 @@ CASES: dict[str, tuple[Callable[[DatabaseStorage], Awaitable[None]] | None, Any]
         None,
         lambda s, k: s.revoke(path=Path("/d"), principal="nobody", request_key=k, authority=ALICE),
     ),
-    "mkedge-not-finite": (
-        None,
-        lambda s, k: s.mkedge(
-            edges=[_edge(edge_type="odd", weight=float("nan"), distance=float("inf"))], request_key=k, authority=ALICE
-        ),
-    ),
     "grant-level-enum": (
         None,
         lambda s, k: s.grant(path=Path("/d"), principal="erin", level=Level.READ, request_key=k, authority=ALICE),
@@ -307,9 +301,6 @@ class ReplayContract:
             [row] = first.grants
             [kept] = plain.grants
             assert type(kept.granted_at) is datetime and kept.granted_at == row.granted_at
-        if case == "mkedge-not-finite":
-            [change] = plain.rows
-            assert math.isnan(change.weight or 0.0) and change.distance == math.inf
 
     async def test_a_changed_call_under_a_live_key_is_refused_and_reveals_nothing(
         self, storage: DatabaseStorage
