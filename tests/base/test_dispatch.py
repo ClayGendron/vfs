@@ -2851,6 +2851,9 @@ async def test_route_restore_to_guards_every_router_refusal() -> None:
     assert (await root.restore("/sub", to="/out")).errors[0].kind == ErrorKind.busy
     assert (await root.restore("/a.txt", to="/sub")).errors[0].kind == ErrorKind.busy
 
+    # Invalid destination path on read-only sub-mount fires invalid before read_only (matches root mount).
+    assert (await root.restore("/ro/a.txt", to="/ro/.vfs/trash/x")).errors[0].kind == ErrorKind.invalid
+
     # Read-only mount gate refusal.
     assert (await root.restore("/ro/a.txt", to="/ro/b.txt")).errors[0].kind == ErrorKind.read_only
 

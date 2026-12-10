@@ -169,7 +169,7 @@ def render_result(
         return _render_write(result)
 
     if not result.success and not result.rows:
-        return _render_errors(result.errors)
+        return _render_errors(result.errors, ops=result.ops)
 
     resolved = resolve_projection(proj, result.op, result.rows)
     if result.rows or result.op in _SELF_WORDED_FUNCTIONS:
@@ -181,20 +181,20 @@ def render_result(
         body,
         note=note,
         next_after=result.next_after,
-        errors=_render_errors(result.errors),
+        errors=_render_errors(result.errors, ops=result.ops),
         budget=limit,
         hint=_hint_of(result.op),
     )
 
 
-def render_errors(errors: list[ResultError]) -> str:
+def render_errors(errors: list[ResultError], *, ops: tuple[str, ...] = ()) -> str:
     """The errors section alone, as :func:`render_result` draws it after a body; empty for no errors.
 
     For a caller whose text has no rows of its own, such as a shell line's
     facts: it adds no word for an empty answer, since the caller prints
     what it printed.
     """
-    return _render_errors(errors)
+    return _render_errors(errors, ops=ops)
 
 
 def render_graph(graph: Graph, *, budget: int | None = None) -> str:
@@ -210,9 +210,9 @@ def render_graph(graph: Graph, *, budget: int | None = None) -> str:
     limit = checked_budget(budget)
     held = bool(graph.nodes or graph.edges)
     if not graph.success and not held:
-        return _render_errors(graph.errors)
+        return _render_errors(graph.errors, ops=graph.ops)
     body = _render_walk(graph) if held else _word_body(_NO_ROWS)
-    return _fitted(body, errors=_render_errors(graph.errors), budget=limit, hint=_hint_of(graph.op))
+    return _fitted(body, errors=_render_errors(graph.errors, ops=graph.ops), budget=limit, hint=_hint_of(graph.op))
 
 
 def render_grants(grants: Grants, *, budget: int | None = None) -> str:
@@ -224,8 +224,10 @@ def render_grants(grants: Grants, *, budget: int | None = None) -> str:
     """
     limit = checked_budget(budget)
     if not grants.success:
-        return _render_errors(grants.errors)
-    return _fitted(_render_grants_table(grants), errors=_render_errors(grants.errors), budget=limit, hint=None)
+        return _render_errors(grants.errors, ops=grants.ops)
+    return _fitted(
+        _render_grants_table(grants), errors=_render_errors(grants.errors, ops=grants.ops), budget=limit, hint=None
+    )
 
 
 def render_output(output: str, errors: list[ResultError], *, budget: int | None = None, hint: str | None = None) -> str:
@@ -401,9 +403,13 @@ def _with_marker(cut: Cut, hint: str | None) -> str:
 _SEVERITY_ORDER: dict[str, int] = {Severity.warning: 1, Severity.info: 2}
 
 
-def _render_errors(errors: list[ResultError]) -> str:
+# Verbs that accept parents=True to mint missing ancestors.
+_PARENTS_OPS: frozenset[str] = frozenset({"write", "mkdir", "restore"})
+
+
+def _render_errors(errors: list[ResultError], *, ops: tuple[str, ...] = ()) -> str:
     """One line per group of equal entries, grouped errors → warnings → info."""
-    return "\n".join(_error_line(head, sources) for head, sources in _error_groups(errors))
+    return "\n".join(_error_line(head, sources, ops=ops) for head, sources in _error_groups(errors))
 
 
 def _error_groups(errors: list[ResultError]) -> list[tuple[ResultError, list[str]]]:
@@ -427,7 +433,7 @@ def _error_groups(errors: list[ResultError]) -> list[tuple[ResultError, list[str
     return [(head, list(sources)) for head, sources in groups.values()]
 
 
-def _error_line(error: ResultError, sources: list[str]) -> str:
+def _error_line(error: ResultError, sources: list[str], *, ops: tuple[str, ...] = ()) -> str:
     """``SEVERITY locus: message (target <second entry>) — hint (retry: class)`` on one line.
 
     The locus is the implicated ``path``, else ``mount <source>`` for one
@@ -458,7 +464,7 @@ def _error_line(error: ResultError, sources: list[str]) -> str:
     family = kind_family(error.kind)
     if family is not None:
         contract = KIND_CONTRACTS[family]
-        hint = _error_hint(error, family, contract)
+        hint = _error_hint(error, family, contract, ops=ops)
         line += f" — {hint} (retry: {contract.retry_class})"
     rollup = (error.data or {}).get("vfs.rollup")
     if isinstance(rollup, dict) and "count" in rollup:
@@ -466,7 +472,7 @@ def _error_line(error: ResultError, sources: list[str]) -> str:
     return " ".join(line.splitlines())
 
 
-def _error_hint(error: ResultError, family: ErrorKind, contract: KindContract) -> str:
+def _error_hint(error: ResultError, family: ErrorKind, contract: KindContract, *, ops: tuple[str, ...] = ()) -> str:
     """The agent-facing hint for *error*, specializing missing-ancestor ``not_found`` refusals."""
     data = error.data or {}
     target = data.get("vfs.target")
@@ -479,12 +485,16 @@ def _error_hint(error: ResultError, family: ErrorKind, contract: KindContract) -
         and "dest" not in data
         and "edge_type" not in data
     ):
+        takes_parents = not ops or any(op in _PARENTS_OPS for op in ops)
         if data.get(TRASHED_KEY):
             trash_path = data.get(TRASH_PATH_KEY)
             if not isinstance(trash_path, str):
                 trash_path = _derived_trash_path(error)
-            return f"Restore {trash_path} first, or pass parents=True."
-        return f"Create {error.path} first (mkdir {error.path}), or pass parents=True."
+            if takes_parents:
+                return f"Restore {trash_path} first, or pass parents=True."
+            return f"Restore {trash_path} first."
+        if takes_parents:
+            return f"Create {error.path} first (mkdir {error.path}), or pass parents=True."
     return contract.hint
 
 
@@ -1074,7 +1084,10 @@ def _render_write(result: Rows[Change]) -> str:
 def _render_write_errors(errors: list[ResultError]) -> str:
     if not errors:
         return ""
-    lines = ["write errors:", *(f"  {_error_line(head, sources)}" for head, sources in _error_groups(errors))]
+    lines = [
+        "write errors:",
+        *(f"  {_error_line(head, sources, ops=('write',))}" for head, sources in _error_groups(errors)),
+    ]
     return "\n".join(lines)
 
 

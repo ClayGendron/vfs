@@ -217,9 +217,9 @@ class TestErrorRendering:
         calls: list[ResultError] = []
         drawn = render._error_line
 
-        def counted(error: ResultError, sources: list[str]) -> str:
+        def counted(error: ResultError, sources: list[str], *, ops: tuple[str, ...] = ()) -> str:
             calls.append(error)
-            return drawn(error, sources)
+            return drawn(error, sources, ops=ops)
 
         monkeypatch.setattr(render, "_error_line", counted)
         equal = [_fanned(("/a", "/b", "/c")[i % 3]) for i in range(10_000)]
@@ -270,9 +270,18 @@ class TestErrorRendering:
         rendered_mismatch = refused("restore", fallback_mismatch).to_str()
         assert "Restore /.vfs/trash/other/d first, or pass parents=True." in rendered_mismatch
 
-        # Absent/destroyed ancestor, including two levels deep.
+        # Absent/destroyed ancestor, including two levels deep, on verbs that accept parents=True.
         absent = classified(ErrorKind.not_found, Path("/a"), target=Path("/a/b/c.txt"))
         assert "Create /a first (mkdir /a), or pass parents=True." in refused("restore", absent).to_str()
+        assert "Create /a first (mkdir /a), or pass parents=True." in refused("write", absent).to_str()
+        assert "Create /a first (mkdir /a), or pass parents=True." in refused("mkdir", absent).to_str()
+
+        # Verbs that do not take parents=True omit parents=True and absent-folder mkdir hints.
+        read_trashed = refused("read", trashed).to_str()
+        assert "Restore /.vfs/trash/d first." in read_trashed and "parents=True" not in read_trashed
+        for non_parent_op in ("read", "delete", "move"):
+            non_parent_absent = refused(non_parent_op, absent).to_str()
+            assert "parents=True" not in non_parent_absent and "Create /a first" not in non_parent_absent
 
         # Guards against false positives: leaf miss, move source-miss with dest occupant, and rmedge warning.
         leaf = classified(ErrorKind.not_found, Path("/d/a.txt"))

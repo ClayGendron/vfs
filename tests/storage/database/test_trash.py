@@ -3196,10 +3196,14 @@ class TestSelectiveRestore:
         batch_dup = await storage.restore(paths=[Path("/d"), Path("/d/a.txt")])
         assert batch_dup.success is False and [e.kind for e in batch_dup.errors] == [ErrorKind.exists]
 
-        # parents=True refuses when a missing ancestor to be minted sits under a closed posture.
+        # parents=True refuses when a missing ancestor to be minted sits under a closed posture (both to= and in-place).
+        assert (await fs.write(path="/closed/sub/mine.txt", content="mine", parents=True, authority=ANN)).success
+        assert (await fs.delete("/closed/sub", authority=ANN)).success is True
         assert (await fs.set_posture("/closed", "none", authority=system)).success is True
         denied_mint = await fs.restore("/d/a.txt", to="/closed/sub/a.txt", parents=True, authority=ANN)
         assert denied_mint.success is False and denied_mint.errors[0].kind == ErrorKind.permission_denied
+        denied_inplace_mint = await fs.restore("/closed/sub/mine.txt", parents=True, authority=ANN)
+        assert [(e.kind, e.path) for e in denied_inplace_mint.errors] == [(ErrorKind.permission_denied, "/closed/sub")]
 
         # Unverifiable moved claim (no RETURNING, no sane rowcount) classifies as unsupported instead of guessing.
         dialect = storage._host.engine.sync_engine.dialect
@@ -3207,4 +3211,78 @@ class TestSelectiveRestore:
         monkeypatch.setattr(dialect, "update_returning", False)
         unverif = await storage.restore(path=Path("/d/a.txt"), to=Path("/out.txt"))
         assert unverif.success is False and unverif.errors[0].kind == ErrorKind.unsupported
+        await fs.close()
+
+    async def test_restore_review_regressions_oracle_anonymous_ext_and_precedence(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        fs = AsyncVirtualFileSystem(storage=storage)
+        system = Authority.system()
+        bob = Authority.of(Principal("bob"))
+        anon = Authority.anonymous()
+
+        # 1. No existence oracle on restore(to=...) for hidden dirs, hidden files, or road-only children.
+        assert (await fs.write(path="/mine/f.txt", content="mine", parents=True, authority=ANN)).success is True
+        assert (await fs.delete("/mine/f.txt", authority=ANN)).success is True
+        assert (await fs.write(path="/secret/existing.txt", content="s", parents=True, authority=bob)).success is True
+        assert (await fs.set_posture("/secret", "none", authority=system)).success is True
+        assert (await fs.set_posture("/no_secret", "none", authority=system)).success is True
+        assert (await fs.write(path="/road/visible/v.txt", content="v", parents=True, authority=bob)).success is True
+        assert (await fs.write(path="/road/hidden.txt", content="h", parents=True, authority=bob)).success is True
+        assert (await fs.set_posture("/road", "none", authority=system)).success is True
+        assert (await fs.grant("/road/visible", "ann", "read", authority=system)).success is True
+
+        r_no_sec = await fs.restore("/mine/f.txt", to="/no_secret/x.txt", authority=ANN)
+        r_sec_miss = await fs.restore("/mine/f.txt", to="/secret/missing.txt", authority=ANN)
+        r_sec_hit = await fs.restore("/mine/f.txt", to="/secret/existing.txt", authority=ANN)
+        assert [(e.kind, e.path) for e in r_no_sec.errors] == [(ErrorKind.not_found, "/no_secret")]
+        assert [(e.kind, e.path) for e in r_sec_miss.errors] == [(ErrorKind.not_found, "/secret")]
+        assert [(e.kind, e.path) for e in r_sec_hit.errors] == [(ErrorKind.not_found, "/secret")]
+
+        rp_no_sec = await fs.restore("/mine/f.txt", to="/no_secret/sub/x.txt", parents=True, authority=ANN)
+        rp_sec = await fs.restore("/mine/f.txt", to="/secret/sub/x.txt", parents=True, authority=ANN)
+        assert [(e.kind, e.path) for e in rp_no_sec.errors] == [(ErrorKind.permission_denied, "/no_secret")]
+        assert [(e.kind, e.path) for e in rp_sec.errors] == [(ErrorKind.permission_denied, "/secret")]
+
+        r_road_new = await fs.restore("/mine/f.txt", to="/road/new.txt", authority=ANN)
+        r_road_hid = await fs.restore("/mine/f.txt", to="/road/hidden.txt", authority=ANN)
+        assert [(e.kind, e.path) for e in r_road_new.errors] == [(ErrorKind.permission_denied, "/road/new.txt")]
+        assert [(e.kind, e.path) for e in r_road_hid.errors] == [(ErrorKind.permission_denied, "/road/hidden.txt")]
+
+        # 2. Anonymous gets unauthenticated on closed destination descendants and closed minted ancestors.
+        assert (await fs.write(path="/d_anon/sub/f.txt", content="x", parents=True, authority=system)).success is True
+        assert (await fs.delete("/d_anon", authority=system)).success is True
+        assert (await fs.set_posture("/dest_anon/sub", "none", authority=system)).success is True
+        anon_desc = await fs.restore("/d_anon", to="/dest_anon", authority=anon)
+        assert [(e.kind, e.path) for e in anon_desc.errors] == [(ErrorKind.unauthenticated, "/dest_anon/sub")]
+
+        assert (await fs.write(path="/p_closed/p_open/f.txt", content="x", parents=True, authority=system)).success
+        assert (await fs.delete("/p_closed", authority=system)).success is True
+        assert (await fs.set_posture("/p_closed", "none", authority=system)).success is True
+        assert (await fs.set_posture("/p_closed/p_open", "read_write", authority=system)).success is True
+        anon_mint = await fs.restore("/p_closed/p_open/f.txt", parents=True, authority=anon)
+        assert [(e.kind, e.path) for e in anon_mint.errors] == [(ErrorKind.unauthenticated, "/p_closed")]
+        anon_to_mint = await fs.restore("/d_anon/sub/f.txt", to="/p_closed/p_open/f.txt", parents=True, authority=anon)
+        assert [(e.kind, e.path) for e in anon_to_mint.errors] == [(ErrorKind.unauthenticated, "/p_closed")]
+
+        # 3. Minted parent directories store ancestor.ext so ext= filtering finds them.
+        assert (await fs.write(path="/pkg.d/item.txt", content="pkg", parents=True, authority=system)).success is True
+        assert (await fs.delete("/pkg.d", authority=system)).success is True
+        assert (await fs.restore("/pkg.d/item.txt", parents=True, authority=system)).success is True
+        assert [str(r.path) for r in (await fs.glob("/*", ext=("d",), kind="directory", authority=system)).rows] == [
+            "/pkg.d"
+        ]
+
+        # 4. Source-miss precedes live destination occupancy consistently for system and named callers.
+        assert (await fs.write(path="/live.txt", content="live", authority=system)).success is True
+        assert (await fs.mkdir("/live_dir", authority=system)).success is True
+        for caller in (system, ANN):
+            miss_anc = await fs.restore("/no_dir/missing.txt", to="/live.txt", authority=caller)
+            assert [(e.kind, e.path) for e in miss_anc.errors] == [(ErrorKind.not_found, "/no_dir")]
+            miss_leaf = await fs.restore("/live_dir/missing.txt", to="/live.txt", authority=caller)
+            assert [(e.kind, e.path) for e in miss_leaf.errors] == [(ErrorKind.not_found, "/live_dir/missing.txt")]
+            miss_trash = await fs.restore("/.vfs/trash/no_dir/missing.txt", to="/live.txt", authority=caller)
+            assert [(e.kind, e.path) for e in miss_trash.errors] == [
+                (ErrorKind.not_found, "/.vfs/trash/no_dir/missing.txt")
+            ]
+
         await fs.close()

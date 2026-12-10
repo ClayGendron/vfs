@@ -110,7 +110,7 @@ from vfs.storage.backends.database.dialects import StaleSnapshot, chunked
 from vfs.storage.backends.database.edges import insert_fs_rows, rehome_fs_rows
 from vfs.storage.backends.database.labels import label_of, labels_for
 from vfs.storage.backends.database.membership import membership
-from vfs.storage.backends.database.rights import denied
+from vfs.storage.backends.database.rights import denied, unauthenticated_at
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.segments import insert_postings, move_postings
 from vfs.storage.backends.database.serialized import (
@@ -324,14 +324,14 @@ class _RestoreLadder:
         *row* is the deleted row the caller reaches at *stored*, or ``None``.
         """
         locus = dest if dest != stored else target
+        if dest != stored and row is None:
+            return classified(ErrorKind.not_found, target) if stored != target else classify_miss(target, self._kinds)
         if str(dest) in self._restored:
             return already_exists(locus)
         if (live := self._live.get(str(dest))) is not None:
             return occupant_exists(locus, live, self._mint, self._read_rights)
         if row is None:
-            if stored != target or dest != stored:
-                return classified(ErrorKind.not_found, target)
-            return classify_miss(target, self._kinds)
+            return classified(ErrorKind.not_found, target) if stored != target else classify_miss(target, self._kinds)
         for ancestor in ancestor_chain(dest):
             kind = self._kinds.get(str(ancestor))
             if kind is None:
@@ -413,7 +413,7 @@ async def restore_rows(
     columns = snapshot_columns(entry, _TOMBSTONE_COLUMNS)
     stored = {target: Path._brand(address_of(str(target)).stored) for target in targets}
     dest_of = {target: (to if to is not None else stored[target]) for target in targets}
-    live_paths = targets_with_ancestors(dest_of.values())
+    live_paths = targets_with_ancestors([*dest_of.values(), *stored.values()])
     gone_paths = targets_with_ancestors(stored.values()) - {str(ROOT)}
     live = await rows_by_path(session, entry, live_paths, columns, profile, membership_budget, side="live")
     gone = await newest_deleted(session, entry, gone_paths, columns, profile, membership_budget)
@@ -473,8 +473,12 @@ async def restore_rows(
         ancestor_labels = await labels_for(session, tables, profile, membership_budget, [str(p) for p in mint_ids])
         if create_rights is not None:
             for ancestor in sorted(mint_ids, key=lambda p: (str(p).count("/"), str(p))):
-                if not create_rights.reaches(str(ancestor), ancestor_labels[str(ancestor)]):
-                    errors.append(denied(ancestor, target=mint_targets[ancestor]))
+                level = ancestor_labels[str(ancestor)]
+                if not create_rights.reaches(str(ancestor), level):
+                    if authority is not None and authority.is_anonymous and level < LEVEL_RANK[create_rung]:
+                        errors.append(classified(ErrorKind.unauthenticated, ancestor))
+                    else:
+                        errors.append(denied(ancestor, target=mint_targets[ancestor]))
                     break
 
     moved_plan: tuple[RowMapping, Path, str, PostureRows, list[tuple[str, str, str]]] | None = None
@@ -507,10 +511,19 @@ async def restore_rows(
             if any(byte_length(p) > budget for p in all_new_paths):
                 detail = "rewritten path exceeds the path length limit"
                 errors.append(classified(ErrorKind.unaddressable, m_dest, target=m_target, detail=detail))
-            elif create_rights is not None and any(
-                not create_rights.reaches(p, label_of(postures, p)) for p in all_new_paths
+            elif (
+                create_rights is not None
+                and (
+                    blocked := next(
+                        (p for p in all_new_paths if not create_rights.reaches(p, label_of(postures, p))), None
+                    )
+                )
+                is not None
             ):
-                errors.append(denied(m_dest))
+                unauth = (
+                    unauthenticated_at(authority, postures, blocked, create_rung) if authority is not None else None
+                )
+                errors.append(unauth or denied(Path._brand(blocked), target=m_dest))
             else:
                 moved_plan = (m_row, m_dest, m_parent_id, postures, mapped_desc)
 
@@ -915,7 +928,7 @@ async def _mint_missing_parents(
                 "parent_id": parent_id,
                 "path": str(ancestor),
                 "name": ancestor.name,
-                "ext": None,
+                "ext": ancestor.ext,
                 "kind": "directory",
                 "content_hash": None,
                 "mime_type": None,

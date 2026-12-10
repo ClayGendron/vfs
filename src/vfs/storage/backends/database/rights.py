@@ -923,7 +923,9 @@ class WriteGate:
             if minted and minting is not None and minting.reaches(str(ancestor), label_of(postures, str(ancestor))):
                 continue
             if minted:
-                return denied(ancestor, target=target)
+                return unauthenticated_at(self.authority, postures, str(ancestor), self._slot(mode)) or denied(
+                    ancestor, target=target
+                )
             return classify_miss(target, seen)
         slot = self._slot(mode)
         if key in road:

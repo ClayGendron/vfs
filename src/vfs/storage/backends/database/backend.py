@@ -1000,6 +1000,10 @@ class DatabaseStorage:
             if refusal is None and row["kind"] == "directory":
                 beneath = await checks.subtrees(session, [Path._brand(row["path"])], checks.needs.primary)
                 refusal = denied(target) if beneath else None
+            if refusal is None and dest != Path._brand(row["path"]):
+                dest_refusals = await checks.targets(session, [dest], "create", parents=parents)
+                if dest_refusals:
+                    return dest_refusals[0]
             if (
                 refusal is None
                 and verdict is not None

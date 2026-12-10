@@ -1394,14 +1394,14 @@ class AsyncVirtualFileSystem(Kernel):
             return refused("restore", busy)
         if (busy := self._busy_guard(dest_full, subtree=True)) is not None:
             return refused("restore", busy)
+        ok, reason = check_target_path(dest_terminal.rel, verb="write")
+        if not ok:
+            return refused("restore", classified(ErrorKind.invalid, dest_full, detail=reason))
         err = self._gate_entry(
             src_terminal.mount, "restore", write_rels=(src_terminal.rel, dest_terminal.rel), subtree=True
         )
         if err is not None:
             return refused("restore", err)
-        ok, reason = check_target_path(dest_terminal.rel, verb="write")
-        if not ok:
-            return refused("restore", classified(ErrorKind.invalid, dest_full, detail=reason))
         kwargs: dict[str, object] = {"to": dest_terminal.rel}
         if parents:
             kwargs["parents"] = True
