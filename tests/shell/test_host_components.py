@@ -9,12 +9,14 @@ from typing import TYPE_CHECKING, Any
 
 from vfs import AsyncVirtualFileSystem, ops
 from vfs.authority import Authority, Principal
+from vfs.native import extension
 from vfs.offload import shell_pool, shutdown_shell_pool
 from vfs.results import ErrorKind, classified
 from vfs.results.execution import CARET_WINDOW, caret_lines, with_caret
 from vfs.results.kinds import Severity
 from vfs.shell import host as host_module
 from vfs.shell import invocation as invocation_module
+from vfs.shell import manuals as manuals_module
 from vfs.shell import unavailable as unavailable_module
 from vfs.shell.host_components import OpenFileCache, ProgramRunner, RefusalLog
 
@@ -141,3 +143,21 @@ async def test_caller_rights_and_copy_move_laws_hold_on_vfs_host() -> None:
     assert (await fs.delete("/dst/f.txt", authority=ADA)).success
     ls_trash = await fs.ls("/.vfs/trash", columns=host_module.LIST_COLUMNS, authority=ADA)
     assert all(not row.can_write for row in ls_trash.rows)
+
+
+def test_vfs_grep_manual_derives_from_crate_and_does_not_list_served_flags_as_not_served() -> None:
+    text = manuals_module.manual("grep")
+    assert text is not None
+    assert "On vfs, --include, --exclude and --files-from are served" in text
+    not_served = text.split("Not served:", 1)[1].split("\n\n", 1)[0]
+    items = {item.strip().rstrip(".") for item in not_served.replace("\n", " ").split(",")}
+    assert "--include" not in items
+    assert "--exclude" not in items
+    assert "--perl-regexp" in items
+    assert "--exclude-dir" in items
+    # Options section is derived directly from the crate's generated grep manual.
+    crate_grep = extension().shell_manual("grep")
+    assert crate_grep is not None
+    crate_opts = crate_grep.split("\nOptions:\n", 1)[1].split("\nNot served:", 1)[0]
+    host_opts = text.split("\nOptions:\n", 1)[1].split("\nNot served:", 1)[0]
+    assert host_opts == crate_opts.replace("FILE: host index", "FILE: see On vfs")

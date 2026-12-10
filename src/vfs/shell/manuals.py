@@ -11,6 +11,7 @@ construction without hardcoding vfs inside ``crates/vfs-shell``.
 
 from __future__ import annotations
 
+import textwrap
 from typing import Final
 
 from vfs.native import extension
@@ -187,50 +188,42 @@ Example:
 """,
 }
 
-GREP_MANUAL: Final = """\
-Usage: grep [OPTION]... PATTERNS [FILE]...
-Print each line of each FILE, or of standard input, that matches.
-
+_GREP_VFS_NOTE: Final = """\
 On vfs, --include, --exclude and --files-from are served with -r or -R
 (--files-from implies -r), spelled with '=', when every FILE is a directory,
 with no --include after an --exclude, with no -c beside --include or
 --exclude, with every other option one of -EFGeiynlLcrRhHsqvwx, -mABC or
 -NUM with a count in digits, -m above 0, their long forms, --color and
 --line-buffered, and a GLOB of characters, '*', '?' and brackets, no '/',
-'**', '{' or '}'. Any other form of them is refused as not supported.
+'**', '{' or '}'. Any other form of them is refused as not supported."""
 
-Options:
-  -E, --extended-regexp, -G, --basic-regexp  extended, or basic, regexps
-  -F, --fixed-strings, --fixed-regexp        PATTERNS are strings, not regexps
-  -e, --regexp=PATTERNS, -f, --file=FILE     PATTERNS given, or read from FILE
-  -i, -y, --ignore-case, -v, --invert-match  ignore case; select non-matches
-  -w, --word-regexp, -x, --line-regexp       match whole words, or whole lines
-  -c, --count, -o, --only-matching           print counts, or only the matches
-  -l, --files-with-matches, -L, --files-without-match
-                                             print the names that match, or not
-  -q, --quiet, --silent, -s, --no-messages   print nothing, or no error message
-  -n, --line-number, -H, --with-filename     prefix the line number, or the name
-  -h, --no-filename, -Z, --null              no name, or a NUL after each name
-  -r, -R, --recursive, --dereference-recursive
-                                             search each directory's files too
-  -m, --max-count=NUM, --files-from[=FILE]   at most NUM lines; FILE: see On vfs
-  -A, --after-context=NUM, -B, --before-context=NUM, -C, --context=NUM
-                                             NUM lines after, before or around
-  -0, -1, -2, -3, -4, -5, -6, -7, -8, -9     -NUM is the same as -C NUM
-  -b, --byte-offset, -a, -I, -U, --text, --binary, --line-buffered
-                                             -b: offsets; the rest: no effect
-      --color[=WHEN], --colour[=WHEN]        accepted and has no effect
-      --help                                 print this manual and exit
-      --version                              print the shell's version and exit
+_GREP_HOST_SERVED: Final[frozenset[str]] = frozenset({"--include", "--exclude"})
 
-  Any option not listed here is refused.
 
-Not served: --perl-regexp, --binary-files, --devices, --directories, --exclude,
-  --exclude-from, --exclude-dir, --group-separator, --include, --no-ignore-case,
-  --initial-tab, --label, --no-group-separator, --null-data.
+def _build_grep_manual() -> str:
+    """Overlay the vfs ``grep`` note onto the crate's generated manual and drop flags vfs serves from ``Not served``."""
+    base = extension().shell_manual("grep")
+    assert base is not None
+    head, rest = base.split("\nOptions:\n", 1)
+    opts_and_tail = rest.replace("FILE: host index", "FILE: see On vfs", 1)
+    before_not, not_and_tail = opts_and_tail.split("Not served:", 1)
+    raw_not, after_not = not_and_tail.split("\n\n", 1)
+    kept = [
+        item
+        for raw in raw_not.replace("\n", " ").split(",")
+        if (item := raw.strip().rstrip(".")) and item not in _GREP_HOST_SERVED
+    ]
+    wrapped_not = textwrap.fill(
+        "Not served: " + ", ".join(kept) + ".",
+        width=78,
+        subsequent_indent="  ",
+        break_long_words=False,
+        break_on_hyphens=False,
+    )
+    return f"{head}\n{_GREP_VFS_NOTE}\n\nOptions:\n{before_not}{wrapped_not}\n\n{after_not}"
 
-Exit status: 0 a line matched; 1 no line matched; 2 an error.
-"""
+
+GREP_MANUAL: Final[str] = _build_grep_manual()
 
 _HOST_MANUAL_MAP: Final[dict[str, str]] = {**VERB_MANUALS, "grep": GREP_MANUAL}
 
