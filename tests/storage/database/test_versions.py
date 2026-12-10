@@ -24,7 +24,7 @@ from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import versions as versions_module
 from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL
-from vfs.storage.protocol import VersionTarget
+from vfs.storage.backends.database.version_reads import VersionReadTarget
 from vfs.storage.replace import EditOperation
 
 if TYPE_CHECKING:
@@ -391,21 +391,17 @@ async def test_appends_keep_their_tails(tmp_path: FsPath) -> None:
         assert b_res.success is True, (vnum, b_res.errors)
         assert b_res.one().data == bin_expected[vnum]
 
-    # Batched multi-target read_versions over tail rows (incl. holding hash skip).
-    t_v2 = (await storage.read(path=text_path, version=2)).one()
-    t_v9 = (await storage.read(path=text_path, version=9)).one()
-    b_v15 = (await storage.read(path=bin_path, version=15)).one()
-    assert t_v2.vid is not None and t_v9.vid is not None and b_v15.vid is not None
-    batched = await storage.read_versions(
+    # Batched multi-target _read_versions over tail rows.
+    batched = await storage._read_versions(
         targets=[
-            VersionTarget(path=text_path, version=2, vid=t_v2.vid, holding=t_v2.content_hash),
-            VersionTarget(path=text_path, version=9, vid=t_v9.vid),
-            VersionTarget(path=bin_path, version=15, vid=b_v15.vid),
+            VersionReadTarget(path=text_path, version=2),
+            VersionReadTarget(path=text_path, version=9),
+            VersionReadTarget(path=bin_path, version=15),
         ]
     )
     assert batched.success is True, batched.errors
     assert len(batched.rows) == 3
-    assert "content" not in batched.rows[0].populated  # holding skip works on tail row
+    assert batched.rows[0].content == text_expected[2]
     assert batched.rows[1].content == text_expected[9]
     assert batched.rows[2].data == bin_expected[15]
 
@@ -426,6 +422,8 @@ async def test_appends_keep_their_tails(tmp_path: FsPath) -> None:
         (4, "live"),
     ]
     assert (await storage.read(path=gap_path, version=1)).one().content == "base-"
+    assert (await storage.read(path=gap_path, version=2)).one().version == 1
+    assert (await storage.read(path=gap_path, version=2)).one().content == "base-"
     assert (await storage.read(path=gap_path, version=3)).one().content == "base-t1-"
     assert (await storage.read(path=gap_path, version=4)).one().content == "base-t1-t2-"
 
@@ -497,9 +495,7 @@ async def test_appends_keep_their_tails(tmp_path: FsPath) -> None:
     assert salvaged_mm.one().content == "hello TAMPERED"
     assert salvaged_mm.errors[0].kind == ErrorKind.integrity
 
-    # 5. Broken tail chain (deleted snapshot anchor) -> reason="chain" (unsalvageable) & VersionTarget -> not_found.
-    v2_vid = salvaged_mm.one().vid
-    assert v2_vid is not None
+    # 5. Broken tail chain (deleted snapshot anchor) -> reason="chain" (unsalvageable).
     async with writer_engine(storage._host.engine).begin() as conn:
         await conn.execute(
             delete(tables.versions).where(tables.versions.c.entry_id == c_eid, tables.versions.c.version_number == 1)
@@ -512,9 +508,6 @@ async def test_appends_keep_their_tails(tmp_path: FsPath) -> None:
     assert broken_salvage.success is False
     assert broken_salvage.errors[0].kind == ErrorKind.integrity
     assert broken_salvage.errors[0].data is not None and broken_salvage.errors[0].data["reason"] == "chain"
-    broken_priv = await storage.read_versions(targets=[VersionTarget(path=corrupt_path, version=2, vid=v2_vid)])
-    assert broken_priv.success is False
-    assert broken_priv.errors[0].kind == ErrorKind.not_found
 
     await storage.close()
 

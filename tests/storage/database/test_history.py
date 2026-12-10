@@ -21,7 +21,7 @@ from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database.dialects import POSTGRESQL
 from vfs.storage.backends.database.history import batch_version_meta_statement
 from vfs.storage.backends.database.membership import pair_select_statements
-from vfs.storage.protocol import PublicVersionTarget
+from vfs.storage.backends.database.version_reads import VersionReadTarget
 
 if TYPE_CHECKING:
     from pathlib import Path as FsPath
@@ -223,8 +223,8 @@ async def test_postgres_versions_and_read_versions_handle_past_row_constructor_l
         # Also exercise the version_reads.py pair lookup sibling past 7,274 historical targets.
         re_entries = [Entry(path=p, content=f"v2-{i}\n") for i, p in enumerate(paths[:7_300])]
         assert (await storage.write(entries=re_entries, authority=ALICE)).success is True
-        targets = [PublicVersionTarget(path=p, version=1) for p in paths[:7_300]]
-        read_res = await storage.read_versions(targets=targets, authority=ALICE)
+        targets = [VersionReadTarget(path=p, version=1) for p in paths[:7_300]]
+        read_res = await storage._read_versions(targets=targets, authority=ALICE)
         assert read_res.success is True, read_res.errors
         assert len(read_res.rows) == 7_300
         assert read_res.rows[0].content == "body-0\n"

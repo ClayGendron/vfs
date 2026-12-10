@@ -228,7 +228,13 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
             doc="check each served body against its recorded hash; False serves a damaged body with a warning",
         ),
         ParamSpec("range", "range", minimum=0, maximum=INT_CEILING, doc="(offset, length) in bytes of each body"),
-        ParamSpec("version", "int", minimum=1, maximum=INT_CEILING, doc="read one file at a body-start version"),
+        ParamSpec(
+            "version",
+            "int",
+            minimum=1,
+            maximum=INT_CEILING,
+            doc="read one file at version N (resolving to the newest stored body at or below N)",
+        ),
         _AUTHORITY,
     ),
     "stat": (

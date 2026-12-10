@@ -186,15 +186,16 @@ class HistoryContract:
         ]
 
     @needs("versions", "read", "write", "move")
-    async def test_read_version_returns_exact_body_across_moves_and_source_switches(self, storage: Any) -> None:
+    async def test_read_version_returns_floor_body_across_moves_and_source_switches(self, storage: Any) -> None:
         p1, p2, p3 = Path("/doc.md"), Path("/doc-moved.md"), Path("/doc-final.md")
         assert (await storage.write(entries=[Entry(path=p1, content="first")], authority=ALICE)).success
         assert (await storage.move(operations=[ResolvedPair(p1, p2)], authority=BOB)).success
-        # After move (entry.version == 2), both v1 (payload_kind='live') and v2 (current head) return "first".
+        # After move (entry.version == 2), both v1 and v2 floor-seek to stored v1 and carry v1's version & vid.
         live_v1 = await storage.read(path=p2, version=1, authority=ALICE)
         live_v2 = await storage.read(path=p2, version=2, authority=ALICE)
         assert live_v1.success is True and live_v1.one().version == 1 and live_v1.one().content == "first"
-        assert live_v2.success is True and live_v2.one().version == 2 and live_v2.one().content == "first"
+        assert live_v2.success is True and live_v2.one().version == 1 and live_v2.one().content == "first"
+        assert live_v2.one().vid == live_v1.one().vid
 
         assert (await storage.write(entries=[Entry(path=p2, content="third")], authority=BOB)).success
         assert (await storage.move(operations=[ResolvedPair(p2, p3)], authority=ALICE)).success
@@ -206,19 +207,25 @@ class HistoryContract:
         assert (row1.path, row1.kind, row1.version, row1.source, row1.content) == (p3, "file", 1, "text", "first")
         assert row1.vid is not None and row1.content_hash is not None and row1.size_bytes == 5
         assert row1.created_at is not None and "data" not in row1.populated
+        assert row1.vid == live_v1.one().vid
 
-        # Metadata gaps miss with "no version N".
+        # Metadata gaps floor-seek to the newest stored body at or below N and carry its version and vid.
         r2 = await storage.read(path=p3, version=2, authority=ALICE)
-        assert (
-            r2.success is False and r2.errors[0].kind == ErrorKind.not_found and "no version 2" in r2.errors[0].message
-        )
-        r4 = await storage.read(path=p3, version=4, authority=ALICE)
-        assert (
-            r4.success is False and r4.errors[0].kind == ErrorKind.not_found and "no version 4" in r4.errors[0].message
-        )
+        assert r2.success is True
+        assert (r2.one().version, r2.one().vid, r2.one().content) == (1, row1.vid, "first")
 
         r3 = await storage.read(path=p3, version=3, authority=ALICE)
         assert r3.success is True and r3.one().version == 3 and r3.one().content == "third"
+
+        r4 = await storage.read(path=p3, version=4, authority=ALICE)
+        assert r4.success is True
+        assert (r4.one().version, r4.one().vid, r4.one().content) == (3, r3.one().vid, "third")
+
+        # Gap-version projection keeps the floor row's version and vid.
+        r4_proj = await storage.read(path=p3, version=4, columns=frozenset({"size_bytes"}), authority=ALICE)
+        assert r4_proj.success is True
+        assert (r4_proj.one().version, r4_proj.one().vid, r4_proj.one().size_bytes) == (3, r3.one().vid, 5)
+        assert "content" not in r4_proj.one().populated
 
         # Bytes version returns raw data by default (no content).
         r5 = await storage.read(path=p3, version=5, authority=ALICE)

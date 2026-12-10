@@ -881,9 +881,10 @@ class AsyncVirtualFileSystem(Kernel):
         salvage ``integrity`` warning); a derived checked fallback reads whole first, so it can refuse the same prefix.
         Under ``verify=False``, an undecodable partial UTF-8 source fetches its full body to slice U+FFFD replacement
         text in replacement UTF-8 coordinates. Verifying a caller-assembled object requires pieces from one version
-        hashed whole in order; a bytes rendering has no source digest of its own. ``version`` reads one file at an
-        earlier body-start version (or live head) with neither ``paths`` nor ``range``. Returns :class:`Rows`; missing
-        or hidden paths answer ``not_found``, directories answer ``wrong_kind``.
+        hashed whole in order; a bytes rendering has no source digest of its own. ``version`` reads one file at version
+        ``N`` (resolving to the newest stored body at or below ``N``, carrying that stored row's own ``version`` and
+        ``vid``) with neither ``paths`` nor ``range``. Returns :class:`Rows`; missing or hidden paths answer
+        ``not_found``, directories answer ``wrong_kind``.
         """
         asked: dict[str, Any] = {"columns": columns, "authority": authority, "range": range}
         if (

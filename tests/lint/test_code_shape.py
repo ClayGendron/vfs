@@ -625,7 +625,6 @@ def test_a_statement_that_names_a_path_names_its_side() -> None:
     assert sorted(both) == [
         ("labels.py", "relabel_spans"),
         ("pathterms.py", "_path_ids"),
-        ("version_reads.py", "_fetch_all_side_entries"),
     ]
 
 

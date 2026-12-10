@@ -55,7 +55,6 @@ if TYPE_CHECKING:
     from vfs.paths import Path
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.backends.database.engine import EngineHost
-    from vfs.vid import Vid
 
 
 _UNUSABLE_NUL: Final = "the stored text contains null bytes"
@@ -74,7 +73,6 @@ class _Candidate(NamedTuple):
     path: Path
     version: int
     body_version: int | None
-    vid: Vid
     source: Source
     old_hash: str
     raw_bytes: bytes
@@ -177,7 +175,6 @@ async def _prepare_acceptance(
         path=path,
         version=version,
         body_version=row["body_version"],
-        vid=vid,
         source=source,
         old_hash=old_hash,
         raw_bytes=measured.raw_bytes,
@@ -245,7 +242,9 @@ async def _commit_acceptance(
     new_version = candidate.version + 1
     who = Authority.system()
 
-    await _record_versions(session, tables, candidate, new_version=new_version, who=who, revision=revision, now=now)
+    archived_version = await _record_versions(
+        session, tables, candidate, new_version=new_version, who=who, revision=revision, now=now
+    )
     await _update_entry(session, tables, candidate, new_version=new_version, now=now)
     if candidate.source == "bytes":
         await session.execute(delete(tables.content).where(tables.content.c.entry_id == candidate.entry_id))
@@ -253,10 +252,11 @@ async def _commit_acceptance(
     await seam("accept_body:after-history")
 
     field = "content" if candidate.source == "text" else "data"
+    archived_vid = vid_at(host.mint, candidate.entry_id, archived_version)
     finding = Finding(
         str(candidate.path),
-        candidate.vid,
-        candidate.version,
+        archived_vid,
+        archived_version,
         candidate.old_hash,
         "mismatch",
         candidate.metrics.content_hash,
@@ -333,7 +333,7 @@ async def _record_versions(
     who: Authority,
     revision: int,
     now: datetime,
-) -> None:
+) -> int:
     versions = tables.versions
     if candidate.body_version is not None:
         live_num = candidate.body_version
@@ -396,6 +396,7 @@ async def _record_versions(
         lines_removed=0 if candidate.source == "text" else None,
     )
     await session.execute(insert(versions).values(new_row))
+    return live_num
 
 
 async def _update_entry(

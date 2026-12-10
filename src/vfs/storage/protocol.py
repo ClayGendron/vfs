@@ -98,7 +98,7 @@ if TYPE_CHECKING:
     from vfs.results import Grants, Graph, Maintenance, Outcome, Ranking, Rows, Run, Versions
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
-    from vfs.vid import Vid, VidOrAbsent
+    from vfs.vid import VidOrAbsent
 
 
 # Declared operating-quality traits — how a backend serves its verbs, not
@@ -203,36 +203,6 @@ class ResolvedPair(NamedTuple):
 
     src: Path
     dest: Path
-
-
-class VersionTarget(NamedTuple):
-    """Private version-read target for rewind and replay: floor-seeks ``<= version`` and checks ``vid``."""
-
-    path: Path
-    version: int
-    vid: Vid
-    holding: str | None = None
-
-
-class PublicVersionTarget(NamedTuple):
-    """Public version-read target passed by ``read(path, *, version=N)``."""
-
-    path: Path
-    version: int
-    columns: frozenset[str] | None = None
-    verify: bool = True
-
-
-@runtime_checkable
-class SupportsVersions(Protocol):
-    """Private verified version-body reader serving ``read(version=N)``, rewind, and replay."""
-
-    async def read_versions(
-        self,
-        *,
-        targets: Sequence[VersionTarget | PublicVersionTarget],
-        authority: Authority | None = None,
-    ) -> Rows[EntryRow]: ...
 
 
 # ---------------------------------------------------------------------------

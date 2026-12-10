@@ -120,9 +120,9 @@ from vfs.storage.backends.database.search import VectorLeg, search_rows
 from vfs.storage.backends.database.topology import transfer_rows
 from vfs.storage.backends.database.trash import delete_rows, destroy_rows, restore_rows
 from vfs.storage.backends.database.traverse import GraphRequest, Site, traverse_rows
-from vfs.storage.backends.database.version_reads import read_version_rows
+from vfs.storage.backends.database.version_reads import VersionReadTarget, read_version_rows
 from vfs.storage.backends.database.writes import append_rows, edit_rows, measured_entries, mkdir_rows, write_rows
-from vfs.storage.protocol import HOLDS, PublicVersionTarget, VersionTarget, storage_ops, targets_of
+from vfs.storage.protocol import HOLDS, storage_ops, targets_of
 from vfs.storage.ranking import Ranker
 from vfs.vid import ABSENT
 
@@ -337,8 +337,8 @@ class DatabaseStorage:
         if version is not None:
             if paths is not None or range is not None or path is None:
                 return refused("read", classified(ErrorKind.invalid, detail="read version takes one path and no range"))
-            target = PublicVersionTarget(path, version, columns, verify=verify)
-            return await self.read_versions(targets=[target], authority=authority)
+            target = VersionReadTarget(path, version, columns, verify=verify)
+            return await self._read_versions(targets=[target], authority=authority)
         targets, host, check = targets_of(path, paths), self._host, BodyCheck(offload_pool(), salvage=not verify)
         return await self._viewed(
             "read",
@@ -359,10 +359,10 @@ class DatabaseStorage:
             Rows[EntryRow],
         )
 
-    async def read_versions(
+    async def _read_versions(
         self,
         *,
-        targets: Sequence[VersionTarget | PublicVersionTarget],
+        targets: Sequence[VersionReadTarget],
         authority: Authority | None = None,
     ) -> Rows[EntryRow]:
         host, check = self._host, BodyCheck(offload_pool())

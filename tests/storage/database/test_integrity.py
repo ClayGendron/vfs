@@ -540,7 +540,6 @@ async def test_accept_body_sqlite_invalid_utf8_offload_bounds_fallback_and_diale
         path=Path("/pg.txt"),
         version=1,
         body_version=1,
-        vid=VidMint("test").mint(bytes(16), 1),
         source="text",
         old_hash="a" * 64,
         raw_bytes=b"v2",

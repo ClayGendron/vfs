@@ -1,8 +1,8 @@
-"""Verified version-body reads for ``DatabaseStorage`` — ``read(version=N)`` and ``read_versions``.
+"""Verified version-body reads for ``DatabaseStorage`` — ``read(version=N)`` and ``_read_versions``.
 
-Serves both public exact-label reads (:class:`~vfs.storage.PublicVersionTarget`) and
-private floor-seek reads (:class:`~vfs.storage.VersionTarget`) through one verification
-pipeline backed by :class:`~vfs.storage.backends.database.integrity.BodyCheck`.
+Serves floor-seek reads (newest stored body at or below ``N``, carrying that stored row's
+own ``version`` and ``vid``) through one verification pipeline backed by
+:class:`~vfs.storage.backends.database.integrity.BodyCheck`.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, arm_budget, 
 from vfs.storage.backends.database.integrity import BodyCheck, Finding
 from vfs.storage.backends.database.membership import membership, pair_select_statements
 from vfs.storage.backends.database.reads import ALWAYS_ON_FIELDS, mappings_by_path, screen
-from vfs.storage.protocol import PublicVersionTarget, VersionTarget
+from vfs.storage.backends.database.slices import SQL_INT_MAX
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -36,16 +36,23 @@ if TYPE_CHECKING:
     from vfs.storage.backends.database.rights import Visibility
     from vfs.vid import Vid, VidMint
 
-_INT_CEILING: Final = 2**31 - 1
-
 _HISTORICAL_META_FIELDS: Final[frozenset[str]] = frozenset(
     {"path", "kind", "version", "vid", "content_hash", "size_bytes", "source", "created_at"}
 )
 
 
+class VersionReadTarget(NamedTuple):
+    """Internal version-read target for ``DatabaseStorage._read_versions``."""
+
+    path: Path
+    version: int
+    columns: frozenset[str] | None = None
+    verify: bool = True
+
+
 class _Admitted(NamedTuple):
     index: int
-    target: VersionTarget | PublicVersionTarget
+    target: VersionReadTarget
     entry_id: str
     entry_version: int
     entry_body_version: int | None
@@ -54,8 +61,9 @@ class _Admitted(NamedTuple):
 
 class _ToFetch(NamedTuple):
     index: int
-    target: VersionTarget | PublicVersionTarget
+    target: VersionReadTarget
     entry_id: str
+    floor_version: int
     vid: Vid
     vrow: RowMapping
     expected_hash: str | None
@@ -70,18 +78,18 @@ async def read_version_rows(
     profile: DialectProfile,
     parameter_budget: int,
     membership_budget: int,
-    targets: Sequence[VersionTarget | PublicVersionTarget],
+    targets: Sequence[VersionReadTarget],
     view: Visibility | None,
     *,
     mint: VidMint,
     check: BodyCheck,
 ) -> Rows[EntryRow]:
-    """Read and hash-verify the requested historical or live versions for *targets*."""
+    """Read and hash-verify the floor-resolved historical or live versions for *targets*."""
     if not targets:
         return Rows[EntryRow](ops=("read",))
 
     errors: list[ResultError] = []
-    admitted = await _admit_targets(session, tables, profile, membership_budget, targets, view, mint, errors)
+    admitted = await _admit_targets(session, tables, profile, membership_budget, targets, view, errors)
     if not admitted:
         return Rows[EntryRow](ops=("read",), errors=errors)
 
@@ -96,32 +104,20 @@ async def read_version_rows(
         if vrow is None:
             errors.append(classified(ErrorKind.not_found, item.target.path, detail=f"no version {item.target.version}"))
             continue
-        vid = vid_at(mint, item.entry_id, item.target.version)
+        vnum = int(vrow["version_number"])
+        vid = vid_at(mint, item.entry_id, vnum)
         body_field = "content" if vrow["source"] == "text" else "data"
-        salvage = isinstance(item.target, PublicVersionTarget) and not item.target.verify
+        salvage = not item.target.verify
         kind: str = vrow["payload_kind"]
         if kind == "diff":
-            if isinstance(item.target, PublicVersionTarget):
-                all_findings.append(
-                    Finding(
-                        str(item.target.path), vid, item.target.version, vrow["content_hash"], "chain", None, body_field
-                    )
-                )
-            else:
-                errors.append(
-                    classified(ErrorKind.not_found, item.target.path, detail="this version is not stored whole")
-                )
+            all_findings.append(
+                Finding(str(item.target.path), vid, vnum, vrow["content_hash"], "chain", None, body_field)
+            )
             continue
-        is_live = (
-            kind == "live"
-            and item.entry_body_version is not None
-            and int(vrow["version_number"]) == item.entry_body_version
-        )
+        is_live = kind == "live" and item.entry_body_version is not None and vnum == item.entry_body_version
         if kind == "live" and not is_live:
             all_findings.append(
-                Finding(
-                    str(item.target.path), vid, item.target.version, vrow["content_hash"], "missing", None, body_field
-                )
+                Finding(str(item.target.path), vid, vnum, vrow["content_hash"], "missing", None, body_field)
             )
             continue
         expected_hash: str | None = vrow["content_hash"]
@@ -129,15 +125,13 @@ async def read_version_rows(
         if is_live and item.entry_hash != vrow["content_hash"]:
             if not salvage:
                 if item.entry_hash is None:
-                    all_findings.append(
-                        Finding(str(item.target.path), vid, item.target.version, None, "unhashed", None, body_field)
-                    )
+                    all_findings.append(Finding(str(item.target.path), vid, vnum, None, "unhashed", None, body_field))
                 else:
                     all_findings.append(
                         Finding(
                             str(item.target.path),
                             vid,
-                            item.target.version,
+                            vnum,
                             vrow["content_hash"],
                             "mismatch",
                             item.entry_hash,
@@ -149,15 +143,19 @@ async def read_version_rows(
                 expected_hash = None
             else:
                 live_disagree = item.entry_hash
-        if (
-            isinstance(item.target, VersionTarget)
-            and item.target.holding is not None
-            and item.target.holding == vrow["content_hash"]
-        ):
-            by_index[item.index] = _build_row(item.target, vid, vrow, body=None, include_body=False)
-            continue
         to_fetch.append(
-            _ToFetch(item.index, item.target, item.entry_id, vid, vrow, expected_hash, salvage, live_disagree, is_live)
+            _ToFetch(
+                item.index,
+                item.target,
+                item.entry_id,
+                vnum,
+                vid,
+                vrow,
+                expected_hash,
+                salvage,
+                live_disagree,
+                is_live,
+            )
         )
 
     for page in byte_chunked(to_fetch, lambda item: int(item.vrow["size_bytes"]), BLOB_PAGE_BYTES):
@@ -169,31 +167,18 @@ async def read_version_rows(
         synthetics: dict[int, tuple[_ToFetch, str, RowMapping]] = {}
         for item in page:
             body_field = "content" if item.vrow["source"] == "text" else "data"
-            vnum = int(item.vrow["version_number"])
+            vnum = item.floor_version
             if not item.is_live and (item.entry_id, vnum) in broken_chains:
-                if isinstance(item.target, PublicVersionTarget):
-                    all_findings.append(
-                        Finding(
-                            str(item.target.path),
-                            item.vid,
-                            item.target.version,
-                            item.vrow["content_hash"],
-                            "chain",
-                            None,
-                            body_field,
-                        )
-                    )
-                else:
-                    errors.append(
-                        classified(ErrorKind.not_found, item.target.path, detail="this version chain is broken")
-                    )
+                all_findings.append(
+                    Finding(str(item.target.path), item.vid, vnum, item.vrow["content_hash"], "chain", None, body_field)
+                )
                 continue
             body = bodies.get((item.entry_id, vnum, item.is_live))
             synthetic = cast(
                 "RowMapping",
                 {
                     "entry_id": item.entry_id,
-                    "version": item.target.version,
+                    "version": vnum,
                     "source": item.vrow["source"],
                     "content_hash": item.expected_hash,
                     body_field: body,
@@ -216,14 +201,14 @@ async def read_version_rows(
                 continue
             if (
                 item.live_disagree is not None
-                and (str(item.target.path), item.vid, item.target.version) not in page_finding_keys
+                and (str(item.target.path), item.vid, item.floor_version) not in page_finding_keys
             ):
                 salvaged_findings.add(len(all_findings))
                 all_findings.append(
                     Finding(
                         str(item.target.path),
                         item.vid,
-                        item.target.version,
+                        item.floor_version,
                         item.vrow["content_hash"],
                         "mismatch",
                         item.live_disagree,
@@ -231,7 +216,7 @@ async def read_version_rows(
                     )
                 )
             served_body = checked.served.get(item_id, synthetic)[body_field]
-            by_index[item.index] = _build_row(item.target, item.vid, item.vrow, body=served_body, include_body=True)
+            by_index[item.index] = _build_row(item.target, item.floor_version, item.vid, item.vrow, body=served_body)
 
     if all_findings:
         errors.extend(await check.confirm(all_findings, salvaged=frozenset(salvaged_findings)))
@@ -249,44 +234,32 @@ async def _admit_targets(
     tables: VFSTables,
     profile: DialectProfile,
     membership_budget: int,
-    targets: Sequence[VersionTarget | PublicVersionTarget],
+    targets: Sequence[VersionReadTarget],
     view: Visibility | None,
-    mint: VidMint,
     errors: list[ResultError],
 ) -> list[_Admitted]:
-    public_live: list[Path] = []
-    private_paths: list[Path] = []
-    for target in targets:
-        if _bad_version(target.version):
-            continue
-        if isinstance(target, PublicVersionTarget):
-            if not address_of(str(target.path)).trashed:
-                public_live.append(target.path)
-        else:
-            private_paths.append(target.path)
+    live_paths = [
+        target.path
+        for target in targets
+        if not _bad_version(target.version) and not address_of(str(target.path)).trashed
+    ]
 
     shown: dict[str, RowMapping] = {}
     road: set[str] = set()
     misses: dict[Path, ResultError] = {}
-    if public_live:
-        unique_pub = list(dict.fromkeys(public_live))
+    if live_paths:
+        unique_paths = list(dict.fromkeys(live_paths))
         found = await mappings_by_path(
             session,
             tables,
             profile,
             membership_budget,
-            unique_pub,
+            unique_paths,
             ALWAYS_ON_FIELDS | {"content_hash", "source", "body_version"},
             with_entry_id=True,
             judged=view is not None,
         )
-        shown, road, misses = await screen(session, tables, profile, membership_budget, unique_pub, found, view)
-
-    priv_rows_by_path: dict[str, list[RowMapping]] = {}
-    if private_paths:
-        priv_rows_by_path = await _fetch_all_side_entries(
-            session, tables, profile, membership_budget, list(dict.fromkeys(private_paths))
-        )
+        shown, road, misses = await screen(session, tables, profile, membership_budget, unique_paths, found, view)
 
     admitted: list[_Admitted] = []
     for idx, target in enumerate(targets):
@@ -295,98 +268,41 @@ async def _admit_targets(
                 classified(
                     ErrorKind.invalid,
                     target.path,
-                    detail=f"read version must be an integer >= 1 and <= {_INT_CEILING}",
+                    detail=f"read version must be an integer >= 1 and <= {SQL_INT_MAX}",
                 )
             )
             continue
-        if isinstance(target, PublicVersionTarget):
-            key = str(target.path)
-            if address_of(key).trashed:
-                errors.append(classified(ErrorKind.not_found, target.path))
-                continue
-            if target.path in misses:
-                errors.append(misses[target.path])
-                continue
-            if key in road:
-                errors.append(wrong_kind("directory", target.path))
-                continue
-            mapping = shown[key]
-            if mapping["kind"] not in CONTENT_KINDS:
-                errors.append(wrong_kind(mapping["kind"], target.path))
-                continue
-            if view is not None and not view.reads(mapping):
-                errors.append(classified(ErrorKind.permission_denied, target.path))
-                continue
-            if target.version > mapping["version"]:
-                errors.append(classified(ErrorKind.not_found, target.path, detail=f"no version {target.version}"))
-                continue
-            admitted.append(
-                _Admitted(
-                    idx,
-                    target,
-                    mapping["entry_id"],
-                    mapping["version"],
-                    mapping["body_version"],
-                    mapping["content_hash"],
-                )
+        key = str(target.path)
+        if address_of(key).trashed:
+            errors.append(classified(ErrorKind.not_found, target.path))
+            continue
+        if target.path in misses:
+            errors.append(misses[target.path])
+            continue
+        if key in road:
+            errors.append(wrong_kind("directory", target.path))
+            continue
+        mapping = shown[key]
+        if mapping["kind"] not in CONTENT_KINDS:
+            errors.append(wrong_kind(mapping["kind"], target.path))
+            continue
+        if view is not None and not view.reads(mapping):
+            errors.append(classified(ErrorKind.permission_denied, target.path))
+            continue
+        if target.version > mapping["version"]:
+            errors.append(classified(ErrorKind.not_found, target.path, detail=f"no version {target.version}"))
+            continue
+        admitted.append(
+            _Admitted(
+                idx,
+                target,
+                mapping["entry_id"],
+                mapping["version"],
+                mapping["body_version"],
+                mapping["content_hash"],
             )
-        else:
-            candidates = priv_rows_by_path.get(str(target.path), ())
-            matched = next(
-                (row for row in candidates if vid_at(mint, row["entry_id"], target.version) == target.vid),
-                None,
-            )
-            if matched is None:
-                errors.append(classified(ErrorKind.not_found, target.path))
-                continue
-            if view is not None and not view.shows(matched):
-                errors.append(classified(ErrorKind.not_found, target.path))
-                continue
-            if matched["kind"] not in CONTENT_KINDS:
-                errors.append(wrong_kind(matched["kind"], target.path))
-                continue
-            if view is not None and not view.reads(matched):
-                errors.append(classified(ErrorKind.permission_denied, target.path))
-                continue
-            admitted.append(
-                _Admitted(
-                    idx,
-                    target,
-                    matched["entry_id"],
-                    matched["version"],
-                    matched["body_version"],
-                    matched["content_hash"],
-                )
-            )
+        )
     return admitted
-
-
-async def _fetch_all_side_entries(
-    session: AsyncSession,
-    tables: VFSTables,
-    profile: DialectProfile,
-    membership_budget: int,
-    paths: Sequence[Path],
-) -> dict[str, list[RowMapping]]:
-    """Fetch both live and deleted entry rows at *paths* for private ``VersionTarget`` vid matching."""
-    entry = tables.entry
-    cols = (
-        entry.c.entry_id,
-        entry.c.path,
-        entry.c.kind,
-        entry.c.version,
-        entry.c.body_version,
-        entry.c.content_hash,
-        entry.c.owner_id,
-        entry.c.everyone_level,
-        entry.c.deleted_at,
-    )
-    out: dict[str, list[RowMapping]] = {}
-    for chunk in chunked([str(p) for p in paths], membership_budget):
-        stmt = select(*cols).where(membership(entry.c.path, chunk, profile))
-        for row in (await session.execute(stmt)).mappings():
-            out.setdefault(row["path"], []).append(row)
-    return out
 
 
 # ---------------------------------------------------------------------------
@@ -460,46 +376,34 @@ async def _fetch_version_meta(
     membership_budget: int,
     admitted: Sequence[_Admitted],
 ) -> dict[int, RowMapping]:
-    """Fetch body-free version metadata for *admitted* via chunked set-based queries."""
+    """Fetch body-free floor-seek version metadata for *admitted* via bounded set-based queries."""
     v = tables.versions
     cols = _version_meta_columns(tables)
-    exact_items: list[tuple[_Admitted, int]] = []
-    floor_items: list[_Admitted] = []
-    for item in admitted:
-        if isinstance(item.target, PublicVersionTarget):
-            lookup_v = (
-                item.entry_body_version
-                if item.target.version == item.entry_version and item.entry_body_version is not None
-                else item.target.version
-            )
-            exact_items.append((item, lookup_v))
-        else:
-            floor_items.append(item)
+    pairs = list(dict.fromkeys((item.entry_id, item.target.version) for item in admitted))
+    floor_by_pair: dict[tuple[str, int], RowMapping] = {}
 
-    found: dict[int, RowMapping] = {}
-
-    if exact_items:
-        exact_by_pair: dict[tuple[str, int], RowMapping] = {}
-        pairs = list(dict.fromkeys((item.entry_id, lookup_v) for item, lookup_v in exact_items))
-        for stmt in _version_pair_statements(v, cols, profile, parameter_budget, membership_budget, pairs):
-            for row in (await session.execute(stmt)).mappings():
-                exact_by_pair[(row["entry_id"], row["version_number"])] = row
-        for item, lookup_v in exact_items:
-            if (row := exact_by_pair.get((item.entry_id, lookup_v))) is not None:
-                found[item.index] = row
-
-    if floor_items:
-        floor_by_pair: dict[tuple[str, int], RowMapping] = {}
-        pairs = list(dict.fromkeys((item.entry_id, item.target.version) for item in floor_items))
+    if len(pairs) == 1:
+        eid, target_v = pairs[0]
+        stmt = (
+            select(*cols)
+            .where(v.c.entry_id == eid, v.c.version_number <= target_v)
+            .order_by(v.c.version_number.desc())
+            .limit(1)
+        )
+        row = (await session.execute(stmt)).mappings().one_or_none()
+        if row is not None:
+            floor_by_pair[(eid, target_v)] = row
+    else:
         slice_size = max(1, min(membership_budget, (parameter_budget - 2) // 2))
         for chunk in chunked(pairs, slice_size):
             stmt = batch_floor_meta_statement(tables, profile, chunk)
             for row in (await session.execute(stmt)).mappings():
                 floor_by_pair[(row["entry_id"], row["_target_v"])] = row
-        for item in floor_items:
-            if (row := floor_by_pair.get((item.entry_id, item.target.version))) is not None:
-                found[item.index] = row
 
+    found: dict[int, RowMapping] = {}
+    for item in admitted:
+        if (row := floor_by_pair.get((item.entry_id, item.target.version))) is not None:
+            found[item.index] = row
     return found
 
 
@@ -537,7 +441,7 @@ async def _fetch_page_bodies(
                 live_by_eid[row.entry_id] = (row.content, row.data)
         for item in live_items:
             text, data = live_by_eid.get(item.entry_id, (None, None))
-            key = (item.entry_id, int(item.vrow["version_number"]), True)
+            key = (item.entry_id, item.floor_version, True)
             bodies[key] = text if item.vrow["source"] == "text" else data
 
     if hist_items:
@@ -547,24 +451,24 @@ async def _fetch_page_bodies(
         tail_items = [item for item in hist_items if item.vrow["payload_kind"] != "snapshot"]
 
         if snapshot_items:
-            pairs = list(dict.fromkeys((item.entry_id, int(item.vrow["version_number"])) for item in snapshot_items))
+            pairs = list(dict.fromkeys((item.entry_id, item.floor_version) for item in snapshot_items))
             raw_hist: dict[tuple[str, int], tuple[str | bytes | None, bytes | None]] = {}
             cols = (v.c.entry_id, v.c.version_number, hist_content, v.c.data)
             for stmt in _version_pair_statements(v, cols, profile, parameter_budget, membership_budget, pairs):
                 for row in await session.execute(stmt):
                     raw_hist[(row.entry_id, row.version_number)] = (row.content, row.data)
             for item in snapshot_items:
-                num = int(item.vrow["version_number"])
+                num = item.floor_version
                 text, data = raw_hist.get((item.entry_id, num), (None, None))
                 bodies[(item.entry_id, num, False)] = text if item.vrow["source"] == "text" else data
 
         if tail_items:
-            tail_pairs = list(dict.fromkeys((item.entry_id, int(item.vrow["version_number"])) for item in tail_items))
+            tail_pairs = list(dict.fromkeys((item.entry_id, item.floor_version) for item in tail_items))
             chains_by_pair = await _fetch_tail_chains(
                 session, tables, profile, parameter_budget, membership_budget, tail_pairs
             )
             for item in tail_items:
-                num = int(item.vrow["version_number"])
+                num = item.floor_version
                 pair = (item.entry_id, num)
                 if pair in broken_chains or (item.entry_id, num, False) in bodies:
                     continue
@@ -711,22 +615,21 @@ def _reconstruct_tail_chain(
 
 
 def _build_row(
-    target: VersionTarget | PublicVersionTarget,
+    target: VersionReadTarget,
+    floor_version: int,
     vid: Vid,
     vrow: RowMapping,
     *,
     body: str | bytes | None,
-    include_body: bool,
 ) -> EntryRow:
     source: str = vrow["source"]
     body_field = "content" if source == "text" else "data"
-    available = _HISTORICAL_META_FIELDS | ({body_field} if include_body else frozenset())
-    columns = target.columns if isinstance(target, PublicVersionTarget) else None
-    populated = available if columns is None else (ALWAYS_ON_FIELDS | (columns & available))
+    available = _HISTORICAL_META_FIELDS | {body_field}
+    populated = available if target.columns is None else (ALWAYS_ON_FIELDS | (target.columns & available))
     values: dict[str, Any] = {
         "path": target.path,
         "kind": "file",
-        "version": target.version,
+        "version": floor_version,
         "vid": vid,
         "populated": populated,
     }
@@ -744,7 +647,7 @@ def _build_row(
 
 
 def _ordered_answer(
-    targets: Sequence[VersionTarget | PublicVersionTarget],
+    targets: Sequence[VersionReadTarget],
     by_index: dict[int, EntryRow],
     errors: list[ResultError],
 ) -> Rows[EntryRow]:
@@ -753,4 +656,4 @@ def _ordered_answer(
 
 
 def _bad_version(value: object) -> bool:
-    return isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > _INT_CEILING
+    return isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > SQL_INT_MAX

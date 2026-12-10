@@ -1,23 +1,26 @@
-"""Tests for ``SupportsVersions.read_versions`` (private rewind/replay seam and edge cases)."""
+"""Tests for ``DatabaseStorage._read_versions`` and floor-seek ``read(path, version=N)`` edge cases."""
 
 from __future__ import annotations
 
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import event, select, text, update
+from sqlalchemy import delete, event, select, text, update
 from sqlalchemy.dialects import postgresql
 
 from tests.support.database_helpers import _url, writer_engine
+from tests.support.integrity_contract import plant_rewrite
 from tests.support.statements import is_statistics_statement
 from vfs.authority import Authority, Principal
 from vfs.models import Entry, content_digest
+from vfs.models.rows import vid_at
 from vfs.paths import Path
 from vfs.results import ErrorKind, Severity
-from vfs.storage import PublicVersionTarget, ResolvedPair, SupportsVersions, VersionTarget
+from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import version_reads as version_reads_module
 from vfs.storage.backends.database.dialects import profile_for
+from vfs.storage.backends.database.version_reads import VersionReadTarget
 from vfs.storage.slicing import ByteRange
 
 if TYPE_CHECKING:
@@ -30,85 +33,128 @@ BOB = Authority.of(Principal("bob"))
 SYSTEM = Authority.system()
 
 
-async def test_private_read_versions_seam_supports_gaps_tombstones_holding_and_paging(
+async def test_floor_seek_across_gaps_damaged_floor_accepted_rows_and_paging(
     tmp_path: FsPath, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """VersionTarget floor-seeks across move gaps, reads tombstones, honours holding, rejects foreign vids and pages."""
+    """Floor-seek handles move/chmod/delete-restore gaps, never skips damage, resolves CA-3, and pages bodies."""
     storage = DatabaseStorage(url=_url(tmp_path))
-    assert isinstance(storage, SupportsVersions)
     await storage.first_touch()
 
     # Empty batch is a clean no-op.
-    empty = await storage.read_versions(targets=[], authority=ALICE)
+    empty = await storage._read_versions(targets=[], authority=ALICE)
     assert empty.success is True and empty.rows == () and empty.errors == []
 
-    # Write v1 -> move v2 -> write v3 on /a.md; write v1 -> delete on /gone.md; write /b.md for foreign vid.
+    # Write v1 -> move v2 -> chmod v3 -> delete v4 -> restore v5 -> metadata-only overwrite v6.
     assert (await storage.write(entries=[Entry(path=Path("/a.md"), content="alpha-v1")], authority=ALICE)).success
     assert (await storage.move(operations=[ResolvedPair(Path("/a.md"), Path("/a-moved.md"))], authority=ALICE)).success
-    stat_gap = (await storage.stat(path=Path("/a-moved.md"), authority=ALICE)).one()
-    assert stat_gap.version == 2 and stat_gap.vid is not None
-    assert (await storage.write(entries=[Entry(path=Path("/a-moved.md"), content="alpha-v3")], authority=BOB)).success
+    assert (await storage.chmod(path=Path("/a-moved.md"), executable=True, authority=ALICE)).success
+    assert (await storage.delete(path=Path("/a-moved.md"), authority=ALICE)).success
+    assert (await storage.restore(path=Path("/a-moved.md"), authority=ALICE)).success
+    assert (
+        await storage.write(
+            entries=[Entry(path=Path("/a-moved.md"), content="alpha-v1", executable=False)], authority=ALICE
+        )
+    ).success
 
-    assert (await storage.write(entries=[Entry(path=Path("/gone.md"), content="tomb-body")], authority=ALICE)).success
-    stat_gone = (await storage.stat(path=Path("/gone.md"), authority=ALICE)).one()
-    assert stat_gone.vid is not None and stat_gone.content_hash is not None
-    assert (await storage.delete(path=Path("/gone.md"), authority=ALICE)).success
+    v1_read = await storage.read(path=Path("/a-moved.md"), version=1, authority=ALICE)
+    assert v1_read.success is True and v1_read.one().version == 1 and v1_read.one().content == "alpha-v1"
+    v1_vid = v1_read.one().vid
+    assert v1_vid is not None
 
-    assert (await storage.write(entries=[Entry(path=Path("/b.md"), content="beta-v1")], authority=ALICE)).success
-    stat_b = (await storage.stat(path=Path("/b.md"), authority=ALICE)).one()
-    assert stat_b.vid is not None and stat_b.content_hash is not None
+    # Every N in 1..6 resolves to stored v1 with v1's version & vid before AND after an overwrite at v7.
+    for n in range(1, 7):
+        res = await storage.read(path=Path("/a-moved.md"), version=n, authority=ALICE)
+        assert res.success is True
+        assert (res.one().version, res.one().vid, res.one().content) == (1, v1_vid, "alpha-v1")
 
-    # 1. Floor-seek across move gap (v2 resolves to v1's "alpha-v1") and read authorized tombstone.
-    got = await storage.read_versions(
+    assert (await storage.write(entries=[Entry(path=Path("/a-moved.md"), content="alpha-v7")], authority=BOB)).success
+    for n in range(1, 7):
+        res = await storage.read(path=Path("/a-moved.md"), version=n, authority=ALICE)
+        assert res.success is True
+        assert (res.one().version, res.one().vid, res.one().content) == (1, v1_vid, "alpha-v1")
+    v7_read = await storage.read(path=Path("/a-moved.md"), version=7, authority=ALICE)
+    assert v7_read.success is True and v7_read.one().version == 7 and v7_read.one().content == "alpha-v7"
+
+    # Damaged floor row is never skipped to serve an older healthy version.
+    assert (await storage.write(entries=[Entry(path=Path("/dmg.txt"), content="healthy-v1")], authority=ALICE)).success
+    assert (await storage.write(entries=[Entry(path=Path("/dmg.txt"), content="v2-orig")], authority=ALICE)).success
+    assert (await storage.chmod(path=Path("/dmg.txt"), executable=True, authority=ALICE)).success  # v3 gap over v2
+    assert (await storage.write(entries=[Entry(path=Path("/dmg.txt"), content="v4")], authority=ALICE)).success
+    tables = storage._host.tables
+    async with writer_engine(storage._host.engine).begin() as conn:
+        dmg_eid = (
+            await conn.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/dmg.txt"))
+        ).scalar_one()
+        await conn.execute(
+            update(tables.versions)
+            .where(tables.versions.c.entry_id == dmg_eid, tables.versions.c.version_number == 2)
+            .values(content="TAMPERED")
+        )
+    strict_gap = await storage.read(path=Path("/dmg.txt"), version=3, authority=ALICE)
+    assert strict_gap.success is False and strict_gap.rows == ()
+    assert strict_gap.errors[0].kind == ErrorKind.integrity and strict_gap.errors[0].data is not None
+    assert strict_gap.errors[0].data["reason"] == "mismatch" and strict_gap.errors[0].data["version"] == 2
+    assert strict_gap.errors[0].data["vid"] == str(vid_at(storage._host.mint, dmg_eid, 2))
+
+    # Mixed batch with distinct gap versions (N=2 and N=3) resolving to the same damaged floor row (V=2).
+    mixed_gap = await storage._read_versions(
         targets=[
-            VersionTarget(Path("/a-moved.md"), 2, stat_gap.vid),
-            VersionTarget(Path("/gone.md"), 1, stat_gone.vid),
+            VersionReadTarget(Path("/dmg.txt"), 2, verify=True),
+            VersionReadTarget(Path("/dmg.txt"), 3, verify=False),
         ],
         authority=ALICE,
     )
-    assert got.success is True
-    assert [(r.path, r.version, r.vid, r.content) for r in got.rows] == [
-        (Path("/a-moved.md"), 2, stat_gap.vid, "alpha-v1"),
-        (Path("/gone.md"), 1, stat_gone.vid, "tomb-body"),
-    ]
+    assert len(mixed_gap.rows) == 1
+    assert (mixed_gap.rows[0].version, mixed_gap.rows[0].content) == (2, "TAMPERED")
+    assert sorted(e.severity for e in mixed_gap.errors) == [Severity.error, Severity.warning]
+    assert all(e.data is not None and e.data["version"] == 2 for e in mixed_gap.errors)
 
-    # 2. When holding matches content_hash, skip body fetch and return metadata-only row without content/data.
-    stmts: list[str] = []
+    # CA-3: accept_body after chmod names archived v1 on the warning, and both v1 and gap v2 salvage v1.
+    for path_str, clear_bv in (("/ca3_ok.txt", False), ("/ca3_null.txt", True)):
+        p = Path(path_str)
+        assert (await storage.write(entries=[Entry(path=p, content="orig")], authority=ALICE)).success
+        assert (await storage.chmod(path=p, executable=True, authority=ALICE)).success
+        await plant_rewrite(storage, path_str, "corrupted")
+        async with storage._host.session_factory() as s:
+            eid = (await s.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == path_str))).scalar_one()
+        if clear_bv:
+            async with writer_engine(storage._host.engine).begin() as conn:
+                await conn.execute(update(tables.entry).where(tables.entry.c.entry_id == eid).values(body_version=None))
+        acc = await storage.accept_body(path=p, authority=SYSTEM)
+        assert acc.success is True and acc.one().version == 3
+        assert len(acc.errors) == 1 and acc.errors[0].data is not None
+        assert acc.errors[0].data["version"] == 1
+        assert acc.errors[0].data["vid"] == str(vid_at(storage._host.mint, eid, 1))
+        for query_v in (1, 2):
+            strict_acc = await storage.read(path=p, version=query_v, authority=ALICE)
+            assert strict_acc.success is False and strict_acc.errors[0].kind == ErrorKind.integrity
+            salv_acc = await storage.read(path=p, version=query_v, verify=False, authority=ALICE)
+            assert salv_acc.success is True
+            assert (salv_acc.one().version, salv_acc.one().content) == (1, "corrupted")
+            assert salv_acc.errors[0].severity == Severity.warning and salv_acc.errors[0].data is not None
+            assert salv_acc.errors[0].data["version"] == 1
 
-    def spy(conn: Any, cursor: Any, statement: str, *rest: Any) -> None:
-        if not is_statistics_statement(statement):
-            stmts.append(statement)
+    # Out-of-band deleted v1 row yields not_found("no version N").
+    assert (await storage.write(entries=[Entry(path=Path("/nov1.txt"), content="gone")], authority=ALICE)).success
+    async with writer_engine(storage._host.engine).begin() as conn:
+        nov1_eid = (
+            await conn.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/nov1.txt"))
+        ).scalar_one()
+        await conn.execute(delete(tables.versions).where(tables.versions.c.entry_id == nov1_eid))
+    no_row = await storage.read(path=Path("/nov1.txt"), version=1, authority=ALICE)
+    assert no_row.success is False and no_row.errors[0].kind == ErrorKind.not_found
+    assert "no version 1" in no_row.errors[0].message
 
-    event.listen(storage._host.engine.sync_engine, "before_cursor_execute", spy)
-    held = await storage.read_versions(
-        targets=[VersionTarget(Path("/b.md"), 1, stat_b.vid, holding=stat_b.content_hash)],
-        authority=ALICE,
-    )
-    event.remove(storage._host.engine.sync_engine, "before_cursor_execute", spy)
-    assert held.success is True
-    row_held = held.one()
-    assert row_held.path == Path("/b.md") and row_held.content_hash == stat_b.content_hash
-    assert "content" not in row_held.populated and "data" not in row_held.populated
-    assert not any("vfs_content" in s or "vfs_blobs" in s for s in stmts)
-
-    # 3. Foreign vid at a valid path refuses not_found.
-    foreign = await storage.read_versions(
-        targets=[VersionTarget(Path("/b.md"), 1, stat_gone.vid)],
-        authority=ALICE,
-    )
-    assert foreign.success is False and foreign.rows == () and foreign.errors[0].kind == ErrorKind.not_found
-
-    # 4. Private batch paging respects BLOB_PAGE_BYTES (multiple body pages, serving >= 1 per page).
+    # Batch paging respects BLOB_PAGE_BYTES (multiple body pages, serving >= 1 per page).
     paths = [Path(f"/p{i}.txt") for i in range(4)]
     assert (
         await storage.write(
             entries=[Entry(path=p, content=f"payload-{i}-1234567890") for i, p in enumerate(paths)], authority=ALICE
         )
     ).success
-    stats = {r.path: r for r in (await storage.stat(paths=paths, authority=ALICE)).rows}
     monkeypatch.setattr(version_reads_module, "BLOB_PAGE_BYTES", 15)
-    paged = await storage.read_versions(
-        targets=[VersionTarget(p, 1, vid) for p in paths if (vid := stats[p].vid) is not None],
+    paged = await storage._read_versions(
+        targets=[VersionReadTarget(p, 1) for p in paths],
         authority=ALICE,
     )
     assert paged.success is True
@@ -116,15 +162,13 @@ async def test_private_read_versions_seam_supports_gaps_tombstones_holding_and_p
     await storage.close()
 
 
-async def test_read_version_handles_diff_row_and_live_hash_disagreement(tmp_path: FsPath) -> None:
-    """payload_kind='diff' yields integrity(chain) publicly and not_found privately; live hash mismatch faults."""
+async def test_read_version_handles_diff_row_live_disagreement_and_null_body_version(tmp_path: FsPath) -> None:
+    """payload_kind='diff' yields integrity(chain); live hash disagreement and NULL body_version fault accurately."""
     storage = DatabaseStorage(url=_url(tmp_path))
     await storage.first_touch()
 
     assert (await storage.write(entries=[Entry(path=Path("/c.txt"), content="v1")], authority=ALICE)).success
     assert (await storage.write(entries=[Entry(path=Path("/c.txt"), content="v2")], authority=BOB)).success
-    stat_v1_vid = (await storage.versions(path=Path("/c.txt"), authority=ALICE)).rows[-1].vid
-    assert stat_v1_vid is not None
 
     tables = storage._host.tables
     async with writer_engine(storage._host.engine).begin() as conn:
@@ -139,24 +183,52 @@ async def test_read_version_handles_diff_row_and_live_hash_disagreement(tmp_path
     assert pub.errors[0].kind == ErrorKind.integrity and pub.errors[0].data is not None
     assert pub.errors[0].data["reason"] == "chain" and pub.errors[0].retryable is False
 
-    priv = await storage.read_versions(targets=[VersionTarget(Path("/c.txt"), 1, stat_v1_vid)], authority=ALICE)
-    assert priv.success is False and priv.rows == ()
-    assert priv.errors[0].kind == ErrorKind.not_found and "not stored whole" in priv.errors[0].message
-
-    # Live entry content_hash disagrees with live version row content_hash -> integrity mismatch.
+    # Post-chmod live head where entry.content_hash disagrees with vrow.content_hash:
+    # both matching live body and tampered live body emit ONE warning carrying floor version V=1.
     assert (await storage.write(entries=[Entry(path=Path("/h.txt"), content="ok")], authority=ALICE)).success
+    assert (await storage.chmod(path=Path("/h.txt"), executable=True, authority=ALICE)).success  # entry.version == 2
     async with writer_engine(storage._host.engine).begin() as conn:
         eid = (await conn.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/h.txt"))).scalar_one()
         await conn.execute(update(tables.entry).where(tables.entry.c.entry_id == eid).values(content_hash="0" * 64))
-    disagree = await storage.read(path=Path("/h.txt"), version=1, authority=ALICE)
+    disagree = await storage.read(path=Path("/h.txt"), version=2, authority=ALICE)
     assert disagree.success is False and disagree.rows == ()
     assert disagree.errors[0].kind == ErrorKind.integrity and disagree.errors[0].data is not None
-    assert disagree.errors[0].data["reason"] == "mismatch"
+    assert disagree.errors[0].data["reason"] == "mismatch" and disagree.errors[0].data["version"] == 1
 
-    # Public metadata projection keeps path/kind/version/vid and intersects requested historical fields.
+    salv_match = await storage.read(path=Path("/h.txt"), version=2, verify=False, authority=ALICE)
+    assert salv_match.success is True and (salv_match.one().version, salv_match.one().content) == (1, "ok")
+    assert len(salv_match.errors) == 1 and salv_match.errors[0].data is not None
+    assert salv_match.errors[0].data["version"] == 1 and salv_match.errors[0].data["vid"] == str(
+        vid_at(storage._host.mint, eid, 1)
+    )
+
+    # Now tamper the live body too: still ONE warning carrying V=1 (never duplicated on gap N=2).
+    await plant_rewrite(storage, "/h.txt", "tampered")
+    salv_both = await storage.read(path=Path("/h.txt"), version=2, verify=False, authority=ALICE)
+    assert salv_both.success is True and (salv_both.one().version, salv_both.one().content) == (1, "tampered")
+    assert len(salv_both.errors) == 1 and salv_both.errors[0].data is not None
+    assert salv_both.errors[0].data["version"] == 1
+
+    # Damaged entry.body_version = NULL with payload_kind='live' refuses integrity:missing on both verify modes.
+    assert (await storage.write(entries=[Entry(path=Path("/nbv.txt"), content="ok")], authority=ALICE)).success
+    assert (await storage.chmod(path=Path("/nbv.txt"), executable=True, authority=ALICE)).success
+    async with writer_engine(storage._host.engine).begin() as conn:
+        nbv_eid = (
+            await conn.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/nbv.txt"))
+        ).scalar_one()
+        await conn.execute(update(tables.entry).where(tables.entry.c.entry_id == nbv_eid).values(body_version=None))
+    for qv in (1, 2):
+        for ver_flag in (True, False):
+            r = await storage.read(path=Path("/nbv.txt"), version=qv, verify=ver_flag, authority=ALICE)
+            assert r.success is False and r.rows == ()
+            assert r.errors[0].kind == ErrorKind.integrity and r.errors[0].data is not None
+            assert r.errors[0].data["reason"] == "missing" and r.errors[0].data["version"] == 1
+            assert r.errors[0].data["vid"] == str(vid_at(storage._host.mint, nbv_eid, 1))
+
+    # Metadata projection keeps path/kind/version/vid and intersects requested historical fields.
     assert (await storage.write(entries=[Entry(path=Path("/proj.txt"), content="hello")], authority=ALICE)).success
-    proj = await storage.read_versions(
-        targets=[PublicVersionTarget(Path("/proj.txt"), 1, frozenset({"size_bytes"}))],
+    proj = await storage._read_versions(
+        targets=[VersionReadTarget(Path("/proj.txt"), 1, frozenset({"size_bytes"}))],
         authority=ALICE,
     )
     assert proj.success is True
@@ -166,10 +238,10 @@ async def test_read_version_handles_diff_row_and_live_hash_disagreement(tmp_path
     await storage.close()
 
 
-async def test_read_versions_covers_direct_validation_road_private_rights_waves_and_non_tuple_in(
+async def test_read_versions_covers_direct_validation_road_and_non_tuple_in(
     tmp_path: FsPath, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Exercise direct invalid versions, road dirs, private rights/kind checks, duplicate waves and or_ fallback."""
+    """Exercise direct invalid versions, road dirs, trash refusal, and or_ fallback on historical snapshot bodies."""
     storage = DatabaseStorage(url=_url(tmp_path))
     await storage.first_touch()
     assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
@@ -180,43 +252,13 @@ async def test_read_versions_covers_direct_validation_road_private_rights_waves_
     assert (await storage.write(entries=[Entry(path=Path("/road/sub/f.txt"), content="v3")], authority=SYSTEM)).success
     assert (await storage.grant(path=Path("/road/sub"), principal="bob", level="read", authority=SYSTEM)).success
 
-    bad = await storage.read_versions(
-        targets=[PublicVersionTarget(Path("/road/sub/f.txt"), 0), PublicVersionTarget(Path("/road"), 1)],
+    bad = await storage._read_versions(
+        targets=[VersionReadTarget(Path("/road/sub/f.txt"), 0), VersionReadTarget(Path("/road"), 1)],
         authority=BOB,
     )
     assert [e.kind for e in bad.errors] == [ErrorKind.invalid, ErrorKind.wrong_kind]
 
-    dir_stat = (await storage.stat(path=Path("/road/sub"), authority=SYSTEM)).one()
-    assert dir_stat.vid is not None and dir_stat.version is not None
-    assert (await storage.write(entries=[Entry(path=Path("/secret.txt"), content="s1")], authority=SYSTEM)).success
-    sec_vid = (await storage.stat(path=Path("/secret.txt"), authority=SYSTEM)).one().vid
-    assert sec_vid is not None
-    assert (await storage.mkdir(path=Path("/secret_dir"), authority=SYSTEM)).success
-    sec_dir_stat = (await storage.stat(path=Path("/secret_dir"), authority=SYSTEM)).one()
-    assert sec_dir_stat.vid is not None and sec_dir_stat.version is not None
-    assert (await storage.mkdir(path=Path("/listonly"), authority=SYSTEM)).success
-    assert (await storage.write(entries=[Entry(path=Path("/listonly/g.txt"), content="g1")], authority=SYSTEM)).success
-    lo_vid = (await storage.stat(path=Path("/listonly/g.txt"), authority=SYSTEM)).one().vid
-    assert lo_vid is not None
-    assert (await storage.grant(path=Path("/listonly"), principal="bob", level="list", authority=SYSTEM)).success
-
-    priv_refused = await storage.read_versions(
-        targets=[
-            VersionTarget(Path("/road/sub"), dir_stat.version, dir_stat.vid),
-            VersionTarget(Path("/secret_dir"), sec_dir_stat.version, sec_dir_stat.vid),
-            VersionTarget(Path("/secret.txt"), 1, sec_vid),
-            VersionTarget(Path("/listonly/g.txt"), 1, lo_vid),
-        ],
-        authority=BOB,
-    )
-    assert [e.kind for e in priv_refused.errors] == [
-        ErrorKind.wrong_kind,
-        ErrorKind.not_found,
-        ErrorKind.not_found,
-        ErrorKind.permission_denied,
-    ]
-
-    # Direct DatabaseStorage.read rejects invalid version combinations (M1).
+    # Direct DatabaseStorage.read rejects invalid version combinations.
     for invalid_call in (
         await storage.read(paths=[Path("/road/sub/f.txt")], version=1, authority=BOB),
         await storage.read(path=Path("/road/sub/f.txt"), range=ByteRange(0, 1), version=1, authority=BOB),
@@ -224,14 +266,12 @@ async def test_read_versions_covers_direct_validation_road_private_rights_waves_
     ):
         assert invalid_call.success is False and invalid_call.errors[0].kind == ErrorKind.invalid
 
-    hist = await storage.versions(path=Path("/road/sub/f.txt"), authority=BOB)
-    v2_vid, v1_vid = hist.rows[1].vid, hist.rows[2].vid
-    assert v1_vid is not None and v2_vid is not None
+    # Non-tuple_in fallback in pair_select_statements via historical snapshot fetch.
     monkeypatch.setattr(storage._host, "_profile", replace(storage._host.profile, tuple_in=False))
-    both = await storage.read_versions(
+    both = await storage._read_versions(
         targets=[
-            PublicVersionTarget(Path("/road/sub/f.txt"), 1),
-            VersionTarget(Path("/road/sub/f.txt"), 2, v2_vid),
+            VersionReadTarget(Path("/road/sub/f.txt"), 1),
+            VersionReadTarget(Path("/road/sub/f.txt"), 2),
         ],
         authority=BOB,
     )
@@ -247,12 +287,10 @@ async def test_read_version_non_utf8_text_and_missing_or_unhashed_bodies(tmp_pat
 
     assert (await storage.write(entries=[Entry(path=Path("/u.txt"), content="café-v1")], authority=ALICE)).success
     assert (await storage.write(entries=[Entry(path=Path("/u.txt"), content="café-v2")], authority=ALICE)).success
-    # Healthy multi-byte UTF-8 text round-trips cleanly.
     ok_v1 = await storage.read(path=Path("/u.txt"), version=1, authority=ALICE)
     ok_v2 = await storage.read(path=Path("/u.txt"), version=2, authority=ALICE)
     assert ok_v1.one().content == "café-v1" and ok_v2.one().content == "café-v2"
 
-    # Corrupt historical v1 content to non-UTF-8 bytes -> non-retryable integrity mismatch without leaking bytes.
     bad_bytes = b"secret_caf\xff"
     async with writer_engine(storage._host.engine).begin() as conn:
         await conn.execute(
@@ -265,7 +303,6 @@ async def test_read_version_non_utf8_text_and_missing_or_unhashed_bodies(tmp_pat
     assert mismatch.errors[0].data is not None and mismatch.errors[0].data["reason"] == "mismatch"
     assert "secret_caf" not in mismatch.errors[0].message
 
-    # Restamp v1 hash to match the invalid UTF-8 -> non-retryable unavailable ("not UTF-8"), never leaking bytes.
     async with writer_engine(storage._host.engine).begin() as conn:
         await conn.execute(
             text("UPDATE vfs_versions SET content_hash = :h WHERE version_number = 1"),
@@ -276,7 +313,6 @@ async def test_read_version_non_utf8_text_and_missing_or_unhashed_bodies(tmp_pat
     assert undecodable.errors[0].kind == ErrorKind.unavailable and undecodable.errors[0].retryable is False
     assert "not UTF-8" in undecodable.errors[0].message and "secret_caf" not in undecodable.errors[0].message
 
-    # Corrupt live vfs_content.content to non-UTF-8 bytes -> non-retryable integrity mismatch without leaking bytes.
     async with writer_engine(storage._host.engine).begin() as conn:
         await conn.execute(text("UPDATE vfs_content SET content = :raw"), {"raw": bad_bytes})
     live_bad = await storage.read(path=Path("/u.txt"), version=2, authority=ALICE)
@@ -285,16 +321,25 @@ async def test_read_version_non_utf8_text_and_missing_or_unhashed_bodies(tmp_pat
     assert live_bad.errors[0].data is not None and live_bad.errors[0].data["reason"] == "mismatch"
     assert "secret_caf" not in live_bad.errors[0].message
 
-    # Live entry content_hash = NULL -> integrity(reason="unhashed") matching unversioned read (L1).
+    # Live entry content_hash = NULL -> integrity(reason="unhashed") with zero live body selects.
     assert (await storage.write(entries=[Entry(path=Path("/unh.txt"), content="ok")], authority=ALICE)).success
     tables = storage._host.tables
     async with writer_engine(storage._host.engine).begin() as conn:
         await conn.execute(update(tables.entry).where(tables.entry.c.path == "/unh.txt").values(content_hash=None))
+    stmts: list[str] = []
+
+    def spy_body(conn: Any, cursor: Any, statement: str, *rest: Any) -> None:
+        if not is_statistics_statement(statement):
+            stmts.append(statement)
+
+    event.listen(storage._host.engine.sync_engine, "before_cursor_execute", spy_body)
     unhashed = await storage.read(path=Path("/unh.txt"), version=1, authority=ALICE)
+    event.remove(storage._host.engine.sync_engine, "before_cursor_execute", spy_body)
     assert unhashed.success is False and unhashed.rows == ()
     assert unhashed.errors[0].kind == ErrorKind.integrity and unhashed.errors[0].retryable is False
     assert unhashed.errors[0].data is not None and unhashed.errors[0].data["reason"] == "unhashed"
     assert unhashed.errors[0].data["expected_hash"] is None and unhashed.errors[0].data["actual_hash"] is None
+    assert not any("vfs_content" in s or "vfs_blobs" in s for s in stmts)
 
     # Missing historical body (payload_kind='snapshot', content=NULL) -> integrity(reason="missing").
     assert (await storage.write(entries=[Entry(path=Path("/miss.txt"), content="m1")], authority=ALICE)).success
@@ -335,7 +380,6 @@ async def test_read_versions_duplicate_path_faults_and_multi_page_confirmation(
     await storage.first_touch()
     tables = storage._host.tables
 
-    # 3 versions of /dup.txt: v1 and v2 broken chain, v3 healthy.
     for i in range(1, 4):
         assert (await storage.write(entries=[Entry(path=Path("/dup.txt"), content=f"d{i}")], authority=ALICE)).success
     async with writer_engine(storage._host.engine).begin() as conn:
@@ -348,30 +392,27 @@ async def test_read_versions_duplicate_path_faults_and_multi_page_confirmation(
             .values(payload_kind="diff", content=None, version_diff="diff")
         )
 
-    # Healthy v3 survives alongside broken v1 at the same path.
-    mixed = await storage.read_versions(
-        targets=[PublicVersionTarget(Path("/dup.txt"), 1), PublicVersionTarget(Path("/dup.txt"), 3)],
+    mixed = await storage._read_versions(
+        targets=[VersionReadTarget(Path("/dup.txt"), 1), VersionReadTarget(Path("/dup.txt"), 3)],
         authority=ALICE,
     )
     assert [(r.version, r.content) for r in mixed.rows] == [(3, "d3")]
     assert len(mixed.errors) == 1 and mixed.errors[0].data is not None
     assert mixed.errors[0].data["reason"] == "chain" and mixed.errors[0].data["version"] == 1
 
-    # Two chain faults at the same path both surface (no bare-path collapse).
-    two_chains = await storage.read_versions(
-        targets=[PublicVersionTarget(Path("/dup.txt"), 1), PublicVersionTarget(Path("/dup.txt"), 2)],
+    two_chains = await storage._read_versions(
+        targets=[VersionReadTarget(Path("/dup.txt"), 1), VersionReadTarget(Path("/dup.txt"), 2)],
         authority=ALICE,
     )
     assert two_chains.rows == () and len(two_chains.errors) == 2
     assert {e.data["version"] for e in two_chains.errors if e.data is not None} == {1, 2}
 
-    # Chain fault on v1 + body mismatch on live v3 at the same path both surface (no overwrite).
     async with writer_engine(storage._host.engine).begin() as conn:
         await conn.execute(
             update(tables.content).where(tables.content.c.entry_id == dup_eid).values(content="tampered")
         )
-    both_faults = await storage.read_versions(
-        targets=[PublicVersionTarget(Path("/dup.txt"), 1), PublicVersionTarget(Path("/dup.txt"), 3)],
+    both_faults = await storage._read_versions(
+        targets=[VersionReadTarget(Path("/dup.txt"), 1), VersionReadTarget(Path("/dup.txt"), 3)],
         authority=ALICE,
     )
     assert both_faults.rows == () and len(both_faults.errors) == 2
@@ -380,7 +421,6 @@ async def test_read_versions_duplicate_path_faults_and_multi_page_confirmation(
         (3, "mismatch"),
     }
 
-    # 7 corrupted historical versions of /many.txt confirm in 2 attempts without exhausting with_retry.
     for i in range(1, 9):
         assert (await storage.write(entries=[Entry(path=Path("/many.txt"), content=f"m{i}")], authority=ALICE)).success
     async with writer_engine(storage._host.engine).begin() as conn:
@@ -392,15 +432,14 @@ async def test_read_versions_duplicate_path_faults_and_multi_page_confirmation(
             .where(tables.versions.c.entry_id == many_eid, tables.versions.c.version_number <= 7)
             .values(content="corrupted")
         )
-    many_res = await storage.read_versions(
-        targets=[PublicVersionTarget(Path("/many.txt"), i) for i in range(1, 9)],
+    many_res = await storage._read_versions(
+        targets=[VersionReadTarget(Path("/many.txt"), i) for i in range(1, 9)],
         authority=ALICE,
     )
     assert [(r.version, r.content) for r in many_res.rows] == [(8, "m8")]
     assert len(many_res.errors) == 7
     assert all(e.kind == ErrorKind.integrity and e.retryable is False for e in many_res.errors)
 
-    # 7 corrupted distinct files + 1 healthy file across 8 BLOB_PAGE_BYTES pages confirm in 2 attempts.
     for i in range(8):
         assert (
             await storage.write(entries=[Entry(path=Path(f"/pg{i}.txt"), content=f"body-{i}")], authority=ALICE)
@@ -418,8 +457,8 @@ async def test_read_versions_duplicate_path_faults_and_multi_page_confirmation(
             update(tables.content).where(tables.content.c.entry_id.in_(bad_eids)).values(content="corrupted")
         )
     monkeypatch.setattr(version_reads_module, "BLOB_PAGE_BYTES", 1)
-    paged_res = await storage.read_versions(
-        targets=[PublicVersionTarget(Path(f"/pg{i}.txt"), 1) for i in range(8)],
+    paged_res = await storage._read_versions(
+        targets=[VersionReadTarget(Path(f"/pg{i}.txt"), 1) for i in range(8)],
         authority=ALICE,
     )
     assert [(r.path, r.content) for r in paged_res.rows] == [(Path("/pg7.txt"), "body-7")]
@@ -429,7 +468,7 @@ async def test_read_versions_duplicate_path_faults_and_multi_page_confirmation(
 
 
 async def test_fetch_version_meta_batches_queries_and_uses_indexed_plans(tmp_path: FsPath) -> None:
-    """Mixed public/private version batches stay O(1) SQL statements, with indexed SQLite and Postgres LATERAL plans."""
+    """Single reads use direct PK seek without CTE; multi-target batches stay O(1) SQL with indexed plans."""
     storage = DatabaseStorage(url=_url(tmp_path))
     await storage.first_touch()
 
@@ -440,15 +479,39 @@ async def test_fetch_version_meta_batches_queries_and_uses_indexed_plans(tmp_pat
     assert (
         await storage.write(entries=[Entry(path=p, content=f"v2-{i}") for i, p in enumerate(paths)], authority=ALICE)
     ).success
-    stats = {r.path: r for r in (await storage.stat(paths=paths, authority=ALICE)).rows}
 
-    targets: list[VersionTarget | PublicVersionTarget] = []
+    # 1. Single-target read uses direct PK seek (no CTE, no SCAN).
+    single_captured: list[tuple[str, Any]] = []
+
+    def spy_single(conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: Any) -> None:
+        if not is_statistics_statement(statement):
+            single_captured.append((statement, parameters))
+
+    event.listen(storage._host.engine.sync_engine, "before_cursor_execute", spy_single)
+    single_res = await storage.read(path=paths[0], version=1, authority=ALICE)
+    event.remove(storage._host.engine.sync_engine, "before_cursor_execute", spy_single)
+    assert single_res.success is True and single_res.one().content == "v1-0"
+    single_meta = next(
+        (sql, params) for sql, params in single_captured if "ORDER BY vfs_versions.version_number DESC" in sql
+    )
+    assert "MATERIALIZED" not in single_meta[0] and "WITH" not in single_meta[0]
+    async with storage._host.engine.connect() as conn:
+        raw = await conn.get_raw_connection()
+        assert raw.driver_connection is not None
+        single_plan = "\n".join(
+            str(r)
+            for r in await raw.driver_connection.execute_fetchall(
+                f"EXPLAIN QUERY PLAN {single_meta[0]}", single_meta[1]
+            )
+        )
+    assert "SEARCH vfs_versions USING INDEX" in single_plan
+    assert "SCAN vfs_versions" not in single_plan
+
+    # 2. Multi-target batch: 1 batch floor-seek + 1 historical body fetch = 2 vfs_versions statements for 60 targets.
+    targets: list[VersionReadTarget] = []
     for p in paths:
-        vid = stats[p].vid
-        assert vid is not None
-        targets.append(PublicVersionTarget(p, 2))
-        targets.append(PublicVersionTarget(p, 1))
-        targets.append(VersionTarget(p, 2, vid))
+        targets.append(VersionReadTarget(p, 2))
+        targets.append(VersionReadTarget(p, 1))
 
     captured: list[tuple[str, Any]] = []
 
@@ -457,15 +520,13 @@ async def test_fetch_version_meta_batches_queries_and_uses_indexed_plans(tmp_pat
             captured.append((statement, parameters))
 
     event.listen(storage._host.engine.sync_engine, "before_cursor_execute", spy)
-    res = await storage.read_versions(targets=targets, authority=ALICE)
+    res = await storage._read_versions(targets=targets, authority=ALICE)
     event.remove(storage._host.engine.sync_engine, "before_cursor_execute", spy)
-    assert res.success is True and len(res.rows) == 90
+    assert res.success is True and len(res.rows) == 60
 
     version_meta_stmts = [sql for sql, _ in captured if "FROM vfs_versions" in sql or "JOIN vfs_versions" in sql]
-    # 1 PK pair fetch (live-head + exact public folded) + 1 private floor-seek + 1 historical body fetch = 3 statements.
-    assert len(version_meta_stmts) <= 3
+    assert len(version_meta_stmts) <= 2
 
-    # Pin SQLite EXPLAIN QUERY PLAN for batch_floor_meta_statement: materialized req + covering index seek.
     floor_entry = next((sql, params) for sql, params in captured if "MATERIALIZED" in sql and "v_seek" in sql)
     async with storage._host.engine.connect() as conn:
         raw = await conn.get_raw_connection()
@@ -541,13 +602,11 @@ async def test_read_version_salvage_serves_damaged_snapshot_and_live_head_with_w
             .values(payload_kind="diff", content=None, version_diff="diff")
         )
 
-    # 1. Historical mismatched invalid UTF-8 -> U+FFFD text + integrity warning.
     s1 = await storage.read(path=Path("/s.txt"), version=1, verify=False, authority=ALICE)
     assert s1.success is True and s1.one().content == "hist_caf\ufffd"
     assert (s1.errors[0].kind, s1.errors[0].severity) == (ErrorKind.integrity, Severity.warning)
     assert s1.errors[0].data is not None and s1.errors[0].data["reason"] == "mismatch"
 
-    # 2. Historical restamped invalid UTF-8 -> U+FFFD text + unavailable warning.
     s2 = await storage.read(path=Path("/s.txt"), version=2, verify=False, authority=ALICE)
     assert s2.success is True and s2.one().content == "hist_caf\ufffd"
     assert (s2.errors[0].kind, s2.errors[0].severity, s2.errors[0].retryable) == (
@@ -556,23 +615,19 @@ async def test_read_version_salvage_serves_damaged_snapshot_and_live_head_with_w
         False,
     )
 
-    # 3. Healthy live head with verify=False -> zero warnings.
     s3 = await storage.read(path=Path("/s.txt"), version=3, verify=False, authority=ALICE)
     assert s3.success is True and s3.one().content == "v3" and s3.errors == []
 
-    # 4. Live head unhashed -> salvaged body + unhashed warning.
     unh = await storage.read(path=Path("/unh.txt"), version=1, verify=False, authority=ALICE)
     assert unh.success is True and unh.one().content == "u1"
     assert (unh.errors[0].kind, unh.errors[0].severity) == (ErrorKind.integrity, Severity.warning)
     assert unh.errors[0].data is not None and unh.errors[0].data["reason"] == "unhashed"
 
-    # 5. Live head hash disagreement -> salvaged body + mismatch warning, and missing body still refuses.
     dis = await storage.read(path=Path("/dis.txt"), version=1, verify=False, authority=ALICE)
     assert dis.success is True and dis.one().content == "d1"
     assert (dis.errors[0].kind, dis.errors[0].severity) == (ErrorKind.integrity, Severity.warning)
     assert dis.errors[0].data is not None and dis.errors[0].data["reason"] == "mismatch"
 
-    # Live head disagreement where live body matches entry_hash -> salvages with actual_hash == entry_hash.
     assert (await storage.write(entries=[Entry(path=Path("/dis2.txt"), content="orig")], authority=ALICE)).success
     evil_hash = content_digest("evil")
     async with writer_engine(storage._host.engine).begin() as conn:
@@ -589,7 +644,6 @@ async def test_read_version_salvage_serves_damaged_snapshot_and_live_head_with_w
     assert dis2.success is True and dis2.one().content == "evil" and len(dis2.errors) == 1
     assert dis2.errors[0].data is not None and dis2.errors[0].data["actual_hash"] == evil_hash
 
-    # Live head disagreement with missing live body -> still refused as missing (Severity.error, no row).
     async with writer_engine(storage._host.engine).begin() as conn:
         await conn.execute(
             text("DELETE FROM vfs_content WHERE entry_id = (SELECT entry_id FROM vfs_entries WHERE path = '/dis.txt')")
@@ -599,42 +653,17 @@ async def test_read_version_salvage_serves_damaged_snapshot_and_live_head_with_w
     assert (dis_miss.errors[0].kind, dis_miss.errors[0].severity) == (ErrorKind.integrity, Severity.error)
     assert dis_miss.errors[0].data is not None and dis_miss.errors[0].data["reason"] == "missing"
 
-    # H1 pin: VersionTarget(holding=H) on an unhashed live head refuses unhashed (never bypasses via holding),
-    # and strict unhashed live read issues zero live body selects.
-    unh_stat = (await storage.stat(path=Path("/unh.txt"), authority=ALICE)).one()
-    unh_v1 = (await storage.versions(path=Path("/unh.txt"), authority=ALICE)).rows[0]
-    assert unh_stat.vid is not None
-    stmts: list[str] = []
-
-    def spy_body(conn: Any, cursor: Any, statement: str, *rest: Any) -> None:
-        if not is_statistics_statement(statement):
-            stmts.append(statement)
-
-    event.listen(storage._host.engine.sync_engine, "before_cursor_execute", spy_body)
-    held_unh = await storage.read_versions(
-        targets=[VersionTarget(Path("/unh.txt"), 1, unh_stat.vid, holding=unh_v1.content_hash)],
-        authority=ALICE,
-    )
-    event.remove(storage._host.engine.sync_engine, "before_cursor_execute", spy_body)
-    assert held_unh.success is False and held_unh.rows == ()
-    assert (held_unh.errors[0].kind, held_unh.errors[0].severity) == (ErrorKind.integrity, Severity.error)
-    assert held_unh.errors[0].data is not None and held_unh.errors[0].data["reason"] == "unhashed"
-    assert not any("vfs_content" in s or "vfs_blobs" in s for s in stmts)
-
-    # Mixed read_versions batch: strict VersionTarget refuses while salvage PublicVersionTarget serves same v1.
-    s_v1_vid = (await storage.versions(path=Path("/s.txt"), authority=ALICE)).rows[-1].vid
-    assert s_v1_vid is not None
-    mixed_batch = await storage.read_versions(
+    # Mixed _read_versions batch deduplicating to ONE pair (same path + version, strict vs salvage).
+    mixed_batch = await storage._read_versions(
         targets=[
-            VersionTarget(Path("/s.txt"), 1, s_v1_vid),
-            PublicVersionTarget(Path("/s.txt"), 1, verify=False),
+            VersionReadTarget(Path("/s.txt"), 1, verify=True),
+            VersionReadTarget(Path("/s.txt"), 1, verify=False),
         ],
         authority=ALICE,
     )
     assert len(mixed_batch.rows) == 1 and mixed_batch.rows[0].content == "hist_caf\ufffd"
     assert sorted(e.severity for e in mixed_batch.errors) == [Severity.error, Severity.warning]
 
-    # 6. Historical missing body and broken chain remain refused (Severity.error, no row).
     miss = await storage.read(path=Path("/miss.txt"), version=1, verify=False, authority=ALICE)
     assert miss.success is False and miss.rows == ()
     assert (miss.errors[0].kind, miss.errors[0].severity) == (ErrorKind.integrity, Severity.error)
@@ -653,19 +682,16 @@ async def test_tail_chain_statements_and_reconstruct_edges(tmp_path: FsPath) -> 
     await storage.first_touch()
     tables = storage._host.tables
 
-    # Postgres LATERAL compilation for multiple tail pairs.
     pairs = [("01ARZ3NDEKTSV4RRFFQ69G5FAV", 2), ("01ARZ3NDEKTSV4RRFFQ69G5FAW", 5), ("01ARZ3NDEKTSV4RRFFQ69G5FAX", 7)]
     pg_stmts = version_reads_module.batch_tail_chains_statements(tables, profile_for("postgresql"), 100, 100, pairs)
     assert len(pg_stmts) == 1
     pg_sql = str(pg_stmts[0].compile(dialect=postgresql.dialect()))
     assert "JOIN LATERAL" in pg_sql and "_target_v" in pg_sql and "LIMIT" in pg_sql
 
-    # SQLite chunking: tight budget yields single-arm selects; roomy budget yields one UNION ALL.
     sq_tight = version_reads_module.batch_tail_chains_statements(tables, profile_for("sqlite"), 10, 10, pairs)
     sq_roomy = version_reads_module.batch_tail_chains_statements(tables, profile_for("sqlite"), 200, 200, pairs)
     assert len(sq_tight) == 3 and len(sq_roomy) == 1
 
-    # _reconstruct_tail_chain edge cases + Postgres str join (content_bytes=False).
     rec = version_reads_module._reconstruct_tail_chain
     assert rec([], target_vnum=2, target_source="text", content_bytes=False) is None
     assert (
@@ -717,15 +743,13 @@ async def test_tail_chain_statements_and_reconstruct_edges(tmp_path: FsPath) -> 
         == "hello world"
     )
 
-    # Duplicate tail target in one read_versions call reconstructs once and serves both targets.
+    # Duplicate tail target in one _read_versions call reconstructs once and serves both targets.
     p = Path("/dup.txt")
     assert (await storage.write(entries=[Entry(path=p, content="a")], authority=ALICE)).success
     assert (await storage.write(entries=[Entry(path=p, content="b")], append=True, authority=ALICE)).success
     assert (await storage.write(entries=[Entry(path=p, content="c")], append=True, authority=ALICE)).success
-    v2 = (await storage.read(path=p, version=2, authority=ALICE)).one()
-    assert v2.vid is not None
-    dup = await storage.read_versions(
-        targets=[VersionTarget(p, 2, v2.vid), VersionTarget(p, 2, v2.vid)],
+    dup = await storage._read_versions(
+        targets=[VersionReadTarget(p, 2), VersionReadTarget(p, 2)],
         authority=ALICE,
     )
     assert dup.success is True and [r.content for r in dup.rows] == ["ab", "ab"]
