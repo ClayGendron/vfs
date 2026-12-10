@@ -209,9 +209,13 @@ class AsyncSession:
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
+        to: str | None = None,
+        parents: bool = False,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        return await self._fs.restore(path, paths, request_key=request_key, authority=self._authority)
+        return await self._fs.restore(
+            path, paths, to=to, parents=parents, request_key=request_key, authority=self._authority
+        )
 
     async def destroy(self, path: str = "/.vfs/trash") -> Rows[Change]:
         return await self._fs.destroy(path, authority=self._authority)

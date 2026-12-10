@@ -39,7 +39,7 @@ from vfs.ops import (
     TRAVERSE_LIMIT_DEFAULT,
     VERB_RUNGS,
 )
-from vfs.paths import TRASH_ROOT, Path, address_of
+from vfs.paths import TRASH_ROOT, Path, address_of, check_target_path
 from vfs.pattern_matching import PatternError, ScopeChannel, folds
 from vfs.rendering.registry import RendererRegistry
 from vfs.rendering.seam import RenderLimits
@@ -938,12 +938,25 @@ class DatabaseStorage:
         *,
         path: Path | None = None,
         paths: Sequence[Path] | None = None,
+        to: Path | None = None,
+        parents: bool = False,
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
+        if to is not None:
+            if paths is not None or path is None:
+                return refused(
+                    "restore", classified(ErrorKind.invalid, detail="restore to applies to a single path, not paths")
+                )
+            ok, reason = check_target_path(to, verb="write")
+            if not ok:
+                return refused("restore", classified(ErrorKind.invalid, to, detail=reason))
+            if to == ROOT:
+                detail = "restore destination cannot be the root directory"
+                return refused("restore", classified(ErrorKind.invalid, to, detail=detail))
         targets = targets_of(path, paths)
-        call = {"targets": targets, "if_vids": if_vids}
+        call = {"targets": targets, "to": to, "parents": parents, "if_vids": if_vids}
         if isinstance(keyed := await self._keyed("restore", request_key, authority, call, Rows[Change]), Rows):
             return keyed
         checks: WriteGate | None = None
@@ -954,10 +967,17 @@ class DatabaseStorage:
             if isinstance(resolved, ResultError):
                 return [resolved]
             checks = resolved
-            return await checks.anonymous(session, targets)
+            checked = [Path._brand(address_of(str(target)).stored) for target in targets]
+            if to is not None:
+                checked.append(to)
+            return await checks.anonymous(session, checked)
 
         async def permit(
-            session: AsyncSession, target: Path, row: Mapping[Any, Any] | None, verdict: ResultError | None
+            session: AsyncSession,
+            target: Path,
+            dest: Path,
+            row: Mapping[Any, Any] | None,
+            verdict: ResultError | None,
         ) -> ResultError | None:
             """The caller's verdict on one target, worded from the path it sent.
 
@@ -967,7 +987,7 @@ class DatabaseStorage:
             assert checks is not None
             if checks.whole:
                 return None
-            if (trashed := address_of(str(target)).trashed) and (row is None or not checks.view.shows(row)):
+            if address_of(str(target)).trashed and (row is None or not checks.view.shows(row)):
                 return classified(ErrorKind.not_found, target)
             if row is None or not checks.view.shows(row):
                 door = row is not None and row["kind"] == "directory"
@@ -980,9 +1000,14 @@ class DatabaseStorage:
             if refusal is None and row["kind"] == "directory":
                 beneath = await checks.subtrees(session, [Path._brand(row["path"])], checks.needs.primary)
                 refusal = denied(target) if beneath else None
-            if refusal is None and verdict is not None and verdict.path != target and not trashed:
-                # The ladder named an ancestor: it is worded over what the caller may see.
-                return await checks.missing(session, target)
+            if (
+                refusal is None
+                and verdict is not None
+                and verdict.path is not None
+                and str(dest).startswith(str(verdict.path) + "/")
+            ):
+                # The ladder named an ancestor of dest: word it over what the caller may see, even on trash paths.
+                return await checks.missing(session, dest)
             return refusal
 
         return await self._execute_topology(
@@ -994,6 +1019,8 @@ class DatabaseStorage:
                 self._host.parameter_budget,
                 self._host.membership_budget,
                 targets=targets,
+                to=to,
+                parents=parents,
                 authority=authority,
                 gate=gate,
                 permit=permit,

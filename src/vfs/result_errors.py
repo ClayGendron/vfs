@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 TRASHED_KEY: Final = "vfs.trashed"
 DELETED_AT_KEY: Final = "vfs.deleted_at"
 TRASH_ROOT_KEY: Final = "vfs.trash_root"
+TRASH_PATH_KEY: Final = "vfs.trash_path"
 # The data key a failure classified from a database engine's error carries: the engine's own code, never its text.
 ENGINE_ERROR_KEY: Final = "vfs.engine_error"
 
@@ -534,6 +535,16 @@ class ResultError(BaseModel):
                 del data["vfs.target"]
             else:
                 data["vfs.target"] = str(second.with_mount(mount))
+        trash_path = data.get(TRASH_PATH_KEY)
+        if trash_path is not None:
+            trashed = Path(trash_path)
+            if rebase_overflows(mount, trashed):
+                overflow = dict(data.get("vfs.overflow") or {})
+                overflow.setdefault("trash_path", str(self._local(trashed)))
+                data["vfs.overflow"] = overflow
+                del data[TRASH_PATH_KEY]
+            else:
+                data[TRASH_PATH_KEY] = str(trashed.with_mount(mount))
         if data != (self.data or {}):
             updates["data"] = data
         return self.model_copy(update=updates)
@@ -553,10 +564,18 @@ class ResultError(BaseModel):
         if self.source is not None:
             stripped = self.source.without_mount(mount)
             updates["source"] = None if stripped == "/" else stripped
-        data = self.data or {}
+        data = dict(self.data or {})
+        changed = False
         target = data.get("vfs.target")
         if target is not None:
-            updates["data"] = {**data, "vfs.target": str(Path(target).without_mount(mount))}
+            data["vfs.target"] = str(Path(target).without_mount(mount))
+            changed = True
+        trash_path = data.get(TRASH_PATH_KEY)
+        if trash_path is not None:
+            data[TRASH_PATH_KEY] = str(Path(trash_path).without_mount(mount))
+            changed = True
+        if changed:
+            updates["data"] = data
         return self.model_copy(update=updates) if updates else self
 
     def _local(self, path: Path) -> Path:

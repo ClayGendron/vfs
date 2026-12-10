@@ -979,13 +979,14 @@ class StorageContract:
         assert (await storage.read(path=Path("/a.txt"))).rows[0].content == "body"
 
     @needs("write", "mkdir", "delete", "read", "stat")
-    async def test_a_covered_target_rides_with_its_root_and_only_the_root_restores(
+    async def test_a_covered_target_rides_with_its_root_and_restores_selectively(
         self, storage: ConformanceBackend
     ) -> None:
-        # Every observation reports the delete; only the covering root is
-        # a restore handle — covered rows ride back with it.
+        # Deleting /d deletes /d/f.txt alongside it. Restoring /d/f.txt without a live parent
+        # blames /d with the trashed hint; restoring with parents=True or to= brings only /d/f.txt back.
         await storage.mkdir(path=Path("/d"))
         await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="deep")])
+        await storage.write(entries=[Entry(path=Path("/d/sib.txt"), content="sibling")])
         targets = [Path("/d/f.txt"), Path("/d")]
         result = await storage.delete(paths=targets)
         assert result.success is True
@@ -993,10 +994,17 @@ class StorageContract:
         assert (await storage.read(path=Path("/.vfs/trash/d/f.txt"))).rows[0].content == "deep"
         refused = await storage.restore(path=Path("/d/f.txt"))
         assert refused.success is False
-        assert refused.errors[0].kind == ErrorKind.not_found
-        assert (refused.errors[0].data or {}).get("vfs.trash_root") is not None
+        assert refused.errors[0].kind == ErrorKind.not_found and refused.errors[0].path == "/d"
+        assert (refused.errors[0].data or {}).get("vfs.trashed") is True
+        assert (refused.errors[0].data or {}).get("vfs.trash_path") == "/.vfs/trash/d"
+        # Selective restore to another path keeps /d and /d/sib.txt deleted in trash.
+        moved = await storage.restore(path=Path("/d/f.txt"), to=Path("/rescued.txt"))
+        assert moved.success is True
+        assert (await storage.read(path=Path("/rescued.txt"))).rows[0].content == "deep"
+        assert (await storage.stat(path=Path("/d/sib.txt"))).success is False
+        # Restoring /d brings /d and its remaining sibling back.
         assert (await storage.restore(path=Path("/d"))).success is True
-        assert (await storage.read(path=Path("/d/f.txt"))).rows[0].content == "deep"
+        assert (await storage.read(path=Path("/d/sib.txt"))).rows[0].content == "sibling"
 
     @needs("write", "delete", "stat")
     async def test_the_trash_view_is_never_a_write_target(self, storage: ConformanceBackend) -> None:

@@ -600,7 +600,7 @@ def test_reexported_error_objects_keep_their_identity() -> None:
         assert getattr(vfs.results.kinds, name) is defined, name
         assert getattr(vfs.results.envelope, name) is defined, name
         assert getattr(vfs.results, name) is defined, name
-    for name in ("TRASHED_KEY", "DELETED_AT_KEY", "TRASH_ROOT_KEY"):
+    for name in ("TRASHED_KEY", "DELETED_AT_KEY", "TRASH_ROOT_KEY", "TRASH_PATH_KEY"):
         assert getattr(vfs.results.kinds, name) is getattr(vfs.result_errors, name), name
     for name in ("ResultError", "classified"):
         assert getattr(vfs.results.envelope, name) is getattr(vfs.result_errors, name), name

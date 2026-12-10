@@ -16,7 +16,7 @@ from vfs import AsyncVirtualFileSystem
 from vfs import results as results_package
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.results import KIND_CONTRACTS, ErrorKind, Severity, classified, refused, wrong_kind
-from vfs.results.kinds import DELETED_AT_KEY, TRASH_ROOT_KEY, TRASHED_KEY
+from vfs.results.kinds import DELETED_AT_KEY, TRASH_PATH_KEY, TRASH_ROOT_KEY, TRASHED_KEY
 from vfs.storage.backends import InMemoryStorage
 
 SRC = FsPath(__file__).resolve().parents[2] / "src" / "vfs"
@@ -174,7 +174,43 @@ def test_no_constructor_call_passes_a_message() -> None:
 
 def test_the_tombstone_keys_live_with_the_result() -> None:
     """Guards: a tombstone key defined in the database adapter again, or added to the public surface."""
-    assert (TRASHED_KEY, DELETED_AT_KEY, TRASH_ROOT_KEY) == ("vfs.trashed", "vfs.deleted_at", "vfs.trash_root")
-    assert not {"TRASHED_KEY", "DELETED_AT_KEY", "TRASH_ROOT_KEY"} & set(results_package.__all__)
+    assert (TRASHED_KEY, DELETED_AT_KEY, TRASH_ROOT_KEY, TRASH_PATH_KEY) == (
+        "vfs.trashed",
+        "vfs.deleted_at",
+        "vfs.trash_root",
+        "vfs.trash_path",
+    )
+    assert not {"TRASHED_KEY", "DELETED_AT_KEY", "TRASH_ROOT_KEY", "TRASH_PATH_KEY"} & set(results_package.__all__)
     descent = (SRC / "storage" / "backends" / "database" / "descent.py").read_text()
-    assert not re.search(r"^(?:TRASHED_KEY|DELETED_AT_KEY|TRASH_ROOT_KEY)\b[^\n]*=", descent, re.MULTILINE)
+    assert not re.search(
+        r"^(?:TRASHED_KEY|DELETED_AT_KEY|TRASH_ROOT_KEY|TRASH_PATH_KEY)\b[^\n]*=", descent, re.MULTILINE
+    )
+
+
+def test_trash_path_key_rebases_and_records_overflow_once() -> None:
+    """Guards: vfs.trash_path rebases across with_mount/without_mount and records overflow append-once."""
+    err = classified(
+        ErrorKind.not_found,
+        Path("/d"),
+        target=Path("/d/a.txt"),
+        data={TRASHED_KEY: True, DELETED_AT_KEY: "2026-01-01T00:00:00+00:00", TRASH_PATH_KEY: "/.vfs/trash/d"},
+    )
+    mounted = err.with_mount("/m")
+    assert mounted.path == Path("/m/d")
+    assert (mounted.data or {})[TRASH_PATH_KEY] == "/m/.vfs/trash/d"
+    assert mounted.without_mount("/m") == err
+
+    full, rem = divmod(MAX_PATH_LENGTH - len("/.vfs/trash") - 5, 201)
+    long_dir = "".join(["/" + "a" * 200] * full) + ("/" + "b" * (rem - 1) if rem > 1 else "")
+    assert MAX_PATH_LENGTH - 20 <= len(long_dir) + len("/.vfs/trash") <= MAX_PATH_LENGTH
+    near_limit = classified(
+        ErrorKind.not_found,
+        Path(long_dir),
+        data={TRASHED_KEY: True, TRASH_PATH_KEY: "/.vfs/trash" + long_dir},
+    )
+    overflowed = near_limit.with_mount("/mount_overflow_prefix")
+    assert TRASH_PATH_KEY not in (overflowed.data or {})
+    assert (overflowed.data or {})["vfs.overflow"]["trash_path"] == "/.vfs/trash" + long_dir
+    # Re-rebasing does not overwrite the append-once overflow entry.
+    again = overflowed.with_mount("/outer")
+    assert (again.data or {})["vfs.overflow"]["trash_path"] == "/.vfs/trash" + long_dir

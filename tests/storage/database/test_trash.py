@@ -33,14 +33,14 @@ from tests.support.database_helpers import _ReturningSession, _url, begin_as_wri
 from tests.support.statements import is_statistics_statement, recorded
 from tests.support.tokens import lawful_claims, sign, verifier
 from tests.support.vids import vid_in, vids_in
-from vfs import AsyncVirtualFileSystem
+from vfs import AsyncVirtualFileSystem, VirtualFileSystem
 from vfs.authority import Authority, Principal, authority_from_token
 from vfs.models import Change, Edge, Entry
 from vfs.models.rows import build_vfs_tables
-from vfs.paths import Path
+from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.pattern_matching import compile_gates
 from vfs.results import ErrorKind, ResultError, RetentionReport, Rows, Severity, classified
-from vfs.results.kinds import DELETED_AT_KEY, TRASH_ROOT_KEY, TRASHED_KEY
+from vfs.results.kinds import DELETED_AT_KEY, TRASHED_KEY
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import authorized as authorized_module
@@ -365,14 +365,19 @@ class TestRestore:
         assert sorted(str(o.path) for o in listed.rows) == ["/d/a.txt", "/d/sub"]
         await storage.close()
 
-    async def test_only_a_root_restores(self, tmp_path) -> None:
+    async def test_a_member_restores_selectively_when_parent_exists_or_parents_is_set(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_url(tmp_path))
         await _tree(storage)
         assert (await storage.delete(path=Path("/d"))).success is True
         refused = await storage.restore(path=Path("/d/sub/b.txt"))
         data = _hinted(refused)
-        assert refused.errors[0].path == "/d/sub/b.txt" and data[TRASH_ROOT_KEY] == (await _rows(storage))["/d"].id
+        assert refused.errors[0].path == "/d" and data.get("vfs.target") == "/d/sub/b.txt"
+        assert data.get("vfs.trash_path") == "/.vfs/trash/d"
         assert (await _rows(storage))["/d/sub/b.txt"].deleted_at is not None
+        restored = await storage.restore(path=Path("/d/sub/b.txt"), parents=True)
+        assert restored.success is True and [str(r.path) for r in restored.rows] == ["/d/sub/b.txt"]
+        assert (await storage.read(path=Path("/d/sub/b.txt"))).rows[0].content == "beta needle"
+        assert (await storage.stat(path=Path("/d/a.txt"))).success is False
         await storage.close()
 
     async def test_a_root_under_a_tombstoned_parent_is_not_found_at_the_parent(self, tmp_path) -> None:
@@ -1261,8 +1266,8 @@ class TestScale:
         files = [Entry(path=Path(f"/m0/f{i:04d}.txt"), content="x\n") for i in range(100)]
         assert (await fs.write(files, authority=ANN)).success is True
         moved = await counted(lambda: fs.move("/m0", "/m0-moved", authority=system))
-        # A directory's move ends with one seek for a live row left beneath its old path.
-        assert (fresh, first_delete, again, second_delete, restore, made, moved) == (17, 10, 17, 10, 11, 14, 19)
+        # A directory's move ends with one seek for a live row beneath its old path; a file restore skips set updates.
+        assert (fresh, first_delete, again, second_delete, restore, made, moved) == (17, 10, 17, 10, 10, 14, 19)
         await fs.close()
 
     async def test_a_batch_of_targets_deletes_and_restores_in_a_flat_number_of_statements(self, tmp_path) -> None:
@@ -1892,8 +1897,8 @@ class TestRequiredVid:
         keyed = {Path("/k.txt"): tombstone}
         assert (await storage.restore(path=Path("/k.txt"), if_vids=keyed)).success is True
         assert statements.verbs() == without
-        # The live side and the deleted side are read apart: one statement each.
-        assert len(without) == 7
+        # The live side and the deleted side are read apart; a file restore skips the descendant set update.
+        assert len(without) == 6
         assert (await storage.delete(path=Path("/k.txt"))).success
         statements.clear()
         refused = await storage.restore(path=Path("/k.txt"), if_vids=keyed)
@@ -2883,3 +2888,323 @@ class TestRetentionSlices:
         assert len(res.errors) == 2
         assert all(error.severity == Severity.warning for error in res.errors)
         await storage.close()
+
+
+class TestSelectiveRestore:
+    """Selective member restore, ``to=``, ``parents=True``, rights, and missing-folder hints."""
+
+    async def test_selective_file_restore_preserves_identity_history_edges_owner_and_mode(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        fs = AsyncVirtualFileSystem(storage=storage)
+        system = Authority.system()
+        assert (await fs.write(path="/d/script.sh", content="version_one\n", parents=True, authority=ANN)).success
+        assert (await fs.chmod("/d/script.sh", executable=True, authority=ANN)).success is True
+        assert (await fs.write(path="/d/script.sh", content="version_two\n", authority=ANN)).success is True
+        assert (await fs.write(path="/d/other.txt", content="sibling\n", authority=ANN)).success is True
+        assert (await fs.write(path="/target.txt", content="edge target\n", authority=ANN)).success is True
+        assert (
+            await fs.mkedge(source="/d/script.sh", target="/target.txt", edge_type="ref", authority=ANN)
+        ).success is True
+        orig_id = (await _rows(storage))["/d/script.sh"].id
+
+        assert (await fs.delete("/d", authority=system)).success is True
+        # Restore one file to a new path via trash path, leaving /d and /d/other.txt deleted.
+        moved = await fs.restore("/.vfs/trash/d/script.sh", to="/rescued/script.sh", parents=True, authority=system)
+        assert moved.success is True and [str(r.path) for r in moved.rows] == ["/rescued/script.sh"]
+        assert (await _rows(storage))["/rescued/script.sh"].id == orig_id
+        entry = storage._host.tables.entry
+        async with storage._host.session_factory() as session:
+            owner_id = (
+                await session.execute(
+                    select(entry.c.owner_id).where(entry.c.path == "/rescued/script.sh", entry.c.deleted_at.is_(None))
+                )
+            ).scalar_one()
+        assert owner_id == "ann"
+        # Sibling and deleted parent stay in trash.
+        assert (await fs.stat("/d/other.txt", authority=system)).success is False
+        assert (await fs.stat("/.vfs/trash/d/other.txt", authority=system)).success is True
+        # Content, version history, executable bit, owner, and edge all survived.
+        st = (await fs.stat("/rescued/script.sh", authority=system)).rows[0]
+        assert st.executable is True
+        vers = await fs.versions("/rescued/script.sh", authority=system)
+        assert vers.success is True and len(vers.rows) == 2
+        v1 = await fs.read("/rescued/script.sh", version=1, authority=system)
+        assert v1.success is True and v1.rows[0].content == "version_one\n"
+        walk = await fs.traverse("outbound", "/rescued/script.sh", edge_types=("ref",), authority=system)
+        assert walk.success is True and [str(e.target) for e in walk.edges] == ["/target.txt"]
+        # Glob and grep find the moved restored file immediately (segments updated synchronously).
+        assert [str(r.path) for r in (await fs.glob("/rescued/*.sh", authority=system)).rows] == ["/rescued/script.sh"]
+        assert [str(r.path) for r in (await fs.grep("version_two", paths=["/rescued"], authority=system)).rows] == [
+            "/rescued/script.sh"
+        ]
+        await fs.close()
+
+    async def test_selective_file_restore_after_mkdir_and_via_parents(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await _tree(storage)
+        assert (await storage.delete(path=Path("/d"))).success is True
+        # Creating live /d lets /d/a.txt restore in place without parents=True while /d/sub stays deleted.
+        assert (await storage.mkdir(path=Path("/d"))).success is True
+        restored = await storage.restore(path=Path("/d/a.txt"))
+        assert restored.success is True and [str(r.path) for r in restored.rows] == ["/d/a.txt"]
+        assert (await storage.read(path=Path("/d/a.txt"))).rows[0].content == "alpha needle"
+        assert (await storage.stat(path=Path("/d/sub"))).success is False
+        assert (await storage.stat(path=Path("/d/sub/b.txt"))).success is False
+        # Deleted /d remains in trash untouched beside the live /d.
+        assert (await _sides(storage, "/d")) == (1, 1)
+        await storage.close()
+
+    async def test_selective_subdirectory_restore_excludes_earlier_deleted_files(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        files = [
+            Entry(path=Path("/d/top.txt"), content="top"),
+            Entry(path=Path("/d/sub/live_at_delete.txt"), content="with-dir"),
+            Entry(path=Path("/d/sub/earlier.txt"), content="earlier"),
+        ]
+        assert (await storage.write(entries=files, parents=True)).success is True
+        # Delete earlier.txt BEFORE deleting /d so it carries a distinct trash_root_id.
+        assert (await storage.delete(path=Path("/d/sub/earlier.txt"))).success is True
+        assert (await storage.delete(path=Path("/d"))).success is True
+
+        # Restore only /d/sub in place with parents=True.
+        in_place = await storage.restore(path=Path("/d/sub"), parents=True)
+        assert in_place.success is True and [str(r.path) for r in in_place.rows] == ["/d/sub"]
+        assert (await storage.read(path=Path("/d/sub/live_at_delete.txt"))).rows[0].content == "with-dir"
+        assert (await storage.stat(path=Path("/d/sub/earlier.txt"))).success is False
+        assert (await storage.stat(path=Path("/d/top.txt"))).success is False
+
+        # Delete /d again (including /d/sub) and restore /d/sub to /moved_sub.
+        assert (await storage.delete(path=Path("/d"))).success is True
+        moved = await storage.restore(path=Path("/d/sub"), to=Path("/moved_sub"))
+        assert moved.success is True and [str(r.path) for r in moved.rows] == ["/moved_sub"]
+        assert (await storage.read(path=Path("/moved_sub/live_at_delete.txt"))).rows[0].content == "with-dir"
+        assert (await storage.stat(path=Path("/moved_sub/earlier.txt"))).success is False
+        assert [str(r.path) for r in (await storage.glob(patterns=("/moved_sub/**",))).rows] == [
+            "/moved_sub/live_at_delete.txt"
+        ]
+        await storage.close()
+
+    async def test_restore_root_directory_to_another_path_while_original_is_occupied(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await _tree(storage)
+        assert (
+            await storage.set_posture(path=Path("/restricted"), posture="read", authority=Authority.system())
+        ).success
+        assert (await storage.delete(path=Path("/d"))).success is True
+        # Occupy /d with a new live file so in-place restore would collide, then restore deleted /d to /restricted/d2.
+        assert (await storage.write(entries=[Entry(path=Path("/d"), content="occupant")])).success is True
+        moved = await storage.restore(
+            path=Path("/.vfs/trash/d"), to=Path("/restricted/d2"), parents=True, authority=Authority.system()
+        )
+        assert moved.success is True and [str(r.path) for r in moved.rows] == ["/restricted/d2"]
+        assert (await storage.read(path=Path("/d"))).rows[0].content == "occupant"
+        assert (await storage.read(path=Path("/restricted/d2/a.txt"))).rows[0].content == "alpha needle"
+        assert (await storage.read(path=Path("/restricted/d2/sub/b.txt"))).rows[0].content == "beta needle"
+        # everyone_level on rewritten rows matches /restricted's posture ("read").
+        entry = storage._host.tables.entry
+        async with storage._host.session_factory() as session:
+            level_rows = (
+                await session.execute(
+                    select(entry.c.path, entry.c.everyone_level).where(
+                        entry.c.path.in_(["/restricted/d2", "/restricted/d2/a.txt", "/restricted/d2/sub/b.txt"]),
+                        entry.c.deleted_at.is_(None),
+                    )
+                )
+            ).all()
+            levels = {row[0]: row[1] for row in level_rows}
+        assert levels == {
+            "/restricted/d2": LEVEL_RANK["read"],
+            "/restricted/d2/a.txt": LEVEL_RANK["read"],
+            "/restricted/d2/sub/b.txt": LEVEL_RANK["read"],
+        }
+        # Glob and grep find the moved files immediately, and rebuild succeeds cleanly.
+        assert sorted(str(r.path) for r in (await storage.glob(patterns=("/restricted/d2/**",))).rows) == [
+            "/restricted/d2/a.txt",
+            "/restricted/d2/sub",
+            "/restricted/d2/sub/b.txt",
+        ]
+        assert (await storage.rebuild()).success is True
+        await storage.close()
+
+    async def test_restore_to_rejects_descendant_path_overflow_as_unaddressable(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        deep = "/d/" + "x" * 200
+        assert (await storage.write(entries=[Entry(path=Path(deep), content="ok")], parents=True)).success is True
+        assert (await storage.delete(path=Path("/d"))).success is True
+        # Destination itself fits MAX_PATH_LENGTH, but rewriting /d/<200 x's> under it overflows.
+        full, rem = divmod(MAX_PATH_LENGTH - 50, 201)
+        dest = Path("".join(["/" + "s" * 200] * full) + ("/" + "t" * (rem - 1) if rem > 1 else ""))
+        assert len(str(dest)) <= MAX_PATH_LENGTH and len(str(dest)) + 201 > MAX_PATH_LENGTH
+        overflow = await storage.restore(path=Path("/d"), to=dest, parents=True)
+        assert overflow.success is False
+        assert [e.kind for e in overflow.errors] == [ErrorKind.unaddressable]
+        assert (await storage.stat(path=Path("/.vfs/trash/d"))).success is True
+        await storage.close()
+
+    async def test_restore_validation_rights_owner_floor_replays_and_vids(self, tmp_path) -> None:
+        root_dir, sub_dir = tmp_path / "root", tmp_path / "sub"
+        root_dir.mkdir()
+        sub_dir.mkdir()
+        root_storage = DatabaseStorage(url=_url(root_dir))
+        sub_storage = DatabaseStorage(url=_url(sub_dir))
+        fs = AsyncVirtualFileSystem(storage=root_storage)
+        await fs.add_mount(sub_storage, "/m")
+        system = Authority.system()
+
+        assert (await fs.write(path="/d/f.txt", content="one", parents=True, authority=system)).success is True
+        assert (await fs.write(path="/live_file.txt", content="live", authority=system)).success is True
+        assert (await fs.write(path="/m/sub.txt", content="sub", authority=system)).success is True
+        assert (await fs.delete("/d/f.txt", authority=system)).success is True
+        assert (await fs.delete("/m/sub.txt", authority=system)).success is True
+
+        # 1. to= with paths= is invalid; sub-mount trash destination is invalid; cross-mount to= is cross_mount.
+        assert (await fs.restore(paths=["/d/f.txt"], to="/x.txt", authority=system)).errors[0].kind == ErrorKind.invalid
+        sub_trash = await fs.restore("/m/sub.txt", to="/m/.vfs/trash/x.txt", authority=system)
+        assert sub_trash.success is False and sub_trash.errors[0].kind == ErrorKind.invalid
+        xdev = await fs.restore("/d/f.txt", to="/m/escaped.txt", authority=system)
+        assert xdev.success is False and xdev.errors[0].kind == ErrorKind.cross_mount
+
+        # 2. Live non-directory ancestor refuses wrong_kind even with parents=True.
+        wk = await fs.restore("/d/f.txt", to="/live_file.txt/child.txt", parents=True, authority=system)
+        assert wk.success is False and wk.errors[0].kind == ErrorKind.wrong_kind
+
+        # 3. Direct storage guard rejects to="/" and to="/.vfs/trash/x".
+        assert (await root_storage.restore(path=Path("/d/f.txt"), to=Path("/"))).errors[0].kind == ErrorKind.invalid
+        assert (await root_storage.restore(path=Path("/d/f.txt"), to=Path("/.vfs/trash/x"))).errors[
+            0
+        ].kind == ErrorKind.invalid
+
+        # 4. Occupied to= returns exists with read-gated occupant record.
+        occ = await fs.restore("/d/f.txt", to="/live_file.txt", authority=system)
+        assert occ.success is False and occ.errors[0].kind == ErrorKind.exists
+        assert (occ.errors[0].data or {}).get("kind") == "file"
+
+        # 5. Closed-posture directory destination refused with permission_denied for non-system caller.
+        assert (await fs.write(path="/src_dir/inner/a.txt", content="x", parents=True, authority=ANN)).success is True
+        assert (await fs.delete("/src_dir", authority=ANN)).success is True
+        assert (await fs.set_posture("/closed/inner", "none", authority=system)).success is True
+        denied_dir = await fs.restore("/src_dir", to="/closed", parents=True, authority=ANN)
+        assert denied_dir.success is False and denied_dir.errors[0].kind == ErrorKind.permission_denied
+
+        # 6. Owner-floor restore(parents=True) under live posture="none" directory stays allowed.
+        assert (await fs.mkdir("/priv", authority=system)).success is True
+        assert (await fs.grant("/priv", "ann", "read_write", authority=system)).success is True
+        assert (await fs.write(path="/priv/mine.txt", content="mine", authority=ANN)).success is True
+        assert (await fs.delete("/priv/mine.txt", authority=ANN)).success is True
+        assert (await fs.revoke("/priv", "ann", authority=system)).success is True
+        assert (await fs.set_posture("/priv", "none", authority=system)).success is True
+        owner_ok = await fs.restore("/priv/mine.txt", parents=True, authority=ANN)
+        assert owner_ok.success is True and (await fs.read("/priv/mine.txt", authority=ANN)).rows[0].content == "mine"
+
+        # 7. Hidden ancestor leaks nothing on trash paths.
+        assert (
+            await fs.write(path="/secret_dir/item.txt", content="s", parents=True, authority=system)
+        ).success is True
+        assert (await fs.set_posture("/secret_dir", "none", authority=system)).success is True
+        assert (await fs.delete("/secret_dir", authority=system)).success is True
+        hidden = await fs.restore("/.vfs/trash/secret_dir/item.txt", authority=ANN)
+        assert hidden.success is False and hidden.errors[0].kind == ErrorKind.not_found
+        assert TRASHED_KEY not in (hidden.errors[0].data or {})
+
+        # 8. if_vid and request_key work with to= and parents=True (different to=/parents= rejects same key).
+        tomb_vid = vid_in(await fs.stat("/.vfs/trash/d/f.txt", authority=system))
+        first = await fs.restore(
+            "/.vfs/trash/d/f.txt",
+            to="/keyed/f.txt",
+            parents=True,
+            if_vid=tomb_vid,
+            request_key="restore-key-1",
+            authority=system,
+        )
+        assert first.success is True and [str(r.path) for r in first.rows] == ["/keyed/f.txt"]
+        replayed = await fs.restore(
+            "/.vfs/trash/d/f.txt",
+            to="/keyed/f.txt",
+            parents=True,
+            if_vid=tomb_vid,
+            request_key="restore-key-1",
+            authority=system,
+        )
+        assert replayed.success is True and [e.kind for e in replayed.errors] == [ErrorKind.replayed]
+        mismatch = await fs.restore(
+            "/.vfs/trash/d/f.txt",
+            to="/other/f.txt",
+            parents=True,
+            if_vid=tomb_vid,
+            request_key="restore-key-1",
+            authority=system,
+        )
+        assert mismatch.success is False and mismatch.errors[0].kind == ErrorKind.invalid
+
+        # 9. End-to-end rendered missing-folder hints: trashed ancestor (including sub-mount) and destroyed ancestor.
+        assert (await fs.write(path="/m/folder/x.txt", content="x", parents=True, authority=system)).success is True
+        assert (await fs.delete("/m/folder", authority=system)).success is True
+        sub_hint = await fs.restore("/m/folder/x.txt", authority=system)
+        assert sub_hint.success is False
+        assert "Restore /m/.vfs/trash/folder first, or pass parents=True." in sub_hint.to_str()
+        assert (await fs.write(path="/gone_dir/x.txt", content="x", parents=True, authority=system)).success is True
+        assert (await fs.delete("/gone_dir/x.txt", authority=system)).success is True
+        assert (await fs.delete("/gone_dir", authority=system)).success is True
+        assert (await fs.destroy("/.vfs/trash/gone_dir", authority=system)).success is True
+        # Note: destroying /gone_dir also destroyed its set, while /gone_dir/x.txt had its own root — still in trash!
+        destroyed_hint = await fs.restore("/gone_dir/x.txt", authority=system)
+        assert destroyed_hint.success is False
+        assert "Create /gone_dir first (mkdir /gone_dir), or pass parents=True." in destroyed_hint.to_str()
+        await fs.close()
+
+    async def test_restore_to_and_parents_work_on_async_faces(self, tmp_path) -> None:
+        async_fs = AsyncVirtualFileSystem(storage=DatabaseStorage(url=_url(tmp_path)))
+        assert (await async_fs.write(path="/a/f1.txt", content="1", parents=True)).success is True
+        assert (await async_fs.write(path="/a/f2.txt", content="2", parents=True)).success is True
+        assert (await async_fs.delete("/a")).success is True
+        async_sess = async_fs.session(Authority.system())
+        r1 = await async_sess.restore("/a/f1.txt", to="/out/f1.txt", parents=True)
+        assert r1.success is True and [str(r.path) for r in r1.rows] == ["/out/f1.txt"]
+        r2 = await async_fs.restore("/a/f2.txt", parents=True)
+        assert r2.success is True and [str(r.path) for r in r2.rows] == ["/a/f2.txt"]
+        await async_fs.close()
+
+    def test_restore_to_and_parents_work_on_sync_faces(self, tmp_path) -> None:
+        sync_fs = VirtualFileSystem(storage=DatabaseStorage(url=_url(tmp_path)))
+        assert sync_fs.write(path="/b/g1.txt", content="1", parents=True).success is True
+        assert sync_fs.write(path="/b/g2.txt", content="2", parents=True).success is True
+        assert sync_fs.delete("/b").success is True
+        r1 = sync_fs.restore("/b/g1.txt", to="/sync_out/g1.txt", parents=True)
+        assert r1.success is True and [str(r.path) for r in r1.rows] == ["/sync_out/g1.txt"]
+        sync_sess = sync_fs.session(Authority.system())
+        r2 = sync_sess.restore("/b/g2.txt", parents=True)
+        assert r2.success is True and [str(r.path) for r in r2.rows] == ["/b/g2.txt"]
+        sync_fs.close()
+
+    async def test_restore_to_and_parents_storage_edge_guards(self, tmp_path, monkeypatch) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        fs = AsyncVirtualFileSystem(storage=storage)
+        system = Authority.system()
+        assert (await fs.write(path="/d/a.txt", content="alpha", parents=True, authority=ANN)).success is True
+        assert (await fs.delete("/d", authority=ANN)).success is True
+
+        # Direct storage guard rejects to= with paths=.
+        direct_bad = await storage.restore(paths=[Path("/d/a.txt")], to=Path("/x.txt"))
+        assert direct_bad.success is False and direct_bad.errors[0].kind == ErrorKind.invalid
+
+        # Non-system caller restoring a trashed member with missing visible deleted parent gets the trashed hint.
+        member_miss = await fs.restore("/.vfs/trash/d/a.txt", authority=ANN)
+        assert member_miss.success is False and member_miss.errors[0].kind == ErrorKind.not_found
+        assert "Restore /.vfs/trash/d first, or pass parents=True." in member_miss.to_str()
+
+        # Batch restoring a deleted directory AND its member reports exists on the member (already restored in batch).
+        batch_dup = await storage.restore(paths=[Path("/d"), Path("/d/a.txt")])
+        assert batch_dup.success is False and [e.kind for e in batch_dup.errors] == [ErrorKind.exists]
+
+        # parents=True refuses when a missing ancestor to be minted sits under a closed posture.
+        assert (await fs.set_posture("/closed", "none", authority=system)).success is True
+        denied_mint = await fs.restore("/d/a.txt", to="/closed/sub/a.txt", parents=True, authority=ANN)
+        assert denied_mint.success is False and denied_mint.errors[0].kind == ErrorKind.permission_denied
+
+        # Unverifiable moved claim (no RETURNING, no sane rowcount) classifies as unsupported instead of guessing.
+        dialect = storage._host.engine.sync_engine.dialect
+        monkeypatch.setattr(dialect, "supports_sane_rowcount", False)
+        monkeypatch.setattr(dialect, "update_returning", False)
+        unverif = await storage.restore(path=Path("/d/a.txt"), to=Path("/out.txt"))
+        assert unverif.success is False and unverif.errors[0].kind == ErrorKind.unsupported
+        await fs.close()

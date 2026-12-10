@@ -310,6 +310,14 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
     "restore": (
         ParamSpec("path", "path", doc="the original path — or the exact trash-side path — of the row to restore"),
         _PATHS,
+        ParamSpec("to", "path", doc="optional destination path on the same mount for a single restored entry"),
+        ParamSpec(
+            "parents",
+            "bool",
+            nullable=False,
+            default=False,
+            doc="create missing live ancestor directories along the destination path",
+        ),
         ParamSpec("if_vid", "vid", doc="single form: the vid of the tombstone the restore changes, or ABSENT"),
         ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named row's path, or ABSENT"),
         _REQUEST_KEY,
@@ -598,6 +606,7 @@ RULES: Final[dict[Op, tuple[ShapeRule, ...]]] = {
     ),
     "restore": (
         _ONE_TARGET,
+        ShapeRule((("to",), ("paths",)), exactly_one=False, msg_both="restore to applies to a single path, not paths"),
         ShapeRule((("if_vid",), ("paths",)), exactly_one=False, msg_both=_RESTORE_VID_FORMS),
         ShapeRule((("if_vids",), ("path",)), exactly_one=False, msg_both=_RESTORE_VID_FORMS),
     ),

@@ -1299,23 +1299,32 @@ class AsyncVirtualFileSystem(Kernel):
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
+        to: str | None = None,
+        parents: bool = False,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
-        """Bring back the newest deleted :term:`entry` at a path, at that path.
+        """Bring back the newest deleted :term:`entry` at a path, at that path or at ``to``.
 
         ``path`` is the path the delete reported, or the trash path ``/.vfs/trash/<path>`` the trash view reports,
-        gated as the path beneath it. Only a row that a delete named can be restored, and everything deleted with it
-        comes back too; an older deleted row there comes back next. Where another caller's deleted row is the newest
-        at a path, a caller still restores its own by the row's own path: the trash path names the newer row, and a
-        restore of it is refused. A trash path handed back from the trash view names the newest deleted row there
-        when the call runs, and ``if_vids`` holds the restore to the row that was listed.
+        gated as the path beneath it. Both a deleted root and an entry deleted inside a directory can be restored
+        individually: restoring a file leaves its deleted siblings in trash, and restoring a directory brings back
+        only the descendants deleted alongside it. An older deleted row at the same path comes back next. Where
+        another caller's deleted row is the newest at a path, a caller still restores its own by the row's own path:
+        the trash path names the newer row, and a restore of it is refused. A trash path handed back from the trash
+        view names the newest deleted row there when the call runs, and ``if_vids`` holds the restore to the row
+        that was listed.
 
-        A row inside a deleted directory is refused with ``not_found``, naming the directory to restore. A path that
-        holds a live row is refused with ``exists``: move or delete it, and restore again. A storage that keeps no
-        trash refuses with ``unsupported``, and a path that is a mount point, or holds one, with ``busy``.
+        ``to`` restores a single deleted entry to another path on the same :term:`mount`, preserving its identity,
+        version history, edges, owner, and executable bit; ``to`` may not be combined with ``paths``, may not target
+        reserved ``.vfs`` paths or the mount root, and refuses cross-mount destinations with ``cross_mount``.
+        ``parents=True`` creates missing live ancestor directories along the destination path (leaving deleted
+        directories untouched in trash); without ``parents=True``, a missing ancestor refuses with ``not_found``
+        blaming that ancestor and hinting how to restore or create it. A path that holds a live row is refused with
+        ``exists``: move or delete it, or pass ``to`` to restore elsewhere. A storage that keeps no trash refuses
+        with ``unsupported``, and a path that is a mount point, or holds one, with ``busy``.
 
         ``if_vid``, or ``if_vids`` for the paths of ``paths``, is the vid the trash view reports for the
         deleted row, and guards the row the path reaches: another is ``conflict``, and nothing is restored on its
@@ -1329,6 +1338,8 @@ class AsyncVirtualFileSystem(Kernel):
             "restore",
             path=path,
             paths=paths,
+            to=to,
+            parents=parents,
             if_vid=if_vid,
             if_vids=if_vids,
             request_key=request_key,
@@ -1337,8 +1348,84 @@ class AsyncVirtualFileSystem(Kernel):
         if wrong is not None:
             return refused("restore", wrong)
         required = single_or_batch(path, if_vid, if_vids)
+        if to is not None:
+            assert path is not None
+            return await self._route_restore_to(
+                path, to, parents=parents, required=required, request_key=request_key, authority=authority
+            )
         return await self._route_single(
-            "restore", Rows[Change], path, paths, required=required, request_key=request_key, authority=authority
+            "restore",
+            Rows[Change],
+            path,
+            paths,
+            parents=parents,
+            required=required,
+            request_key=request_key,
+            authority=authority,
+        )
+
+    async def _route_restore_to(
+        self,
+        path: str,
+        to: str,
+        *,
+        parents: bool,
+        required: Mapping[str, VidOrAbsent] | None,
+        request_key: str | None,
+        authority: Authority | None,
+    ) -> Rows[Change]:
+        """Route a single-entry ``restore(path, to=...)`` onto one mount after validating both endpoints."""
+        if not self._mounts:
+            return refused("restore", _closed())
+        src_resolved = resolve_path(path, mutation=True, verb="restore")
+        if src_resolved.path is None:
+            return refused("restore", _invalid_path(src_resolved, path))
+        dest_resolved = resolve_path(to, mutation=True, verb="write")
+        if dest_resolved.path is None:
+            return refused("restore", _invalid_path(dest_resolved, to))
+        src_full, dest_full = src_resolved.path, dest_resolved.path
+        src_terminal = self._resolve_terminal(src_full)
+        dest_terminal = self._resolve_terminal(dest_full)
+        if src_terminal.mount.path != dest_terminal.mount.path:
+            detail = "restore to cannot cross mounts"
+            return refused("restore", classified(ErrorKind.cross_mount, src_full, target=dest_full, detail=detail))
+        gated_src = _gated("restore", src_terminal.rel).with_mount(src_terminal.mount.path)
+        if (busy := self._busy_guard(gated_src, subtree=True)) is not None:
+            return refused("restore", busy)
+        if (busy := self._busy_guard(dest_full, subtree=True)) is not None:
+            return refused("restore", busy)
+        err = self._gate_entry(
+            src_terminal.mount, "restore", write_rels=(src_terminal.rel, dest_terminal.rel), subtree=True
+        )
+        if err is not None:
+            return refused("restore", err)
+        ok, reason = check_target_path(dest_terminal.rel, verb="write")
+        if not ok:
+            return refused("restore", classified(ErrorKind.invalid, dest_full, detail=reason))
+        kwargs: dict[str, object] = {"to": dest_terminal.rel}
+        if parents:
+            kwargs["parents"] = True
+        if required:
+            site = {src_full: Site(src_terminal.mount.path, src_terminal.rel)}
+            keyed = routed_vids(
+                required, site, {src_terminal.mount.path: src_terminal.mount}, noun="the path", verb="restore"
+            )
+            if isinstance(keyed, ResultError):
+                return refused("restore", keyed)
+            kwargs["if_vids"] = keyed[src_terminal.mount.path]
+        if request_key is not None:
+            if (unkept := replay_refusal((src_terminal.mount,))) is not None:
+                return refused("restore", unkept)
+            kwargs["request_key"] = request_key
+        return await self._dispatch_read(
+            src_terminal.mount,
+            "restore",
+            Rows[Change],
+            None,
+            None,
+            path=src_terminal.rel,
+            authority=authority,
+            **kwargs,
         )
 
     async def destroy(

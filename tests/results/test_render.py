@@ -228,6 +228,71 @@ class TestErrorRendering:
         own = [ResultError(kind=ErrorKind.unavailable, message="down", path=Path(f"/f{i}")) for i in range(10_000)]
         assert _error_section(own).count("\n") == 9_999 and len(calls) == 10_000
 
+    def test_missing_folder_hints_name_trash_restore_or_mkdir_and_parents(self) -> None:
+        trashed = classified(
+            ErrorKind.not_found,
+            Path("/d"),
+            target=Path("/d/a.txt"),
+            data={
+                "vfs.trashed": True,
+                "vfs.deleted_at": "2026-01-01T00:00:00+00:00",
+                "vfs.trash_path": "/.vfs/trash/d",
+            },
+        )
+        assert "Restore /.vfs/trash/d first, or pass parents=True." in refused("restore", trashed).to_str()
+
+        submounted = trashed.with_mount("/m")
+        assert "Restore /m/.vfs/trash/d first, or pass parents=True." in refused("restore", submounted).to_str()
+
+        # Fallback when vfs.trash_path is absent (e.g. a peer or overflowed trash_path): mount-aware derivation.
+        fallback_sub = ResultError(
+            kind=ErrorKind.not_found,
+            message="Not found",
+            path=Path("/m/d"),
+            source=Path("/m"),
+            data={"vfs.target": "/m/d/a.txt", "vfs.trashed": True},
+        )
+        assert "Restore /m/.vfs/trash/d first, or pass parents=True." in refused("restore", fallback_sub).to_str()
+        fallback_root = ResultError(
+            kind=ErrorKind.not_found,
+            message="Not found",
+            path=Path("/d"),
+            data={"vfs.target": "/d/a.txt", "vfs.trashed": True},
+        )
+        assert "Restore /.vfs/trash/d first, or pass parents=True." in refused("restore", fallback_root).to_str()
+        fallback_mismatch = ResultError(
+            kind=ErrorKind.not_found,
+            message="Not found",
+            path=Path("/other/d"),
+            source=Path("/m"),
+            data={"vfs.target": "/other/d/a.txt", "vfs.trashed": True},
+        )
+        rendered_mismatch = refused("restore", fallback_mismatch).to_str()
+        assert "Restore /.vfs/trash/other/d first, or pass parents=True." in rendered_mismatch
+
+        # Absent/destroyed ancestor, including two levels deep.
+        absent = classified(ErrorKind.not_found, Path("/a"), target=Path("/a/b/c.txt"))
+        assert "Create /a first (mkdir /a), or pass parents=True." in refused("restore", absent).to_str()
+
+        # Guards against false positives: leaf miss, move source-miss with dest occupant, and rmedge warning.
+        leaf = classified(ErrorKind.not_found, Path("/d/a.txt"))
+        assert "parents=True" not in refused("read", leaf).to_str()
+        move_miss = classified(
+            ErrorKind.not_found,
+            Path("/a"),
+            target=Path("/a/sub"),
+            data={"dest": {"kind": "file", "version": 1, "vid": "v1"}},
+        )
+        assert "parents=True" not in refused("move", move_miss).to_str()
+        rmedge_warn = classified(
+            ErrorKind.not_found,
+            Path("/a"),
+            target=Path("/a/b"),
+            severity=Severity.warning,
+            data={"edge_type": "ref"},
+        )
+        assert "parents=True" not in refused("rmedge", rmedge_warn).to_str()
+
     def test_cross_mount_hint_and_info_line_render(self) -> None:
         msg = (
             "Crosses a mount boundary: 2 of 2 pairs copied, each as a read of the source mount and a write of this one"

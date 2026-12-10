@@ -196,9 +196,20 @@ class Session:
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
+        to: str | None = None,
+        parents: bool = False,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        return self._result("restore", Rows[Change], self._session.restore, path, paths, request_key=request_key)
+        return self._result(
+            "restore",
+            Rows[Change],
+            self._session.restore,
+            path,
+            paths,
+            to=to,
+            parents=parents,
+            request_key=request_key,
+        )
 
     def destroy(self, path: str = "/.vfs/trash") -> Rows[Change]:
         return self._result("destroy", Rows[Change], self._session.destroy, path)

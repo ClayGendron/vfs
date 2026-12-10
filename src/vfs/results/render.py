@@ -32,9 +32,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeGuard, TypeVar
 
 from vfs.models import Change, EntryRow, GrepHit, GrepLine, Row, SearchHit, SearchRegion
+from vfs.paths import trash_path_of
 from vfs.pattern_matching.grep import split_lines
 from vfs.results.cut import Block, Body, checked_budget, cut_body
-from vfs.results.kinds import KIND_CONTRACTS, Severity, kind_family
+from vfs.results.kinds import KIND_CONTRACTS, TRASH_PATH_KEY, TRASHED_KEY, ErrorKind, Severity, kind_family
 from vfs.results.paging import resume_key
 from vfs.results.preview import select_preview
 from vfs.results.projection import (
@@ -54,6 +55,7 @@ if TYPE_CHECKING:
     from vfs.results.cut import Cut
     from vfs.results.grants import Grants
     from vfs.results.graph import Graph
+    from vfs.results.kinds import KindContract
 
 
 R = TypeVar("R", bound=Row)
@@ -456,11 +458,46 @@ def _error_line(error: ResultError, sources: list[str]) -> str:
     family = kind_family(error.kind)
     if family is not None:
         contract = KIND_CONTRACTS[family]
-        line += f" — {contract.hint} (retry: {contract.retry_class})"
+        hint = _error_hint(error, family, contract)
+        line += f" — {hint} (retry: {contract.retry_class})"
     rollup = (error.data or {}).get("vfs.rollup")
     if isinstance(rollup, dict) and "count" in rollup:
         line += f" [+{rollup['count']} more rolled up]"
     return " ".join(line.splitlines())
+
+
+def _error_hint(error: ResultError, family: ErrorKind, contract: KindContract) -> str:
+    """The agent-facing hint for *error*, specializing missing-ancestor ``not_found`` refusals."""
+    data = error.data or {}
+    target = data.get("vfs.target")
+    if (
+        family == ErrorKind.not_found
+        and error.severity == Severity.error
+        and error.path is not None
+        and isinstance(target, str)
+        and target.startswith(str(error.path) + "/")
+        and "dest" not in data
+        and "edge_type" not in data
+    ):
+        if data.get(TRASHED_KEY):
+            trash_path = data.get(TRASH_PATH_KEY)
+            if not isinstance(trash_path, str):
+                trash_path = _derived_trash_path(error)
+            return f"Restore {trash_path} first, or pass parents=True."
+        return f"Create {error.path} first (mkdir {error.path}), or pass parents=True."
+    return contract.hint
+
+
+def _derived_trash_path(error: ResultError) -> str:
+    """Mount-aware fallback trash path for a trashed ancestor when ``vfs.trash_path`` is absent."""
+    assert error.path is not None
+    if error.source is not None and str(error.source) != "/":
+        try:
+            local = error.path.without_mount(error.source)
+        except ValueError:
+            return trash_path_of(str(error.path))
+        return f"{error.source}{trash_path_of(str(local))}"
+    return trash_path_of(str(error.path))
 
 
 # Functions whose body ignores per-field projection columns — a

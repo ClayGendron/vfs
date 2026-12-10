@@ -2833,3 +2833,38 @@ async def test_ranged_verification_follows_the_mount_that_supplied_the_bytes() -
         gen_storage._host._profile = orig_profile
 
     await root.close()
+
+
+async def test_route_restore_to_guards_every_router_refusal() -> None:
+    """Every router-side refusal in _route_restore_to fires before storage dispatch."""
+    root = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    sub = RecorderStorage(vid=False, replay=False)
+    ro = RecorderStorage()
+    await root.add_mount(sub, "/sub/m", parents=True)
+    await root.add_mount(ro, "/ro", parents=True, permissions="read")
+
+    # Invalid source / destination paths under mutation rules.
+    assert (await root.restore("/.vfs/meta", to="/x.txt")).errors[0].kind == ErrorKind.invalid
+    assert (await root.restore("/a.txt", to="/")).errors[0].kind == ErrorKind.invalid
+
+    # Busy mount guards on source and destination.
+    assert (await root.restore("/sub", to="/out")).errors[0].kind == ErrorKind.busy
+    assert (await root.restore("/a.txt", to="/sub")).errors[0].kind == ErrorKind.busy
+
+    # Read-only mount gate refusal.
+    assert (await root.restore("/ro/a.txt", to="/ro/b.txt")).errors[0].kind == ErrorKind.read_only
+
+    # Sub-mount root destination refused as busy (mount point).
+    assert (await root.restore("/sub/m/a.txt", to="/sub/m")).errors[0].kind == ErrorKind.busy
+
+    # Storage without vid support refuses if_vid; storage without replay refuses request_key.
+    assert (await root.restore("/sub/m/a.txt", to="/sub/m/b.txt", if_vid=VID)).errors[0].kind == ErrorKind.unsupported
+    assert (
+        await root.restore(
+            "/sub/m/a.txt", to="/sub/m/b.txt", request_key="restore-key-router-1", authority=Authority.system()
+        )
+    ).errors[0].kind == ErrorKind.unsupported
+
+    # Closed VFS refuses restore(to=...).
+    await root.close()
+    assert (await root.restore("/a.txt", to="/b.txt")).errors[0].kind == ErrorKind.backend_unavailable

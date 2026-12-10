@@ -197,10 +197,16 @@ REPLAY: Final[dict[Op, Replay]] = {
     "delete": Replay(
         (
             ReplayAnswer(
-                "plain", kind="vfs.not_found", severity="error", data=frozenset({"vfs.trashed", "vfs.deleted_at"})
+                "plain",
+                kind="vfs.not_found",
+                severity="error",
+                data=frozenset({"vfs.trashed", "vfs.deleted_at", "vfs.trash_path"}),
             ),
             ReplayAnswer(
-                "if_vid", kind="vfs.not_found", severity="error", data=frozenset({"vfs.trashed", "vfs.deleted_at"})
+                "if_vid",
+                kind="vfs.not_found",
+                severity="error",
+                data=frozenset({"vfs.trashed", "vfs.deleted_at", "vfs.trash_path"}),
             ),
         )
     ),
@@ -325,7 +331,7 @@ VERB_RUNGS: Final[dict[Op, Needs]] = {
     "chmod": Needs("contribute"),
     "mkdir": Needs("contribute", create="add"),
     "delete": Needs("read_write"),
-    "restore": Needs("read_write"),
+    "restore": Needs("read_write", create="read_write"),
     "move": Needs("read_write", create="add", replaced="read_write"),
     "copy": Needs("read_write", create="add", passing="read", replaced="contribute"),
     "mkedge": Needs("contribute", passing="list"),

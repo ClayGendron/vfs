@@ -384,6 +384,8 @@ class SupportsMutation(Protocol):
         *,
         path: Path | None = None,
         paths: Sequence[Path] | None = None,
+        to: Path | None = None,
+        parents: bool = False,
         if_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]: ...
