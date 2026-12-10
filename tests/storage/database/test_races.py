@@ -512,7 +512,7 @@ class TestTransferCollision:
                 refused = await storage.move(
                     operations=[ResolvedPair(Path("/s.txt"), Path("/d.txt"))],
                     replace=True,
-                    if_vids={Path("/d.txt"): d_vid},
+                    if_dest_vids={Path("/d.txt"): d_vid},
                 )
             assert rival_results and rival_results[0].success is True
             assert refused.success is False and len(gates) >= 2
@@ -527,7 +527,7 @@ class TestTransferCollision:
                 occ = await storage.copy(
                     operations=[ResolvedPair(Path("/s.txt"), Path("/f.txt"))],
                     replace=True,
-                    if_vids={Path("/f.txt"): ABSENT},
+                    if_dest_vids={Path("/f.txt"): ABSENT},
                 )
             assert rival_results2 and rival_results2[0].success is True
             assert occ.success is False and len(gates) >= 2

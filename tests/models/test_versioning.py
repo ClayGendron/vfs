@@ -37,6 +37,12 @@ def test_apply_diff_that_parses_to_no_patch_returns_the_base() -> None:
     assert apply_diff("base\n", "not a unified diff\n") == "base\n"
 
 
+def test_apply_diff_rejects_out_of_bounds_hunk() -> None:
+    diff = compute_diff("a\nb\nc\nd\n", "a\nb\nc\nX\n")
+    with pytest.raises(ValueError, match="Hunk out of bounds"):
+        apply_diff("only one line\n", diff)
+
+
 def test_diff_from_an_empty_base_roundtrips() -> None:
     diff = compute_diff("", "hello\nworld\n")
     assert apply_diff("", diff) == "hello\nworld\n"

@@ -380,7 +380,7 @@ async def mint_replaced_copy_version(
         ]
         occ_size, occ_lines, occ_decoded = m.size_bytes, m.lines, m.decoded
         archived_hash, healthy, warning = _classify_pre_image(
-            dest, vid_at(mint, occ_id, archived_version), archived_version, recorded_hash, m.digest, field
+            dest, mint, occ_id, archived_version, recorded_hash, m.digest, field
         )
         if warning is not None:
             warnings.append(warning)
@@ -640,7 +640,7 @@ async def _mint_replaced_page(
             m = measured_by_id[entry_id]
 
         archived_hash, healthy, warning = _classify_pre_image(
-            str(staged.path), vid_at(mint, entry_id, archived_version), archived_version, recorded_hash, m.digest, field
+            str(staged.path), mint, entry_id, archived_version, recorded_hash, m.digest, field
         )
         if warning is not None:
             warnings.append(warning)
@@ -832,7 +832,8 @@ def _prove_and_slice_tail(
 
 def _classify_pre_image(
     target: str,
-    archived_vid: Vid,
+    mint: VidMint,
+    entry_id: str,
     archived_version: int,
     recorded_hash: str | None,
     actual_digest: str,
@@ -843,13 +844,23 @@ def _classify_pre_image(
         return (
             actual_digest,
             False,
-            _archive_warning(target, archived_vid, archived_version, None, "unhashed", None, field),
+            _archive_warning(
+                target, vid_at(mint, entry_id, archived_version), archived_version, None, "unhashed", None, field
+            ),
         )
     if actual_digest != recorded_hash:
         return (
             recorded_hash,
             False,
-            _archive_warning(target, archived_vid, archived_version, recorded_hash, "mismatch", actual_digest, field),
+            _archive_warning(
+                target,
+                vid_at(mint, entry_id, archived_version),
+                archived_version,
+                recorded_hash,
+                "mismatch",
+                actual_digest,
+                field,
+            ),
         )
     return recorded_hash, True, None
 
