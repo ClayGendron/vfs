@@ -1,6 +1,6 @@
 # The shell's state is split by how long it lives, and its modules point one way
 
-A draft, written on 2026-12-09 and aligned with the design decisions for pull request 127. It was checked against the work branch at `e8942dfc`. It was found by two structural readings of the shell of 0.1.0 ([the first](../2026-12-09-the-shell-of-0-1-0-runs-what-agents-type-and-refuses-the-rest-in-words/reviews/2026-12-09-the-structure-of-the-shell-structural-review.md), [the second](../2026-12-09-the-shell-of-0-1-0-runs-what-agents-type-and-refuses-the-rest-in-words/reviews/2026-12-09-a-second-reading-of-the-structure-of-the-shell-structural-review.md)) and lands on pull request 127 before merge.
+Built on the work branch at `9ea02d3f`, `8347a742`, `2973c53b`, and `6e1061fa` (checked originally at `e8942dfc`), awaiting review and CI on pull request 127. It was found by two structural readings of the shell of 0.1.0 ([the first](../2026-12-09-the-shell-of-0-1-0-runs-what-agents-type-and-refuses-the-rest-in-words/reviews/2026-12-09-the-structure-of-the-shell-structural-review.md), [the second](../2026-12-09-the-shell-of-0-1-0-runs-what-agents-type-and-refuses-the-rest-in-words/reviews/2026-12-09-a-second-reading-of-the-structure-of-the-shell-structural-review.md)).
 
 ## The outcome wanted
 

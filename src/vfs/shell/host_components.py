@@ -16,7 +16,6 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 from vfs.paths import Path
 from vfs.results import ErrorKind, ResultError, Severity, classified
 from vfs.shell.invocation import (
-    FILES_FROM_BYTES,
     Invocation,
     Ran,
     Reads,
@@ -37,6 +36,9 @@ READING_BYTES: Final = 128 << 20
 """Bytes of the bodies open files hold at once. Each open of a file is one ``read`` of its whole body,
 held until the open reads its end; past this, the body read least recently gives way, since a reader
 may stop early, and its open reads it again only at the version it first saw."""
+
+DEFAULT_STDIN_BYTES: Final = 16 << 20
+"""Default byte cap for a host program that requests standard input without declaring its own bound."""
 
 LINE_FACTS: Final = 100
 """Distinct refusals a line's result keeps; a refusal seen before is kept once, and past this count
@@ -203,7 +205,7 @@ class ProgramRunner:
             return "library", None
         if isinstance(ran, Reads):
             # The program asked for its input: the machine feeds it, and the feeds are gathered.
-            bound = FILES_FROM_BYTES if ran.max_bytes is None else ran.max_bytes
+            bound = DEFAULT_STDIN_BYTES if ran.max_bytes is None else ran.max_bytes
             self._reading[args["key"]] = _Reading(program, asked, bound, bytearray())
             return "started", True
         self._running[args["key"]] = _replies(ran)
