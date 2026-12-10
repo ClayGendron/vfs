@@ -7,8 +7,6 @@ file holds fails, so the table only ever shrinks. The ratchet's keys are paths u
 
 ``UPWARD_IMPORT_ALLOWANCE`` is the layer ladder's exceptions: each pair, importer then imported, admits
 the imports of exactly that pair that point up the ladder, and a pair that matches none fails as stale.
-``MODULE_LINE_BASELINE`` holds each module over the line ceiling at its exact count, keyed by its path
-from the repository root: a module that grows fails, and one that shrinks lowers its entry with it.
 
 ``PATH_STATEMENT_SIDES`` lists, by module of the database backend and function, the statements outside the
 descent module that test ``path``, or ``parent_id`` with ``name``, for equality or membership, each with the
@@ -26,15 +24,6 @@ UPWARD_IMPORT_ALLOWANCE: frozenset[tuple[str, str]] = frozenset(
         ("vfs.models.signals", "vfs.storage.ranking"),
     }
 )
-
-MODULE_LINE_BASELINE: dict[str, int] = {
-    "src/vfs/base.py": 3364,
-    "src/vfs/storage/backends/database/backend.py": 1689,
-    "src/vfs/storage/backends/database/rights.py": 1536,
-    "src/vfs/storage/backends/database/reads.py": 1047,
-    "src/vfs/storage/backends/database/writes.py": 1435,
-    "src/vfs/results/render.py": 1119,
-}
 
 PATH_STATEMENT_SIDES: dict[str, dict[str, tuple[str, ...]]] = {
     "authorized.py": {"_least_inside": ("live",)},
