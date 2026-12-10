@@ -31,8 +31,7 @@ from collections import Counter
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, Literal, cast
 
-from sqlalchemy import LargeBinary, Text, bindparam, delete, insert, select, update
-from sqlalchemy import cast as sql_cast
+from sqlalchemy import bindparam, delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from ulid import ULID
 
@@ -63,7 +62,14 @@ from vfs.storage.backends.database.descent import (
     subtree_filter,
     tombstone_side,
 )
-from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, StaleSnapshot, chunked, rows_per_statement
+from vfs.storage.backends.database.dialects import (
+    BLOB_PAGE_BYTES,
+    StaleSnapshot,
+    chunked,
+    raw_content,
+    raw_text_bind,
+    rows_per_statement,
+)
 from vfs.storage.backends.database.edges import insert_fs_rows, repoint_fs_row
 from vfs.storage.backends.database.labels import label_of
 from vfs.storage.backends.database.membership import membership
@@ -822,9 +828,7 @@ async def _copy_bodies(
     bearing = [row for row in subtree if row["kind"] != "directory"]
     observed = {row["entry_id"]: (row["version"], row["content_hash"]) for row in bearing}
     joined = tables.bodies_joined(content=True, data=True)
-    content_col = (
-        sql_cast(content.c.content, LargeBinary).label("content") if profile.content_bytes else content.c.content
-    )
+    content_col = raw_content(content.c.content, profile)
     text_lines: dict[str, int] = {}
     body_hashes: dict[str, str] = {}
     for cut in byte_chunked(bearing, lambda row: cast("int", row["size_bytes"]), BLOB_PAGE_BYTES):
@@ -843,13 +847,7 @@ async def _copy_bodies(
                 if row.content is not None:
                     texts.append({"entry_id": dest_id, "created_at": now, "content": row.content})
                     if row.data is None:
-                        if isinstance(row.content, bytes):
-                            raw_bytes = row.content
-                            text_lines[dest_id] = (
-                                0 if not raw_bytes else raw_bytes.count(b"\n") + (0 if raw_bytes.endswith(b"\n") else 1)
-                            )
-                        else:
-                            text_lines[dest_id] = diff_line_count(row.content)
+                        text_lines[dest_id] = diff_line_count(row.content)
                         if row.content_hash is None:
                             body_hashes[dest_id] = content_digest(row.content)
                 if row.data is not None:
@@ -860,7 +858,7 @@ async def _copy_bodies(
             raw_insert = insert(content).values(
                 entry_id=bindparam("entry_id"),
                 created_at=bindparam("created_at"),
-                content=sql_cast(bindparam("content", type_=LargeBinary()), Text),
+                content=raw_text_bind(),
             )
             for chunk in chunked(texts, membership_budget):
                 await session.execute(raw_insert, list(chunk))
@@ -882,9 +880,7 @@ async def _read_guarded_body(
 ) -> tuple[str | bytes | None, bytes | None]:
     """Read one file's body rows guarded against its observed ``(version, content_hash)``."""
     entry, content, blobs = tables.entry, tables.content, tables.blobs
-    content_col = (
-        sql_cast(content.c.content, LargeBinary).label("content") if profile.content_bytes else content.c.content
-    )
+    content_col = raw_content(content.c.content, profile)
     stmt = (
         select(entry.c.version, entry.c.content_hash, content_col, blobs.c.data)
         .select_from(tables.bodies_joined(content=True, data=True))
@@ -1006,7 +1002,7 @@ async def _execute_replace_copy(
             raw_insert = insert(content).values(
                 entry_id=bindparam("entry_id"),
                 created_at=bindparam("created_at"),
-                content=sql_cast(bindparam("content", type_=LargeBinary()), Text),
+                content=raw_text_bind(),
             )
             await session.execute(raw_insert, [{"entry_id": occ_id, "created_at": now, "content": src_content}])
         else:

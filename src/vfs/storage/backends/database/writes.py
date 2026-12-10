@@ -46,7 +46,6 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     Integer,
-    LargeBinary,
     bindparam,
     column,
     delete,
@@ -86,6 +85,7 @@ from vfs.storage.backends.database.dialects import (
     BLOB_PAGE_BYTES,
     StaleSnapshot,
     chunked,
+    raw_content,
     rows_per_statement,
     statement_budget,
     supports_values_update,
@@ -106,6 +106,7 @@ from vfs.storage.backends.database.staging import (
 )
 from vfs.storage.backends.database.versions import mint_versions
 from vfs.storage.backends.database.write_checks import (
+    VerifiedBase,
     append_base_healthy,
     append_source_change_refusal,
     prove_unchanged,
@@ -384,26 +385,27 @@ async def append_rows(
     row = committed.get(str(target))
     if locked is None and row is not None:
         raise StaleSnapshot(f"a rival created {target} before append read")
-    verified_base: tuple[str | bytes, int, int] | None = None
+    verified_base: VerifiedBase | None = None
     if row is not None and row["kind"] in CONTENT_KINDS and expected != ABSENT:
         stale = required_refusal(mint, target, row, expected)
         if stale is not None:
             if len(body) > 0 or not await append_base_healthy(row, target, mint, check):
                 return refused("write", stale)
-            verified_base = (
-                row["data"]
-                if row["source"] == "bytes"
-                else (row["content"].decode() if isinstance(row["content"], bytes) else row["content"]),
-                int(row["size_bytes"] or 0),
-                0,
+            verified_base = VerifiedBase(
+                body=(
+                    row["data"]
+                    if row["source"] == "bytes"
+                    else (row["content"].decode() if isinstance(row["content"], bytes) else row["content"])
+                ),
+                size_bytes=int(row["size_bytes"] or 0),
+                lines=0,
             )
         else:
             checked_base = await verify_append_base(row, target, mint, check)
             if isinstance(checked_base, list):
                 return refused("write", *checked_base)
             verified_base = checked_base
-        stored = verified_base[0]
-        body = appended(stored, body)
+        body = appended(verified_base.body, body)
         kind, mime_type = row["kind"], row["mime_type"]
         (metrics,) = await offloaded_per_call(executor, [body], _measure, size=len)
     text = isinstance(body, str)
@@ -424,18 +426,13 @@ async def append_rows(
     )
     if status is not None:
         if verified_base is not None and target in plan.staged:
-            staged = plan.staged[target]
-            stored_body, base_size, base_lines = verified_base
-            if isinstance(stored_body, str):
-                staged.base_content = stored_body
-                staged.base_data = None
-            else:
-                staged.base_data = stored_body
-                staged.base_content = None
-            staged.base_size_bytes = base_size
-            staged.base_lines = base_lines
-            staged.base_verified = True
-            staged.is_append = True
+            plan.verify_base(
+                target,
+                body=verified_base.body,
+                size_bytes=verified_base.size_bytes,
+                lines=verified_base.lines,
+                is_append=True,
+            )
         plan.pending.append((target, status))
     result = await _finish(
         session,
@@ -511,11 +508,7 @@ async def _fetch_committed(
         entry.c.executable,
     ]
     source: FromClause | None = None
-    content_col = (
-        sql_cast(tables.content.c.content, LargeBinary).label("content")
-        if profile.content_bytes
-        else tables.content.c.content
-    )
+    content_col = raw_content(tables.content.c.content, profile)
     if with_data:
         columns += [content_col, tables.blobs.c.data]
         source = tables.bodies_joined(content=True, data=True)
@@ -921,7 +914,7 @@ async def _values_update(
         ordered = tuple(material[name] for name in _CLOBBER_COLUMNS)
         address = (
             entry_row.entry_id,
-            entry_row.base_version,
+            entry_row.base.version if entry_row.base is not None else None,
             entry_row.version,
             _target_body_version(entry_row),
             str(entry_row.path),
@@ -1095,7 +1088,7 @@ def _stated_bit(entry: Table) -> ColumnElement[Any]:
 
 def _guarded_params(staged: StagedEntry, now: datetime) -> dict[str, object]:
     guard = {
-        "b_base": staged.base_version,
+        "b_base": staged.base.version if staged.base is not None else None,
         "b_ver": staged.version,
         "b_body_ver": _target_body_version(staged),
         "b_path": str(staged.path),
@@ -1330,19 +1323,21 @@ def _material_values(staged: StagedEntry, now: datetime) -> dict[str, object]:
 
 def _same_body_candidate(staged: StagedEntry) -> bool:
     """Whether *staged* appears to be a metadata-only overwrite with an unchanged body."""
+    base = staged.base
     return (
         staged.persistence == "update"
-        and staged.source == staged.base_source
+        and base is not None
+        and staged.source == base.source
         and staged.content_hash is not None
-        and staged.content_hash == staged.base_content_hash
-        and staged.base_body_version is not None
+        and staged.content_hash == base.content_hash
+        and base.body_version is not None
     )
 
 
 def _target_body_version(staged: StagedEntry) -> int:
-    """The ``body_version`` stamped during an update: preserve ``base_body_version`` for same-body metadata writes."""
-    if _same_body_candidate(staged) and staged.base_body_version is not None:
-        return staged.base_body_version
+    """The ``body_version`` stamped during an update: preserve ``base.body_version`` for same-body metadata writes."""
+    if _same_body_candidate(staged) and staged.base is not None and staged.base.body_version is not None:
+        return staged.base.body_version
     return staged.version
 
 

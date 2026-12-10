@@ -9,16 +9,16 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
-from sqlalchemy import LargeBinary, and_, column, literal, select, true, union_all, values
-from sqlalchemy import cast as sql_cast
+from sqlalchemy import and_, column, literal, select, true, union_all, values
 
 from vfs.batching import byte_chunked
 from vfs.models import CONTENT_KINDS, EntryRow
 from vfs.models.rows import vid_at
+from vfs.models.version import BodyField, body_field
 from vfs.models.versioning import SNAPSHOT_INTERVAL
 from vfs.paths import Path, address_of
 from vfs.results import ErrorKind, ResultError, Rows, classified, wrong_kind
-from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, arm_budget, chunked
+from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, arm_budget, chunked, raw_content
 from vfs.storage.backends.database.integrity import BodyCheck, Finding
 from vfs.storage.backends.database.membership import membership, pair_select_statements
 from vfs.storage.backends.database.reads import ALWAYS_ON_FIELDS, mappings_by_path, screen
@@ -96,7 +96,6 @@ async def read_version_rows(
 
     by_index: dict[int, EntryRow] = {}
     all_findings: list[Finding] = []
-    salvaged_findings: set[int] = set()
     to_fetch: list[_ToFetch] = []
     for item in admitted:
         vrow = meta_by_index.get(item.index)
@@ -105,18 +104,34 @@ async def read_version_rows(
             continue
         vnum = int(vrow["version_number"])
         vid = vid_at(mint, item.entry_id, vnum)
-        body_field = "content" if vrow["source"] == "text" else "data"
+        field = body_field(vrow["source"])
         salvage = not item.target.verify
         kind: str = vrow["payload_kind"]
         if kind == "diff":
             all_findings.append(
-                Finding(str(item.target.path), vid, vnum, vrow["content_hash"], "chain", None, body_field)
+                Finding(
+                    target=str(item.target.path),
+                    vid=vid,
+                    version=vnum,
+                    expected=vrow["content_hash"],
+                    reason="chain",
+                    actual=None,
+                    body_field=field,
+                )
             )
             continue
         is_live = kind == "live" and item.entry_body_version is not None and vnum == item.entry_body_version
         if kind == "live" and not is_live:
             all_findings.append(
-                Finding(str(item.target.path), vid, vnum, vrow["content_hash"], "missing", None, body_field)
+                Finding(
+                    target=str(item.target.path),
+                    vid=vid,
+                    version=vnum,
+                    expected=vrow["content_hash"],
+                    reason="missing",
+                    actual=None,
+                    body_field=field,
+                )
             )
             continue
         expected_hash: str | None = vrow["content_hash"]
@@ -124,17 +139,27 @@ async def read_version_rows(
         if is_live and item.entry_hash != vrow["content_hash"]:
             if not salvage:
                 if item.entry_hash is None:
-                    all_findings.append(Finding(str(item.target.path), vid, vnum, None, "unhashed", None, body_field))
+                    all_findings.append(
+                        Finding(
+                            target=str(item.target.path),
+                            vid=vid,
+                            version=vnum,
+                            expected=None,
+                            reason="unhashed",
+                            actual=None,
+                            body_field=field,
+                        )
+                    )
                 else:
                     all_findings.append(
                         Finding(
-                            str(item.target.path),
-                            vid,
-                            vnum,
-                            vrow["content_hash"],
-                            "mismatch",
-                            item.entry_hash,
-                            body_field,
+                            target=str(item.target.path),
+                            vid=vid,
+                            version=vnum,
+                            expected=vrow["content_hash"],
+                            reason="mismatch",
+                            actual=item.entry_hash,
+                            body_field=field,
                         )
                     )
                 continue
@@ -163,13 +188,21 @@ async def read_version_rows(
         )
         page_items: list[tuple[int, str, RowMapping]] = []
         page_salvaged: set[int] = set()
-        synthetics: dict[int, tuple[_ToFetch, str, RowMapping]] = {}
+        synthetics: dict[int, tuple[_ToFetch, BodyField, RowMapping]] = {}
         for item in page:
-            body_field = "content" if item.vrow["source"] == "text" else "data"
+            field = body_field(item.vrow["source"])
             vnum = item.floor_version
             if not item.is_live and (item.entry_id, vnum) in broken_chains:
                 all_findings.append(
-                    Finding(str(item.target.path), item.vid, vnum, item.vrow["content_hash"], "chain", None, body_field)
+                    Finding(
+                        target=str(item.target.path),
+                        vid=item.vid,
+                        version=vnum,
+                        expected=item.vrow["content_hash"],
+                        reason="chain",
+                        actual=None,
+                        body_field=field,
+                    )
                 )
                 continue
             body = bodies.get((item.entry_id, vnum, item.is_live))
@@ -180,45 +213,43 @@ async def read_version_rows(
                     "version": vnum,
                     "source": item.vrow["source"],
                     "content_hash": item.expected_hash,
-                    body_field: body,
+                    field: body,
                 },
             )
             page_items.append((item.index, str(item.target.path), synthetic))
             if item.salvage:
                 page_salvaged.add(item.index)
-            synthetics[item.index] = (item, body_field, synthetic)
+            synthetics[item.index] = (item, field, synthetic)
         if not page_items:
             continue
         checked = await check.check_items(page_items, mint, salvaged=frozenset(page_salvaged))
-        base_offset = len(all_findings)
         all_findings.extend(checked.findings)
-        salvaged_findings |= {base_offset + idx for idx in checked.salvaged_findings}
         errors.extend(checked.errors)
         page_finding_keys = {(f.target, f.vid, f.version) for f in checked.findings}
-        for item_id, (item, body_field, synthetic) in synthetics.items():
+        for item_id, (item, field, synthetic) in synthetics.items():
             if item_id in checked.refused:
                 continue
             if (
                 item.live_disagree is not None
                 and (str(item.target.path), item.vid, item.floor_version) not in page_finding_keys
             ):
-                salvaged_findings.add(len(all_findings))
                 all_findings.append(
                     Finding(
-                        str(item.target.path),
-                        item.vid,
-                        item.floor_version,
-                        item.vrow["content_hash"],
-                        "mismatch",
-                        item.live_disagree,
-                        body_field,
+                        target=str(item.target.path),
+                        vid=item.vid,
+                        version=item.floor_version,
+                        expected=item.vrow["content_hash"],
+                        reason="mismatch",
+                        actual=item.live_disagree,
+                        body_field=field,
+                        salvaged=True,
                     )
                 )
-            served_body = checked.served.get(item_id, synthetic)[body_field]
+            served_body = checked.served.get(item_id, synthetic)[field]
             by_index[item.index] = _build_row(item.target, item.floor_version, item.vid, item.vrow, body=served_body)
 
     if all_findings:
-        errors.extend(await check.confirm(all_findings, salvaged=frozenset(salvaged_findings)))
+        errors.extend(await check.confirm(all_findings))
 
     return _ordered_answer(targets, by_index, errors)
 
@@ -392,7 +423,7 @@ async def _fetch_version_meta(
         if row is not None:
             floor_by_pair[(eid, target_v)] = row
     else:
-        slice_size = max(1, min(membership_budget, (parameter_budget - 2) // 2))
+        slice_size = _pair_slice_size(parameter_budget, membership_budget)
         for chunk in chunked(pairs, slice_size):
             stmt = batch_floor_meta_statement(tables, profile, chunk)
             for row in (await session.execute(stmt)).mappings():
@@ -405,7 +436,14 @@ async def _fetch_version_meta(
     return found
 
 
+# Binds per UNION ALL arm in batch_tail_chains_statements:
+# _target_v literal, entry_id, payload_kind != "live", version_number <= target_v, and LIMIT.
 _TAIL_ARM_BINDS: Final = 5
+
+
+def _pair_slice_size(parameter_budget: int, membership_budget: int) -> int:
+    """Maximum ``(entry_id, version)`` pairs per VALUES CTE within the statement bind and membership budgets."""
+    return max(1, min(membership_budget, (parameter_budget - 2) // 2))
 
 
 async def _fetch_page_bodies(
@@ -424,9 +462,7 @@ async def _fetch_page_bodies(
 
     if live_items:
         entry, content, blobs = tables.entry, tables.content, tables.blobs
-        live_content = (
-            sql_cast(content.c.content, LargeBinary).label("content") if profile.content_bytes else content.c.content
-        )
+        live_content = raw_content(content.c.content, profile)
         live_by_eid: dict[str, tuple[str | bytes | None, bytes | None]] = {}
         ids = list(dict.fromkeys(item.entry_id for item in live_items))
         for chunk in chunked(ids, membership_budget):
@@ -444,7 +480,7 @@ async def _fetch_page_bodies(
 
     if hist_items:
         v = tables.versions
-        hist_content = sql_cast(v.c.content, LargeBinary).label("content") if profile.content_bytes else v.c.content
+        hist_content = raw_content(v.c.content, profile)
         snapshot_items = [item for item in hist_items if item.vrow["payload_kind"] == "snapshot"]
         tail_items = [item for item in hist_items if item.vrow["payload_kind"] != "snapshot"]
 
@@ -491,7 +527,7 @@ def batch_tail_chains_statements(
 ) -> list[Any]:
     """Build bounded statements fetching up to ``SNAPSHOT_INTERVAL`` archived rows per ``(entry_id, version)``."""
     v = tables.versions
-    hist_content = sql_cast(v.c.content, LargeBinary).label("content") if profile.content_bytes else v.c.content
+    hist_content = raw_content(v.c.content, profile)
     cols = (
         v.c.entry_id,
         v.c.version_number,
@@ -510,7 +546,7 @@ def batch_tail_chains_statements(
         ]
 
     if profile.target_seek == "lateral":
-        slice_size = max(1, min(membership_budget, (parameter_budget - 2) // 2))
+        slice_size = _pair_slice_size(parameter_budget, membership_budget)
         stmts: list[Any] = []
         for chunk in chunked(pairs, slice_size):
             req = values(
@@ -583,7 +619,7 @@ def _reconstruct_tail_chain(
     """Validate *chain* (descending from *target_vnum*) to its snapshot anchor and concatenate forward."""
     if not chain or int(chain[0]["version_number"]) != target_vnum:
         return None
-    field = "content" if target_source == "text" else "data"
+    field = body_field(target_source)
     slices: list[Any] = []
     found_anchor = False
     for row in chain[:SNAPSHOT_INTERVAL]:
@@ -621,10 +657,10 @@ def _build_row(
     body: str | bytes | None,
 ) -> EntryRow:
     source: str = vrow["source"]
-    body_field = "content" if source == "text" else "data"
-    available = _HISTORICAL_META_FIELDS | {body_field}
+    field = body_field(source)
+    available = _HISTORICAL_META_FIELDS | {field}
     populated = available if target.columns is None else (ALWAYS_ON_FIELDS | (target.columns & available))
-    values: dict[str, Any] = {
+    fields: dict[str, Any] = {
         "path": target.path,
         "kind": "file",
         "version": floor_version,
@@ -632,16 +668,16 @@ def _build_row(
         "populated": populated,
     }
     if "content_hash" in populated:
-        values["content_hash"] = vrow["content_hash"]
+        fields["content_hash"] = vrow["content_hash"]
     if "size_bytes" in populated:
-        values["size_bytes"] = vrow["size_bytes"]
+        fields["size_bytes"] = vrow["size_bytes"]
     if "source" in populated:
-        values["source"] = source
+        fields["source"] = source
     if "created_at" in populated:
-        values["created_at"] = vrow["created_at"]
-    if body_field in populated:
-        values[body_field] = body
-    return EntryRow.model_validate(values)
+        fields["created_at"] = vrow["created_at"]
+    if field in populated:
+        fields[field] = body
+    return EntryRow.model_validate(fields)
 
 
 def _ordered_answer(

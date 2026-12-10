@@ -35,14 +35,14 @@ import hashlib
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
-from sqlalchemy import LargeBinary, Text, bindparam, column, insert, select, update, values
+from sqlalchemy import bindparam, column, insert, select, update, values
 from sqlalchemy import cast as sql_cast
 
 from vfs.authority import Authority
 from vfs.batching import byte_chunked
 from vfs.models.entry import CONTENT_KINDS
 from vfs.models.rows import vid_at
-from vfs.models.version import MEASURE_OFFLOAD_BYTES, PayloadKind, content_digest, line_count
+from vfs.models.version import MEASURE_OFFLOAD_BYTES, BodyField, PayloadKind, body_field, content_digest, line_count
 from vfs.models.versioning import SNAPSHOT_INTERVAL, diff_line_count, line_diff_stats_batch
 from vfs.offload import call_offloaded, offload_pool, offloaded_per_call
 from vfs.results import ResultError, Severity
@@ -51,10 +51,12 @@ from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.dialects import (
     BLOB_PAGE_BYTES,
     chunked,
+    raw_content,
+    raw_text_bind,
     statement_budget,
     supports_values_update,
 )
-from vfs.storage.backends.database.integrity import Finding, _refusal
+from vfs.storage.backends.database.integrity import Finding, FindingReason, integrity_error
 from vfs.storage.backends.database.membership import membership, pair_select_statements
 from vfs.storage.backends.database.revision import read_revision
 
@@ -70,7 +72,7 @@ if TYPE_CHECKING:
     from vfs.models.rows import VFSTables
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.backends.database.staging import StagedEntry
-    from vfs.vid import VidMint
+    from vfs.vid import Vid, VidMint
 
 
 class _RawMetrics(NamedTuple):
@@ -202,7 +204,7 @@ async def mint_replaced_copy_version(
         occ_text, occ_data = occ_body
     old_source: Source = occupant["source"]
     new_source: Source = src_full["source"]
-    body_field = "content" if old_source == "text" else "data"
+    field = body_field(old_source)
     occ_raw: str | bytes | None = occ_data if old_source == "bytes" else occ_text
     recorded_hash: str | None = occupant["content_hash"]
     src_actual_digest = await digest_raw(src_raw) if src_raw is not None else None
@@ -228,11 +230,15 @@ async def mint_replaced_copy_version(
     stored_data: bytes | None = None
 
     if occ_raw is None:
-        archived_vid = vid_at(mint, occ_id, archived_version)
         warnings.append(
-            _refusal(
-                Finding(dest, archived_vid, archived_version, recorded_hash, "missing", None, body_field),
-                severity=Severity.warning,
+            _archive_warning(
+                dest,
+                vid_at(mint, occ_id, archived_version),
+                archived_version,
+                recorded_hash,
+                "missing",
+                None,
+                field,
             )
         )
         archived_hash = recorded_hash if recorded_hash is not None else content_digest(b"")
@@ -242,20 +248,22 @@ async def mint_replaced_copy_version(
         ]
         occ_size, occ_lines, occ_decoded = m.size_bytes, m.lines, m.decoded
         if recorded_hash is None:
-            archived_vid = vid_at(mint, occ_id, archived_version)
             warnings.append(
-                _refusal(
-                    Finding(dest, archived_vid, archived_version, None, "unhashed", None, body_field),
-                    severity=Severity.warning,
+                _archive_warning(
+                    dest, vid_at(mint, occ_id, archived_version), archived_version, None, "unhashed", None, field
                 )
             )
             archived_hash = m.digest
         elif m.digest != recorded_hash:
-            archived_vid = vid_at(mint, occ_id, archived_version)
             warnings.append(
-                _refusal(
-                    Finding(dest, archived_vid, archived_version, recorded_hash, "mismatch", m.digest, body_field),
-                    severity=Severity.warning,
+                _archive_warning(
+                    dest,
+                    vid_at(mint, occ_id, archived_version),
+                    archived_version,
+                    recorded_hash,
+                    "mismatch",
+                    m.digest,
+                    field,
                 )
             )
             archived_hash = recorded_hash
@@ -389,13 +397,13 @@ async def _mint_replaced(
     """Complete prior live-body rows in place and open new live-body rows for *replaced*."""
     by_id = {staged.entry_id: staged for staged in replaced}
     ordered = [by_id[entry_id] for entry_id in sorted(by_id)]
-    in_hand = [s for s in ordered if s.base_content is not None or s.base_data is not None]
+    in_hand = [s for s in ordered if s.base is not None and (s.base.content is not None or s.base.data is not None)]
     minted_ids: set[str] = set()
     warnings: list[ResultError] = []
     for page in byte_chunked(in_hand, _pre_image_size, BLOB_PAGE_BYTES):
         for slice_entries in chunked(page, membership_budget):
             held: list[tuple[str, str | bytes | None, bytes | None]] = [
-                (s.entry_id, s.base_content, s.base_data) for s in slice_entries
+                (s.entry_id, s.base.content, s.base.data) for s in slice_entries if s.base is not None
             ]
             added_ids, page_warnings = await _mint_replaced_page(
                 session,
@@ -411,7 +419,7 @@ async def _mint_replaced(
             )
             minted_ids.update(added_ids)
             warnings.extend(page_warnings)
-    unread = [s for s in ordered if s.base_content is None and s.base_data is None]
+    unread = [s for s in ordered if s.base is None or (s.base.content is None and s.base.data is None)]
     for page in byte_chunked(unread, _pre_image_size, BLOB_PAGE_BYTES):
         for ids in chunked([staged.entry_id for staged in page], membership_budget):
             bodies = await _read_pre_images(session, tables, profile, ids)
@@ -440,9 +448,7 @@ async def _read_pre_images(
 ) -> list[tuple[str, str | bytes | None, bytes | None]]:
     """Read one page of pre-image bodies from the live body tables (raw bytes for SQLite text)."""
     entry, content, blobs = tables.entry, tables.content, tables.blobs
-    content_col = (
-        sql_cast(content.c.content, LargeBinary).label("content") if profile.content_bytes else content.c.content
-    )
+    content_col = raw_content(content.c.content, profile)
     stmt = (
         select(entry.c.entry_id, content_col, blobs.c.data)
         .select_from(tables.bodies_joined(content=True, data=True))
@@ -476,9 +482,11 @@ async def _mint_replaced_page(
     to_measure: list[tuple[str, str | bytes, bool]] = []
     for entry_id, text_val, data_val in bodies:
         staged = by_id[entry_id]
-        old_source: Source = staged.base_source or ("bytes" if data_val is not None else "text")
+        base = staged.base
+        base_source = base.source if base is not None else None
+        old_source: Source = base_source or ("bytes" if data_val is not None else "text")
         raw_body: str | bytes | None = data_val if old_source == "bytes" else text_val
-        if raw_body is not None and not staged.base_verified:
+        if raw_body is not None and not (base is not None and base.verified):
             to_measure.append((entry_id, raw_body, old_source == "text"))
 
     measured_by_id: dict[str, _RawMetrics] = {}
@@ -487,29 +495,34 @@ async def _mint_replaced_page(
         outcomes = await offloaded_per_call(offload_pool(), work, _measure_raw, size=_raw_size)
         measured_by_id = {entry_id: outcome for (entry_id, _, _), outcome in zip(to_measure, outcomes, strict=True)}
 
-    damaged_ids = [entry_id for entry_id, _, _ in bodies if by_id[entry_id].base_body_version is None]
+    damaged_ids = [
+        entry_id for entry_id, _, _ in bodies if (base := by_id[entry_id].base) is None or base.body_version is None
+    ]
     recovered_live = (
         await _damaged_live_versions(session, tables, profile, membership_budget, damaged_ids) if damaged_ids else {}
     )
 
     for entry_id, text_val, data_val in bodies:
         staged = by_id[entry_id]
-        live_num = staged.base_body_version
-        old_version = staged.base_version if staged.base_version is not None else staged.version - 1
+        base = staged.base
+        live_num = base.body_version if base is not None else None
+        old_version = base.version if base is not None else staged.version - 1
         archived_version = live_num if live_num is not None else recovered_live.get(entry_id, old_version)
-        old_source = staged.base_source or ("bytes" if data_val is not None else "text")
-        body_field = "content" if old_source == "text" else "data"
+        old_source = (base.source if base is not None else None) or ("bytes" if data_val is not None else "text")
+        field = body_field(old_source)
         raw_body = data_val if old_source == "bytes" else text_val
-        recorded_hash = staged.base_content_hash
+        recorded_hash = base.content_hash if base is not None else None
 
         if raw_body is None:
-            archived_vid = vid_at(mint, entry_id, archived_version)
             warnings.append(
-                _refusal(
-                    Finding(
-                        str(staged.path), archived_vid, archived_version, recorded_hash, "missing", None, body_field
-                    ),
-                    severity=Severity.warning,
+                _archive_warning(
+                    str(staged.path),
+                    vid_at(mint, entry_id, archived_version),
+                    archived_version,
+                    recorded_hash,
+                    "missing",
+                    None,
+                    field,
                 )
             )
             archived_hash = recorded_hash if recorded_hash is not None else content_digest(b"")
@@ -528,11 +541,11 @@ async def _mint_replaced_page(
             new_live_entries.append(staged)
             continue
 
-        if staged.base_verified and recorded_hash is not None:
+        if base is not None and base.verified and recorded_hash is not None:
             m = _RawMetrics(
                 recorded_hash,
-                staged.base_size_bytes or 0,
-                staged.base_lines or 0,
+                base.size_bytes or 0,
+                base.lines or 0,
                 text_val if isinstance(text_val, str) else None,
             )
         else:
@@ -540,28 +553,28 @@ async def _mint_replaced_page(
 
         healthy = False
         if recorded_hash is None:
-            archived_vid = vid_at(mint, entry_id, archived_version)
             warnings.append(
-                _refusal(
-                    Finding(str(staged.path), archived_vid, archived_version, None, "unhashed", None, body_field),
-                    severity=Severity.warning,
+                _archive_warning(
+                    str(staged.path),
+                    vid_at(mint, entry_id, archived_version),
+                    archived_version,
+                    None,
+                    "unhashed",
+                    None,
+                    field,
                 )
             )
             archived_hash = m.digest
         elif m.digest != recorded_hash:
-            archived_vid = vid_at(mint, entry_id, archived_version)
             warnings.append(
-                _refusal(
-                    Finding(
-                        str(staged.path),
-                        archived_vid,
-                        archived_version,
-                        recorded_hash,
-                        "mismatch",
-                        m.digest,
-                        body_field,
-                    ),
-                    severity=Severity.warning,
+                _archive_warning(
+                    str(staged.path),
+                    vid_at(mint, entry_id, archived_version),
+                    archived_version,
+                    recorded_hash,
+                    "mismatch",
+                    m.digest,
+                    field,
                 )
             )
             archived_hash = recorded_hash
@@ -735,13 +748,9 @@ async def _fetch_chain_payloads(
 ) -> dict[int, object]:
     """Fetch stored payloads for archived rows in ``[anchor_vnum, prev_vnum]``."""
     v = tables.versions
-    body_col = (
-        v.c.data
-        if source == "bytes"
-        else (sql_cast(v.c.content, LargeBinary) if profile.content_bytes else v.c.content)
-    )
+    body_col = v.c.data.label("body") if source == "bytes" else raw_content(v.c.content, profile, label="body")
     stmt = (
-        select(v.c.version_number, body_col.label("body"))
+        select(v.c.version_number, body_col)
         .where(
             v.c.entry_id == entry_id,
             v.c.payload_kind != "live",
@@ -952,9 +961,7 @@ async def _apply_completions(
                             fallbacks.append(_completion_to_fallback(item, source, who, revision, now))
         return
 
-    content_expr = (
-        sql_cast(bindparam("u_content", type_=LargeBinary()), Text) if profile.content_bytes else bindparam("u_content")
-    )
+    content_expr = raw_text_bind("u_content") if profile.content_bytes else bindparam("u_content")
     fill_stmt = (
         update(versions)
         .where(
@@ -1035,7 +1042,7 @@ async def _insert_fallback_texts(
         lines_added=bindparam("lines_added"),
         lines_removed=bindparam("lines_removed"),
         accepted_as_version=bindparam("accepted_as_version"),
-        content=sql_cast(bindparam("content", type_=LargeBinary()), Text),
+        content=raw_text_bind(),
         version_diff=bindparam("version_diff"),
         data=bindparam("data"),
     )
@@ -1137,6 +1144,30 @@ def _completed_fallback_row(
     }
 
 
+def _archive_warning(
+    target: str,
+    vid: Vid,
+    version: int,
+    expected: str | None,
+    reason: FindingReason,
+    actual: str | None,
+    field: BodyField,
+) -> ResultError:
+    """Build the integrity warning attached when a write or copy archives a damaged pre-image."""
+    return integrity_error(
+        Finding(
+            target=target,
+            vid=vid,
+            version=version,
+            expected=expected,
+            reason=reason,
+            actual=actual,
+            body_field=field,
+        ),
+        severity=Severity.warning,
+    )
+
+
 def _measure_raw(item: tuple[str | bytes, bool]) -> _RawMetrics:
     raw, is_text = item
     digest = content_digest(raw)
@@ -1148,16 +1179,12 @@ def _measure_raw(item: tuple[str | bytes, bool]) -> _RawMetrics:
             decoded: str | None = raw.decode()
         except UnicodeDecodeError:
             decoded = None
-        return _RawMetrics(digest, len(raw), _byte_line_count(raw), decoded)
+        return _RawMetrics(digest, len(raw), line_count(raw), decoded)
     return _RawMetrics(digest, len(raw.encode()), line_count(raw), raw)
 
 
 def _raw_size(item: tuple[str | bytes, bool]) -> int:
     return len(item[0])
-
-
-def _byte_line_count(raw: bytes) -> int:
-    return raw.count(b"\n") + 1 if raw else 0
 
 
 def _fallback_text_size(row: Mapping[str, object]) -> int:
@@ -1174,7 +1201,7 @@ def _subject_rows(entry_id: str, number: int, who: Authority) -> list[dict[str, 
 
 def _pre_image_size(staged: StagedEntry) -> int:
     """What a replaced body costs a read page: its size at snapshot, or a whole page when the snapshot never saw it."""
-    return BLOB_PAGE_BYTES if staged.base_size_bytes is None else staged.base_size_bytes
+    return BLOB_PAGE_BYTES if staged.base is None or staged.base.size_bytes is None else staged.base.size_bytes
 
 
 def _blob_size(row: Mapping[str, object]) -> int:

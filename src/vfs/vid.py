@@ -43,6 +43,10 @@ VidOrAbsent = Vid | Literal["absent"]
 _DIGEST_BYTES: Final = VID_LENGTH // 2
 _PERSON: Final = b"vfs.vid.1"
 _HEX: Final[frozenset[str]] = frozenset("0123456789abcdef")
+# SQL 32-bit signed integer ceiling; defined here because vid sits below params and storage on the import ladder.
+_VERSION_CEILING: Final = 2**31 - 1
+_MAX_VERSION_DIGITS: Final = len(str(_VERSION_CEILING))
+_VERSION_KEY_MAX_LENGTH: Final = _MAX_VERSION_DIGITS + 1 + VID_LENGTH
 
 
 # ---------------------------------------------------------------------------
@@ -59,9 +63,9 @@ def is_vid(value: object) -> bool:
     return isinstance(value, str) and len(value) == VID_LENGTH and _HEX.issuperset(value)
 
 
-_VERSION_CEILING: Final = 2**31 - 1
-_MAX_VERSION_DIGITS: Final = len(str(_VERSION_CEILING))
-_VERSION_KEY_MAX_LENGTH: Final = _MAX_VERSION_DIGITS + 1 + VID_LENGTH
+def format_version_key(version: int, vid: Vid) -> str:
+    """Format a canonical ``"<version>.<vid>"`` version continuation key."""
+    return f"{version}.{vid}"
 
 
 def parse_version_key(value: object) -> tuple[int, str] | None:

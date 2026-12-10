@@ -30,7 +30,8 @@ from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.membership import membership, pair_select_statements
 from vfs.storage.backends.database.ranges import pinned_join
 from vfs.storage.backends.database.reads import ALWAYS_ON_FIELDS, mappings_by_path, screen
-from vfs.vid import parse_version_key
+from vfs.storage.backends.database.slices import SQL_INT_MAX
+from vfs.vid import format_version_key, parse_version_key
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -45,7 +46,6 @@ if TYPE_CHECKING:
 
 FOREIGN_VERSION_KEY_DETAIL: Final = "version key belongs to another file; start again"
 """Detail reported when an ``after`` key names another entry or mount."""
-_INT_CEILING: Final = 2**31 - 1
 
 _VERSION_ROW_MASK: Final[frozenset[str]] = frozenset(
     {
@@ -161,13 +161,60 @@ async def version_rows(
         if has_more and page:
             last = page[-1]
             last_num: int = last["version_number"]
-            next_versions[target] = f"{last_num}.{vid_at(mint, entry_id, last_num)}"
+            next_versions[target] = format_version_key(last_num, vid_at(mint, entry_id, last_num))
 
     pairs = [(entry_id, int(row["version_number"])) for _, entry_id, row in emitted]
     subjects = await _fetch_subjects(session, tables, profile, parameter_budget, membership_budget, pairs)
 
     out_rows = tuple(_version_row(target, entry_id, row, subjects, mint) for target, entry_id, row in emitted)
     return Versions(ops=("versions",), rows=out_rows, errors=errors, next_versions=next_versions)
+
+
+def batch_version_meta_statement(
+    tables: VFSTables, profile: DialectProfile, ids: Sequence[str], *, page_size: int
+) -> Any:
+    """Build the bounded batch statement fetching up to ``page_size + 1`` newest versions per entry."""
+    versions = tables.versions
+    cols = _meta_columns(tables)
+    if profile.target_seek == "lateral":
+        req = values(column("eid", ULIDKey()), name="req").data([(eid,) for eid in ids])
+        lateral = (
+            select(*cols)
+            .where(versions.c.entry_id == req.c.eid)
+            .order_by(versions.c.version_number.desc())
+            .limit(page_size + 1)
+            .lateral("v")
+        )
+        return select(lateral).select_from(req.join(lateral, true()))
+
+    entry = tables.entry
+    v_floor = versions.alias("v_floor")
+    cutoff = (
+        select(v_floor.c.version_number)
+        .where(v_floor.c.entry_id == entry.c.entry_id)
+        .order_by(v_floor.c.version_number.desc())
+        .offset(page_size)
+        .limit(1)
+        .scalar_subquery()
+    )
+    floors = (
+        select(entry.c.entry_id.label("eid"), func.coalesce(cutoff, 1).label("floor_v"))
+        .where(membership(entry.c.entry_id, ids, profile))
+        .cte("floors")
+        .prefix_with("MATERIALIZED", dialect="sqlite")
+    )
+    return (
+        select(*cols)
+        .select_from(
+            pinned_join(
+                floors,
+                versions,
+                and_(versions.c.entry_id == floors.c.eid, versions.c.version_number >= floors.c.floor_v),
+                profile,
+            )
+        )
+        .order_by(versions.c.entry_id, versions.c.version_number.desc())
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -182,9 +229,9 @@ def _validate_direct(*, after: str | None, limit: int | None, is_batch: bool) ->
         if parse_version_key(after) is None:
             return classified(ErrorKind.invalid, detail="versions after must be a version key '<version>.<vid>'")
     if limit is not None and (
-        isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > _INT_CEILING
+        isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > SQL_INT_MAX
     ):
-        return classified(ErrorKind.invalid, detail=f"versions limit must be an integer >= 1 and <= {_INT_CEILING}")
+        return classified(ErrorKind.invalid, detail=f"versions limit must be an integer >= 1 and <= {SQL_INT_MAX}")
     return None
 
 
@@ -236,53 +283,6 @@ def _meta_columns(tables: VFSTables) -> tuple[Any, ...]:
         v.c.lines_added,
         v.c.lines_removed,
         v.c.accepted_as_version,
-    )
-
-
-def batch_version_meta_statement(
-    tables: VFSTables, profile: DialectProfile, ids: Sequence[str], *, page_size: int
-) -> Any:
-    """Build the bounded batch statement fetching up to ``page_size + 1`` newest versions per entry."""
-    versions = tables.versions
-    cols = _meta_columns(tables)
-    if profile.name == "postgresql":
-        req = values(column("eid", ULIDKey()), name="req").data([(eid,) for eid in ids])
-        lateral = (
-            select(*cols)
-            .where(versions.c.entry_id == req.c.eid)
-            .order_by(versions.c.version_number.desc())
-            .limit(page_size + 1)
-            .lateral("v")
-        )
-        return select(lateral).select_from(req.join(lateral, true()))
-
-    entry = tables.entry
-    v_floor = versions.alias("v_floor")
-    cutoff = (
-        select(v_floor.c.version_number)
-        .where(v_floor.c.entry_id == entry.c.entry_id)
-        .order_by(v_floor.c.version_number.desc())
-        .offset(page_size)
-        .limit(1)
-        .scalar_subquery()
-    )
-    floors = (
-        select(entry.c.entry_id.label("eid"), func.coalesce(cutoff, 1).label("floor_v"))
-        .where(membership(entry.c.entry_id, ids, profile))
-        .cte("floors")
-        .prefix_with("MATERIALIZED", dialect="sqlite")
-    )
-    return (
-        select(*cols)
-        .select_from(
-            pinned_join(
-                floors,
-                versions,
-                and_(versions.c.entry_id == floors.c.eid, versions.c.version_number >= floors.c.floor_v),
-                profile,
-            )
-        )
-        .order_by(versions.c.entry_id, versions.c.version_number.desc())
     )
 
 

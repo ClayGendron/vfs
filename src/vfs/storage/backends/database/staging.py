@@ -25,7 +25,7 @@ into the trash view itself.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from ulid import ULID
@@ -64,6 +64,25 @@ RIVAL_COLUMNS: Final[tuple[str, ...]] = (
 """Columns probed for an arbitration rival so ``occupant_exists`` can gate on ``read``."""
 
 
+@dataclass(frozen=True)
+class PreImage:
+    """Snapshot facts of the live row a staged update replaces.
+
+    A bytes row with a text rendering carries both ``data`` (authoritative
+    bytes) and ``content`` (its rendering), so both fields are kept.
+    """
+
+    version: int
+    body_version: int | None = None
+    size_bytes: int | None = None
+    source: Source | None = None
+    content_hash: str | None = None
+    content: str | None = None
+    data: bytes | None = None
+    lines: int | None = None
+    verified: bool = False
+
+
 @dataclass
 class StagedEntry:
     """One path's planned final state: a create or a material update.
@@ -87,15 +106,7 @@ class StagedEntry:
     mime_type: str | None = None
     executable: bool | None = None  # the bit the entry states; None keeps the stored bit, or stores False
     owner_id: str | None = None  # the payload's declared owner; only the system actor honours it
-    base_version: int | None = None  # the version the guarded arm compares against
-    base_body_version: int | None = None  # the version at which the replaced body started
-    base_size_bytes: int | None = None  # the replaced body's size at snapshot; the mint pages its reads by it
-    base_source: Source | None = None  # the replaced row's source discriminator at snapshot
-    base_content_hash: str | None = None  # the replaced row's recorded hash (None if unhashed)
-    base_lines: int | None = None  # verified pre-image line count when base_verified is True
-    base_verified: bool = False  # True when edit/append already verified the pre-image against base_content_hash
-    base_content: str | None = None  # the replaced text body, when the snapshot joined it; the mint keeps it unread
-    base_data: bytes | None = None  # the replaced bytes body, when the snapshot joined it; its text rides base_content
+    base: PreImage | None = None  # replaced row's snapshot facts; None for creates
     version: int = 1  # "insert" mints 1; "update" stages base + 1; bumped "adopt" learns post-execution
     expected: Vid | None = None  # the vid the caller said it replaces; settle refuses any other
     exclusive: bool = False  # the entry only creates: arbitration never lands it on a rival's row
@@ -452,20 +463,45 @@ class WritePlan:
             mime_type=mime_type,
             executable=executable,
             owner_id=owner_id,
-            base_version=row["version"],
-            base_body_version=row.get("body_version"),
-            base_size_bytes=row["size_bytes"],
-            base_source=row["source"],
-            base_content_hash=row["content_hash"],
-            # A text row's body is its text. A bytes row's is its bytes, with the rendering beside them.
-            base_content=(
-                row["content"]
-                if isinstance(row.get("content"), str) and (row["source"] == "text" or "data" in row)
-                else None
+            base=PreImage(
+                version=row["version"],
+                body_version=row.get("body_version"),
+                size_bytes=row["size_bytes"],
+                source=row["source"],
+                content_hash=row["content_hash"],
+                # A text row's body is its text. A bytes row's is its bytes, with the rendering beside them.
+                content=(
+                    row["content"]
+                    if isinstance(row.get("content"), str) and (row["source"] == "text" or "data" in row)
+                    else None
+                ),
+                data=row.get("data"),
             ),
-            base_data=row.get("data"),
             version=row["version"] + 1,
         )
+
+    def verify_base(
+        self,
+        path: Path,
+        *,
+        body: str | bytes,
+        size_bytes: int,
+        lines: int,
+        is_append: bool = False,
+    ) -> None:
+        """Record a verified pre-image body on *path*'s staged update (for edit and append)."""
+        staged = self.staged[path]
+        assert staged.base is not None
+        staged.base = replace(
+            staged.base,
+            content=body if isinstance(body, str) else None,
+            data=body if isinstance(body, bytes) else None,
+            size_bytes=size_bytes,
+            lines=lines,
+            verified=True,
+        )
+        if is_append:
+            staged.is_append = True
 
     def settle(self, *, proven: frozenset[Path] | None = None) -> None:
         """Drop each staged update that would leave its row as it is, then refuse each stale required vid.
@@ -486,7 +522,7 @@ class WritePlan:
             else frozenset(
                 path
                 for path, staged in self.staged.items()
-                if staged.persistence == "update" and _same_material(staged, self.committed[str(path)])
+                if staged.persistence == "update" and same_material(staged, self.committed[str(path)])
             )
         )
         for path in same:
@@ -528,8 +564,27 @@ class WritePlan:
 
 
 # ---------------------------------------------------------------------------
-# Refusals
+# Refusals and predicates
 # ---------------------------------------------------------------------------
+
+
+def same_material(staged: StagedEntry, row: RowMapping) -> bool:
+    """Whether *staged* would store what *row* already holds: the same kind, source, body hash and type, and bit.
+
+    Every other column a write sets is worked out from these four, or is
+    a stamp that stays true while the body does. Text and bytes of the
+    same body hash alike, which is why the source is compared. A body
+    with no hash equals nothing. The executable bit is compared only
+    where the entry states it, since one that states none keeps it.
+    """
+    return (
+        staged.content_hash is not None
+        and staged.content_hash == row["content_hash"]
+        and staged.kind == row["kind"]
+        and staged.source == row["source"]
+        and staged.mime_type == row["mime_type"]
+        and (staged.executable is None or staged.executable == row["executable"])
+    )
 
 
 def required_refusal(mint: VidMint, path: Path, row: RowMapping, required: VidOrAbsent | None) -> ResultError | None:
@@ -567,27 +622,3 @@ def occupant_exists(
     if rights is None or rights.admits(row["path"], row["owner_id"], row["everyone_level"]):
         return classified(ErrorKind.exists, path, target=target, data=occupant_record(row, mint))
     return already_exists(path, target=target)
-
-
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
-
-
-def _same_material(staged: StagedEntry, row: RowMapping) -> bool:
-    """Whether *staged* would store what *row* already holds: the same kind, source, body hash and type, and bit.
-
-    Every other column a write sets is worked out from these four, or is
-    a stamp that stays true while the body does. Text and bytes of the
-    same body hash alike, which is why the source is compared. A body
-    with no hash equals nothing. The executable bit is compared only
-    where the entry states it, since one that states none keeps it.
-    """
-    return (
-        staged.content_hash is not None
-        and staged.content_hash == row["content_hash"]
-        and staged.kind == row["kind"]
-        and staged.source == row["source"]
-        and staged.mime_type == row["mime_type"]
-        and (staged.executable is None or staged.executable == row["executable"])
-    )

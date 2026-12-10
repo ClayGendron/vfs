@@ -50,14 +50,28 @@ PAYLOAD_KINDS: Final[frozenset[str]] = frozenset({"live", "snapshot", "diff", "t
 """All valid ``vfs_versions.payload_kind`` values."""
 
 
-def line_count(text: str) -> int:
-    """The one line-count law: newlines plus the final line, zero for no text.
+BodyField = Literal["content", "data"]
+"""The authoritative body column name for a row: ``"content"`` for text, ``"data"`` for bytes."""
+
+
+def body_field(source: str | None) -> BodyField:
+    """Authoritative body column for *source*: ``"content"`` for text, ``"data"`` for bytes."""
+    return "content" if source == "text" else "data"
+
+
+def line_count(text: str | bytes) -> int:
+    """Stored-column line-count law: newlines plus the final line, zero for empty.
 
     Every stored ``lines`` column — a text entry's, a version's, a
     rendering's — is counted here, so the same text never carries two
-    numbers.
+    numbers. Diff statistics (``lines_added``, ``lines_removed``) use the
+    newline-terminated :func:`~vfs.models.versioning.diff_line_count` law.
     """
-    return text.count("\n") + 1 if text else 0
+    if not text:
+        return 0
+    if isinstance(text, bytes):
+        return text.count(b"\n") + 1
+    return text.count("\n") + 1
 
 
 # A body, or a write call's bodies in total, this large is measured (sha256, size, lines) on a

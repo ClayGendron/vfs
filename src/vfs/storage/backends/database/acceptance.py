@@ -34,12 +34,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from vfs.authority import Authority
 from vfs.models import CONTENT_KINDS, Change
 from vfs.models.rows import vid_at
-from vfs.models.version import BodyMetrics, content_digest, line_count
+from vfs.models.version import BodyMetrics, body_field, content_digest, line_count
 from vfs.offload import offload_pool, offloaded_per_call
 from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused, wrong_kind
 from vfs.storage.backends.database.descent import tombstone_side
 from vfs.storage.backends.database.dialects import StaleSnapshot, lock_rows
-from vfs.storage.backends.database.integrity import _UNDECODABLE_TEXT, BodyCheck, Finding, _refusal
+from vfs.storage.backends.database.integrity import UNDECODABLE_TEXT, BodyCheck, Finding, FindingReason, integrity_error
 from vfs.storage.backends.database.revision import read_revision
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.versions import _completed_fallback_row, _live_row
@@ -112,7 +112,7 @@ async def accept_body_row(
 
 
 # ---------------------------------------------------------------------------
-# Prepare phase — plain read snapshot, no writer lock
+# Internal helpers
 # ---------------------------------------------------------------------------
 
 
@@ -134,12 +134,24 @@ async def _prepare_acceptance(
     source: Source = row["source"]
     old_hash: str | None = row["content_hash"]
     vid = vid_at(host.mint, entry_id, version)
-    field = "content" if source == "text" else "data"
+    field = body_field(source)
 
     raw, text_affinity = await _fetch_authoritative_body(session, host.tables, host.profile, entry_id, source)
     if raw is None or old_hash is None:
-        reason = "missing" if raw is None else "unhashed"
-        confirmed = await check.confirm([Finding(str(path), vid, version, old_hash, reason, None, field)])
+        reason: FindingReason = "missing" if raw is None else "unhashed"
+        confirmed = await check.confirm(
+            [
+                Finding(
+                    target=str(path),
+                    vid=vid,
+                    version=version,
+                    expected=old_hash,
+                    reason=reason,
+                    actual=None,
+                    body_field=field,
+                )
+            ]
+        )
         return Rows[Change](ops=("accept_body",), errors=confirmed)
 
     [measured] = await offloaded_per_call(
@@ -166,7 +178,15 @@ async def _prepare_acceptance(
         return Rows[Change](ops=("accept_body",), rows=(obs,))
 
     if measured.unusable is not None:
-        finding = Finding(str(path), vid, version, old_hash, "mismatch", measured.metrics.content_hash, field)
+        finding = Finding(
+            target=str(path),
+            vid=vid,
+            version=version,
+            expected=old_hash,
+            reason="mismatch",
+            actual=measured.metrics.content_hash,
+            body_field=field,
+        )
         confirmed = await check.confirm([finding])
         return Rows[Change](ops=("accept_body",), errors=confirmed)
 
@@ -251,16 +271,16 @@ async def _commit_acceptance(
 
     await seam("accept_body:after-history")
 
-    field = "content" if candidate.source == "text" else "data"
+    field = body_field(candidate.source)
     archived_vid = vid_at(host.mint, candidate.entry_id, archived_version)
     finding = Finding(
-        str(candidate.path),
-        archived_vid,
-        archived_version,
-        candidate.old_hash,
-        "mismatch",
-        candidate.metrics.content_hash,
-        field,
+        target=str(candidate.path),
+        vid=archived_vid,
+        version=archived_version,
+        expected=candidate.old_hash,
+        reason="mismatch",
+        actual=candidate.metrics.content_hash,
+        body_field=field,
     )
     obs = Change(
         path=candidate.path,
@@ -271,7 +291,7 @@ async def _commit_acceptance(
         content_hash=candidate.metrics.content_hash,
         size_bytes=candidate.metrics.size_bytes,
     )
-    return Rows[Change](ops=("accept_body",), rows=(obs,), errors=[_refusal(finding, severity=Severity.warning)])
+    return Rows[Change](ops=("accept_body",), rows=(obs,), errors=[integrity_error(finding, severity=Severity.warning)])
 
 
 async def _lock_entry(session: AsyncSession, tables: VFSTables, candidate: _Candidate) -> bool:
@@ -451,7 +471,7 @@ def _measure_prepare(item: tuple[str | bytes, bool, bool]) -> _PreparedBody:
         try:
             text = raw.decode()
         except UnicodeDecodeError:
-            return _PreparedBody(raw, None, _UNDECODABLE_TEXT, BodyMetrics(digest, len(raw), 0))
+            return _PreparedBody(raw, None, UNDECODABLE_TEXT, BodyMetrics(digest, len(raw), 0))
         if "\x00" in text:
             return _PreparedBody(raw, None, _UNUSABLE_NUL, BodyMetrics(digest, len(raw), 0))
         return _PreparedBody(raw, text, None, BodyMetrics(digest, len(raw), line_count(text)))

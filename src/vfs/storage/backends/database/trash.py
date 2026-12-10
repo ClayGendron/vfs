@@ -162,6 +162,9 @@ _TOMBSTONE_COLUMNS: Final[tuple[str, ...]] = (
 # The everyone label below which only the system actor destroys a row.
 _OPEN: Final = LEVEL_RANK["read_write"]
 
+# Column values that clear a row's tombstone back to live state.
+_LIVE_AGAIN: Final[dict[str, object]] = {"deleted_at": None, "trash_root_id": None, "name_generation": 0}
+
 
 # ---------------------------------------------------------------------------
 # Delete
@@ -477,7 +480,7 @@ async def restore_rows(
     if not errors and mint_ids:
         ancestor_labels = await labels_for(session, tables, profile, membership_budget, [str(p) for p in mint_ids])
         if create_rights is not None:
-            for ancestor in sorted(mint_ids, key=lambda p: (str(p).count("/"), str(p))):
+            for ancestor in sorted(mint_ids, key=lambda p: (p.depth, p)):
                 level = ancestor_labels[str(ancestor)]
                 if not create_rights.reaches(str(ancestor), level):
                     if authority is not None and authority.is_anonymous and level < LEVEL_RANK[create_rung]:
@@ -876,7 +879,7 @@ async def _restore_roots(
     fresh ladder answers ``exists`` for the row now live.
     """
     claims = [Claim(row["entry_id"], row["version"]) for row in rows]
-    assign = {"deleted_at": None, "trash_root_id": None, "name_generation": 0, "version": entry.c.version + 1}
+    assign = {**_LIVE_AGAIN, "version": entry.c.version + 1}
     miss = "a rival restored an entry past the restore's snapshot"
     side = tombstone_side(entry, trashed=True)
     return await claim_rows(
@@ -893,11 +896,7 @@ async def _restore_sets(
     ``trash_root_id``, so only the members still match.
     """
     for chunk in chunked(root_ids, membership_budget):
-        stmt = (
-            update(entry)
-            .where(membership(entry.c.trash_root_id, chunk, profile))
-            .values(deleted_at=None, trash_root_id=None, name_generation=0)
-        )
+        stmt = update(entry).where(membership(entry.c.trash_root_id, chunk, profile)).values(**_LIVE_AGAIN)
         await session.execute(stmt)
 
 
@@ -912,7 +911,7 @@ async def _mint_missing_parents(
     now: datetime,
 ) -> list[str]:
     """Insert missing live ancestor directories shallowest-first; return pre-existing live anchor parent ids."""
-    ordered = sorted(mint_ids, key=lambda p: (str(p).count("/"), str(p)))
+    ordered = sorted(mint_ids, key=lambda p: (p.depth, p))
     live_ids: dict[str, str] = {path: row["entry_id"] for path, row in live.items()}
     anchors: list[str] = []
     rows: list[dict[str, object]] = []
@@ -983,7 +982,7 @@ async def _restore_member_subtrees(
             bound_descendants(entry.c.path, profile),
             tombstone_side(entry, trashed=True),
         )
-        .values(deleted_at=None, trash_root_id=None, name_generation=0)
+        .values(**_LIVE_AGAIN)
     )
     params = [{**descendant_binds(row["path"], profile), "b_root": row["trash_root_id"]} for row in dirs]
     for chunk in chunked(params, membership_budget):
@@ -1016,9 +1015,7 @@ async def _restore_moved_entry(
             name=dest.name,
             ext=dest.ext,
             everyone_level=label_of(postures, str(dest)),
-            deleted_at=None,
-            trash_root_id=None,
-            name_generation=0,
+            **_LIVE_AGAIN,
             version=entry.c.version + 1,
             updated_at=now,
         )
@@ -1035,9 +1032,7 @@ async def _restore_moved_entry(
             .values(
                 path=bindparam("b_path"),
                 everyone_level=bindparam("b_level"),
-                deleted_at=None,
-                trash_root_id=None,
-                name_generation=0,
+                **_LIVE_AGAIN,
             )
         )
         params = [

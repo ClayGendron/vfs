@@ -63,7 +63,7 @@ from vfs.storage.backends.database.dialects import (
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.integrity import BodyCheck
 from vfs.storage.backends.database.seams import installed
-from vfs.storage.backends.database.staging import StagedEntry, WritePlan
+from vfs.storage.backends.database.staging import PreImage, StagedEntry, WritePlan
 from vfs.storage.backends.database.writes import (
     _CLOBBER_COLUMNS,
     _catch_retry_layer,
@@ -1115,7 +1115,7 @@ class TestArbitration:
                 persistence="update",
                 entry_id=row.entry_id,
                 content="b",
-                base_version=999_999,  # a rival moved the row past our snapshot
+                base=PreImage(version=999_999),  # a rival moved the row past our snapshot
                 version=1_000_000,
             )
             host = storage._host
@@ -1348,7 +1348,7 @@ class TestGuardedAttribution:
                 persistence="update",
                 entry_id=rows["/a.txt"]["entry_id"],
                 content="a2",
-                base_version=rows["/a.txt"]["version"],
+                base=PreImage(version=rows["/a.txt"]["version"]),
                 version=rows["/a.txt"]["version"] + 1,
             )
             stale = StagedEntry(
@@ -1358,7 +1358,7 @@ class TestGuardedAttribution:
                 persistence="update",
                 entry_id=rows["/b.txt"]["entry_id"],
                 content="b2",
-                base_version=999_999,
+                base=PreImage(version=999_999),
                 version=1_000_000,
             )
             errors = await _update_materials(
@@ -1398,7 +1398,7 @@ class TestGuardedAttribution:
                 persistence="update",
                 entry_id=rows["/a.txt"]["entry_id"],
                 content="a2",
-                base_version=rows["/a.txt"]["version"],
+                base=PreImage(version=rows["/a.txt"]["version"]),
                 version=rows["/a.txt"]["version"] + 1,
             )
             stale = StagedEntry(
@@ -1408,7 +1408,7 @@ class TestGuardedAttribution:
                 persistence="update",
                 entry_id=rows["/b.txt"]["entry_id"],
                 content="b2",
-                base_version=999_999,
+                base=PreImage(version=999_999),
                 version=1_000_000,
             )
             errors = await _update_materials(
@@ -2094,7 +2094,8 @@ async def _plain_store(env_var: str | None, tmp_path: FsPath) -> AsyncIterator[D
 def _values_row(staged: StagedEntry) -> tuple[object, ...]:
     """The values-join row the update builds for *staged*: its address, its bit, then its material."""
     material = _material_values(staged, datetime.now(UTC))
-    address = (staged.entry_id, staged.base_version, staged.version, staged.version, str(staged.path))
+    assert staged.base is not None
+    address = (staged.entry_id, staged.base.version, staged.version, staged.version, str(staged.path))
     return (*address, staged.executable, *(material[name] for name in _CLOBBER_COLUMNS))
 
 

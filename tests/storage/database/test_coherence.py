@@ -42,7 +42,7 @@ from vfs.storage.backends.database.dialects import (
 from vfs.storage.backends.database.integrity import BodyCheck
 from vfs.storage.backends.database.seams import clear, installed
 from vfs.storage.backends.database.serialized import claim
-from vfs.storage.backends.database.staging import StagedEntry, WritePlan
+from vfs.storage.backends.database.staging import PreImage, StagedEntry, WritePlan
 from vfs.storage.backends.database.topology import transfer_rows
 from vfs.storage.backends.database.trash import delete_rows, destroy_rows, restore_rows
 from vfs.storage.backends.database.writes import (
@@ -515,7 +515,7 @@ class TestWriteVsTopologyCoherence:
                 persistence="update",
                 entry_id=row.entry_id,
                 content="a2",
-                base_version=999_999,
+                base=PreImage(version=999_999),
                 version=1_000_000,
             )
             with pytest.raises(StaleSnapshot):

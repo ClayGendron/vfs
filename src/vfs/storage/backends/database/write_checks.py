@@ -10,8 +10,7 @@ from __future__ import annotations
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from sqlalchemy import LargeBinary, select
-from sqlalchemy import cast as sql_cast
+from sqlalchemy import select
 
 from vfs.batching import byte_chunked
 from vfs.models import CONTENT_KINDS, Entry, content_digest
@@ -21,11 +20,11 @@ from vfs.offload import call_offloaded
 from vfs.ops import VERB_RUNGS
 from vfs.results import ErrorKind, ResultError, classified, wrong_kind
 from vfs.storage.backends.database.authorized import ATTEMPT_KEY, judging
-from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, chunked
-from vfs.storage.backends.database.integrity import BodyCheck, Finding
+from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, chunked, raw_content
+from vfs.storage.backends.database.integrity import UNDECODABLE_TEXT, BodyCheck, Finding
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.rights import denied
-from vfs.storage.backends.database.staging import StagedEntry, WritePlan, _same_material, required_refusal
+from vfs.storage.backends.database.staging import StagedEntry, WritePlan, required_refusal, same_material
 from vfs.storage.editing import applied_text, validated_edit
 
 if TYPE_CHECKING:
@@ -41,11 +40,11 @@ if TYPE_CHECKING:
     from vfs.storage.replace import EditOperation
     from vfs.vid import VidMint, VidOrAbsent
 
-_UNDECODABLE_TEXT = "the stored text is not UTF-8"
 
+class VerifiedBase(NamedTuple):
+    """A pre-image body verified against its recorded hash, with its byte size and stored line count."""
 
-class _VerifiedBase(NamedTuple):
-    text: str
+    body: str | bytes
     size_bytes: int
     lines: int
 
@@ -54,7 +53,7 @@ class _EditWorkResult(NamedTuple):
     findings: list[Finding]
     decode_errors: list[ResultError]
     edit_errors: list[ResultError]
-    bases: dict[Path, _VerifiedBase]
+    bases: dict[Path, VerifiedBase]
     finals: dict[Path, Entry]
 
 
@@ -124,11 +123,7 @@ async def stage_edits(
             mime_type=row["mime_type"],
             owner_id=row["owner_id"],
         )
-        staged = plan.staged[target]
-        staged.base_content = base.text
-        staged.base_size_bytes = base.size_bytes
-        staged.base_lines = base.lines
-        staged.base_verified = True
+        plan.verify_base(target, body=base.body, size_bytes=base.size_bytes, lines=base.lines)
     for target in eligible:
         plan.pending.append((target, "updated"))
 
@@ -142,39 +137,72 @@ def _verify_and_apply_edits(
     """Verify each distinct text pre-image once, then apply edits sequentially and measure each final text once."""
     findings: list[Finding] = []
     decode_errors: list[ResultError] = []
-    bases: dict[Path, _VerifiedBase] = {}
+    bases: dict[Path, VerifiedBase] = {}
     for target, row in distinct_rows.items():
         raw = row["content"]
         recorded = row["content_hash"]
         vid = vid_at(mint, row["entry_id"], row["version"])
         if raw is None:
-            findings.append(Finding(str(target), vid, row["version"], recorded, "missing", None, "content"))
+            findings.append(
+                Finding(
+                    target=str(target),
+                    vid=vid,
+                    version=row["version"],
+                    expected=recorded,
+                    reason="missing",
+                    actual=None,
+                    body_field="content",
+                )
+            )
             continue
         if recorded is None:
-            findings.append(Finding(str(target), vid, row["version"], None, "unhashed", None, "content"))
+            findings.append(
+                Finding(
+                    target=str(target),
+                    vid=vid,
+                    version=row["version"],
+                    expected=None,
+                    reason="unhashed",
+                    actual=None,
+                    body_field="content",
+                )
+            )
             continue
         actual = content_digest(raw)
         if actual != recorded:
-            findings.append(Finding(str(target), vid, row["version"], recorded, "mismatch", actual, "content"))
+            findings.append(
+                Finding(
+                    target=str(target),
+                    vid=vid,
+                    version=row["version"],
+                    expected=recorded,
+                    reason="mismatch",
+                    actual=actual,
+                    body_field="content",
+                )
+            )
             continue
         if isinstance(raw, bytes):
             try:
                 text = raw.decode()
             except UnicodeDecodeError:
                 decode_errors.append(
-                    classified(ErrorKind.unavailable, target, retryable=False, detail=_UNDECODABLE_TEXT)
+                    classified(ErrorKind.unavailable, target, retryable=False, detail=UNDECODABLE_TEXT)
                 )
                 continue
             size_bytes = len(raw)
         else:
             text = raw
             size_bytes = len(text.encode())
-        bases[target] = _VerifiedBase(text, size_bytes, line_count(text))
+        bases[target] = VerifiedBase(body=text, size_bytes=size_bytes, lines=line_count(text))
 
     if findings or decode_errors:
         return _EditWorkResult(findings, decode_errors, [], {}, {})
 
-    current_text: dict[Path, str] = {target: base.text for target, base in bases.items()}
+    current_text: dict[Path, str] = {}
+    for target, base in bases.items():
+        assert isinstance(base.body, str)
+        current_text[target] = base.body
     edit_errors: list[ResultError] = []
     for target in eligible:
         updated = applied_text(target, kind=distinct_rows[target]["kind"], content=current_text[target], edits=edits)
@@ -202,10 +230,10 @@ def _verify_and_apply_edits(
 
 async def verify_append_base(
     row: RowMapping, target: Path, mint: VidMint, check: BodyCheck
-) -> tuple[str | bytes, int, int] | list[ResultError]:
+) -> VerifiedBase | list[ResultError]:
     """Verify the locked live file's authoritative body before extending it by append.
 
-    Returns ``(decoded_body, size_bytes, lines)`` when healthy, or confirmed refusal errors.
+    Returns a :class:`VerifiedBase` when healthy, or confirmed refusal errors.
     """
     checked = await check.check_items([(0, str(target), row)], mint)
     if checked.findings:
@@ -216,12 +244,12 @@ async def verify_append_base(
     if row["source"] == "bytes":
         data = served["data"]
         assert isinstance(data, bytes)
-        return data, len(data), 0
+        return VerifiedBase(body=data, size_bytes=len(data), lines=0)
     text = served["content"]
     assert isinstance(text, str)
     raw = row["content"]
     size_bytes = len(raw) if isinstance(raw, bytes) else len(text.encode())
-    return text, size_bytes, line_count(text)
+    return VerifiedBase(body=text, size_bytes=size_bytes, lines=line_count(text))
 
 
 async def append_base_healthy(row: RowMapping, target: Path, mint: VidMint, check: BodyCheck) -> bool:
@@ -278,9 +306,9 @@ async def prove_unchanged(
     for path, staged in plan.staged.items():
         if staged.persistence != "update":
             continue
-        if not _same_material(staged, plan.committed[str(path)]):
+        if not same_material(staged, plan.committed[str(path)]):
             continue
-        if staged.base_verified:
+        if staged.base is not None and staged.base.verified:
             proven.add(path)
         else:
             to_check.append(staged)
@@ -289,11 +317,11 @@ async def prove_unchanged(
         return frozenset(proven)
 
     entry, content, blobs = tables.entry, tables.content, tables.blobs
-    content_col = (
-        sql_cast(content.c.content, LargeBinary).label("content") if profile.content_bytes else content.c.content
-    )
+    content_col = raw_content(content.c.content, profile)
     joined = tables.bodies_joined(content=True, data=True)
-    for page in byte_chunked(to_check, lambda s: int(s.base_size_bytes or 0), BLOB_PAGE_BYTES):
+    for page in byte_chunked(
+        to_check, lambda s: int(s.base.size_bytes or 0) if s.base is not None else 0, BLOB_PAGE_BYTES
+    ):
         by_id = {s.entry_id: s for s in page}
         for ids in chunked(list(by_id), membership_budget):
             stmt = (

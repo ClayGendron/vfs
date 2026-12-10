@@ -23,6 +23,7 @@ from vfs.results.envelope import Rows, S, _merged_envelope, _unaddressable
 from vfs.results.kinds import Severity
 from vfs.results.projection import resolve_projection, validate_projection
 from vfs.results.render import escape_table_cell, is_bytes_sourced, render_errors, render_placeholder
+from vfs.vid import format_version_key
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
@@ -331,7 +332,7 @@ def _continuation_after_cut(
     for path, row in last_shown.items():
         if path in hidden_paths:
             if row.version is not None and row.vid is not None:
-                out[path] = f"{row.version}.{row.vid}"
+                out[path] = format_version_key(row.version, row.vid)
         elif path in existing:
             out[path] = existing[path]
     return out

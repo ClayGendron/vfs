@@ -57,10 +57,12 @@ class VersionRecord:
 # ---------------------------------------------------------------------------
 
 
-def diff_line_count(text: str) -> int:
+def diff_line_count(text: str | bytes) -> int:
     """Count ``\\n``-terminated lines under the diff law (zero for empty; trailing ``\\n`` adds no extra line)."""
     if not text:
         return 0
+    if isinstance(text, bytes):
+        return text.count(b"\n") + (0 if text.endswith(b"\n") else 1)
     return text.count("\n") + (0 if text.endswith("\n") else 1)
 
 
