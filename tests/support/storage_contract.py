@@ -477,7 +477,7 @@ class StorageContract:
         assert result.success is False and result.rows == ()
         (error,) = result.errors
         assert (error.kind, error.path, error.retryable) == (ErrorKind.exists, "/a.txt", False)
-        assert error.data == {"version": 1, "content_hash": stored.content_hash, "vid": stored.vid}
+        assert error.data == {"kind": "file", "version": 1, "content_hash": stored.content_hash, "vid": stored.vid}
         # The same body is refused too, or two callers that create one lock file would both hold it.
         same = await storage.write(entries=[_file("/a.txt", "first")], if_absent=True)
         assert [e.kind for e in same.errors] == [ErrorKind.exists]

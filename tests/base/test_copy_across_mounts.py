@@ -908,3 +908,32 @@ async def test_duplicate_sources_in_one_page_are_hashed_once(monkeypatch: pytest
     assert res.success is True and len(res.rows) == 3
     assert hashed == 1
     await fs.close()
+
+
+async def test_cross_mount_copy_keyless_replay() -> None:
+    """Cross-mount copy replayed without a key returns occupant exists (plain) or unchanged (replace=True)."""
+    fs, _src, _dst = await _two_mounts()
+    assert (await fs.write(path="/src/a.txt", content="hello\n", authority=ALICE)).success
+
+    first = await fs.copy("/src/a.txt", "/dst/a.txt", authority=ALICE)
+    assert first.success is True and first.rows[0].status == "created"
+    dst_stat = (await fs.stat("/dst/a.txt", authority=ALICE)).one()
+
+    plain_replay = await fs.copy("/src/a.txt", "/dst/a.txt", authority=ALICE)
+    assert plain_replay.success is False
+    assert [(e.kind, e.path, e.data) for e in plain_replay.errors] == [
+        (
+            ErrorKind.exists,
+            "/dst/a.txt",
+            {
+                "kind": "file",
+                "version": dst_stat.version,
+                "vid": dst_stat.vid,
+                "content_hash": dst_stat.content_hash,
+            },
+        )
+    ]
+
+    replace_replay = await fs.copy("/src/a.txt", "/dst/a.txt", replace=True, authority=ALICE)
+    assert replace_replay.success is True and replace_replay.rows[0].status == "unchanged"
+    await fs.close()

@@ -219,7 +219,7 @@ class VidContract:
         (error,) = refused.errors
         assert (error.kind, error.data) == (
             ErrorKind.exists,
-            {"version": stored.version, "content_hash": stored.content_hash, "vid": stored.vid},
+            {"kind": "file", "version": stored.version, "content_hash": stored.content_hash, "vid": stored.vid},
         )
 
     @pytest.mark.parametrize("case", ["a new file", "another file moved in", "a copy", "the parent replaced"])
@@ -295,7 +295,12 @@ class VidContract:
         occupant = (await storage.stat(path=Path("/marked.txt"))).one()
         again = [Entry(path=Path(path), content="newer") for path in ("/marked.txt", "/plain.txt")]
         refused = await storage.write(entries=again, if_vids={Path("/marked.txt"): ABSENT})
-        named = {"version": occupant.version, "content_hash": occupant.content_hash, "vid": occupant.vid}
+        named = {
+            "kind": "file",
+            "version": occupant.version,
+            "content_hash": occupant.content_hash,
+            "vid": occupant.vid,
+        }
         assert refused.rows == ()
         assert [(error.kind, error.path, error.data) for error in refused.errors] == [
             (ErrorKind.exists, "/marked.txt", named)
@@ -318,7 +323,7 @@ class VidContract:
             entries=[Entry(path=Path("/live"), content="x")], if_vids={Path("/live"): ABSENT}
         )
         assert [(e.kind, e.data) for e in over_live.errors] == [
-            (ErrorKind.exists, {"version": live.version, "vid": live.vid})
+            (ErrorKind.exists, {"kind": "directory", "version": live.version, "vid": live.vid})
         ]
         over_gone = await storage.write(
             entries=[Entry(path=Path("/gone"), content="x")], if_vids={Path("/gone"): ABSENT}
@@ -585,7 +590,12 @@ class VidContract:
                 (
                     ErrorKind.exists,
                     f"{p}_d2.txt",
-                    {"version": d2_stat.version, "content_hash": d2_stat.content_hash, "vid": d2_stat.vid},
+                    {
+                        "kind": "file",
+                        "version": d2_stat.version,
+                        "content_hash": d2_stat.content_hash,
+                        "vid": d2_stat.vid,
+                    },
                 )
             ]
             # 4a. Concrete vid over never-existed absent dest -> bare not_found.
@@ -698,7 +708,8 @@ class VidContract:
         assert (await storage.write(entries=[Entry(path=Path("/s.txt"), content="same")])).success is True
         assert (await storage.write(entries=[Entry(path=Path("/t.txt"), content="same")])).success is True
         assert (await storage.mkdir(path=Path("/dir"))).success is True
-        # Directory at dest answers bare exists before checking key.
+        dir_stat = (await storage.stat(path=Path("/dir"))).one()
+        # Directory at dest answers exists with the readable directory occupant record before checking key.
         for key in ("0" * 20, ABSENT):
             refused = await storage.copy(
                 operations=[ResolvedPair(Path("/s.txt"), Path("/dir"))],
@@ -708,7 +719,12 @@ class VidContract:
             assert refused.success is False and [(e.kind, e.path) for e in refused.errors] == [
                 (ErrorKind.exists, "/dir")
             ]
-            assert "vid" not in (refused.errors[0].data or {})
+            assert refused.errors[0].data == {
+                "vfs.target": "/s.txt",
+                "kind": "directory",
+                "version": dir_stat.version,
+                "vid": dir_stat.vid,
+            }
         # Identical-body copy with stale destination vid answers conflict (not unchanged!).
         stale_same = await storage.copy(
             operations=[ResolvedPair(Path("/s.txt"), Path("/t.txt"))],

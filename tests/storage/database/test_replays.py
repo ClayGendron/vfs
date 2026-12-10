@@ -1797,3 +1797,120 @@ async def test_the_retention_pass_skips_a_head_a_renewal_holds(env_var: str, mon
         kept = {row["request_id"] for row in await heads(storage)}
         assert request_id_of(ALICE, "late") in kept and len(kept) == 2
         assert await answer_rows(storage) == (2, 2)
+
+
+# ---------------------------------------------------------------------------
+# Keyless replayed move destination probes
+# ---------------------------------------------------------------------------
+
+
+async def test_replayed_move_probes_destinations_once_and_chained_move_probes_none(tmp_path: pathlib.Path) -> None:
+    """Replayed move probes destinations in one chunked query; landed/chained moves add zero probes."""
+    async with _storage(None, tmp_path) as storage:
+        assert (
+            await storage.write(
+                entries=[_file("/a.txt", "a"), _file("/b.txt", "b"), _file("/c.txt", "c"), _file("/tomb.txt", "t")],
+                authority=ALICE,
+            )
+        ).success
+        assert (await storage.delete(path=Path("/tomb.txt"), authority=ALICE)).success
+
+        # Landed chained move: zero destination probes (only normal move statements).
+        chain_ops = [ResolvedPair(Path("/a.txt"), Path("/a1.txt")), ResolvedPair(Path("/a1.txt"), Path("/a2.txt"))]
+        chain_stmts = recorded(storage)
+        chained = await storage.move(operations=chain_ops, authority=SYSTEM)
+        chain_sql = list(chain_stmts)
+        assert chained.success is True
+        assert (await storage.read(path=Path("/a2.txt"), authority=ALICE)).one().content == "a"
+        assert not any("owner_id" in sql and "content_hash" in sql and " IN " in sql for sql in chain_sql)
+
+        # Move /b.txt -> /b2.txt and /c.txt -> /c2.txt, then replay both as named caller AND system.
+        moved_pairs = [ResolvedPair(Path("/b.txt"), Path("/b2.txt")), ResolvedPair(Path("/c.txt"), Path("/c2.txt"))]
+        assert (await storage.move(operations=moved_pairs, authority=ALICE)).success
+        b2_stat = (await storage.stat(path=Path("/b2.txt"), authority=SYSTEM)).one()
+        c2_stat = (await storage.stat(path=Path("/c2.txt"), authority=SYSTEM)).one()
+        for who in (ALICE, SYSTEM):
+            stmts = recorded(storage)
+            again = await storage.move(operations=moved_pairs, authority=who)
+            assert again.success is False and len(again.errors) == 2
+            probe_selects = [
+                sql
+                for sql in stmts
+                if sql.lstrip().upper().startswith("SELECT")
+                and "owner_id" in sql
+                and "content_hash" in sql
+                and " IN " in sql
+            ]
+            assert len(probe_selects) == 1, (who, probe_selects)
+            for err, src, dst, stat in (
+                (again.errors[0], "/b.txt", "/b2.txt", b2_stat),
+                (again.errors[1], "/c.txt", "/c2.txt", c2_stat),
+            ):
+                assert (err.kind, err.path) == (ErrorKind.not_found, src)
+                assert err.data == {
+                    "vfs.target": dst,
+                    "dest": {
+                        "kind": "file",
+                        "version": stat.version,
+                        "vid": stat.vid,
+                        "content_hash": stat.content_hash,
+                    },
+                }
+                assert err.data is not None and "entry_id" not in err.data["dest"]
+
+        # Edge cases that stay bare: dest == ROOT, ancestor miss, tombstoned dest.
+        root_miss = await storage.move(operations=[ResolvedPair(Path("/missing.txt"), Path("/"))], authority=ALICE)
+        assert [(e.kind, e.path, e.data) for e in root_miss.errors] == [(ErrorKind.not_found, "/missing.txt", None)]
+
+        anc_miss = await storage.move(
+            operations=[ResolvedPair(Path("/no_dir/x.txt"), Path("/b2.txt"))], authority=ALICE
+        )
+        assert anc_miss.errors[0].kind == ErrorKind.not_found
+        assert anc_miss.errors[0].path == "/no_dir"
+        assert "dest" not in (anc_miss.errors[0].data or {})
+
+        tomb_miss = await storage.move(
+            operations=[ResolvedPair(Path("/missing.txt"), Path("/tomb.txt"))], authority=ALICE
+        )
+        assert [(e.kind, e.path, e.data) for e in tomb_miss.errors] == [(ErrorKind.not_found, "/missing.txt", None)]
+
+        # Intra-batch duplicate destination in copy stays bare already_exists (own entry_id).
+        dup_copy = await storage.copy(
+            operations=[
+                ResolvedPair(Path("/b2.txt"), Path("/dup.txt")),
+                ResolvedPair(Path("/c2.txt"), Path("/dup.txt")),
+            ],
+            authority=SYSTEM,
+        )
+        assert [(e.kind, e.path, e.data) for e in dup_copy.errors] == [
+            (ErrorKind.exists, "/dup.txt", {"vfs.target": "/c2.txt"})
+        ]
+
+        # Mixed move batch where pair 1 creates /uncommitted.txt and pair 2 misses into it never leaks /uncommitted.txt.
+        mixed = await storage.move(
+            operations=[
+                ResolvedPair(Path("/b2.txt"), Path("/uncommitted.txt")),
+                ResolvedPair(Path("/missing.txt"), Path("/uncommitted.txt")),
+            ],
+            authority=SYSTEM,
+        )
+        assert [(e.kind, e.path, e.data) for e in mixed.errors] == [(ErrorKind.not_found, "/missing.txt", None)]
+
+
+@pytest.mark.slow
+async def test_ten_thousand_replayed_moves_probe_in_one_chunk_for_named_caller(tmp_path: pathlib.Path) -> None:
+    """10,000 replayed moves by a named caller probe destinations in one chunked SELECT."""
+    async with _storage(None, tmp_path) as storage:
+        assert (await storage.mkdir(path=Path("/src"), authority=ALICE)).success
+        entries = [_file(f"/dst/f{i:05d}.txt", f"v{i}") for i in range(10_000)]
+        assert (await storage.write(entries=entries, parents=True, authority=ALICE)).success
+        pairs = [ResolvedPair(Path(f"/src/f{i:05d}.txt"), Path(f"/dst/f{i:05d}.txt")) for i in range(10_000)]
+        stmts = recorded(storage)
+        again = await storage.move(operations=pairs, authority=ALICE)
+        assert again.success is False and len(again.errors) == 10_000
+        probe_selects = [sql for sql in stmts if sql.lstrip().upper().startswith("SELECT") and "content_hash" in sql]
+        assert len(probe_selects) == 1
+        sample = again.errors[0]
+        assert sample.kind == ErrorKind.not_found and sample.path == "/src/f00000.txt"
+        assert sample.data is not None and sample.data["vfs.target"] == "/dst/f00000.txt"
+        assert set(sample.data["dest"]) == {"kind", "version", "vid", "content_hash"}

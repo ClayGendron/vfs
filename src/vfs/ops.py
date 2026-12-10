@@ -141,6 +141,122 @@ KEYED_OPS: Final[frozenset[Op]] = frozenset(
 first answer back.
 Listed, never derived: ``set_posture``, ``run``, ``destroy`` and the membership verbs take no key."""
 
+ReplayShape = Literal["idempotent", "recognisable", "applies_twice"]
+"""How a write-gated verb behaves when sent twice without a ``request_key``."""
+
+
+class ReplayAnswer(NamedTuple):
+    """One keyless replay form's expected second-send outcome and exact ``data`` key set."""
+
+    form: str
+    status: Literal["created", "updated", "unchanged"] | None = None
+    kind: str | None = None
+    severity: Literal["error", "warning", "info"] | None = None
+    data: frozenset[str] = frozenset()
+    applies_twice: bool = False
+
+
+class Replay(NamedTuple):
+    """The keyless replay contract of one write-gated verb across its call forms."""
+
+    answers: tuple[ReplayAnswer, ...]
+
+    @property
+    def shape(self) -> ReplayShape:
+        """``applies_twice`` if any form applies twice; else ``idempotent`` or ``recognisable``."""
+        if any(answer.applies_twice for answer in self.answers):
+            return "applies_twice"
+        return "idempotent" if self.answers[0].severity != "error" else "recognisable"
+
+
+_OCCUPANT_FILE_KEYS: Final[frozenset[str]] = frozenset({"kind", "version", "vid", "content_hash"})
+_OCCUPANT_DIR_KEYS: Final[frozenset[str]] = frozenset({"kind", "version", "vid"})
+
+REPLAY: Final[dict[Op, Replay]] = {
+    "write": Replay(
+        (
+            ReplayAnswer("plain", status="unchanged"),
+            ReplayAnswer("if_vid", status="unchanged"),
+            ReplayAnswer("if_absent", kind="vfs.exists", severity="error", data=_OCCUPANT_FILE_KEYS),
+            ReplayAnswer("append", status="updated", applies_twice=True),
+        )
+    ),
+    "edit": Replay(
+        (
+            ReplayAnswer("old_gone", kind="vfs.invalid", severity="error", data=frozenset({"new_present"})),
+            ReplayAnswer("new_holds_old", status="updated", applies_twice=True),
+            ReplayAnswer("if_vid", kind="vfs.conflict", severity="error", data=frozenset({"version", "vid"})),
+        )
+    ),
+    "mkdir": Replay(
+        (
+            ReplayAnswer("plain", kind="vfs.exists", severity="error", data=_OCCUPANT_DIR_KEYS),
+            ReplayAnswer("exist_ok", status="unchanged"),
+        )
+    ),
+    "delete": Replay(
+        (
+            ReplayAnswer(
+                "plain", kind="vfs.not_found", severity="error", data=frozenset({"vfs.trashed", "vfs.deleted_at"})
+            ),
+            ReplayAnswer(
+                "if_vid", kind="vfs.not_found", severity="error", data=frozenset({"vfs.trashed", "vfs.deleted_at"})
+            ),
+        )
+    ),
+    "restore": Replay((ReplayAnswer("plain", kind="vfs.exists", severity="error", data=_OCCUPANT_FILE_KEYS),)),
+    "destroy": Replay(
+        (
+            ReplayAnswer("trash_view"),
+            ReplayAnswer("path", kind="vfs.not_found", severity="error"),
+        )
+    ),
+    "accept_body": Replay((ReplayAnswer("plain", status="unchanged"),)),
+    "chmod": Replay((ReplayAnswer("plain", status="unchanged"),)),
+    "copy": Replay(
+        (
+            ReplayAnswer(
+                "plain",
+                kind="vfs.exists",
+                severity="error",
+                data=frozenset({"vfs.target", *_OCCUPANT_FILE_KEYS}),
+            ),
+            ReplayAnswer("replace", status="unchanged"),
+        )
+    ),
+    "move": Replay(
+        (
+            ReplayAnswer("plain", kind="vfs.not_found", severity="error", data=frozenset({"vfs.target", "dest"})),
+            ReplayAnswer("replace", kind="vfs.not_found", severity="error", data=frozenset({"vfs.target", "dest"})),
+        )
+    ),
+    "mkedge": Replay((ReplayAnswer("plain", status="updated"),)),
+    "rmedge": Replay(
+        (ReplayAnswer("plain", kind="vfs.not_found", severity="warning", data=frozenset({"edge_type", "vfs.target"})),)
+    ),
+    "grant": Replay((ReplayAnswer("plain"),)),
+    "revoke": Replay(
+        (ReplayAnswer("plain", kind="vfs.not_found", severity="warning", data=frozenset({"principal_id"})),)
+    ),
+    "set_posture": Replay((ReplayAnswer("plain"),)),
+    "add_member": Replay((ReplayAnswer("plain"),)),
+    "remove_member": Replay(
+        (ReplayAnswer("plain", kind="vfs.not_found", severity="warning", data=frozenset({"group_id", "principal_id"})),)
+    ),
+}
+"""Keyless second-send contract for every verb in ``WRITE_GATED_OPS``.
+
+Secondary ``if_vid`` combinations (``copy(replace=True, if_vids=...)`` and
+``write(append=True, if_vids=...)``) answer ``vfs.conflict`` rather than
+``unchanged`` or ``updated`` once the first send advances the version.
+``destroy(path)`` answers ``vfs.not_found`` when one tombstone stood at that
+path; when multiple tombstones share a path, a second send destroys the
+next-oldest tombstone.
+"""
+
+IDEMPOTENT_OPS: Final[frozenset[Op]] = frozenset(op for op, row in REPLAY.items() if row.shape == "idempotent")
+"""Write-gated verbs whose default keyless form succeeds without applying twice."""
+
 DEVELOPER_OPS: Final[frozenset[Op]] = frozenset(
     {"destroy", "accept_body", "set_posture", "add_member", "remove_member"}
 )

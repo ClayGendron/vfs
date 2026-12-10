@@ -59,6 +59,7 @@ from vfs.storage.backends.database.descent import (
     classify_misses,
     descendant_filter,
     hinted,
+    rows_by_path,
     subtree_filter,
     tombstone_side,
 )
@@ -69,6 +70,7 @@ from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.segments import insert_postings, move_postings
 from vfs.storage.backends.database.serialized import (
+    OCCUPANT_COLUMNS,
     SNAPSHOT_COLUMNS,
     PendingRow,
     bump,
@@ -79,14 +81,15 @@ from vfs.storage.backends.database.serialized import (
     observe_final,
     point_row,
     serialize,
+    snapshot_columns,
 )
-from vfs.storage.backends.database.staging import occupant_exists, required_refusal
+from vfs.storage.backends.database.staging import occupant_exists, occupant_record, required_refusal
 from vfs.storage.backends.database.trash import tombstone_roots
 from vfs.storage.backends.database.versions import digest_raw, mint_copied_versions, mint_replaced_copy_version
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
     from typing import Any
 
     from sqlalchemy import Table
@@ -175,6 +178,8 @@ async def transfer_rows(
     entry = tables.entry
     await serialize(session, tables.lock)
     if gate is not None and (refusals := await gate(session)):
+        if op == "move":
+            refusals = await _enrich_move_misses(session, entry, profile, membership_budget, operations, refusals, mint)
         return refused(op, *refusals)
     move_srcs = Counter(pair.src for pair in operations) if op == "move" else Counter[Path]()
     committed: dict[str, RowMapping] = {}
@@ -185,6 +190,7 @@ async def transfer_rows(
     now = datetime.now(UTC)
     # The ids this call's earlier pairs minted or moved: rows a later pair carries that no rival made.
     own: set[str] = set()
+    prior_dests: set[Path] = set()
     needs = VERB_RUNGS[op]
     assert needs.create is not None
     required = if_vids or {}
@@ -212,17 +218,21 @@ async def transfer_rows(
         if dest == src:
             # POSIX rename-to-self: a successful no-op, never a refusal.
             own.add(src_row["entry_id"])
+            prior_dests.add(dest)
             pending.append(_pending(dest, "unchanged", src_row, src_row["version"], src_row["entry_id"]))
             continue
         parent_id = await dest_parent_id(session, entry, dest, profile, membership_budget)
         if isinstance(parent_id, ResultError):
             errors.append(parent_id)
             continue
-        occupant = await point_row(session, entry, str(dest), _OCCUPANT_COLUMNS if replace else SNAPSHOT_COLUMNS)
+        occupant = await point_row(session, entry, str(dest), _OCCUPANT_COLUMNS if replace else OCCUPANT_COLUMNS)
         dest_req = required.get(dest) if replace else None
         if occupant is not None:
             if not replace or src_row["kind"] != "file" or occupant["kind"] != "file":
-                errors.append(already_exists(dest, target=src))
+                if occupant["entry_id"] in own:
+                    errors.append(already_exists(dest, target=src))
+                else:
+                    errors.append(occupant_exists(dest, occupant, mint, judging(session, "read"), target=src))
                 continue
             listing = judging(session, "list")
             if listing is not None and not listing.admits(str(dest), occupant["owner_id"], occupant["everyone_level"]):
@@ -237,7 +247,7 @@ async def transfer_rows(
             if dest_req is not None:
                 occ_vid = vid_at(mint, occupant["entry_id"], occupant["version"])
                 if dest_req == ABSENT:
-                    errors.append(occupant_exists(dest, occupant["version"], occupant["content_hash"], occ_vid))
+                    errors.append(occupant_exists(dest, occupant, mint, judging(session, "read")))
                     continue
                 if dest_req != occ_vid:
                     errors.append(stale_vid(dest, occupant["version"], occ_vid))
@@ -264,6 +274,7 @@ async def transfer_rows(
                     continue
                 status, pair_warnings = replaced
                 own.add(occupant["entry_id"])
+                prior_dests.add(dest)
                 warnings.extend(pair_warnings)
                 version = occupant["version"] if status == "unchanged" else occupant["version"] + 1
                 carried = occupant if status == "unchanged" else src_full
@@ -320,6 +331,7 @@ async def transfer_rows(
                 errors.append(error)
                 continue
             own.add(src_row["entry_id"])
+            prior_dests.add(dest)
             version, landed, carried = src_row["version"] + 1, src_row["entry_id"], src_row
         else:
             created = [(new_paths[row["entry_id"]], row["entry_id"]) for row in subtree]
@@ -344,10 +356,23 @@ async def transfer_rows(
                 now=now,
                 own=own,
             )
+            prior_dests.add(dest)
             # The fallback only: a copy's destination is always re-read, so its row reports the hash the copy inserted.
             version, carried = 1, next(row for row in subtree if row["path"] == str(src))
         pending.append(_pending(dest, "created", carried, version, landed))
     if errors:
+        if op == "move":
+            errors = await _enrich_move_misses(
+                session,
+                entry,
+                profile,
+                membership_budget,
+                operations,
+                errors,
+                mint,
+                prior_dests=prior_dests,
+                own=own,
+            )
         return refused(op, *errors)
     finals = await final_rows(session, entry, profile, membership_budget, [str(p.path) for p in pending])
     rows = [observe_final(p, finals.get(str(p.path)), mint, hashed=True) for p in pending]
@@ -357,6 +382,65 @@ async def transfer_rows(
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+async def _enrich_move_misses(
+    session: AsyncSession,
+    entry: Table,
+    profile: DialectProfile,
+    membership_budget: int,
+    operations: Sequence[ResolvedPair],
+    errors: list[ResultError],
+    mint: VidMint,
+    *,
+    prior_dests: set[Path] | None = None,
+    own: set[str] | None = None,
+) -> list[ResultError]:
+    """Attach read-gated destination occupant records to source-level ``move`` misses in one chunked probe."""
+    move_srcs = Counter(pair.src for pair in operations)
+    dest_by_src = {
+        str(pair.src): pair.dest
+        for pair in operations
+        if move_srcs[pair.src] == 1 and pair.dest != ROOT and pair.dest != pair.src
+    }
+    refused_paths = {e.path for e in errors if e.path is not None} | {
+        target for e in errors if isinstance(target := (e.data or {}).get("vfs.target"), str)
+    }
+    skipped_srcs = {str(p) for p in prior_dests} if prior_dests else set()
+    candidates: list[tuple[int, Path, Path]] = []
+    for idx, error in enumerate(errors):
+        if error.kind != ErrorKind.not_found or error.path is None:
+            continue
+        if (error.data or {}).get("vfs.target") is not None or error.path in skipped_srcs:
+            continue
+        dest = dest_by_src.get(error.path)
+        if dest is None or str(dest) in refused_paths:
+            continue
+        candidates.append((idx, Path._brand(error.path), dest))
+    if not candidates:
+        return errors
+    read_rights = judging(session, "read")
+    probe_paths = list(dict.fromkeys(str(dest) for _, _, dest in candidates))
+    probed = await rows_by_path(
+        session, entry, probe_paths, snapshot_columns(entry, OCCUPANT_COLUMNS), profile, membership_budget, side="live"
+    )
+    enriched = list(errors)
+    for idx, src, dest in candidates:
+        dest_row = probed.get(str(dest))
+        if dest_row is None or (own is not None and dest_row["entry_id"] in own):
+            continue
+        if read_rights is not None and not read_rights.admits(
+            dest_row["path"], dest_row["owner_id"], dest_row["everyone_level"]
+        ):
+            continue
+        base = errors[idx]
+        enriched[idx] = classified(
+            ErrorKind.not_found,
+            src,
+            target=dest,
+            data={**(base.data or {}), "dest": occupant_record(dest_row, mint)},
+        )
+    return enriched
 
 
 def _pending(

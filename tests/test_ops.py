@@ -377,3 +377,35 @@ def test_the_replaced_rung_is_the_rung_of_the_verb_the_replacement_performs() ->
     for op, needs in VERB_RUNGS.items():
         if op not in ("move", "copy"):
             assert needs.replaced is None, op
+
+
+# ---------------------------------------------------------------------------
+# Keyless replay table
+# ---------------------------------------------------------------------------
+
+
+def test_every_write_gated_op_has_a_replay_row_and_non_idempotent_ops_are_keyed() -> None:
+    assert frozenset(ops.REPLAY) == WRITE_GATED_OPS
+    assert frozenset(op for op, row in ops.REPLAY.items() if row.shape == "idempotent") == ops.IDEMPOTENT_OPS
+    expected_idempotent = frozenset(
+        {
+            "destroy",
+            "accept_body",
+            "chmod",
+            "mkedge",
+            "rmedge",
+            "grant",
+            "revoke",
+            "set_posture",
+            "add_member",
+            "remove_member",
+        }
+    )
+    assert expected_idempotent == ops.IDEMPOTENT_OPS
+    assert WRITE_GATED_OPS - ops.IDEMPOTENT_OPS <= ops.KEYED_OPS
+    assert "REPLAY" not in vfs.__all__
+    for op, row in ops.REPLAY.items():
+        assert row.answers, op
+        forms = [ans.form for ans in row.answers]
+        assert len(forms) == len(set(forms)), (op, forms)
+        assert row.shape in ("idempotent", "recognisable", "applies_twice"), op

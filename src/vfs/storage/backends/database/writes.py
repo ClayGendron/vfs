@@ -72,7 +72,7 @@ from vfs.models import (
 )
 from vfs.models.rows import ULIDKey, vid_at
 from vfs.offload import offloaded_per_call
-from vfs.results import ErrorKind, ResultError, Rows, already_exists, classified, refused, stale_vid, wrong_kind
+from vfs.results import ErrorKind, ResultError, Rows, classified, refused, stale_vid, wrong_kind
 from vfs.storage.backends.database.authorized import admit, admit_staged, admit_targets, judging
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.descent import (
@@ -97,7 +97,13 @@ from vfs.storage.backends.database.membership import locked_lookup, membership
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.segments import insert_postings
 from vfs.storage.backends.database.serialized import observe_settled, observe_staged
-from vfs.storage.backends.database.staging import StagedEntry, WritePlan, occupant_exists, required_refusal
+from vfs.storage.backends.database.staging import (
+    RIVAL_COLUMNS,
+    StagedEntry,
+    WritePlan,
+    occupant_exists,
+    required_refusal,
+)
 from vfs.storage.backends.database.versions import mint_versions
 from vfs.storage.backends.database.write_checks import (
     append_base_healthy,
@@ -222,7 +228,9 @@ async def write_rows(
     replaces it.
     """
     committed = await _fetch_committed(session, tables, profile, membership_budget, {entry.path for entry in entries})
-    plan = WritePlan(committed, authority=authority, budget=profile.key_byte_budget, mint=mint)
+    plan = WritePlan(
+        committed, authority=authority, budget=profile.key_byte_budget, mint=mint, read_rights=judging(session, "read")
+    )
     expected = if_vids or {}
     for entry in entries:
         if entry.kind == "directory":
@@ -275,7 +283,9 @@ async def mkdir_rows(
     free: the directory is made beside them.
     """
     committed = await _fetch_committed(session, tables, profile, membership_budget, {path})
-    plan = WritePlan(committed, authority=authority, budget=profile.key_byte_budget, mint=mint)
+    plan = WritePlan(
+        committed, authority=authority, budget=profile.key_byte_budget, mint=mint, read_rights=judging(session, "read")
+    )
     if not plan.within_namespace(path):
         return refused("mkdir", *plan.errors)
     occupant = plan.kind_of(path)
@@ -285,7 +295,7 @@ async def mkdir_rows(
             return await _finish(
                 session, tables, profile, parameter_budget, membership_budget, plan, op="mkdir", overwrite=False
             )
-        return refused("mkdir", already_exists(path))
+        return refused("mkdir", plan.occupied(path))
     if not plan.within_budget(path) or not plan.parent_gate(path, parents=parents, target=path):
         errors = await hinted(session, tables.entry, plan.errors, profile, membership_budget)
         return refused("mkdir", *errors)
@@ -316,7 +326,9 @@ async def edit_rows(
     live = await _fetch_committed(session, tables, profile, membership_budget, set(targets), with_content=True)
     admit_targets(session, "edit", live, targets)
     missing = await miss_errors(session, tables.entry, targets, live, profile, membership_budget)
-    plan = WritePlan(live, authority=authority, budget=profile.key_byte_budget, mint=mint)
+    plan = WritePlan(
+        live, authority=authority, budget=profile.key_byte_budget, mint=mint, read_rights=judging(session, "read")
+    )
     required = if_vids or {}
     await stage_edits(plan, live, missing, targets, edits, required, executor, check)
     return await _finish(session, tables, profile, parameter_budget, membership_budget, plan, op="edit", overwrite=True)
@@ -343,7 +355,9 @@ async def append_rows(
     lock = locked_lookup(rows.c.path, [str(target)], [rows.c.entry_id], profile)
     await session.execute(lock.where(tombstone_side(rows, trashed=False)))
     committed = await _fetch_committed(session, tables, profile, membership_budget, {target}, with_data=True)
-    plan = WritePlan(committed, authority=authority, budget=profile.key_byte_budget, mint=mint)
+    plan = WritePlan(
+        committed, authority=authority, budget=profile.key_byte_budget, mint=mint, read_rights=judging(session, "read")
+    )
     body = _body(entry)
     assert body is not None  # measured_entries refused a file with no body
     kind, mime_type = entry.kind, entry.mime_type
@@ -681,9 +695,7 @@ async def _classify_arbitration_loss(
         if occupant.kind == "directory":
             return wrong_kind("directory", staged.path, target=staged.path)
         raise StaleSnapshot(f"a rival created {staged.path} before this write")
-    return occupant_exists(
-        staged.path, occupant.version, occupant.content_hash, vid_at(mint, occupant.entry_id, occupant.version)
-    )
+    return occupant_exists(staged.path, occupant._mapping, mint, judging(session, "read"))
 
 
 def _occupant_query(entry: Table, row_values: Mapping[str, object]) -> Select[Any]:
@@ -691,7 +703,7 @@ def _occupant_query(entry: Table, row_values: Mapping[str, object]) -> Select[An
 
     Only a live row holds a name, so the live term keeps the deleted rows at the name out of the probe.
     """
-    columns = (entry.c.entry_id, entry.c.kind, entry.c.path, entry.c.version, entry.c.content_hash)
+    columns = tuple(entry.c[name] for name in RIVAL_COLUMNS)
     return select(*columns).where(
         entry.c.parent_id == row_values["parent_id"],
         entry.c.name == row_values["name"],
@@ -781,8 +793,7 @@ async def _resolve_rows(
         elif staged.kind != "directory" and overwrite and not staged.exclusive:
             errors.append(wrong_kind("directory", staged.path, target=staged.path))
         else:
-            vid = vid_at(mint, occupant.entry_id, occupant.version)
-            errors.append(occupant_exists(staged.path, occupant.version, occupant.content_hash, vid))
+            errors.append(occupant_exists(staged.path, occupant._mapping, mint, judging(session, "read")))
     return errors
 
 

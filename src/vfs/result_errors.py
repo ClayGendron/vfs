@@ -73,8 +73,14 @@ class ErrorKind(StrEnum):
     ``retry_after_ms``; ``conflict`` may carry ``version`` and ``vid``
     (the version and the vid of the row there now, which a caller that
     already holds that state may go on from; any other reads it first);
-    ``exists`` from a create-only write may carry the ``version``, the
-    ``vid`` and the ``content_hash`` of the file that is there;
+    ``exists`` over a committed live occupant carries the occupant record
+    (``kind``, ``version``, ``vid``, and ``content_hash`` when present;
+    never ``entry_id``) only when the caller holds ``read`` on that row,
+    and is bare otherwise; ``not_found`` from a missed ``move`` whose
+    destination holds a live row readable at ``read`` carries
+    ``vfs.target`` and ``dest`` (the same occupant record); ``invalid``
+    from a missed ``edit`` carries ``new_present: true`` when the
+    normalized replacement text is already present in the file;
     ``unavailable.integrity`` carries ``reason`` (``mismatch``, ``missing``
     or ``unhashed``), ``expected_hash`` (the recorded hash), ``actual_hash``
     (the hash of the body as stored), ``body`` (the field that failed,

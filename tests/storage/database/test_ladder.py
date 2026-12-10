@@ -16,6 +16,7 @@ from itertools import pairwise
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import pytest
+from sqlalchemy import update
 
 from tests.support.database_helpers import begin_as_writer
 from vfs.authority import Authority, Principal
@@ -218,7 +219,7 @@ async def test_add_hears_exists_from_a_create_only_write_over_anothers_row(
     refused = await _write(storage, "/inbox/carol.md", who, if_absent=True)
     # The true answer, and what is there: add reads the row, and a create-only write replaces nothing.
     (error,) = refused.errors
-    named = {"version": 1, "content_hash": stored.content_hash, "vid": stored.vid}
+    named = {"kind": "file", "version": 1, "content_hash": stored.content_hash, "vid": stored.vid}
     assert (error.kind, error.data) == (ErrorKind.exists, named)
     assert _kind(await _write(storage, "/inbox/carol.md", who)) == ErrorKind.permission_denied
     # Another's deleted row holds no name: a create-only write there makes a new file, judged at add.
@@ -236,7 +237,7 @@ async def test_a_call_of_marked_entries_alone_is_judged_at_add(storage: InMemory
     assert (await storage.write(entries=fresh, if_vids=marks, authority=who)).success is True
     stored = (await storage.stat(path=Path("/inbox/carol.md"), authority=SYSTEM)).rows[0]
     over = await _write(storage, "/inbox/carol.md", who, if_vids={Path("/inbox/carol.md"): ABSENT})
-    named = {"version": stored.version, "content_hash": stored.content_hash, "vid": stored.vid}
+    named = {"kind": "file", "version": stored.version, "content_hash": stored.content_hash, "vid": stored.vid}
     assert [(error.kind, error.data) for error in over.errors] == [(ErrorKind.exists, named)]
     # One plain entry over another's row makes the call the verb's own, judged at contribute.
     mixed = [Entry(path=Path("/inbox/new.md"), content="x"), Entry(path=Path("/inbox/carol.md"), content="y")]
@@ -639,3 +640,134 @@ def test_weight_counts_shared_pieces_once() -> None:
     alone = Resolution(dict.fromkeys(GRANTABLE_LEVELS, one))
     assert weight(aliased) < 2 * weight(alone)
     assert weight(aliased) == weight(aliased)
+
+
+# ---------------------------------------------------------------------------
+# Occupant records and replayed move destination probes are read-gated
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "label_level",
+    [0, 1, 2, 3, 4, 5],
+    ids=["none", "list", "read", "add", "contribute", "read_write"],
+)
+async def test_occupant_exists_and_move_dest_are_gated_at_read_across_rungs(
+    storage: InMemoryStorage, label_level: int
+) -> None:
+    """Occupant records on exists and move-dest require read; below read answers bare with zero leak."""
+    assert (await storage.mkdir(path=Path("/zone"), authority=SYSTEM)).success
+    assert (await storage.write(entries=[Entry(path=Path("/zone/occ.txt"), content="secret")], authority=CAROL)).success
+    assert (await storage.mkdir(path=Path("/zone/dir"), authority=CAROL)).success
+    assert (await storage.write(entries=[Entry(path=Path("/zone/src.txt"), content="mine")], authority=BOB)).success
+    assert (await storage.write(entries=[Entry(path=Path("/zone/rest.txt"), content="old")], authority=BOB)).success
+    assert (await storage.delete(path=Path("/zone/rest.txt"), authority=BOB)).success
+    assert (
+        await storage.write(entries=[Entry(path=Path("/zone/rest.txt"), content="live-occ")], authority=CAROL)
+    ).success
+
+    # Lower everyone_level on Carol's live rows under an open posture to test label-below-posture gating.
+    entry = storage._host.tables.entry
+    async with storage._host.session_factory() as session, session.begin():
+        await session.execute(
+            update(entry)
+            .where(entry.c.path.in_(["/zone/occ.txt", "/zone/dir", "/zone/rest.txt"]), entry.c.deleted_at.is_(None))
+            .values(everyone_level=label_level)
+        )
+
+    occ_stat = (await storage.stat(path=Path("/zone/occ.txt"), authority=SYSTEM)).one()
+    dir_stat = (await storage.stat(path=Path("/zone/dir"), authority=SYSTEM)).one()
+    rest_stat = (await storage.stat(path=Path("/zone/rest.txt"), authority=SYSTEM)).one()
+
+    # 1. write(if_absent=True) over file and directory.
+    w_file = await storage.write(
+        entries=[Entry(path=Path("/zone/occ.txt"), content="x")], if_absent=True, authority=BOB
+    )
+    w_dir = await storage.write(entries=[Entry(path=Path("/zone/dir"), content="x")], if_absent=True, authority=BOB)
+    # 2. mkdir over file and directory.
+    m_file = await storage.mkdir(path=Path("/zone/occ.txt"), authority=BOB)
+    m_dir = await storage.mkdir(path=Path("/zone/dir"), authority=BOB)
+    # 3. copy(replace=False) over file and directory.
+    c_file = await storage.copy(operations=[ResolvedPair(Path("/zone/src.txt"), Path("/zone/occ.txt"))], authority=BOB)
+    c_dir = await storage.copy(operations=[ResolvedPair(Path("/zone/src.txt"), Path("/zone/dir"))], authority=BOB)
+    # 4. move(replace=False) over file and directory.
+    mv_file = await storage.move(operations=[ResolvedPair(Path("/zone/src.txt"), Path("/zone/occ.txt"))], authority=BOB)
+    mv_dir = await storage.move(operations=[ResolvedPair(Path("/zone/src.txt"), Path("/zone/dir"))], authority=BOB)
+    # 5. restore over committed live occupant.
+    r_occ = await storage.restore(path=Path("/zone/rest.txt"), authority=BOB)
+    # 6. replayed move whose dest holds Carol's file.
+    mv_replay = await storage.move(
+        operations=[ResolvedPair(Path("/zone/missing.txt"), Path("/zone/occ.txt"))], authority=BOB
+    )
+
+    occ_rec = {"kind": "file", "version": occ_stat.version, "vid": occ_stat.vid, "content_hash": occ_stat.content_hash}
+    dir_rec = {"kind": "directory", "version": dir_stat.version, "vid": dir_stat.vid}
+    rest_rec = {
+        "kind": "file",
+        "version": rest_stat.version,
+        "vid": rest_stat.vid,
+        "content_hash": rest_stat.content_hash,
+    }
+
+    if label_level >= 3:
+        # At add/contribute/read_write, WriteGate admits create-only / transfer / restore and read_rights admits all.
+        assert w_file.errors[0].data == occ_rec
+        assert w_dir.errors[0].data == dir_rec
+        assert m_file.errors[0].data == occ_rec
+        assert m_dir.errors[0].data == dir_rec
+        assert c_file.errors[0].data == {"vfs.target": "/zone/src.txt", **occ_rec}
+        assert c_dir.errors[0].data == {"vfs.target": "/zone/src.txt", **dir_rec}
+        assert mv_file.errors[0].data == {"vfs.target": "/zone/src.txt", **occ_rec}
+        assert mv_dir.errors[0].data == {"vfs.target": "/zone/src.txt", **dir_rec}
+        assert r_occ.errors[0].data == rest_rec
+        assert mv_replay.errors[0].data == {"vfs.target": "/zone/occ.txt", "dest": occ_rec}
+    elif label_level == 2:
+        # At read (2), WriteGate refuses write/mkdir/copy/move as permission_denied (zero occupant leak),
+        # while restore's ladder admits read and returns the occupant record.
+        for res in (w_file, w_dir, m_file, m_dir, c_file, c_dir, mv_file, mv_dir):
+            assert res.errors[0].kind == ErrorKind.permission_denied and res.errors[0].data is None
+        assert r_occ.errors[0].kind == ErrorKind.exists and r_occ.errors[0].data == rest_rec
+        assert mv_replay.errors[0].kind == ErrorKind.not_found and mv_replay.errors[0].data is None
+    elif label_level == 1:
+        # At list (1), WriteGate refuses write/mkdir/copy/move as permission_denied, and restore's
+        # _RestoreLadder calls occupant_exists(..., read_rights) which strips the record to bare exists.
+        for res in (w_file, w_dir, m_file, m_dir, c_file, c_dir, mv_file, mv_dir):
+            assert res.errors[0].kind == ErrorKind.permission_denied and res.errors[0].data is None
+        assert r_occ.errors[0].kind == ErrorKind.exists and r_occ.errors[0].data is None
+        assert mv_replay.errors[0].kind == ErrorKind.not_found and mv_replay.errors[0].data is None
+    else:
+        # Hidden row (none / 0): WriteGate treats as absent -> occupant_exists / move probe strips to bare.
+        assert w_file.errors[0].kind == ErrorKind.exists and w_file.errors[0].data is None
+        assert w_dir.errors[0].kind == ErrorKind.exists and w_dir.errors[0].data is None
+        assert m_file.errors[0].kind == ErrorKind.exists and m_file.errors[0].data is None
+        assert m_dir.errors[0].kind == ErrorKind.exists and m_dir.errors[0].data is None
+        assert c_file.errors[0].kind == ErrorKind.exists and c_file.errors[0].data == {"vfs.target": "/zone/src.txt"}
+        assert c_dir.errors[0].kind == ErrorKind.exists and c_dir.errors[0].data == {"vfs.target": "/zone/src.txt"}
+        assert mv_file.errors[0].kind == ErrorKind.exists and mv_file.errors[0].data == {"vfs.target": "/zone/src.txt"}
+        assert mv_dir.errors[0].kind == ErrorKind.exists and mv_dir.errors[0].data == {"vfs.target": "/zone/src.txt"}
+        # Restore's permit hides Carol's unlistable live occupant; Bob's own tombstone hint carries no live metadata.
+        assert r_occ.errors[0].kind == ErrorKind.not_found
+        assert not (set(r_occ.errors[0].data or ()) & {"kind", "version", "vid", "content_hash"})
+        assert mv_replay.errors[0].kind == ErrorKind.not_found and mv_replay.errors[0].data is None
+
+
+async def test_replayed_move_has_no_existence_oracle_between_absent_and_hidden_source(
+    storage: InMemoryStorage,
+) -> None:
+    """Absent source and hidden source produce identical replayed-move errors (zero existence oracle)."""
+    assert (await storage.mkdir(path=Path("/dir"), authority=SYSTEM)).success
+    assert (await storage.write(entries=[Entry(path=Path("/dir/live.txt"), content="dest")], authority=BOB)).success
+    assert (await storage.write(entries=[Entry(path=Path("/dir/secret.txt"), content="shh")], authority=CAROL)).success
+    entry = storage._host.tables.entry
+    async with storage._host.session_factory() as session, session.begin():
+        await session.execute(update(entry).where(entry.c.path == "/dir/secret.txt").values(everyone_level=0))
+
+    absent = await storage.move(
+        operations=[ResolvedPair(Path("/dir/absent.txt"), Path("/dir/live.txt"))], authority=BOB
+    )
+    hidden = await storage.move(
+        operations=[ResolvedPair(Path("/dir/secret.txt"), Path("/dir/live.txt"))], authority=BOB
+    )
+    assert len(absent.errors) == len(hidden.errors) == 1
+    assert (absent.errors[0].kind, absent.errors[0].data) == (hidden.errors[0].kind, hidden.errors[0].data)
+    assert absent.errors[0].data is not None and "dest" in absent.errors[0].data

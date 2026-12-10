@@ -779,7 +779,7 @@ class TestArbitration:
                 mint=TEST_MINT,
             )
             assert [(e.kind, sorted((e.data or {}).keys())) for e in errors] == [
-                (ErrorKind.exists, ["content_hash", "version", "vid"])
+                (ErrorKind.exists, ["content_hash", "kind", "version", "vid"])
             ]
 
             # overwrite=True where the rival is a directory: wrong_kind.

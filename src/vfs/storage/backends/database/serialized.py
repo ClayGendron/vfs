@@ -90,6 +90,9 @@ SNAPSHOT_COLUMNS: Final[tuple[str, ...]] = (
     "deleted_at",
 )
 
+# A live-occupant probe adds rights and hash columns for read-gated exists/dest records.
+OCCUPANT_COLUMNS: Final[tuple[str, ...]] = (*SNAPSHOT_COLUMNS, "owner_id", "everyone_level", "content_hash")
+
 
 class Claim(NamedTuple):
     """One row a verb claims: its id and the version the verb judged it at."""

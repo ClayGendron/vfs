@@ -26,7 +26,7 @@ into the trash view itself.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from ulid import ULID
 
@@ -37,17 +37,31 @@ from vfs.storage.backends.database.descent import ancestor_chain
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from sqlalchemy.engine import RowMapping
 
     from vfs.authority import Authority
     from vfs.models.media import Source
     from vfs.paths import ObjectKind, Path
+    from vfs.storage.backends.database.rights import Rights
     from vfs.vid import Vid, VidMint, VidOrAbsent
 
 Status = Literal["created", "updated", "unchanged"]
 # Which execution pass writes a staged row's material columns. Distinct
 # vocabulary from Status, which reports what a finished op did.
 PersistenceState = Literal["insert", "update", "adopt"]
+
+RIVAL_COLUMNS: Final[tuple[str, ...]] = (
+    "entry_id",
+    "kind",
+    "path",
+    "version",
+    "content_hash",
+    "owner_id",
+    "everyone_level",
+)
+"""Columns probed for an arbitration rival so ``occupant_exists`` can gate on ``read``."""
 
 
 @dataclass
@@ -157,11 +171,13 @@ class WritePlan:
         authority: Authority | None,
         budget: int,
         mint: VidMint,
+        read_rights: Rights | None = None,
     ) -> None:
         self.committed = committed
         self.authority = authority
         self.budget = budget
         self.mint = mint
+        self.read_rights = read_rights
         self.staged: dict[Path, StagedEntry] = {}
         self.bump_versions: dict[str, int] = {}
         self.errors: list[ResultError] = []
@@ -300,15 +316,14 @@ class WritePlan:
         return "created" if occupant is None else "updated"
 
     def occupied(self, path: Path) -> ResultError:
-        """The ``exists`` of a create-only write at the live row at *path*, naming what the stored row holds.
+        """The ``exists`` of a create-only write or mkdir at *path*, naming the stored occupant when readable.
 
         A row this batch itself staged is named bare: it is not stored,
         and the refusal means it never will be.
         """
         if path in self.staged:
             return already_exists(path)
-        row = self.committed[str(path)]
-        return occupant_exists(path, row["version"], row["content_hash"], self.vid_of(row))
+        return occupant_exists(path, self.committed[str(path)], self.mint, self.read_rights)
 
     def put_dir(self, target: Path, *, parents: bool, exclusive: bool = False) -> Status | None:
         """Gate and stage one directory; deleted rows at the site hold no name, so it is made beside them.
@@ -525,17 +540,30 @@ def required_refusal(mint: VidMint, path: Path, row: RowMapping, required: VidOr
     return stale_vid(path, row["version"], vid)
 
 
-def occupant_exists(path: Path, version: int, content_hash: str | None, vid: Vid) -> ResultError:
-    """The ``exists`` of a create that found a live row at *path*, naming the row's version, vid and body's hash.
+def occupant_record(row: Mapping[Any, Any], mint: VidMint) -> dict[str, object]:
+    """Flat occupant identity for an ``exists`` or move-``dest`` refusal; never carries ``entry_id``."""
+    record: dict[str, object] = {
+        "kind": row["kind"],
+        "version": row["version"],
+        "vid": vid_at(mint, row["entry_id"], row["version"]),
+    }
+    if row["content_hash"] is not None:
+        record["content_hash"] = row["content_hash"]
+    return record
 
-    A caller that lost the reply to its own create can tell from them
-    that the row there is the one it made. A directory has no body,
-    and names its version and its vid alone.
-    """
-    data: dict[str, object] = {"version": version, "vid": vid}
-    if content_hash is not None:
-        data["content_hash"] = content_hash
-    return classified(ErrorKind.exists, path, data=data)
+
+def occupant_exists(
+    path: Path,
+    row: Mapping[Any, Any],
+    mint: VidMint,
+    rights: Rights | None,
+    *,
+    target: Path | None = None,
+) -> ResultError:
+    """The ``exists`` of a live occupant at *path*, naming the occupant record only when *rights* admits ``read``."""
+    if rights is None or rights.admits(row["path"], row["owner_id"], row["everyone_level"]):
+        return classified(ErrorKind.exists, path, target=target, data=occupant_record(row, mint))
+    return already_exists(path, target=target)
 
 
 # ---------------------------------------------------------------------------

@@ -65,7 +65,13 @@ from vfs.models.rows import vid_at
 from vfs.paths import DESTROY_ADDRESS, ROOT, TRASH_ROOT, Path, address_of, is_trash_path, trash_path_of
 from vfs.results import ErrorKind, ResultError, Rows, Severity, already_exists, classified, refused
 from vfs.results.kinds import TRASH_ROOT_KEY
-from vfs.storage.backends.database.authorized import BEYOND_RIGHTS, admit_beneath, left_nothing_live, live_beneath
+from vfs.storage.backends.database.authorized import (
+    BEYOND_RIGHTS,
+    admit_beneath,
+    judging,
+    left_nothing_live,
+    live_beneath,
+)
 from vfs.storage.backends.database.descent import (
     ancestor_chain,
     bound_descendants,
@@ -110,6 +116,7 @@ if TYPE_CHECKING:
     from vfs.models.rows import VFSTables
     from vfs.storage.backends.database.descent import Admits
     from vfs.storage.backends.database.dialects import DialectProfile
+    from vfs.storage.backends.database.rights import Rights
     from vfs.vid import VidMint, VidOrAbsent
 
 # A restore target adds its root and what the caller's permit judges it by.
@@ -267,7 +274,13 @@ class _RestoreLadder:
     the effect a live-state ladder had, from bounded fetches.
     """
 
-    def __init__(self, live: Mapping[str, RowMapping], gone: Mapping[str, RowMapping], mint: VidMint) -> None:
+    def __init__(
+        self,
+        live: Mapping[str, RowMapping],
+        gone: Mapping[str, RowMapping],
+        mint: VidMint,
+        read_rights: Rights | None = None,
+    ) -> None:
         self._live = dict(live)
         self._kinds = {path: row["kind"] for path, row in live.items()}
         self._sets: dict[str, list[RowMapping]] = defaultdict(list)
@@ -276,6 +289,7 @@ class _RestoreLadder:
                 self._sets[row["trash_root_id"]].append(row)
         self._restored: dict[str, str] = {}
         self._mint = mint
+        self._read_rights = read_rights
 
     def occupant(self, stored: str) -> RowMapping | None:
         """The live row at *stored* before the batch, or ``None``."""
@@ -289,7 +303,7 @@ class _RestoreLadder:
         if str(stored) in self._restored:
             return already_exists(target)
         if (live := self._live.get(str(stored))) is not None:
-            return occupant_exists(target, live["version"], live["content_hash"], vid_at(self._mint, *_identity(live)))
+            return occupant_exists(target, live, self._mint, self._read_rights)
         if row is None:
             if stored != target:
                 return classified(ErrorKind.not_found, target)
@@ -379,7 +393,7 @@ async def restore_rows(
     if reach is not None and owner is not None and unreached:
         mine = await newest_deleted(session, entry, unreached, columns, profile, membership_budget, owner=owner)
         reached_own = {path: row for path, row in mine.items() if reach(row)}
-    ladder = _RestoreLadder(live, gone, mint)
+    ladder = _RestoreLadder(live, gone, mint, judging(session, "read"))
     pending: list[PendingRow] = []
     claims: list[tuple[RowMapping, str]] = []
     errors: list[ResultError] = []

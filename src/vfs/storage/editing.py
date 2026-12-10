@@ -34,7 +34,8 @@ def applied_text(target: Path, *, kind: str, content: str | None, edits: Sequenc
         return classified(ErrorKind.wrong_kind, target, detail="no editable content", data={"kind": kind})
     outcome = apply_edits(content, edits)
     if not outcome.success or outcome.content is None:
-        return classified(ErrorKind.invalid, target, detail=outcome.error or "the edit did not apply")
+        data = {"new_present": True} if outcome.new_present else None
+        return classified(ErrorKind.invalid, target, detail=outcome.error or "the edit did not apply", data=data)
     return outcome.content
 
 
