@@ -22,11 +22,9 @@ mod text;
 
 use std::collections::BTreeMap;
 
-use crate::machine::exec::Status;
 use crate::machine::exec::{BROKEN_PIPE, absolute, read_whole, sync_path, write_or_die};
-use crate::machine::files::FileReader;
 use crate::machine::shell::Fd;
-use crate::machine::{Ctx, Flow, HostError, Reply, Request, RequestKey, Shell, io};
+use crate::machine::{Ctx, Flow, HostError, Reply, Request, Shell, io};
 use crate::manuals;
 
 pub use self::files::{FindHostParse, FindHostTest, parse_find_host};
@@ -304,56 +302,14 @@ pub async fn run(
     Ok(Some(status))
 }
 
-/// Run a program the host runs: feed it standard input a chunk at a time, and write what it
-/// writes, until it exits. A host that answers a feed with anything else ends the program.
-/// A program whose host says it reads no `input` is fed none: its input stays for the next reader.
-pub async fn run_host(sh: &mut Shell, name: &str, program: RequestKey, input: bool) -> Status {
-    let mut prog = Prog {
-        sh,
-        name: name.to_owned(),
-    };
-    let mut eof = !input;
-    loop {
-        let data = if eof {
-            Vec::new()
-        } else {
-            match prog.stdin_chunk().await? {
-                Ok(Some(chunk)) => chunk,
-                Ok(None) => {
-                    eof = true;
-                    Vec::new()
-                }
-                Err(error) => {
-                    prog.err(&format!("-: {}", describe(error))).await?;
-                    return Ok(1);
-                }
-            }
-        };
-        let feed = Request::Feed {
-            program: program.clone(),
-            data,
-            eof,
-        };
-        match prog.request(feed).await? {
-            Reply::Output {
-                stdout,
-                stderr,
-                status,
-            } => {
-                prog.out(&stdout).await?;
-                if !stderr.is_empty() {
-                    write_or_die(prog.sh, 2, &stderr).await?;
-                }
-                if let Some(status) = status {
-                    return Ok(status);
-                }
-            }
-            _ => {
-                prog.err("the host ended the program").await?;
-                return Ok(1);
-            }
-        }
-    }
+/// Boxed [`run`] adapter wired into [`crate::machine::Machine`] at the crate root.
+pub fn run_boxed<'a>(
+    ctx: &'a Ctx<'a>,
+    sh: &'a mut Shell,
+    name: &'a str,
+    words: Vec<String>,
+) -> crate::machine::exec::LibraryFuture<'a> {
+    Box::pin(run(ctx, sh, name, words))
 }
 
 /// What the host's stat says of a path.
@@ -431,7 +387,7 @@ impl Prog<'_> {
 
     /// Look up the manual of `name` for this shell's configured program table and host overrides.
     pub fn manual_of(&self, name: &str) -> Option<String> {
-        manuals::manual_of(self.sh, name)
+        manuals::manual_of(&self.sh.manual_env(), name)
     }
 
     /// Flush dirty open writers at or beneath `absolute`.
@@ -564,60 +520,7 @@ impl Prog<'_> {
 
     /// The next chunk of standard input, or `None` at its end; each chunk ticks the slice.
     pub async fn stdin_chunk(&mut self) -> Result<Result<Option<Vec<u8>>, HostError>, Flow> {
-        let chunk = self.next_stdin_chunk().await?;
-        if matches!(chunk, Ok(Some(_))) {
-            io::checkpoint(&self.sh.hub).await?;
-        }
-        Ok(chunk)
-    }
-
-    async fn next_stdin_chunk(&mut self) -> Result<Result<Option<Vec<u8>>, HostError>, Flow> {
-        let Some(source) = self.sh.fds.get(&0).cloned() else {
-            return Ok(Ok(None));
-        };
-        match source {
-            Fd::Buffer(buffer) => {
-                // Handed out a pipe's worth at a time, so a long here-string ticks per chunk.
-                let mut buffer = buffer.borrow_mut();
-                let rest = buffer.rest();
-                if rest.is_empty() {
-                    return Ok(Ok(None));
-                }
-                let chunk = rest
-                    .get(..rest.len().min(io::PIPE_CAPACITY))
-                    .unwrap_or(rest)
-                    .to_vec();
-                buffer.advance(chunk.len());
-                Ok(Ok(Some(chunk)))
-            }
-            Fd::FileIn(reader) => {
-                let rest = reader.borrow().rest().to_vec();
-                if !rest.is_empty() {
-                    let count = rest.len();
-                    reader.borrow_mut().advance(count);
-                    return Ok(Ok(Some(rest)));
-                }
-                let key = self.sh.key();
-                match FileReader::refill(&reader, &self.sh.hub, key).await? {
-                    Ok(true) => {}
-                    Ok(false) => return Ok(Ok(None)),
-                    Err(error) => return Ok(Err(error)),
-                }
-                let rest = reader.borrow().rest().to_vec();
-                let count = rest.len();
-                reader.borrow_mut().advance(count);
-                Ok(Ok(Some(rest)))
-            }
-            Fd::PipeIn(end) => {
-                let chunk = end.read(crate::machine::io::PIPE_CAPACITY).await;
-                if chunk.is_empty() {
-                    Ok(Ok(None))
-                } else {
-                    Ok(Ok(Some(chunk)))
-                }
-            }
-            _ => Ok(Ok(None)),
-        }
+        Ok(self.sh.read_fd_chunk(0).await?)
     }
 
     /// All of standard input.
@@ -711,7 +614,7 @@ pub fn declared(name: &str) -> Option<&'static CommandSpec> {
 /// Print the manual for `Help` or the version for anything else, and status 0.
 pub async fn answer(prog: &mut Prog<'_>, asked: &Misuse) -> Result<i32, Flow> {
     let text = match asked {
-        Misuse::Help => manuals::manual_of(prog.sh, &prog.name).unwrap_or_default(),
+        Misuse::Help => manuals::manual_of(&prog.sh.manual_env(), &prog.name).unwrap_or_default(),
         _ => manuals::version(&prog.name, &prog.sh.brand),
     };
     prog.out(text.as_bytes()).await?;

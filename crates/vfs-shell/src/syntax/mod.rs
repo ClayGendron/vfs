@@ -8,6 +8,12 @@ use std::fmt;
 
 pub use parser::{EXPECTED, REFUSED, is_name, line_starts, parse};
 
+/// Bash reserved words recognized by the shell grammar.
+pub const KEYWORDS: &[&str] = &[
+    "if", "then", "else", "elif", "fi", "case", "esac", "for", "select", "while", "until", "do",
+    "done", "in", "function", "time", "{", "}", "!", "[[", "]]", "coproc",
+];
+
 /// Every budget enforced by the parser or the machine, spelled as its `limits` key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BudgetKey {

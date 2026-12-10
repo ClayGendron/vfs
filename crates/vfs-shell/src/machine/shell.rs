@@ -599,6 +599,75 @@ impl Shell {
         .await?;
         Ok((handle, reply))
     }
+
+    /// Read-only view of this shell's command/builtin/manual configuration for `manuals`.
+    pub fn manual_env(&self) -> crate::manuals::ManualEnv<'_> {
+        crate::manuals::ManualEnv {
+            commands: self.programs.keys().map(String::as_str).collect(),
+            builtins: super::builtin_names(),
+            host_manuals: &self.host_manuals,
+            host_spellings: &self.host_spellings,
+        }
+    }
+
+    /// Read the next chunk from descriptor `fd`, ticking the execution slice on non-empty reads.
+    pub async fn read_fd_chunk(
+        &mut self,
+        fd: u32,
+    ) -> Result<Result<Option<Vec<u8>>, super::HostError>, Fatal> {
+        let Some(source) = self.fds.get(&fd).cloned() else {
+            return Ok(Ok(None));
+        };
+        let chunk = match source {
+            Fd::Buffer(buffer) => {
+                let mut buffer = buffer.borrow_mut();
+                let rest = buffer.rest();
+                if rest.is_empty() {
+                    Ok(None)
+                } else {
+                    let data = rest
+                        .get(..rest.len().min(super::io::PIPE_CAPACITY))
+                        .unwrap_or(rest)
+                        .to_vec();
+                    buffer.advance(data.len());
+                    Ok(Some(data))
+                }
+            }
+            Fd::FileIn(reader) => {
+                let rest = reader.borrow().rest().to_vec();
+                if !rest.is_empty() {
+                    let count = rest.len();
+                    reader.borrow_mut().advance(count);
+                    Ok(Some(rest))
+                } else {
+                    let key = self.key();
+                    match FileReader::refill(&reader, &self.hub, key).await? {
+                        Ok(true) => {
+                            let rest = reader.borrow().rest().to_vec();
+                            let count = rest.len();
+                            reader.borrow_mut().advance(count);
+                            Ok(Some(rest))
+                        }
+                        Ok(false) => Ok(None),
+                        Err(error) => Err(error),
+                    }
+                }
+            }
+            Fd::PipeIn(end) => {
+                let data = end.read(super::io::PIPE_CAPACITY).await;
+                if data.is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(data))
+                }
+            }
+            _ => Ok(None),
+        };
+        if matches!(chunk, Ok(Some(_))) {
+            super::io::checkpoint(&self.hub).await?;
+        }
+        Ok(chunk)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

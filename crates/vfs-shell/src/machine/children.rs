@@ -9,11 +9,10 @@
 //! caller's. Only the line's fatal ends cross back; an `exit` in the child is
 //! its status.
 
-use super::exec::{Ctx, Expanded, Flow, absolute, flush_all, nest};
+use super::exec::{Ctx, Expanded, Flow, absolute, flush_all, nest, run_host, run_library};
 use super::io;
 use super::shell::{Fd, Shell};
 use super::{ProgramKind, Reply, Request, builtins, vars};
-use crate::programs;
 
 /// How a child ended.
 pub enum Child {
@@ -65,7 +64,7 @@ pub async fn run(
                 .await
                 .map(Child::Ran)
         } else if child.programs.get(&name) == Some(&ProgramKind::Library) {
-            match programs::run(ctx, &mut child, &name, words).await {
+            match run_library(ctx, &mut child, &name, words).await {
                 Ok(Some(status)) => Ok(Child::Ran(status)),
                 Ok(None) => Ok(Child::NotFound),
                 Err(flow) => Err(flow),
@@ -79,12 +78,12 @@ pub async fn run(
                 piped: child.exec.piped,
             };
             match io::host_call(&child.hub, key.clone(), start).await {
-                Ok(Reply::Library) => match programs::run(ctx, &mut child, &name, words).await {
+                Ok(Reply::Library) => match run_library(ctx, &mut child, &name, words).await {
                     Ok(Some(status)) => Ok(Child::Ran(status)),
                     Ok(None) => Ok(Child::NotFound),
                     Err(flow) => Err(flow),
                 },
-                Ok(Reply::Started { input }) => programs::run_host(&mut child, &name, key, input)
+                Ok(Reply::Started { input }) => run_host(&mut child, &name, key, input)
                     .await
                     .map(Child::Ran),
                 Ok(Reply::Refused { status, message }) => Ok(Child::Refused { status, message }),

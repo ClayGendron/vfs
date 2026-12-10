@@ -148,3 +148,114 @@ fn the_crate_has_no_dependencies() {
         "the crate declares dependencies: {deps}"
     );
 }
+
+/// Top-level module layer rank: dependencies must strictly point downward (`target < source`).
+fn layer_rank(module: &str) -> Option<u8> {
+    match module {
+        "syntax" | "specs" => Some(0),
+        "manuals" => Some(1),
+        "machine" => Some(2),
+        "programs" => Some(3),
+        "host" => Some(4),
+        _ => None,
+    }
+}
+
+/// Production source lines only (excluding `//` comments and trailing `#[cfg(test)]` modules).
+fn production_code(text: &str) -> String {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with("#[cfg(test)]") {
+            break;
+        }
+        if !line.trim_start().starts_with("//") {
+            out.push(line);
+        }
+    }
+    out.join("\n")
+}
+
+/// Extract every `crate::<module>` top-level module name referenced in `code`.
+fn crate_imports(code: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = code;
+    while let Some(at) = rest.find("crate::") {
+        let after = &rest[at + 7..];
+        if let Some(group) = after.strip_prefix('{') {
+            let end = group.find('}').unwrap_or(group.len());
+            for item in group[..end].split(',') {
+                let name = item
+                    .trim()
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap_or("");
+                if !name.is_empty() {
+                    found.push(name.to_owned());
+                }
+            }
+        } else {
+            let name: String = after
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if !name.is_empty() {
+                found.push(name);
+            }
+        }
+        rest = after;
+    }
+    found
+}
+
+#[test]
+fn modules_form_a_strict_acyclic_dag() {
+    let src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut violations = Vec::new();
+    for (path, text) in sources() {
+        let rel = path.strip_prefix(&src_root).unwrap();
+        let Some(first) = rel.components().next() else {
+            continue;
+        };
+        let owner = first.as_os_str().to_str().unwrap().trim_end_matches(".rs");
+        let Some(owner_rank) = layer_rank(owner) else {
+            continue;
+        };
+        let code = production_code(&text);
+        for target in crate_imports(&code) {
+            if target == owner {
+                continue;
+            }
+            if let Some(target_rank) = layer_rank(&target)
+                && target_rank >= owner_rank
+            {
+                violations.push(format!(
+                    "{} (layer {owner_rank}) imports crate::{target} (layer {target_rank})",
+                    rel.display()
+                ));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "module layer violations:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn every_source_file_stays_under_one_thousand_lines() {
+    let src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut oversized = Vec::new();
+    for (path, text) in sources() {
+        let lines = text.lines().count();
+        if lines > 1000 {
+            let rel = path.strip_prefix(&src_root).unwrap();
+            oversized.push(format!("{}: {lines} lines (limit 1000)", rel.display()));
+        }
+    }
+    assert!(
+        oversized.is_empty(),
+        "oversized Rust source files:\n{}",
+        oversized.join("\n")
+    );
+}

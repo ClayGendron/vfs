@@ -7,7 +7,7 @@
 mod arith;
 pub(crate) mod bounds;
 mod builtins;
-pub(crate) use builtins::{builtin_names, is_builtin, is_keyword, read_answer};
+pub(crate) use builtins::{builtin_names, read_answer};
 pub(crate) mod children;
 mod deparse;
 pub(crate) mod exec;
@@ -570,17 +570,22 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// Parse `source` and make a machine ready to run it.
-    pub fn new(source: &str, config: Config) -> Result<Machine, StartError> {
+    /// Parse `source` and make a machine ready to run it with an optional library program runner.
+    pub fn with_library(
+        source: &str,
+        config: Config,
+        library: Option<exec::LibraryRunner>,
+    ) -> Result<Machine, StartError> {
         let script = parse(source, &config.limits.parse).map_err(StartError::Parse)?;
-        Machine::from_script(Rc::new(script), source, config)
+        Machine::from_script_with_library(Rc::new(script), source, config, library)
     }
 
-    /// A machine over a line already parsed, perhaps judged by its host first.
-    pub fn from_script(
+    /// A machine over a line already parsed, with an optional library program runner.
+    pub fn from_script_with_library(
         script: Rc<Script>,
         source: &str,
         config: Config,
+        library: Option<exec::LibraryRunner>,
     ) -> Result<Machine, StartError> {
         check_refused(&script).map_err(StartError::Parse)?;
         let limits = config.limits;
@@ -595,7 +600,7 @@ impl Machine {
         hub.borrow_mut()
             .charge(tree_bytes)
             .map_err(|_| StartError::Budget(BudgetKey::MemoryBytes, limits.memory_bytes as u64))?;
-        let root = exec::run_line(Rc::clone(&hub), script, Rc::from(source), config);
+        let root = exec::run_line(Rc::clone(&hub), script, Rc::from(source), config, library);
         Ok(Machine {
             hub,
             root: Some(root),

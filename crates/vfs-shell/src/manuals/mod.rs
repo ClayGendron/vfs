@@ -18,13 +18,23 @@ mod shell;
 mod system;
 mod text;
 
-use crate::machine::is_keyword;
-use crate::machine::shell::Shell;
-use crate::machine::{builtin_names, is_builtin};
+use std::collections::BTreeMap;
+
 use crate::specs::{self, ArgKind, CommandSpec, LongAction, OptForm};
+use crate::syntax::{KEYWORDS, REFUSED};
 
 /// The default brand printed in `NAME --version` when a host sets none.
 pub const DEFAULT_BRAND: &str = "shell";
+
+/// Read-only view of a shell's registered commands, builtins, and host-supplied manual
+/// overrides, passed into [`manual_of`], [`listing`], and [`listing_long`] so `manuals`
+/// has no dependency on `machine`.
+pub struct ManualEnv<'a> {
+    pub commands: Vec<&'a str>,
+    pub builtins: &'a [&'a str],
+    pub host_manuals: &'a BTreeMap<String, String>,
+    pub host_spellings: &'a BTreeMap<String, String>,
+}
 
 /// One name's manual. `follows` names the program whose options the name serves a subset
 /// of, such as `GNU sed`, or is empty. For commands with a [`CommandSpec`], `text` holds
@@ -84,17 +94,17 @@ pub fn entry(name: &str) -> Option<&'static Manual> {
 /// The manual of `name` as the line prints it, for a name the line has: a name of its
 /// program table, a builtin of bash, a keyword, or a refused word. Host-provided manuals
 /// supply host-only commands and override crate-shipped manuals.
-pub fn manual_of(sh: &Shell, name: &str) -> Option<String> {
-    let known = sh.programs.contains_key(name)
-        || is_builtin(name)
-        || is_keyword(name)
+pub fn manual_of(env: &ManualEnv<'_>, name: &str) -> Option<String> {
+    let known = env.commands.contains(&name)
+        || env.builtins.contains(&name)
+        || KEYWORDS.contains(&name)
         || names_of(Kind::Keywords).any(|word| word == name)
         || names_of(Kind::Refused).any(|word| word == name);
     if !known {
         return None;
     }
-    let spelled = sh.host_spellings.get(name).map_or(name, String::as_str);
-    if let Some(text) = sh.host_manuals.get(spelled) {
+    let spelled = env.host_spellings.get(name).map_or(name, String::as_str);
+    if let Some(text) = env.host_manuals.get(spelled) {
         return Some(text.clone());
     }
     entry(spelled).map(printed)
@@ -283,11 +293,14 @@ pub enum Reads {
 
 /// Which of `--help` and `--version` `name` reads.
 pub fn reads(name: &str) -> Reads {
-    let keyword = is_keyword(name) || names_of(Kind::Keywords).any(|word| word == name);
-    if keyword || crate::syntax::REFUSED.iter().any(|(word, _)| *word == name) {
+    let keyword = KEYWORDS.contains(&name) || names_of(Kind::Keywords).any(|word| word == name);
+    if keyword || REFUSED.iter().any(|(word, _)| *word == name) {
         return Reads::Neither;
     }
-    if !is_builtin(name) {
+    let builtin = name == "help"
+        || names_of(Kind::Bash).any(|word| word == name)
+        || names_of(Kind::Refused).any(|word| word == name);
+    if !builtin {
         return Reads::Both;
     }
     if NO_OPTIONS.contains(&name) {
@@ -305,10 +318,10 @@ pub const NO_OPTIONS: &[&str] = &[":", "[", "echo", "false", "test", "true"];
 // ---------------------------------------------------------------------------
 
 /// What `help` alone prints: the names with a manual, in four groups, names only.
-pub fn listing(sh: &Shell) -> String {
+pub fn listing(env: &ManualEnv<'_>) -> String {
     let mut text =
         String::from("'help NAME', 'NAME --help' or 'man NAME' prints the manual of NAME.\n");
-    for (heading, names) in headed(sh) {
+    for (heading, names) in headed(env) {
         text.push('\n');
         text.push_str(heading);
         text.push('\n');
@@ -318,11 +331,11 @@ pub fn listing(sh: &Shell) -> String {
 }
 
 /// What `help -d` alone prints: `NAME - PURPOSE` for each name of the listing.
-pub fn listing_long(sh: &Shell) -> String {
+pub fn listing_long(env: &ManualEnv<'_>) -> String {
     let mut text = String::new();
-    for (_, names) in headed(sh) {
+    for (_, names) in headed(env) {
         for name in names {
-            let line = manual_of(sh, name).map(|manual| purpose(&manual));
+            let line = manual_of(env, name).map(|manual| purpose(&manual));
             text.push_str(&format!("{name} - {}\n", line.unwrap_or_default()));
         }
     }
@@ -365,10 +378,14 @@ const fn group(file: &'static str, kind: Kind, manuals: &'static [Manual]) -> Gr
 }
 
 /// The four headings and their names, each in byte order.
-fn headed(sh: &Shell) -> Vec<(&'static str, Vec<&str>)> {
-    let commands: Vec<&str> = sh.programs.keys().map(String::as_str).collect();
-    let mut bash: Vec<&str> = vec!["help"];
-    bash.extend(names_of(Kind::Bash).filter(|name| builtin_names().contains(name)));
+fn headed<'a>(env: &ManualEnv<'a>) -> Vec<(&'static str, Vec<&'a str>)> {
+    let commands: Vec<&'a str> = env.commands.clone();
+    let mut bash: Vec<&'a str> = vec!["help"];
+    for name in names_of(Kind::Bash) {
+        if env.builtins.contains(&name) {
+            bash.push(name);
+        }
+    }
     bash.sort_unstable();
     vec![
         ("Commands:", commands),
