@@ -23,6 +23,7 @@ from vfs.storage.backends.database import backend as backend_module
 from vfs.storage.backends.database import search as search_module
 from vfs.storage.backends.database.dialects import PGVECTOR_ITERATIVE_SCAN, POSTGRESQL
 from vfs.storage.backends.database.distance import cosine_distance, nearest
+from vfs.storage.backends.database.embed import ann_indexed
 from vfs.storage.ranking import RRF, Convex, Ranker
 
 if TYPE_CHECKING:
@@ -324,7 +325,7 @@ class TestTiers:
         assert dropped is not None and dropped.tier == "native_exact"
         wide = DatabaseStorage(url=_url(tmp_path), embedder=HashEmbeddingProvider(4096))
         monkeypatch.setattr(wide._host, "_profile", POSTGRESQL)
-        assert wide._ann_indexed() is False  # over pgvector's index cap: the column, an exact scan
+        assert ann_indexed(wide._host) is False  # over pgvector's index cap: the column, an exact scan
         await storage.close()
         await wide.close()
 

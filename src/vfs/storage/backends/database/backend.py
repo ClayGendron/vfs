@@ -76,7 +76,6 @@ from vfs.storage.backends.database.edges import mkedge_rows, rmedge_rows
 from vfs.storage.backends.database.embed import (
     EMBED_CONCURRENCY,
     EMBED_TIMEOUT_SECONDS,
-    ann_indexed,
     embed_query_cached,
     vector_leg_for,
 )
@@ -313,7 +312,13 @@ class DatabaseStorage:
         return self._renderers
 
     def capabilities(self) -> frozenset[Op]:
-        """The method surface, minus what this mount cannot vouch for."""
+        """The method surface, minus what this mount cannot vouch for.
+
+        An unknown dialect serves the core verbs on the generic floor
+        and withholds ``search`` (which needs a cosine distance in the
+        engine) and ``accept_body`` (which needs a declared byte-slice
+        capability to read raw stored bytes without transcoding).
+        """
         withheld: set[Op] = set()
         if self._host.profile.vector_distance == "none":
             withheld.add("search")
@@ -349,14 +354,14 @@ class DatabaseStorage:
             "read",
             authority,
             [str(t) for t in targets],
-            lambda s, v: read_rows(
-                s,
+            lambda session, view: read_rows(
+                session,
                 host.tables,
                 host.profile,
                 host.membership_budget,
                 targets,
                 columns,
-                v,
+                view,
                 mint=host.mint,
                 check=check,
                 span=range,
@@ -375,14 +380,14 @@ class DatabaseStorage:
             "read",
             authority,
             [str(t.path) for t in targets],
-            lambda s, v: read_version_rows(
-                s,
+            lambda session, view: read_version_rows(
+                session,
                 host.tables,
                 host.profile,
                 host.parameter_budget,
                 host.membership_budget,
                 targets,
-                v,
+                view,
                 mint=host.mint,
                 check=check,
             ),
@@ -402,8 +407,8 @@ class DatabaseStorage:
             "stat",
             authority,
             [str(t) for t in targets],
-            lambda s, v: stat_rows(
-                s, host.tables, host.profile, host.membership_budget, targets, columns, v, mint=host.mint
+            lambda session, view: stat_rows(
+                session, host.tables, host.profile, host.membership_budget, targets, columns, view, mint=host.mint
             ),
             Rows[EntryRow],
             stamps=names_caller_fields(columns),
@@ -423,8 +428,8 @@ class DatabaseStorage:
             "versions",
             authority,
             [str(t) for t in targets],
-            lambda s, v: version_rows(
-                s,
+            lambda session, view: version_rows(
+                session,
                 host.tables,
                 host.profile,
                 host.parameter_budget,
@@ -433,7 +438,7 @@ class DatabaseStorage:
                 is_batch=is_batch,
                 after=after,
                 limit=limit,
-                view=v,
+                view=view,
                 mint=host.mint,
             ),
             Versions,
@@ -457,14 +462,14 @@ class DatabaseStorage:
             "ls",
             authority,
             [str(t) for t in targets],
-            lambda s, v: ls_rows(
-                s,
+            lambda session, view: ls_rows(
+                session,
                 host.tables,
                 host.profile,
                 host.membership_budget,
                 targets,
                 columns,
-                v,
+                view,
                 after=after,
                 limit=limit,
                 mint=host.mint,
@@ -743,9 +748,6 @@ class DatabaseStorage:
     async def _vector_leg_for(self, query: str, *, scoped: bool) -> tuple[VectorLeg | None, list[ResultError]]:
         return await vector_leg_for(self._host, self._embed_query, query, scoped=scoped)
 
-    def _ann_indexed(self) -> bool:
-        return ann_indexed(self._host)
-
     async def _embed_query(self, provider: EmbeddingProvider, query: str) -> list[float]:
         return await embed_query_cached(
             self._query_vectors, provider, query, wall_seconds=self._search_wall_seconds, limit=QUERY_VECTOR_CACHE
@@ -826,7 +828,7 @@ class DatabaseStorage:
             )
 
         if append:
-            return await self._execute_topology("write", run, keyed)
+            return await self._execute_locked_write("write", run, keyed)
         return await self._execute_file_write("write", run, keyed, Rows[Change])
 
     async def chmod(
@@ -855,7 +857,7 @@ class DatabaseStorage:
             )
 
         # The rows are locked and then read, so the reads must see what a rival committed while the lock waited.
-        return await self._execute_topology("chmod", run)
+        return await self._execute_locked_write("chmod", run)
 
     async def edit(
         self,
@@ -894,7 +896,7 @@ class DatabaseStorage:
             )
 
         if len(targets) == 1:
-            return await self._execute_topology("edit", run, keyed)
+            return await self._execute_locked_write("edit", run, keyed)
         return await self._execute_file_write("edit", run, keyed, Rows[Change])
 
     async def delete(
@@ -1689,7 +1691,13 @@ class DatabaseStorage:
         return None if request_key is None else await self._replays.prepare(op, request_key, authority, call, answer)
 
     async def _execute_write(self, op: str, fn: Body[Grants], keyed: KeyedCall[Grants] | None = None) -> Grants:
-        """A rights verb's write = one writer transaction at the op pin, taking held advisories on return."""
+        """A rights verb's write = one writer transaction, committed iff the plan succeeded.
+
+        The connection carries ``vfs_writer`` so SQLite opens the transaction ``BEGIN IMMEDIATE`` — the write lock is
+        held from the plan's first read. This is a public verb's runner, so the answer takes the host's held
+        advisories at its one return; a maintenance commit, whose answer discards its errors, goes through
+        :meth:`_execute_maintenance` and never does. Grants, membership and posture run here at the op pin.
+        """
         options = op_execution_options(self._host.profile, writer=True)
         body = fenced(self._replays.kept(fn, keyed), self._host)
         outcome = await self._mutate(op, body, options, Grants, keyed)
@@ -1702,7 +1710,12 @@ class DatabaseStorage:
         return self._host.take_advisories(outcome)
 
     async def _execute_maintenance(self, op: str, fn: Body[A], answer: type[A]) -> A:
-        """An internal commit = one writer transaction whose *answer* never carries held advisories."""
+        """An internal commit = one writer transaction whose *answer* is the caller's to fold or discard.
+
+        The unfenced rebuild phases, in ``maintenance.py``, the lease's claim, beat and release, and the posture verb's
+        relabel chunks commit here. Their answers never carry a held advisory: the phase folds or drops its errors, and
+        a fact about the store's health must reach a caller, so it waits for the public verb that returns next.
+        """
         return await self._mutate(op, fn, op_execution_options(self._host.profile, writer=True), answer)
 
     async def _execute_leased(self, op: str, fn: Body[A], answer: type[A]) -> A:
@@ -1755,6 +1768,18 @@ class DatabaseStorage:
             ),
             keyed,
         )
+
+    async def _execute_locked_write(
+        self, op: str, fn: Body[Rows[Change]], keyed: KeyedCall[Rows[Change]] | None = None
+    ) -> Rows[Change]:
+        """Row-locked write (``append``, single-target ``edit``, ``chmod``) under READ COMMITTED.
+
+        These verbs lock the live entry row with ``FOR UPDATE`` before reading its body or mode, so each read
+        must observe what a rival committed while the lock waited rather than a pre-lock ``REPEATABLE READ``
+        snapshot. Delegates to :meth:`_execute_topology`, which opens the same ``topology_execution_options``
+        isolation level without taking the mount-wide topology lock.
+        """
+        return await self._execute_topology(op, fn, keyed)
 
     async def _execute_topology(
         self, op: str, fn: Body[Rows[Change]], keyed: KeyedCall[Rows[Change]] | None = None

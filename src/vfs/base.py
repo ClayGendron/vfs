@@ -70,6 +70,9 @@ from vfs.mounts import (
     Mount,
     MountJudgement,
     Removals,
+    closed_error,
+    gated_rel,
+    invalid_path_error,
     mount_table_refusal,
     normalize_mount_path,
     replay_refusal,
@@ -87,9 +90,6 @@ from vfs.mounts import (
     validate_posture,
     version_read_refusal,
 )
-from vfs.mounts import closed_error as _closed
-from vfs.mounts import gated_rel as _gated
-from vfs.mounts import invalid_path_error as _invalid_path
 from vfs.offload import judge_rows, measured_entry, offload_pool, wall_truncation
 from vfs.ops import (
     ACCEPT_BODY_SYSTEM_ONLY,
@@ -197,7 +197,11 @@ class ResolvedTerminal(NamedTuple):
 
 
 class _HopGrant(NamedTuple):
-    """Whether one more hop is allowed; ``token`` resets the budget, ``refusal`` carries ``budget_exhausted``."""
+    """Whether one more hop is allowed. Exactly one of ``token`` and ``refusal`` is set.
+
+    ``token`` gives the caller its budget back on exit, through ``_exit_hop``. ``refusal`` is the
+    ``budget_exhausted`` error, which the caller answers with as its own verb's type.
+    """
 
     token: Token[int | None] | None
     refusal: ResultError | None
@@ -212,7 +216,14 @@ class _Ranked(NamedTuple):
 
 
 class _FanoutPlan(NamedTuple):
-    """Per-call fanout plan: ``scoped`` and ``unscoped`` mounts, ``skips`` for incapable mounts, or a ``refusal``."""
+    """The plan of one call that reaches several mounts. It is built once and only read.
+
+    ``scoped`` maps a mount's path to the :term:`mount` and the paths the caller named inside it.
+    ``unscoped`` holds the mounts that are asked whole. ``skips`` records each mount that cannot answer
+    the verb. They are added after the merge, so a skipped mount never lowers another mount's answer.
+    ``refusal`` is the only way a failure travels. When it is set, the collections are empty and the
+    caller answers with it. The plan holds results only, and the inputs stay arguments.
+    """
 
     scoped: dict[Path, tuple[Mount, list[Path]]]
     unscoped: dict[Path, Mount]
@@ -865,26 +876,32 @@ class AsyncVirtualFileSystem(Kernel):
     ) -> Rows[EntryRow]:
         """Read one file (``path``) or many (``paths``); never both. Each path routes to its :term:`mount`.
 
-        ``columns`` narrows the returned fields. On a mount declaring ``read_check``, every whole body is checked
-        against its recorded hash across two snapshots; a ``mismatch``, ``missing`` body, or ``unhashed`` row is
-        refused as ``vfs.unavailable.integrity`` (never retryable), while a bytes rendering has no hash of its own.
-        ``verify=False`` salvages a confirmed ``mismatch`` or ``unhashed`` body with an ``integrity`` warning (decoding
-        invalid UTF-8 text with U+FFFD replacement), still refusing ``missing`` bodies and broken version chains; on
-        mounts without ``read_check``, bodies are served unchecked regardless of ``verify``.
+        ``columns`` narrows the returned fields. When omitted, all available metadata and the authoritative
+        body column (``content`` for text, ``data`` for bytes) are returned.
 
-        ``range=(offset, length)`` reads bytes ``[offset, offset + length)`` with ``columns`` naming one of ``content``
-        or ``data``, stamping ``range_start``, ``range_length``, and ``range_verified`` (``True`` when a whole-source
-        hash matched for that version, ``False`` when unverified, absent when no body was delivered); text edges snap
-        out to UTF-8 boundaries. An engine cut reports ``missing``/``unhashed`` on any range, hashes complete windows,
-        and serves a proper partial slice (e.g. a 4-byte prefix of a larger file) without hashing the whole file
-        (``range_verified=False``, rendered with ``source hash unverified`` in the slice marker, distinct from a
-        salvage ``integrity`` warning); a derived checked fallback reads whole first, so it can refuse the same prefix.
-        Under ``verify=False``, an undecodable partial UTF-8 source fetches its full body to slice U+FFFD replacement
-        text in replacement UTF-8 coordinates. Verifying a caller-assembled object requires pieces from one version
-        hashed whole in order; a bytes rendering has no source digest of its own. ``version`` reads one file at version
-        ``N`` (resolving to the newest stored body at or below ``N``, carrying that stored row's own ``version`` and
-        ``vid``) with neither ``paths`` nor ``range``. Returns :class:`Rows`; missing or hidden paths answer
-        ``not_found``, directories answer ``wrong_kind``.
+        ``verify`` controls hash verification on mounts that declare ``read_check``. By default (``verify=True``),
+        every whole body is checked against its recorded hash across two snapshots; a ``mismatch``, ``missing``
+        body, or ``unhashed`` row is refused as ``vfs.unavailable.integrity`` (never retryable), while a bytes
+        rendering has no hash of its own. With ``verify=False``, a confirmed ``mismatch`` or ``unhashed`` body is
+        salvaged alongside an ``integrity`` warning (decoding invalid UTF-8 text with U+FFFD replacement), while
+        ``missing`` bodies and broken version chains stay refused. Mounts without ``read_check`` serve bodies
+        unchecked regardless of ``verify``.
+
+        ``range=(offset, length)`` reads bytes ``[offset, offset + length)`` with ``columns`` naming one of
+        ``content`` or ``data``. Each delivered row stamps ``range_start``, ``range_length``, and
+        ``range_verified`` (``True`` when a whole-source hash matched for that version, ``False`` when unverified,
+        absent when no body was delivered); text edges snap outward to UTF-8 boundaries. An engine cut reports
+        ``missing`` and ``unhashed`` on any range, hashes complete windows, and serves a proper partial slice
+        without hashing the whole file (``range_verified=False``, rendered with ``source hash unverified`` in the
+        slice marker, distinct from a salvage ``integrity`` warning); a derived checked fallback reads whole first,
+        so it can refuse the same prefix. Under ``verify=False``, an undecodable partial UTF-8 source fetches its
+        full body to slice U+FFFD replacement text in replacement UTF-8 coordinates. Verifying a caller-assembled
+        object requires pieces from one version hashed whole in order.
+
+        ``version`` reads one file at version ``N`` (resolving to the newest stored body at or below ``N``,
+        carrying that stored row's own ``version`` and ``vid``) with neither ``paths`` nor ``range``.
+
+        Returns :class:`Rows`; missing or hidden paths answer ``not_found``, directories answer ``wrong_kind``.
         """
         asked: dict[str, Any] = {"columns": columns, "authority": authority, "range": range}
         if (
@@ -930,7 +947,22 @@ class AsyncVirtualFileSystem(Kernel):
         limit: int | None = None,
         authority: Authority | None = None,
     ) -> Versions:
-        """List body-start versions newest first for one file or each file in ``paths``."""
+        """List body-start versions newest first for one file (``path``) or each file in ``paths``; never both.
+
+        Each returned :class:`~vfs.models.VersionRow` carries the version's ``version``, ``vid``, ``content_hash``,
+        ``size_bytes``, ``source``, ``created_at``, write attribution (``actor``, ``provenance``,
+        ``source_identity``, ``subjects``, ``grant_revision``), line diff sizes (``lines_added``, ``lines_removed``
+        for text), and ``accepted_as_version`` when replaced by ``accept_body``. Body payloads are never returned
+        here; read a version's body with :meth:`read` passing ``version=N``.
+
+        ``limit`` caps how many versions are returned per file (default 50). For a single ``path``, ``after``
+        resumes strictly older than a prior page's ``next_versions`` version key (``<version>.<vid>``). A batch in
+        ``paths`` takes no ``after``; each file's versions appear newest first in the order ``paths`` named it,
+        with ``next_versions`` mapping each truncated path to its continuation key.
+
+        Returns :class:`Versions`; missing, trashed, or hidden paths answer ``not_found``, directories answer
+        ``wrong_kind``, and mounts without version history answer ``unsupported``.
+        """
         if (
             wrong := self._gate_params(
                 "versions", path=path, paths=paths, after=after, limit=limit, authority=authority
@@ -1141,7 +1173,7 @@ class AsyncVirtualFileSystem(Kernel):
             return refused("write", classified(ErrorKind.invalid, detail=detail))
         resolved = resolve_path(path, mutation=True)
         if resolved.path is None:
-            return refused("write", _invalid_path(resolved, path))
+            return refused("write", invalid_path_error(resolved, path))
         try:
             entry = await measured_entry(resolved.path, content, data, executable=executable)
         except ValidationError as exc:
@@ -1379,20 +1411,20 @@ class AsyncVirtualFileSystem(Kernel):
     ) -> Rows[Change]:
         """Route a single-entry ``restore(path, to=...)`` onto one mount after validating both endpoints."""
         if not self._mounts:
-            return refused("restore", _closed())
+            return refused("restore", closed_error())
         src_resolved = resolve_path(path, mutation=True, verb="restore")
         if src_resolved.path is None:
-            return refused("restore", _invalid_path(src_resolved, path))
+            return refused("restore", invalid_path_error(src_resolved, path))
         dest_resolved = resolve_path(to, mutation=True, verb="write")
         if dest_resolved.path is None:
-            return refused("restore", _invalid_path(dest_resolved, to))
+            return refused("restore", invalid_path_error(dest_resolved, to))
         src_full, dest_full = src_resolved.path, dest_resolved.path
         src_terminal = self._resolve_terminal(src_full)
         dest_terminal = self._resolve_terminal(dest_full)
         if src_terminal.mount.path != dest_terminal.mount.path:
             detail = "restore to cannot cross mounts"
             return refused("restore", classified(ErrorKind.cross_mount, src_full, target=dest_full, detail=detail))
-        gated_src = _gated("restore", src_terminal.rel).with_mount(src_terminal.mount.path)
+        gated_src = gated_rel("restore", src_terminal.rel).with_mount(src_terminal.mount.path)
         if (busy := self._busy_guard(gated_src, subtree=True)) is not None:
             return refused("restore", busy)
         if (busy := self._busy_guard(dest_full, subtree=True)) is not None:
@@ -1492,7 +1524,7 @@ class AsyncVirtualFileSystem(Kernel):
         if (wrong := self._gate_params("accept_body", path=path, authority=authority)) is not None:
             return refused("accept_body", wrong)
         if not self._mounts:
-            return refused("accept_body", _closed())
+            return refused("accept_body", closed_error())
         if not caller_for(authority, self._default_authority, op="accept_body").is_system:
             return refused("accept_body", classified(ErrorKind.permission_denied, detail=ACCEPT_BODY_SYSTEM_ONLY))
         return await self._route_single("accept_body", Rows[Change], path, None, authority=authority)
@@ -2307,7 +2339,13 @@ class AsyncVirtualFileSystem(Kernel):
 
     @staticmethod
     def _as_list(items: object) -> list[Any] | None:
-        """Materialize a non-str/bytes iterable as a list, or ``None`` if it is not a batch."""
+        """Return a batch argument as a list, or ``None`` when it is not a batch.
+
+        A value that cannot be iterated is not a batch, and neither is a bare ``str`` or ``bytes``.
+        Making the list once means such a value is refused and no ``TypeError`` escapes. It also means
+        the batch can be read more than once. A generator would otherwise be used up by the checks
+        and be empty when the storage is called.
+        """
         if isinstance(items, (str, bytes)) or not isinstance(items, Iterable):
             return None
         return list(items)
@@ -2340,7 +2378,7 @@ class AsyncVirtualFileSystem(Kernel):
         A ``request_key`` goes to the storage once its mount is found to keep answers.
         """
         if not self._mounts:
-            return refused(op, _closed(), answer=answer)
+            return refused(op, closed_error(), answer=answer)
         if paths is not None:
             return await self._dispatch_grouped_paths(
                 op, answer, paths, required=required, request_key=request_key, authority=authority, **kwargs
@@ -2349,10 +2387,10 @@ class AsyncVirtualFileSystem(Kernel):
         assert path is not None
         resolved = resolve_path(path, mutation=op in MUTATING_OPS, verb=op)
         if resolved.path is None:
-            return refused(op, _invalid_path(resolved, path), answer=answer)
+            return refused(op, invalid_path_error(resolved, path), answer=answer)
         full = resolved.path
         terminal = self._resolve_terminal(full)
-        gated = _gated(op, terminal.rel).with_mount(terminal.mount.path)
+        gated = gated_rel(op, terminal.rel).with_mount(terminal.mount.path)
         if op in _BUSY_GUARDED_OPS and (busy := self._busy_guard(gated, subtree=True)) is not None:
             return refused(op, busy, answer=answer)
         subtree = reaches_beneath(op, terminal.rel, kwargs)
@@ -2404,11 +2442,11 @@ class AsyncVirtualFileSystem(Kernel):
         for named in paths:
             resolved = resolve_path(named, mutation=op in MUTATING_OPS, verb=op)
             if resolved.path is None:
-                return refused(op, _invalid_path(resolved, named), answer=answer)
+                return refused(op, invalid_path_error(resolved, named), answer=answer)
             mount = self._resolve_terminal(resolved.path).mount
             local = resolved.path.without_mount(mount.path)
             if op in _BUSY_GUARDED_OPS:
-                gated = _gated(op, local).with_mount(mount.path)
+                gated = gated_rel(op, local).with_mount(mount.path)
                 if (busy := self._busy_guard(gated, subtree=True)) is not None:
                     return refused(op, busy, answer=answer)
             groups.setdefault(mount.path, (mount, []))[1].append(local)
@@ -2456,10 +2494,10 @@ class AsyncVirtualFileSystem(Kernel):
         the mount's path in front of each grant's prefix, once, as it does for every answer.
         """
         if not self._mounts:
-            return refused(op, _closed())
+            return refused(op, closed_error())
         resolved = resolve_path(path)
         if resolved.path is None:
-            return refused(op, _invalid_path(resolved, path))
+            return refused(op, invalid_path_error(resolved, path))
         terminal = self._resolve_terminal(resolved.path)
         if (err := self._gate_entry(terminal.mount, op, write_rels=(terminal.rel,))) is not None:
             return refused(op, err)
@@ -2507,7 +2545,7 @@ class AsyncVirtualFileSystem(Kernel):
         on the storages and the merge all read it, so a mount changed meanwhile changes only later calls.
         """
         if not self._mounts:
-            return refused(op, _closed(), answer=answer)
+            return refused(op, closed_error(), answer=answer)
         if paths is not None and not paths:
             return answer(ops=(op,))
         roots = () if paths is None else tuple(paths)
@@ -2521,7 +2559,7 @@ class AsyncVirtualFileSystem(Kernel):
                 return refused(op, plan.refusal, answer=answer)
             built = await build(plan, listing, roots)
             if built is None:
-                return refused(op, _closed(), answer=answer)
+                return refused(op, closed_error(), answer=answer)
             named_coros, branches, skips, settle = built
             if not named_coros and not branches:
                 return self._with_skips(answer(ops=(op,)), skips)
@@ -2552,7 +2590,7 @@ class AsyncVirtualFileSystem(Kernel):
             for raw in paths:
                 resolved = resolve_path(raw)
                 if resolved.path is None:
-                    return _FanoutPlan({}, {}, [], refusal=_invalid_path(resolved, raw))
+                    return _FanoutPlan({}, {}, [], refusal=invalid_path_error(resolved, raw))
                 full = resolved.path
                 terminal = self._resolve_terminal(full, listing)
                 beneath = listing.beneath(full)
@@ -2813,7 +2851,7 @@ class AsyncVirtualFileSystem(Kernel):
         if isinstance(operations, ResultError):
             return refused(op, operations)
         if not self._mounts:
-            return refused(op, _closed())
+            return refused(op, closed_error())
         if not operations and not src_required and not dest_required:
             return Rows[Change](ops=(op,))
 
@@ -2826,7 +2864,7 @@ class AsyncVirtualFileSystem(Kernel):
             busy_guard=self._busy_guard,
             gate_entry=self._gate_entry,
             permission_layers=self._permission_layers,
-            invalid_path=_invalid_path,
+            invalid_path=invalid_path_error,
         )
         if isinstance(plan, ResultError):
             return refused(op, plan)
@@ -2917,7 +2955,7 @@ class AsyncVirtualFileSystem(Kernel):
         Under ``if_absent`` the second meets the first, and the call is refused with ``exists``.
         """
         if not self._mounts:
-            return refused("write", _closed())
+            return refused("write", closed_error())
         rows = self._as_list(entries)
         if rows is None:
             detail = f"write entries must be an iterable of Entry, got {type(entries).__name__}"
@@ -2933,7 +2971,7 @@ class AsyncVirtualFileSystem(Kernel):
                 return refused("write", classified(ErrorKind.invalid, detail=detail))
             resolved = resolve_path(entry.path, mutation=True)
             if resolved.path is None:
-                return refused("write", _invalid_path(resolved, entry.path))
+                return refused("write", invalid_path_error(resolved, entry.path))
             if (unowned := owner_refusal(entry.owner_id)) is not None:
                 return refused("write", classified(ErrorKind.invalid, path=resolved.path, detail=unowned))
             terminal = self._resolve_terminal(resolved.path)
@@ -2994,7 +3032,7 @@ class AsyncVirtualFileSystem(Kernel):
         is refused with ``invalid``. Letting the later one win would hide a mistake in the caller.
         """
         if not self._mounts:
-            return refused(op, _closed())
+            return refused(op, closed_error())
         if edges is None:
             assert source is not None and target is not None and edge_type is not None
             rows: list[tuple[str, str, str, float | None, float | None]] = [(source, target, edge_type, None, None)]
@@ -3011,10 +3049,10 @@ class AsyncVirtualFileSystem(Kernel):
         for raw_source, raw_target, raw_type, weight, distance in rows:
             src = resolve_path(raw_source)
             if src.path is None:
-                return refused(op, _invalid_path(src, raw_source))
+                return refused(op, invalid_path_error(src, raw_source))
             tgt = resolve_path(raw_target)
             if tgt.path is None:
-                return refused(op, _invalid_path(tgt, raw_target))
+                return refused(op, invalid_path_error(tgt, raw_target))
             identity = (src.path, tgt.path, raw_type)
             if identity in seen:
                 detail = f"duplicate {raw_type} edge in batch"
@@ -3201,7 +3239,7 @@ class AsyncVirtualFileSystem(Kernel):
                     return classified(ErrorKind.invalid, full, detail=reason)
             if not written:
                 continue
-            layers = self._permission_layers(_gated(op, rel).with_mount(mount.path))
+            layers = self._permission_layers(gated_rel(op, rel).with_mount(mount.path))
             err = check_writable_composed(layers, op, subtree=subtree)
             if err is not None:
                 return err
@@ -3307,11 +3345,11 @@ class AsyncVirtualFileSystem(Kernel):
         A call a close overtook in the storage gets that refusal for any failed answer, rows and all; a success is kept.
         """
         if not self._mounts:
-            return refused(op, _closed(), answer=answer)
+            return refused(op, closed_error(), answer=answer)
         who = caller_for(authority, self._default_authority, op=op)
         found = await dispatch_storage(mount.storage, op, who, kwargs)
         result = refused(op, found, answer=answer) if isinstance(found, ResultError) else as_answer(found, answer)
-        return result if result.success or self._mounts else refused(op, _closed(), answer=answer)
+        return result if result.success or self._mounts else refused(op, closed_error(), answer=answer)
 
     # -------------------------------------------------------------------
     # merging
