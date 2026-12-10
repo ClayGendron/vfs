@@ -686,7 +686,8 @@ async def test_drift_between_sizing_and_body_read_returns_retryable_conflict(mon
     assert drift.errors[0].kind is ErrorKind.conflict
     assert drift.errors[0].retryable is True
     assert drift.errors[0].path == Path("/src/v.txt")
-    assert drift.errors[0].data == {"version": 2}
+    assert drift.errors[0].data is not None
+    assert drift.errors[0].data["version"] == 2 and "vid" in drift.errors[0].data
     assert [c for c in dst.log if c[0] == "write"] == []
 
     # 2. File replaced by directory between sizing and body read -> retryable conflict.
@@ -805,4 +806,105 @@ async def test_cross_mount_copy_rights_parity_36_matrix(caller: Authority | None
             assert res.success is expected_ok, f"src={src_level}, dst={dst_level}, caller={caller}: {res.errors}"
             if not expected_ok:
                 assert res.failures[0].kind is expected_kind, f"src={src_level}, dst={dst_level}"
+    await fs.close()
+
+
+async def test_delete_and_recreate_at_v1_between_sizing_and_body_read_is_conflict() -> None:
+    """Deleting and recreating a v1 file between sizing and body read fails conflict via vid drift (H1)."""
+    fs = AsyncVirtualFileSystem()
+    dst = InMemoryStorage()
+    swapped = False
+
+    class SwapOnBodyRead(_SpyStorage):
+        async def read(
+            self, path: Path | None = None, paths: Sequence[Path] | None = None, **kwargs: Any
+        ) -> Rows[EntryRow]:
+            nonlocal swapped
+            cols = kwargs.get("columns")
+            if cols and "content" in cols and not swapped:
+                swapped = True
+                assert (await self.delete(path=Path("/swap.sh"), authority=SYSTEM)).success
+                assert (
+                    await self.write(
+                        entries=[Entry(path=Path("/swap.sh"), content="NOT A SCRIPT", executable=False)],
+                        authority=SYSTEM,
+                    )
+                ).success
+            return await super().read(path=path, paths=paths, **kwargs)
+
+    src = SwapOnBodyRead()
+    await fs.add_mount(src, "/src", authority=SYSTEM)
+    await fs.add_mount(dst, "/dst", authority=SYSTEM)
+    assert (
+        await fs.write(path="/src/swap.sh", content="#!/bin/sh\necho ok\n", executable=True, authority=SYSTEM)
+    ).success
+
+    res = await fs.copy("/src/swap.sh", "/dst/swap.sh", authority=ALICE)
+    assert res.success is False
+    assert res.errors[0].kind is ErrorKind.conflict
+    assert res.errors[0].retryable is True
+    assert res.errors[0].data is not None and "vid" in res.errors[0].data
+    assert (await fs.stat("/dst/swap.sh", authority=SYSTEM)).success is False
+    await fs.close()
+
+
+async def test_probe_absent_fatal_stat_error_aborts_before_hashing_and_writing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A non-not_found fatal error from _probe_absent stops the page before hashing or writing (M1)."""
+    fs = AsyncVirtualFileSystem()
+    src = InMemoryStorage()
+
+    class FailingStatDest(_SpyStorage):
+        async def stat(
+            self, path: Path | None = None, paths: Sequence[Path] | None = None, **kwargs: Any
+        ) -> Rows[EntryRow]:
+            self.log.append(("stat", {"path": path, "paths": paths, **kwargs}))
+            return Rows[EntryRow](
+                ops=("stat",),
+                errors=[classified(ErrorKind.unavailable, detail="transient stat failure")],
+            )
+
+    dst = FailingStatDest()
+    await fs.add_mount(src, "/src", authority=SYSTEM)
+    await fs.add_mount(dst, "/dst", authority=SYSTEM)
+    assert (await fs.write(path="/src/run.sh", content="#!/bin/sh\n", executable=True, authority=SYSTEM)).success
+
+    hashed = 0
+    real_measure = pairs_mod._measure_body
+
+    def count_measure(body: str | bytes) -> Any:
+        nonlocal hashed
+        hashed += 1
+        return real_measure(body)
+
+    monkeypatch.setattr(pairs_mod, "_measure_body", count_measure)
+    res = await fs.copy("/src/run.sh", "/dst/run.sh", replace=True, authority=ALICE)
+    assert res.success is False
+    assert res.errors[0].kind is ErrorKind.unavailable
+    assert hashed == 0
+    assert not any(op == "write" for op, _ in dst.log)
+    assert (await fs.stat("/dst/run.sh", authority=SYSTEM)).success is False
+    await fs.close()
+
+
+async def test_duplicate_sources_in_one_page_are_hashed_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Copying one source to k destinations in one page measures/hashes that body once (L2)."""
+    fs, _src, _dst = await _two_mounts()
+    assert (await fs.write(path="/src/a.txt", content="shared body", authority=SYSTEM)).success
+    hashed = 0
+    real_measure = pairs_mod._measure_body
+
+    def count_measure(body: str | bytes) -> Any:
+        nonlocal hashed
+        hashed += 1
+        return real_measure(body)
+
+    monkeypatch.setattr(pairs_mod, "_measure_body", count_measure)
+    res = await fs.copy(
+        copies=[("/src/a.txt", "/dst/d1.txt"), ("/src/a.txt", "/dst/d2.txt"), ("/src/a.txt", "/dst/d3.txt")],
+        authority=ALICE,
+    )
+    assert res.success is True and len(res.rows) == 3
+    assert hashed == 1
     await fs.close()

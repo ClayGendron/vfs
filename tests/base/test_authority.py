@@ -511,19 +511,21 @@ async def test_a_key_discloses_no_other_callers_receipt() -> None:
         bob_write_keyed = await root.write(
             path="/team/file.txt", content="secret", request_key="shared-write-key", authority=bob
         )
+        bob_write_other = await root.write(
+            path="/team/file.txt", content="other", request_key="shared-write-key", authority=bob
+        )
         assert bob_write_keyed.success is False and bob_write_keyed.rows == ()
         assert not [e for e in bob_write_keyed.errors if e.kind is ErrorKind.replayed]
-        assert [(e.kind, e.path, e.message) for e in bob_write_keyed.errors] == [
-            (e.kind, e.path, e.message) for e in bob_write_plain.errors
-        ]
+        assert bob_write_keyed.errors == bob_write_plain.errors
+        assert bob_write_other.errors == bob_write_plain.errors
 
         bob_grant_plain = await root.grant("/team", "carol", "read", authority=bob)
         bob_grant_keyed = await root.grant("/team", "carol", "read", request_key="shared-grant-key", authority=bob)
+        bob_grant_other = await root.grant("/team", "dave", "read", request_key="shared-grant-key", authority=bob)
         assert bob_grant_keyed.success is False
         assert bob_grant_keyed.grants is None and not bob_grant_keyed.model_extra
         assert not [e for e in bob_grant_keyed.errors if e.kind is ErrorKind.replayed]
-        assert [(e.kind, e.path, e.message) for e in bob_grant_keyed.errors] == [
-            (e.kind, e.path, e.message) for e in bob_grant_plain.errors
-        ]
+        assert bob_grant_keyed.errors == bob_grant_plain.errors
+        assert bob_grant_other.errors == bob_grant_plain.errors
     finally:
         await root.close()

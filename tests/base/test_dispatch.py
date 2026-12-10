@@ -30,6 +30,7 @@ from tests.support.base_doubles import (
     _fan,
 )
 from tests.support.database_helpers import _url
+from tests.support.replay_contract import counted, heads
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import recorded
 from tests.support.vids import vid_in
@@ -2482,10 +2483,15 @@ async def test_a_vid_guards_a_restore_named_by_its_trash_path() -> None:
 async def test_non_finite_edge_values_are_refused_before_dispatch() -> None:
     """Bypassed non-finite Edge instances are refused at the router before touching storage."""
     fs = RecorderFS()
+    valid = Edge(source=Path("/a.md"), target=Path("/b.md"), edge_type="ref", weight=1.0, distance=1.0)
     for bad in (float("inf"), float("-inf"), float("nan")):
-        bad_weight = Edge.model_construct(source=Path("/a.md"), target=Path("/b.md"), edge_type="ref", weight=bad)
-        bad_dist = Edge.model_construct(source=Path("/a.md"), target=Path("/b.md"), edge_type="ref", distance=bad)
-        for edge in (bad_weight, bad_dist):
+        bad_edges = (
+            Edge.model_construct(source=Path("/a.md"), target=Path("/b.md"), edge_type="ref", weight=bad),
+            Edge.model_construct(source=Path("/a.md"), target=Path("/b.md"), edge_type="ref", distance=bad),
+            valid.model_copy(update={"weight": bad}),
+            valid.model_copy(update={"distance": bad}),
+        )
+        for edge in bad_edges:
             for verb in (fs.mkedge, fs.rmedge):
                 res_plain = await verb(edges=[edge], authority=ALICE)
                 res_keyed = await verb(edges=[edge], request_key="edge-key-1", authority=ALICE)
@@ -2544,10 +2550,18 @@ async def test_a_keyed_batch_replays_only_its_committed_mounts(
         assert [(e.kind, e.source) for e in first.errors] == [(ErrorKind.unavailable, Path("/b"))]
         assert (await root.stat("/a/f.txt")).success is True
         assert (await root.stat("/b/g.txt")).success is False
+        assert len(await heads(mount_a)) == 1
+        assert await heads(mount_b) == []
 
+        stmts_a_second = recorded(mount_a)
         second = await root.write(batch, request_key="batch-key-1", authority=ALICE)
         assert second.success is True
-        assert sorted(row.path for row in second.rows) == [Path("/a/f.txt"), Path("/b/g.txt")]
+        assert stmts_a_second.mutations() == []
+        by_path_second = {row.path: row for row in second.rows}
+        assert sorted(by_path_second) == [Path("/a/f.txt"), Path("/b/g.txt")]
+        assert by_path_second[Path("/a/f.txt")] == first.rows[0]
+        assert by_path_second[Path("/a/f.txt")].version == 1
+        assert by_path_second[Path("/b/g.txt")].version == 1
         replayed_second = [e for e in second.errors if e.kind is ErrorKind.replayed]
         assert len(replayed_second) == 1 and replayed_second[0].source == Path("/a")
         assert (await root.read("/a/f.txt")).one().content == "one"
@@ -2557,10 +2571,11 @@ async def test_a_keyed_batch_replays_only_its_committed_mounts(
         stmts_b = recorded(mount_b)
         third = await root.write(batch, request_key="batch-key-1", authority=ALICE)
         assert third.success is True
+        assert third.rows == second.rows
         replayed_third = [e for e in third.errors if e.kind is ErrorKind.replayed]
         assert {e.source for e in replayed_third} == {Path("/a"), Path("/b")}
-        assert stmts_a.mutations() == [] and stmts_a.verbs() == ["SELECT"]
-        assert stmts_b.mutations() == [] and stmts_b.verbs() == ["SELECT"]
+        assert stmts_a.mutations() == [] and counted(stmts_a) == ["SELECT"]
+        assert stmts_b.mutations() == [] and counted(stmts_b) == ["SELECT"]
 
         # Keyed grant at a child mount preserves rebased path_prefix and original granted_at on replay.
         g1 = await root.grant("/a", "bob", "read", request_key="grant-key-1", authority=Authority.system())

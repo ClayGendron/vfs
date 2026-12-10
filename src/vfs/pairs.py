@@ -250,15 +250,20 @@ async def _probe_absent(
     dest_mount: Mount,
     pairs: Sequence[CrossPair],
     authority: Authority | None,
-) -> set[Path]:
+) -> tuple[set[Path] | None, list[ResultError]]:
     """Return the subset of *pairs*' global destination paths reported absent by a bodiless ``stat``."""
     stat_res = await dispatch(
         dest_mount, "stat", Rows[EntryRow], paths=[p.dest_rel for p in pairs], columns=_KIND_ONLY, authority=authority
     )
     if stat_res.success:
         present = {row.path for row in stat_res.rows}
-        return {p.dest_full for p in pairs if p.dest_full not in present}
-    return {err.path for err in stat_res.errors if err.kind == ErrorKind.not_found and err.path is not None}
+        return {p.dest_full for p in pairs if p.dest_full not in present}, list(stat_res.errors)
+    warnings = [err for err in stat_res.errors if not err.is_fatal]
+    fatal = [err for err in stat_res.errors if err.is_fatal and err.kind != ErrorKind.not_found]
+    if fatal:
+        return None, [*warnings, *fatal]
+    absent = {err.path for err in stat_res.errors if err.kind == ErrorKind.not_found and err.path is not None}
+    return absent, warnings
 
 
 async def _size_group(
@@ -329,10 +334,20 @@ async def _read_page_bodies(
             return None, errors
         sizing_row = sized[src_full]
         was_bytes = sizing_row.source == "bytes"
-        if row.version != sizing_row.version or (row.source == "bytes") != was_bytes:
-            data = {"version": row.version} if row.version is not None else None
+        if row.version != sizing_row.version or row.vid != sizing_row.vid or (row.source == "bytes") != was_bytes:
+            drift: dict[str, object] = {}
+            if row.version is not None:
+                drift["version"] = row.version
+            if row.vid is not None:
+                drift["vid"] = row.vid
             errors.append(
-                classified(ErrorKind.conflict, src_full, detail="source changed during copy", retryable=True, data=data)
+                classified(
+                    ErrorKind.conflict,
+                    src_full,
+                    detail="source changed during copy",
+                    retryable=True,
+                    data=drift or None,
+                )
             )
             return None, errors
         body: str | bytes | None = row.data if was_bytes else row.content
@@ -375,14 +390,22 @@ async def copy_across_mounts(
         if can_chmod and replace and can_stat:
             to_probe = [p for p in page if sized[p.src_full].executable is True and page_vids.get(p.dest_rel) != ABSENT]
             if to_probe:
-                absent_dests = await _probe_absent(dispatch, group.dest_mount, to_probe, authority)
+                probed, probe_errors = await _probe_absent(dispatch, group.dest_mount, to_probe, authority)
+                errors.extend(probe_errors)
+                if probed is None:
+                    break
+                absent_dests = probed
 
-        raw_bodies = [bodies[p.src_full][0] for p in page]
-        metrics = await offloaded_per_call(offload_pool(), raw_bodies, _measure_body, size=len)
+        unique_srcs = list(dict.fromkeys(p.src_full for p in page))
+        measured = await offloaded_per_call(
+            offload_pool(), [bodies[src][0] for src in unique_srcs], _measure_body, size=len
+        )
+        metrics_by_src = dict(zip(unique_srcs, measured, strict=True))
 
         entries: list[Entry] = []
         valid = True
-        for pair, metric in zip(page, metrics, strict=True):
+        for pair in page:
+            metric = metrics_by_src[pair.src_full]
             body, mime_type = bodies[pair.src_full]
             if not can_chmod or sized[pair.src_full].executable is not True:
                 exe: bool | None = None
