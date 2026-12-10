@@ -124,12 +124,14 @@ class RecorderStorage:
         caps: frozenset[Op] | None = None,
         vid: bool = True,
         replay: bool = False,
+        transfer_replace: str | None = None,
     ) -> None:
         self.name = name
         self.description = description
         self._caps = caps
         self._vid = vid
         self._replay = replay
+        self._transfer_replace = transfer_replace
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.authorities: list[Authority | None] = []  # one per recorded call, in order
         self.trait_reads = 0
@@ -138,10 +140,14 @@ class RecorderStorage:
         return self._caps if self._caps is not None else storage_ops(self)
 
     def traits(self) -> dict[str, str]:
-        """The ``vid`` trait unless *vid* was false, and ``replay`` when *replay* is true; each read is counted."""
+        """The ``vid`` trait unless *vid* was false, plus optional ``replay`` and ``transfer_replace``."""
         self.trait_reads += 1
         declared = {"vid": "entry_version"} if self._vid else {}
-        return {**declared, "replay": "keyed"} if self._replay else declared
+        if self._replay:
+            declared["replay"] = "keyed"
+        if self._transfer_replace is not None:
+            declared["transfer_replace"] = self._transfer_replace
+        return declared
 
     def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Any:
         self.calls.append((op, kwargs))

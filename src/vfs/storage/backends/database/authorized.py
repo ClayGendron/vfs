@@ -75,7 +75,7 @@ if TYPE_CHECKING:
     from vfs.storage import ResolvedPair
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.backends.database.engine import EngineHost
-    from vfs.storage.backends.database.rights import RightsCache, WriteGate
+    from vfs.storage.backends.database.rights import GateMode, RightsCache, WriteGate
     from vfs.storage.backends.database.staging import WritePlan
     from vfs.storage.grants import PostureRows, Rights
 
@@ -164,7 +164,13 @@ def remember(session: AsyncSession, gate: WriteGate, opened: Opening | None, cac
 
 
 async def admit_destinations(
-    session: AsyncSession, host: EngineHost, gate: WriteGate, op: str, operations: Sequence[ResolvedPair]
+    session: AsyncSession,
+    host: EngineHost,
+    gate: WriteGate,
+    op: str,
+    operations: Sequence[ResolvedPair],
+    *,
+    replace: bool = False,
 ) -> list[ResultError]:
     """One refusal per pair whose destination holds a mapped path a direct write by this caller could not create.
 
@@ -186,6 +192,16 @@ async def admit_destinations(
         src, dest = str(pair.src), str(pair.dest)
         if dest == src or ROOT in (src, dest) or gate.whole or rights.covers_subtree(dest):
             continue
+        if replace and op == "copy":
+            known_src = gate._known.get(src)
+            known_dest = gate._known.get(dest)
+            if (
+                known_src is not None
+                and known_src["kind"] == "file"
+                and known_dest is not None
+                and known_dest["kind"] == "file"
+            ):
+                continue
         postures = await posture_beneath(session, host.tables, host.profile, host.membership_budget, dest)
         session.info[ATTEMPT_KEY].postures[dest] = postures
         closed = _closed_region(postures, rights, dest)
@@ -460,12 +476,15 @@ async def gate_transfer(
     checks: WriteGate,
     op: str,
     operations: Sequence[ResolvedPair],
+    *,
+    replace: bool = False,
 ) -> list[ResultError]:
     """Authorize a move or copy batch: sources, destinations, subtrees, and mapped destinations."""
     needs = VERB_RUNGS[cast("Any", op)]
     passing = needs.primary if op == "move" else needs.passing or needs.primary
     sources = [pair.src for pair in operations]
+    dest_mode: GateMode = "replace" if replace else "create"
     refusals = await checks.targets(session, sources, "modify" if op == "move" else "read")
-    refusals += await checks.targets(session, [pair.dest for pair in operations if pair.dest != pair.src], "create")
+    refusals += await checks.targets(session, [pair.dest for pair in operations if pair.dest != pair.src], dest_mode)
     refusals = refusals or await checks.subtrees(session, sources, passing)
-    return refusals or await admit_destinations(session, host, checks, op, operations)
+    return refusals or await admit_destinations(session, host, checks, op, operations, replace=replace)

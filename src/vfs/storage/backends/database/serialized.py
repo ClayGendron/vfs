@@ -109,7 +109,7 @@ class PendingRow(NamedTuple):
     """
 
     path: Path
-    status: Literal["created", "unchanged"]
+    status: Literal["created", "updated", "unchanged"]
     kind: ObjectKind
     version: int
     size_bytes: int

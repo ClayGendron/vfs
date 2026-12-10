@@ -10,11 +10,12 @@ seams that let a test stage a rival mid-window.
 from __future__ import annotations
 
 import re
+from dataclasses import replace as dc_replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import delete, event, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine.default import DefaultDialect
 
@@ -556,4 +557,246 @@ class TestRequiredVid:
         refused = await storage.move(operations=pair, if_vids={Path("/a.txt"): "0" * 20})
         assert [error.kind for error in refused.errors] == [ErrorKind.conflict]
         assert statements.mutations() == []
+        await storage.close()
+
+
+class TestReplacingTransfers:
+    """Database-level invariants and race redrives for replacing moves and copies."""
+
+    async def test_replacing_copy_clears_both_body_tables_across_sources(self) -> None:
+        storage = InMemoryStorage()
+        assert (await storage.write(entries=[Entry(path=Path("/bin.dat"), data=b"\x00\x01\x02")])).success is True
+        assert (await storage.write(entries=[Entry(path=Path("/txt.txt"), content="hello")])).success is True
+        tables = storage._host.tables
+        # Replace bytes occupant with text source -> 0 rows in vfs_blobs, 1 in vfs_content.
+        assert (
+            await storage.copy(operations=[ResolvedPair(Path("/txt.txt"), Path("/bin.dat"))], replace=True)
+        ).success is True
+        bin_row = await row_at(storage, "/bin.dat")
+        assert bin_row is not None
+        async with storage._host.session_factory() as session:
+            blob_n = len(
+                (
+                    await session.execute(
+                        select(tables.blobs.c.entry_id).where(tables.blobs.c.entry_id == bin_row["entry_id"])
+                    )
+                ).all()
+            )
+            text_n = len(
+                (
+                    await session.execute(
+                        select(tables.content.c.entry_id).where(tables.content.c.entry_id == bin_row["entry_id"])
+                    )
+                ).all()
+            )
+        assert (blob_n, text_n) == (0, 1)
+        # Replace text occupant with bytes source -> 0 rows in vfs_content, 1 in vfs_blobs.
+        assert (await storage.write(entries=[Entry(path=Path("/bin2.dat"), data=b"\xaa\xbb")])).success is True
+        assert (
+            await storage.copy(operations=[ResolvedPair(Path("/bin2.dat"), Path("/txt.txt"))], replace=True)
+        ).success is True
+        txt_row = await row_at(storage, "/txt.txt")
+        assert txt_row is not None
+        async with storage._host.session_factory() as session:
+            blob_n2 = len(
+                (
+                    await session.execute(
+                        select(tables.blobs.c.entry_id).where(tables.blobs.c.entry_id == txt_row["entry_id"])
+                    )
+                ).all()
+            )
+            text_n2 = len(
+                (
+                    await session.execute(
+                        select(tables.content.c.entry_id).where(tables.content.c.entry_id == txt_row["entry_id"])
+                    )
+                ).all()
+            )
+        assert (blob_n2, text_n2) == (1, 0)
+        await storage.close()
+
+    async def test_replacing_move_and_copy_preserve_expected_entry_ids_and_reset_index_flags(self) -> None:
+        storage = InMemoryStorage()
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="alpha")])).success is True
+        assert (await storage.write(entries=[Entry(path=Path("/b.txt"), content="beta")])).success is True
+        assert (await storage.write(entries=[Entry(path=Path("/c.txt"), content="gamma")])).success is True
+        assert (await storage.rebuild()).success is True
+        a_before = await row_at(storage, "/a.txt")
+        b_before = await row_at(storage, "/b.txt")
+        c_before = await row_at(storage, "/c.txt")
+        assert a_before is not None and b_before is not None and c_before is not None
+        # Replacing copy keeps b's entry_id and resets index flags.
+        assert (await storage.copy(operations=[ResolvedPair(Path("/a.txt"), Path("/b.txt"))], replace=True)).success
+        b_after = await row_at(storage, "/b.txt")
+        assert b_after is not None and b_after["entry_id"] == b_before["entry_id"]
+        assert (b_after["chunked"], b_after["encoded"], b_after["indexable"]) == (False, False, False)
+        # Replacing move keeps a's entry_id at /c.txt and leaves c's entry_id tombstoned.
+        assert (await storage.move(operations=[ResolvedPair(Path("/a.txt"), Path("/c.txt"))], replace=True)).success
+        c_live = await row_at(storage, "/c.txt")
+        assert c_live is not None and c_live["entry_id"] == a_before["entry_id"]
+        entry = storage._host.tables.entry
+        async with storage._host.session_factory() as session:
+            trashed = (
+                (
+                    await session.execute(
+                        select(entry.c.entry_id, entry.c.deleted_at, entry.c.trash_root_id).where(
+                            entry.c.path == "/c.txt", entry.c.deleted_at.is_not(None)
+                        )
+                    )
+                )
+                .mappings()
+                .one()
+            )
+        assert trashed["entry_id"] == c_before["entry_id"]
+        assert trashed["trash_root_id"] == c_before["entry_id"]
+        await storage.close()
+
+    async def test_rival_write_to_occupant_at_post_collect_redrives_replacing_move_and_copy(self, monkeypatch) -> None:
+        storage = InMemoryStorage()
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="moved")])).success is True
+        assert (await storage.write(entries=[Entry(path=Path("/b.txt"), content="orig")])).success is True
+        entry = storage._host.tables.entry
+        sessions = attempts(monkeypatch, storage)
+        # Bumping /b.txt inside the post-collect window flips tombstone_roots' version guard -> StaleSnapshot redrive.
+        bump_b = clearing(
+            "transfer:post-collect",
+            lambda: sessions[-1].execute(
+                update(entry).where(entry.c.path == "/b.txt").values(version=entry.c.version + 1)
+            ),
+        )
+        with installed("transfer:post-collect", bump_b):
+            moved = await storage.move(operations=_pair("/a.txt", "/b.txt"), replace=True)
+        assert moved.success is True, moved.errors
+        assert len(sessions) == 2
+        assert (await storage.read(path=Path("/.vfs/trash/b.txt"))).one().content == "orig"
+        # Same for replacing copy: bumping /d.txt flips the guarded claim -> StaleSnapshot redrive.
+        assert (await storage.write(entries=[Entry(path=Path("/s.txt"), content="src-body")])).success is True
+        assert (await storage.write(entries=[Entry(path=Path("/d.txt"), content="orig-d")])).success is True
+        sessions.clear()
+        bump_d = clearing(
+            "transfer:post-collect",
+            lambda: sessions[-1].execute(
+                update(entry).where(entry.c.path == "/d.txt").values(version=entry.c.version + 1)
+            ),
+        )
+        with installed("transfer:post-collect", bump_d):
+            copied = await storage.copy(operations=_pair("/s.txt", "/d.txt"), replace=True)
+        assert copied.success is True, copied.errors
+        assert len(sessions) == 2
+        assert (await storage.read(path=Path("/d.txt"), version=1)).one().content == "orig-d"
+        await storage.close()
+
+    async def test_rival_create_at_free_dest_redrives_into_permission_denied_when_caller_holds_add_only(
+        self, monkeypatch
+    ) -> None:
+        storage = InMemoryStorage()
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.mkdir(path=Path("/src"), authority=SYSTEM)).success is True
+        assert (await storage.mkdir(path=Path("/dst"), authority=SYSTEM)).success is True
+        assert (await storage.write(entries=[Entry(path=Path("/src/f.txt"), content="mine")], authority=SYSTEM)).success
+        assert (await storage.grant(path=Path("/src"), principal="eve", level="read_write", authority=SYSTEM)).success
+        assert (await storage.grant(path=Path("/dst"), principal="eve", level="add", authority=SYSTEM)).success
+        sessions = attempts(monkeypatch, storage)
+        tables = storage._host.tables
+        # Attempt 1 sees /dst/t.txt free and lands a rival row at post-collect -> unique-violation redrive;
+        # between attempt 1's rollback and attempt 2, the rival commits /dst/t.txt -> permission_denied.
+        original_retry = storage._host.with_retry
+        committed_rival = False
+
+        async def retry_with_rival(fn: Any) -> Any:
+            nonlocal committed_rival
+            calls = 0
+
+            async def wrapped() -> Any:
+                nonlocal calls, committed_rival
+                calls += 1
+                if calls == 2 and not committed_rival:
+                    committed_rival = True
+                    assert (
+                        await storage.write(
+                            entries=[Entry(path=Path("/dst/t.txt"), content="system-secret")], authority=SYSTEM
+                        )
+                    ).success
+                return await fn()
+
+            return await original_retry(wrapped)
+
+        monkeypatch.setattr(storage._host, "with_retry", retry_with_rival)
+        rival = clearing(
+            "transfer:post-collect",
+            lambda: land(sessions[-1], tables, "/dst/t.txt", "system", "add"),
+        )
+        with installed("transfer:post-collect", rival):
+            refused = await storage.move(operations=_pair("/src/f.txt", "/dst/t.txt"), replace=True, authority=EVE)
+        assert refused.success is False
+        assert [(e.kind, e.path) for e in refused.errors] == [(ErrorKind.permission_denied, "/dst/t.txt")]
+        assert len(sessions) >= 2
+        assert (await storage.read(path=Path("/dst/t.txt"), authority=SYSTEM)).one().content == "system-secret"
+        await storage.close()
+
+    async def test_replacing_copy_never_arms_posture_watch(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="a")], authority=SYSTEM)).success
+        assert (await storage.write(entries=[Entry(path=Path("/b.txt"), content="b")], authority=SYSTEM)).success
+        assert (await storage.grant(path=Path("/"), principal="eve", level="contribute", authority=SYSTEM)).success
+        await storage._host.settle_statistics()
+        statements = recorded(storage)
+        copied = await storage.copy(operations=_pair("/a.txt", "/b.txt"), replace=True, authority=EVE)
+        assert copied.success is True, copied.errors
+        # Replacing copy updates an existing row in place without reading vfs_principal_stamps for posture holds.
+        assert not any("vfs_principal_stamps" in sql and "'*'" in sql for sql in statements)
+        await storage.close()
+
+    async def test_replacing_copy_edge_branches_unverifiable_dialect_and_non_content_bytes(self, monkeypatch) -> None:
+        storage = InMemoryStorage()
+        tables = storage._host.tables
+        # 1. Missing-body occupant and unhashed occupant emit integrity warnings and archive cleanly.
+        assert (await storage.write(entries=[Entry(path=Path("/src.txt"), content="fresh")])).success
+        assert (await storage.write(entries=[Entry(path=Path("/miss.txt"), content="gone")])).success
+        assert (await storage.write(entries=[Entry(path=Path("/unh.txt"), content="old")])).success
+        async with storage._host.session_factory() as session, session.begin():
+            miss_sub = select(tables.entry.c.entry_id).where(tables.entry.c.path == "/miss.txt").scalar_subquery()
+            await session.execute(delete(tables.content).where(tables.content.c.entry_id == miss_sub))
+            await session.execute(
+                update(tables.entry).where(tables.entry.c.path == "/unh.txt").values(content_hash=None)
+            )
+        r_miss = await storage.copy(operations=_pair("/src.txt", "/miss.txt"), replace=True)
+        r_unh = await storage.copy(operations=_pair("/src.txt", "/unh.txt"), replace=True)
+        assert r_miss.success is True and r_miss.errors and r_miss.errors[0].kind == ErrorKind.integrity
+        assert r_unh.success is True and r_unh.errors and r_unh.errors[0].kind == ErrorKind.integrity
+        # 2. Fallback binary archival when occupant lacks a body_is_live row.
+        assert (await storage.write(entries=[Entry(path=Path("/b_src.bin"), data=b"\x01\x02")])).success
+        assert (await storage.write(entries=[Entry(path=Path("/b_dst.bin"), data=b"\x03\x04")])).success
+        async with storage._host.session_factory() as session, session.begin():
+            bd_sub = select(tables.entry.c.entry_id).where(tables.entry.c.path == "/b_dst.bin").scalar_subquery()
+            await session.execute(delete(tables.versions).where(tables.versions.c.entry_id == bd_sub))
+        assert (await storage.copy(operations=_pair("/b_src.bin", "/b_dst.bin"), replace=True)).success is True
+        assert (
+            await storage.read(path=Path("/b_dst.bin"), version=1, columns=frozenset({"data"}))
+        ).one().data == b"\x03\x04"
+        # 3. Rival bumps source mid-window -> _read_guarded_body raises StaleSnapshot and redrives.
+        sessions = attempts(monkeypatch, storage)
+        bump_src = clearing(
+            "transfer:post-collect",
+            lambda: sessions[-1].execute(
+                update(tables.entry).where(tables.entry.c.path == "/src.txt").values(version=tables.entry.c.version + 1)
+            ),
+        )
+        with installed("transfer:post-collect", bump_src):
+            redriven = await storage.copy(operations=_pair("/src.txt", "/unh.txt"), replace=True)
+        assert redriven.success is True and len(sessions) == 2
+        # 4. Non-content_bytes profile (Postgres code path) handles replacing text copy cleanly.
+        assert (await storage.write(entries=[Entry(path=Path("/pg_s.txt"), content="pg-new")])).success
+        assert (await storage.write(entries=[Entry(path=Path("/pg_d.txt"), content="pg-old")])).success
+        monkeypatch.setattr(storage._host, "_profile", dc_replace(storage._host.profile, content_bytes=False))
+        pg_cp = await storage.copy(operations=_pair("/pg_s.txt", "/pg_d.txt"), replace=True)
+        assert pg_cp.success is True and (await storage.read(path=Path("/pg_d.txt"))).one().content == "pg-new"
+        # 5. Unverifiable dialect (no sane rowcount, no RETURNING) refuses replacing move and copy with unsupported.
+        dialect = storage._host.engine.dialect
+        monkeypatch.setattr(dialect, "supports_sane_rowcount", False)
+        monkeypatch.setattr(dialect, "update_returning", False)
+        unsup_cp = await storage.copy(operations=_pair("/src.txt", "/pg_d.txt"), replace=True)
+        unsup_mv = await storage.move(operations=_pair("/src.txt", "/pg_d.txt"), replace=True)
+        assert [e.kind for e in unsup_cp.errors] == [ErrorKind.unsupported]
+        assert [e.kind for e in unsup_mv.errors] == [ErrorKind.unsupported]
         await storage.close()

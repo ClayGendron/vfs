@@ -569,6 +569,7 @@ class VirtualFileSystem(Kernel):
         dest: str | None = None,
         moves: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
+        replace: bool = False,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
@@ -581,6 +582,7 @@ class VirtualFileSystem(Kernel):
             src,
             dest,
             moves,
+            replace=replace,
             if_vid=if_vid,
             if_vids=if_vids,
             request_key=request_key,
@@ -593,11 +595,20 @@ class VirtualFileSystem(Kernel):
         dest: str | None = None,
         copies: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
+        replace: bool = False,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
         return self._result(
-            "copy", Rows[Change], self._fs.copy, src, dest, copies, request_key=request_key, authority=authority
+            "copy",
+            Rows[Change],
+            self._fs.copy,
+            src,
+            dest,
+            copies,
+            replace=replace,
+            request_key=request_key,
+            authority=authority,
         )
 
     def chmod(

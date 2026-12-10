@@ -1082,26 +1082,30 @@ class DatabaseStorage:
         self,
         *,
         operations: list[ResolvedPair],
+        replace: bool = False,
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
-        call = {"operations": operations, "if_vids": if_vids}
+        call = {"operations": operations, "replace": replace, "if_vids": if_vids}
         if isinstance(keyed := await self._keyed("move", request_key, authority, call, Rows[Change]), Rows):
             return keyed
-        return await self._execute_transfer("move", operations, if_vids=if_vids, authority=authority, keyed=keyed)
+        return await self._execute_transfer(
+            "move", operations, replace=replace, if_vids=if_vids, authority=authority, keyed=keyed
+        )
 
     async def copy(
         self,
         *,
         operations: list[ResolvedPair],
+        replace: bool = False,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
-        call = {"operations": operations}
+        call = {"operations": operations, "replace": replace}
         if isinstance(keyed := await self._keyed("copy", request_key, authority, call, Rows[Change]), Rows):
             return keyed
-        return await self._execute_transfer("copy", operations, authority=authority, keyed=keyed)
+        return await self._execute_transfer("copy", operations, replace=replace, authority=authority, keyed=keyed)
 
     async def mkedge(
         self,
@@ -1567,36 +1571,24 @@ class DatabaseStorage:
         op: Literal["move", "copy"],
         operations: list[ResolvedPair],
         *,
+        replace: bool = False,
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         authority: Authority | None,
         keyed: KeyedCall[Rows[Change]] | None = None,
     ) -> Rows[Change]:
-        """Move or copy under the gate: a moved source is modified and a copied one read, whole
-        subtrees included; every destination is a creation."""
+        """Move or copy under the gate: sources modified/read, destinations created or replaced."""
         needs, host = VERB_RUNGS[op], self._host
 
         async def gate(session: AsyncSession) -> list[ResultError]:
             checks = await self._gate(session, authority, needs)
             if isinstance(checks, ResultError):
                 return [checks]
-            return await gate_transfer(session, host, checks, op, operations)
+            return await gate_transfer(session, host, checks, op, operations, replace=replace)
 
+        args = (host.tables, host.profile, host.parameter_budget, host.membership_budget)
+        kw = {"operations": operations, "replace": replace, "authority": authority, "gate": gate, "if_vids": if_vids}
         return await self._execute_topology(
-            op,
-            lambda session: transfer_rows(
-                session,
-                host.tables,
-                host.profile,
-                host.parameter_budget,
-                host.membership_budget,
-                op=op,
-                operations=operations,
-                authority=authority,
-                gate=gate,
-                if_vids=if_vids,
-                mint=host.mint,
-            ),
-            keyed,
+            op, lambda session: transfer_rows(session, *args, op=op, mint=host.mint, **cast("Any", kw)), keyed
         )
 
     async def _execute_append(

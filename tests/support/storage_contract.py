@@ -75,6 +75,7 @@ from vfs.storage import (
     ResolvedPair,
     StorageBackend,
     SupportsClose,
+    SupportsHistory,
     SupportsMutation,
     SupportsPatternSearch,
     SupportsRankedSearch,
@@ -94,6 +95,7 @@ needs = pytest.mark.needs
 
 class ConformanceBackend(
     StorageBackend,
+    SupportsHistory,
     SupportsPatternSearch,
     SupportsRankedSearch,
     SupportsTraversal,
@@ -4120,3 +4122,208 @@ class StorageContract:
         assert (await rebuilder.rebuild()).success is True
         text = (await storage.read(path=Path("/dave/y.pdf"))).one().content
         assert text is not None and "dave wrote" in text and "carol" not in text
+
+    # ------------------------------------------------------------------
+    # Replacing transfers (replace=True)
+    # ------------------------------------------------------------------
+
+    @needs("write", "move", "restore", "read", "stat", "versions", "chmod", "mkedge", "traverse")
+    async def test_a_replacing_move_keeps_identity_and_trashes_occupant(self, storage: ConformanceBackend) -> None:
+        alice = Authority.of(Principal("alice"))
+        bob = Authority.of(Principal("bob"))
+        assert (await storage.write(entries=[Entry(path=Path("/ref.txt"), content="ref")])).success is True
+        assert (
+            await storage.write(entries=[Entry(path=Path("/a.txt"), content="a1", executable=True)], authority=alice)
+        ).success is True
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="a2")], authority=alice)).success
+        assert (await storage.write(entries=[Entry(path=Path("/b.txt"), content="b1")], authority=bob)).success is True
+        assert (
+            await storage.mkedge(
+                edges=[
+                    Edge(source=Path("/a.txt"), target=Path("/ref.txt"), edge_type="cites"),
+                    Edge(source=Path("/b.txt"), target=Path("/ref.txt"), edge_type="refs"),
+                ]
+            )
+        ).success is True
+        a_before = (await storage.stat(path=Path("/a.txt"))).one()
+        moved = await storage.move(operations=[ResolvedPair(Path("/a.txt"), Path("/b.txt"))], replace=True)
+        assert moved.success is True, moved.errors
+        row = moved.one()
+        assert (row.path, row.status, row.version) == (Path("/b.txt"), "created", (a_before.version or 0) + 1)
+        assert (await storage.stat(path=Path("/a.txt"))).errors[0].kind == ErrorKind.not_found
+        b_after = (await storage.stat(path=Path("/b.txt"))).one()
+        assert b_after.executable is True
+        assert (await storage.read(path=Path("/b.txt"))).one().content == "a2"
+        hist = await storage.versions(path=Path("/b.txt"))
+        assert hist.success is True and [v.version for v in hist.rows] == [2, 1]
+        edges = await storage.traverse(method="outbound", path=Path("/b.txt"))
+        assert {e.type for e in edges.edges} == {"cites"}
+        trashed = await storage.stat(path=Path("/.vfs/trash/b.txt"))
+        assert trashed.success is True and trashed.one().deleted_at is not None
+        blocked = await storage.restore(path=Path("/b.txt"))
+        assert blocked.success is False and blocked.errors[0].kind == ErrorKind.exists
+        assert (await storage.move(operations=[ResolvedPair(Path("/b.txt"), Path("/c.txt"))])).success is True
+        restored = await storage.restore(path=Path("/b.txt"))
+        assert restored.success is True
+        assert (await storage.read(path=Path("/b.txt"))).one().content == "b1"
+        restored_edges = await storage.traverse(method="outbound", path=Path("/b.txt"))
+        assert {e.type for e in restored_edges.edges} == {"refs"}
+
+    @needs("write", "copy", "read", "stat", "versions", "chmod")
+    async def test_a_replacing_copy_keeps_destination_identity_and_archives_body(
+        self, storage: ConformanceBackend
+    ) -> None:
+        alice = Authority.of(Principal("alice"))
+        bob = Authority.of(Principal("bob"))
+        assert (await storage.write(entries=[Entry(path=Path("/src.txt"), content="new 1\nnew 2\n")])).success is True
+        assert (
+            await storage.write(
+                entries=[Entry(path=Path("/dst.txt"), content="old 1\n", executable=True)], authority=bob
+            )
+        ).success is True
+        dst_before = (await storage.stat(path=Path("/dst.txt"))).one()
+        copied = await storage.copy(
+            operations=[ResolvedPair(Path("/src.txt"), Path("/dst.txt"))], replace=True, authority=alice
+        )
+        assert copied.success is True, copied.errors
+        row = copied.one()
+        assert (row.path, row.status, row.version) == (Path("/dst.txt"), "updated", (dst_before.version or 0) + 1)
+        dst_after = (await storage.stat(path=Path("/dst.txt"))).one()
+        assert dst_after.executable is True
+        assert dst_after.created_at == dst_before.created_at
+        assert (await storage.read(path=Path("/dst.txt"))).one().content == "new 1\nnew 2\n"
+        hist = await storage.versions(path=Path("/dst.txt"))
+        assert hist.success is True and len(hist.rows) == 2
+        v2, v1 = hist.rows
+        assert (v2.version, v2.actor, v2.lines_added, v2.lines_removed) == (2, "alice", 2, 1)
+        assert (v1.version, v1.actor) == (1, "bob")
+        old_read = await storage.read(path=Path("/dst.txt"), version=1)
+        assert old_read.success is True and old_read.one().content == "old 1\n"
+        resend = await storage.copy(
+            operations=[ResolvedPair(Path("/src.txt"), Path("/dst.txt"))], replace=True, authority=alice
+        )
+        assert resend.success is True
+        assert (resend.one().status, resend.one().version) == ("unchanged", 2)
+        assert len((await storage.versions(path=Path("/dst.txt"))).rows) == 2
+        # Pure mime_type change keeps the existing live-body version row.
+        assert (
+            await storage.write(
+                entries=[Entry(path=Path("/src_mime.txt"), content="new 1\nnew 2\n", mime_type="text/markdown")]
+            )
+        ).success is True
+        mime_copy = await storage.copy(
+            operations=[ResolvedPair(Path("/src_mime.txt"), Path("/dst.txt"))], replace=True, authority=alice
+        )
+        assert mime_copy.success is True and (mime_copy.one().status, mime_copy.one().version) == ("updated", 3)
+        assert (await storage.stat(path=Path("/dst.txt"))).one().mime_type == "text/markdown"
+        assert [v.version for v in (await storage.versions(path=Path("/dst.txt"))).rows] == [2, 1]
+
+    @needs("write", "mkdir", "move", "copy", "stat")
+    async def test_replace_free_dest_self_rename_and_directory_refusals(self, storage: ConformanceBackend) -> None:
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="a")])).success is True
+        assert (await storage.mkdir(path=Path("/d1"))).success is True
+        assert (await storage.mkdir(path=Path("/d2"))).success is True
+        # Free destination: plain transfer.
+        copied = await storage.copy(operations=[ResolvedPair(Path("/a.txt"), Path("/free_copy.txt"))], replace=True)
+        assert copied.success is True and copied.one().status == "created"
+        moved = await storage.move(
+            operations=[ResolvedPair(Path("/free_copy.txt"), Path("/free_move.txt"))], replace=True
+        )
+        assert moved.success is True and moved.one().status == "created"
+        # Rename-to-self: unchanged.
+        self_move = await storage.move(operations=[ResolvedPair(Path("/a.txt"), Path("/a.txt"))], replace=True)
+        self_copy = await storage.copy(operations=[ResolvedPair(Path("/a.txt"), Path("/a.txt"))], replace=True)
+        assert self_move.success is True and self_move.one().status == "unchanged"
+        assert self_copy.success is True and self_copy.one().status == "unchanged"
+        # All 6 directory combinations refuse exists with zero mutation.
+        pairs = [
+            (Path("/d1"), Path("/d2")),
+            (Path("/a.txt"), Path("/d2")),
+            (Path("/d1"), Path("/a.txt")),
+        ]
+        versions_before = {p: (await storage.stat(path=Path(p))).one().version for p in ("/a.txt", "/d1", "/d2")}
+        for op in (storage.move, storage.copy):
+            for src, dest in pairs:
+                refused = await op(operations=[ResolvedPair(src, dest)], replace=True)
+                assert refused.success is False
+                assert [(e.kind, e.path) for e in refused.errors] == [(ErrorKind.exists, str(dest))]
+        versions_after = {p: (await storage.stat(path=Path(p))).one().version for p in ("/a.txt", "/d1", "/d2")}
+        assert versions_after == versions_before
+        assert (await storage.ls(path=Path("/.vfs/trash"))).rows == ()
+
+    @needs("write", "move", "copy", "read", "stat")
+    async def test_replacing_batch_own_guard_pair_order_and_move_resend(self, storage: ConformanceBackend) -> None:
+        for path, body in (("/a.txt", "a"), ("/b.txt", "b"), ("/c.txt", "c"), ("/same.txt", "b")):
+            assert (await storage.write(entries=[Entry(path=Path(path), content=body)])).success is True
+        # Replacing a file this call already moved or wrote over fails whole with invalid.
+        bad_move = await storage.move(
+            operations=[ResolvedPair(Path("/a.txt"), Path("/b.txt")), ResolvedPair(Path("/c.txt"), Path("/b.txt"))],
+            replace=True,
+        )
+        assert bad_move.success is False and [(e.kind, e.path) for e in bad_move.errors] == [
+            (ErrorKind.invalid, "/b.txt")
+        ]
+        assert (await storage.read(path=Path("/b.txt"))).one().content == "b"
+        bad_copy = await storage.copy(
+            operations=[ResolvedPair(Path("/a.txt"), Path("/b.txt")), ResolvedPair(Path("/c.txt"), Path("/b.txt"))],
+            replace=True,
+        )
+        assert bad_copy.success is False and [(e.kind, e.path) for e in bad_copy.errors] == [
+            (ErrorKind.invalid, "/b.txt")
+        ]
+        assert (await storage.read(path=Path("/b.txt"))).one().content == "b"
+        # Same-body unchanged copy still claims own so a second pair cannot overwrite it.
+        bad_same = await storage.copy(
+            operations=[ResolvedPair(Path("/same.txt"), Path("/b.txt")), ResolvedPair(Path("/c.txt"), Path("/b.txt"))],
+            replace=True,
+        )
+        assert bad_same.success is False and [(e.kind, e.path) for e in bad_same.errors] == [
+            (ErrorKind.invalid, "/b.txt")
+        ]
+        assert (await storage.read(path=Path("/b.txt"))).one().content == "b"
+        # Chained pairs execute in order, leaving both replaced files in trash.
+        chained = await storage.move(
+            operations=[ResolvedPair(Path("/a.txt"), Path("/b.txt")), ResolvedPair(Path("/b.txt"), Path("/c.txt"))],
+            replace=True,
+        )
+        assert chained.success is True, chained.errors
+        assert (await storage.read(path=Path("/c.txt"))).one().content == "a"
+        assert (await storage.stat(path=Path("/a.txt"))).errors[0].kind == ErrorKind.not_found
+        assert (await storage.stat(path=Path("/b.txt"))).errors[0].kind == ErrorKind.not_found
+        assert (await storage.stat(path=Path("/.vfs/trash/b.txt"))).success is True
+        assert (await storage.stat(path=Path("/.vfs/trash/c.txt"))).success is True
+        # Resending move(replace=True) fails not_found at source and touches nothing.
+        resend = await storage.move(operations=[ResolvedPair(Path("/a.txt"), Path("/c.txt"))], replace=True)
+        assert resend.success is False and [(e.kind, e.path) for e in resend.errors] == [
+            (ErrorKind.not_found, "/a.txt")
+        ]
+
+    @needs("write", "mkdir", "move", "copy", "stat")
+    async def test_replacing_transfer_parent_version_bumps(self, storage: ConformanceBackend) -> None:
+        for path in ("/d1/a.txt", "/d1/b.txt", "/d2/c.txt", "/d2/d.txt"):
+            assert (await storage.write(entries=[Entry(path=Path(path), content=path)], parents=True)).success is True
+        d1_v = (await storage.stat(path=Path("/d1"))).one().version or 0
+        d2_v = (await storage.stat(path=Path("/d2"))).one().version or 0
+        # Cross-directory replacing move: +1 on source parent, +1 on dest parent.
+        assert (
+            await storage.move(operations=[ResolvedPair(Path("/d1/a.txt"), Path("/d2/c.txt"))], replace=True)
+        ).success is True
+        assert (await storage.stat(path=Path("/d1"))).one().version == d1_v + 1
+        assert (await storage.stat(path=Path("/d2"))).one().version == d2_v + 1
+        # Same-directory replacing move: +2 on shared parent (matches plain move).
+        assert (
+            await storage.move(operations=[ResolvedPair(Path("/d2/c.txt"), Path("/d2/d.txt"))], replace=True)
+        ).success is True
+        assert (await storage.stat(path=Path("/d2"))).one().version == d2_v + 3
+        # Replacing copy: 0 parent version bumps.
+        assert (
+            await storage.copy(operations=[ResolvedPair(Path("/d1/b.txt"), Path("/d2/d.txt"))], replace=True)
+        ).success is True
+        assert (await storage.stat(path=Path("/d1"))).one().version == d1_v + 1
+        assert (await storage.stat(path=Path("/d2"))).one().version == d2_v + 3
+
+    @needs("move", "copy")
+    async def test_the_transfer_replace_trait_is_declared(self, storage: ConformanceBackend) -> None:
+        if not isinstance(storage, SupportsTraits):
+            pytest.fail("a transfer backend must declare transfer_replace")
+        assert storage.traits().get("transfer_replace") == "undoable"

@@ -202,7 +202,7 @@ def test_the_passing_rung_is_set_where_a_verb_reads_a_row_it_does_not_change() -
     assert VERB_RUNGS["copy"].passing == "read"
     others = ALL_OPS - {"traverse", "mkedge", "rmedge", "copy"}
     assert all(VERB_RUNGS[op].passing is None for op in others)
-    assert Needs._fields == ("primary", "create", "passing")
+    assert Needs._fields == ("primary", "create", "passing", "replaced")
 
 
 # ---------------------------------------------------------------------------
@@ -369,3 +369,11 @@ def test_the_shell_is_a_front_and_no_op() -> None:
 def test_a_mount_cannot_mask_the_shell() -> None:
     with pytest.raises(ValueError, match="cli"):
         mounts.validate_deny_ops(frozenset({"cli"}))  # ty: ignore[invalid-argument-type]
+
+
+def test_the_replaced_rung_is_the_rung_of_the_verb_the_replacement_performs() -> None:
+    assert VERB_RUNGS["move"].replaced == VERB_RUNGS["delete"].primary
+    assert VERB_RUNGS["copy"].replaced == VERB_RUNGS["write"].primary
+    for op, needs in VERB_RUNGS.items():
+        if op not in ("move", "copy"):
+            assert needs.replaced is None, op

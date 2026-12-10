@@ -270,9 +270,12 @@ class AsyncSession:
         dest: str | None = None,
         moves: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
+        replace: bool = False,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        return await self._fs.move(src, dest, moves, request_key=request_key, authority=self._authority)
+        return await self._fs.move(
+            src, dest, moves, replace=replace, request_key=request_key, authority=self._authority
+        )
 
     async def copy(
         self,
@@ -280,9 +283,12 @@ class AsyncSession:
         dest: str | None = None,
         copies: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
+        replace: bool = False,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        return await self._fs.copy(src, dest, copies, request_key=request_key, authority=self._authority)
+        return await self._fs.copy(
+            src, dest, copies, replace=replace, request_key=request_key, authority=self._authority
+        )
 
     async def chmod(
         self,

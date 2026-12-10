@@ -1023,6 +1023,89 @@ class IntegrityContract:
             assert ok.success is True and ok.one().version == 2
             assert reader_saw == [("damaged", 1)]
 
+    # -- replacing copy integrity (non-laundering) --------------------------
+
+    async def test_replacing_copy_onto_damaged_occupant_archives_with_warning_never_unchanged(
+        self, storage: DatabaseStorage
+    ) -> None:
+        # Apparent no-op: source and occupant share the same recorded content_hash, source, mime_type,
+        # but occupant's stored body was tampered. Must NOT return unchanged; must archive with warning.
+        recorded_hash = await _seeded(storage, "/src.txt", "good body")
+        await _seeded(storage, "/dst.txt", "good body")
+        await plant_rewrite(storage, "/dst.txt", PLANTED)
+        copied = await storage.copy(operations=[ResolvedPair(Path("/src.txt"), Path("/dst.txt"))], replace=True)
+        assert copied.success is True, copied.errors
+        assert (copied.one().status, copied.one().version) == ("updated", 2)
+        warnings = _integrity(copied)
+        assert len(warnings) == 1 and warnings[0].severity == Severity.warning
+        assert _data(warnings[0])["version"] == 1
+        assert _data(warnings[0])["expected_hash"] == recorded_hash
+        assert (await storage.read(path=Path("/dst.txt"))).one().content == "good body"
+        archived = await storage.read(path=Path("/dst.txt"), version=1, verify=False)
+        assert archived.success is True and archived.one().content == PLANTED
+
+    async def test_replacing_copy_from_damaged_source_matching_healthy_occupant_hash(
+        self, storage: DatabaseStorage
+    ) -> None:
+        # Source has recorded content_hash equal to healthy occupant's content_hash, but source body is tampered.
+        recorded_hash = await _seeded(storage, "/src.txt", "good body")
+        await _seeded(storage, "/dst.txt", "good body")
+        await plant_rewrite(storage, "/src.txt", PLANTED)
+        copied = await storage.copy(operations=[ResolvedPair(Path("/src.txt"), Path("/dst.txt"))], replace=True)
+        assert copied.success is True, copied.errors
+        assert (copied.one().status, copied.one().version) == ("updated", 2)
+        # Healthy occupant body was archived at v1; live dst now carries damaged source without laundering.
+        old = await storage.read(path=Path("/dst.txt"), version=1)
+        assert old.success is True and old.one().content == "good body"
+        (error,) = (await storage.read(path=Path("/dst.txt"))).errors
+        assert (error.kind, _data(error)["expected_hash"]) == (ErrorKind.integrity, recorded_hash)
+        # Same check when mime_type differs: still archives healthy occupant (compares actual source digest!).
+        assert (
+            await storage.write(entries=[Entry(path=Path("/src2.txt"), content="good body", mime_type="text/markdown")])
+        ).success is True
+        await _seeded(storage, "/dst2.txt", "good body")
+        await plant_rewrite(storage, "/src2.txt", PLANTED)
+        copied2 = await storage.copy(operations=[ResolvedPair(Path("/src2.txt"), Path("/dst2.txt"))], replace=True)
+        assert copied2.success is True and copied2.one().status == "updated"
+        assert [v.version for v in (await storage.versions(path=Path("/dst2.txt"))).rows] == [2, 1]
+        assert (await storage.read(path=Path("/dst2.txt"), version=1)).one().content == "good body"
+
+    async def test_replacing_copy_preserves_unhashed_missing_and_non_utf8_source_faults(
+        self, storage: DatabaseStorage
+    ) -> None:
+        # 1. Unhashed source (content_hash=None) preserves None on dst entry without crashing vfs_versions NOT NULL.
+        await _seeded(storage, "/u_src.txt", "unhashed body")
+        await plant_null_hash(storage, "/u_src.txt")
+        await _seeded(storage, "/u_dst.txt", "old body")
+        res1 = await storage.copy(operations=[ResolvedPair(Path("/u_src.txt"), Path("/u_dst.txt"))], replace=True)
+        assert res1.success is True and res1.one().content_hash is None
+        assert (await storage.read(path=Path("/u_dst.txt"))).errors[0].kind == ErrorKind.integrity
+        assert (await storage.read(path=Path("/u_dst.txt"), version=1)).one().content == "old body"
+        # 2. Missing-body source leaves no body row on dst, archives healthy dst, and fails read with integrity.
+        await _seeded(storage, "/m_src.txt", "vanished")
+        await plant_delete(storage, "/m_src.txt", "content")
+        await _seeded(storage, "/m_dst.txt", "kept")
+        res2 = await storage.copy(operations=[ResolvedPair(Path("/m_src.txt"), Path("/m_dst.txt"))], replace=True)
+        assert res2.success is True and res2.one().status == "updated"
+        assert (await storage.read(path=Path("/m_dst.txt"))).errors[0].kind == ErrorKind.integrity
+        assert (await storage.read(path=Path("/m_dst.txt"), version=1)).one().content == "kept"
+        # 3. On SQLite (profile.content_bytes): non-UTF-8 raw octets in source vfs_content copy cleanly.
+        if storage._host.profile.content_bytes:
+            await _seeded(storage, "/raw_src.txt", "ascii")
+            await _seeded(storage, "/raw_dst.txt", "old")
+            raw_bytes = b"\xff\xfe\x00bad"
+            content = storage._host.tables.content
+            await _planted(
+                storage,
+                update(content).where(content.c.entry_id == _id_of(storage, "/raw_src.txt")).values(content=raw_bytes),
+            )
+            res3 = await storage.copy(
+                operations=[ResolvedPair(Path("/raw_src.txt"), Path("/raw_dst.txt"))], replace=True
+            )
+            assert res3.success is True and res3.one().status == "updated"
+            hist = await storage.versions(path=Path("/raw_dst.txt"))
+            assert hist.success is True and (hist.rows[0].lines_added, hist.rows[0].lines_removed) == (None, None)
+
 
 # ---------------------------------------------------------------------------
 # Planters: what an out-of-band writer with SQL credentials does

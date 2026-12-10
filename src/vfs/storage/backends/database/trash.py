@@ -236,7 +236,7 @@ async def delete_rows(
     refusal = await _hold_covered(session, entry, profile, parameter_budget, membership_budget, list(held.values()))
     if refusal is not None:
         return refused("delete", refusal)
-    refusal = await _tombstone_roots(session, entry, profile, parameter_budget, membership_budget, claims, now)
+    refusal = await tombstone_roots(session, entry, profile, parameter_budget, membership_budget, claims, now)
     if refusal is not None:
         return refused("delete", refusal)
     directories = [row for row in claims if row["kind"] == "directory"]
@@ -529,7 +529,7 @@ async def _live_child_counts(
     return counts
 
 
-async def _tombstone_roots(
+async def tombstone_roots(
     session: AsyncSession,
     entry: Table,
     profile: DialectProfile,

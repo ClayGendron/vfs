@@ -278,7 +278,51 @@ async def test_two_path_capability_gate_blocks() -> None:
     await root.add_mount(child, "/m")
     result = await root.move(src="/m/a.txt", dest="/m/b.txt")
     assert result.errors[0].kind is ErrorKind.unsupported
+
+
+@pytest.mark.parametrize("op", ["move", "copy"])
+async def test_replace_reaches_the_storage_only_when_true(op: str) -> None:
+    root = AsyncVirtualFileSystem()
+    child = RecorderStorage(transfer_replace="undoable")
+    await root.add_mount(child, "/m")
+    method = getattr(root, op)
+    plain = await method(src="/m/a.txt", dest="/m/b.txt")
+    assert plain.success is True
+    assert "replace" not in child.calls[-1][1]
+    explicit_false = await method(src="/m/a.txt", dest="/m/b.txt", replace=False)
+    assert explicit_false.success is True
+    assert "replace" not in child.calls[-1][1]
+    replacing = await method(src="/m/a.txt", dest="/m/b.txt", replace=True)
+    assert replacing.success is True
+    assert child.calls[-1][1].get("replace") is True
+
+
+@pytest.mark.parametrize("op", ["move", "copy"])
+@pytest.mark.parametrize("trait_value", [None, "destructive"], ids=["missing", "wrong-value"])
+async def test_a_storage_without_the_replace_trait_is_unsupported_and_never_called(
+    op: str, trait_value: str | None
+) -> None:
+    root = AsyncVirtualFileSystem()
+    child = RecorderStorage(transfer_replace=trait_value)
+    await root.add_mount(child, "/m")
+    method = getattr(root, op)
+    refused = await method(src="/m/a.txt", dest="/m/b.txt", replace=True)
+    assert refused.success is False
+    assert [(error.kind, error.path) for error in refused.errors] == [(ErrorKind.unsupported, "/m")]
+    assert "replace a file at a transfer's destination" in refused.errors[0].message
     assert child.calls == []
+
+
+async def test_a_replacing_move_across_mounts_is_cross_mount() -> None:
+    root = AsyncVirtualFileSystem()
+    a = RecorderStorage(transfer_replace="undoable")
+    b = RecorderStorage(transfer_replace="undoable")
+    await root.add_mount(a, "/a")
+    await root.add_mount(b, "/b")
+    result = await root.move(src="/a/x.txt", dest="/b/y.txt", replace=True)
+    assert result.success is False
+    assert result.errors[0].kind is ErrorKind.cross_mount
+    assert a.calls == [] and b.calls == []
 
 
 # ----------------------------------------------------------------------

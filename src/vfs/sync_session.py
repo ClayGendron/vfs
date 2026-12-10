@@ -267,9 +267,12 @@ class Session:
         dest: str | None = None,
         moves: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
+        replace: bool = False,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        return self._result("move", Rows[Change], self._session.move, src, dest, moves, request_key=request_key)
+        return self._result(
+            "move", Rows[Change], self._session.move, src, dest, moves, replace=replace, request_key=request_key
+        )
 
     def copy(
         self,
@@ -277,9 +280,12 @@ class Session:
         dest: str | None = None,
         copies: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
+        replace: bool = False,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        return self._result("copy", Rows[Change], self._session.copy, src, dest, copies, request_key=request_key)
+        return self._result(
+            "copy", Rows[Change], self._session.copy, src, dest, copies, replace=replace, request_key=request_key
+        )
 
     def chmod(
         self,

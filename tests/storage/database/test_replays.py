@@ -276,8 +276,8 @@ PINNED_FINGERPRINTS: dict[str, str] = {
     "delete": "622768169d542a1f859fa57d05363ebc05acdf095e9d8954b095361b336bf2ff",
     "restore": "775f29e390f9244cded92f542ac43a8ead375d24a917e91cb033392ce391714a",
     "mkdir": "f0222c058a31bfaa6416ee896a85b4e16e978e5e78d591f385cdd571199f8f91",
-    "copy": "a9f5302c751a91dd7ed07f7b20782ad78f11a6ad2c77ae12fecaacd5694dc65d",
-    "move": "7451bc612e6bba4766dc8d168bf68f9e3504b328626912419b4cb377b7328b89",
+    "copy": "14fb3645dd379bae57f00f469a6dc4731121ea00e0f1cd951965dba2f85d30f2",
+    "move": "2107b33cd678faa5d189210071aa98e99a99869597033709b4c07d579fdd751c",
     "mkedge": "8f43237c9b2f2a8c01bd52276d56b6b3e7727a88aad706340a79a316c3f9ba55",
     "rmedge": "3f02a4601e47eb9112143f2b881a45731e22c7e49017701075f4ffeeadf91c66",
     "grant": "5ca0c3de0522f06875fa8f167375f99147bf8f659e3eb143d5a5920f26e94d55",
@@ -349,12 +349,19 @@ async def test_a_fingerprint_is_the_digest_of_the_effective_call() -> None:
                 {"path": Path("/d"), "parents": True, "exist_ok": True},
             ],
         ),
-        "copy": ({"operations": [pair]}, [{"operations": [ResolvedPair(Path("/a.txt"), Path("/e.txt"))]}]),
-        "move": (
-            {"operations": [pair], "if_vids": None},
+        "copy": (
+            {"operations": [pair], "replace": False},
             [
-                {"operations": [ResolvedPair(Path("/b.txt"), Path("/c.txt"))], "if_vids": None},
-                {"operations": [pair], "if_vids": {Path("/a.txt"): "absent"}},
+                {"operations": [ResolvedPair(Path("/a.txt"), Path("/e.txt"))], "replace": False},
+                {"operations": [pair], "replace": True},
+            ],
+        ),
+        "move": (
+            {"operations": [pair], "replace": False, "if_vids": None},
+            [
+                {"operations": [ResolvedPair(Path("/b.txt"), Path("/c.txt"))], "replace": False, "if_vids": None},
+                {"operations": [pair], "replace": True, "if_vids": None},
+                {"operations": [pair], "replace": False, "if_vids": {Path("/a.txt"): "absent"}},
             ],
         ),
         "mkedge": (
@@ -410,6 +417,20 @@ async def test_a_fingerprint_is_the_digest_of_the_effective_call() -> None:
     assert fingerprint_of("write", _write([both])) != fingerprint_of("write", _write([one]))
     *_, mkdir = _fresh_process_digests()
     assert mkdir == found["mkdir"]
+
+
+@pytest.mark.parametrize("op", ["move", "copy"])
+async def test_replace_flag_changes_replay_fingerprint_and_refuses_mismatch(op: str) -> None:
+    storage = InMemoryStorage()
+    assert (await storage.write(entries=[_file("/a.txt", "a")])).success is True
+    method = getattr(storage, op)
+    pair = [ResolvedPair(Path("/a.txt"), Path("/b.txt"))]
+    first = await method(operations=pair, replace=False, request_key=KEY, authority=ALICE)
+    assert first.success is True
+    mismatch = await method(operations=pair, replace=True, request_key=KEY, authority=ALICE)
+    assert mismatch.success is False
+    assert [e.kind for e in mismatch.errors] == [ErrorKind.invalid]
+    await storage.close()
 
 
 # The methods whose path and paths are one argument to the fingerprint, and what no fingerprint names.
@@ -822,6 +843,7 @@ _VERSION_ROW_RULES = _ENTRY_ROW_RULES | {
     "grant_revision": "integer",
     "lines_added": "integer",
     "lines_removed": "integer",
+    "accepted_as_version": "integer",
 }
 # The rule of every field of each answer that holds no rows, and of each model it holds, by the model's name.
 _ROWLESS_RULES = {

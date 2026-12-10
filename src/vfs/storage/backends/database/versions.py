@@ -153,6 +153,149 @@ async def mint_copied_versions(
     return len(rows)
 
 
+async def mint_replaced_copy_version(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    *,
+    dest: str,
+    occupant: RowMapping,
+    src_full: RowMapping,
+    src_raw: str | bytes | None,
+    occ_body: tuple[str | bytes | None, bytes | None] | None,
+    authority: Authority | None,
+    now: datetime,
+    mint: VidMint,
+) -> list[ResultError]:
+    """Archive *occupant*'s displaced body and open a live-body version row for a replacing copy."""
+    who = Authority.system() if authority is None else authority
+    revision = await _grant_revision(session, tables)
+    occ_id: str = occupant["entry_id"]
+    old_version: int = occupant["version"]
+    live_versions = await _live_version_numbers(session, tables, profile, membership_budget, [occ_id])
+    live_num = live_versions.get(occ_id)
+    archived_version = live_num if live_num is not None else old_version
+    if occ_body is None:
+        (_, occ_text, occ_data) = (await _read_pre_images(session, tables, profile, [occ_id]))[0]
+    else:
+        occ_text, occ_data = occ_body
+    old_source: Source = occupant["source"]
+    new_source: Source = src_full["source"]
+    body_field = "content" if old_source == "text" else "data"
+    occ_raw: str | bytes | None = occ_data if old_source == "bytes" else occ_text
+    recorded_hash: str | None = occupant["content_hash"]
+    src_actual_digest = content_digest(src_raw) if src_raw is not None else None
+    src_decoded: str | None = None
+    if new_source == "text" and src_raw is not None:
+        if isinstance(src_raw, bytes):
+            try:
+                src_decoded = src_raw.decode()
+            except UnicodeDecodeError:
+                src_decoded = None
+        else:
+            src_decoded = src_raw
+
+    warnings: list[ResultError] = []
+    text_completions: list[dict[str, object]] = []
+    binary_completions: list[dict[str, object]] = []
+    fallback_texts: list[dict[str, object]] = []
+    fallback_binaries: list[dict[str, object]] = []
+    occ_decoded: str | None = None
+    occ_size = 0
+    occ_lines = 0
+    stored_content: str | bytes | None = None
+    stored_data: bytes | None = None
+
+    if occ_raw is None:
+        archived_vid = vid_at(mint, occ_id, archived_version)
+        warnings.append(
+            _refusal(
+                Finding(dest, archived_vid, archived_version, recorded_hash, "missing", None, body_field),
+                severity=Severity.warning,
+            )
+        )
+        archived_hash = recorded_hash if recorded_hash is not None else content_digest(b"")
+    else:
+        m = _measure_raw((occ_raw, old_source == "text"))
+        occ_size, occ_lines, occ_decoded = m.size_bytes, m.lines, m.decoded
+        if recorded_hash is None:
+            archived_vid = vid_at(mint, occ_id, archived_version)
+            warnings.append(
+                _refusal(
+                    Finding(dest, archived_vid, archived_version, None, "unhashed", None, body_field),
+                    severity=Severity.warning,
+                )
+            )
+            archived_hash = m.digest
+        elif m.digest != recorded_hash:
+            archived_vid = vid_at(mint, occ_id, archived_version)
+            warnings.append(
+                _refusal(
+                    Finding(dest, archived_vid, archived_version, recorded_hash, "mismatch", m.digest, body_field),
+                    severity=Severity.warning,
+                )
+            )
+            archived_hash = recorded_hash
+        else:
+            if old_source == new_source and src_actual_digest is not None and m.digest == src_actual_digest:
+                return []
+            archived_hash = recorded_hash
+        if old_source == "bytes":
+            assert isinstance(occ_raw, bytes)
+            stored_data = occ_raw
+        elif profile.content_bytes:
+            stored_content = occ_raw.encode() if isinstance(occ_raw, str) else occ_raw
+        else:
+            stored_content = occ_decoded
+
+    _queue_archived(
+        live_num,
+        occ_id,
+        old_version,
+        old_source,
+        archived_hash,
+        size_bytes=occ_size,
+        lines=occ_lines,
+        stored_content=stored_content,
+        stored_data=stored_data,
+        who=who,
+        revision=revision,
+        now=now,
+        text_completions=text_completions,
+        binary_completions=binary_completions,
+        fallback_texts=fallback_texts,
+        fallback_binaries=fallback_binaries,
+    )
+    diff_candidates: list[tuple[str, str, str, int]] = []
+    if old_source == "text" and new_source == "text" and occ_decoded is not None and src_decoded is not None:
+        diff_candidates.append((occ_id, occ_decoded, src_decoded, occ_size + src_full["size_bytes"]))
+    diff_stats = await _compute_diff_stats(diff_candidates)
+    added, removed = diff_stats.get(occ_id, (None, None))
+    new_version = old_version + 1
+    new_hash = src_full["content_hash"] or src_actual_digest or content_digest(b"")
+    live_row = _live_row(
+        occ_id,
+        new_version,
+        source=new_source,
+        content_hash=new_hash,
+        lines=src_full["lines"],
+        size_bytes=src_full["size_bytes"],
+        who=who,
+        revision=revision,
+        now=now,
+        lines_added=added,
+        lines_removed=removed,
+    )
+    await _apply_completions(session, tables, profile, membership_budget, text_completions, binary_completions)
+    await _insert_fallback_texts(session, tables, profile, membership_budget, fallback_texts)
+    if fallback_binaries:
+        await bulk_insert(session, tables.versions, fallback_binaries)
+    await bulk_insert(session, tables.versions, [live_row])
+    await bulk_insert(session, tables.version_subjects, _subject_rows(occ_id, new_version, who))
+    return warnings
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------

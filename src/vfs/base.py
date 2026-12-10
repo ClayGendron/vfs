@@ -81,6 +81,7 @@ from vfs.mounts import (
     require_posture_kept,
     require_storage,
     set_mount_posture,
+    transfer_replace_refusal,
     validate_deny_ops,
     validate_posture,
     version_read_refusal,
@@ -1518,6 +1519,7 @@ class AsyncVirtualFileSystem(Kernel):
         dest: str | None = None,
         moves: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
+        replace: bool = False,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
@@ -1528,27 +1530,26 @@ class AsyncVirtualFileSystem(Kernel):
         Pass ``src`` and ``dest``, or pass ``moves``, and never both. ``moves`` is a sequence of pairs, each a
         :class:`TwoPathOperation` or a tuple of two strings. A directory moves with everything beneath it.
 
-        The call returns a :class:`Rows`. Both paths of a pair must lie in one :term:`mount`, or the pair is
-        refused with ``cross_mount``. A move is never turned into a copy and a delete. A path that is a mount point,
-        or that holds one, is refused with ``busy``. Every pair is checked before any storage is called, so one bad
-        pair refuses the whole call. After that each mount moves its own pairs, so one mount can succeed where
-        another fails. A moved file's row carries its recorded ``content_hash``, never checked: a damaged body keeps it.
-        It keeps its executable bit too.
+        Both paths of a pair must lie in one :term:`mount` (else ``cross_mount``), and a mount point or subtree
+        holding one is ``busy``. Every pair is checked before any storage is called. Moved files keep their recorded
+        ``content_hash`` (never checked) and executable bit.
 
-        ``if_vid`` is the vid of the row at ``src``, and ``if_vids`` maps each source of ``moves`` that needs one to
-        its vid. A source whose vid is not the one required is refused with ``conflict``, and the mount moves none
-        of its pairs. The destination takes no vid: a move never replaces what is there, and a destination that
-        holds only deleted rows holds nothing. The deleted rows beneath a moved directory stay at their own paths.
-        Each key of ``if_vids`` must be the path of a source in ``moves``, and no two keys may name one path. A
-        mount whose storage issues no vid refuses a call that requires one there with ``unsupported``.
+        With ``replace=True``, a file may replace an occupied file: the moved file keeps its identity, history, edges,
+        owner, and executable bit while the replaced file is soft-deleted into the trash (restorable once the path is
+        free), requiring ``read_write`` (or ownership) on the occupant. Directories never replace (``exists``).
+        Pipelines replacing file bodies at scale should prefer :meth:`write` or :meth:`copy` with ``replace=True`` so
+        they do not accumulate deleted rows.
 
-        ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
+        ``if_vid`` and ``if_vids`` require each named source's vid (``conflict`` on mismatch; ``unsupported`` where a
+        mount issues no vid). Deleted rows beneath a moved directory stay at their own paths. ``request_key`` makes
+        the call safe to resend where the storage keeps answers.
         """
         wrong = self._gate_params(
             "move",
             src=src,
             dest=dest,
             moves=moves,
+            replace=replace,
             if_vid=if_vid,
             if_vids=if_vids,
             request_key=request_key,
@@ -1558,7 +1559,7 @@ class AsyncVirtualFileSystem(Kernel):
             return refused("move", wrong)
         required = single_or_batch(src, if_vid, if_vids)
         return await self._route_pairs(
-            "move", src, dest, moves, required=required, request_key=request_key, authority=authority
+            "move", src, dest, moves, replace=replace, required=required, request_key=request_key, authority=authority
         )
 
     async def copy(
@@ -1567,26 +1568,29 @@ class AsyncVirtualFileSystem(Kernel):
         dest: str | None = None,
         copies: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
+        replace: bool = False,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
         """Copy one :term:`entry`, or each pair in ``copies``, to a new path.
 
-        The arguments are those of :meth:`move`, with ``copies`` in place of ``moves``. The source is
-        only read, so the gate must allow a write at ``dest`` alone.
+        Arguments match :meth:`move` with ``copies`` in place of ``moves``. The source is only read, so only ``dest``
+        is write-gated and checked for ``busy``. Copied files carry their source's recorded hash, raw bytes, and
+        executable bit without laundering a damaged source.
 
-        The call returns a :class:`Rows`, and it is refused as :meth:`move` is. Only a ``dest`` that is a mount
-        point, or that holds one, is ``busy``. A copied file's row carries its source's recorded hash, raw body bytes,
-        and executable bit without laundering a damaged source.
-
-        ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
+        With ``replace=True``, a file may replace an occupied file in place: the destination keeps its identity, owner,
+        and executable bit while its displaced body is archived as a version (requiring ``contribute`` or ownership on
+        the occupant; an identical healthy body returns ``unchanged``). Directories never replace (``exists``).
+        ``request_key`` makes the call safe to resend where the storage keeps answers.
         """
         wrong = self._gate_params(
-            "copy", src=src, dest=dest, copies=copies, request_key=request_key, authority=authority
+            "copy", src=src, dest=dest, copies=copies, replace=replace, request_key=request_key, authority=authority
         )
         if wrong is not None:
             return refused("copy", wrong)
-        return await self._route_pairs("copy", src, dest, copies, request_key=request_key, authority=authority)
+        return await self._route_pairs(
+            "copy", src, dest, copies, replace=replace, request_key=request_key, authority=authority
+        )
 
     async def chmod(
         self,
@@ -2637,24 +2641,13 @@ class AsyncVirtualFileSystem(Kernel):
         op: _PairOp,
         operations: list[TwoPathOperation],
         *,
+        replace: bool = False,
         required: Mapping[str, VidOrAbsent] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
         **kwargs: object,
     ) -> Rows[Change]:
-        """Send the pairs of a move or a copy to the mounts that hold them, after checking every pair.
-
-        The pairs arrive as :class:`TwoPathOperation` and reach the storage as :class:`ResolvedPair`,
-        with both paths as the mount's storage sees them. Both paths of a pair must lie in one
-        :term:`mount`. A pair that crosses mounts is refused with ``cross_mount``, and it is never
-        turned into a copy and a delete. A pair that would move a mount point, or write over one, is
-        refused with ``busy``. A move changes both paths, so the gate must allow a write at both. A
-        copy writes only ``dest`` and reads ``src``.
-
-        Every pair is checked before any storage is called, so one bad pair refuses the whole batch.
-        Nothing is undone after that. The mounts run at the same time, and a failure in one does not
-        undo another.
-        """
+        """Send move/copy pairs to their mounts after checking every pair (cross-mount, busy, gate, vids, traits)."""
         if not self._mounts:
             return refused(op, _closed())
         if not operations and not required:
@@ -2697,6 +2690,8 @@ class AsyncVirtualFileSystem(Kernel):
             return refused(op, keyed)
         if request_key is not None and (unkept := replay_refusal(mounts.values())) is not None:
             return refused(op, unkept)
+        if replace and (no_replace := transfer_replace_refusal(mounts.values())) is not None:
+            return refused(op, no_replace)
         results = await gather_settled(
             self._dispatch_entry(
                 mount,
@@ -2704,6 +2699,7 @@ class AsyncVirtualFileSystem(Kernel):
                 Rows[Change],
                 operations=group,
                 authority=authority,
+                **({"replace": True} if replace else {}),
                 **({"if_vids": keyed[mount.path]} if mount.path in keyed else {}),
                 **({"request_key": request_key} if request_key is not None else {}),
                 **kwargs,
@@ -2736,6 +2732,7 @@ class AsyncVirtualFileSystem(Kernel):
         dest: str | None,
         batch: Sequence[TwoPathOperation | tuple[str, str]] | None,
         *,
+        replace: bool = False,
         required: Mapping[str, VidOrAbsent] | None = None,
         request_key: str | None = None,
         authority: Authority | None,
@@ -2762,7 +2759,7 @@ class AsyncVirtualFileSystem(Kernel):
                 return refused(op, classified(ErrorKind.invalid, detail=detail))
             operations.append(pair)
         return await self._route_two_path(
-            op, operations, required=required, request_key=request_key, authority=authority
+            op, operations, replace=replace, required=required, request_key=request_key, authority=authority
         )
 
     async def _route_entry_batch(

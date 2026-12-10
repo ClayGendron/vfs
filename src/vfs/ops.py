@@ -179,18 +179,19 @@ RUNGS: Final[tuple[Rung, ...]] = get_args(Rung)
 
 
 class Needs(NamedTuple):
-    """The rungs one verb needs: on its target, on a fresh name it mints, on a row it only passes or reads.
+    """The rungs one verb needs: on its target, on a fresh name it mints, on a row it passes, or on a replaced file.
 
     ``primary`` judges an occupied target (the owner floor riding for a
     mutation); ``create`` judges a fresh name and a directory a creation
-    adopts; a row a file creation lands on is changed, and is judged at
-    ``primary`` with the owner floor; ``passing`` judges a row the verb
-    reads without changing — a copy's source, an edge's target, a walk's node.
+    adopts; ``passing`` judges a row the verb reads without changing — a
+    copy's source, an edge's target, a walk's node; ``replaced`` judges a
+    live file a replacing transfer removes or overwrites at its destination.
     """
 
     primary: Rung
     create: Rung | None = None
     passing: Rung | None = None
+    replaced: Rung | None = None
 
 
 VERB_RUNGS: Final[dict[Op, Needs]] = {
@@ -209,8 +210,8 @@ VERB_RUNGS: Final[dict[Op, Needs]] = {
     "mkdir": Needs("contribute", create="add"),
     "delete": Needs("read_write"),
     "restore": Needs("read_write"),
-    "move": Needs("read_write", create="add"),
-    "copy": Needs("read_write", create="add", passing="read"),
+    "move": Needs("read_write", create="add", replaced="read_write"),
+    "copy": Needs("read_write", create="add", passing="read", replaced="contribute"),
     "mkedge": Needs("contribute", passing="list"),
     "rmedge": Needs("contribute", passing="list"),
     "grant": Needs("read_write"),

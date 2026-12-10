@@ -174,10 +174,9 @@ POSTURE_WALL_DETAIL: Final = (
     "the anonymous posture check reached the wall-time budget; narrow the roots or the arms, or authenticate"
 )
 
-GateMode = Literal["modify", "upsert", "create", "read"]
-"""What a mutation needs at a target: an existing row to change (``modify``),
-change-or-create (``upsert``), a new row (``create``), or an existing row
-it only reads (``read`` — an edge's target, a copy's source)."""
+GateMode = Literal["modify", "upsert", "create", "read", "replace"]
+"""What a mutation needs at a target: existing row (``modify``), change-or-create (``upsert``),
+new row (``create``), replacing transfer destination (``replace``), or read-only target (``read``)."""
 
 
 class Resolution:
@@ -882,11 +881,14 @@ class WriteGate:
         assert self.needs.create is not None, "a creation belongs to a verb with a create slot"
         return self.needs.create
 
-    def _lowest(self, key: str, rows: Mapping[str, RowMapping], mode: GateMode) -> Rung:
+    def _lowest(self, key: str, rows: Mapping[str, RowMapping], seen: Mapping[str, str], mode: GateMode) -> Rung:
         """The lowest rung the verb can need at *key* — what anonymous is judged against there."""
-        if mode == "read":
+        if mode == "replace":
+            if key in seen and rows[key]["kind"] == "file":
+                assert self.needs.replaced is not None
+                return self.needs.replaced
             return self._slot(mode)
-        if mode in ("create", "upsert") and key not in rows:
+        if mode == "read" or (mode in ("create", "upsert") and key not in rows):
             return self._slot(mode)
         return self.needs.primary
 
@@ -905,22 +907,14 @@ class WriteGate:
     ) -> ResultError | None:
         """One target's verdict; a missing ancestor the batch itself supplies is judged as its own target.
 
-        *rows* are the live rows. A path that holds only deleted rows is
-        free: a creation there is judged as at a path that holds nothing,
-        and with *parents* an ancestor there is made again. A change at
-        such a target is judged on the deleted row the caller reaches,
-        *judged*, as a restore of it — ``read_write`` or own — so a caller
-        who may name but not change a deleted row is denied, never told
-        it is absent. An occupied, named target is judged at the leg's
-        slot: a read leg at the passing rung, a creation at the create
-        rung, a change at the primary rung with the owner floor riding.
-        A road directory passes only a leg whose slot is ``list``.
+        *rows* are live rows; deleted-only paths are free to creation and judged via *judged* on modify.
+        Visible occupied targets use the leg's slot (or ``needs.replaced`` for files in ``replace`` mode).
         """
         key = str(target)
-        refusal = unauthenticated_at(self.authority, postures, key, self._lowest(key, rows, mode))
+        refusal = unauthenticated_at(self.authority, postures, key, self._lowest(key, rows, seen, mode))
         if refusal is not None:
             return refusal
-        creating = mode in ("create", "upsert")
+        creating = mode in ("create", "upsert", "replace")
         minting = self.resolution.at(self._slot(mode)) if creating else None
         for ancestor in ancestor_chain(target):
             if str(ancestor) in seen:
@@ -936,7 +930,11 @@ class WriteGate:
             # A road directory shows only its name: a leg wanting more may not act on it.
             return None if slot == "list" else denied(target)
         if key in seen:
-            held = self.needs.primary if mode in ("modify", "upsert") else slot
+            if mode == "replace" and rows[key]["kind"] == "file":
+                assert self.needs.replaced is not None
+                held = self.needs.replaced
+            else:
+                held = self.needs.primary if mode in ("modify", "upsert") else slot
             return None if self.view.holds(rows[key], held) else denied(target)
         if key in judged:
             return None if self.view.holds(judged[key], VERB_RUNGS["restore"].primary) else denied(target)

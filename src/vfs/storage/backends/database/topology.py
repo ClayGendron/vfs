@@ -31,7 +31,7 @@ from collections import Counter
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, Literal, cast
 
-from sqlalchemy import LargeBinary, Text, bindparam, insert, select, update
+from sqlalchemy import LargeBinary, Text, bindparam, delete, insert, select, update
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.exc import IntegrityError
 from ulid import ULID
@@ -79,7 +79,8 @@ from vfs.storage.backends.database.serialized import (
     serialize,
 )
 from vfs.storage.backends.database.staging import required_refusal
-from vfs.storage.backends.database.versions import mint_copied_versions
+from vfs.storage.backends.database.trash import tombstone_roots
+from vfs.storage.backends.database.versions import mint_copied_versions, mint_replaced_copy_version
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -115,8 +116,22 @@ _SUBTREE_COLUMNS: Final[tuple[str, ...]] = (
 )
 # The copied material beyond the snapshot: every column a copy carries verbatim.
 _COPIED_COLUMNS: Final[tuple[str, ...]] = _SUBTREE_COLUMNS[len(SNAPSHOT_COLUMNS) :]
+# A replacing copy keeps the destination's ext and executable bit.
+_REPLACED_COPY_COLUMNS: Final[tuple[str, ...]] = tuple(
+    name for name in _COPIED_COLUMNS if name not in ("ext", "executable")
+)
 # A source's point read adds the hash its transfer reports.
 _SOURCE_COLUMNS: Final[tuple[str, ...]] = (*SNAPSHOT_COLUMNS, "content_hash")
+# A replacing transfer's occupant probe carries rights and body-identity columns.
+_OCCUPANT_COLUMNS: Final[tuple[str, ...]] = (
+    *SNAPSHOT_COLUMNS,
+    "owner_id",
+    "everyone_level",
+    "content_hash",
+    "source",
+    "mime_type",
+    "lines",
+)
 
 _PATH_BUDGET: Final = f"the path would exceed {MAX_PATH_LENGTH} bytes"
 
@@ -135,6 +150,7 @@ async def transfer_rows(
     *,
     op: Literal["move", "copy"],
     operations: list[ResolvedPair],
+    replace: bool = False,
     authority: Authority | None,
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
@@ -146,18 +162,11 @@ async def transfer_rows(
     another moved source — are judged against the committed pre-batch
     snapshot so the outcome is order-independent; every other check
     reads live state inside the serialized transaction, so later pairs
-    see earlier pairs' effects. The per-pair ladder runs in the order
-    the conformance suite pins: overlap, source miss (a deleted source
-    is absent, with the trashed hint), root, the source's required vid
-    from *if_vids* (``conflict`` where the live source has another vid,
-    or any vid under the mark ``ABSENT``), rename-to-self, destination
-    parent gate, a live occupant at the destination refuses ``exists``
-    before the cycle check (no transfer replaces an occupant —
-    displacement is the caller's delete, then the transfer again; an
-    ancestor is an occupant before it is a cycle; a name holding only
-    deleted rows is free), the into-itself cycle as ``invalid``, then destination
-    byte-overflow — no statement runs for a pair until every check has
-    passed.
+    see earlier pairs' effects. Without *replace*, any live occupant at
+    the destination refuses ``exists`` before the cycle check. With
+    *replace*, a file-over-file pair tombstones the occupant restorably
+    on ``move`` or updates the occupant in place with version archival
+    on ``copy``; directories and hidden occupants still answer ``exists``.
     """
     entry = tables.entry
     await serialize(session, tables.lock)
@@ -177,6 +186,7 @@ async def transfer_rows(
     required = if_vids or {}
     pending: list[PendingRow] = []
     errors: list[ResultError] = []
+    warnings: list[ResultError] = []
     for pair in operations:
         src, dest = pair.src, pair.dest
         if src != ROOT and (move_srcs[src] > 1 or _covering_ancestor(src, move_srcs) is not None):
@@ -203,26 +213,73 @@ async def transfer_rows(
         if isinstance(parent_id, ResultError):
             errors.append(parent_id)
             continue
-        # The rename ladder: exists first (an ancestor destination always
-        # exists), then the into-itself cycle — no arm replaces an occupant.
-        if await point_row(session, entry, str(dest)) is not None:
-            errors.append(already_exists(dest, target=src))
-            continue
-        if dest.startswith(src + "/"):
-            errors.append(classified(ErrorKind.invalid, src, target=dest, detail=f"{op} of a directory into itself"))
-            continue
-        subtree = await _fetch_subtree(session, tables, profile, str(src))
-        if op == "copy":
-            admit(judging(session, needs.passing or needs.primary), subtree)
-        new_paths = {row["entry_id"]: str(dest) + row["path"][len(str(src)) :] for row in subtree}
-        if any(byte_length(path) > MAX_PATH_LENGTH for path in new_paths.values()):
-            errors.append(classified(ErrorKind.unaddressable, dest, target=src, detail=_PATH_BUDGET))
-            continue
+        occupant = await point_row(session, entry, str(dest), _OCCUPANT_COLUMNS if replace else SNAPSHOT_COLUMNS)
+        if occupant is not None:
+            if not replace or src_row["kind"] != "file" or occupant["kind"] != "file":
+                errors.append(already_exists(dest, target=src))
+                continue
+            listing = judging(session, "list")
+            if listing is not None and not listing.admits(str(dest), occupant["owner_id"], occupant["everyone_level"]):
+                errors.append(already_exists(dest, target=src))
+                continue
+            if occupant["entry_id"] in own:
+                detail = "the destination holds a file this call already moved or made there"
+                errors.append(classified(ErrorKind.invalid, dest, target=src, detail=detail))
+                continue
+            assert needs.replaced is not None
+            admit(judging(session, needs.replaced), [occupant])
+            if op == "copy":
+                subtree = await _fetch_subtree(session, tables, profile, str(src))
+                admit(judging(session, needs.passing or needs.primary), subtree)
+                src_full = next(row for row in subtree if row["path"] == str(src))
+                await seam("transfer:post-collect")
+                replaced = await _execute_replace_copy(
+                    session,
+                    tables,
+                    profile,
+                    membership_budget,
+                    src_full=src_full,
+                    occupant=occupant,
+                    dest=dest,
+                    authority=authority,
+                    now=now,
+                    mint=mint,
+                )
+                if isinstance(replaced, ResultError):
+                    errors.append(replaced)
+                    continue
+                status, pair_warnings = replaced
+                own.add(occupant["entry_id"])
+                warnings.extend(pair_warnings)
+                version = occupant["version"] if status == "unchanged" else occupant["version"] + 1
+                carried = occupant if status == "unchanged" else src_full
+                pending.append(_pending(dest, status, carried, version, occupant["entry_id"]))
+                continue
+        else:
+            if dest.startswith(src + "/"):
+                errors.append(
+                    classified(ErrorKind.invalid, src, target=dest, detail=f"{op} of a directory into itself")
+                )
+                continue
+            subtree = await _fetch_subtree(session, tables, profile, str(src))
+            if op == "copy":
+                admit(judging(session, needs.passing or needs.primary), subtree)
+            new_paths = {row["entry_id"]: str(dest) + row["path"][len(str(src)) :] for row in subtree}
+            if any(byte_length(path) > MAX_PATH_LENGTH for path in new_paths.values()):
+                errors.append(classified(ErrorKind.unaddressable, dest, target=src, detail=_PATH_BUDGET))
+                continue
         # The reverse-ordering window: subtree collected, claim not yet
         # taken — a rival committing here must flip the claim's guard.
         await seam("transfer:post-collect")
         postures = await destination_postures(session, tables, profile, membership_budget, str(dest))
         if op == "move":
+            if occupant is not None and (
+                error := await tombstone_roots(
+                    session, entry, profile, parameter_budget, membership_budget, [occupant], now
+                )
+            ):
+                errors.append(error)
+                continue
             error = await _execute_move(
                 session,
                 tables,
@@ -272,7 +329,7 @@ async def transfer_rows(
         return refused(op, *errors)
     finals = await final_rows(session, entry, profile, membership_budget, [str(p.path) for p in pending])
     rows = [observe_final(p, finals.get(str(p.path)), mint, hashed=True) for p in pending]
-    return Rows[Change](ops=(op,), rows=rows)
+    return Rows[Change](ops=(op,), rows=rows, errors=warnings)
 
 
 # ---------------------------------------------------------------------------
@@ -281,7 +338,7 @@ async def transfer_rows(
 
 
 def _pending(
-    dest: Path, status: Literal["created", "unchanged"], carried: RowMapping, version: int, landed: str
+    dest: Path, status: Literal["created", "updated", "unchanged"], carried: RowMapping, version: int, landed: str
 ) -> PendingRow:
     """The captured change of a pair: the carried row's kind, size and recorded hash at *dest*."""
     return PendingRow(dest, status, carried["kind"], version, carried["size_bytes"], landed, carried["content_hash"])
@@ -642,3 +699,136 @@ async def _copy_bodies(
             await bulk_insert(session, content, texts)
         await bulk_insert(session, blobs, binaries)
     return text_lines, body_hashes
+
+
+async def _read_guarded_body(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    entry_id: str,
+    expected_version: int,
+    expected_hash: str | None,
+    *,
+    miss: str,
+) -> tuple[str | bytes | None, bytes | None]:
+    """Read one file's body rows guarded against its observed ``(version, content_hash)``."""
+    entry, content, blobs = tables.entry, tables.content, tables.blobs
+    content_col = (
+        sql_cast(content.c.content, LargeBinary).label("content") if profile.content_bytes else content.c.content
+    )
+    stmt = (
+        select(entry.c.version, entry.c.content_hash, content_col, blobs.c.data)
+        .select_from(tables.bodies_joined(content=True, data=True))
+        .where(entry.c.entry_id == entry_id, tombstone_side(entry, trashed=False))
+    )
+    row = (await session.execute(stmt)).first()
+    if row is None or (row.version, row.content_hash) != (expected_version, expected_hash):
+        raise StaleSnapshot(miss)
+    return row.content, row.data
+
+
+async def _execute_replace_copy(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    *,
+    src_full: RowMapping,
+    occupant: RowMapping,
+    dest: Path,
+    authority: Authority | None,
+    now: datetime,
+    mint: VidMint,
+) -> tuple[Literal["updated", "unchanged"], list[ResultError]] | ResultError:
+    """Update *occupant* in place with *src_full*'s material and body, preserving identity and archiving history."""
+    entry, content, blobs = tables.entry, tables.content, tables.blobs
+    src_id: str = src_full["entry_id"]
+    occ_id: str = occupant["entry_id"]
+    src_content, src_data = await _read_guarded_body(
+        session,
+        tables,
+        profile,
+        src_id,
+        src_full["version"],
+        src_full["content_hash"],
+        miss=f"a rival write changed {src_id} under the replacing copy",
+    )
+    src_raw: str | bytes | None = src_data if src_full["source"] == "bytes" else src_content
+    occ_body: tuple[str | bytes | None, bytes | None] | None = None
+    if (
+        occupant["content_hash"] is not None
+        and occupant["content_hash"] == src_full["content_hash"]
+        and occupant["source"] == src_full["source"]
+        and occupant["mime_type"] == src_full["mime_type"]
+    ):
+        occ_content, occ_data = await _read_guarded_body(
+            session,
+            tables,
+            profile,
+            occ_id,
+            occupant["version"],
+            occupant["content_hash"],
+            miss=f"a rival write changed {occ_id} under the replacing copy",
+        )
+        occ_body = (occ_content, occ_data)
+        occ_raw: str | bytes | None = occ_data if occupant["source"] == "bytes" else occ_content
+        if (
+            occ_raw is not None
+            and src_raw is not None
+            and content_digest(occ_raw) == occupant["content_hash"]
+            and occ_raw == src_raw
+        ):
+            return "unchanged", []
+    stmt = (
+        update(entry)
+        .where(
+            entry.c.entry_id == occ_id,
+            entry.c.version == occupant["version"],
+            tombstone_side(entry, trashed=False),
+        )
+        .values(
+            **{name: src_full[name] for name in _REPLACED_COPY_COLUMNS},
+            size_bytes=src_full["size_bytes"],
+            chunked=False,
+            encoded=encoded_at_creation("file"),
+            indexable=False,
+            indexed_epoch=None,
+            chunk_source_hash=None,
+            link_source_hash=None,
+            version=entry.c.version + 1,
+            updated_at=now,
+        )
+    )
+    if refused := await claim(
+        session, profile, stmt, entry.c.entry_id, miss="a rival write moved the destination mid-copy"
+    ):
+        return refused
+    pair_warnings = await mint_replaced_copy_version(
+        session,
+        tables,
+        profile,
+        membership_budget,
+        dest=str(dest),
+        occupant=occupant,
+        src_full=src_full,
+        src_raw=src_raw,
+        occ_body=occ_body,
+        authority=authority,
+        now=now,
+        mint=mint,
+    )
+    await session.execute(delete(content).where(content.c.entry_id == occ_id))
+    await session.execute(delete(blobs).where(blobs.c.entry_id == occ_id))
+    if src_content is not None:
+        if profile.content_bytes:
+            raw_insert = insert(content).values(
+                entry_id=bindparam("entry_id"),
+                created_at=bindparam("created_at"),
+                content=sql_cast(bindparam("content", type_=LargeBinary()), Text),
+            )
+            await session.execute(raw_insert, [{"entry_id": occ_id, "created_at": now, "content": src_content}])
+        else:
+            await bulk_insert(session, content, [{"entry_id": occ_id, "created_at": now, "content": src_content}])
+    if src_data is not None:
+        await bulk_insert(session, blobs, [{"entry_id": occ_id, "created_at": now, "data": src_data}])
+    return "updated", pair_warnings

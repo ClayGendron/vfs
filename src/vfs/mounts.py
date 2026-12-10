@@ -638,6 +638,16 @@ def replay_refusal(mounts: Iterable[Mount]) -> ResultError | None:
     return None
 
 
+def transfer_replace_refusal(mounts: Iterable[Mount]) -> ResultError | None:
+    """The ``unsupported`` refusal at the first mount that cannot replace a transfer destination, or ``None``."""
+    for mount in mounts:
+        traits = mount.storage.traits() if isinstance(mount.storage, SupportsTraits) else {}
+        if traits.get("transfer_replace") != "undoable":
+            detail = "the storage mounted here cannot replace a file at a transfer's destination"
+            return classified(ErrorKind.unsupported, mount.path, detail=detail)
+    return None
+
+
 def version_read_refusal(mount: Mount) -> ResultError | None:
     """The ``unsupported`` refusal when *mount* cannot serve verified historical reads, or ``None``."""
     if "versions" not in mount.caps:

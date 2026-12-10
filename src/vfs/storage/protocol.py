@@ -120,6 +120,7 @@ TraitKey = Literal[
     "read_version",
     "atomic_unit",
     "replay",
+    "transfer_replace",
 ]
 TRAIT_KEYS: Final[frozenset[str]] = frozenset(get_args(TraitKey))
 
@@ -139,6 +140,7 @@ TRAIT_VALUES: Final[dict[str, frozenset[str]]] = {
     "read_version": frozenset({"verified"}),
     "atomic_unit": frozenset({"call", "mount", "row"}),
     "replay": frozenset({"keyed"}),
+    "transfer_replace": frozenset({"undoable"}),
 }
 """Per-key value vocabulary; the traits drift test pins declarations to it."""
 
@@ -402,6 +404,7 @@ class SupportsMutation(Protocol):
         self,
         *,
         operations: list[ResolvedPair],
+        replace: bool = False,
         if_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]: ...
@@ -410,6 +413,7 @@ class SupportsMutation(Protocol):
         self,
         *,
         operations: list[ResolvedPair],
+        replace: bool = False,
         authority: Authority | None = None,
     ) -> Rows[Change]: ...
 
@@ -790,6 +794,11 @@ class SupportsTraits(Protocol):
     is called. A backend that declares it does so from construction, never
     only after its first touch as ``durability`` is, because the kernel
     reads it before the backend is first called.
+
+    ``transfer_replace``, declared as ``undoable``, promises that ``move`` and
+    ``copy`` accept ``replace=True`` for file-over-file pairs: a replacing move
+    keeps the moved file's identity and tombstones the occupant restorably, and
+    a replacing copy updates the occupant in place while archiving its old body.
     """
 
     def traits(self) -> Mapping[str, str]: ...

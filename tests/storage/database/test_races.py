@@ -458,6 +458,35 @@ class TestTransferCollision:
             assert (await storage.read(path=Path("/dest/a.txt"))).rows[0].content == "rival"
             await _audit(storage)
 
+    @pytest.mark.parametrize("env_var", ENGINE_LEGS)
+    async def test_replacing_move_and_copy_redrive_on_rival_occupant_write(self, env_var: str, monkeypatch) -> None:
+        async with server_storage(env_var) as storage:
+            assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="moved")])).success
+            assert (await storage.write(entries=[Entry(path=Path("/b.txt"), content="orig")])).success
+            gates = attempts(monkeypatch, storage)
+            handler, rival_results = _self_clearing(
+                "transfer:post-collect",
+                lambda: storage.write(entries=[Entry(path=Path("/b.txt"), content="rival-b")]),
+            )
+            with seams.installed("transfer:post-collect", handler):
+                moved = await storage.move(operations=[ResolvedPair(Path("/a.txt"), Path("/b.txt"))], replace=True)
+            assert rival_results and rival_results[0].success is True
+            assert moved.success is True and len(gates) >= 2
+            assert (await storage.read(path=Path("/.vfs/trash/b.txt"))).one().content == "rival-b"
+            assert (await storage.write(entries=[Entry(path=Path("/s.txt"), content="src")])).success
+            assert (await storage.write(entries=[Entry(path=Path("/d.txt"), content="orig-d")])).success
+            gates.clear()
+            handler2, rival_results2 = _self_clearing(
+                "transfer:post-collect",
+                lambda: storage.write(entries=[Entry(path=Path("/d.txt"), content="rival-d")]),
+            )
+            with seams.installed("transfer:post-collect", handler2):
+                copied = await storage.copy(operations=[ResolvedPair(Path("/s.txt"), Path("/d.txt"))], replace=True)
+            assert rival_results2 and rival_results2[0].success is True
+            assert copied.success is True and len(gates) >= 2
+            assert (await storage.read(path=Path("/d.txt"), version=2)).one().content == "rival-d"
+            await _audit(storage)
+
 
 # ---------------------------------------------------------------------------
 # Concurrent ancestor minting — mkdir -p parity under genuine concurrency
