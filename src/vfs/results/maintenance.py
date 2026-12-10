@@ -1,12 +1,13 @@
-"""What ``rebuild`` and ``refresh`` answer with: what the index pass rendered and embedded.
+"""What ``rebuild`` and ``refresh`` answer with: what the index pass rendered, embedded, and reclaimed.
 
 A storage's two index passes answer a :class:`Maintenance`. It holds no
-rows; what the pass did is in two reports, each ``None`` when the pass
-did not touch that step:
+rows; what the pass did is in three reports, each ``None`` when the pass
+did not run or touch that step:
 
     done = await storage.rebuild()
     done.rendering      # the binaries the pass rendered to text, by outcome
     done.embedding      # the chunks the pass embedded, and with which model
+    done.retention      # the expired trash and orphans a rebuild reclaimed
 """
 
 from __future__ import annotations

@@ -473,6 +473,9 @@ async def destroy_expired_roots(
     Returns the slice's ``Rows[Change]`` (ordered by trash path, then
     ``deleted_at``) and whether another slice of expired roots remains.
     """
+    if limit < 1:
+        raise ValueError(f"limit must be at least 1, got {limit}")
+    slice_limit = min(limit, membership_budget)
     entry = tables.entry
     open_only = not authority.is_system
     await serialize(session, tables.lock)
@@ -484,11 +487,11 @@ async def destroy_expired_roots(
         select(*snapshot_columns(entry))
         .where(entry.c.deleted_at < cutoff, tombstoned_roots(entry))
         .order_by(entry.c.deleted_at)
-        .limit(limit + 1)
+        .limit(slice_limit + 1)
     )
     found = (await session.execute(expired)).mappings().all()
-    has_more = len(found) > limit
-    roots = list(found[:limit])
+    has_more = len(found) > slice_limit
+    roots = list(found[:slice_limit])
     if not roots:
         return Rows[Change](ops=("destroy",)), False
     # A root a rival restore brought back mid-purge is live again: the

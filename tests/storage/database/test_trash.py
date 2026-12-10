@@ -19,7 +19,7 @@ import sqlite3
 import subprocess
 import sys
 from collections import Counter
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from math import ceil
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
@@ -2195,20 +2195,21 @@ class TestRetentionSlices:
                 cid, bid, vid = str(ULID()), str(ULID()), str(ULID())
                 await conn.execute(insert(tables.content).values(entry_id=cid, created_at=aged, content="c"))
                 await conn.execute(insert(tables.blobs).values(entry_id=bid, created_at=aged, data=b"b"))
-                await conn.execute(
-                    insert(tables.versions).values(
-                        entry_id=vid,
-                        version_number=1,
-                        is_snapshot=True,
-                        content_hash="a" * 64,
-                        lines=1,
-                        size_bytes=1,
-                        created_at=aged,
-                        source="text",
-                        body_is_live=False,
-                        content="v",
+                for ver in (1, 2):
+                    await conn.execute(
+                        insert(tables.versions).values(
+                            entry_id=vid,
+                            version_number=ver,
+                            is_snapshot=True,
+                            content_hash="a" * 64,
+                            lines=1,
+                            size_bytes=1,
+                            created_at=aged,
+                            source="text",
+                            body_is_live=False,
+                            content=f"v{ver}",
+                        )
                     )
-                )
                 await conn.execute(
                     insert(tables.version_subjects).values(entry_id=vid, version_number=1, principal_id="alice")
                 )
@@ -2217,13 +2218,13 @@ class TestRetentionSlices:
         _pin_budget(monkeypatch, 2)
         async with _TxLog(storage) as log:
             result = await storage.destroy(path=Path("/.vfs/trash"))
-        await host.settle_statistics()
         assert result.success is True and len(result.rows) == 5
         slices, _ = _split_retention_txs(log.committed)
         assert len(slices) >= 10
         conn = sqlite3.connect(db_file)
         try:
             checked = 0
+            keyed_searches = 0
             for tx in slices:
                 for sql, params in tx:
                     # Inspect the roots selector and all orphan-phase statements added by sliced retention.
@@ -2243,7 +2244,13 @@ class TestRetentionSlices:
                     for detail in details:
                         if detail.startswith("SCAN "):
                             assert "USING COVERING INDEX" in detail, (sql, details)
-            assert checked >= 20
+                    if "WHERE " in sql:
+                        assert any("SEARCH " in d and ("INDEX" in d or "PRIMARY KEY" in d) for d in details), (
+                            sql,
+                            details,
+                        )
+                        keyed_searches += 1
+            assert checked >= 20 and keyed_searches >= 15
         finally:
             conn.close()
         await storage.close()
@@ -2297,6 +2304,10 @@ class TestRetentionSlices:
         assert retention_module.retention_cutoff(aware, 10**9) == earliest
         assert retention_module.retention_cutoff(earliest, 0) == earliest
         assert retention_module.retention_cutoff(earliest, 1) == earliest
+        pre_epoch = datetime(1, 1, 1, 0, 0, tzinfo=timezone(timedelta(hours=5)))
+        assert retention_module.retention_cutoff(pre_epoch, 0) == earliest
+        with pytest.raises(ValueError, match="non-negative"):
+            retention_module.retention_cutoff(aware, -1)
 
         storage = DatabaseStorage(url=_url(tmp_path), trash_days=800_000)
         assert (await storage.write(entries=[Entry(path=Path("/keep.txt"), content="keep")])).success is True
@@ -2501,7 +2512,7 @@ class TestRetentionSlices:
         host = storage._host
         tables = host.tables
         aged = datetime.now(UTC) - timedelta(hours=25)
-        orphan_id = str(ULID())
+        orphan_id = str(ULID.from_timestamp((datetime.now(UTC) + timedelta(seconds=10)).timestamp()))
         async with host.session_factory() as session:
             conn = await begin_as_writer(session)
             await conn.execute(insert(tables.content).values(entry_id=orphan_id, created_at=aged, content="old"))
@@ -2532,9 +2543,10 @@ class TestRetentionSlices:
 
         # 2. Window containing only live entries returns empty without touching them.
         live_id = (await _rows(storage))["/live.txt"].id
+        assert live_id < orphan_id
         async with host.session_factory() as session:
             await begin_as_writer(session)
-            res, _ = await retention_module.reclaim_orphans(
+            res, next_mark = await retention_module.reclaim_orphans(
                 session,
                 tables,
                 host.profile,
@@ -2543,10 +2555,10 @@ class TestRetentionSlices:
                 path=Path("/.vfs/trash"),
                 fence=datetime.now(UTC) - timedelta(hours=24),
                 after=None,
-                limit=1 if live_id < orphan_id else 10,
+                limit=1,
                 open_only=False,
             )
-            assert res.success is True
+            assert res.success is True and res.errors == [] and next_mark is not None
             await session.rollback()
 
         # 3. StaleSnapshot raised if a guarded orphan delete removes fewer rows than expected.
@@ -2686,4 +2698,188 @@ class TestRetentionSlices:
             lost_before = await storage.rebuild()
         assert lost_before.success is False and lost_before.retention is None
         assert maintenance_module.lease_lost(lost_before)
+        await storage.close()
+
+    async def test_rebuild_retention_slice_detects_lease_theft_without_waiting_for_heartbeat(self, tmp_path) -> None:
+        """Guards lease theft right before retention under the default 60s heartbeat interval."""
+        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        await _seed_expired_files(storage, 2)
+
+        async def steal_before_retention() -> None:
+            clear("rebuild:before-reclaim")
+            async with writer_engine(storage._host.engine).begin() as conn:
+                await conn.execute(
+                    update(storage._host.tables.index_state).values(
+                        lease_holder="RIVAL", lease_heartbeat=9_999_999_999_999
+                    )
+                )
+
+        with installed("rebuild:before-reclaim", steal_before_retention):
+            res = await storage.rebuild()
+        assert res.success is False
+        assert res.retention is None
+        assert maintenance_module.lease_lost(res)
+        # Neither expired root was committed because the slice rolled back on lease loss.
+        assert len((await storage.ls(path=Path("/.vfs/trash"))).rows) == 2
+        await storage.close()
+
+    async def test_slice_helpers_validate_and_clamp_limit_to_membership_budget(self, tmp_path) -> None:
+        """Guards limit < 1 and limit > membership_budget in destroy_expired_roots and reclaim_orphans."""
+        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        await _seed_expired_files(storage, 5)
+        host = storage._host
+        tables = host.tables
+        aged = datetime.now(UTC) - timedelta(hours=25)
+        async with host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            for _ in range(5):
+                await conn.execute(insert(tables.blobs).values(entry_id=str(ULID()), created_at=aged, data=b"b"))
+            await session.commit()
+
+        async with host.session_factory() as session:
+            await begin_as_writer(session)
+            with pytest.raises(ValueError, match="at least 1"):
+                await trash_module.destroy_expired_roots(
+                    session,
+                    tables,
+                    host.profile,
+                    2,
+                    path=Path("/.vfs/trash"),
+                    cutoff=datetime.now(UTC) + timedelta(days=1),
+                    authority=Authority.system(),
+                    mint=host.mint,
+                    limit=0,
+                )
+            with pytest.raises(ValueError, match="at least 1"):
+                await retention_module.reclaim_orphans(
+                    session,
+                    tables,
+                    host.profile,
+                    2,
+                    "blobs",
+                    path=Path("/.vfs/trash"),
+                    fence=datetime.now(UTC) - timedelta(hours=24),
+                    after=None,
+                    limit=0,
+                    open_only=False,
+                )
+            roots_res, has_more = await trash_module.destroy_expired_roots(
+                session,
+                tables,
+                host.profile,
+                2,
+                path=Path("/.vfs/trash"),
+                cutoff=datetime.now(UTC) + timedelta(days=1),
+                authority=Authority.system(),
+                mint=host.mint,
+                limit=5,
+            )
+            assert roots_res.success is True and len(roots_res.rows) == 2 and has_more is True
+            orphan_res, next_mark = await retention_module.reclaim_orphans(
+                session,
+                tables,
+                host.profile,
+                2,
+                "blobs",
+                path=Path("/.vfs/trash"),
+                fence=datetime.now(UTC) - timedelta(hours=24),
+                after=None,
+                limit=5,
+                open_only=False,
+            )
+            assert orphan_res.success is True and len(orphan_res.errors) == 2 and next_mark is not None
+            await session.rollback()
+        await storage.close()
+
+    async def test_multi_version_orphan_reclaim_raises_stale_snapshot_on_partial_skip(self, tmp_path) -> None:
+        """Guards exact expected rowcount for vfs_versions so a skipped entry never silently passes."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        assert (await storage.first_touch()).success is True
+        host = storage._host
+        tables = host.tables
+        aged = datetime.now(UTC) - timedelta(hours=25)
+        e1, e2 = str(ULID()), str(ULID())
+        async with host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            for ver in (1, 2):
+                await conn.execute(
+                    insert(tables.versions).values(
+                        entry_id=e1,
+                        version_number=ver,
+                        is_snapshot=True,
+                        content_hash="a" * 64,
+                        lines=1,
+                        size_bytes=1,
+                        created_at=aged,
+                        source="text",
+                        body_is_live=False,
+                        content=f"v{ver}",
+                    )
+                )
+            await conn.execute(
+                insert(tables.versions).values(
+                    entry_id=e2,
+                    version_number=1,
+                    is_snapshot=True,
+                    content_hash="b" * 64,
+                    lines=1,
+                    size_bytes=1,
+                    created_at=aged,
+                    source="text",
+                    body_is_live=False,
+                    content="only",
+                )
+            )
+            await session.commit()
+
+        # Simulate e2 disappearing from delete (2 rows deleted out of 3 expected, even though 2 == len(aged)).
+        class _TwoDeletedSession:
+            def __init__(self, real: AsyncSession) -> None:
+                self._real = real
+
+            async def execute(self, stmt: Any, *args: Any, **kwargs: Any) -> Any:
+                if getattr(stmt, "is_delete", False):
+                    return type("_Cursor", (), {"rowcount": 2})()
+                return await self._real.execute(stmt, *args, **kwargs)
+
+        async with host.session_factory() as session:
+            await begin_as_writer(session)
+            with pytest.raises(StaleSnapshot):
+                await retention_module.reclaim_orphans(
+                    cast("AsyncSession", _TwoDeletedSession(session)),
+                    tables,
+                    host.profile,
+                    host.membership_budget,
+                    "versions",
+                    path=Path("/.vfs/trash"),
+                    fence=datetime.now(UTC) - timedelta(hours=24),
+                    after=None,
+                    limit=10,
+                    open_only=False,
+                )
+            await session.rollback()
+        await storage.close()
+
+    async def test_rebuild_replay_reclaim_warning_does_not_inflate_orphans_reclaimed(self, tmp_path) -> None:
+        """Guards that a replay-reclaim warning in rebuild() stays on errors without inflating orphans_reclaimed."""
+        storage = DatabaseStorage(url=_url(tmp_path), trash_days=0)
+        assert (await storage.write(entries=[Entry(path=Path("/live.txt"), content="ok")])).success is True
+        host = storage._host
+        aged = datetime.now(UTC) - timedelta(hours=25)
+        async with host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            await conn.execute(insert(host.tables.content).values(entry_id=str(ULID()), created_at=aged, content="old"))
+            await session.commit()
+
+        async def fail_replay_chunk() -> None:
+            clear("replay:reclaim-chunk")
+            raise OSError("simulated replay chunk failure")
+
+        with installed("replay:reclaim-chunk", fail_replay_chunk):
+            res = await storage.rebuild()
+        assert res.success is True
+        assert isinstance(res.retention, RetentionReport)
+        assert res.retention.orphans_reclaimed == 1
+        assert len(res.errors) == 2
+        assert all(error.severity == Severity.warning for error in res.errors)
         await storage.close()

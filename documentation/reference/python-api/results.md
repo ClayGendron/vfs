@@ -40,7 +40,7 @@ Each verb answers with one type, and the type says what the answer holds. The fi
 | `traverse` | `Graph` | the nodes a walk reached and the edges among them |
 | `grant`, `revoke`, `grants`, `set_posture`, `add_member`, `remove_member` | `Grants` | the grants or the memberships the call wrote, removed or listed |
 | `cli`, `exec` | `Run` | what a program printed and how it exited |
-| `rebuild`, `refresh` | `Maintenance` | what an index pass rendered and embedded |
+| `rebuild`, `refresh` | `Maintenance` | what an index pass rendered, embedded, and reclaimed from expired trash |
 | `install_extensions`, `holds` | `Outcome` | nothing more: the envelope says whether the call failed |
 
 `rebuild`, `refresh` and `holds` are methods of a storage backend, and no verbs of the file system. `install_extensions` is a method of both.

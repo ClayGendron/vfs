@@ -87,7 +87,13 @@ from vfs.storage.backends.database.integrity import BodyCheck
 from vfs.storage.backends.database.keyset import page_refused
 from vfs.storage.backends.database.labels import Relabel, Relabeller
 from vfs.storage.backends.database.listings import ls_rows, tree_rows
-from vfs.storage.backends.database.maintenance import MaintenanceContext, lease_lost_result, rebuild, refresh
+from vfs.storage.backends.database.maintenance import (
+    MaintenanceContext,
+    heartbeat_index_lease,
+    lease_lost_result,
+    rebuild,
+    refresh,
+)
 from vfs.storage.backends.database.modes import chmod_rows
 from vfs.storage.backends.database.point_reads import read_rows, stat_rows
 from vfs.storage.backends.database.reads import admit_scope, effective_columns, glob_rows
@@ -1369,11 +1375,25 @@ class DatabaseStorage:
             run_retention=self._run_rebuild_retention if verb == "rebuild" else None,
         )
 
-    async def _run_rebuild_retention(self, lost: asyncio.Event) -> tuple[RetentionReport | None, list[ResultError]]:
+    async def _run_rebuild_retention(
+        self, lost: asyncio.Event, token: str
+    ) -> tuple[RetentionReport | None, list[ResultError]]:
         """Run sliced trash retention and expired replay reclaim at the end of ``rebuild``."""
         instant = datetime.now(UTC)
+
+        async def lease_checked(fn: Callable[[AsyncSession], Awaitable[Rows[Change]]]) -> Rows[Change]:
+            async def body(session: AsyncSession) -> Rows[Change]:
+                result = await fn(session)
+                held = await heartbeat_index_lease(session, self._host.tables, token)
+                if not held.success:
+                    lost.set()
+                    return refused("rebuild", *held.errors, answer=Rows[Change])
+                return result
+
+            return await self._execute_leased("rebuild", body, Rows[Change])
+
         outcome = await run_retention(
-            lambda fn: self._execute_leased("rebuild", fn, Rows[Change]),
+            lease_checked,
             self._host.tables,
             self._host.profile,
             self._host.membership_budget,
@@ -1383,10 +1403,10 @@ class DatabaseStorage:
             instant=instant,
             stop=lost.is_set,
         )
-        if lost.is_set():
-            return None, [*outcome.errors, *lease_lost_result().errors]
         if not outcome.success:
             return None, list(outcome.errors)
+        if lost.is_set():
+            return None, [*outcome.errors, *lease_lost_result().errors]
         orphans_reclaimed = len(outcome.errors)
         outcome = await self._replays.reclaim(
             outcome,

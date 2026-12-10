@@ -133,7 +133,9 @@ class MaintenanceContext:
     execute_leased: _Runner
     rows: _RowsRunner
     verb: Literal["rebuild", "refresh"]
-    run_retention: Callable[[asyncio.Event], Awaitable[tuple[RetentionReport | None, list[ResultError]]]] | None = None
+    run_retention: (
+        Callable[[asyncio.Event, str], Awaitable[tuple[RetentionReport | None, list[ResultError]]]] | None
+    ) = None
 
 
 # ---------------------------------------------------------------------------
@@ -166,7 +168,7 @@ async def rebuild(context: MaintenanceContext) -> Maintenance:
                 rendering=result.rendering,
                 embedding=result.embedding,
             )
-        report, notes = await context.run_retention(lost)
+        report, notes = await context.run_retention(lost, token)
         return Maintenance(
             ops=result.ops,
             errors=[*result.errors, *notes],

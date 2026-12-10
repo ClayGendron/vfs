@@ -25,7 +25,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
-from sqlalchemy import delete, select
+from sqlalchemy import case, delete, func, select
 
 from vfs.paths import TRASH_ROOT, Path
 from vfs.results import Change, ErrorKind, ResultError, Rows, Severity, classified, refused
@@ -70,24 +70,20 @@ class RetentionMark(NamedTuple):
     after: str | None = None
 
 
+# ---------------------------------------------------------------------------
+# Cutoff and orphan reclaim
+# ---------------------------------------------------------------------------
+
+
 def retention_cutoff(instant: datetime, trash_days: int) -> datetime:
     """UTC cutoff ``trash_days`` before *instant*, clamped to ``datetime.min`` UTC on overflow."""
-    utc = instant.replace(tzinfo=UTC) if instant.tzinfo is None else instant.astimezone(UTC)
+    if trash_days < 0:
+        raise ValueError(f"trash_days must be non-negative, got {trash_days}")
+    utc = _as_utc(instant)
     max_days = (utc - _EARLIEST_UTC).days
     if trash_days > max_days:
         return _EARLIEST_UTC
     return utc - timedelta(days=trash_days)
-
-
-def _orphan_table(tables: VFSTables, phase: OrphanPhase) -> Table:
-    """Map an orphan phase name to its SQLAlchemy table."""
-    match phase:
-        case "content":
-            return tables.content
-        case "blobs":
-            return tables.blobs
-        case "versions":
-            return tables.versions
 
 
 async def reclaim_orphans(
@@ -106,13 +102,17 @@ async def reclaim_orphans(
 ) -> tuple[Rows[Change], RetentionMark | None]:
     """Reclaim one key-ordered window of aged orphans from *phase*'s table inside one serialized transaction.
 
-    Statements issued beside the serialization point:
+    *limit* is clamped to *membership_budget* so no statement exceeds one
+    membership budget. Statements issued beside the serialization point:
     - empty window: 1 (2 total with lock)
     - no orphan candidates: 2 (3 total)
     - all candidates younger than *fence*: 3 (4 total)
     - reclaim on ``content`` or ``blobs``: 4 (5 total)
     - reclaim on ``versions`` (including ``vfs_version_subjects``): 5 (6 total)
     """
+    if limit < 1:
+        raise ValueError(f"limit must be at least 1, got {limit}")
+    slice_limit = min(limit, membership_budget)
     await serialize(session, tables.lock)
     if gate is not None and (refusals := await gate(session)):
         return refused("destroy", *refusals), None
@@ -126,10 +126,10 @@ async def reclaim_orphans(
         window_stmt = window_stmt.distinct()
     if after is not None:
         window_stmt = window_stmt.where(table.c.entry_id > after)
-    window_stmt = window_stmt.order_by(table.c.entry_id).limit(limit + 1)
+    window_stmt = window_stmt.order_by(table.c.entry_id).limit(slice_limit + 1)
     keys = [row.entry_id for row in await session.execute(window_stmt)]
-    has_more = len(keys) > limit
-    window = keys[:limit]
+    has_more = len(keys) > slice_limit
+    window = keys[:slice_limit]
     if not window:
         return Rows[Change](ops=("destroy",)), None
     next_mark = RetentionMark(phase, window[-1]) if has_more else None
@@ -140,21 +140,40 @@ async def reclaim_orphans(
     if not candidates:
         return Rows[Change](ops=("destroy",)), next_mark
 
-    young_stmt = (
-        select(table.c.entry_id)
-        .distinct()
-        .where(membership(table.c.entry_id, candidates, profile), table.c.created_at >= fence)
-    )
-    young = {row.entry_id for row in await session.execute(young_stmt)}
-    aged = [key for key in candidates if key not in young]
+    if phase == "versions":
+        stats_stmt = (
+            select(
+                table.c.entry_id,
+                func.count(),
+                func.max(case((table.c.created_at >= fence, 1), else_=0)),
+            )
+            .where(membership(table.c.entry_id, candidates, profile))
+            .group_by(table.c.entry_id)
+        )
+        counts: dict[str, int] = {}
+        young: set[str] = set()
+        for entry_id, count, is_young in await session.execute(stats_stmt):
+            counts[entry_id] = count
+            if is_young:
+                young.add(entry_id)
+        aged = [key for key in candidates if key not in young]
+        expected_rows = sum(counts.get(key, 0) for key in aged)
+    else:
+        young_stmt = (
+            select(table.c.entry_id)
+            .distinct()
+            .where(membership(table.c.entry_id, candidates, profile), table.c.created_at >= fence)
+        )
+        young = {row.entry_id for row in await session.execute(young_stmt)}
+        aged = [key for key in candidates if key not in young]
+        expected_rows = len(aged)
     if not aged:
         return Rows[Change](ops=("destroy",)), next_mark
 
     absent = ~select(entry.c.id).where(entry.c.entry_id == table.c.entry_id).exists()
     del_stmt = delete(table).where(membership(table.c.entry_id, aged, profile), absent)
     deleted = cast("CursorResult[Any]", await session.execute(del_stmt))
-    expected_ok = deleted.rowcount >= len(aged) if phase == "versions" else deleted.rowcount == len(aged)
-    if deleted.rowcount >= 0 and not expected_ok:
+    if 0 <= deleted.rowcount != expected_rows:
         raise StaleSnapshot(f"orphan reclaim on {table.name} lost rows mid-transaction")
 
     if phase == "versions":
@@ -172,6 +191,11 @@ async def reclaim_orphans(
         for entry_id in aged
     ]
     return Rows[Change](ops=("destroy",), errors=warnings), next_mark
+
+
+# ---------------------------------------------------------------------------
+# Pass loop
+# ---------------------------------------------------------------------------
 
 
 async def run_retention(
@@ -196,7 +220,7 @@ async def run_retention(
     and their rows and warnings are returned beside the failing slice's
     error (with zero rows from the failing slice).
     """
-    utc = instant.replace(tzinfo=UTC) if instant.tzinfo is None else instant.astimezone(UTC)
+    utc = _as_utc(instant)
     cutoff = retention_cutoff(utc, trash_days)
     fence = _EARLIEST_UTC if (utc - _EARLIEST_UTC) < ORPHAN_AGE_FENCE else utc - ORPHAN_AGE_FENCE
     open_only = not authority.is_system
@@ -284,3 +308,29 @@ async def run_retention(
                 after = next_mark.after
 
     return Rows[Change](ops=("destroy",), rows=committed_rows, errors=committed_warnings)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _as_utc(instant: datetime) -> datetime:
+    """Normalize *instant* to UTC, clamping pre-year-1 positive-offset instants to ``datetime.min`` UTC."""
+    if instant.tzinfo is None:
+        return instant.replace(tzinfo=UTC)
+    try:
+        return instant.astimezone(UTC)
+    except OverflowError:
+        return _EARLIEST_UTC
+
+
+def _orphan_table(tables: VFSTables, phase: OrphanPhase) -> Table:
+    """Map an orphan phase name to its SQLAlchemy table."""
+    match phase:
+        case "content":
+            return tables.content
+        case "blobs":
+            return tables.blobs
+        case "versions":
+            return tables.versions
