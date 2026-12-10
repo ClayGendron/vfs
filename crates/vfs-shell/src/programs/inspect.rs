@@ -31,7 +31,6 @@ use super::Prog;
 use super::clock::{file_time, split_micros};
 use super::modes::Mode;
 use super::{OptKey, Parsed, usage};
-use crate::machine::files::list_all;
 use crate::machine::pattern::{MatchOptions, Pattern};
 use crate::machine::{EntryKind, Flow};
 
@@ -193,9 +192,7 @@ pub async fn file(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let mime = parsed.has_long("mime-type");
     let operands = parsed.operands;
     if operands.is_empty() {
-        prog.sh
-            .error_text("Usage: file [-bchikLlNnprsSvzZ0] [--apple] [--extension] [--mime-encoding]\n            [--mime-type] [-e <testname>] [-F <separator>]  [-f <namefile>]\n            [-m <magicfiles>] [-P <parameter=value>] [--exclude-quiet]\n            <file> ...\n       file -C [-m <magicfiles>]\n       file [--help]\n")
-            .await?;
+        prog.err_raw("Usage: file [-bchikLlNnprsSvzZ0] [--apple] [--extension] [--mime-encoding]\n            [--mime-type] [-e <testname>] [-F <separator>]  [-f <namefile>]\n            [-m <magicfiles>] [-P <parameter=value>] [--exclude-quiet]\n            <file> ...\n       file -C [-m <magicfiles>]\n       file [--help]\n").await?;
         return Ok(USAGE);
     }
     let width = operands
@@ -381,7 +378,7 @@ async fn listing(
     keep: &[Pattern],
 ) -> Result<Vec<(String, EntryKind)>, Flow> {
     let absolute = prog.abs(path);
-    let entries = list_all(prog.sh, &absolute).await?.unwrap_or_default();
+    let entries = prog.list_all(&absolute).await?.unwrap_or_default();
     let matches = |patterns: &[Pattern], name: &str| {
         patterns
             .iter()

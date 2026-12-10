@@ -6,13 +6,11 @@ use std::collections::BTreeMap;
 
 use super::modes::{Mode, effect};
 use super::{ARGUMENT_STATUS, Misuse, OptKey, Parsed, Prog, answer, argument, describe, usage};
-use crate::machine::exec::sync_path;
-use crate::machine::files::{list_all, list_page};
 use crate::machine::{Entry, EntryKind, Flow, HostError, Reply, Request};
 
 async fn list(prog: &mut Prog<'_>, path: &str) -> Result<Result<Vec<Entry>, HostError>, Flow> {
     let absolute = prog.abs(path);
-    list_all(prog.sh, &absolute).await
+    prog.list_all(&absolute).await
 }
 
 fn join(base: &str, name: &str) -> String {
@@ -37,15 +35,12 @@ async fn lookup(
     path: &str,
 ) -> Result<Result<Option<(EntryKind, u64)>, HostError>, Flow> {
     let absolute = prog.abs(path);
-    sync_path(prog.sh, &absolute).await?;
-    Ok(
-        match prog.request(Request::Stat { path: absolute }).await? {
-            Reply::Stat { kind, size, .. } => Ok(Some((kind, size))),
-            Reply::Error(HostError::NotFound) => Ok(None),
-            Reply::Error(error) => Err(error),
-            _ => Ok(None),
-        },
-    )
+    Ok(match prog.stat_raw(&absolute).await? {
+        Reply::Stat { kind, size, .. } => Ok(Some((kind, size))),
+        Reply::Error(HostError::NotFound) => Ok(None),
+        Reply::Error(error) => Err(error),
+        _ => Ok(None),
+    })
 }
 
 async fn done_or(prog: &mut Prog<'_>, request: Request) -> Result<Result<(), HostError>, Flow> {
@@ -152,7 +147,6 @@ pub async fn ls(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     while !queue.is_empty() {
         let (dir, here) = queue.remove(0);
         let absolute = prog.abs(&dir);
-        crate::machine::exec::sync_path(prog.sh, &absolute).await?;
         // `.` and `..` are printed at their byte place among the names, which may come before them.
         let mut dots: Vec<(&str, Mode)> = if all {
             vec![
@@ -174,7 +168,7 @@ pub async fn ls(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
             if wrote {
                 prog.stdout_wanted().await?;
             }
-            let (entries, next) = match list_page(prog.sh, &absolute, after.take()).await? {
+            let (entries, next) = match prog.list_page(&absolute, after.take()).await? {
                 Ok(page) => page,
                 Err(error) => {
                     let what = if opened {
@@ -210,7 +204,7 @@ pub async fn ls(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
                     held_bytes = held_bytes
                         .saturating_add(entry.name.len())
                         .saturating_add(std::mem::size_of::<(String, Mode)>());
-                    prog.sh.hub.borrow().fits(held_bytes)?;
+                    prog.fits(held_bytes)?;
                     held.push((entry.name, mode));
                     continue;
                 }
@@ -1107,8 +1101,7 @@ async fn copy_or_move(prog: &mut Prog<'_>, parsed: Parsed, moving: bool) -> Resu
             if operands.is_empty() {
                 prog.err("missing file operand").await?;
                 let name = prog.name.clone();
-                prog.sh
-                    .error_text(&format!("Try '{name} --help' for more information.\n"))
+                prog.err_raw(&format!("Try '{name} --help' for more information.\n"))
                     .await?;
                 return Ok(1);
             }
@@ -1117,8 +1110,7 @@ async fn copy_or_move(prog: &mut Prog<'_>, parsed: Parsed, moving: bool) -> Resu
                 prog.err(&format!("missing destination file operand after '{only}'"))
                     .await?;
                 let name = prog.name.clone();
-                prog.sh
-                    .error_text(&format!("Try '{name} --help' for more information.\n"))
+                prog.err_raw(&format!("Try '{name} --help' for more information.\n"))
                     .await?;
                 return Ok(1);
             }
@@ -1357,8 +1349,7 @@ async fn clash(
         )),
         (EntryKind::Directory, EntryKind::Directory) if moving => {
             let absolute = prog.abs(target);
-            sync_path(prog.sh, &absolute).await?;
-            match list_page(prog.sh, &absolute, None).await? {
+            match prog.list_page(&absolute, None).await? {
                 Ok((entries, _)) if entries.is_empty() => None,
                 Ok(_) => Some(HostError::NotEmpty),
                 Err(error) => Some(error),
@@ -1494,8 +1485,7 @@ pub async fn rm(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
             return Ok(0);
         }
         prog.err("missing operand").await?;
-        prog.sh
-            .error_text("Try 'rm --help' for more information.\n")
+        prog.err_raw("Try 'rm --help' for more information.\n")
             .await?;
         return Ok(1);
     }
@@ -1615,8 +1605,8 @@ fn prompt(shown: &str, kind: EntryKind, size: u64) -> String {
 
 /// Ask on standard error and read one line of standard input: yes when it begins with `y`.
 async fn confirm(prog: &mut Prog<'_>, question: &str) -> Result<bool, Flow> {
-    prog.sh.error_text(question).await?;
-    let answer = crate::machine::read_answer(prog.sh, 0).await?;
+    prog.err_raw(question).await?;
+    let answer = prog.read_answer().await?;
     Ok(answer.is_some_and(|line| matches!(line.first(), Some(b'y' | b'Y'))))
 }
 
@@ -1723,8 +1713,7 @@ pub async fn mkdir(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let operands = parsed.operands;
     if operands.is_empty() {
         prog.err("missing operand").await?;
-        prog.sh
-            .error_text("Try 'mkdir --help' for more information.\n")
+        prog.err_raw("Try 'mkdir --help' for more information.\n")
             .await?;
         return Ok(1);
     }
@@ -1848,8 +1837,7 @@ async fn remove_empty(prog: &mut Prog<'_>, path: &str) -> Result<Result<(), Host
         Ok(Some((EntryKind::File, _))) => return Ok(Err(HostError::NotADirectory)),
         Ok(Some((EntryKind::Directory, _))) => {}
     }
-    sync_path(prog.sh, &absolute).await?;
-    match list_page(prog.sh, &absolute, None).await? {
+    match prog.list_page(&absolute, None).await? {
         Ok((entries, _)) if entries.is_empty() => {}
         Ok(_) => return Ok(Err(HostError::NotEmpty)),
         Err(error) => return Ok(Err(error)),
@@ -1869,8 +1857,7 @@ pub async fn touch(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let operands = parsed.operands;
     if operands.is_empty() {
         prog.err("missing file operand").await?;
-        prog.sh
-            .error_text("Try 'touch --help' for more information.\n")
+        prog.err_raw("Try 'touch --help' for more information.\n")
             .await?;
         return Ok(1);
     }

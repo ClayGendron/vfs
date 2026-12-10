@@ -6,7 +6,6 @@
 
 use super::{Parsed, Prog};
 use crate::machine::Flow;
-use crate::manuals;
 
 /// The status when a NAME has no manual.
 const NOT_FOUND: i32 = 16;
@@ -17,18 +16,16 @@ pub async fn man(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
         names.remove(0);
     }
     if names.is_empty() {
-        prog.sh
-            .error_text("What manual page do you want?\nFor example, try 'man man'.\n")
+        prog.err_raw("What manual page do you want?\nFor example, try 'man man'.\n")
             .await?;
         return Ok(1);
     }
     let mut status = 0;
     for name in names {
-        match manuals::manual_of(prog.sh, name) {
+        match prog.manual_of(name) {
             Some(text) => prog.out(text.as_bytes()).await?,
             None => {
-                prog.sh
-                    .error_text(&format!("No manual entry for {name}\n"))
+                prog.err_raw(&format!("No manual entry for {name}\n"))
                     .await?;
                 status = NOT_FOUND;
             }

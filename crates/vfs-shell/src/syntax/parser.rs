@@ -803,15 +803,6 @@ impl<'a> Parser<'a> {
             if words.is_empty()
                 && let Some(name) = word.static_text()
             {
-                if let Some((construct, reason)) =
-                    REFUSED.iter().find(|(refused, _)| *refused == name)
-                {
-                    return Err(ParseError::Refused(
-                        self.position_of(word.span.start),
-                        construct,
-                        reason,
-                    ));
-                }
                 declaration = DECLARATIONS.contains(&name.as_str()) && word.as_literal().is_some();
             }
             words.push(Arg::Word(word));
@@ -825,21 +816,6 @@ impl<'a> Parser<'a> {
             redirects,
             span: self.span_from(start),
         }))
-    }
-
-    fn position_of(&self, offset: u32) -> Position {
-        let local = offset.saturating_sub(self.base);
-        let index = self.line_starts.partition_point(|start| *start <= local);
-        let line_start = index
-            .checked_sub(1)
-            .and_then(|i| self.line_starts.get(i))
-            .copied()
-            .unwrap_or(0);
-        Position {
-            line: u32::try_from(index).unwrap_or(u32::MAX).max(1),
-            column: local.saturating_sub(line_start).saturating_add(1),
-            offset,
-        }
     }
 
     // -- compound commands ---------------------------------------------------

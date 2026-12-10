@@ -15,12 +15,15 @@ mod expand;
 pub(crate) mod files;
 pub(crate) mod io;
 pub mod pattern;
+mod policy;
 mod printf;
 mod quote;
 pub mod regex;
 pub(crate) mod shell;
 mod test;
 mod vars;
+
+use policy::check_refused;
 
 use std::cell::RefCell;
 use std::fmt;
@@ -579,14 +582,15 @@ impl Machine {
         source: &str,
         config: Config,
     ) -> Result<Machine, StartError> {
+        check_refused(&script).map_err(StartError::Parse)?;
         let limits = config.limits;
         let hub = Rc::new(RefCell::new(io::Hub::new(
             limits.memory_bytes,
             limits.slice,
             limits.loop_iterations,
         )));
-        hub.borrow_mut().output_limit = limits.output_bytes;
-        hub.borrow_mut().verb_limit = limits.verb_calls;
+        hub.borrow_mut().set_output_limit(limits.output_bytes);
+        hub.borrow_mut().set_verb_limit(limits.verb_calls);
         let tree_bytes = script.footprint.saturating_add(source.len());
         hub.borrow_mut()
             .charge(tree_bytes)
@@ -609,51 +613,34 @@ impl Machine {
                 statuses: Vec::new(),
             };
         }
-        {
-            let mut hub = self.hub.borrow_mut();
-            for (key, reply) in replies {
-                if hub.outstanding.contains_key(&key) {
-                    hub.replies.insert(key, reply);
-                }
-            }
-            hub.slice_end = hub.ticks.saturating_add(hub.slice);
-            hub.yielded = false;
-        }
+        self.hub.borrow_mut().begin_step(replies);
         let status = self.run();
-        let mut hub = self.hub.borrow_mut();
-        let output = std::mem::take(&mut hub.output);
-        let released: usize = output.iter().map(|(_, bytes)| bytes.len()).sum();
-        hub.release(released);
-        let requests = std::mem::take(&mut hub.requests);
-        let statuses = std::mem::take(&mut hub.statuses);
-        let held: usize = statuses.iter().map(|entry| status_bytes(entry)).sum();
-        hub.release(held);
-        drop(hub);
+        let batch = self.hub.borrow_mut().finish_step();
         if !matches!(status, Status::Running) {
             self.finished = Some(status.clone());
             self.root = None;
         }
         Step {
-            output,
-            requests,
+            output: batch.output,
+            requests: batch.requests,
             status,
-            statuses,
+            statuses: batch.statuses,
         }
     }
 
     /// Stop the line: its next step ends it, as an interrupt would.
     pub fn cancel(&mut self) {
-        self.hub.borrow_mut().cancelled = true;
+        self.hub.borrow_mut().cancel();
     }
 
     /// Let the host judge when a step's slice is spent, in place of the machine's own count.
     pub fn set_slice_probe(&mut self, probe: Box<dyn FnMut() -> bool>) {
-        self.hub.borrow_mut().probe = Some(probe);
+        self.hub.borrow_mut().set_probe(probe);
     }
 
     /// Bytes the machine holds now, as it counts them.
     pub fn memory_used(&self) -> usize {
-        self.hub.borrow().memory_used
+        self.hub.borrow().memory_used()
     }
 
     fn run(&mut self) -> Status {
@@ -662,13 +649,13 @@ impl Machine {
         };
         let mut cx = Context::from_waker(Waker::noop());
         loop {
-            self.hub.borrow_mut().progress = false;
-            if self.hub.borrow().cancelled {
+            self.hub.borrow_mut().clear_progress();
+            if self.hub.borrow().is_cancelled() {
                 return Status::Ended(Fatal::Cancelled, CANCELLED_STATUS);
             }
             let polled = root.as_mut().poll(&mut cx);
             // A stop a job latched ends the line whatever the foreground did since: the first stop wins.
-            let latched = self.hub.borrow().fatal.clone();
+            let latched = self.hub.borrow().fatal();
             match (latched, polled) {
                 (Some(fatal), _) | (None, Poll::Ready(Err(fatal))) => {
                     let status = match fatal {
@@ -682,11 +669,11 @@ impl Machine {
                 (None, Poll::Pending) => {}
             }
             let hub = self.hub.borrow();
-            if hub.yielded || !hub.requests.is_empty() {
+            if hub.is_yielded() || hub.has_pending_requests() {
                 return Status::Running;
             }
-            if !hub.progress {
-                if hub.outstanding.is_empty() {
+            if !hub.has_progress() {
+                if !hub.has_outstanding() {
                     return Status::Ended(
                         Fatal::Internal("the line waits on nothing".to_owned()),
                         1,
@@ -789,7 +776,7 @@ mod tests {
                     replies.push((key, reply));
                     released = true;
                 } else {
-                    let yielded = machine.hub.borrow().yielded;
+                    let yielded = machine.hub.borrow().is_yielded();
                     assert!(
                         asked || !replies.is_empty() || yielded,
                         "the line waits on the held reply alone"

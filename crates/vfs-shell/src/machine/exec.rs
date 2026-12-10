@@ -118,62 +118,54 @@ fn new_shell(hub: HubRef, source: Rc<str>, config: &Config) -> Result<Shell, Fat
     fds.insert(2, Fd::Terminal(Stream::Stderr));
     let programs = config.programs.iter().cloned().collect();
     let mut sh = Shell {
-        vars: vars::Vars::default(),
-        functions: BTreeMap::new(),
-        readonly_functions: BTreeSet::new(),
-        warned_heredocs: BTreeSet::new(),
-        local_options: Vec::new(),
-        positional: config.args.clone(),
-        arg0: config.name.clone(),
-        options: Options::new(),
-        fds,
-        cwd: config.cwd.clone(),
-        last_status: 0,
-        pipestatus: vec![0],
-        published: (0, Vec::new()),
-        top_level: true,
-        lineno: 1,
-        task: vec![0],
-        next_child: 0,
-        next_request: 0,
-        function_depth: 0,
-        nesting: 0,
-        defer_writes: false,
-        in_background: false,
-        break_status: None,
-        loop_depth: 0,
-        in_condition: false,
-        stage_input: false,
-        piped: false,
-        subshell: 0,
-        frames: Vec::new(),
-        jobs: Vec::new(),
-        last_job_pid: None,
-        pid: config.pid,
-        bash_pid: config.pid,
-        getopts_char: 0,
-        getopts_optind: 1,
-        programs: Rc::new(programs),
-        brand: Rc::from(if config.brand.is_empty() {
-            crate::manuals::DEFAULT_BRAND
-        } else {
-            config.brand.as_str()
-        }),
-        host_manuals: Rc::new(config.host_manuals.iter().cloned().collect()),
-        host_spellings: Rc::new(config.host_spellings.iter().cloned().collect()),
-        hub,
-        dir_stack: Vec::new(),
-        umask: 0o022,
-        next_fd: 10,
-        source,
-        hashed: BTreeMap::new(),
-        in_funsub: false,
-        literal_splits: false,
-        single_word: false,
-        pending_outputs: Vec::new(),
-        bounds: Bounds::default(),
-        last_sub_status: None,
-        sub_depth: 0,
+        state: super::shell::ShellState {
+            vars: vars::Vars::default(),
+            functions: BTreeMap::new(),
+            readonly_functions: BTreeSet::new(),
+            warned_heredocs: BTreeSet::new(),
+            local_options: Vec::new(),
+            positional: config.args.clone(),
+            arg0: config.name.clone(),
+            options: Options::new(),
+            fds,
+            cwd: config.cwd.clone(),
+            last_status: 0,
+            pipestatus: vec![0],
+            published: (0, Vec::new()),
+            lineno: 1,
+            function_depth: 0,
+            nesting: 0,
+            in_background: false,
+            loop_depth: 0,
+            in_condition: false,
+            subshell: 0,
+            frames: Vec::new(),
+            last_job_pid: None,
+            pid: config.pid,
+            bash_pid: config.pid,
+            getopts_char: 0,
+            getopts_optind: 1,
+            programs: Rc::new(programs),
+            brand: Rc::from(if config.brand.is_empty() {
+                crate::manuals::DEFAULT_BRAND
+            } else {
+                config.brand.as_str()
+            }),
+            host_manuals: Rc::new(config.host_manuals.iter().cloned().collect()),
+            host_spellings: Rc::new(config.host_spellings.iter().cloned().collect()),
+            hub,
+            dir_stack: Vec::new(),
+            umask: 0o022,
+            next_fd: 10,
+            source,
+            bounds: Bounds::default(),
+            sub_depth: 0,
+        },
+        exec: super::shell::ExecFrame {
+            task: vec![0],
+            top_level: true,
+            ..super::shell::ExecFrame::default()
+        },
     };
     for (name, value) in &config.env {
         if is_name(name) {
@@ -268,11 +260,11 @@ async fn run_item<'a>(
         child.in_condition = false;
         // Bash reports a job of one negated pipeline without its `!`; any longer job keeps every `!`.
         child.in_background = item.and_or.rest.is_empty() && item.and_or.first.negated;
-        let id = sh.jobs.len().saturating_add(1);
+        let id = sh.exec.jobs.len().saturating_add(1);
         let pid = child.bash_pid;
         let hub = sh.hub.clone();
-        hub.borrow_mut().job_status.insert(pid, None);
-        sh.jobs.push(JobRef { id, pid });
+        hub.borrow_mut().register_job(pid);
+        sh.exec.jobs.push(JobRef { id, pid });
         sh.last_job_pid = Some(pid);
         if !sh.options.monitor {
             // A job's standard input is the empty input when job control is off,
@@ -286,7 +278,7 @@ async fn run_item<'a>(
                 Err(flow) => {
                     // A fatal stop in a job is the line's: latched first-seen, with no final writes.
                     if let Flow::Fatal(fatal) = flow {
-                        hub.borrow_mut().fatal.get_or_insert(fatal);
+                        hub.borrow_mut().latch_fatal(fatal);
                     }
                     child.fds.clear();
                     return;
@@ -294,7 +286,7 @@ async fn run_item<'a>(
             };
             let _ = flush_all(&mut child).await;
             child.fds.clear();
-            hub.borrow_mut().job_status.insert(pid, Some(status));
+            hub.borrow_mut().finish_job(pid, status);
         }));
         sh.last_status = 0;
         return Ok(0);
@@ -385,10 +377,10 @@ fn exec_and_or<'b>(ctx: &'b Ctx<'_>, sh: &'b mut Shell, and_or: &'b AndOr) -> Ex
 
 fn exec_pipeline<'b>(ctx: &'b Ctx<'_>, sh: &'b mut Shell, pipeline: &'b Pipeline) -> Exec<'b> {
     Box::pin(async move {
-        let top = std::mem::take(&mut sh.top_level);
+        let top = std::mem::take(&mut sh.exec.top_level);
         let before = sh.published.0;
         let result = run_pipeline(ctx, sh, pipeline).await;
-        sh.top_level = top;
+        sh.exec.top_level = top;
         if top {
             report_statuses(sh, before, &result)?;
         }
@@ -413,7 +405,7 @@ fn report_statuses(sh: &mut Shell, before: u64, result: &Status) -> Result<(), F
     let mut hub = sh.hub.borrow_mut();
     hub.charge(super::status_bytes(&entry))
         .map_err(Flow::Fatal)?;
-    hub.statuses.push(entry);
+    hub.push_status(entry);
     Ok(())
 }
 
@@ -501,7 +493,7 @@ async fn run_stages(ctx: &Ctx<'_>, sh: &mut Shell, pipeline: &Pipeline) -> Statu
         child.in_condition = sh.in_condition;
         if let Some(input) = input {
             child.fds.insert(0, Fd::PipeIn(input));
-            child.stage_input = true;
+            child.exec.stage_input = true;
         }
         if let Some(writer) = writer {
             if stage.pipe_stderr {
@@ -531,7 +523,7 @@ async fn run_stages(ctx: &Ctx<'_>, sh: &mut Shell, pipeline: &Pipeline) -> Statu
         let saved = sh.fds.get(&0).cloned();
         if let Some(input) = last_input {
             sh.fds.insert(0, Fd::PipeIn(input));
-            sh.stage_input = true;
+            sh.exec.stage_input = true;
         }
         let mut joined = join_all(tasks);
         let mut finished: Option<Vec<Status>> = None;
@@ -593,7 +585,7 @@ fn finish_pipeline(sh: &mut Shell, results: Vec<Status>, last: Option<Status>) -
 pub fn exec_command<'b>(ctx: &'b Ctx<'_>, sh: &'b mut Shell, command: &'b Command) -> Exec<'b> {
     Box::pin(async move {
         // Taken here, so a compound command's body and a command's own words never see it.
-        let staged = std::mem::take(&mut sh.stage_input);
+        let staged = std::mem::take(&mut sh.exec.stage_input);
         // After `set -n` the line is read and nothing more runs, as bash does.
         if sh.options.noexec {
             return Ok(0);
@@ -715,7 +707,7 @@ fn exec_compound_inner<'b>(
                                     return Err(Flow::Break(n.saturating_sub(1)));
                                 }
                                 // A break in the condition leaves the loop with 0, whatever its own status.
-                                sh.break_status = None;
+                                sh.exec.break_status = None;
                                 break;
                             }
                             Err(Flow::Continue(n)) => {
@@ -737,7 +729,7 @@ fn exec_compound_inner<'b>(
                                 if n > 1 {
                                     return Err(Flow::Break(n.saturating_sub(1)));
                                 }
-                                status = sh.break_status.take().unwrap_or(0);
+                                status = sh.exec.break_status.take().unwrap_or(0);
                                 break;
                             }
                             Err(Flow::Continue(n)) => {
@@ -825,7 +817,7 @@ fn exec_compound_inner<'b>(
                                 if n > 1 {
                                     return Err(Flow::Break(n.saturating_sub(1)));
                                 }
-                                status = sh.break_status.take().unwrap_or(0);
+                                status = sh.exec.break_status.take().unwrap_or(0);
                                 break;
                             }
                             Err(Flow::Continue(n)) => {
@@ -953,7 +945,7 @@ async fn run_for(
                     if n > 1 {
                         return Err(Flow::Break(n.saturating_sub(1)));
                     }
-                    if let Some(code) = sh.break_status.take() {
+                    if let Some(code) = sh.exec.break_status.take() {
                         status = code;
                     }
                     break;
@@ -1013,7 +1005,7 @@ async fn exec_simple_inner(
     simple: &SimpleCommand,
     staged: bool,
 ) -> Status {
-    sh.last_sub_status = None;
+    sh.exec.last_sub_status = None;
     // Words first; assignments to declaration builtins are kept whole.
     let mut args: Vec<Expanded> = Vec::new();
     let mut declaration_name = None;
@@ -1056,9 +1048,9 @@ async fn exec_simple_inner(
         return Err(Flow::Exit(2));
     }
     // Redirections are expanded before the temporary assignments, as bash orders them.
-    sh.defer_writes = writes_nothing_else(sh, &name, &words, &simple.redirects);
+    sh.exec.defer_writes = writes_nothing_else(sh, &name, &words, &simple.redirects);
     let applied = apply_redirects(ctx, sh, &simple.redirects).await;
-    sh.defer_writes = false;
+    sh.exec.defer_writes = false;
     let saved = match applied {
         Ok(Ok(saved)) => saved,
         Ok(Err(status)) => return Ok(status),
@@ -1087,11 +1079,11 @@ async fn exec_simple_inner(
     }
     // The mark is this command's alone: whatever it runs sets its own, and the outer one returns.
     let piped = directly_connected(&saved, staged);
-    let outer = std::mem::replace(&mut sh.piped, piped);
+    let outer = std::mem::replace(&mut sh.exec.piped, piped);
     let last_arg = words.last().cloned();
     let mut result = dispatch(ctx, sh, &name, words, args).await;
-    sh.piped = outer;
-    if !sh.pending_outputs.is_empty()
+    sh.exec.piped = outer;
+    if !sh.exec.pending_outputs.is_empty()
         && let Err(flow) = run_pending_outputs(ctx, sh).await
     {
         result = Err(flow);
@@ -1186,7 +1178,7 @@ pub async fn run_program(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, words: Vec<S
         name: name.to_owned(),
         args: words.iter().skip(1).cloned().collect(),
         cwd: sh.cwd.clone(),
-        piped: sh.piped,
+        piped: sh.exec.piped,
     };
     match io::host_call(&sh.hub, key.clone(), start).await? {
         Reply::Library => match programs::run(ctx, sh, name, words).await? {
@@ -1243,16 +1235,15 @@ pub async fn call_function(
     let mut args = words.into_iter();
     args.next();
     let saved_positional = std::mem::replace(&mut sh.positional, args.collect());
-    sh.frames.push((def.name.clone(), sh.lineno));
+    let lineno = sh.lineno;
+    sh.frames.push((def.name.clone(), lineno));
     publish_call_stack(sh);
     sh.vars.scopes.push(vars::Scope::default());
     sh.function_depth = sh.function_depth.saturating_add(1);
     let saved_loop = std::mem::replace(&mut sh.loop_depth, 0);
     let result = exec_command(ctx, sh, &def.body).await;
-    while let Some((_, saved)) = sh
-        .local_options
-        .pop_if(|(depth, _)| *depth == sh.function_depth)
-    {
+    let fn_depth = sh.function_depth;
+    while let Some((_, saved)) = sh.local_options.pop_if(|(depth, _)| *depth == fn_depth) {
         for (name, on) in saved {
             if let Some(flag) = sh.options.set_option(name) {
                 *flag = on;
@@ -1345,7 +1336,7 @@ async fn assignment_only(ctx: &Ctx<'_>, sh: &mut Shell, simple: &SimpleCommand) 
     if let Some(code) = failed {
         return Ok(code);
     }
-    Ok(sh.last_sub_status.unwrap_or(0))
+    Ok(sh.exec.last_sub_status.unwrap_or(0))
 }
 
 fn trace_value(sh: &Shell, assignment: &Assignment) -> String {
@@ -1874,7 +1865,7 @@ pub async fn capture(ctx: &Ctx<'_>, sh: &mut Shell, list: &List) -> Result<Strin
         let read = read_whole(sh, &absolute).await?;
         let status = i32::from(read.is_err());
         sh.last_status = status;
-        sh.last_sub_status = Some(status);
+        sh.exec.last_sub_status = Some(status);
         return match read {
             Ok(bytes) => Ok(trim_newlines(String::from_utf8_lossy(&bytes).into_owned())),
             Err(error) => {
@@ -1953,7 +1944,7 @@ pub async fn capture(ctx: &Ctx<'_>, sh: &mut Shell, list: &List) -> Result<Strin
     let bytes = bytes.unwrap_or(Ok(Vec::new()))?;
     sh.hub.borrow_mut().release(bytes.len());
     sh.last_status = status;
-    sh.last_sub_status = Some(status);
+    sh.exec.last_sub_status = Some(status);
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     if text.contains('\0') {
         text.retain(|c| c != '\0');
@@ -1997,7 +1988,7 @@ pub async fn function_sub(
         Err(flow) => return Err(flow),
     };
     sh.last_status = status;
-    sh.last_sub_status = Some(status);
+    sh.exec.last_sub_status = Some(status);
     Ok(if value { text } else { trim_newlines(text) })
 }
 
@@ -2126,7 +2117,7 @@ pub async fn process_sub(
         // What is written to the descriptor is fed to the list when the command ends.
         let (reader, writer) = io::pipe(&sh.hub);
         sh.fds.insert(fd, Fd::PipeOut(writer));
-        sh.pending_outputs.push((fd, reader, list.clone()));
+        sh.exec.pending_outputs.push((fd, reader, list.clone()));
     }
     Ok(format!("/dev/fd/{fd}"))
 }
@@ -2192,7 +2183,7 @@ async fn capture_raw(ctx: &Ctx<'_>, sh: &mut Shell, list: &List) -> Result<Vec<u
 
 /// Feed what was written to each `>(list)` to its list, now that the command is done.
 pub async fn run_pending_outputs(ctx: &Ctx<'_>, sh: &mut Shell) -> Result<(), Flow> {
-    let pending = std::mem::take(&mut sh.pending_outputs);
+    let pending = std::mem::take(&mut sh.exec.pending_outputs);
     for (fd, reader, list) in pending {
         sh.fds.remove(&fd);
         let mut child = sh.fork();
@@ -2238,7 +2229,7 @@ pub fn normalize(path: &str) -> String {
 /// Write out the files this shell owns or holds open: those it or its children opened, and
 /// those its descriptors write to. The line's own shell owns every writer.
 pub async fn flush_all(sh: &mut Shell) -> Result<(), Fatal> {
-    let mut writers = files::owned_dirty_writers(&sh.hub, &sh.task);
+    let mut writers = files::owned_dirty_writers(&sh.hub, &sh.exec.task);
     for fd in sh.fds.values() {
         if let Fd::FileOut(writer) = fd
             && writer.try_borrow().is_ok_and(|this| this.is_dirty())
@@ -2256,33 +2247,19 @@ pub async fn flush_all(sh: &mut Shell) -> Result<(), Fatal> {
 
 /// Write out bytes held for `path` before it is read.
 pub async fn sync_path(sh: &mut Shell, path: &str) -> Result<(), Fatal> {
-    for writer in files::dirty_writers(&sh.hub, path) {
-        let key = sh.key();
-        FileWriter::flush(&writer, &sh.hub, key).await?;
-    }
-    Ok(())
+    sh.sync_path(path).await
 }
 
 /// A whole file's bytes, or why it cannot be read.
 pub async fn read_whole(sh: &mut Shell, path: &str) -> Result<Result<Vec<u8>, HostError>, Fatal> {
-    sync_path(sh, path).await?;
     let mut bytes = Vec::new();
     let mut offset = 0u64;
     let mut open = None;
     loop {
-        let key = sh.key();
-        let opened = open.get_or_insert_with(|| key.clone()).clone();
-        let reply = io::host_call(
-            &sh.hub,
-            key,
-            Request::Read {
-                path: path.to_owned(),
-                open: opened,
-                offset,
-                length: files::CHUNK as u64,
-            },
-        )
-        .await?;
+        let (handle, reply) = sh
+            .read_path(path, open.as_ref(), offset, files::CHUNK as u64)
+            .await?;
+        open.get_or_insert(handle);
         match reply {
             Reply::Data { bytes: chunk, eof } => {
                 sh.hub
@@ -2307,22 +2284,12 @@ pub async fn open_read(sh: &mut Shell, path: &str) -> Result<Result<Fd, HostErro
         return Ok(fd);
     }
     let absolute = absolute(sh, path);
-    sync_path(sh, &absolute).await?;
-    let key = sh.key();
-    let reply = io::host_call(
-        &sh.hub,
-        key.clone(),
-        Request::Read {
-            path: absolute.clone(),
-            open: key.clone(),
-            offset: 0,
-            length: files::CHUNK as u64,
-        },
-    )
-    .await?;
+    let (handle, reply) = sh
+        .read_path(&absolute, None, 0, files::CHUNK as u64)
+        .await?;
     match reply {
         Reply::Data { bytes, eof } => Ok(Ok(Fd::FileIn(FileReader::new(
-            &sh.hub, absolute, key, bytes, eof,
+            &sh.hub, absolute, handle, bytes, eof,
         )?))),
         Reply::Error(error) => Ok(Err(error)),
         _ => Ok(Err(HostError::Invalid)),
@@ -2358,17 +2325,20 @@ pub async fn open_write(
     }
     let absolute = absolute(sh, path);
     sync_path(sh, &absolute).await?;
-    if sh.defer_writes {
+    if sh.exec.defer_writes {
         if let Err(error) = openable(sh, &absolute).await? {
             return Ok(Err(error));
         }
         return Ok(Ok(Fd::FileOut(FileWriter::open(
-            &sh.hub, absolute, mode, &sh.task,
+            &sh.hub,
+            absolute,
+            mode,
+            &sh.exec.task,
         ))));
     }
     // The command may act before it ends, so the file is created, truncated or judged now, as bash
     // opens it, and a refusal stops the command before it runs.
-    let writer = FileWriter::open(&sh.hub, absolute, mode, &sh.task);
+    let writer = FileWriter::open(&sh.hub, absolute, mode, &sh.exec.task);
     let key = sh.key();
     FileWriter::flush(&writer, &sh.hub, key).await?;
     let refused = writer.borrow_mut().error.take();
@@ -2409,16 +2379,7 @@ fn writes_nothing_else(sh: &Shell, name: &str, words: &[String], redirects: &[Re
 /// Judge, by reading alone, whether `path` can be opened for writing: not a directory, and in a
 /// directory that exists. The write itself waits for the redirection's first flush.
 async fn openable(sh: &mut Shell, path: &str) -> Result<Result<(), HostError>, Fatal> {
-    let key = sh.key();
-    match io::host_call(
-        &sh.hub,
-        key,
-        Request::Stat {
-            path: path.to_owned(),
-        },
-    )
-    .await?
-    {
+    match sh.stat_path(path).await? {
         Reply::Stat {
             kind: super::EntryKind::Directory,
             ..
@@ -2427,16 +2388,7 @@ async fn openable(sh: &mut Shell, path: &str) -> Result<Result<(), HostError>, F
             let parent = path
                 .rsplit_once('/')
                 .map_or("/", |(dir, _)| if dir.is_empty() { "/" } else { dir });
-            let key = sh.key();
-            match io::host_call(
-                &sh.hub,
-                key,
-                Request::Stat {
-                    path: parent.to_owned(),
-                },
-            )
-            .await?
-            {
+            match sh.stat_path(parent).await? {
                 Reply::Stat {
                     kind: super::EntryKind::Directory,
                     ..
@@ -2637,8 +2589,7 @@ async fn apply_one(
                 && device(sh, &target, false).is_none()
             {
                 let absolute = absolute(sh, &target);
-                let key = sh.key();
-                let reply = io::host_call(&sh.hub, key, Request::Stat { path: absolute }).await?;
+                let reply = sh.stat_path(&absolute).await?;
                 if matches!(
                     reply,
                     Reply::Stat {

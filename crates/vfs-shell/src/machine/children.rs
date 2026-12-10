@@ -40,9 +40,8 @@ pub async fn run(
         return Ok(Child::Ran(0));
     };
     if name.contains('/') {
-        let key = sh.key();
         let path = absolute(sh, &name);
-        let reply = io::host_call(&sh.hub, key, Request::Stat { path }).await?;
+        let reply = sh.stat_path(&path).await?;
         return Ok(match reply {
             Reply::Stat { .. } => Child::NotACommand,
             _ => Child::NotFound,
@@ -53,7 +52,7 @@ pub async fn run(
     if let Some(fd) = stdin {
         // Its own input is no stage of the caller's pipeline, so a host program is not fed it.
         child.fds.insert(0, fd);
-        child.piped = false;
+        child.exec.piped = false;
     }
     for (variable, value) in exports {
         child.set_plain(variable, value);
@@ -77,7 +76,7 @@ pub async fn run(
                 name: name.clone(),
                 args: words.iter().skip(1).cloned().collect(),
                 cwd: child.cwd.clone(),
-                piped: child.piped,
+                piped: child.exec.piped,
             };
             match io::host_call(&child.hub, key.clone(), start).await {
                 Ok(Reply::Library) => match programs::run(ctx, &mut child, &name, words).await {

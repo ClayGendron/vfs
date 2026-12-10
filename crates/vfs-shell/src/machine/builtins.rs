@@ -237,7 +237,7 @@ pub async fn run(
                     // Bash says the count is out of range, and leaves the loop as `break 1` would.
                     Ok(_) => {
                         err(sh, name, &format!("{text}: loop count out of range")).await?;
-                        sh.break_status = Some(1);
+                        sh.exec.break_status = Some(1);
                         return Err(Flow::Break(1));
                     }
                     Err(_) => {
@@ -1643,15 +1643,7 @@ async fn mapfile(ctx: &Ctx<'_>, sh: &mut Shell, name: &str, args: &[String]) -> 
 // ---------------------------------------------------------------------------
 
 async fn is_directory(sh: &mut Shell, path: &str) -> Result<Option<bool>, Flow> {
-    let key = sh.key();
-    let reply = io::host_call(
-        &sh.hub,
-        key,
-        Request::Stat {
-            path: path.to_owned(),
-        },
-    )
-    .await?;
+    let reply = sh.stat_path(path).await?;
     Ok(match reply {
         Reply::Stat { kind, .. } => Some(kind == EntryKind::Directory),
         _ => None,
@@ -2052,11 +2044,12 @@ async fn declare_one(
     if local {
         let current = sh.vars.get(&base).cloned();
         let here = sh.vars.is_local_here(&base);
+        let inherit = sh.options.shopt("localvar_inherit");
         if let Some(var) = sh.vars.local(&base)
             && !here
             && let Some(current) = current
         {
-            if sh.options.shopt("localvar_inherit") {
+            if inherit {
                 *var = current;
             } else {
                 var.attrs = current.attrs & (vars::EXPORT);
@@ -2902,7 +2895,7 @@ async fn wait(sh: &mut Shell, args: &[String]) -> Status {
             _ => {}
         }
     }
-    let jobs = sh.jobs.clone();
+    let jobs = sh.exec.jobs.clone();
     let pids: Vec<u32> = if targets.is_empty() {
         jobs.iter().map(|job| job.pid).collect()
     } else {
@@ -2926,7 +2919,7 @@ async fn wait(sh: &mut Shell, args: &[String]) -> Status {
                 return Ok(1);
             };
             match pid {
-                Some(pid) if sh.hub.borrow().job_status.contains_key(&pid) => pids.push(pid),
+                Some(pid) if sh.hub.borrow().has_job(pid) => pids.push(pid),
                 _ => {
                     err(
                         sh,
@@ -2945,13 +2938,10 @@ async fn wait(sh: &mut Shell, args: &[String]) -> Status {
     if any {
         let done = std::future::poll_fn(|_| {
             let hub = hub.borrow();
-            match pids.iter().find_map(|pid| {
-                hub.job_status
-                    .get(pid)
-                    .copied()
-                    .flatten()
-                    .map(|s| (*pid, s))
-            }) {
+            match pids
+                .iter()
+                .find_map(|pid| hub.job_status(*pid).map(|s| (*pid, s)))
+            {
                 Some(found) => std::task::Poll::Ready(Some(found)),
                 None if pids.is_empty() => std::task::Poll::Ready(None),
                 None => std::task::Poll::Pending,
@@ -2963,31 +2953,28 @@ async fn wait(sh: &mut Shell, args: &[String]) -> Status {
                 if let Some(name) = store {
                     set_value(sh, &name, Value::Scalar(pid.to_string()))?;
                 }
-                sh.jobs.retain(|job| job.pid != pid);
+                sh.exec.jobs.retain(|job| job.pid != pid);
                 Ok(code)
             }
             None => Ok(127),
         };
     }
     for pid in &pids {
-        let code =
-            std::future::poll_fn(
-                |_| match hub.borrow().job_status.get(pid).copied().flatten() {
-                    Some(code) => std::task::Poll::Ready(code),
-                    None => std::task::Poll::Pending,
-                },
-            )
-            .await;
+        let code = std::future::poll_fn(|_| match hub.borrow().job_status(*pid) {
+            Some(code) => std::task::Poll::Ready(code),
+            None => std::task::Poll::Pending,
+        })
+        .await;
         status = code;
         if let Some(name) = &store {
             set_value(sh, name, Value::Scalar(pid.to_string()))?;
         }
     }
     if targets.is_empty() {
-        sh.jobs.clear();
+        sh.exec.jobs.clear();
         return Ok(0);
     }
-    sh.jobs.retain(|job| !pids.contains(&job.pid));
+    sh.exec.jobs.retain(|job| !pids.contains(&job.pid));
     Ok(status)
 }
 

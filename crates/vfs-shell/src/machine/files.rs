@@ -9,11 +9,11 @@
 
 use std::cell::RefCell;
 use std::pin::Pin;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 use std::task::{Context, Poll};
 
 use super::exec::{Flow, sync_path};
-use super::io::{self, HubRef};
+use super::io::HubRef;
 use super::shell::Shell;
 use super::{Entry, Fatal, HostError, Reply, Request, RequestKey, WriteMode};
 
@@ -195,9 +195,7 @@ impl FileWriter {
             owner: owner.to_vec(),
             hub: Rc::clone(hub),
         }));
-        let mut hub = hub.borrow_mut();
-        hub.writers.retain(|weak| weak.strong_count() > 0);
-        hub.writers.push(Rc::downgrade(&writer));
+        hub.borrow_mut().register_writer(Rc::downgrade(&writer));
         writer
     }
 
@@ -290,7 +288,7 @@ impl Drop for FileWriter {
         if let Ok(mut hub) = self.hub.try_borrow_mut() {
             hub.release(self.buffer.len());
             if let Some(error) = self.error.take() {
-                hub.refusals.push((std::mem::take(&mut self.path), error));
+                hub.push_refusal(std::mem::take(&mut self.path), error);
             }
         }
     }
@@ -299,13 +297,8 @@ impl Drop for FileWriter {
 /// The refusals no one has reported yet, each with its path, taken so each is said once: those
 /// of writers still open, and those of writers a child shell ended.
 pub fn unreported(hub: &HubRef) -> Vec<(String, HostError)> {
-    let writers: Vec<_> = hub
-        .borrow()
-        .writers
-        .iter()
-        .filter_map(Weak::upgrade)
-        .collect();
-    let mut refused = std::mem::take(&mut hub.borrow_mut().refusals);
+    let writers = hub.borrow().live_writers();
+    let mut refused = hub.borrow_mut().take_refusals();
     refused.extend(writers.iter().filter_map(|writer| {
         let mut this = writer.try_borrow_mut().ok()?;
         let error = this.error.take()?;
@@ -322,9 +315,8 @@ pub fn refusal_text(lineno: u32, path: &str, error: HostError) -> String {
 /// The writers the shell at `task` owns that hold bytes: those it or its children opened.
 pub fn owned_dirty_writers(hub: &HubRef, task: &[u32]) -> Vec<Rc<RefCell<FileWriter>>> {
     hub.borrow()
-        .writers
-        .iter()
-        .filter_map(Weak::upgrade)
+        .live_writers()
+        .into_iter()
         .filter(|writer| {
             writer
                 .try_borrow()
@@ -337,9 +329,8 @@ pub fn owned_dirty_writers(hub: &HubRef, task: &[u32]) -> Vec<Rc<RefCell<FileWri
 pub fn dirty_writers(hub: &HubRef, path: &str) -> Vec<Rc<RefCell<FileWriter>>> {
     let under = format!("{}/", path.trim_end_matches('/'));
     hub.borrow()
-        .writers
-        .iter()
-        .filter_map(Weak::upgrade)
+        .live_writers()
+        .into_iter()
         .filter(|writer| {
             writer.try_borrow().is_ok_and(|this| {
                 this.is_dirty() && (this.path == path || this.path.starts_with(&under))
@@ -361,12 +352,7 @@ pub async fn list_page(
     path: &str,
     after: Option<String>,
 ) -> Result<Result<(Vec<Entry>, Option<String>), HostError>, Flow> {
-    let key = sh.key();
-    let request = Request::List {
-        path: path.to_owned(),
-        after: after.clone(),
-    };
-    Ok(match io::host_call(&sh.hub, key, request).await? {
+    Ok(match sh.list_path(path, after.clone()).await? {
         Reply::Entries { mut entries, next } => {
             if let (Some(next), Some(after)) = (&next, &after)
                 && next.as_bytes() <= after.as_bytes()
@@ -444,7 +430,7 @@ mod tests {
         };
         let reader = FileReader::new(&hub, "/a".to_owned(), open, vec![b'x'; 10], false).unwrap();
         reader.borrow_mut().advance(10);
-        assert_eq!(hub.borrow().memory_used, 110);
+        assert_eq!(hub.borrow().memory_used(), 110);
 
         let key = RequestKey {
             task: vec![0],
@@ -454,7 +440,7 @@ mod tests {
         let waker = Waker::noop().clone();
         let mut cx = Context::from_waker(&waker);
         assert!(matches!(Pin::as_mut(&mut fut).poll(&mut cx), Poll::Pending));
-        hub.borrow_mut().replies.insert(
+        hub.borrow_mut().deliver_reply_unchecked(
             key,
             Reply::Data {
                 bytes: vec![b'y'; 20],
@@ -471,7 +457,7 @@ mod tests {
         ));
         drop(fut);
         drop(reader);
-        assert_eq!(hub.borrow().memory_used, 100);
+        assert_eq!(hub.borrow().memory_used(), 100);
     }
 
     #[test]

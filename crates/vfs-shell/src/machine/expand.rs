@@ -14,7 +14,7 @@ use super::pattern::{MatchOptions, PatChar, Pattern, has_glob};
 use super::quote;
 use super::shell::Shell;
 use super::vars::{self, Value};
-use super::{Entry, EntryKind, Reply, Request, io};
+use super::{Entry, EntryKind, Reply};
 use crate::syntax::ast::{DefaultKind, Param, ParamExp, ParamOp, ReplaceKind, Word, WordPart};
 use crate::syntax::is_name;
 
@@ -120,11 +120,11 @@ pub async fn expand_single(
     word: &Word,
     mode: Mode,
 ) -> Result<String, Flow> {
-    let saved = std::mem::replace(&mut sh.single_word, true);
+    let saved = std::mem::replace(&mut sh.exec.single_word, true);
     // An assignment's tildes are found after expansion, at its start and after each colon.
     let tilde = mode != Mode::Fields && mode != Mode::Assignment;
     let fields = expand_parts(ctx, sh, &word.parts, false, tilde).await;
-    sh.single_word = saved;
+    sh.exec.single_word = saved;
     let mut fields = fields?;
     if mode == Mode::Assignment {
         assignment_tildes(sh, &mut fields);
@@ -507,7 +507,9 @@ where
         for (index, part) in parts.iter().enumerate() {
             match part {
                 WordPart::Literal(text)
-                    if sh.literal_splits && !quoted && !(index == 0 && text.starts_with('~')) =>
+                    if sh.exec.literal_splits
+                        && !quoted
+                        && !(index == 0 && text.starts_with('~')) =>
                 {
                     out.push(text.clone(), Kind::Expanded);
                 }
@@ -547,9 +549,9 @@ where
                     out.push(text.clone(), Kind::Quoted)
                 }
                 WordPart::Double(inner) => {
-                    let saved = std::mem::replace(&mut sh.literal_splits, false);
+                    let saved = std::mem::replace(&mut sh.exec.literal_splits, false);
                     let fields = expand_parts(ctx, sh, inner, true, false).await;
-                    sh.literal_splits = saved;
+                    sh.exec.literal_splits = saved;
                     let fields = fields?;
                     merge(&mut out, fields);
                     if let Some(field) = out.fields.last_mut() {
@@ -1162,9 +1164,9 @@ async fn default_word(
     word: &Word,
     quoted: bool,
 ) -> Result<Vec<Field>, Flow> {
-    let saved = std::mem::replace(&mut sh.literal_splits, !quoted && !sh.single_word);
+    let saved = std::mem::replace(&mut sh.exec.literal_splits, !quoted && !sh.exec.single_word);
     let fields = expand_parts(ctx, sh, &word.parts, quoted, !quoted).await;
-    sh.literal_splits = saved;
+    sh.exec.literal_splits = saved;
     fields
 }
 
@@ -1197,7 +1199,7 @@ fn got_fields(sh: &Shell, got: Got, quoted: bool) -> Vec<Field> {
         }],
         Got::Scalar(text) => vec![one(text, kind)],
         Got::List(items, at) => {
-            if (quoted || sh.single_word) && !at {
+            if (quoted || sh.exec.single_word) && !at {
                 return vec![one(join_star(sh, &items), kind)];
             }
             if items.is_empty() {
@@ -2095,15 +2097,7 @@ async fn list_dir(sh: &mut Shell, path: &str) -> Result<Vec<Entry>, Flow> {
 }
 
 async fn is_dir(sh: &mut Shell, path: &str) -> Result<bool, Flow> {
-    let key = sh.key();
-    let reply = io::host_call(
-        &sh.hub,
-        key,
-        Request::Stat {
-            path: path.to_owned(),
-        },
-    )
-    .await?;
+    let reply = sh.stat_path(path).await?;
     Ok(matches!(
         reply,
         Reply::Stat {
@@ -2114,15 +2108,7 @@ async fn is_dir(sh: &mut Shell, path: &str) -> Result<bool, Flow> {
 }
 
 async fn exists(sh: &mut Shell, path: &str) -> Result<bool, Flow> {
-    let key = sh.key();
-    let reply = io::host_call(
-        &sh.hub,
-        key,
-        Request::Stat {
-            path: path.to_owned(),
-        },
-    )
-    .await?;
+    let reply = sh.stat_path(path).await?;
     Ok(matches!(reply, Reply::Stat { .. }))
 }
 

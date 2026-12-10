@@ -41,7 +41,7 @@
 use super::clock::interval;
 use super::pure;
 use super::{OptKey, Parsed, Prog};
-use crate::machine::children::{self, Child};
+use crate::machine::children::Child;
 use crate::machine::shell::Fd;
 use crate::machine::{Ctx, Flow};
 
@@ -206,12 +206,10 @@ pub async fn xargs(ctx: &Ctx<'_>, prog: &mut Prog<'_>, parsed: Parsed) -> Result
         };
         ran_any = true;
         if verbose {
-            prog.sh
-                .error_text(&format!("{}\n", words.join(" ")))
-                .await?;
+            prog.err_raw(&format!("{}\n", words.join(" "))).await?;
         }
         let name = words.first().cloned().unwrap_or_default();
-        match children::run(ctx, prog.sh, words, Some(Fd::Null), &[]).await? {
+        match prog.run_child(ctx, words, Some(Fd::Null), &[]).await? {
             Child::Refused { status, message } => {
                 prog.err(&format!("{name}: {message}")).await?;
                 return Ok(status);
@@ -238,7 +236,7 @@ pub async fn xargs(ctx: &Ctx<'_>, prog: &mut Prog<'_>, parsed: Parsed) -> Result
             }
             Child::Ran(_) => status = CHILD_FAILED,
         }
-        if prog.sh.bounds.reached() {
+        if prog.bounds_reached() {
             break;
         }
     }
@@ -345,7 +343,7 @@ pub async fn timeout(ctx: &Ctx<'_>, prog: &mut Prog<'_>, parsed: Parsed) -> Resu
     let rest = parsed.operands.as_slice();
     let [duration, command @ ..] = rest else {
         let hint = format!("Try '{} --help' for more information.\n", prog.name);
-        prog.sh.error_text(&hint).await?;
+        prog.err_raw(&hint).await?;
         return Ok(TIMEOUT_FAILED);
     };
     let Some(millis) = interval(duration) else {
@@ -353,13 +351,13 @@ pub async fn timeout(ctx: &Ctx<'_>, prog: &mut Prog<'_>, parsed: Parsed) -> Resu
     };
     if command.is_empty() {
         let hint = format!("Try '{} --help' for more information.\n", prog.name);
-        prog.sh.error_text(&hint).await?;
+        prog.err_raw(&hint).await?;
         return Ok(TIMEOUT_FAILED);
     }
-    let bound = (millis > 0).then(|| prog.sh.bounds.open(millis));
-    let ran = children::run(ctx, prog.sh, command.to_vec(), None, &[]).await;
+    let bound = (millis > 0).then(|| prog.bounds_open(millis));
+    let ran = prog.run_child(ctx, command.to_vec(), None, &[]).await;
     if bound.is_some() {
-        prog.sh.bounds.close();
+        prog.bounds_close();
     }
     let reached = bound.is_some_and(|bound| bound.reached());
     match ran? {
@@ -488,7 +486,7 @@ pub async fn env(ctx: &Ctx<'_>, prog: &mut Prog<'_>, parsed: Parsed) -> Result<i
         if exports.is_empty() {
             return pure::print_exported(prog, &[]).await;
         }
-        let mut shown = prog.sh.exported();
+        let mut shown = prog.exported();
         for (name, value) in &exports {
             shown.retain(|(n, _)| n != name);
             shown.push((name.clone(), value.clone()));
@@ -502,7 +500,10 @@ pub async fn env(ctx: &Ctx<'_>, prog: &mut Prog<'_>, parsed: Parsed) -> Result<i
         return Ok(0);
     }
     let name = command.first().cloned().unwrap_or_default();
-    match children::run(ctx, prog.sh, command.to_vec(), None, &exports).await? {
+    match prog
+        .run_child(ctx, command.to_vec(), None, &exports)
+        .await?
+    {
         Child::Refused { status, message } => {
             prog.err(&format!("{name}: {message}")).await?;
             Ok(status)

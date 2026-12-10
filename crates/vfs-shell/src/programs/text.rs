@@ -699,8 +699,7 @@ pub async fn cut(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     let Some(mode) = mode else {
         prog.err("you must specify a list of bytes, characters, or fields")
             .await?;
-        prog.sh
-            .error_text("Try 'cut --help' for more information.\n")
+        prog.err_raw("Try 'cut --help' for more information.\n")
             .await?;
         return Ok(1);
     };
@@ -708,8 +707,7 @@ pub async fn cut(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
         Ok(ranges) => ranges,
         Err(message) => {
             prog.err(&message).await?;
-            prog.sh
-                .error_text("Try 'cut --help' for more information.\n")
+            prog.err_raw("Try 'cut --help' for more information.\n")
                 .await?;
             return Ok(1);
         }
@@ -1597,8 +1595,7 @@ pub async fn tr(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
             ),
         };
         prog.err(&message).await?;
-        prog.sh
-            .error_text("Try 'tr --help' for more information.\n")
+        prog.err_raw("Try 'tr --help' for more information.\n")
             .await?;
         return Ok(1);
     }
@@ -1613,8 +1610,7 @@ pub async fn tr(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
             );
         }
         prog.err(&message).await?;
-        prog.sh
-            .error_text("Try 'tr --help' for more information.\n")
+        prog.err_raw("Try 'tr --help' for more information.\n")
             .await?;
         return Ok(1);
     }
@@ -1760,7 +1756,7 @@ pub async fn tee(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
     }
     for file in files {
         let absolute = prog.abs(&file);
-        crate::machine::exec::sync_path(prog.sh, &absolute).await?;
+        prog.sync_path(&absolute).await?;
         let reply = prog
             .request(crate::machine::Request::Write {
                 path: absolute,

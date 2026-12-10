@@ -11,7 +11,6 @@
 //! ```
 
 use super::{Prog, describe, getopt, misuse};
-use crate::machine::exec::sync_path;
 use crate::machine::{Entry, EntryKind, Flow, HostError, Reply, Request};
 use crate::specs::CHMOD;
 
@@ -164,7 +163,7 @@ pub async fn chmod(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         };
         return usage(prog, &message).await;
     }
-    let Some(effect) = effect_with_umask(&mode, prog.sh.umask) else {
+    let Some(effect) = effect_with_umask(&mode, prog.umask()) else {
         return usage(prog, &format!("invalid mode: ‘{mode}’")).await;
     };
     let mut status = 0;
@@ -172,7 +171,7 @@ pub async fn chmod(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         let outcome = match effect {
             Effect::Set(executable) => {
                 let path = prog.abs(&operand);
-                sync_path(prog.sh, &path).await?;
+                prog.sync_path(&path).await?;
                 match prog.request(Request::Chmod { path, executable }).await? {
                     Reply::Error(error) => Err(error),
                     _ => Ok(()),
@@ -221,8 +220,7 @@ pub fn effect_with_umask(mode: &str, umask: u32) -> Option<Effect> {
 /// `chmod: message`, then GNU's pointer to `--help`, and status 1.
 async fn usage(prog: &mut Prog<'_>, message: &str) -> Result<i32, Flow> {
     prog.err(message).await?;
-    prog.sh
-        .error_text("Try 'chmod --help' for more information.\n")
+    prog.err_raw("Try 'chmod --help' for more information.\n")
         .await?;
     Ok(1)
 }

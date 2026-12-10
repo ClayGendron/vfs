@@ -128,3 +128,29 @@ fn a_word_bash_takes_only_from_the_same_line_ends_at_the_newline_token() {
         );
     }
 }
+
+#[test]
+fn syntax_parser_accepts_refused_words_and_machine_rejects_them() {
+    let limits = ParseLimits::default();
+    for source in [
+        "exec ls",
+        "if true; then eval echo hi; fi",
+        "echo $(source script.sh)",
+        "f() { trap 'echo x' EXIT; }",
+    ] {
+        assert!(
+            parse(source, &limits).is_ok(),
+            "syntax::parse should not enforce runtime policy on {source:?}"
+        );
+        let err = shell::machine::Machine::new(source, shell::machine::Config::default())
+            .err()
+            .unwrap_or_else(|| panic!("Machine::new must refuse {source:?}"));
+        assert!(
+            matches!(
+                err,
+                shell::machine::StartError::Parse(ParseError::Refused(..))
+            ),
+            "{source:?} gave {err:?}"
+        );
+    }
+}

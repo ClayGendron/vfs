@@ -160,9 +160,9 @@ async fn invalid_iso(prog: &mut Prog<'_>, wanted: &str) -> Result<i32, Flow> {
         .await?;
     let text =
         "Valid arguments are:\n  - ‘hours’\n  - ‘minutes’\n  - ‘date’\n  - ‘seconds’\n  - ‘ns’\n";
-    prog.sh.error_text(text).await?;
+    prog.err_raw(text).await?;
     let hint = format!("Try '{} --help' for more information.\n", prog.name);
-    prog.sh.error_text(&hint).await?;
+    prog.err_raw(&hint).await?;
     Ok(USAGE)
 }
 
@@ -581,11 +581,11 @@ pub async fn sleep(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
 /// Ask the host to wait `millis`, or what the `timeout`s this shell runs under still allow
 /// when that is less; a wait cut short marks each bound it ended at.
 pub async fn wait(prog: &mut Prog<'_>, millis: u64) -> Result<(), Flow> {
-    let asked = prog.sh.bounds.allowed(millis);
+    let asked = prog.bounds_allowed(millis);
     if asked > 0 {
         prog.request(Request::Wait { millis: asked }).await?;
     }
-    prog.sh.bounds.spend(asked, millis);
+    prog.bounds_spend(asked, millis);
     Ok(())
 }
 

@@ -13,7 +13,7 @@
 //! host's slice at each flush, so a long run is bounded by the line's budgets
 //! and its slice, never held in one string.
 
-use crate::machine::{Flow, io};
+use crate::machine::Flow;
 
 use super::{OptKey, Parsed, Prog, describe, usage};
 
@@ -68,7 +68,7 @@ impl Sink {
     async fn flush(&mut self, prog: &mut Prog<'_>) -> Result<(), Flow> {
         prog.out(&self.buffer).await?;
         self.buffer.clear();
-        io::checkpoint(&prog.sh.hub).await?;
+        prog.checkpoint().await?;
         Ok(())
     }
 }
@@ -521,7 +521,7 @@ pub async fn printenv(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> 
 }
 
 pub(super) async fn print_exported(prog: &mut Prog<'_>, names: &[String]) -> Result<i32, Flow> {
-    let exported = prog.sh.exported();
+    let exported = prog.exported();
     let mut out = String::new();
     let mut status = 0;
     if names.is_empty() {

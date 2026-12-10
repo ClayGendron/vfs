@@ -364,9 +364,9 @@ pub struct Stat {
     pub modified: Option<i64>,
 }
 
-/// What a program sees of the shell: its streams and its host.
+/// What a program sees of the shell: its streams, host queries, and scoped shell capabilities.
 pub struct Prog<'s> {
-    pub sh: &'s mut Shell,
+    sh: &'s mut Shell,
     pub name: String,
 }
 
@@ -399,6 +399,108 @@ impl Prog<'_> {
         let text = format!("{}: {}\n", self.name, message);
         self.sh.error_text(&text).await?;
         Ok(())
+    }
+
+    /// Write raw text to standard error without prefixing the program name.
+    pub async fn err_raw(&mut self, text: &str) -> Result<(), Flow> {
+        self.sh.error_text(text).await?;
+        Ok(())
+    }
+
+    /// Tick the execution slice so long pure loops yield fairly.
+    pub async fn checkpoint(&mut self) -> Result<(), Flow> {
+        io::checkpoint(&self.sh.hub).await?;
+        Ok(())
+    }
+
+    /// Check whether `bytes` more fits within the line's memory budget.
+    pub fn fits(&self, bytes: usize) -> Result<(), Flow> {
+        self.sh.hub.borrow().fits(bytes)?;
+        Ok(())
+    }
+
+    /// Exported scalar environment variables, sorted by name.
+    pub fn exported(&self) -> Vec<(String, String)> {
+        self.sh.exported()
+    }
+
+    /// Current file creation mask (`umask`).
+    pub fn umask(&self) -> u32 {
+        self.sh.umask
+    }
+
+    /// Look up the manual of `name` for this shell's configured program table and host overrides.
+    pub fn manual_of(&self, name: &str) -> Option<String> {
+        manuals::manual_of(self.sh, name)
+    }
+
+    /// Flush dirty open writers at or beneath `absolute`.
+    pub async fn sync_path(&mut self, absolute: &str) -> Result<(), Flow> {
+        self.sh.sync_path(absolute).await?;
+        Ok(())
+    }
+
+    /// Stat `absolute` after flushing any dirty open writers at or beneath it.
+    pub async fn stat_raw(&mut self, absolute: &str) -> Result<Reply, Flow> {
+        Ok(self.sh.stat_path(absolute).await?)
+    }
+
+    /// List all entries of directory `absolute` (synced).
+    pub async fn list_all(
+        &mut self,
+        absolute: &str,
+    ) -> Result<Result<Vec<crate::machine::Entry>, HostError>, Flow> {
+        crate::machine::files::list_all(self.sh, absolute).await
+    }
+
+    /// List one page of directory `absolute` (synced).
+    pub async fn list_page(
+        &mut self,
+        absolute: &str,
+        after: Option<String>,
+    ) -> Result<Result<(Vec<crate::machine::Entry>, Option<String>), HostError>, Flow> {
+        crate::machine::files::list_page(self.sh, absolute, after).await
+    }
+
+    /// Read one yes/no answer line from standard input.
+    pub async fn read_answer(&mut self) -> Result<Option<Vec<u8>>, Flow> {
+        crate::machine::read_answer(self.sh, 0).await
+    }
+
+    /// Milliseconds `sleep` may wait under enclosing `timeout` bounds.
+    pub fn bounds_allowed(&self, millis: u64) -> u64 {
+        self.sh.bounds.allowed(millis)
+    }
+
+    /// Record elapsed wait time against enclosing `timeout` bounds.
+    pub fn bounds_spend(&mut self, asked: u64, wanted: u64) {
+        self.sh.bounds.spend(asked, wanted);
+    }
+
+    /// Whether an enclosing `timeout` bound has been reached.
+    pub fn bounds_reached(&self) -> bool {
+        self.sh.bounds.reached()
+    }
+
+    /// Open a nested `timeout` bound.
+    pub fn bounds_open(&mut self, millis: u64) -> std::rc::Rc<crate::machine::bounds::Bound> {
+        self.sh.bounds.open(millis)
+    }
+
+    /// Close the innermost `timeout` bound.
+    pub fn bounds_close(&mut self) {
+        self.sh.bounds.close();
+    }
+
+    /// Run a child command (`xargs`, `timeout`, `env`) in a forked shell.
+    pub async fn run_child(
+        &mut self,
+        ctx: &Ctx<'_>,
+        words: Vec<String>,
+        stdin: Option<Fd>,
+        exports: &[(String, String)],
+    ) -> Result<crate::machine::children::Child, Flow> {
+        crate::machine::children::run(ctx, self.sh, words, stdin, exports).await
     }
 
     /// The absolute path of an operand; an empty operand stays empty, and every request that
@@ -438,29 +540,26 @@ impl Prog<'_> {
     /// Everything the host's stat says of `path`, its modified time included.
     pub async fn stat_entry(&mut self, path: &str) -> Result<Option<Stat>, Flow> {
         let absolute = self.abs(path);
-        sync_path(self.sh, &absolute).await?;
-        Ok(
-            match self.request(Request::Stat { path: absolute }).await? {
-                Reply::Stat {
+        Ok(match self.sh.stat_path(&absolute).await? {
+            Reply::Stat {
+                kind,
+                size,
+                executable,
+                readable,
+                writable,
+                modified,
+            } => Some(Stat {
+                mode: modes::Mode {
                     kind,
-                    size,
                     executable,
                     readable,
                     writable,
-                    modified,
-                } => Some(Stat {
-                    mode: modes::Mode {
-                        kind,
-                        executable,
-                        readable,
-                        writable,
-                    },
-                    size,
-                    modified,
-                }),
-                _ => None,
-            },
-        )
+                },
+                size,
+                modified,
+            }),
+            _ => None,
+        })
     }
 
     /// The next chunk of standard input, or `None` at its end; each chunk ticks the slice.

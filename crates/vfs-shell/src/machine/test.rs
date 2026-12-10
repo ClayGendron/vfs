@@ -5,14 +5,13 @@
 use std::collections::BTreeMap;
 
 use super::EntryKind;
+use super::Reply;
 use super::exec::{Ctx, Flow, absolute, set_value};
 use super::expand::{Mode, compile_pattern, eval_arith, expand_pattern, expand_single};
-use super::io;
 use super::pattern::MatchOptions;
 use super::regex::Regex;
 use super::shell::Shell;
 use super::vars::Value;
-use super::{Reply, Request};
 use crate::syntax::ast::CondExpr;
 
 /// What a file test knows about a path.
@@ -53,9 +52,7 @@ async fn stat(sh: &mut Shell, path: &str) -> Result<FileFacts, Flow> {
         });
     }
     let absolute = absolute(sh, path);
-    super::exec::sync_path(sh, &absolute).await?;
-    let key = sh.key();
-    let reply = io::host_call(&sh.hub, key, Request::Stat { path: absolute }).await?;
+    let reply = sh.stat_path(&absolute).await?;
     // A trailing slash names a directory: a file with one is not there at all.
     let wants_directory = path.len() > 1 && path.ends_with('/');
     Ok(match reply {

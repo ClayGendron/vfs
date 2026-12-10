@@ -2,7 +2,6 @@
 //! or, with `-r`, directory trees walked through the machine's requests.
 
 use super::{ArgKind, LongAction, Misuse, OptKey, Parsed, Prog, ResolvedLong, describe, resolve};
-use crate::machine::files::list_all;
 use crate::machine::regex::{Regex, Spent, bre_to_ere};
 use crate::machine::{EntryKind, Flow, HostError};
 use crate::specs::GREP;
@@ -133,7 +132,7 @@ pub async fn grep(prog: &mut Prog<'_>, parsed: Result<Parsed, Misuse>) -> Result
     if !pattern_given {
         if operands.is_empty() {
             let hint = format!("{SYNOPSIS}Try 'grep --help' for more information.\n");
-            prog.sh.error_text(&hint).await?;
+            prog.err_raw(&hint).await?;
             return Ok(2);
         }
         let first = operands.remove(0);
@@ -318,7 +317,7 @@ async fn walk(
     let mut stack = vec![(root.to_owned(), shown_root.to_owned())];
     while let Some((dir, shown)) = stack.pop() {
         let absolute = prog.abs(&dir);
-        let entries = match list_all(prog.sh, &absolute).await? {
+        let entries = match prog.list_all(&absolute).await? {
             Ok(entries) => entries,
             Err(_) => continue,
         };
@@ -596,7 +595,7 @@ async fn grep_misuse(prog: &mut Prog<'_>, error: Misuse) -> Result<i32, Flow> {
     prog.err(&error.text()).await?;
     if !matches!(error, Misuse::Unserved(_)) {
         let hint = format!("{SYNOPSIS}Try 'grep --help' for more information.\n");
-        prog.sh.error_text(&hint).await?;
+        prog.err_raw(&hint).await?;
     }
     Ok(GREP.status)
 }

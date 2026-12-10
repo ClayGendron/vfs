@@ -129,3 +129,38 @@ fn a_job_that_ends_sends_no_bytes_another_job_holds() {
     assert_eq!(asked.len(), 2, "{asked:#?}");
     assert!(asked[0].contains("data: []"), "{asked:#?}");
 }
+
+#[test]
+fn cd_and_glob_sync_buffered_writes_before_stat() {
+    // Two host round trips let `echo hi > /w/fresh &` pass `openable` (Stat file + Stat parent)
+    // and enter its in-flight `Write`; with `reverse_replies`, an unsynced `Stat` in `cd`
+    // would race ahead of the `Write` and report "No such file or directory".
+    let mut host = MemoryHost::new();
+    host.add_dir("/w");
+    host.reverse_replies = true;
+    let outcome = run_on(
+        &mut host,
+        "echo hi > /w/fresh & test -e /w/a; test -e /w/b; cd /w/fresh; wait",
+    );
+    let stderr = String::from_utf8(outcome.stderr).unwrap();
+    assert!(
+        stderr.contains("Not a directory"),
+        "cd stat missed deferred write: {stderr:?}"
+    );
+
+    // Same for globbing `exists()` via Stat (literal segment after wildcard).
+    let mut host = MemoryHost::new();
+    host.add_dir("/w");
+    host.add_dir("/w/sub");
+    host.reverse_replies = true;
+    let outcome = run_on(
+        &mut host,
+        "shopt -s nullglob; echo hi > /w/sub/fresh & test -e /w/a; test -e /w/b; echo /w/s*/fresh; wait",
+    );
+    assert_eq!(
+        String::from_utf8(outcome.stdout).unwrap(),
+        "/w/sub/fresh\n",
+        "glob stat missed deferred write"
+    );
+    assert_eq!(host.file("/w/sub/fresh"), Some(b"hi\n".as_slice()));
+}
