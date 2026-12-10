@@ -9,9 +9,9 @@ Written on 2026-12-09 against `dev` at `c6a16bb41`, on branch `a-files-history-i
 | 1 | Version history read path: v1 attribution, text diff stats, `versions()`, `read_versions`, `read(path, *, version=N)` | [01-body-start-attribution-and-diff-stats.md](01-body-start-attribution-and-diff-stats.md), [02-versions-listing.md](02-versions-listing.md), [03-prior-version-read.md](03-prior-version-read.md) |
 | 2 | Integrity finish: salvage read `read(verify=False)` + shell `EIO`, non-laundering writes, system repair `accept_body` | [04-salvage-read.md](04-salvage-read.md), [05-non-laundering-writes.md](05-non-laundering-writes.md), [06-accept-body.md](06-accept-body.md) |
 | 3 | Transfer semantics: `move`/`copy(replace=True)`, destination `if_vids`, cross-mount `copy`, and shell `EXDEV`/overwrite | [07-transfer-replace.md](07-transfer-replace.md), [08-transfer-destination-vids.md](08-transfer-destination-vids.md), [09-cross-mount-copy-and-shell-transfers.md](09-cross-mount-copy-and-shell-transfers.md) |
-| 4 | Replay contract and write-safety hardening: `REPLAY` table, `occupant_exists`, multi-mount keyed tests, append hardening, edge finiteness | Written when piece 3 lands |
-| 5 | Ranged-read integrity (`range_verified`) and slice merge/rendering | Written when piece 4 lands |
-| 6 | Sliced trash retention, automatic emptying and selective restore | Written when piece 5 lands |
+| 4 | Replay contract and write-safety hardening: `REPLAY` table, `occupant_exists`, multi-mount keyed tests, append delta history, edit row lock, edge finiteness | [10-replay-table-and-occupant-records.md](10-replay-table-and-occupant-records.md), [11-multi-mount-keyed-replay-and-edge-finiteness.md](11-multi-mount-keyed-replay-and-edge-finiteness.md), [12-append-delta-history-and-edit-row-lock.md](12-append-delta-history-and-edit-row-lock.md) |
+| 5 | Slice merge/rendering, window accounting, and ranged-read integrity (`range_verified`) | [13-slice-merge-rendering-and-window-accounting.md](13-slice-merge-rendering-and-window-accounting.md), [14-ranged-read-integrity-and-range-verified.md](14-ranged-read-integrity-and-range-verified.md) |
+| 6 | Sliced trash retention, automatic emptying in `rebuild()`, selective member restore (`to=`, `parents=True`), and missing-folder hints | [15-sliced-trash-retention-and-automatic-emptying.md](15-sliced-trash-retention-and-automatic-emptying.md), [16-selective-restore-and-missing-folder-hints.md](16-selective-restore-and-missing-folder-hints.md) |
 
 ## Rulings taken on 2026-12-09 for piece 1
 
@@ -33,6 +33,18 @@ Written on 2026-12-09 against `dev` at `c6a16bb41`, on branch `a-files-history-i
 - **Move transfers identity; copy transfers bytes.** Replacing `move` keeps the moved file's `entry_id`, history, edges, and `executable` bit while tombstoning the occupant restorably. Replacing `copy` keeps the destination's `entry_id`, `owner_id`, and `executable` bit while archiving the displaced body through the Piece 1/2 version mint without laundering.
 - **Cross-mount `copy` preserves `+x` on new files; cross-mount `move` stays `EXDEV`.** Plain cross-mount `copy` (`replace=False`) preserves `src.executable=True` when the destination mount supports `chmod`; cross-mount `move` and cross-mount directory `copy` return `vfs.cross_mount`, mapped to `HostError::CrossDevice` (`Invalid cross-device link`) in the shell.
 
+## Rulings taken on 2026-12-09 for pieces 4 and 5
+
+- **Replay table is machine-checked; occupant records are read-gated.** `REPLAY` in `src/vfs/ops.py` pins the replayable shape and error-data keys of every mutating verb; `occupant_exists` omits occupant metadata whenever the caller cannot read the existing row.
+- **Append archives deltas without laundering; single-target edit locks its row.** `write(append=True)` preserves append tails as delta rows (rejecting source flips before joining bodies and verifying tail anchors) while single-target `edit` takes a row lock before mutating.
+- **Ranged reads stay honest about hash verification.** Merging keeps slice bounds atomic, `to_str()` renders `[slice: ...]` markers with `, source hash unverified` when `range_verified=False`, and ranged reads verify the full body hash on small files or report `range_verified=False` when slicing without whole-body verification.
+
+## Rulings taken on 2026-12-09 for piece 6
+
+- **Deleted files keep derived rows until destroyed.** Chunks, postings, and edges remain attached to tombstoned entries until `destroy` (or `rebuild()`'s retention pass) reclaims them, so `grep` and `search` scoped to `/.vfs/trash` remain operational; this contract is documented on `DatabaseStorage`, `destroy`, and `trash.py`.
+- **Trash retention runs in bounded, lease-fenced slices.** `destroy("/.vfs/trash")` and `rebuild()` each reclaim expired tombstoned roots and aged orphan body/version rows in short serialized transactions bounded by the dialect's membership budget; `rebuild()` heartbeats the index lease across slices and reports counts in `Maintenance.retention`.
+- **Selective restore matches Unix/Plan 9 ergonomics without leaking hidden state.** `restore()` accepts deleted members directly as well as `to=` (same mount) and `parents=True`, gating destinations through `WriteGate.targets(..., "create", parents=parents)` to avoid existence oracles while preserving owner-floor in-place restores. Rendered missing-ancestor `not_found` errors carry `Restore <trash_path> first` (adding `, or pass parents=True.` and `Create <path> first (mkdir <path>), or pass parents=True.` only for verbs that accept `parents=True`).
+
 ## One line
 
-Six pieces on one branch, starting with three small specs that make file history complete, attributed, diff-sized and readable.
+Six pieces across sixteen design- and code-reviewed specs on one branch, completing file history, integrity, safe transfers, replay/write hardening, ranged-read integrity, and sliced trash retention and selective restore.
