@@ -4,12 +4,9 @@ Written on 2026-12-10 against `a910d1f5`, the head of `a-files-history-is-comple
 
 ## State
 
-- The pull request was returned to draft on 2026-12-10. Its checks were green at `a910d1f5` (13 of 13).
-- Five reviews read the whole diff `origin/dev...a910d1f5`: one structural, one for code style, three for correctness and security by executed probe scripts. Eight validations then tried to refute every finding.
-- 52 findings were raised. None was refuted. The reviews rated 9 of them High; the validations left 4 High, 19 Medium and 29 Low. `CA-4` and `Q-24` are one defect found twice, so 51 are distinct.
-- 84 probes found nothing wrong. 49 High and Medium findings of the earlier per-spec reviews were run again against `a910d1f5`; all hold except spec 12 High 1, which holds for the first tail only (`CB-1` below).
-- No authorization bypass and no new existence oracle was found through any new verb or parameter. On Postgres no read, write, edit, `mkdir` or search waited behind a 10,000-target `restore` batch.
-- Postgres evidence is from Postgres 16 with pgvector 0.8.1 at the default configuration. Versions 15, 17, 18 and 19 were not run.
+- **Completed on 2026-12-10 (PR #129 follow-up):** All PR-scoped defects (`CA-1`, `CB-2`), all four ruled design changes plus `S-8`/`S-9` ([Spec 17](17-body-version-pointer-and-payload-kind.md), [Spec 18](18-floor-seek-version-reads.md), [Spec 19](19-stored-trash-retention-period.md), [Spec 20](20-named-transfer-preconditions.md)), the append-chain fix (`CB-1`), all small fixes (`CA-2`, `CA-3`, `CA-4`/`Q-24`, `CC-2`, `CB-3`, `CC-3` docstrings), all High and Medium refactors (`Q-1`–`Q-8`, `Q-10`, `Q-11`, `Q-18`, `Q-20`, `Q-21`), and the applicable Low structural and style cleanups (`Q-16`, `Q-17`, `Q-19`, `Q-22`, `Q-25`, `S-10`–`S-13`, honoring the validation rulings on `S-11`, `Q-9`, and `Q-26`) have been built, tested on SQLite and live Postgres 19, and adversarially reviewed under [reviews/](reviews/) (`2026-12-10-spec-17..20-*-review.md`, `2026-12-10-cb1-code-review.md`, `2026-12-10-step-3-small-fixes-code-review.md`, `2026-12-10-step-4-refactors-code-review.md`, `2026-12-10-step-5-low-findings-code-review.md`).
+- **Remaining outside this pull request (separate specs):** `CC-3` purge behavior (ruling 5 — marking the lexical index stale on destroy), `CC-1` (batched restore/topology lock holding for named callers), and the pre-existing `lexical.py:325-329` tuple-`IN` slice.
+- Baseline review snapshot (`a910d1f5`): five reviews read `origin/dev...a910d1f5` and eight validations checked every finding (51 distinct findings; 4 High, 19 Medium, 29 Low; 84 probes found nothing wrong; no authorization bypass and no new existence oracle).
 
 ## Rulings taken on 2026-12-10
 

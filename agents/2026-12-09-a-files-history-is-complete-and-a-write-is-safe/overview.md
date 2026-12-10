@@ -12,6 +12,7 @@ Written on 2026-12-09 against `dev` at `c6a16bb41`, on branch `a-files-history-i
 | 4 | Replay contract and write-safety hardening: `REPLAY` table, `occupant_exists`, multi-mount keyed tests, append delta history, edit row lock, edge finiteness | [10-replay-table-and-occupant-records.md](10-replay-table-and-occupant-records.md), [11-multi-mount-keyed-replay-and-edge-finiteness.md](11-multi-mount-keyed-replay-and-edge-finiteness.md), [12-append-delta-history-and-edit-row-lock.md](12-append-delta-history-and-edit-row-lock.md) |
 | 5 | Slice merge/rendering, window accounting, and ranged-read integrity (`range_verified`) | [13-slice-merge-rendering-and-window-accounting.md](13-slice-merge-rendering-and-window-accounting.md), [14-ranged-read-integrity-and-range-verified.md](14-ranged-read-integrity-and-range-verified.md) |
 | 6 | Sliced trash retention, automatic emptying in `rebuild()`, selective member restore (`to=`, `parents=True`), and missing-folder hints | [15-sliced-trash-retention-and-automatic-emptying.md](15-sliced-trash-retention-and-automatic-emptying.md), [16-selective-restore-and-missing-folder-hints.md](16-selective-restore-and-missing-folder-hints.md) |
+| 7 | 2026-12-10 PR review follow-up: `body_version` + `payload_kind`, floor-seek reads, stored `trash_days`, named `if_dest_vid`/`if_dest_vids`, correctness fixes, and structural/style refactors | [17-body-version-pointer-and-payload-kind.md](17-body-version-pointer-and-payload-kind.md), [18-floor-seek-version-reads.md](18-floor-seek-version-reads.md), [19-stored-trash-retention-period.md](19-stored-trash-retention-period.md), [20-named-transfer-preconditions.md](20-named-transfer-preconditions.md) |
 
 ## Rulings taken on 2026-12-09 for piece 1
 
@@ -47,15 +48,15 @@ Written on 2026-12-09 against `dev` at `c6a16bb41`, on branch `a-files-history-i
 
 ## Rulings taken on 2026-12-10 after the review of the whole pull request
 
-Five reviews of the whole diff and eight validations are under [reviews/](reviews/), named `2026-12-10-pr-129-…`. The work they leave is listed in [work-remaining-after-the-2026-12-10-review.md](work-remaining-after-the-2026-12-10-review.md), with the evidence and the reason for each ruling. None of these rulings is built yet.
+Five reviews of the whole diff and eight validations are under [reviews/](reviews/), named `2026-12-10-pr-129-…`. The disposition of every finding is recorded in [work-remaining-after-the-2026-12-10-review.md](work-remaining-after-the-2026-12-10-review.md), with the evidence and reason for each ruling. All pull-request-scoped rulings, defects, small fixes, and refactors are built, design- and code-reviewed, and landed on this branch.
 
-- **The trash retention period is stored in `vfs_meta`, not in a process.** Every process reads the same value inside each retention slice; the `trash_days` constructor argument sets it at first setup only. `rebuild()` still empties trash automatically.
-- **`read(path, version=N)` answers for every N from 1 to the head.** It returns the newest stored body at or below N. This replaces spec 03 decision 4.
-- **A precondition names its role in the parameter.** `if_vid` / `if_vids` always condition the source; new `if_dest_vid` / `if_dest_vids` always condition the file being replaced, on `move` and `copy`, in the single and batch forms. This replaces spec 08 decision 1 and is made in this pull request.
-- **The entry row names its current body version.** A `body_version` column on `vfs_entries` replaces `body_is_live` on `vfs_versions`.
-- **A destroy marks the index stale.** The next `rebuild()` drops the destroyed file's lexical rows. This is a spec of its own, outside this pull request.
+- **The trash retention period is stored in `vfs_meta`, not in a process** ([19-stored-trash-retention-period.md](19-stored-trash-retention-period.md)). Every process reads the same value inside each retention slice; the `trash_days` constructor argument sets it at first setup only. `rebuild()` still empties trash automatically, and `set_trash_days()` updates the stored value.
+- **`read(path, version=N)` answers for every N from 1 to the head** ([18-floor-seek-version-reads.md](18-floor-seek-version-reads.md)). It returns the newest stored body at or below N. This replaces spec 03 decision 4, and collapses the public and private version-read targets into one floor-seek path (`S-9`).
+- **A precondition names its role in the parameter** ([20-named-transfer-preconditions.md](20-named-transfer-preconditions.md)). `if_vid` / `if_vids` always condition the source; `if_dest_vid` / `if_dest_vids` always condition the file being replaced, on `move` and `copy`, in the single and batch forms. This replaces spec 08 decision 1.
+- **The entry row names its current body version and versions name their payload form** ([17-body-version-pointer-and-payload-kind.md](17-body-version-pointer-and-payload-kind.md)). `body_version` on `vfs_entries` replaces `body_is_live` on `vfs_versions`, and `payload_kind` (`live`, `snapshot`, `diff`, `tail`) replaces inferred payload flags (`S-8`).
+- **A destroy marks the index stale.** The next `rebuild()` drops the destroyed file's lexical rows. This remains a spec of its own, outside this pull request (`CC-3` purge behavior), alongside `CC-1` (batched restore/topology lock holding) and the pre-existing `lexical.py:325-329` tuple-`IN` slice.
 - **Shell `cp -n -f` keeps the destination.** The code and its test stand; spec 09's text is corrected.
 
 ## One line
 
-Six pieces across sixteen design- and code-reviewed specs on one branch, completing file history, integrity, safe transfers, replay/write hardening, ranged-read integrity, and sliced trash retention and selective restore.
+Seven pieces across twenty design- and code-reviewed specs on one branch, completing file history, integrity, safe transfers, replay/write hardening, ranged-read integrity, sliced trash retention and selective restore, and all 2026-12-10 pull-request review follow-up work.
