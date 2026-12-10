@@ -293,28 +293,20 @@ async def run_cli(
     fs: Router,
     line: str,
     authority: Authority,
-    budgets: RouterLines | ShellBudgets | Mapping[str, int],
-    turns: asyncio.Semaphore | None = None,
+    lines: RouterLines,
     *,
     limits: Mapping[str, int] | None = None,
     cwd: str = "/",
     stdin: bytes = b"",
 ) -> Run:
-    """A ``cli`` call: ``line`` under the host's ``budgets``, each that ``limits`` names lowered to its value.
+    """A ``cli`` call: ``line`` under the router's budgets, each that ``limits`` names lowered to its value.
 
     ``limits`` may name a budget of :data:`LOWERABLE` at its host's value or below. Any other name, ``lines``
     included, a value that is no count, a ``limits`` that is no mapping, or a value above the host's fails
-    the call as ``invalid`` with exit status 2, before the line starts or asks anything. ``turns`` is the
-    router's bound on its running lines, as :func:`run_line` takes it.
+    the call as ``invalid`` with exit status 2, before the line starts or asks anything. ``lines`` holds the
+    router's budgets and its bound on its running lines, which :func:`run_line` takes as ``turns``.
     """
-    if isinstance(budgets, RouterLines):
-        typed = budgets.budgets
-        turns = budgets.turns if turns is None else turns
-    elif isinstance(budgets, ShellBudgets):
-        typed = budgets
-    else:
-        typed = ShellBudgets.from_mapping(budgets)
-    lowered, detail = typed.lower(limits)
+    lowered, detail = lines.budgets.lower(limits)
     if lowered is None:
         return refused_line(classified(ErrorKind.invalid, detail=detail or ""))
     return await run_line(
@@ -325,7 +317,7 @@ async def run_cli(
         stdin=stdin,
         limits=lowered.to_limits(),
         fuel=lowered.fuel,
-        turns=turns,
+        turns=lines.turns,
     )
 
 

@@ -120,6 +120,34 @@ def test_plan_grep_pure_sum_type_covers_every_route() -> None:
     assert isinstance(overflow_ctx, served_module.WalkPlan)
 
 
+async def test_a_count_the_verb_cannot_take_beside_a_host_option_is_handed_back_and_walks_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = served_module.plan_grep(["-r", "-m", "0", "--include=*.py", "token", "/d"])
+    assert plan == served_module.HandBackPlan("unserved_count_with_host_option")
+    fs = AsyncVirtualFileSystem()
+    assert (await fs.write(path="/d/a.py", content="token\n", parents=True, authority=SYSTEM)).success
+    assert (await fs.grant("/", "ada", "read_write", authority=SYSTEM)).success
+    calls: list[str] = []
+    for verb in ("grep", "glob", "ls", "read"):
+        monkeypatch.setattr(fs, verb, _counted(getattr(fs, verb), verb, calls))
+    res = await fs.cli("grep -r -m 0 --include='*.py' token /d", authority=ADA)
+    await fs.close()
+    assert res.exit_code == 2
+    assert res.stdout == ""
+    assert calls == []
+
+
+def _counted(real: Any, verb: str, calls: list[str]) -> Any:
+    """``real`` wrapped to record ``verb`` in ``calls`` each time it is called."""
+
+    async def spy(*args: Any, **kwargs: Any) -> Any:
+        calls.append(verb)
+        return await real(*args, **kwargs)
+
+    return spy
+
+
 def test_plan_find_pure_sum_type_covers_every_route() -> None:
     indexed: IndexedFind | WalkPlan | HandBackPlan = served_module.plan_find(["/d", "-iwholename", "*a*"])
     assert isinstance(indexed, served_module.IndexedFind)

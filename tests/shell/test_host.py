@@ -949,9 +949,10 @@ def test_a_step_already_running_refuses_a_second() -> None:
         ({"kind": "cancelled"}, ErrorKind.cancelled),
         ({"kind": "internal", "message": "x"}, ErrorKind.internal),
         ({"kind": "budget", "budget": "memory_bytes", "limit": 1}, ErrorKind.budget_exhausted),
+        (None, ErrorKind.internal),
     ],
 )
-def test_an_ended_line_names_why(ended: dict[str, Any], kind: ErrorKind) -> None:
+def test_an_ended_line_names_why(ended: dict[str, Any] | None, kind: ErrorKind) -> None:
     assert host_module.ended_fact(ended).kind == kind
 
 
