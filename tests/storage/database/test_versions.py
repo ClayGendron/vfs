@@ -606,6 +606,42 @@ async def test_tail_anchor_and_prefix_proof_defensive_branches(tmp_path: FsPath)
         )
         is None
     )
+    assert (
+        versions_module._prove_and_slice_tail(
+            "abc",
+            is_text=True,
+            prev_size=2,
+            prev_hash=hashlib.sha256(b"ab").hexdigest(),
+            chain_steps=[],
+            payloads={},
+            want_bytes=False,
+        )
+        is None
+    )
+    assert (
+        versions_module._prove_and_slice_tail(
+            b"abc",
+            is_text=False,
+            prev_size=2,
+            prev_hash=hashlib.sha256(b"ab").hexdigest(),
+            chain_steps=[(1, 2)],
+            payloads={1: "ab"},
+            want_bytes=True,
+        )
+        is None
+    )
+    assert (
+        versions_module._prove_and_slice_tail(
+            "abc",
+            is_text=True,
+            prev_size=2,
+            prev_hash=hashlib.sha256(b"ab").hexdigest(),
+            chain_steps=[(1, 2)],
+            payloads={1: "way-too-long-corrupt-str"},
+            want_bytes=False,
+        )
+        is None
+    )
     # Split inside 3-byte UTF-8 character '漢' (b'\xe6\xbc\xa2'): prefix is first byte b'\xe6'.
     raw_cjk = "漢".encode()
     bad_split = versions_module._prove_and_slice_tail(
@@ -615,7 +651,7 @@ async def test_tail_anchor_and_prefix_proof_defensive_branches(tmp_path: FsPath)
         prev_hash=hashlib.sha256(raw_cjk[:1]).hexdigest(),
         chain_steps=[(1, 1)],
         payloads={1: raw_cjk[:1]},
-        want_bytes=False,
+        want_bytes=True,
     )
     assert bad_split is None
     # Postgres-style text tail (want_bytes=False) returns str.
@@ -630,7 +666,7 @@ async def test_tail_anchor_and_prefix_proof_defensive_branches(tmp_path: FsPath)
     )
     assert ok_pg == ("world", None)
 
-    # Offloaded prefix proof when live body >= MEASURE_OFFLOAD_BYTES.
+    # Offloaded prefix proof when live body >= MEASURE_OFFLOAD_BYTES, plus SQLite TEXT/INTEGER affinity corruption.
     storage = DatabaseStorage(url=_url(tmp_path))
     await storage.first_touch()
     big = Path("/big.txt")
@@ -640,6 +676,21 @@ async def test_tail_anchor_and_prefix_proof_defensive_branches(tmp_path: FsPath)
     rows = await _version_rows(storage, "/big.txt")
     assert rows[1]["payload_kind"] == "tail" and rows[1]["content"] == "y" * 10
     assert (await storage.read(path=big, version=2)).one().content == "x" * 100_000 + "y" * 10
+
+    # Corrupted SQLite TEXT / INTEGER stored inside vfs_versions.data must fall back to snapshot, never crash.
+    for path_str, raw_sql_val in (("/aff_str.bin", "'BASE-'"), ("/aff_int.bin", "12345")):
+        p = Path(path_str)
+        assert (await storage.write(entries=[Entry(path=p, data=b"BASE-")], authority=ALICE)).success
+        assert (await storage.write(entries=[Entry(path=p, data=b"T2-")], append=True, authority=BOB)).success
+        async with writer_engine(storage._host.engine).begin() as conn:
+            await conn.exec_driver_sql(
+                f"UPDATE vfs_versions SET data = {raw_sql_val} WHERE version_number = 1 "
+                f"AND entry_id = (SELECT entry_id FROM vfs_entries WHERE path = '{path_str}')"
+            )
+        assert (await storage.write(entries=[Entry(path=p, data=b"T3-")], append=True, authority=BOB)).success
+        aff_rows = {r["version_number"]: r for r in await _version_rows(storage, path_str)}
+        assert aff_rows[2]["payload_kind"] == "snapshot"
+        assert (await storage.read(path=p, version=2)).one().data == b"BASE-T2-"
     await storage.close()
 
 

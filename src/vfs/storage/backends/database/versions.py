@@ -685,7 +685,7 @@ async def _recent_archived_meta(
         )
         .where(v.c.entry_id == entry_id, v.c.payload_kind != "live", v.c.version_number < live_num)
         .order_by(v.c.version_number.desc())
-        .limit(SNAPSHOT_INTERVAL)
+        .limit(SNAPSHOT_INTERVAL - 1)
     )
     return list((await session.execute(stmt)).mappings())
 
@@ -703,7 +703,7 @@ def _tail_anchor(
     payload_flag = "has_data" if old_source == "bytes" else "has_content"
     steps_desc: list[tuple[int, int]] = []
     upper_size = live_size
-    for tails_above, row in enumerate(recent):
+    for row in recent[: SNAPSHOT_INTERVAL - 1]:
         row_size = int(row["size_bytes"])
         if (
             row["source"] != old_source
@@ -717,8 +717,6 @@ def _tail_anchor(
         steps_desc.append((int(row["version_number"]), row_size))
         kind = row["payload_kind"]
         if kind == "snapshot":
-            if tails_above >= SNAPSHOT_INTERVAL - 1:
-                return None
             steps_desc.reverse()
             return (prev_size, str(prev["content_hash"]), steps_desc)
         if kind != "tail":
@@ -734,13 +732,13 @@ async def _fetch_chain_payloads(
     anchor_vnum: int,
     prev_vnum: int,
     source: Source,
-) -> dict[int, str | bytes]:
+) -> dict[int, object]:
     """Fetch stored payloads for archived rows in ``[anchor_vnum, prev_vnum]``."""
     v = tables.versions
     body_col = (
         v.c.data
         if source == "bytes"
-        else (sql_cast(v.c.content, LargeBinary).label("content") if profile.content_bytes else v.c.content)
+        else (sql_cast(v.c.content, LargeBinary) if profile.content_bytes else v.c.content)
     )
     stmt = (
         select(v.c.version_number, body_col.label("body"))
@@ -762,24 +760,31 @@ def _prove_and_slice_tail(
     prev_size: int,
     prev_hash: str,
     chain_steps: Sequence[tuple[int, int]],
-    payloads: Mapping[int, str | bytes],
+    payloads: Mapping[int, object],
     want_bytes: bool,
 ) -> tuple[str | bytes | None, bytes | None] | None:
     """Prove every row in *chain_steps* matches *raw_body*'s prefix and return the stored tail slice."""
     occ_bytes = raw_body.encode() if isinstance(raw_body, str) else raw_body
-    if prev_size > len(occ_bytes):
+    if not chain_steps or prev_size > len(occ_bytes):
         return None
+    expect_bytes = not is_text or want_bytes
     mv = memoryview(occ_bytes)
     offset = 0
     for vnum, end_size in chain_steps:
         piece = payloads.get(vnum)
-        if piece is None:
-            return None
-        piece_bytes = piece.encode() if isinstance(piece, str) else piece
-        if len(piece_bytes) != end_size - offset or mv[offset:end_size] != piece_bytes:
+        expected_len = end_size - offset
+        if expect_bytes:
+            if not isinstance(piece, bytes):
+                return None
+            piece_bytes = piece
+        else:
+            if not isinstance(piece, str) or len(piece) > expected_len or 4 * len(piece) < expected_len:
+                return None
+            piece_bytes = piece.encode()
+        if len(piece_bytes) != expected_len or mv[offset:end_size] != piece_bytes:
             return None
         offset = end_size
-    if hashlib.sha256(mv[:prev_size]).hexdigest() != prev_hash:
+    if offset != prev_size or hashlib.sha256(mv[:prev_size]).hexdigest() != prev_hash:
         return None
     tail_bytes = occ_bytes[prev_size:]
     if not is_text:
