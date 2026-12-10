@@ -329,8 +329,13 @@ async def edit_rows(
     of one file serialize; a multi-target edit takes no lock first.
     """
     if len(targets) == 1:
+        await seam("write:before-snapshot")
         await _lock_live_path(session, tables.entry, targets[0], profile)
-    live = await _fetch_committed(session, tables, profile, membership_budget, set(targets), with_content=True)
+        live = await _fetch_committed(
+            session, tables, profile, membership_budget, set(targets), with_content=True, before_snapshot=False
+        )
+    else:
+        live = await _fetch_committed(session, tables, profile, membership_budget, set(targets), with_content=True)
     admit_targets(session, "edit", live, targets)
     missing = await miss_errors(session, tables.entry, targets, live, profile, membership_budget)
     plan = WritePlan(
@@ -481,12 +486,14 @@ async def _fetch_committed(
     *,
     with_content: bool = False,
     with_data: bool = False,
+    before_snapshot: bool = True,
 ) -> dict[str, RowMapping]:
     """One bounded fetch of the live rows seeds the plan: targets, ancestors, the root.
 
     *with_content* joins each row's text, and *with_data* its bytes body beside the text.
     """
-    await seam("write:before-snapshot")
+    if before_snapshot:
+        await seam("write:before-snapshot")
     entry = tables.entry
     columns: list[ColumnElement[Any]] = [
         entry.c.entry_id,

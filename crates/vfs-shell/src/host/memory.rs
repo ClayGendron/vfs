@@ -673,6 +673,7 @@ mod tests {
         host.add_dir("/d1");
         host.add_file("/d1/f.txt", b"one");
         host.add_dir("/d2");
+        host.add_dir("/d2/f.txt");
 
         let copy_file = host.answer(&Request::Copy {
             from: "/a.txt".into(),
@@ -682,13 +683,15 @@ mod tests {
         });
         assert_eq!(copy_file, Reply::Error(HostError::Exists));
 
-        let copy_dir = host.answer(&Request::Copy {
+        let copy_dir_clash = host.answer(&Request::Copy {
             from: "/d1".into(),
             to: "/d2".into(),
             recursive: true,
             replace: false,
         });
-        assert_eq!(copy_dir, Reply::Error(HostError::Exists));
+        assert_eq!(copy_dir_clash, Reply::Error(HostError::Exists));
+        assert!(host.exists("/d2/f.txt"));
+        assert_eq!(host.file("/d2/f.txt"), None);
 
         let move_file = host.answer(&Request::Move {
             from: "/a.txt".into(),

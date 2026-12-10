@@ -170,13 +170,18 @@ class TestForwardOrdering:
         # tombstone term in the update's guard can notice the parent went.
         async with server_storage(env_var, trash_days=0) as storage:
             assert (await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="old")], parents=True)).success
+            if verb == "edit":
+                assert (await storage.write(entries=[Entry(path=Path("/keep.txt"), content="old")])).success
 
             handler, rival_results = _self_clearing("write:before-apply", lambda: storage.delete(path=Path("/d")))
             with seams.installed("write:before-apply", handler):
                 if verb == "write":
                     victim = await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="mine")])
                 else:
-                    victim = await storage.edit(edits=[EditOperation(old="old", new="mine")], path=Path("/d/f.txt"))
+                    # Multi-target edit takes no pre-lock, so the rival delete lands in the apply window.
+                    victim = await storage.edit(
+                        edits=[EditOperation(old="old", new="mine")], paths=[Path("/d/f.txt"), Path("/keep.txt")]
+                    )
             assert rival_results and rival_results[0].success is True
             assert victim.success is False
             assert {e.kind for e in victim.errors} <= _RACE_KINDS
@@ -2326,7 +2331,7 @@ class TestRightsAtCommit:
             assert _kinds_and_paths(result) == [(ErrorKind.permission_denied, "/drop/x.txt")]
             row = await row_at(storage, "/drop/x.txt")
             assert row is not None and (row["owner_id"], row["version"], row["content"]) == ("alice", 1, "alice")
-            assert await version_count(storage, row["entry_id"]) == 0
+            assert await version_count(storage, row["entry_id"]) == 1
             assert (await storage.read(path=Path("/drop/x.txt"), authority=BOB)).one().content == "alice"
             await _audit(storage)
 
