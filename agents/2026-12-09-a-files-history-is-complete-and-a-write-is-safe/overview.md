@@ -45,6 +45,17 @@ Written on 2026-12-09 against `dev` at `c6a16bb41`, on branch `a-files-history-i
 - **Trash retention runs in bounded, lease-fenced slices.** `destroy("/.vfs/trash")` and `rebuild()` each reclaim expired tombstoned roots and aged orphan body/version rows in short serialized transactions bounded by the dialect's membership budget; `rebuild()` heartbeats the index lease across slices and reports counts in `Maintenance.retention`.
 - **Selective restore matches Unix/Plan 9 ergonomics without leaking hidden state.** `restore()` accepts deleted members directly as well as `to=` (same mount) and `parents=True`, gating destinations through `WriteGate.targets(..., "create", parents=parents)` to avoid existence oracles while preserving owner-floor in-place restores. Rendered missing-ancestor `not_found` errors carry `Restore <trash_path> first` (adding `, or pass parents=True.` and `Create <path> first (mkdir <path>), or pass parents=True.` only for verbs that accept `parents=True`).
 
+## Rulings taken on 2026-12-10 after the review of the whole pull request
+
+Five reviews of the whole diff and eight validations are under [reviews/](reviews/), named `2026-12-10-pr-129-…`. The work they leave is listed in [work-remaining-after-the-2026-12-10-review.md](work-remaining-after-the-2026-12-10-review.md), with the evidence and the reason for each ruling. None of these rulings is built yet.
+
+- **The trash retention period is stored in `vfs_meta`, not in a process.** Every process reads the same value inside each retention slice; the `trash_days` constructor argument sets it at first setup only. `rebuild()` still empties trash automatically.
+- **`read(path, version=N)` answers for every N from 1 to the head.** It returns the newest stored body at or below N. This replaces spec 03 decision 4.
+- **A precondition names its role in the parameter.** `if_vid` / `if_vids` always condition the source; new `if_dest_vid` / `if_dest_vids` always condition the file being replaced, on `move` and `copy`, in the single and batch forms. This replaces spec 08 decision 1 and is made in this pull request.
+- **The entry row names its current body version.** A `body_version` column on `vfs_entries` replaces `body_is_live` on `vfs_versions`.
+- **A destroy marks the index stale.** The next `rebuild()` drops the destroyed file's lexical rows. This is a spec of its own, outside this pull request.
+- **Shell `cp -n -f` keeps the destination.** The code and its test stand; spec 09's text is corrected.
+
 ## One line
 
 Six pieces across sixteen design- and code-reviewed specs on one branch, completing file history, integrity, safe transfers, replay/write hardening, ranged-read integrity, and sliced trash retention and selective restore.
