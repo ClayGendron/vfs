@@ -89,8 +89,7 @@ from vfs.storage.backends.database.likes import folded_terms, glob_like
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.pathterms import ChannelTerms, compile_channel
 from vfs.storage.backends.database.rights import RIGHTS_FIELDS
-from vfs.storage.backends.database.slices import SQL_INT_MAX, content_slice, data_slice
-from vfs.storage.slicing import text_window
+from vfs.storage.backends.database.slices import cut_projection_columns
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -1011,7 +1010,7 @@ def _entry_projection(
     A *cut* selects each body's window under its form instead, its row's source, and the body row's key.
     """
     if cut is not None and cut[1] is not None and fetched & BODY_FIELDS:
-        return _cut_projection(tables, fetched, cut[0], cut[1], with_entry_id=with_entry_id)
+        return _cut_projection(tables, fetched, cut[0], cut[1], with_entry_id=with_entry_id, checked=checked)
     entry = tables.entry
     columns: list[ColumnElement[Any]] = list(entry_columns(entry, fetched))
     if with_entry_id:
@@ -1030,18 +1029,28 @@ def _entry_projection(
 
 
 def _cut_projection(
-    tables: VFSTables, fetched: frozenset[str], span: ByteRange, form: BodySlice, *, with_entry_id: bool
+    tables: VFSTables,
+    fetched: frozenset[str],
+    span: ByteRange,
+    form: BodySlice,
+    *,
+    with_entry_id: bool,
+    checked: DialectProfile | None = None,
 ) -> tuple[list[ColumnElement[Any]], FromClause | None]:
-    """The select list of a ranged read: the text window or the raw slice, and the key that says a body row exists."""
+    """The select list of a ranged read: the text window or raw slice, body-row key, and optional completeness probe."""
     entry, bodies = tables.entry, fetched & BODY_FIELDS
     columns: list[ColumnElement[Any]] = list(entry_columns(entry, fetched))
     columns = [entry.c.entry_id, *columns] if with_entry_id else columns
     columns.extend(entry.c[field] for field in ("content_hash", "source") if field not in fetched)
-    if "content" in bodies:
-        window = text_window(*span, SQL_INT_MAX)
-        text = content_slice(tables.content.c.content, offset=window.offset, length=window.length, form=form)
-        columns += [text.label("content"), tables.content.c.entry_id.label(BODY_PRESENT)]
-    else:
-        raw = data_slice(tables.blobs.c.data, offset=span.offset, length=span.length, form=form)
-        columns += [raw.label("data"), tables.blobs.c.entry_id.label(BODY_PRESENT)]
-    return columns, tables.bodies_joined(content="content" in bodies, data="data" in bodies)
+    is_text = "content" in bodies
+    columns.extend(
+        cut_projection_columns(
+            tables,
+            is_text=is_text,
+            span=span,
+            form=form,
+            stored_length=checked.stored_length if checked is not None else None,
+            body_present_label=BODY_PRESENT,
+        )
+    )
+    return columns, tables.bodies_joined(content=is_text, data=not is_text)

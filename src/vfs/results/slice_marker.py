@@ -26,6 +26,8 @@ def slice_marker(row: EntryRow) -> str | None:
         parts = f"{parts}; end"
     elif row.range_length > 0:
         parts = f"{parts}; next offset={end}"
+    if row.range_verified is False:
+        parts = f"{parts}, source hash unverified"
     return f"[slice: {parts}]"
 
 

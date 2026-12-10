@@ -503,7 +503,12 @@ class EntryRow(Row):
     ``version`` is, shares its mask, is stored nowhere, and is compared and
     never taken apart. ``range_start`` and ``range_length`` are the byte
     interval a ranged read served, in bytes of the served body's UTF-8 or
-    raw form, and are never persisted. ``executable`` mirrors the entry's
+    raw form, and are never persisted. ``range_verified`` sits beside them:
+    ``True`` when a whole-source hash comparison matched for the version
+    supplying the slice, ``False`` when no whole-source hash match backs
+    the slice (a proper partial engine slice, a bytes rendering, a storage
+    without ``read_check``, or a salvaged fault), and absent when unsliced
+    or when no body was delivered. ``executable`` mirrors the entry's
     executable bit; a directory's row, like its ``size_bytes``, carries
     none. ``can_read`` and ``can_write`` are the one fact on a row that
     depends on who asked: whether a ``read`` and an overwrite of a file by
@@ -552,6 +557,7 @@ class EntryRow(Row):
 
     range_start: int | None = None
     range_length: int | None = None
+    range_verified: bool | None = None
 
     # --- What the caller may do with it ----------------------------------------
 
@@ -603,10 +609,10 @@ class EntryRow(Row):
 
         When either operand is sliced (carries a range bound in its mask),
         the first sliced operand's body and range fields
-        (``content``, ``data``, ``range_start``, ``range_length``) are kept
-        together as one atomic group — both their values and their mask
-        membership come from that operand alone — so a whole body and a
-        slice's bounds never mix on one row.
+        (``content``, ``data``, ``range_start``, ``range_length``,
+        ``range_verified``) are kept together as one atomic group — both
+        their values and their mask membership come from that operand alone —
+        so a whole body and a slice's bounds never mix on one row.
 
         ``version`` is the row's snapshot coordinate, not fillable state:
         when both sides carry differing versions the merged row stamps
@@ -655,18 +661,22 @@ class EntryRow(Row):
         """A copy with no bytes and no mask naming ``data``; this row when it has neither.
 
         Dropping ``data`` from a sliced row that carries no ``content`` also
-        clears its range bounds so a bodiless ghost slice never remains.
+        clears its range fields so a bodiless ghost slice never remains.
         """
         if self.data is None and "data" not in self.populated:
             return self
         updates: dict[str, Any] = {"data": None, "populated": self.populated - {"data"}}
         if self.content is None and (
-            self.populated & _RANGE_BOUND_FIELDS or self.range_start is not None or self.range_length is not None
+            self.populated & _RANGE_META_FIELDS
+            or self.range_start is not None
+            or self.range_length is not None
+            or self.range_verified is not None
         ):
             updates |= {
                 "range_start": None,
                 "range_length": None,
-                "populated": self.populated - {"data"} - _RANGE_BOUND_FIELDS,
+                "range_verified": None,
+                "populated": self.populated - {"data"} - _RANGE_META_FIELDS,
             }
         return self.model_copy(update=updates)
 
@@ -819,12 +829,13 @@ CALLER_FIELDS: Final[frozenset[str]] = frozenset({"can_read", "can_write"})
 """What the caller may do with a row: stored nowhere, filled by ``stat`` and ``ls`` when a projection names them."""
 
 _RANGE_BOUND_FIELDS: Final[frozenset[str]] = frozenset({"range_start", "range_length"})
-_SLICE_BODY_FIELDS: Final[frozenset[str]] = frozenset({"content", "data"}) | _RANGE_BOUND_FIELDS
+_RANGE_META_FIELDS: Final[frozenset[str]] = _RANGE_BOUND_FIELDS | {"range_verified"}
+_SLICE_BODY_FIELDS: Final[frozenset[str]] = frozenset({"content", "data"}) | _RANGE_META_FIELDS
 
 # Mirror/query partition of an entry row's fields. The drift test pins every
 # mirror to its owning model's field type; query fields exist on no model.
 ENTRY_ROW_QUERY_FIELDS: Final[frozenset[str]] = frozenset(
-    {"vid", "range_start", "range_length", "populated"} | CALLER_FIELDS
+    {"vid", "range_start", "range_length", "range_verified", "populated"} | CALLER_FIELDS
 )
 ENTRY_ROW_MIRROR_FIELDS: Final[frozenset[str]] = frozenset(EntryRow.model_fields) - ENTRY_ROW_QUERY_FIELDS
 

@@ -39,17 +39,24 @@ read only its chunks, at the price of uncompressed text.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final, NamedTuple, assert_never
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, assert_never
 
-from sqlalchemy import Integer, LargeBinary, bindparam, cast, func, literal_column
+from sqlalchemy import Integer, LargeBinary, bindparam, cast, false, func, literal_column, true
+
+from vfs.storage.slicing import text_window
 
 if TYPE_CHECKING:
     from sqlalchemy import ColumnElement
 
+    from vfs.models.rows import VFSTables
+    from vfs.ops import ByteRange
     from vfs.storage.backends.database.dialects import BodySlice
 
 SQL_INT_MAX: Final = 2**31 - 1
 """The widest value Postgres's ``substr`` arguments hold: a 32-bit ``integer``."""
+
+SOURCE_ENDS: Final = "source_ends_in_window"
+"""The label of the SQL probe stating whether the stored body has no bytes past the fetched raw window."""
 
 
 class _Window(NamedTuple):
@@ -108,6 +115,64 @@ def content_slice(content: ColumnElement[str], *, offset: int, length: int, form
         case _:
             assert_never(form)
     return func.substr(encoded, _bound(window.start), _bound(window.count), type_=LargeBinary)
+
+
+def source_ends_in_window(
+    column: ColumnElement[Any],
+    *,
+    start: int,
+    end: int,
+    is_text: bool,
+    form: BodySlice,
+    stored_length: str,
+) -> ColumnElement[bool]:
+    """Whether the stored body ends at or before *end* when the raw fetched window is ``[start, end)``.
+
+    Starts past byte 0 cannot hold the whole body and emit a bind-free
+    ``false()``; windows reaching ``SQL_INT_MAX`` emit ``true()`` without
+    overflowing 32-bit ``substr``; everything else probes one byte at *end*.
+    """
+    if start > 0:
+        return false()
+    if end >= SQL_INT_MAX:
+        return true()
+    probe = (
+        content_slice(column, offset=end, length=1, form=form)
+        if is_text
+        else data_slice(column, offset=end, length=1, form=form)
+    )
+    length_expr = getattr(func, stored_length)(probe)
+    return func.coalesce(length_expr, literal_column("0")) == literal_column("0")
+
+
+def cut_projection_columns(
+    tables: VFSTables,
+    *,
+    is_text: bool,
+    span: ByteRange,
+    form: BodySlice,
+    stored_length: str | None,
+    body_present_label: str,
+) -> list[ColumnElement[Any]]:
+    """Body slice, presence key, and optional completeness probe for a native ranged read."""
+    if is_text:
+        window = text_window(*span, SQL_INT_MAX)
+        col: ColumnElement[Any] = tables.content.c.content
+        start, end = window.offset, min(window.offset + window.length, SQL_INT_MAX)
+        sliced = content_slice(col, offset=window.offset, length=window.length, form=form).label("content")
+        present = tables.content.c.entry_id.label(body_present_label)
+    else:
+        col = tables.blobs.c.data
+        start, end = span.offset, min(span.offset + span.length, SQL_INT_MAX)
+        sliced = data_slice(col, offset=span.offset, length=span.length, form=form).label("data")
+        present = tables.blobs.c.entry_id.label(body_present_label)
+    columns: list[ColumnElement[Any]] = [sliced, present]
+    if stored_length is not None:
+        probe = source_ends_in_window(
+            col, start=start, end=end, is_text=is_text, form=form, stored_length=stored_length
+        )
+        columns.append(probe.label(SOURCE_ENDS))
+    return columns
 
 
 # ---------------------------------------------------------------------------

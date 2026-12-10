@@ -2617,3 +2617,102 @@ async def test_mixed_mount_ranged_read_accounts_window_bytes_on_both_mounts(
     # Native mount moved [0, 9) = 9 window bytes; derived mount moved its whole 16-byte body before cutting.
     assert sorted(len(w) for w in recorded_windows) == [9, 16]
     await root.close()
+
+
+async def test_ranged_verification_follows_the_mount_that_supplied_the_bytes() -> None:
+    """Native, checked/unchecked derived, unchecked engine-range, and generic floor set range_verified."""
+
+    class _CheckedDerived(RecorderStorage):
+        def __init__(self, row: EntryRow, errors: list[ResultError] | None = None) -> None:
+            super().__init__()
+            self._row = row
+            self._errors = errors or []
+
+        def traits(self) -> dict[str, Any]:
+            return {"read_check": True}
+
+        async def read(self, **kwargs: Any) -> Rows[EntryRow]:
+            self.calls.append(("read", kwargs))
+            return Rows[EntryRow](ops=("read",), rows=[self._row], errors=list(self._errors))
+
+    class _UncheckedEngineRange(RecorderStorage):
+        def __init__(self, row: EntryRow) -> None:
+            super().__init__()
+            self._row = row
+
+        def traits(self) -> dict[str, Any]:
+            return {"read_range": "engine"}
+
+        async def read(self, **kwargs: Any) -> Rows[EntryRow]:
+            self.calls.append(("read", kwargs))
+            return Rows[EntryRow](ops=("read",), rows=[self._row])
+
+    root = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    # 1. Native mount (InMemoryStorage): complete range -> True, proper partial -> False.
+    assert (await root.write(path="/native.txt", content="0123456789abcdef")).success
+    full_nat = (await root.read("/native.txt", range=(0, 20))).one()
+    part_nat = (await root.read("/native.txt", range=(0, 4))).one()
+    assert full_nat.range_verified is True
+    assert part_nat.range_verified is False
+
+    # 2. Checked derived mount (declares read_check, no read_range):
+    #    - healthy source text with narrow projection privately fetches source, stamps True, strips source back off.
+    ok_derived = _CheckedDerived(EntryRow(path=Path("/ok.txt"), content="0123456789", source="text"))
+    await root.add_mount(ok_derived, "/cd_ok")
+    res_ok = await root.read("/cd_ok/ok.txt", columns=frozenset({"content"}), range=(0, 4))
+    assert res_ok.success and len(ok_derived.calls) == 1
+    assert "source" in ok_derived.calls[0][1]["columns"]
+    row_ok = res_ok.one()
+    assert (row_ok.content, row_ok.range_verified) == ("0123", True)
+    assert "source" not in row_ok.populated and row_ok.source is None
+
+    #    - salvaged integrity warning -> range_verified=False.
+    warn_err = ResultError(
+        kind=ErrorKind.integrity,
+        message="mismatch",
+        severity=Severity.warning,
+        path=Path("/bad.txt"),
+        retryable=False,
+    )
+    salv_derived = _CheckedDerived(EntryRow(path=Path("/bad.txt"), content="0123456789", source="text"), [warn_err])
+    await root.add_mount(salv_derived, "/cd_salv")
+    res_salv = await root.read("/cd_salv/bad.txt", range=(0, 4), verify=False)
+    assert res_salv.success and res_salv.one().range_verified is False
+
+    #    - bytes rendering on checked derived -> range_verified=False; pending rendering strips private source.
+    rend_derived = _CheckedDerived(EntryRow(path=Path("/r.pdf"), content="Page 1", source="bytes"))
+    await root.add_mount(rend_derived, "/cd_rend")
+    res_rend = await root.read("/cd_rend/r.pdf", columns=frozenset({"content"}), range=(0, 4))
+    assert res_rend.one().range_verified is False and "source" not in res_rend.one().populated
+
+    pend_derived = _CheckedDerived(
+        EntryRow.model_validate(
+            {
+                "path": "/p.pdf",
+                "content": None,
+                "source": "bytes",
+                "populated": frozenset({"path", "content", "source"}),
+            }
+        )
+    )
+    await root.add_mount(pend_derived, "/cd_pend")
+    res_pend = await root.read("/cd_pend/p.pdf", columns=frozenset({"content"}), range=(0, 4))
+    assert "source" not in res_pend.one().populated and "range_verified" not in res_pend.one().populated
+
+    # 3. Unchecked derived mount -> range_verified=False.
+    canned = CannedStorage(
+        answers={"read": Rows[EntryRow](ops=("read",), rows=[EntryRow(path=Path("/u.txt"), content="0123456789")])}
+    )
+    await root.add_mount(canned, "/unchecked")
+    res_unc = await root.read("/unchecked/u.txt", range=(0, 4))
+    assert res_unc.one().range_verified is False
+
+    # 4. Unchecked engine-range mount attempting to claim range_verified=True is forced to False.
+    spoof = _UncheckedEngineRange(
+        EntryRow(path=Path("/e.txt"), content="0123", range_start=0, range_length=4, range_verified=True)
+    )
+    await root.add_mount(spoof, "/eng_unc")
+    res_spoof = await root.read("/eng_unc/e.txt", range=(0, 4))
+    assert res_spoof.one().range_verified is False
+
+    await root.close()

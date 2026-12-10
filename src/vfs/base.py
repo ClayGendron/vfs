@@ -873,10 +873,17 @@ class AsyncVirtualFileSystem(Kernel):
         mounts without ``read_check``, bodies are served unchecked regardless of ``verify``.
 
         ``range=(offset, length)`` reads bytes ``[offset, offset + length)`` with ``columns`` naming one of ``content``
-        or ``data``, stamping ``range_start`` and ``range_length``; text edges snap out to UTF-8 boundaries. An engine
-        cut moves only the slice unchecked; any other storage reads whole, checks, then cuts. ``version`` reads one
-        file at an earlier body-start version (or live head) with neither ``paths`` nor ``range``. Returns
-        :class:`Rows`; missing or hidden paths answer ``not_found``, directories answer ``wrong_kind``.
+        or ``data``, stamping ``range_start``, ``range_length``, and ``range_verified`` (``True`` when a whole-source
+        hash matched for that version, ``False`` when unverified, absent when no body was delivered); text edges snap
+        out to UTF-8 boundaries. An engine cut reports ``missing``/``unhashed`` on any range, hashes complete windows,
+        and serves a proper partial slice (e.g. a 4-byte prefix of a larger file) without hashing the whole file
+        (``range_verified=False``, rendered with ``source hash unverified`` in the slice marker, distinct from a
+        salvage ``integrity`` warning); a derived checked fallback reads whole first, so it can refuse the same prefix.
+        Under ``verify=False``, an undecodable partial UTF-8 source fetches its full body to slice U+FFFD replacement
+        text in replacement UTF-8 coordinates. Verifying a caller-assembled object requires pieces from one version
+        hashed whole in order; a bytes rendering has no source digest of its own. ``version`` reads one file at an
+        earlier body-start version (or live head) with neither ``paths`` nor ``range``. Returns :class:`Rows`; missing
+        or hidden paths answer ``not_found``, directories answer ``wrong_kind``.
         """
         asked: dict[str, Any] = {"columns": columns, "authority": authority, "range": range}
         if (

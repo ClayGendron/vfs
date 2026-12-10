@@ -20,6 +20,7 @@ from tests.support.statements import recorded
 from vfs import offload as offload_module
 from vfs.authority import Authority, Principal
 from vfs.models import Entry
+from vfs.ops import ByteRange
 from vfs.paths import TRASH_ROOT, Path
 from vfs.results import ErrorKind, Severity
 from vfs.storage import ResolvedPair
@@ -1105,6 +1106,182 @@ class IntegrityContract:
             assert res3.success is True and res3.one().status == "updated"
             hist = await storage.versions(path=Path("/raw_dst.txt"))
             assert hist.success is True and (hist.rows[0].lines_added, hist.rows[0].lines_removed) == (None, None)
+
+    # -- ranged integrity ----------------------------------------------------
+
+    async def test_ranged_source_faults_match_the_whole_read(
+        self, storage: DatabaseStorage, counts: dict[str, int]
+    ) -> None:
+        """Missing, unhashed, and complete-window mismatches match whole-read integrity at any range."""
+        await _seeded(storage, "/ok.txt", "healthy body")
+        await _seeded(storage, "/miss.txt", "gone")
+        await plant_delete(storage, "/miss.txt", "content")
+        await _seeded(storage, "/unh.txt", "no hash at all here")
+        await plant_null_hash(storage, "/unh.txt")
+        await _seeded(storage, "/both.txt", "gone and unhashed")
+        await plant_delete(storage, "/both.txt", "content")
+        await plant_null_hash(storage, "/both.txt")
+        await _seeded(storage, "/empty.txt", "")
+        await _seeded(storage, "/empty_miss.txt", "")
+        await plant_delete(storage, "/empty_miss.txt", "content")
+        assert (await storage.write(entries=[Entry(path=Path("/b.bin"), data=b"\x00\x01\x02\x03")])).success
+        await plant_rendering(storage, "/b.bin", "rendered text")
+        await _seeded(storage, "/rot.txt", "good")
+        await plant_rewrite(storage, "/rot.txt", "rotten")
+
+        # Structural faults at tiny, zero, and past-end ranges: zero hashes, missing wins over unhashed.
+        for span in (ByteRange(0, 1), ByteRange(0, 0), ByteRange(99, 4)):
+            counts["hashes"] = 0
+            r_miss = await storage.read(path=Path("/miss.txt"), range=span)
+            assert r_miss.rows == () and _data(r_miss.errors[0])["reason"] == "missing"
+            r_unh = await storage.read(path=Path("/unh.txt"), range=span)
+            assert r_unh.rows == () and _data(r_unh.errors[0])["reason"] == "unhashed"
+            r_both = await storage.read(path=Path("/both.txt"), range=span)
+            assert r_both.rows == () and _data(r_both.errors[0])["reason"] == "missing"
+            assert counts["hashes"] == 0
+
+        # Salvage of unhashed proper partial keeps slice with warning and range_verified=False.
+        salv_unh = await storage.read(path=Path("/unh.txt"), range=ByteRange(0, 2), verify=False)
+        assert salv_unh.success and (salv_unh.one().content, salv_unh.one().range_verified) == ("no", False)
+        assert [(e.kind, e.severity) for e in salv_unh.errors] == [(ErrorKind.integrity, Severity.warning)]
+
+        # Present empty vs missing empty source.
+        r_emp = await storage.read(path=Path("/empty.txt"), range=ByteRange(0, 0))
+        assert r_emp.success and (r_emp.one().content, r_emp.one().range_verified) == ("", True)
+        r_emp_miss = await storage.read(path=Path("/empty_miss.txt"), range=ByteRange(0, 0))
+        assert r_emp_miss.rows == () and _data(r_emp_miss.errors[0])["reason"] == "missing"
+
+        # Bytes rendering has no source digest -> range_verified=False.
+        r_rend = await storage.read(path=Path("/b.bin"), range=ByteRange(0, 8))
+        assert r_rend.success and r_rend.one().range_verified is False
+
+        # Complete rewritten text refuses mismatch under verify=True and salvages under verify=False; good sibling kept.
+        batch = await storage.read(paths=[Path("/ok.txt"), Path("/rot.txt")], range=ByteRange(0, 20))
+        assert [str(r.path) for r in batch.rows] == ["/ok.txt"] and batch.rows[0].range_verified is True
+        assert [(e.kind, e.path, _data(e)["reason"]) for e in batch.errors] == [
+            (ErrorKind.integrity, "/rot.txt", "mismatch")
+        ]
+        salv_rot = await storage.read(path=Path("/rot.txt"), range=ByteRange(0, 20), verify=False)
+        assert salv_rot.success and (salv_rot.one().content, salv_rot.one().range_verified) == ("rotten", False)
+        assert [(e.kind, e.severity) for e in salv_rot.errors] == [(ErrorKind.integrity, Severity.warning)]
+
+        # Trash-view path checks integrity identically.
+        assert (await storage.delete(path=Path("/rot.txt"))).success
+        tr_ref = await storage.read(path=Path(f"{TRASH_ROOT}/rot.txt"), range=ByteRange(0, 20))
+        assert tr_ref.rows == () and _data(tr_ref.errors[0])["reason"] == "mismatch"
+
+    async def test_a_ranged_read_proves_the_actual_end_before_hashing(
+        self, storage: DatabaseStorage, counts: dict[str, int]
+    ) -> None:
+        """Completeness probe checks actual stored bytes, not metadata size_bytes."""
+        await _seeded(storage, "/exact.txt", "abcd")
+        await plant_rewrite(storage, "/exact.txt", "abXd")
+        # Same length, different bytes: complete window proves end and refuses mismatch.
+        assert (
+            _data((await storage.read(path=Path("/exact.txt"), range=ByteRange(0, 4))).errors[0])["reason"]
+            == "mismatch"
+        )
+
+        # Appended suffix behind unchanged size_bytes: (0, 4) raw data window does NOT end at 4 -> unverified, no hash!
+        assert (await storage.write(entries=[Entry(path=Path("/grow.bin"), data=b"1234")])).success
+        await plant_blob_rewrite(storage, "/grow.bin", b"12345678")
+        counts["hashes"] = 0
+        g_part = await storage.read(path=Path("/grow.bin"), columns=frozenset({"data"}), range=ByteRange(0, 4))
+        assert g_part.success and (g_part.one().data, g_part.one().range_verified) == (b"1234", False)
+        assert counts["hashes"] == 0
+        # Reading full 8 bytes proves end and catches mismatch.
+        g_full = await storage.read(path=Path("/grow.bin"), columns=frozenset({"data"}), range=ByteRange(0, 8))
+        assert g_full.rows == () and _data(g_full.errors[0])["reason"] == "mismatch"
+
+        # Shortened body behind unchanged size_bytes: (0, 4) covers actual end and catches mismatch.
+        assert (await storage.write(entries=[Entry(path=Path("/shrink.bin"), data=b"12345678")])).success
+        await plant_blob_rewrite(storage, "/shrink.bin", b"12")
+        s_full = await storage.read(path=Path("/shrink.bin"), columns=frozenset({"data"}), range=ByteRange(0, 4))
+        assert s_full.rows == () and _data(s_full.errors[0])["reason"] == "mismatch"
+
+        # Single 4-byte emoji at (2, 1): lookaround [0, 6) contains whole file -> range_verified=True.
+        await _seeded(storage, "/emoji.txt", "😀")
+        em = (await storage.read(path=Path("/emoji.txt"), range=ByteRange(2, 1))).one()
+        assert (em.content, em.range_start, em.range_length, em.range_verified) == ("😀", 0, 4, True)
+
+        # Text lookaround covering whole 6-byte file while serving 2-byte subset -> range_verified=True.
+        await _seeded(storage, "/short.txt", "abcdef")
+        sh = (await storage.read(path=Path("/short.txt"), range=ByteRange(0, 3))).one()
+        assert (sh.content, sh.range_verified) == ("abc", True)
+
+        # (0, 0) on nonempty file -> proper partial (range_verified=False); on empty -> verified (True).
+        nonemp_zero = (await storage.read(path=Path("/short.txt"), range=ByteRange(0, 0))).one()
+        assert (nonemp_zero.content, nonemp_zero.range_verified) == ("", False)
+
+        # Mutating byte outside proper prefix yields identical unverified slice under verify=True and verify=False.
+        assert (await storage.write(entries=[Entry(path=Path("/pref.bin"), data=b"AAAA_BBBB")])).success
+        await plant_blob_rewrite(storage, "/pref.bin", b"AAAA_XXXX")
+        p_true = await storage.read(path=Path("/pref.bin"), columns=frozenset({"data"}), range=ByteRange(0, 4))
+        p_false = await storage.read(
+            path=Path("/pref.bin"), columns=frozenset({"data"}), range=ByteRange(0, 4), verify=False
+        )
+        assert p_true.success and p_false.success and p_true.errors == [] and p_false.errors == []
+        assert p_true.one().data == b"AAAA" and p_true.one().range_verified is False
+        assert p_false.one().data == b"AAAA" and p_false.one().range_verified is False
+
+        # SQL_INT_MAX boundary does not overflow completeness probe.
+        max_res = await storage.read(path=Path("/short.txt"), range=ByteRange(0, 2**31 - 1))
+        assert max_res.success and max_res.one().range_verified is True
+
+    async def test_ranged_confirmation_rechecks_admission_and_version(self, storage: DatabaseStorage) -> None:
+        """Confirmation redrive rechecks repair and rights; list-only and hidden targets leak zero integrity facts."""
+        # List-only and hidden targets leak zero hashes, range facts, or integrity data on all legs.
+        assert (await storage.mkdir(path=Path("/sec"), authority=SYSTEM)).success
+        assert (await storage.set_posture(path=Path("/sec"), posture="none", authority=SYSTEM)).success
+        await _seeded(storage, "/sec/secret.txt", "classified")
+        await plant_delete(storage, "/sec/secret.txt", "content")
+        assert (
+            await storage.grant(path=Path("/sec/secret.txt"), principal="lister", level="list", authority=SYSTEM)
+        ).success
+        hidden = await storage.read(path=Path("/sec/secret.txt"), range=ByteRange(0, 4), authority=CAROL)
+        assert hidden.rows == () and [e.kind for e in hidden.errors] == [ErrorKind.not_found]
+        listed = await storage.read(path=Path("/sec/secret.txt"), range=ByteRange(0, 4), authority=LISTER)
+        assert listed.rows == () and [e.kind for e in listed.errors] == [ErrorKind.permission_denied]
+
+        # Repair at read:before-confirm serves repaired fresh slice (skip single-connection InMemoryStorage).
+        if not isinstance(storage, InMemoryStorage):
+            await _seeded(storage, "/heal.txt", "v1")
+            await plant_rewrite(storage, "/heal.txt", "rotten")
+
+            async def heal() -> None:
+                seams.clear("read:before-confirm")
+                assert (await storage.write(entries=[Entry(path=Path("/heal.txt"), content="healed")])).success
+
+            with seams.installed("read:before-confirm", heal):
+                healed = await storage.read(path=Path("/heal.txt"), range=ByteRange(0, 10))
+            assert healed.success and healed.errors == []
+            assert (healed.one().content, healed.one().range_verified) == ("healed", True)
+
+    @pytest.mark.slow
+    async def test_native_range_integrity_uses_the_declared_budgets(
+        self, storage: DatabaseStorage, counts: dict[str, int]
+    ) -> None:
+        """Proper prefixes over 10,000 raw siblings run zero digests/offloads; complete large reads offload once."""
+        count = 10_000
+        paths = [Path(f"/bulk/f{i:05d}.bin") for i in range(count)]
+        assert (
+            await storage.write(entries=[Entry(path=p, data=b"0123456789abcdef" * 4) for p in paths], parents=True)
+        ).success
+        counts["hashes"] = 0
+        counts["hops"] = 0
+        res = await storage.read(paths=[*paths, paths[0]], columns=frozenset({"data"}), range=ByteRange(0, 8))
+        assert res.success and len(res.rows) == count + 1
+        assert all(r.range_verified is False for r in res.rows)
+        assert counts["hashes"] == 0 and counts["hops"] == 0
+
+        # Complete body straddling MEASURE_OFFLOAD_BYTES offloads in a single hop.
+        big_data = b"Z" * 120_000
+        assert (await storage.write(entries=[Entry(path=Path("/big.bin"), data=big_data)])).success
+        counts["hashes"] = 0
+        counts["hops"] = 0
+        big_res = await storage.read(path=Path("/big.bin"), columns=frozenset({"data"}), range=ByteRange(0, 130_000))
+        assert big_res.success and big_res.one().range_verified is True
+        assert counts["hashes"] == 1 and counts["hops"] == 1
 
 
 # ---------------------------------------------------------------------------

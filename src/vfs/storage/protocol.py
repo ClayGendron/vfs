@@ -283,10 +283,14 @@ class SupportsRead(Protocol):
 
     The kernel passes ``range`` only to a storage that declares the
     ``read_range`` trait as ``engine``, which then serves each body's
-    slice as :mod:`vfs.storage.slicing` says and stamps ``range_start``
-    and ``range_length``. Any other storage is asked for one ordinary
-    read and the kernel cuts it. The ``read_check`` promise covers a whole
-    body: a slice the engine cut is not compared with the hash.
+    slice as :mod:`vfs.storage.slicing` says and stamps ``range_start``,
+    ``range_length``, and ``range_verified``. Any other storage is asked for
+    one ordinary read and the kernel cuts it, preserving the underlying
+    read's verification verdict. Under ``read_check``, an engine cut still
+    reports structural faults (``missing``, ``unhashed``) on any range,
+    verifies complete windows against the recorded hash (``range_verified=True``),
+    and marks proper partial slices ``range_verified=False``; renderings and
+    unchecked storages always carry ``range_verified=False``.
     """
 
     async def read(

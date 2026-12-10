@@ -7,6 +7,7 @@ hands back, so a body read whole and cut in Python counts whole.
 
 from __future__ import annotations
 
+import hashlib
 import math
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -26,6 +27,8 @@ from vfs.paths import Path
 from vfs.results import ErrorKind, Severity
 from vfs.storage import slicing
 from vfs.storage.backends.database import DatabaseStorage
+from vfs.storage.backends.database import integrity as integrity_module
+from vfs.storage.backends.database import point_reads as point_reads_module
 from vfs.storage.backends.database import reads as reads_module
 from vfs.storage.backends.database.descent import targets_with_ancestors
 from vfs.storage.slicing import RANGE_FIELDS
@@ -165,8 +168,12 @@ async def test_an_engine_slice_skips_the_hash_and_a_derived_one_keeps_it(env_var
         await plant_hash(storage, "/t.txt", "0" * 64)
         whole = await root.read("/m/t.txt")
         assert [error.kind for error in whole.errors] == [ErrorKind.integrity]
+        # Proper partial window on a damaged file skips the hash and reports range_verified=False.
         [row] = (await root.read("/m/t.txt", range=(0, 1))).rows
-        assert (row.content, row.range_start, row.range_length) == ("a", 0, 1)
+        assert (row.content, row.range_start, row.range_length, row.range_verified) == ("a", 0, 1, False)
+        # Complete window covering the whole body checks the hash and refuses mismatch.
+        complete = await root.read("/m/t.txt", range=(0, len(TEXT.encode())))
+        assert complete.rows == () and [error.kind for error in complete.errors] == [ErrorKind.integrity]
         storage._host._profile = replace(storage._host.profile, body_slice=None)
         derived = await root.read("/m/t.txt", range=(0, 1))
         assert derived.rows == () and [error.kind for error in derived.errors] == [ErrorKind.integrity]
@@ -183,7 +190,7 @@ async def test_a_range_refuses_what_a_whole_read_refuses(env_var: str | None, tm
         empty = await root.write(path="/m/e.txt", content="")
         assert empty.success
         [row] = (await root.read("/m/e.txt", range=(0, 4))).rows
-        assert (row.content, row.range_start, row.range_length) == ("", 0, 0)
+        assert (row.content, row.range_start, row.range_length, row.range_verified) == ("", 0, 0, True)
 
 
 @pytest.mark.parametrize("env_var", EITHER_ENGINE)
@@ -204,8 +211,9 @@ async def test_a_window_that_is_not_utf8_is_refused_for_text_and_warned_for_a_re
         async with storage._host.session_factory() as session:
             await session.execute(text(_RENDER + " WHERE path = '/b.bin'"))
             await session.execute(text("UPDATE vfs_entries SET render_status = 'ok' WHERE path = '/b.bin'"))
+            # Pad past 7 bytes so range=(0, 4) (window=(0, 7)) is a proper partial window on /t.txt.
             for path in ("/t.txt", "/b.bin"):
-                await session.execute(text(_BYTES), {"data": b"caf\xff", "path": path})
+                await session.execute(text(_BYTES), {"data": b"caf\xff_padding_bytes", "path": path})
             await session.commit()
         refused = await root.read("/m/t.txt", range=(0, 4))
         assert refused.rows == ()
@@ -503,3 +511,146 @@ async def test_ten_thousand_ranged_paths_keep_the_membership_budget(
                 assert seen_bytes <= count * 16
         finally:
             event.remove(sync_engine, "before_cursor_execute", track_params)
+
+
+async def test_malformed_ranged_salvage_uses_the_whole_text_representation(tmp_path) -> None:
+    """Malformed UTF-8 ranged reads refuse under verify=True and salvage in replacement UTF-8 coords."""
+    async with _mounted(None, tmp_path) as root:
+        storage = _storage_of(root)
+        # Seed 4 malformed SQLite text files:
+        # 1. partial_hashed: > 7 bytes, invalid UTF-8 at byte 3, hash mismatches stored bytes.
+        # 2. partial_unhashed: > 7 bytes, invalid UTF-8 at byte 3, content_hash is NULL.
+        # 3. complete_bad: 5 bytes (in text_window(0, 2) = [0, 5)), ASCII prefix 'ab', bad byte 2, matching hash.
+        # 4. complete_mismatch: 5 bytes, invalid UTF-8 at byte 2, mismatched hash.
+        for name in ("/m/p_hash.txt", "/m/p_unh.txt", "/m/c_match.txt", "/m/c_mm.txt", "/m/good.txt"):
+            assert (await root.write(path=name, content="seed text content")).success
+        assert (await root.write(path="/m/rend.bin", data=b"\x01\x02")).success
+        p_raw = b"caf\xff_tail_padding"
+        c_raw = b"ab\xffde"
+        c_match_hash = hashlib.sha256(c_raw).hexdigest()
+        async with storage._host.session_factory() as session:
+            await session.execute(text(_RENDER + " WHERE path = '/rend.bin'"))
+            await session.execute(text("UPDATE vfs_entries SET render_status = 'ok' WHERE path = '/rend.bin'"))
+            await session.execute(text(_BYTES), {"data": p_raw, "path": "/p_hash.txt"})
+            await session.execute(text(_BYTES), {"data": p_raw, "path": "/p_unh.txt"})
+            await session.execute(text("UPDATE vfs_entries SET content_hash = NULL WHERE path = '/p_unh.txt'"))
+            await session.execute(text(_BYTES), {"data": c_raw, "path": "/c_match.txt"})
+            await session.execute(
+                text("UPDATE vfs_entries SET content_hash = :h WHERE path = '/c_match.txt'"), {"h": c_match_hash}
+            )
+            await session.execute(text(_BYTES), {"data": c_raw, "path": "/c_mm.txt"})
+            await session.execute(text(_BYTES), {"data": p_raw, "path": "/rend.bin"})
+            await session.commit()
+
+        # 1. Proper partial hashed: verify=True refuses unavailable (nonretryable); verify=False fetches full body,
+        #    emits single mismatch warning (no duplicate decode warning), and slices replacement text.
+        ref_p = await root.read("/m/p_hash.txt", range=(0, 4))
+        assert ref_p.rows == () and [(e.kind, e.retryable) for e in ref_p.errors] == [(ErrorKind.unavailable, False)]
+        stmts = recorded(storage)
+        salv_p = await root.read("/m/p_hash.txt", range=(0, 4), verify=False)
+        assert salv_p.success and len(salv_p.rows) == 1
+        # Replacement text is 'caf\ufffd_tail_padding': byte 3 is U+FFFD (3 bytes, [3, 6)), so (0, 4) snaps to [0, 6).
+        row_p = salv_p.one()
+        assert (row_p.content, row_p.range_start, row_p.range_length, row_p.range_verified) == (
+            "caf\ufffd",
+            0,
+            6,
+            False,
+        )
+        assert [(e.kind, e.severity) for e in salv_p.errors] == [(ErrorKind.integrity, Severity.warning)]
+        assert any("FROM vfs_content" in s and "WHERE vfs_content.entry_id" in s for s in stmts)
+
+        # 2. Proper partial unhashed: verify=True refuses unhashed (zero decode error, zero full fetch);
+        #    verify=False fetches full body, emits single unhashed warning, slices replacement text.
+        stmts.clear()
+        ref_u = await root.read("/m/p_unh.txt", range=(0, 4))
+        assert ref_u.rows == () and [(e.kind, e.data["reason"]) for e in ref_u.errors if e.data] == [
+            (ErrorKind.integrity, "unhashed")
+        ]
+        assert not any("FROM vfs_content" in s and "WHERE vfs_content.entry_id" in s for s in stmts)
+        salv_u = await root.read("/m/p_unh.txt", range=(0, 4), verify=False)
+        assert salv_u.success and salv_u.one().content == "caf\ufffd" and salv_u.one().range_verified is False
+        assert [(e.kind, e.severity) for e in salv_u.errors] == [(ErrorKind.integrity, Severity.warning)]
+
+        # 3. Complete source with matching hash & invalid UTF-8 (even when requested sub-range (0, 2) is pure ASCII):
+        #    verify=True refuses unavailable; verify=False serves replacement slice with unavailable warning.
+        ref_cm = await root.read("/m/c_match.txt", range=(0, 2))
+        assert ref_cm.rows == () and [(e.kind, e.retryable) for e in ref_cm.errors] == [(ErrorKind.unavailable, False)]
+        salv_cm = await root.read("/m/c_match.txt", range=(0, 2), verify=False)
+        assert salv_cm.success and (salv_cm.one().content, salv_cm.one().range_verified) == ("ab", False)
+        assert [(e.kind, e.severity, e.retryable) for e in salv_cm.errors] == [
+            (ErrorKind.unavailable, Severity.warning, False)
+        ]
+
+        # 4. Complete source with mismatch & invalid UTF-8: verify=True refuses integrity mismatch;
+        #    verify=False serves replacement slice with single integrity warning, zero extra full fetch.
+        stmts.clear()
+        ref_cmm = await root.read("/m/c_mm.txt", range=(0, 3))
+        assert ref_cmm.rows == () and [(e.kind, e.data["reason"]) for e in ref_cmm.errors if e.data] == [
+            (ErrorKind.integrity, "mismatch")
+        ]
+        salv_cmm = await root.read("/m/c_mm.txt", range=(0, 3), verify=False)
+        assert salv_cmm.success and salv_cmm.one().content == "ab\ufffd" and salv_cmm.one().range_verified is False
+        assert [(e.kind, e.severity) for e in salv_cmm.errors] == [(ErrorKind.integrity, Severity.warning)]
+        assert not any("FROM vfs_content" in s and "WHERE vfs_content.entry_id" in s for s in stmts)
+
+        # 5. Complete unhashed invalid UTF-8: verify=False salvages in replacement coords with zero extra fetch.
+        assert (await root.write(path="/m/c_unh.txt", content="seed text content")).success
+        async with storage._host.session_factory() as session:
+            await session.execute(text(_BYTES), {"data": c_raw, "path": "/c_unh.txt"})
+            await session.execute(text("UPDATE vfs_entries SET content_hash = NULL WHERE path = '/c_unh.txt'"))
+            await session.commit()
+        stmts.clear()
+        salv_cu = await root.read("/m/c_unh.txt", range=(0, 3), verify=False)
+        assert salv_cu.success and salv_cu.one().content == "ab\ufffd" and salv_cu.one().range_verified is False
+        assert [(e.kind, e.severity) for e in salv_cu.errors] == [(ErrorKind.integrity, Severity.warning)]
+        assert not any("FROM vfs_content" in s and "WHERE vfs_content.entry_id" in s for s in stmts)
+
+        # 6. Zero extra source fetches for renderings and valid intervals even under verify=False.
+        stmts.clear()
+        rend_res = await root.read(paths=["/m/rend.bin", "/m/good.txt"], range=(0, 4), verify=False)
+        assert rend_res.success and len(rend_res.rows) == 2
+        assert not any("FROM vfs_content" in s and "WHERE vfs_content.entry_id" in s for s in stmts)
+
+
+async def test_ranged_salvage_missing_full_fetch_and_unchecked_read_rows(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Missing rows from content_for_entries refuse as missing; unchecked read_rows stamps range_verified=False."""
+    async with _mounted(None, tmp_path) as root:
+        storage = _storage_of(root)
+        for name in ("/m/p_hash.txt", "/m/p_unh.txt", "/m/good.txt"):
+            assert (await root.write(path=name, content="seed text content")).success
+        p_raw = b"caf\xff_tail_padding"
+        async with storage._host.session_factory() as session:
+            await session.execute(text(_BYTES), {"data": p_raw, "path": "/p_hash.txt"})
+            await session.execute(text(_BYTES), {"data": p_raw, "path": "/p_unh.txt"})
+            await session.execute(text("UPDATE vfs_entries SET content_hash = NULL WHERE path = '/p_unh.txt'"))
+            await session.commit()
+
+        async def _empty_bodies(*_args: Any, **_kwargs: Any) -> dict[Any, Any]:
+            return {}
+
+        monkeypatch.setattr(integrity_module, "content_for_entries", _empty_bodies)
+        gone = await root.read(paths=["/m/p_hash.txt", "/m/p_unh.txt"], range=(0, 4), verify=False)
+        assert gone.rows == ()
+        assert [(e.kind, e.data["reason"]) for e in gone.errors if e.data] == [
+            (ErrorKind.integrity, "missing"),
+            (ErrorKind.integrity, "missing"),
+        ]
+
+        # Direct unchecked point_reads.read_rows (check=None) stamps range_verified=False and refuses bad text.
+        async with storage._host.session_factory() as session:
+            unchecked = await point_reads_module.read_rows(
+                session,
+                storage._host.tables,
+                storage._host.profile,
+                storage._host.membership_budget,
+                [Path._brand("/good.txt"), Path._brand("/p_hash.txt")],
+                None,
+                mint=storage._host.mint,
+                check=None,
+                span=ByteRange(0, 4),
+            )
+        assert len(unchecked.rows) == 1 and unchecked.rows[0].range_verified is False
+        assert [(e.kind, e.severity) for e in unchecked.errors] == [(ErrorKind.unavailable, Severity.error)]

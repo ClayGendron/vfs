@@ -813,3 +813,35 @@ def test_merged_slice_bounds_stay_with_the_selected_body() -> None:
     assert whole_text.fused_with(ghost).content == "WHOLE BODY"
     gw_slice = ghost.fused_with(sliced_text)
     assert (gw_slice.content, gw_slice.range_start, gw_slice.range_length) == ("WHO", 0, 3)
+
+
+def test_a_slice_keeps_its_verification_on_merge_and_wire() -> None:
+    """Equal-path slices keep their range_verified atomically on merge, wire round-trip, and mount rebase."""
+    verified_slice = entry("/a.txt", content="WHO", range_start=0, range_length=3, range_verified=True, version=1)
+    unverified_slice = entry("/a.txt", content="EXT", range_start=3, range_length=3, range_verified=False, version=1)
+    whole = entry("/a.txt", content="WHOLE", mime_type="text/plain", version=1)
+
+    # First sliced operand wins range_verified atomically with its body and bounds.
+    v_first = (Rows[EntryRow](rows=[verified_slice]) | Rows[EntryRow](rows=[unverified_slice])).one()
+    assert (v_first.content, v_first.range_start, v_first.range_length, v_first.range_verified) == ("WHO", 0, 3, True)
+    u_first = (Rows[EntryRow](rows=[unverified_slice]) | Rows[EntryRow](rows=[verified_slice])).one()
+    assert (u_first.content, u_first.range_start, u_first.range_length, u_first.range_verified) == ("EXT", 3, 3, False)
+    w_then_u = (Rows[EntryRow](rows=[whole]) | Rows[EntryRow](rows=[unverified_slice])).one()
+    assert (w_then_u.content, w_then_u.range_verified, w_then_u.mime_type) == ("EXT", False, "text/plain")
+
+    # Explicit False survives wire payload round-trip and mount rebase.
+    rebased = Rows[EntryRow](ops=("read",), rows=[unverified_slice]).with_mount("/m")
+    restored = Rows[EntryRow].from_payload(rebased.to_payload()).one()
+    assert restored.path == "/m/a.txt"
+    assert restored.range_verified is False and "range_verified" in restored.populated
+
+    # without_bytes clears range_verified beside range_start/range_length on sliced data rows.
+    sliced_bin = entry("/b.bin", data=b"abc", range_start=0, range_length=3, range_verified=False, version=1)
+    stripped = sliced_bin.without_bytes()
+    assert (stripped.data, stripped.range_start, stripped.range_length, stripped.range_verified) == (
+        None,
+        None,
+        None,
+        None,
+    )
+    assert not (stripped.populated & {"data", "range_start", "range_length", "range_verified"})

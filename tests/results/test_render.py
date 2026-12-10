@@ -1527,3 +1527,39 @@ def test_read_marks_each_slice_with_only_known_bounds() -> None:
     )
     cut_text = Rows[EntryRow](ops=("read",), rows=[big_slice]).to_str(budget=120)
     assert len(cut_text) <= 120 and "[output truncated:" in cut_text
+
+
+def test_only_an_unverified_slice_has_the_hash_note() -> None:
+    """Only range_verified=False appends ', source hash unverified' inside the slice marker."""
+    unverified = entry(
+        "/a.txt",
+        content="abcd",
+        source="text",
+        size_bytes=32,
+        version=1,
+        range_start=0,
+        range_length=4,
+        range_verified=False,
+    )
+    assert str(Rows[EntryRow](ops=("read",), rows=[unverified])) == (
+        "abcd\n[slice: bytes 0\u20134 of 32; next offset=4, source hash unverified]"
+    )
+    unverified_empty = entry("/a.txt", content="", range_start=0, range_length=0, range_verified=False)
+    assert (
+        str(Rows[EntryRow](ops=("read",), rows=[unverified_empty])) == "[slice: bytes 0\u20130, source hash unverified]"
+    )
+
+    verified = entry(
+        "/a.txt",
+        content="abcd",
+        source="text",
+        size_bytes=32,
+        version=1,
+        range_start=0,
+        range_length=4,
+        range_verified=True,
+    )
+    assert str(Rows[EntryRow](ops=("read",), rows=[verified])) == "abcd\n[slice: bytes 0\u20134 of 32; next offset=4]"
+
+    unstamped = entry("/a.txt", content="abcd", source="text", size_bytes=32, version=1, range_start=0, range_length=4)
+    assert str(Rows[EntryRow](ops=("read",), rows=[unstamped])) == "abcd\n[slice: bytes 0\u20134 of 32; next offset=4]"

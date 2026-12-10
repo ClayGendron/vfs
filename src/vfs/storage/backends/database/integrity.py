@@ -35,16 +35,22 @@ from vfs.offload import offloaded_per_call
 from vfs.paths import Path
 from vfs.results import ErrorKind, Severity, classified
 from vfs.storage.backends.database.dialects import StaleSnapshot
-from vfs.storage.backends.database.reads import vid_of
+from vfs.storage.backends.database.reads import BODY_PRESENT, content_for_entries, vid_of
 from vfs.storage.backends.database.seams import seam
+from vfs.storage.backends.database.slices import SOURCE_ENDS, SQL_INT_MAX
+from vfs.storage.slicing import snap_text, text_window
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from concurrent.futures import Executor
 
     from sqlalchemy.engine import RowMapping
+    from sqlalchemy.ext.asyncio import AsyncSession
 
+    from vfs.models.rows import EntryId, VFSTables
+    from vfs.ops import ByteRange
     from vfs.results import ResultError
+    from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.vid import Vid, VidMint
 
 # The detail each reason's error carries: a fixed phrase, never a byte of the body.
@@ -78,6 +84,15 @@ class Screened(NamedTuple):
     refused: frozenset[str]
     errors: list[ResultError]
     served: dict[str, RowMapping]
+
+
+class RangedScreened(NamedTuple):
+    """The ranged check's answer: refused targets, errors/warnings, verified targets, and full salvage text."""
+
+    refused: frozenset[str]
+    errors: list[ResultError]
+    verified: frozenset[str]
+    salvaged_text: dict[str, str]
 
 
 class CheckedItems(NamedTuple):
@@ -192,6 +207,134 @@ class BodyCheck:
                 )
         errors.extend(confirmed)
         return Screened(frozenset(refused), errors, served)
+
+    async def screen_ranged(
+        self,
+        passed: Sequence[tuple[str, RowMapping]],
+        fetched: frozenset[str],
+        span: ByteRange,
+        mint: VidMint,
+        *,
+        session: AsyncSession,
+        tables: VFSTables,
+        profile: DialectProfile,
+        membership_budget: int,
+    ) -> RangedScreened:
+        """Check native ranged rows: structural faults on any range, full hashes if complete, and text salvage."""
+        rows = dict(passed)
+        projected = "data" if "data" in fetched else "content"
+        expected_source = "bytes" if projected == "data" else "text"
+        is_text = projected == "content"
+        window_base = text_window(*span, SQL_INT_MAX).offset if is_text else span.offset
+
+        findings: dict[str, Finding] = {}
+        hashed: dict[str, tuple[str | bytes, bool]] = {}
+        unhashed_text: dict[str, bytes] = {}
+        malformed_hashed: dict[str, EntryId] = {}
+        malformed_unhashed: dict[str, EntryId] = {}
+        refused: set[str] = set()
+        errors: list[ResultError] = []
+        verified: set[str] = set()
+        salvaged_text: dict[str, str] = {}
+
+        for target, mapping in rows.items():
+            if mapping.get("source") != expected_source:
+                continue
+            body_id = mapping[BODY_PRESENT]
+            if body_id is None:
+                findings[target] = _finding(mint, target, mapping, "missing", None, projected)
+                continue
+            raw_window: bytes = mapping[projected] or b""
+            recorded = mapping["content_hash"]
+            is_complete = bool(mapping[SOURCE_ENDS])
+            if recorded is None:
+                findings[target] = _finding(mint, target, mapping, "unhashed", None, projected)
+                if not self._salvage or not is_text:
+                    continue
+                if is_complete:
+                    unhashed_text[target] = raw_window
+                else:
+                    try:
+                        snap_text(raw_window, window_base, *span).body.decode()
+                    except UnicodeDecodeError:
+                        malformed_unhashed[target] = body_id
+                continue
+            if is_complete:
+                hashed[target] = (raw_window, is_text)
+                continue
+            if is_text:
+                try:
+                    snap_text(raw_window, window_base, *span).body.decode()
+                except UnicodeDecodeError:
+                    if self._salvage:
+                        malformed_hashed[target] = body_id
+                    else:
+                        refused.add(target)
+                        errors.append(
+                            classified(
+                                ErrorKind.unavailable, Path._brand(target), retryable=False, detail=_UNDECODABLE_TEXT
+                            )
+                        )
+
+        if malformed_hashed or malformed_unhashed:
+            wanted_ids = [*malformed_hashed.values(), *malformed_unhashed.values()]
+            full_bodies = await content_for_entries(session, tables, profile, membership_budget, wanted_ids)
+            for target, entry_id in malformed_hashed.items():
+                if entry_id not in full_bodies:
+                    findings[target] = _finding(mint, target, rows[target], "missing", None, projected)
+                else:
+                    hashed[target] = (full_bodies[entry_id], True)
+            for target, entry_id in malformed_unhashed.items():
+                if entry_id not in full_bodies:
+                    findings[target] = _finding(mint, target, rows[target], "missing", None, projected)
+                else:
+                    full_body = full_bodies[entry_id]
+                    unhashed_text[target] = full_body.encode() if isinstance(full_body, str) else full_body
+
+        items = [(body, decode, True, self._salvage) for body, decode in hashed.values()]
+        items += [(body, True, False, True) for body in unhashed_text.values()]
+        digested = await offloaded_per_call(self._executor, items, _digested, size=_size) if items else []
+        n_hashed = len(hashed)
+        checked = dict(zip(hashed, digested[:n_hashed], strict=True))
+        decoded_unhashed = dict(zip(unhashed_text, digested[n_hashed:], strict=True))
+
+        for target, outcome in decoded_unhashed.items():
+            salvaged_text[target] = cast("str", outcome.text)
+
+        for target in hashed:
+            outcome, mapping = checked[target], rows[target]
+            if outcome.digest != mapping["content_hash"]:
+                findings[target] = _finding(mint, target, mapping, "mismatch", outcome.digest, projected)
+                if self._salvage and outcome.text is not None:
+                    salvaged_text[target] = outcome.text
+            elif not outcome.decodes:
+                if self._salvage:
+                    salvaged_text[target] = cast("str", outcome.text)
+                    errors.append(
+                        classified(
+                            ErrorKind.unavailable,
+                            Path._brand(target),
+                            severity=Severity.warning,
+                            retryable=False,
+                            detail=_UNDECODABLE_TEXT,
+                        )
+                    )
+                else:
+                    refused.add(target)
+                    errors.append(
+                        classified(
+                            ErrorKind.unavailable, Path._brand(target), retryable=False, detail=_UNDECODABLE_TEXT
+                        )
+                    )
+            else:
+                verified.add(target)
+
+        confirmed = await self.confirm(list(findings.values()))
+        refused |= {
+            target for target, finding in findings.items() if not (self._salvage and finding.reason in _SALVAGEABLE)
+        }
+        errors.extend(confirmed)
+        return RangedScreened(frozenset(refused), errors, frozenset(verified), salvaged_text)
 
     async def check_items(
         self,

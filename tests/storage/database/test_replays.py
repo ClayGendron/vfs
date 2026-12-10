@@ -809,6 +809,7 @@ _ENTRY_ROW_RULES = {
     "deleted_at": "datetime",
     "range_start": "integer",
     "range_length": "integer",
+    "range_verified": "boolean",
     "populated": "text list",
 }
 # The rule of every field of an edge's row, which an edge change carries too.
