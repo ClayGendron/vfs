@@ -139,7 +139,8 @@ def cut_row(row: EntryRow, span: ByteRange, *, account: bool = True) -> EntryRow
         value: object = body
     elif row.content is not None:
         encoded = row.content.encode()
-        raw = served_window(encoded) if account else encoded
+        synthesized_empty = row.source == "bytes" and row.render_status == "empty" and row.content == ""
+        raw = served_window(encoded) if (account and not synthesized_empty) else encoded
         snapped = snap_text(raw, 0, offset, length)
         body, start, served = snapped.body, snapped.start, "content"
         value = body.decode()

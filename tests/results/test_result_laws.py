@@ -792,3 +792,24 @@ def test_merged_slice_bounds_stay_with_the_selected_body() -> None:
     assert rt_text == empty_slice
     rt_data = Rows[EntryRow].from_payload(Rows[EntryRow](rows=[sliced_data]).to_payload(include_bytes=True)).one()
     assert rt_data == sliced_data
+
+    # Default to_payload(include_bytes=False) strips data AND range bounds so no bodiless ghost slice remains.
+    stripped = Rows[EntryRow].from_payload(Rows[EntryRow](ops=("read",), rows=[sliced_data]).to_payload()).one()
+    assert (stripped.data, stripped.range_start, stripped.range_length) == (None, None, None)
+    assert not (stripped.populated & {"data", "range_start", "range_length"})
+    merged_after_strip = (Rows[EntryRow](rows=[stripped]) | Rows[EntryRow](rows=[whole_data])).one()
+    assert merged_after_strip.data == b"WHOLE_BYTES"
+
+    # Fetched-and-null range bounds are not a slice and never wipe out real bodies or real slices.
+    ghost = EntryRow.model_validate(
+        {
+            "path": "/a.txt",
+            "range_start": None,
+            "range_length": None,
+            "populated": frozenset({"path", "range_start", "range_length"}),
+        }
+    )
+    assert ghost.fused_with(whole_text).content == "WHOLE BODY"
+    assert whole_text.fused_with(ghost).content == "WHOLE BODY"
+    gw_slice = ghost.fused_with(sliced_text)
+    assert (gw_slice.content, gw_slice.range_start, gw_slice.range_length) == ("WHO", 0, 3)

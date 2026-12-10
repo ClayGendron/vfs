@@ -618,8 +618,8 @@ class EntryRow(Row):
         disagreement nulls both, since one path at one version under two
         vids is two entries and the version names neither.
         """
-        self_sliced = bool(self.populated & _RANGE_BOUND_FIELDS)
-        other_sliced = bool(other.populated & _RANGE_BOUND_FIELDS)
+        self_sliced = _is_sliced(self)
+        other_sliced = _is_sliced(other)
         updates: dict[str, Any] = {}
         if not self_sliced and not other_sliced:
             for name in type(self).model_fields:
@@ -652,10 +652,23 @@ class EntryRow(Row):
         return self.model_copy(update=updates) if updates else self
 
     def without_bytes(self) -> Self:
-        """A copy with no bytes and no mask naming ``data``; this row when it has neither."""
+        """A copy with no bytes and no mask naming ``data``; this row when it has neither.
+
+        Dropping ``data`` from a sliced row that carries no ``content`` also
+        clears its range bounds so a bodiless ghost slice never remains.
+        """
         if self.data is None and "data" not in self.populated:
             return self
-        return self.model_copy(update={"data": None, "populated": self.populated - {"data"}})
+        updates: dict[str, Any] = {"data": None, "populated": self.populated - {"data"}}
+        if self.content is None and (
+            self.populated & _RANGE_BOUND_FIELDS or self.range_start is not None or self.range_length is not None
+        ):
+            updates |= {
+                "range_start": None,
+                "range_length": None,
+                "populated": self.populated - {"data"} - _RANGE_BOUND_FIELDS,
+            }
+        return self.model_copy(update=updates)
 
 
 ChangeStatus = Literal["created", "updated", "unchanged", "deleted", "destroyed"]
@@ -850,6 +863,11 @@ EDGE_ROW_MIRROR_OWNERS: Final[dict[str, str]] = {
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _is_sliced(row: EntryRow) -> bool:
+    """Whether *row* carries at least one populated, non-null range bound."""
+    return any(name in row.populated and getattr(row, name) is not None for name in _RANGE_BOUND_FIELDS)
 
 
 def _measured_body(info: ValidationInfo) -> BodyMetrics | None:

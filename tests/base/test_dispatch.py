@@ -2614,10 +2614,6 @@ async def test_mixed_mount_ranged_read_accounts_window_bytes_on_both_mounts(
     by_path = {str(r.path): r for r in res.rows}
     assert by_path["/native.txt"].content == "cdef"
     assert by_path["/canned/c.txt"].content == "2345"
-    # Native mount moved at most 4 + 6 = 10 window bytes; derived mount moved its whole 16-byte body before cutting.
-    assert sorted(len(w) for w in recorded_windows) == [9, 16] or (
-        len(recorded_windows) == 2
-        and min(len(w) for w in recorded_windows) <= 10
-        and max(len(w) for w in recorded_windows) == 16
-    )
+    # Native mount moved [0, 9) = 9 window bytes; derived mount moved its whole 16-byte body before cutting.
+    assert sorted(len(w) for w in recorded_windows) == [9, 16]
     await root.close()

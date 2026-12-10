@@ -13,7 +13,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, event, select, text, update
 
 from tests.support.database_helpers import _fresh_url
 from tests.support.integrity_contract import plant_hash
@@ -376,7 +376,7 @@ _FORM = {True: "blob_cast", False: "convert_to"}
 
 @pytest.mark.parametrize("env_var", EITHER_ENGINE)
 async def test_ranged_window_accounting_dedups_paths_and_separates_trash(
-    env_var: str | None, tmp_path, monkeypatch: pytest.MonkeyPatch
+    env_var: str | None, tmp_path, monkeypatch: pytest.MonkeyPatch, moved: list[int]
 ) -> None:
     """served_window counts pre-cut bytes once per distinct row, splits live+trash, and skips empty renderings."""
     async with _mounted(env_var, tmp_path) as root:
@@ -396,16 +396,24 @@ async def test_ranged_window_accounting_dedups_paths_and_separates_trash(
 
         monkeypatch.setattr(slicing, "served_window", spy)
 
-        # Duplicate live path counts once.
+        # Duplicate live path counts once and matches driver-returned body bytes.
+        moved.clear()
         dup = await root.read(paths=["/m/t.txt", "/m/t.txt"], range=(5, 4))
         assert dup.success and len(dup.rows) == 2
-        assert len(seen) == 1 and len(seen[0]) <= 4 + 6
+        assert len(seen) == 1 and len(seen[0]) <= 4 + 6 and sum(len(w) for w in seen) == sum(moved)
 
-        # Live + trashed at same stored path count as two distinct rows.
+        # Raw bytes read matches driver-returned body bytes exactly.
         seen.clear()
+        moved.clear()
+        raw_res = await root.read("/m/b.bin", columns=frozenset({"data"}), range=(10, 16))
+        assert raw_res.success and len(seen) == 1 and len(seen[0]) == 16 and sum(moved) == 16
+
+        # Live + trashed at same stored path count as two distinct rows and match driver bytes.
+        seen.clear()
+        moved.clear()
         both = await root.read(paths=["/m/t.txt", "/m/.vfs/trash/t.txt"], range=(5, 4))
         assert both.success and len(both.rows) == 2
-        assert len(seen) == 2 and all(len(w) <= 4 + 6 for w in seen)
+        assert len(seen) == 2 and all(len(w) <= 4 + 6 for w in seen) and sum(len(w) for w in seen) == sum(moved)
 
         # Native empty rendering (no vfs_content row) records zero served_window calls.
         seen.clear()
@@ -413,12 +421,17 @@ async def test_ranged_window_accounting_dedups_paths_and_separates_trash(
         assert emp.success and emp.one().content == "" and emp.one().range_length == 0
         assert seen == []
 
-        # Generic floor deduplicates duplicate paths through slice_rows.
+        # Generic floor deduplicates duplicate paths through slice_rows and also skips synthesized empty renderings.
         storage._host._profile = replace(storage._host.profile, body_slice=None)
         seen.clear()
         gen_dup = await root.read(paths=["/m/t.txt", "/m/t.txt"], range=(0, 4))
         assert gen_dup.success and len(gen_dup.rows) == 2
         assert len(seen) == 1 and seen[0] == TEXT.encode()
+
+        seen.clear()
+        gen_emp = await root.read("/m/b.bin", range=(0, 10))
+        assert gen_emp.success and gen_emp.one().content == "" and gen_emp.one().range_length == 0
+        assert seen == []
 
 
 @pytest.mark.slow
@@ -450,27 +463,43 @@ async def test_ten_thousand_ranged_paths_keep_the_membership_budget(
 
         monkeypatch.setattr(slicing, "served_window", count_bytes)
 
+        max_params = 0
+
+        def track_params(conn: Any, cursor: Any, stmt: str, parameters: Any, context: Any, executemany: bool) -> None:
+            nonlocal max_params
+            if not executemany and hasattr(parameters, "__len__"):
+                max_params = max(max_params, len(parameters))
+
         rel_text = {Path(f"/d/f{i:05d}.txt") for i in range(count)}
         expected_k = len(targets_with_ancestors(rel_text))
         assert expected_k == 10_002
 
-        for reduced in (False, True):
-            if reduced:
-                storage._host._profile = replace(storage._host.profile, in_list_budget=1_000)
-            budget = storage._host.membership_budget
-            expected_chunks = math.ceil(expected_k / budget)
-            stmts = recorded(storage)
-            seen_bytes = 0
-            t_res = await root.read(paths=text_paths, range=(1, 16))
-            assert t_res.success and len(t_res.rows) == count
-            sliced_sql = [s for s in stmts if "substr" in s]
-            assert len(sliced_sql) == expected_chunks
-            assert seen_bytes <= count * (16 + 6)
+        sync_engine = storage._host.engine.sync_engine
+        event.listen(sync_engine, "before_cursor_execute", track_params)
+        try:
+            for reduced in (False, True):
+                if reduced:
+                    storage._host._profile = replace(storage._host.profile, in_list_budget=1_000)
+                budget = storage._host.membership_budget
+                expected_chunks = math.ceil(expected_k / budget)
+                stmts = recorded(storage)
+                seen_bytes = 0
+                max_params = 0
+                t_res = await root.read(paths=text_paths, range=(1, 16))
+                assert t_res.success and len(t_res.rows) == count
+                sliced_sql = [s for s in stmts if "substr" in s]
+                assert len(sliced_sql) == expected_chunks
+                assert max_params <= storage._host.parameter_budget
+                assert seen_bytes <= count * (16 + 6)
 
-            stmts.clear()
-            seen_bytes = 0
-            b_res = await root.read(paths=bin_paths, columns=frozenset({"data"}), range=(4, 16))
-            assert b_res.success and len(b_res.rows) == count
-            sliced_bin = [s for s in stmts if "substr" in s]
-            assert len(sliced_bin) == expected_chunks
-            assert seen_bytes <= count * 16
+                stmts.clear()
+                seen_bytes = 0
+                max_params = 0
+                b_res = await root.read(paths=bin_paths, columns=frozenset({"data"}), range=(4, 16))
+                assert b_res.success and len(b_res.rows) == count
+                sliced_bin = [s for s in stmts if "substr" in s]
+                assert len(sliced_bin) == expected_chunks
+                assert max_params <= storage._host.parameter_budget
+                assert seen_bytes <= count * 16
+        finally:
+            event.remove(sync_engine, "before_cursor_execute", track_params)
