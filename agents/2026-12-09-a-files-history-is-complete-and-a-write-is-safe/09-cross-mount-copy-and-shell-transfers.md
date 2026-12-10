@@ -8,7 +8,7 @@ Drafted on 2026-12-09 on branch `a-files-history-is-complete-and-a-write-is-safe
 2. **Unix/Plan 9 shell transfers:** In `fs.cli`:
    - `cp /a/file.txt /b/file.txt` succeeds across mounts (preserving `+x` on newly created files and keeping an existing destination's `+x` on overwrite).
    - `mv /a/file.txt /b/file.txt` and `cp -r /a/dir /b/dir` fail with exit 1 and `Invalid cross-device link` (`EXDEV`) instead of `Invalid argument`.
-   - `mv a b` and `cp a b` overwrite an existing destination file `b` by default (unless `-n` is passed; last of `-n`/`-f` wins), matching Unix and Plan 9 shell ergonomics while keeping every replaced file restorable in VFS trash (`mv`) or version history (`cp`).
+   - `mv a b` and `cp a b` overwrite an existing destination file `b` by default (unless `-n` is passed; for `mv`, the last of `-n`/`-f` wins, while for `cp`, `-n` keeps the destination even with `-f`, matching GNU coreutils), matching Unix and Plan 9 shell ergonomics while keeping every replaced file restorable in VFS trash (`mv`) or version history (`cp`).
 
 ## Builds on
 
@@ -74,7 +74,7 @@ Drafted on 2026-12-09 on branch `a-files-history-is-complete-and-a-write-is-safe
      - `crates/vfs-core/src/shell_binding.rs`
      - `src/vfs/shell/host.py` (`_HOST_ERROR[ErrorKind.cross_mount] = "cross_device"`)
    - Add `replace: bool` to `Request::Move` and `Request::Copy` in `crates/vfs-shell/src/machine/mod.rs`, `crates/vfs-shell/src/host/memory.rs` (returning `Err(HostError::Exists)` when `!replace` and target exists), `crates/vfs-shell-wasm/src/wire.rs`, `crates/vfs-core/src/shell_binding.rs`, and `src/vfs/shell/host.py`:
-     - In `crates/vfs-shell/src/programs/files.rs`: support `'f'` / `"--force"` setting `no_clobber = false` (last of `-n`/`-f` wins, matching `rm`) and pass `replace: !no_clobber` on `Request::Move` and `Request::Copy`.
+     - In `crates/vfs-shell/src/programs/files.rs`: for `mv`, `'f'` / `"--force"` sets `no_clobber = false` (last of `-n`/`-f` wins); for `cp`, `-n` keeps the destination even when `-f` / `"--force"` is also passed (matching GNU `cp`); both pass `replace: !no_clobber` on `Request::Move` and `Request::Copy`.
      - In `src/vfs/shell/host.py::_mutate`: forward `replace=bool(args.get("replace", False))` to `fs.move(...)` and `fs.copy(...)`. *(Mounts lacking `transfer_replace` refuse in-mount shell `mv`/`cp` unless `-n` is passed.)*
    - Rebuild the native/WASM extension via `uv sync --offline --all-extras --group dev --reinstall-package vfs-py` and verify `cargo test -p vfs-core`, `cargo test -p vfs-shell-wasm --test wire_roundtrip`, and `cargo test -p vfs-shell --lib` / targeted tests.
 

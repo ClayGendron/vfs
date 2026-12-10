@@ -22,7 +22,7 @@ from vfs.results.cut import Block, Body, checked_budget, cut_body
 from vfs.results.envelope import Rows, S, _merged_envelope, _unaddressable
 from vfs.results.kinds import Severity
 from vfs.results.projection import resolve_projection, validate_projection
-from vfs.results.render import is_bytes_sourced, render_errors, render_placeholder
+from vfs.results.render import escape_table_cell, is_bytes_sourced, render_errors, render_placeholder
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
@@ -306,7 +306,7 @@ def _render_row_line(row: VersionRow, columns: Sequence[str]) -> str:
         else:
             val = getattr(row, col, None)
             cells.append("-" if val is None else str(val))
-    return "| " + " | ".join(cells) + " |"
+    return "| " + " | ".join(escape_table_cell(c) for c in cells) + " |"
 
 
 def _more_lines(next_versions: dict[Path, str]) -> str:

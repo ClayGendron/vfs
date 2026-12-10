@@ -61,7 +61,7 @@ pub fn line_diff_stats(old: &[u8], new: &[u8], max_edit_distance: usize) -> Opti
     let b = split_lines(new_mid);
     let n = a.len();
     let m = b.len();
-    if n.abs_diff(m) > max_edit_distance {
+    if max_edit_distance == 0 || n.abs_diff(m) > max_edit_distance {
         return None;
     }
 
@@ -69,32 +69,30 @@ pub fn line_diff_stats(old: &[u8], new: &[u8], max_edit_distance: usize) -> Opti
     let bh: Vec<u64> = b.iter().map(|line| fnv1a_64(line)).collect();
 
     let limit = max_edit_distance.min(n + m);
-    let offset = limit as isize;
     let mut v = vec![0usize; 2 * limit + 1];
 
     for d in 0..=limit {
-        let d_i = d as isize;
-        let mut k = -d_i;
-        while k <= d_i {
-            let idx = (k + offset) as usize;
-            let mut x = if k == -d_i || (k != d_i && v[idx - 1] < v[idx + 1]) {
+        let lo = limit - d;
+        let hi = limit + d;
+        let mut idx = lo;
+        while idx <= hi {
+            let mut x = if idx == lo || (idx != hi && v[idx - 1] < v[idx + 1]) {
                 v[idx + 1]
             } else {
                 v[idx - 1] + 1
             };
-            let mut y = (x as isize - k) as usize;
+            let mut y = x + limit - idx;
             while x < n && y < m && ah[x] == bh[y] && a[x] == b[y] {
                 x += 1;
                 y += 1;
             }
             v[idx] = x;
             if x >= n && y >= m {
-                let delta = m as isize - n as isize;
-                let added = ((d as isize + delta) / 2) as usize;
-                let removed = ((d as isize - delta) / 2) as usize;
+                let added = (d + m - n) / 2;
+                let removed = (d + n - m) / 2;
                 return Some((added, removed));
             }
-            k += 2;
+            idx += 2;
         }
     }
     None
@@ -280,6 +278,15 @@ mod tests {
         let big_old = "a".repeat(DEFAULT_MAX_CHANGED_BYTES / 2 + 100);
         let big_new = "b".repeat(DEFAULT_MAX_CHANGED_BYTES / 2 + 100);
         assert_eq!(line_diff_stats(big_old.as_bytes(), big_new.as_bytes(), DEFAULT_MAX_EDIT_DISTANCE), None);
+    }
+
+    #[test]
+    fn zero_max_edit_distance_does_not_panic() {
+        assert_eq!(line_diff_stats(b"a\n", b"a\n", 0), Some((0, 0)));
+        assert_eq!(line_diff_stats(b"", b"a\n", 0), Some((1, 0)));
+        assert_eq!(line_diff_stats(b"a\n", b"", 0), Some((0, 1)));
+        assert_eq!(line_diff_stats(b"a\n", b"b\n", 0), None);
+        assert_eq!(line_diff_stats(b"a\nb\n", b"a\nc\n", 0), None);
     }
 
     #[test]

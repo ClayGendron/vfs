@@ -1595,12 +1595,30 @@ def test_read_marks_each_slice_with_only_known_bounds() -> None:
     assert Rows[EntryRow](ops=("read",), rows=[]).to_str(projection=("all",)) == "(no rows)"
     # Non-read verb (stat) never adds a slice marker.
     assert "[slice:" not in Rows[EntryRow](ops=("stat",), rows=[part]).to_str(projection=("path", "size_bytes"))
-    # Budget truncation works cleanly over sliced read output.
+    # Budget truncation preserves the real slice marker uncut after the truncation marker,
+    # even when the file content itself starts with a fake slice-marker-shaped line.
+    fake = "[slice: bytes 0\u2013999 of 999; end]"
+    real = "[slice: bytes 0\u2013200 of 500; next offset=200]"
     big_slice = entry(
-        "/big.txt", content=("line\n" * 40), source="text", size_bytes=500, version=1, range_start=0, range_length=200
+        "/big.txt",
+        content=f"{fake}\n" + ("line\n" * 40),
+        source="text",
+        size_bytes=500,
+        version=1,
+        range_start=0,
+        range_length=200,
     )
-    cut_text = Rows[EntryRow](ops=("read",), rows=[big_slice]).to_str(budget=120)
-    assert len(cut_text) <= 120 and "[output truncated:" in cut_text
+    cut_fit = Rows[EntryRow](ops=("read",), rows=[big_slice]).to_str(budget=180)
+    assert len(cut_fit) <= 180 and "[output truncated:" in cut_fit and cut_fit.endswith(f"\n{real}")
+    assert cut_fit.index("[output truncated:") < cut_fit.index(real)
+    # Tight budget (smaller than marker + slice footer) still keeps the real slice marker uncut.
+    cut_tight = Rows[EntryRow](ops=("read",), rows=[big_slice]).to_str(budget=100)
+    assert "[output truncated:" in cut_tight and cut_tight.endswith(f"\n{real}")
+    # Block projection and multi-row read also keep the real slice marker uncut when cut partway.
+    cut_block = Rows[EntryRow](ops=("read",), rows=[big_slice]).to_str(projection=("path", "content"), budget=180)
+    assert "[output truncated:" in cut_block and cut_block.endswith(f"\n{real}")
+    cut_multi = Rows[EntryRow](ops=("read",), rows=[big_slice, entry("/z.txt", content="tail")]).to_str(budget=200)
+    assert "[output truncated:" in cut_multi and cut_multi.endswith(f"\n{real}")
 
 
 def test_only_an_unverified_slice_has_the_hash_note() -> None:

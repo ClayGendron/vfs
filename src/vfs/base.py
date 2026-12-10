@@ -1253,7 +1253,9 @@ class AsyncVirtualFileSystem(Kernel):
         it. A ``write`` at its path makes a new file, so a pipeline that replaces its files overwrites them: a delete
         and a rewrite keep every deleted copy until it is destroyed. If ``cascade`` is true, a directory is deleted
         with everything beneath it, and all of it comes back when the directory is restored. Only :meth:`destroy` (or
-        the mount's ``rebuild`` retention pass once expired) removes rows for good.
+        the mount's ``rebuild`` retention pass once expired) removes entry, body, version, chunk, and edge rows for
+        good; lexical index rows for a destroyed file remain in the lexical tables until a later index build replaces
+        the epoch and never surface in ``grep`` or ``search``.
 
         The call returns a :class:`Rows` whose rows each report ``deleted_at``. A path that is a mount
         point, or that holds one, is refused with ``busy``, and the :term:`mount` must be removed first. If

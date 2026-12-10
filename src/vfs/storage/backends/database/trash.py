@@ -46,9 +46,13 @@ Destroy is the only verb that removes rows for good, and it acts only
 on what is already deleted: its address is the trash view. Until a
 deleted file is destroyed, it keeps its body, version rows, and derived
 rows (chunks, postings, edges) so ``grep`` and ``search`` scoped to
-``/.vfs/trash`` remain operational. At the head, retention runs in short
-serialized slices (:mod:`vfs.storage.backends.database.retention`),
-reclaiming expired tombstoned roots and aged orphan body/version rows.
+``/.vfs/trash`` remain operational. Destroy removes the entry, body,
+version, chunk, segment, and edge rows immediately; the file's lexical
+index rows stay in the lexical tables until a later index build replaces
+the epoch (they never surface in ``grep`` or ``search``). At the head,
+retention runs in short serialized slices
+(:mod:`vfs.storage.backends.database.retention`), reclaiming expired
+tombstoned roots and aged orphan body/version rows.
 At a trash path beneath the head it removes the newest deleted root
 there with its set, whatever its age. Any other address is ``invalid``,
 so no call removes a live row. A caller other than the system actor

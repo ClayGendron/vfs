@@ -40,6 +40,8 @@ class Block(NamedTuple):
     """The rows this block finishes. A heading finishes none, and a row cut part way is not finished."""
     paths: tuple[str, ...]
     """The path of each row the block finishes, as the row reports it. Only a listing fills it."""
+    footer: str = ""
+    """An optional uncut footer line (such as a slice marker) attached to this block."""
 
 
 class Body(NamedTuple):
@@ -51,7 +53,7 @@ class Body(NamedTuple):
     @property
     def text(self) -> str:
         """The whole body: every block joined by the separator."""
-        return self.separator.join(block.text for block in self.blocks)
+        return self.separator.join(_with_footer(block.text, block.footer) for block in self.blocks)
 
 
 class Cut(NamedTuple):
@@ -67,6 +69,8 @@ class Cut(NamedTuple):
     """The paths of the blocks kept whole."""
     open_line: bool = False
     """Whether the kept text's last line is kept without its ``"\\n"``, so the next line needs one first."""
+    footer: str = ""
+    """The uncut footer of the cut block, if one was carried and belongs to the cut text."""
 
 
 # ---------------------------------------------------------------------------
@@ -105,24 +109,42 @@ def cut_body(body: Body, allowance: int) -> Cut:
     rows = 0
     shown: set[str] = set()
     open_line = False
+    cut_footer = ""
     for block in body.blocks:
         start = used + (len(body.separator) if kept else 0)
-        if start + len(block.text) <= allowance:
-            kept.append(block.text)
-            used = start + len(block.text)
+        full = _with_footer(block.text, block.footer)
+        if start + len(full) <= allowance:
+            kept.append(full)
+            used = start + len(full)
             rows += block.rows
             shown.update(block.paths)
-            open_line = not block.text.endswith("\n")
+            open_line = not full.endswith("\n")
             continue
         head = _lines_that_fit(block.text, allowance - start)
         if head is not None:
             kept.append(head)
             open_line = True
+        if block.footer and (head is not None or not kept):
+            cut_footer = block.footer
         break
     text = body.separator.join(kept)
     total = sum(block.rows for block in body.blocks)
-    length = sum(len(block.text) for block in body.blocks) + len(body.separator) * max(0, len(body.blocks) - 1)
-    return Cut(text, length - len(text), total - rows, frozenset(shown), open_line)
+    length = sum(len(_with_footer(block.text, block.footer)) for block in body.blocks) + len(body.separator) * max(
+        0, len(body.blocks) - 1
+    )
+    kept_len = len(_with_footer(text, cut_footer))
+    return Cut(text, max(0, length - kept_len), total - rows, frozenset(shown), open_line, cut_footer)
+
+
+def _with_footer(text: str, footer: str) -> str:
+    """Append *footer* to *text* without inserting a blank line after a trailing newline."""
+    if not footer:
+        return text
+    if not text:
+        return footer
+    if text.endswith("\n"):
+        return f"{text}{footer}"
+    return f"{text}\n{footer}"
 
 
 # ---------------------------------------------------------------------------

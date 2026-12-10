@@ -31,18 +31,6 @@ def slice_marker(row: EntryRow) -> str | None:
     return f"[slice: {parts}]"
 
 
-def with_slice_marker(body: str, row: EntryRow) -> str:
-    """Append :func:`slice_marker` to verbatim *body* without inserting a blank line after a trailing newline."""
-    marker = slice_marker(row)
-    if marker is None:
-        return body
-    if not body:
-        return marker
-    if body.endswith("\n"):
-        return f"{body}{marker}"
-    return f"{body}\n{marker}"
-
-
 def _known_total(row: EntryRow) -> int | None:
     """Return ``size_bytes`` only when it demonstrably measures *row*'s served body on one coherent snapshot."""
     if "size_bytes" not in row.populated or row.size_bytes is None:
