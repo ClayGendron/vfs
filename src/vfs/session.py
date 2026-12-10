@@ -216,6 +216,9 @@ class AsyncSession:
     async def destroy(self, path: str = "/.vfs/trash") -> Rows[Change]:
         return await self._fs.destroy(path, authority=self._authority)
 
+    async def accept_body(self, path: str) -> Rows[Change]:
+        return await self._fs.accept_body(path, authority=self._authority)
+
     async def mkdir(
         self, path: str, *, parents: bool = False, exist_ok: bool = False, request_key: str | None = None
     ) -> Rows[Change]:

@@ -98,6 +98,7 @@ ANSWERS: Final[dict[str, type[Outcome]]] = {
     "delete": Rows[Change],
     "restore": Rows[Change],
     "destroy": Rows[Change],
+    "accept_body": Rows[Change],
     "mkdir": Rows[Change],
     "move": Rows[Change],
     "copy": Rows[Change],
@@ -138,7 +139,7 @@ def refused(op: Literal["read", "stat", "ls", "tree", "glob"], *errors: ResultEr
 
 @overload
 def refused(
-    op: Literal["write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy"],
+    op: Literal["write", "edit", "chmod", "delete", "restore", "destroy", "accept_body", "mkdir", "move", "copy"],
     *errors: ResultError,
 ) -> Rows[Change]: ...
 

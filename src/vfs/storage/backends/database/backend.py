@@ -31,7 +31,13 @@ from vfs.deadline import WALL_TIME_BUDGET
 from vfs.models import Change, EdgeChange, EntryRow, GrepHit
 from vfs.models.entry import APPEND_STATES_NO_BIT
 from vfs.offload import offload_pool
-from vfs.ops import ADDITIVE_WRITE, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, VERB_RUNGS
+from vfs.ops import (
+    ACCEPT_BODY_SYSTEM_ONLY,
+    ADDITIVE_WRITE,
+    TRAVERSE_DEPTH_DEFAULT,
+    TRAVERSE_LIMIT_DEFAULT,
+    VERB_RUNGS,
+)
 from vfs.paths import TRASH_ROOT, Path, address_of
 from vfs.pattern_matching import PatternError, ScopeChannel, folds
 from vfs.rendering.registry import RendererRegistry
@@ -50,6 +56,7 @@ from vfs.results import (
     refused,
 )
 from vfs.results.grants import RelabelReport
+from vfs.storage.backends.database.acceptance import accept_body_row
 from vfs.storage.backends.database.addressing import addressed_by
 from vfs.storage.backends.database.authorized import fenced, gate_transfer, opening, remember
 from vfs.storage.backends.database.commits import CommitInDoubt, commit
@@ -290,15 +297,12 @@ class DatabaseStorage:
         return self._renderers
 
     def capabilities(self) -> frozenset[Op]:
-        """The method surface, minus what this mount cannot vouch for.
-
-        An unknown dialect serves the core verbs on the generic floor
-        and withholds ``search``: ranked search needs a cosine distance
-        in the engine, which only a tuned profile declares.
-        """
+        """The method surface, minus what this mount cannot vouch for."""
         withheld: set[Op] = set()
         if self._host.profile.vector_distance == "none":
             withheld.add("search")
+        if self._host.profile.body_slice is None:
+            withheld.add("accept_body")
         return storage_ops(self) - withheld
 
     def traits(self) -> Mapping[str, str]:
@@ -1026,6 +1030,20 @@ class DatabaseStorage:
         options = op_execution_options(self._host.profile, writer=True)
         return await self._replays.reclaim(outcome, lambda op, fn: self._mutate(op, fn, options, Rows[Change]))
 
+    async def accept_body(self, *, path: Path, authority: Authority | None = None) -> Rows[Change]:
+        if authority is None or not authority.is_system:
+            return refused("accept_body", classified(ErrorKind.permission_denied, detail=ACCEPT_BODY_SYSTEM_ONLY))
+        if self._host.profile.body_slice is None:
+            detail = f"accept_body is not supported on {self._host.profile.name}"
+            return refused("accept_body", classified(ErrorKind.unsupported, detail=detail))
+        options = topology_execution_options(self._host.profile)
+        return await accept_body_row(
+            self._host,
+            path,
+            run_read=lambda fn: self._rows("accept_body", fn),
+            run_commit=lambda fn: self._mutate("accept_body", fn, options, Rows[Change]),
+        )
+
     async def mkdir(
         self,
         *,
@@ -1524,13 +1542,7 @@ class DatabaseStorage:
         return None if request_key is None else await self._replays.prepare(op, request_key, authority, call, answer)
 
     async def _execute_write(self, op: str, fn: Body[Grants], keyed: KeyedCall[Grants] | None = None) -> Grants:
-        """A rights verb's write = one writer transaction, committed iff the plan succeeded.
-
-        The connection carries ``vfs_writer`` so SQLite opens the transaction ``BEGIN IMMEDIATE`` — the write lock is
-        held from the plan's first read. This is a public verb's runner, so the answer takes the host's held
-        advisories at its one return; a maintenance commit, whose answer discards its errors, goes through
-        :meth:`_execute_maintenance` and never does. Grants, membership and posture run here at the op pin.
-        """
+        """A rights verb's write = one writer transaction at the op pin, taking held advisories on return."""
         options = op_execution_options(self._host.profile, writer=True)
         body = fenced(self._replays.kept(fn, keyed), self._host)
         outcome = await self._mutate(op, body, options, Grants, keyed)
@@ -1543,12 +1555,7 @@ class DatabaseStorage:
         return self._host.take_advisories(outcome)
 
     async def _execute_maintenance(self, op: str, fn: Body[A], answer: type[A]) -> A:
-        """An internal commit = one writer transaction whose *answer* is the caller's to fold or discard.
-
-        The unfenced rebuild phases, in ``maintenance.py``, the lease's claim, beat and release, and the posture verb's
-        relabel chunks commit here. Their answers never carry a held advisory: the phase folds or drops its errors, and
-        a fact about the store's health must reach a caller, so it waits for the public verb that returns next.
-        """
+        """An internal commit = one writer transaction whose *answer* never carries held advisories."""
         return await self._mutate(op, fn, op_execution_options(self._host.profile, writer=True), answer)
 
     async def _execute_leased(self, op: str, fn: Body[A], answer: type[A]) -> A:
@@ -1596,23 +1603,13 @@ class DatabaseStorage:
     async def _execute_append(
         self, op: str, fn: Body[Rows[Change]], keyed: KeyedCall[Rows[Change]] | None = None
     ) -> Rows[Change]:
-        """An append = one writer transaction under the topology verbs' isolation, with no serialization point.
-
-        An append locks its row and then reads its body. That read must see what a rival committed while the lock was
-        waited for, which the op snapshot, taken before the wait, would hide.
-        """
+        """An append under topology isolation so the post-lock read observes the latest committed body."""
         return await self._execute_topology(op, fn, keyed)
 
     async def _execute_topology(
         self, op: str, fn: Body[Rows[Change]], keyed: KeyedCall[Rows[Change]] | None = None
     ) -> Rows[Change]:
-        """One batch = one serialized transaction; the point is its first statement.
-
-        Topology options trade the op snapshot for the serialization
-        point: the writer marker plus the declared topology-isolation
-        pin, never ``op_isolation``. Every topology verb is public, so
-        its answer takes the host's held advisories here.
-        """
+        """One serialized topology batch under topology isolation, taking held advisories on return."""
         options = topology_execution_options(self._host.profile)
         body = fenced(self._replays.kept(fn, keyed), self._host)
         outcome = await self._mutate(op, body, options, Rows[Change], keyed)

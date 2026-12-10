@@ -1,6 +1,6 @@
 # System-only repair: `accept_body(path)` accepts a mismatched body as found
 
-Drafted on 2026-12-09 on branch `a-files-history-is-complete-and-a-write-is-safe` at `5c680ba4`. This is the third small spec of piece 2 in [this work directory](overview.md), adapting [the 2026-11-25 `accept_body` draft](../2026-11-25-the-system-actor-accepts-a-damaged-body-as-found/spec.md) (`175-3`, roadmap story K3, ruling D58) to today's typed answers (`Rows[EntryRow]`), piece-1 body-start version rows (`01-body-start-attribution-and-diff-stats.md`, `02-versions-listing.md`), and the Plan 9 TSV `versions` shell format.
+Drafted on 2026-12-09 on branch `a-files-history-is-complete-and-a-write-is-safe` at `5c680ba4`. This is the third small spec of piece 2 in [this work directory](overview.md), adapting [the 2026-11-25 `accept_body` draft](../2026-11-25-the-system-actor-accepts-a-damaged-body-as-found/spec.md) (`175-3`, roadmap story K3, ruling D58) to today's typed answers (`Rows[Change]`), piece-1 body-start version rows (`01-body-start-attribution-and-diff-stats.md`, `02-versions-listing.md`), and the Plan 9 TSV `versions` shell format.
 
 ## The outcome wanted
 
@@ -25,16 +25,16 @@ If `/feed/orders.csv` was at version 7, its stored bytes stay untouched, the liv
 
 ## Decisions
 
-1. **Add one flat, single-file developer-plane verb `accept_body(path: str, *, authority: Authority | None = None) -> Rows[EntryRow]`.**
+1. **Add one flat, single-file developer-plane verb `accept_body(path: str, *, authority: Authority | None = None) -> Rows[Change]`.**
    - Expose on `AsyncVirtualFileSystem`, `VirtualFileSystem`, `AsyncSession` (`accept_body(path)`), and `Session` (`accept_body(path)`).
    - Register `"accept_body"` in `Op`, `MUTATING_OPS`, `DEVELOPER_OPS` (never exposed on MCP or the shell), `VERB_RUNGS` (`Needs("read_write")`, descriptive — the system-actor gate is decisive), `METHOD_ATOMICITY` (`"accept_body": "whole_batch"`), and `PARAMS["accept_body"]` (required `path`).
-   - Add `@runtime_checkable class SupportsAcceptBody(Protocol)` with `async def accept_body(self, *, path: Path, authority: Authority | None = None) -> Rows[EntryRow]: ...` in `src/vfs/storage/protocol.py`, exported from `vfs.storage` and placed in `documentation/reference/python-api/storage.md`.
+   - Add `@runtime_checkable class SupportsAcceptBody(Protocol)` with `async def accept_body(self, *, path: Path, authority: Authority | None = None) -> Rows[Change]: ...` in `src/vfs/storage/protocol.py`, exported from `vfs.storage` and documented in `documentation/reference/python-api/storage.md`.
    - Define `ACCEPT_BODY_OPS: Final[frozenset[Op]] = frozenset({"accept_body"})` and exclude it from `SupportsMutation` in `_FAMILY_OPS` (`MUTATING_OPS - MODE_OPS - ACCEPT_BODY_OPS`), adding `(SupportsAcceptBody, ACCEPT_BODY_OPS)` beside `SupportsHistory`, so legacy mutation backends keep their existing capabilities unchanged.
    - `DatabaseStorage` advertises `"accept_body"` on SQLite and Postgres and withholds it on the `GENERIC` floor (unknown dialects cannot guarantee the byte-exact comparison and body-row lock).
 
 2. **Enforce `who.is_system` at both router dispatch and direct storage before any I/O.**
    - Resolve explicit, session-bound, or kernel-default authority by normal rules; require `who.is_system`.
-   - Any non-system caller (including `authority=None` passed directly to `DatabaseStorage.accept_body`, overriding the older trusted-default convenience) receives `Rows[EntryRow](ops=("accept_body",), errors=[classified(ErrorKind.permission_denied, detail="accept_body is reserved to the system actor")])` with zero path, data, SQL, or worker calls.
+   - Any non-system caller (including `authority=None` passed directly to `DatabaseStorage.accept_body`, overriding the older trusted-default convenience) receives `Rows[Change](ops=("accept_body",), errors=[classified(ErrorKind.permission_denied, detail="accept_body is reserved to the system actor")])` with zero path, data, SQL, or worker calls.
    - System calls still pass normal point-mutation gates: `vfs.unsupported` on masked/incapable mounts, `vfs.read_only` on read-only paths, and `vfs.invalid` on root or reserved/trash mutation paths, with standard mount path rebasing on responses and warnings.
 
 3. **Prepare one observation outside the writer lock, then lock and commit only for those exact bytes.**
@@ -42,7 +42,7 @@ If `/feed/orders.csv` was at version 7, its stored bytes stay untouched, the liv
      - Absent or tombstoned -> `ErrorKind.not_found` (never revives tombstones).
      - Directory -> `wrong_kind("directory")`.
      - Measure the body via `offloaded_per_call(offload_pool(), ...)` (respecting `MEASURE_OFFLOAD_BYTES`).
-     - Healthy (body present, `content_hash` non-null, digest matches, valid UTF-8 for text) -> return `Rows[EntryRow]` with one observation (`status="unchanged"`, `version`, `vid`, `content_hash`, `size_bytes`), zero writer transactions, and zero warnings.
+     - Healthy (body present, `content_hash` non-null, digest matches, valid UTF-8 for text) -> return `Rows[Change]` with one observation (`status="unchanged"`, `version`, `vid`, `content_hash`, `size_bytes`), zero writer transactions, and zero warnings.
      - Missing body or `content_hash is None` -> confirm across two snapshots via `BodyCheck.confirm`; return non-retryable `ErrorKind.integrity` (`reason="missing"` or `"unhashed"`), zero mutation.
      - Text body failing strict UTF-8 decoding: if its hash disagrees (or is `None`), confirm and return `ErrorKind.integrity` (`reason="mismatch"` / `"unhashed"`); if its hash matches the invalid UTF-8, return non-retryable `ErrorKind.unavailable` (`detail="the stored text is not UTF-8"`). Never restamp invalid UTF-8 as valid text.
      - Eligible mismatch (body present, `content_hash` non-null, digest differs, valid UTF-8 for text): retain the exact prepared tuple `(entry_id, path, version, source, old_hash, raw_bytes, measured_metrics)` for the commit phase.
@@ -62,7 +62,7 @@ If `/feed/orders.csv` was at version 7, its stored bytes stay untouched, the liv
 
 5. **Update live material, invalidate derived state, and return the result after commit.**
    - Update `vfs_entries` (`version = n + 1`, `content_hash = new_hash`, `size_bytes`, `lines`, `updated_at`, clearing `indexed_epoch` and, for bytes, resetting render state to `pending` and deleting any stale `vfs_content` rendering row). Never rewrite the authoritative body row, bump parent versions, or rebuild indexes synchronously.
-   - Return `Rows[EntryRow](ops=("accept_body",), rows=(obs,), errors=[warning])` where `obs` carries `path`, `kind="file"`, `status="updated"`, `version=n + 1`, `vid=mint(entry_id, n + 1)`, `content_hash=new_hash`, `size_bytes`, and `warning` is the old finding (`ErrorKind.integrity`, `Severity.warning`, `retryable=False`, old `version=n`, old `vid`, `expected_hash=old_hash`, `actual_hash=new_hash`).
+   - Return `Rows[Change](ops=("accept_body",), rows=(obs,), errors=[warning])` where `obs` carries `path`, `kind="file"`, `status="updated"`, `version=n + 1`, `vid=mint(entry_id, n + 1)`, `content_hash=new_hash`, `size_bytes`, and `warning` is the old finding (`ErrorKind.integrity`, `Severity.warning`, `retryable=False`, old `version=n`, old `vid`, `expected_hash=old_hash`, `actual_hash=new_hash`).
 
 ## Cost
 

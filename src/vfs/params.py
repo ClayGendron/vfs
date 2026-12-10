@@ -316,6 +316,10 @@ PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
         ),
         _AUTHORITY,
     ),
+    "accept_body": (
+        ParamSpec("path", "path", required=True, doc="the file whose stored body to accept"),
+        _AUTHORITY,
+    ),
     "mkdir": (
         ParamSpec("path", "path", required=True, doc="the directory to create"),
         ParamSpec("parents", "bool", nullable=False, default=False, doc="mint missing ancestors"),

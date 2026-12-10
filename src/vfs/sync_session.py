@@ -203,6 +203,9 @@ class Session:
     def destroy(self, path: str = "/.vfs/trash") -> Rows[Change]:
         return self._result("destroy", Rows[Change], self._session.destroy, path)
 
+    def accept_body(self, path: str) -> Rows[Change]:
+        return self._result("accept_body", Rows[Change], self._session.accept_body, path)
+
     def mkdir(
         self, path: str, *, parents: bool = False, exist_ok: bool = False, request_key: str | None = None
     ) -> Rows[Change]:

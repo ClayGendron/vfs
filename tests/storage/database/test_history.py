@@ -9,7 +9,9 @@ from sqlalchemy import event, select
 from sqlalchemy.dialects import postgresql
 
 from tests.support.database_helpers import _url
+from tests.support.integrity_contract import plant_rewrite
 from vfs.authority import Authority, Principal
+from vfs.base import AsyncVirtualFileSystem
 from vfs.models import Entry
 from vfs.paths import Path
 from vfs.results import ErrorKind
@@ -126,3 +128,37 @@ async def test_history_direct_validation_road_empty_page_and_non_tuple_in(
     assert fallback.success is True
     assert [(r.version, r.subjects) for r in fallback.rows] == [(2, ("alice",)), (1, ())]
     await storage.close()
+
+
+async def test_versions_surfaces_accepted_as_version_only_on_marked_rows_and_keeps_cli_5_columns(
+    tmp_path: FsPath,
+) -> None:
+    """accepted_as_version populates only marked rows (including across metadata gaps); CLI stays 5 TSV columns."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    fs = AsyncVirtualFileSystem(storage=storage, default_authority=SYSTEM)
+    try:
+        assert (await fs.write(path="/note.txt", content="v1\n", authority=ALICE)).success is True
+        # Metadata-only chmod ticks entry version 1 -> 2 while body-start stays at v1.
+        assert (await fs.chmod("/note.txt", executable=True, authority=SYSTEM)).success is True
+        await plant_rewrite(storage, "/note.txt", "accepted-body\n")
+        acc = await fs.accept_body("/note.txt", authority=SYSTEM)
+        assert acc.success is True and acc.one().version == 3
+
+        listed = await fs.versions("/note.txt", authority=ALICE)
+        assert listed.success is True
+        assert [
+            (r.version, r.actor, r.accepted_as_version, "accepted_as_version" in r.populated) for r in listed.rows
+        ] == [
+            (3, "system", None, False),
+            (1, "alice", 3, True),
+        ]
+
+        # Plan 9 TSV CLI output stays fixed at 5 columns even when accepted_as_version is populated.
+        cli_out = await fs.cli("versions /note.txt", authority=ALICE)
+        assert cli_out.success is True
+        lines = [line for line in cli_out.stdout.splitlines() if line]
+        assert len(lines) == 2
+        for line in lines:
+            assert len(line.split("\t")) == 5
+    finally:
+        await fs.close()

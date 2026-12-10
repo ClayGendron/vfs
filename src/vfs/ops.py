@@ -42,6 +42,7 @@ Op = Literal[
     "delete",
     "restore",
     "destroy",
+    "accept_body",
     "stat",
     "versions",
     "mkdir",
@@ -68,12 +69,31 @@ Op = Literal[
 plain strings."""
 
 MUTATING_OPS: Final[frozenset[Op]] = frozenset(
-    {"write", "edit", "delete", "restore", "destroy", "mkdir", "mkedge", "rmedge", "move", "copy", "chmod"},
+    {
+        "write",
+        "edit",
+        "delete",
+        "restore",
+        "destroy",
+        "accept_body",
+        "mkdir",
+        "mkedge",
+        "rmedge",
+        "move",
+        "copy",
+        "chmod",
+    },
 )
 """Ops that mutate the backing store — write-gated at every chokepoint."""
 
 MODE_OPS: Final[frozenset[Op]] = frozenset({"chmod"})
 """The mutations a storage serves only if it keeps a file's executable bit. A subset of ``MUTATING_OPS``."""
+
+ACCEPT_BODY_OPS: Final[frozenset[Op]] = frozenset({"accept_body"})
+"""The system-only repair mutation accepting a mismatched stored body as found. A subset of ``MUTATING_OPS``."""
+
+ACCEPT_BODY_SYSTEM_ONLY: Final = "accept_body is reserved to the system actor"
+"""Detail reported when any caller other than ``Authority.system()`` invokes ``accept_body``."""
 
 TWO_PATH_OPS: Final[frozenset[Op]] = frozenset({"move", "copy"})
 """Mutations addressing a source and a target, routed as a pair."""
@@ -121,7 +141,9 @@ KEYED_OPS: Final[frozenset[Op]] = frozenset(
 first answer back.
 Listed, never derived: ``set_posture``, ``run``, ``destroy`` and the membership verbs take no key."""
 
-DEVELOPER_OPS: Final[frozenset[Op]] = frozenset({"destroy", "set_posture", "add_member", "remove_member"})
+DEVELOPER_OPS: Final[frozenset[Op]] = frozenset(
+    {"destroy", "accept_body", "set_posture", "add_member", "remove_member"}
+)
 """Developer-plane ops: never registered on any agent-facing tool surface
 (MCP serve, CLI) — Python-API only. Destroy removes for good; agents only delete.
 Posture and group membership shape a whole mount's policy, so they stay
@@ -197,6 +219,7 @@ VERB_RUNGS: Final[dict[Op, Needs]] = {
     "grants": Needs("read"),
     "exec": Needs("read"),
     "destroy": Needs("read_write"),
+    "accept_body": Needs("read_write"),
     "add_member": Needs("read_write"),
     "remove_member": Needs("read_write"),
 }

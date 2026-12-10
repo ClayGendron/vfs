@@ -125,6 +125,7 @@ class Version(BaseModel):
     body_is_live: bool = False
     lines_added: int | None = None
     lines_removed: int | None = None
+    accepted_as_version: int | None = None
 
     @field_validator("content", "version_diff")
     @classmethod

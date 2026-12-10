@@ -34,10 +34,11 @@ from vfs.paths import Path
 from vfs.results import ErrorKind, Severity
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
+from vfs.storage.backends.database import acceptance as acceptance_module
 from vfs.storage.backends.database import integrity as integrity_module
 from vfs.storage.backends.database import versions as versions_module
 from vfs.storage.backends.database import write_checks as write_checks_module
-from vfs.storage.backends.database.dialects import POSTGRESQL, SQLITE, StaleSnapshot
+from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, SQLITE, StaleSnapshot
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.integrity import BodyCheck
 from vfs.storage.backends.database.reads import _entry_projection
@@ -431,6 +432,149 @@ async def test_non_content_bytes_profile_fallback_archival_and_bounded_edit_hash
         await session.execute(delete(tables.versions))
         await session.commit()
     assert (await storage.write(entries=[Entry(path=Path("/pg.txt"), content="after-fb")])).success is True
+
+
+async def test_accept_body_sqlite_invalid_utf8_offload_bounds_fallback_and_dialects(
+    storage: DatabaseStorage, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover SQLite invalid UTF-8 refusals, offload/query bounds, fallback row, Postgres paths, and generic floor."""
+    system = Authority.system()
+
+    # 1. Invalid UTF-8 text: mismatched -> confirmed integrity(mismatch); restamped -> unavailable("not UTF-8")
+    #    in 1 read; unhashed -> confirmed integrity(unhashed). Stored hex bytes never change.
+    for name in ("/bad.txt", "/restamp.txt", "/unhashed.txt"):
+        assert (await storage.write(entries=[Entry(path=Path(name), content="good")], authority=system)).success
+        await _plant_text_bytes(storage, name, NOT_UTF8)
+    await plant_hash(storage, "/restamp.txt", hashlib.sha256(NOT_UTF8).hexdigest())
+    await plant_null_hash(storage, "/unhashed.txt")
+
+    bad = await storage.accept_body(path=Path("/bad.txt"), authority=system)
+    assert bad.success is False and (bad.errors[0].kind, bad.errors[0].retryable, _data(bad.errors[0])["reason"]) == (
+        ErrorKind.integrity,
+        False,
+        "mismatch",
+    )
+    stmts = recorded(storage)
+    restamp = await storage.accept_body(path=Path("/restamp.txt"), authority=system)
+    assert restamp.success is False and (restamp.errors[0].kind, restamp.errors[0].retryable) == (
+        ErrorKind.unavailable,
+        False,
+    )
+    assert "not UTF-8" in restamp.errors[0].message
+    assert sum(1 for sql in stmts if "vfs_content" in sql) == 1
+
+    unh = await storage.accept_body(path=Path("/unhashed.txt"), authority=system)
+    assert unh.success is False and _data(unh.errors[0])["reason"] == "unhashed"
+
+    async with storage._host.session_factory() as session:
+        for name in ("/bad.txt", "/restamp.txt", "/unhashed.txt"):
+            raw = (
+                await session.execute(
+                    text(
+                        "SELECT CAST(c.content AS BLOB) FROM vfs_content c "
+                        "JOIN vfs_entries e ON e.entry_id = c.entry_id WHERE e.path = :p"
+                    ),
+                    {"p": name},
+                )
+            ).scalar_one()
+            assert raw == NOT_UTF8
+
+    # 2. One-file offload & query bounds: small body stays inline (0 hops); >= 100 KB offloads once;
+    #    bytes prepare never queries vfs_content.
+    hops: list[int] = []
+    real_hop = offload_module.call_offloaded
+
+    async def count_hop(executor: Any, fn: Any) -> Any:
+        hops.append(1)
+        return await real_hop(executor, fn)
+
+    monkeypatch.setattr(offload_module, "call_offloaded", count_hop)
+
+    assert (await storage.write(entries=[Entry(path=Path("/small.txt"), content="a")], authority=system)).success
+    await plant_rewrite(storage, "/small.txt", "b")
+    assert (await storage.accept_body(path=Path("/small.txt"), authority=system)).success is True
+    assert hops == []
+
+    big_body = "x" * 100_005
+    assert (await storage.write(entries=[Entry(path=Path("/big.txt"), content="short")], authority=system)).success
+    await plant_rewrite(storage, "/big.txt", big_body)
+    assert (await storage.accept_body(path=Path("/big.txt"), authority=system)).success is True
+    assert len(hops) == 1
+
+    assert (await storage.write(entries=[Entry(path=Path("/b.bin"), data=b"\x00a")], authority=system)).success
+    await plant_rendering(storage, "/b.bin", "ignored rendering")
+    b_stmts = recorded(storage)
+    assert (await storage.accept_body(path=Path("/b.bin"), authority=system)).one().status == "unchanged"
+    assert not any("vfs_content" in sql for sql in b_stmts)
+
+    # 3. Fallback archival when no body_is_live=True row exists in vfs_versions.
+    tables = storage._host.tables
+    assert (await storage.write(entries=[Entry(path=Path("/fb.txt"), content="v1")], authority=system)).success
+    await plant_rewrite(storage, "/fb.txt", "v1-edited")
+    async with storage._host.session_factory() as session:
+        await session.execute(delete(tables.versions))
+        await session.commit()
+    fb = await storage.accept_body(path=Path("/fb.txt"), authority=system)
+    assert fb.success is True and fb.one().version == 2
+    vers = await storage.versions(path=Path("/fb.txt"), authority=system)
+    assert [(r.version, r.accepted_as_version) for r in vers.rows] == [(2, None), (1, 2)]
+
+    # 4. Postgres prepare/lock paths: non-content_bytes measurement and convert_to lock SQL compilation.
+    monkeypatch.setattr(storage._host, "_profile", replace(storage._host.profile, content_bytes=False))
+    assert (await storage.write(entries=[Entry(path=Path("/pg.txt"), content="v1")], authority=system)).success
+    await plant_rewrite(storage, "/pg.txt", "v2")
+    pg_ok = await storage.accept_body(path=Path("/pg.txt"), authority=system)
+    assert pg_ok.success is True and pg_ok.one().version == 2
+
+    # Compile Postgres convert_to lock statement directly to verify SQL shape.
+    compiled_sql: list[str] = []
+
+    class _FakeSession:
+        async def execute(self, stmt: Any) -> Any:
+            compiled_sql.append(str(stmt.compile(dialect=postgresql.dialect())))
+            return type("_R", (), {"scalar_one_or_none": lambda self: "eid"})()
+
+    cand = acceptance_module._Candidate(
+        entry_id="01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        path=Path("/pg.txt"),
+        version=1,
+        vid=VidMint("test").mint(bytes(16), 1),
+        source="text",
+        old_hash="a" * 64,
+        raw_bytes=b"v2",
+        text="v2",
+        metrics=acceptance_module.BodyMetrics("b" * 64, 2, 1),
+    )
+    assert await acceptance_module._lock_body(_FakeSession(), tables, POSTGRESQL, cand) is True  # ty: ignore[invalid-argument-type]
+    assert "convert_to" in compiled_sql[0] and "FOR UPDATE" in compiled_sql[0]
+
+    # 5. Generic floor withholds accept_body from capabilities and refuses direct calls with unsupported.
+    monkeypatch.setattr(storage._host, "_profile", GENERIC)
+    assert "accept_body" not in storage.capabilities()
+    gen = await storage.accept_body(path=Path("/pg.txt"), authority=system)
+    assert gen.success is False and [e.kind for e in gen.errors] == [ErrorKind.unsupported]
+
+    # 6. Prepare read error classification (e.g. StaleSnapshot exhausted).
+    monkeypatch.setattr(storage._host, "_profile", SQLITE)
+
+    async def boom(_fn: Any) -> Any:
+        raise StaleSnapshot("exhausted")
+
+    failed = await acceptance_module.accept_body_row(
+        storage._host,
+        Path("/pg.txt"),
+        run_read=boom,
+        run_commit=boom,
+    )
+    assert failed.success is False and [e.kind for e in failed.errors] == [ErrorKind.conflict]
+
+    # 7. First-touch failure on unreachable DB classifies cleanly.
+    bad_store = DatabaseStorage(url=f"sqlite+aiosqlite:///{tmp_path}/missing/dir/x.sqlite")
+    try:
+        unreachable = await bad_store.accept_body(path=Path("/a.txt"), authority=system)
+        assert unreachable.success is False and unreachable.errors[0].kind == ErrorKind.unavailable
+    finally:
+        await bad_store.close()
 
 
 # ---------------------------------------------------------------------------

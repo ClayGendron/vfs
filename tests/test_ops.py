@@ -97,6 +97,7 @@ def test_expected_vocabulary() -> None:
                 "delete",
                 "restore",
                 "destroy",
+                "accept_body",
                 "stat",
                 "versions",
                 "mkdir",
@@ -281,9 +282,10 @@ def test_pruned_vocabularies_are_gone() -> None:
 
 
 def test_destroy_and_mount_policy_are_developer_plane_ops() -> None:
-    assert {"destroy", "set_posture", "add_member", "remove_member"} == DEVELOPER_OPS
+    assert {"destroy", "accept_body", "set_posture", "add_member", "remove_member"} == DEVELOPER_OPS
     assert DEVELOPER_OPS <= WRITE_GATED_OPS
     assert not DEVELOPER_OPS & READ_OPS
+    assert "accept_body" not in library_programs()
 
 
 def test_destroy_is_a_developer_plane_op_and_sweep_is_gone() -> None:

@@ -631,11 +631,12 @@ class Change(EntryRow):
     """One entry a changing verb acted on: an entry row with what was done to it.
 
     The row ``write``, ``edit``, ``chmod``, ``delete``, ``restore``,
-    ``destroy``, ``mkdir``, ``move`` and ``copy`` answer with. ``status``
-    says what the verb did: ``created``, ``updated``, ``unchanged``,
-    ``deleted`` for a row a restore can bring back, and ``destroyed`` for
-    one removed for good. It rides the mask like any other field, so two
-    changes of one path joined in a merge keep the first one's status.
+    ``destroy``, ``accept_body``, ``mkdir``, ``move`` and ``copy`` answer
+    with. ``status`` says what the verb did: ``created``, ``updated``,
+    ``unchanged``, ``deleted`` for a row a restore can bring back, and
+    ``destroyed`` for one removed for good. It rides the mask like any
+    other field, so two changes of one path joined in a merge keep the
+    first one's status.
     """
 
     status: ChangeStatus | None = None
@@ -659,6 +660,7 @@ class VersionRow(EntryRow):
     grant_revision: int | None = None
     lines_added: int | None = None
     lines_removed: int | None = None
+    accepted_as_version: int | None = None
 
 
 class GrepHit(EntryRow):

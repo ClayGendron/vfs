@@ -140,7 +140,7 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 33
+SCHEMA_FORMAT_VERSION: Final = 34
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
@@ -572,6 +572,7 @@ def build_vfs_tables(
         Column("body_is_live", Boolean, nullable=False, default=False),
         Column("lines_added", Integer),
         Column("lines_removed", Integer),
+        Column("accepted_as_version", Integer),
         Column("content", _body_text()),
         Column("version_diff", _body_text()),
         # A bytes-sourced entry's version is a full bytes snapshot; no diff form.

@@ -568,7 +568,7 @@ class TestEmptyMarkers:
 
     def test_no_successful_result_renders_the_empty_string(self) -> None:
         ops = [*sorted(ALL_OPS), "zzz"]
-        assert "exec" in ops and len(ALL_OPS) == 27
+        assert "exec" in ops and len(ALL_OPS) == 28
         assert all(answered(op).to_str() for op in ops)
         assert Rows[EntryRow](ops=("ls", "grep")).to_str() == "(no rows)"
         for op in ("read", "stat", "exec", "traverse", "zzz"):

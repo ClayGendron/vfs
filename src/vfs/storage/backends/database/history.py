@@ -165,29 +165,7 @@ async def version_rows(
     pairs = [(entry_id, int(row["version_number"])) for _, entry_id, row in emitted]
     subjects = await _fetch_subjects(session, tables, profile, parameter_budget, membership_budget, pairs)
 
-    out_rows = tuple(
-        VersionRow.model_validate(
-            {
-                "path": target,
-                "kind": "file",
-                "version": row["version_number"],
-                "vid": vid_at(mint, entry_id, row["version_number"]),
-                "content_hash": row["content_hash"],
-                "size_bytes": row["size_bytes"],
-                "source": row["source"],
-                "created_at": row["created_at"],
-                "actor": row["actor"],
-                "provenance": row["provenance"],
-                "source_identity": row["source_identity"],
-                "subjects": subjects.get((entry_id, int(row["version_number"])), ()),
-                "grant_revision": row["grant_revision"],
-                "lines_added": row["lines_added"],
-                "lines_removed": row["lines_removed"],
-                "populated": _VERSION_ROW_MASK,
-            }
-        )
-        for target, entry_id, row in emitted
-    )
+    out_rows = tuple(_version_row(target, entry_id, row, subjects, mint) for target, entry_id, row in emitted)
     return Versions(ops=("versions",), rows=out_rows, errors=errors, next_versions=next_versions)
 
 
@@ -209,6 +187,38 @@ def _validate_direct(*, after: str | None, limit: int | None, is_batch: bool) ->
     return None
 
 
+def _version_row(
+    target: Path,
+    entry_id: str,
+    row: RowMapping,
+    subjects: dict[tuple[str, int], tuple[str, ...]],
+    mint: VidMint,
+) -> VersionRow:
+    accepted = row["accepted_as_version"]
+    populated = _VERSION_ROW_MASK | {"accepted_as_version"} if accepted is not None else _VERSION_ROW_MASK
+    payload: dict[str, Any] = {
+        "path": target,
+        "kind": "file",
+        "version": row["version_number"],
+        "vid": vid_at(mint, entry_id, row["version_number"]),
+        "content_hash": row["content_hash"],
+        "size_bytes": row["size_bytes"],
+        "source": row["source"],
+        "created_at": row["created_at"],
+        "actor": row["actor"],
+        "provenance": row["provenance"],
+        "source_identity": row["source_identity"],
+        "subjects": subjects.get((entry_id, int(row["version_number"])), ()),
+        "grant_revision": row["grant_revision"],
+        "lines_added": row["lines_added"],
+        "lines_removed": row["lines_removed"],
+        "populated": populated,
+    }
+    if accepted is not None:
+        payload["accepted_as_version"] = accepted
+    return VersionRow.model_validate(payload)
+
+
 def _meta_columns(tables: VFSTables) -> tuple[Any, ...]:
     v = tables.versions
     return (
@@ -224,6 +234,7 @@ def _meta_columns(tables: VFSTables) -> tuple[Any, ...]:
         v.c.grant_revision,
         v.c.lines_added,
         v.c.lines_removed,
+        v.c.accepted_as_version,
     )
 
 

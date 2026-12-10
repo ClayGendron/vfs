@@ -9,6 +9,7 @@ followed. A test counts statements, hashes and hops, never time.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from typing import TYPE_CHECKING, Any
 
@@ -692,6 +693,327 @@ class IntegrityContract:
 
     async def test_the_storage_declares_its_read_check(self, storage: DatabaseStorage) -> None:
         assert storage.traits()["read_check"] == "content_hash"
+
+    # -- system-only accept_body ---------------------------------------------
+
+    async def test_accept_body_keeps_both_hashes_and_marks_only_acceptance(self, storage: DatabaseStorage) -> None:
+        # Multibyte text, empty text, and raw bytes beside a stale rendering.
+        assert (
+            await storage.write(entries=[Entry(path=Path("/multi.txt"), content="orig\n")], authority=CAROL)
+        ).success
+        assert (
+            await storage.write(entries=[Entry(path=Path("/empty.txt"), content="nonempty")], authority=CAROL)
+        ).success
+        assert (await storage.write(entries=[Entry(path=Path("/bin.dat"), data=b"\x00old")], authority=CAROL)).success
+
+        old_multi_hash, old_empty_hash, old_bin_hash = _sha("orig\n"), _sha("nonempty"), _sha(b"\x00old")
+        old_multi_vid = (await storage.stat(path=Path("/multi.txt"))).one().vid
+        old_bin_vid = (await storage.stat(path=Path("/bin.dat"))).one().vid
+
+        # Mark index/render state as ready so acceptance invalidation is observable.
+        tables = storage._host.tables
+        await plant_rendering(storage, "/bin.dat", "stale rendered text")
+        await _planted(
+            storage,
+            update(tables.entry)
+            .where(tables.entry.c.path.in_(["/multi.txt", "/empty.txt", "/bin.dat"]))
+            .values(chunked=True, encoded=True, indexable=True, indexed_epoch=7),
+        )
+
+        # Out-of-band SQL replaces authoritative bodies.
+        new_multi = "café\n🎉"
+        new_bin = b"\x00\xffnew-bytes"
+        await plant_rewrite(storage, "/multi.txt", new_multi)
+        await plant_rewrite(storage, "/empty.txt", "")
+        await plant_blob_rewrite(storage, "/bin.dat", new_bin)
+
+        # 1. Accept multibyte text.
+        m_ans = await storage.accept_body(path=Path("/multi.txt"), authority=SYSTEM)
+        assert m_ans.success is True and m_ans.ops == ("accept_body",)
+        m_obs = m_ans.one()
+        assert (m_obs.path, m_obs.kind, m_obs.status, m_obs.version, m_obs.content_hash, m_obs.size_bytes) == (
+            Path("/multi.txt"),
+            "file",
+            "updated",
+            2,
+            _sha(new_multi),
+            len(new_multi.encode()),
+        )
+        assert m_obs.vid is not None and m_obs.vid != old_multi_vid
+        (m_warn,) = m_ans.errors
+        assert (m_warn.kind, m_warn.severity, m_warn.retryable, m_warn.path) == (
+            ErrorKind.integrity,
+            Severity.warning,
+            False,
+            Path("/multi.txt"),
+        )
+        assert _data(m_warn) == {
+            "reason": "mismatch",
+            "expected_hash": old_multi_hash,
+            "actual_hash": _sha(new_multi),
+            "body": "content",
+            "version": 1,
+            "vid": old_multi_vid,
+        }
+        assert (await storage.read(path=Path("/multi.txt"))).one().content == new_multi
+
+        # 2. Accept empty text.
+        e_ans = await storage.accept_body(path=Path("/empty.txt"), authority=SYSTEM)
+        assert e_ans.success is True and e_ans.one().status == "updated"
+        assert (e_ans.one().version, e_ans.one().content_hash, e_ans.one().size_bytes) == (2, _sha(""), 0)
+        assert _data(e_ans.errors[0])["expected_hash"] == old_empty_hash
+        assert (await storage.read(path=Path("/empty.txt"))).one().content == ""
+
+        # 3. Accept bytes beside stale rendering.
+        b_ans = await storage.accept_body(path=Path("/bin.dat"), authority=SYSTEM)
+        assert b_ans.success is True and b_ans.one().status == "updated"
+        assert (b_ans.one().version, b_ans.one().content_hash, b_ans.one().size_bytes) == (
+            2,
+            _sha(new_bin),
+            len(new_bin),
+        )
+        assert b_ans.one().vid != old_bin_vid
+        assert _data(b_ans.errors[0])["body"] == "data" and _data(b_ans.errors[0])["expected_hash"] == old_bin_hash
+        b_read = await storage.read(path=Path("/bin.dat"), columns=frozenset({"path", "data", "content"}))
+        assert b_read.success is True and b_read.one().data == new_bin and b_read.one().content is None
+
+        # Verify DB state: vfs_entries invalidated, stale rendering deleted, vfs_versions linked & attributed.
+        async with storage._host.session_factory() as session:
+            m_entry = (
+                (await session.execute(select(tables.entry).where(tables.entry.c.path == "/multi.txt")))
+                .mappings()
+                .one()
+            )
+            assert (m_entry["chunked"], m_entry["encoded"], m_entry["indexed_epoch"], m_entry["lines"]) == (
+                False,
+                False,
+                None,
+                2,
+            )
+            b_entry = (
+                (await session.execute(select(tables.entry).where(tables.entry.c.path == "/bin.dat"))).mappings().one()
+            )
+            assert (b_entry["render_status"], b_entry["indexed_epoch"], b_entry["lines"]) == ("pending", None, 0)
+            stale_render = (
+                await session.execute(select(tables.content).where(tables.content.c.entry_id == b_entry["entry_id"]))
+            ).scalar_one_or_none()
+            assert stale_render is None
+
+            m_vers = (
+                (
+                    await session.execute(
+                        select(tables.versions)
+                        .where(tables.versions.c.entry_id == m_entry["entry_id"])
+                        .order_by(tables.versions.c.version_number)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            assert len(m_vers) == 2
+            v1, v2 = m_vers
+            assert (v1["version_number"], v1["body_is_live"], v1["content_hash"], v1["content"], v1["actor"]) == (
+                1,
+                False,
+                old_multi_hash,
+                new_multi,
+                "carol",
+            )
+            assert v1["accepted_as_version"] == 2
+            assert (
+                v2["version_number"],
+                v2["body_is_live"],
+                v2["content_hash"],
+                v2["actor"],
+                v2["provenance"],
+                v2["lines_added"],
+                v2["lines_removed"],
+                v2["accepted_as_version"],
+            ) == (2, True, _sha(new_multi), "system", "system", 0, 0, None)
+            v2_subs = (
+                await session.execute(
+                    select(tables.version_subjects).where(
+                        tables.version_subjects.c.entry_id == m_entry["entry_id"],
+                        tables.version_subjects.c.version_number == 2,
+                    )
+                )
+            ).all()
+            assert v2_subs == []
+
+            b_v2 = (
+                (
+                    await session.execute(
+                        select(tables.versions).where(
+                            tables.versions.c.entry_id == b_entry["entry_id"],
+                            tables.versions.c.version_number == 2,
+                        )
+                    )
+                )
+                .mappings()
+                .one()
+            )
+            assert (b_v2["lines_added"], b_v2["lines_removed"], b_v2["accepted_as_version"]) == (None, None, None)
+
+        # 4. Repeating accept_body on a healthy file returns unchanged with zero writer tx and zero warnings.
+        stmts = recorded(storage)
+        again = await storage.accept_body(path=Path("/multi.txt"), authority=SYSTEM)
+        assert again.success is True and again.errors == []
+        assert (again.one().status, again.one().version, again.one().vid, again.one().content_hash) == (
+            "unchanged",
+            2,
+            m_obs.vid,
+            _sha(new_multi),
+        )
+        assert not any(sql.lstrip().startswith(("INSERT", "UPDATE", "DELETE")) for sql in stmts)
+
+        # 5. Subsequent ordinary overwrite preserves v1's accepted_as_version and never marks ordinary overwrites.
+        assert (
+            await storage.write(entries=[Entry(path=Path("/multi.txt"), content="next\n")], authority=SYSTEM)
+        ).success is True
+        vers_after = await storage.versions(path=Path("/multi.txt"), authority=SYSTEM)
+        by_ver = {row.version: row for row in vers_after.rows}
+        assert by_ver[1].accepted_as_version == 2 and "accepted_as_version" in by_ver[1].populated
+        assert by_ver[2].accepted_as_version is None and "accepted_as_version" not in by_ver[2].populated
+        assert by_ver[3].accepted_as_version is None and "accepted_as_version" not in by_ver[3].populated
+
+        # 6. Ordinary system overwrite with identical bytes leaves accepted_as_version None on every row.
+        assert (
+            await storage.write(entries=[Entry(path=Path("/ord.txt"), content="same")], authority=SYSTEM)
+        ).success is True
+        await plant_rewrite(storage, "/ord.txt", "changed")
+        assert (
+            await storage.write(entries=[Entry(path=Path("/ord.txt"), content="changed")], authority=SYSTEM)
+        ).success is True
+        ord_vers = await storage.versions(path=Path("/ord.txt"), authority=SYSTEM)
+        assert all(
+            row.accepted_as_version is None and "accepted_as_version" not in row.populated for row in ord_vers.rows
+        )
+
+    async def test_accept_body_classifies_unusable_targets_without_mutation(self, storage: DatabaseStorage) -> None:
+        assert (await storage.mkdir(path=Path("/dir"), authority=SYSTEM)).success is True
+        assert (await storage.write(entries=[Entry(path=Path("/gone.txt"), content="x")], authority=SYSTEM)).success
+        assert (await storage.delete(path=Path("/gone.txt"), authority=SYSTEM)).success is True
+        assert (await storage.write(entries=[Entry(path=Path("/mt.txt"), content="text")], authority=SYSTEM)).success
+        assert (await storage.write(entries=[Entry(path=Path("/mb.bin"), data=b"\x00b")], authority=SYSTEM)).success
+        assert (await storage.write(entries=[Entry(path=Path("/ut.txt"), content="text")], authority=SYSTEM)).success
+        assert (await storage.write(entries=[Entry(path=Path("/ub.bin"), data=b"\x00b")], authority=SYSTEM)).success
+        assert (await storage.write(entries=[Entry(path=Path("/rb.bin"), data=b"\x00b")], authority=SYSTEM)).success
+        await plant_rendering(storage, "/rb.bin", "kept rendering")
+        await plant_delete(storage, "/mt.txt", "content")
+        await plant_delete(storage, "/mb.bin", "blobs")
+        await plant_delete(storage, "/rb.bin", "blobs")
+        await plant_null_hash(storage, "/ut.txt")
+        await plant_null_hash(storage, "/ub.bin")
+
+        tables = storage._host.tables
+
+        async def snapshot() -> tuple[list[Any], list[Any], list[Any], list[Any]]:
+            async with storage._host.session_factory() as session:
+                return (
+                    list((await session.execute(select(tables.entry).order_by(tables.entry.c.id))).all()),
+                    list(
+                        (
+                            await session.execute(
+                                select(tables.versions).order_by(
+                                    tables.versions.c.entry_id, tables.versions.c.version_number
+                                )
+                            )
+                        ).all()
+                    ),
+                    list((await session.execute(select(tables.content).order_by(tables.content.c.entry_id))).all()),
+                    list((await session.execute(select(tables.blobs).order_by(tables.blobs.c.entry_id))).all()),
+                )
+
+        before = await snapshot()
+
+        for missing_path in ("/absent.txt", "/gone.txt", f"{TRASH_ROOT}/gone.txt"):
+            res = await storage.accept_body(path=Path(missing_path), authority=SYSTEM)
+            assert res.success is False and [e.kind for e in res.errors] == [ErrorKind.not_found]
+
+        dir_res = await storage.accept_body(path=Path("/dir"), authority=SYSTEM)
+        assert dir_res.success is False and [e.kind for e in dir_res.errors] == [ErrorKind.wrong_kind]
+
+        for path, reason in (
+            ("/mt.txt", "missing"),
+            ("/mb.bin", "missing"),
+            ("/rb.bin", "missing"),
+            ("/ut.txt", "unhashed"),
+            ("/ub.bin", "unhashed"),
+        ):
+            res = await storage.accept_body(path=Path(path), authority=SYSTEM)
+            assert res.success is False and res.rows == ()
+            (err,) = res.errors
+            assert (err.kind, err.severity, err.retryable, _data(err)["reason"]) == (
+                ErrorKind.integrity,
+                Severity.error,
+                False,
+                reason,
+            )
+
+        assert await snapshot() == before
+
+    async def test_accept_body_never_substitutes_a_rivals_bytes(self, storage: DatabaseStorage) -> None:
+        # 1. Raw body-only rival edit between prepare and commit -> conflict, zero mutation.
+        await _seeded(storage, "/race.txt", "v1")
+        await plant_rewrite(storage, "/race.txt", "body-A")
+
+        async def rival_body() -> None:
+            await plant_rewrite(storage, "/race.txt", "body-B")
+
+        with seams.installed("accept_body:before-commit", rival_body):
+            res = await storage.accept_body(path=Path("/race.txt"), authority=SYSTEM)
+        assert res.success is False and res.rows == ()
+        assert [(e.kind, e.path) for e in res.errors] == [(ErrorKind.conflict, Path("/race.txt"))]
+        assert (await storage.stat(path=Path("/race.txt"))).one().version == 1
+
+        # 2. VFS move / delete / recreate rival between prepare and commit -> conflict, zero mutation.
+        await _seeded(storage, "/moved.txt", "v1")
+        await plant_rewrite(storage, "/moved.txt", "damaged")
+
+        async def rival_recreate() -> None:
+            assert (await storage.delete(path=Path("/moved.txt"), authority=SYSTEM)).success
+            assert (
+                await storage.write(entries=[Entry(path=Path("/moved.txt"), content="fresh")], authority=SYSTEM)
+            ).success
+
+        with seams.installed("accept_body:before-commit", rival_recreate):
+            res2 = await storage.accept_body(path=Path("/moved.txt"), authority=SYSTEM)
+        assert res2.success is False and [e.kind for e in res2.errors] == [ErrorKind.conflict]
+        assert (await storage.read(path=Path("/moved.txt"))).one().content == "fresh"
+
+        # 3. Forced cancellation after history write before commit rolls back atomically.
+        await _seeded(storage, "/cancel.txt", "v1")
+        await plant_rewrite(storage, "/cancel.txt", "damaged")
+
+        async def cancel_before_commit() -> None:
+            raise asyncio.CancelledError
+
+        with (
+            seams.installed("accept_body:after-history", cancel_before_commit),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await storage.accept_body(path=Path("/cancel.txt"), authority=SYSTEM)
+        assert (await storage.stat(path=Path("/cancel.txt"))).one().version == 1
+        assert [row.version for row in (await storage.versions(path=Path("/cancel.txt"))).rows] == [1]
+
+        # 4. On multi-connection backends (SQLite file WAL, Postgres), a concurrent snapshot reader
+        #    completes while accept_body's commit transaction is held open; on single-connection
+        #    InMemoryStorage, accept_body still succeeds cleanly after the rolled-back attempt.
+        if isinstance(storage, InMemoryStorage):
+            ok = await storage.accept_body(path=Path("/cancel.txt"), authority=SYSTEM)
+            assert ok.success is True and ok.one().version == 2
+        else:
+            reader_saw: list[tuple[str | None, int | None]] = []
+
+            async def concurrent_reader() -> None:
+                salvaged = await storage.read(path=Path("/cancel.txt"), verify=False)
+                st = await storage.stat(path=Path("/cancel.txt"))
+                reader_saw.append((salvaged.one().content, st.one().version))
+
+            with seams.installed("accept_body:after-history", concurrent_reader):
+                ok = await storage.accept_body(path=Path("/cancel.txt"), authority=SYSTEM)
+            assert ok.success is True and ok.one().version == 2
+            assert reader_saw == [("damaged", 1)]
 
 
 # ---------------------------------------------------------------------------

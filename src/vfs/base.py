@@ -85,17 +85,12 @@ from vfs.mounts import (
     validate_posture,
     version_read_refusal,
 )
-from vfs.mounts import (
-    closed_error as _closed,
-)
-from vfs.mounts import (
-    gated_rel as _gated,
-)
-from vfs.mounts import (
-    invalid_path_error as _invalid_path,
-)
+from vfs.mounts import closed_error as _closed
+from vfs.mounts import gated_rel as _gated
+from vfs.mounts import invalid_path_error as _invalid_path
 from vfs.offload import judge_rows, measured_entry, offload_pool, wall_truncation
 from vfs.ops import (
+    ACCEPT_BODY_SYSTEM_ONLY,
     MUTATING_OPS,
     TRAVERSE_DEPTH_DEFAULT,
     TRAVERSE_LIMIT_DEFAULT,
@@ -199,11 +194,7 @@ class ResolvedTerminal(NamedTuple):
 
 
 class _HopGrant(NamedTuple):
-    """Whether one more hop is allowed. Exactly one of ``token`` and ``refusal`` is set.
-
-    ``token`` gives the caller its budget back on exit, through ``_exit_hop``. ``refusal`` is the
-    ``budget_exhausted`` error, which the caller answers with as its own verb's type.
-    """
+    """Whether one more hop is allowed; ``token`` resets the budget, ``refusal`` carries ``budget_exhausted``."""
 
     token: Token[int | None] | None
     refusal: ResultError | None
@@ -218,14 +209,7 @@ class _Ranked(NamedTuple):
 
 
 class _FanoutPlan(NamedTuple):
-    """The plan of one call that reaches several mounts. It is built once and only read.
-
-    ``scoped`` maps a mount's path to the :term:`mount` and the paths the caller named inside it.
-    ``unscoped`` holds the mounts that are asked whole. ``skips`` records each mount that cannot answer
-    the verb. They are added after the merge, so a skipped mount never lowers another mount's answer.
-    ``refusal`` is the only way a failure travels. When it is set, the collections are empty and the
-    caller answers with it. The plan holds results only, and the inputs stay arguments.
-    """
+    """Per-call fanout plan: ``scoped`` and ``unscoped`` mounts, ``skips`` for incapable mounts, or a ``refusal``."""
 
     scoped: dict[Path, tuple[Mount, list[Path]]]
     unscoped: dict[Path, Mount]
@@ -1378,6 +1362,22 @@ class AsyncVirtualFileSystem(Kernel):
                 warning = classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail)
                 result = result.model_copy(update={"errors": [*result.errors, warning]})
         return result
+
+    async def accept_body(self, path: str, *, authority: Authority | None = None) -> Rows[Change]:
+        """Accept a file's stored body as found, advancing its version under the system actor.
+
+        Reserved to ``Authority.system()``; any other caller is refused with pathless ``permission_denied`` before any
+        storage work. On a healthy file the call returns ``unchanged`` with no mutation. On a mismatched file it keeps
+        the stored bytes, archives the displaced version marked with ``accepted_as_version``, advances the live row,
+        invalidates derived index and render state, and returns ``updated`` beside the old integrity warning.
+        """
+        if (wrong := self._gate_params("accept_body", path=path, authority=authority)) is not None:
+            return refused("accept_body", wrong)
+        if not self._mounts:
+            return refused("accept_body", _closed())
+        if not caller_for(authority, self._default_authority, op="accept_body").is_system:
+            return refused("accept_body", classified(ErrorKind.permission_denied, detail=ACCEPT_BODY_SYSTEM_ONLY))
+        return await self._route_single("accept_body", Rows[Change], path, None, authority=authority)
 
     async def mkdir(
         self,
@@ -3205,23 +3205,11 @@ class AsyncVirtualFileSystem(Kernel):
 
     @staticmethod
     def _with_skips(result: A, skips: list[ResultError]) -> A:
-        """Return ``result`` with the records of skipped mounts added after the merge.
-
-        They are added last, so a skipped mount is never counted as one that failed.
-        """
-        if not skips:
-            return result
-        return result.model_copy(update={"errors": [*result.errors, *skips]})
+        """Return ``result`` with ``skips`` appended after the merge."""
+        return result if not skips else result.model_copy(update={"errors": [*result.errors, *skips]})
 
     async def _rank_fanout(self, ranked: _Ranked, answers: list[tuple[Path, Ranking]], merged: Ranking) -> Ranking:
-        """Order the rows of a ``search``, and return the result that carries them.
-
-        If one :term:`mount` answered, its order is kept. If several did, their rows are merged, and
-        the order each mount gave its own rows is never changed. ``answers`` pairs the path of each
-        mount with its result, in the order the mounts were called. ``merged`` is the result that
-        holds them all. The merged rows replace its rows, the records of the merge are added to its
-        errors, and what the merge did is carried in the answer's ``legs`` field.
-        """
+        """Order the rows of a multi-mount ``search`` and attach merge records and legs."""
         ranking = await merge_ranked(
             ranked.query, answers, limit=ranked.limit, depth=ranked.depth, rerankers=self._rerankers
         )
@@ -3232,11 +3220,9 @@ class AsyncVirtualFileSystem(Kernel):
 
     @staticmethod
     def _cap_rows(result: Rows[EntryRow], row_cap: int | None) -> Rows[EntryRow]:
-        """Return ``result``, the merged answer of a ``glob``, cut to the caller's limit of ``row_cap`` rows.
-
-        The rows keep merge order, which is the mounts the caller named first and then table order.
-        Errors and warnings are never cut.
-        """
-        if row_cap is None or len(result.rows) <= row_cap:
-            return result
-        return result.model_copy(update={"rows": result.rows[:row_cap]})
+        """Return ``result`` cut to ``row_cap`` rows in merge order, keeping all errors and warnings."""
+        return (
+            result
+            if row_cap is None or len(result.rows) <= row_cap
+            else result.model_copy(update={"rows": result.rows[:row_cap]})
+        )

@@ -8,6 +8,7 @@ from vfs.paths import ROOT
 from vfs.results import ErrorKind, Outcome, ResultError, classified
 from vfs.storage.protocol import (
     StorageBackend,
+    SupportsAcceptBody,
     SupportsExec,
     SupportsGrants,
     SupportsHistory,
@@ -78,6 +79,10 @@ async def dispatch_storage(
                 if not isinstance(storage, SupportsMutation):
                     return _backend_unsupported(op)
                 return await storage.destroy(authority=authority, **kwargs)
+            case "accept_body":
+                if not isinstance(storage, SupportsAcceptBody):
+                    return _backend_unsupported(op)
+                return await storage.accept_body(authority=authority, **kwargs)
             case "mkdir":
                 if not isinstance(storage, SupportsMutation):
                     return _backend_unsupported(op)

@@ -76,7 +76,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol, get_args, runtime_checkable
 
-from vfs.ops import GRANT_OPS, MODE_OPS, MUTATING_OPS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
+from vfs.ops import (
+    ACCEPT_BODY_OPS,
+    GRANT_OPS,
+    MODE_OPS,
+    MUTATING_OPS,
+    TRAVERSE_DEPTH_DEFAULT,
+    TRAVERSE_LIMIT_DEFAULT,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -147,6 +154,7 @@ METHOD_ATOMICITY: Final[dict[str, Atomicity]] = {
     "delete": "whole_batch",
     "restore": "whole_batch",
     "destroy": "whole_batch",
+    "accept_body": "whole_batch",
     "move": "whole_batch",
     "copy": "whole_batch",
     "chmod": "whole_batch",
@@ -243,6 +251,13 @@ class SupportsHistory(Protocol):
         limit: int | None = None,
         authority: Authority | None = None,
     ) -> Versions: ...
+
+
+@runtime_checkable
+class SupportsAcceptBody(Protocol):
+    """System-only repair: accept a file's stored body as found under a byte-exact lock."""
+
+    async def accept_body(self, *, path: Path, authority: Authority | None = None) -> Rows[Change]: ...
 
 
 @runtime_checkable
@@ -927,8 +942,9 @@ _FAMILY_OPS: Final[tuple[tuple[type, frozenset[Op]], ...]] = (
     (SupportsHistory, frozenset({"versions"})),
     (SupportsPatternSearch, frozenset({"glob", "grep"})),
     (SupportsRankedSearch, frozenset({"search"})),
-    (SupportsMutation, MUTATING_OPS - MODE_OPS),
+    (SupportsMutation, MUTATING_OPS - MODE_OPS - ACCEPT_BODY_OPS),
     (SupportsModes, MODE_OPS),
+    (SupportsAcceptBody, ACCEPT_BODY_OPS),
     (SupportsTraversal, frozenset({"traverse"})),
     (SupportsExec, frozenset({"exec"})),
     (SupportsGrants, GRANT_OPS),

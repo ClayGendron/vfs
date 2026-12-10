@@ -292,19 +292,19 @@ async def test_edit_pages_in_hand_pre_images_and_text_completions(
     await storage.close()
 
 
-async def test_schema_v33_refuses_v32_mount(tmp_path: FsPath) -> None:
-    """Opening a format-32 database fails on first touch with vfs.unavailable.schema."""
-    assert SCHEMA_FORMAT_VERSION == 33
+async def test_schema_v34_refuses_v33_mount(tmp_path: FsPath) -> None:
+    """Opening a format-33 database fails on first touch with vfs.unavailable.schema."""
+    assert SCHEMA_FORMAT_VERSION == 34
     storage = DatabaseStorage(url=_url(tmp_path))
     await storage.first_touch()
     meta = storage._host.tables.meta
     async with writer_engine(storage._host.engine).begin() as conn:
-        await conn.execute(update(meta).values(schema_format_version=32))
+        await conn.execute(update(meta).values(schema_format_version=33))
     await storage.close()
 
     reopened = DatabaseStorage(url=_url(tmp_path))
     result = await reopened.stat(path=Path("/"))
     assert result.success is False
     assert result.errors[0].kind == ErrorKind.schema_mismatch
-    assert result.errors[0].data == {"found": 32, "expected": 33}
+    assert result.errors[0].data == {"found": 33, "expected": 34}
     await reopened.close()

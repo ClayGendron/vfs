@@ -232,6 +232,9 @@ class RecorderStorage:
     async def remove_member(self, *, authority: Authority | None = None, **kwargs: Any) -> Grants:
         return self._answer("remove_member", kwargs, authority)
 
+    async def accept_body(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
+        return self._answer("accept_body", kwargs, authority)
+
 
 class ReadFamilyStorage:
     """The minimum viable backend — the read family plus the identity members."""
@@ -576,6 +579,7 @@ def _mutate(fs: AsyncVirtualFileSystem, op: str, base: str):
         "delete": lambda: fs.delete(path=f"{base}/f.txt"),
         "restore": lambda: fs.restore(path=f"{base}/f.txt"),
         "destroy": lambda: fs.destroy(f"{base}/.vfs/trash"),
+        "accept_body": lambda: fs.accept_body(f"{base}/f.txt", authority=Authority.system()),
         "mkdir": lambda: fs.mkdir(f"{base}/d"),
         "mkedge": lambda: fs.mkedge(source=f"{base}/a.py", target=f"{base}/b.py", edge_type="imports"),
         "rmedge": lambda: fs.rmedge(source=f"{base}/a.py", target=f"{base}/b.py", edge_type="imports"),
@@ -594,6 +598,7 @@ def _mutate_at_root(fs: AsyncVirtualFileSystem, op: str, target: str):
         "delete": lambda: fs.delete(path=target),
         "restore": lambda: fs.restore(path=target),
         "destroy": lambda: fs.destroy(target),
+        "accept_body": lambda: fs.accept_body(target, authority=Authority.system()),
         "mkdir": lambda: fs.mkdir(target),
         "mkedge": lambda: fs.mkedge(source=target, target="/b.py", edge_type="imports"),
         "rmedge": lambda: fs.rmedge(source=target, target="/b.py", edge_type="imports"),

@@ -494,6 +494,9 @@ class VirtualFileSystem(Kernel):
     def destroy(self, path: str = "/.vfs/trash", *, authority: Authority | None = None) -> Rows[Change]:
         return self._result("destroy", Rows[Change], self._fs.destroy, path, authority=authority)
 
+    def accept_body(self, path: str, *, authority: Authority | None = None) -> Rows[Change]:
+        return self._result("accept_body", Rows[Change], self._fs.accept_body, path, authority=authority)
+
     def mkdir(
         self,
         path: str,
