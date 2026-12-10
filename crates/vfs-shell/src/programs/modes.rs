@@ -10,9 +10,9 @@
 //! chmod go-w s.sh      # one Stat: the bit is kept, and the file must exist
 //! ```
 
-use super::{Prog, describe};
-use crate::machine::exec::sync_path;
-use crate::machine::{Flow, HostError, Reply, Request};
+use super::{Prog, describe, getopt, misuse};
+use crate::machine::{Entry, EntryKind, Flow, HostError, Reply, Request};
+use crate::specs::CHMOD;
 
 /// The bits a mode may name: the setuid, setgid and sticky bits and the nine permission bits.
 const MODE_BITS: u32 = 0o7777;
@@ -34,20 +34,6 @@ const WITHOUT_BIT: u32 = 0o644;
 
 /// The umask the shell's `umask` prints.
 const UMASK: u32 = 0o022;
-
-/// The options GNU's `chmod` knows that this one does not serve, each refused by its spelling.
-const UNSERVED: &[&str] = &[
-    "-R",
-    "--recursive",
-    "-c",
-    "--changes",
-    "-v",
-    "--verbose",
-    "--preserve-root",
-    "--no-preserve-root",
-    "--help",
-    "--version",
-];
 
 /// The letters that open a mode written as an option, as GNU's `chmod -x` reads it.
 const MODE_LETTERS: &str = "rwxXstugoa,+=01234567";
@@ -82,53 +68,84 @@ pub enum Effect {
     Keep,
 }
 
+/// What a name's mode is made of: its kind, its one stored bit, and what the caller may do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mode {
+    pub kind: EntryKind,
+    pub executable: bool,
+    pub readable: bool,
+    pub writable: bool,
+}
+
+impl Mode {
+    pub fn of_entry(entry: &Entry) -> Mode {
+        Mode {
+            kind: entry.kind,
+            executable: entry.executable,
+            readable: entry.readable,
+            writable: entry.writable,
+        }
+    }
+
+    /// The mode as GNU's `%a` counts it: the triplet's digit in each of the three places.
+    pub fn octal(self) -> u32 {
+        let digit = self
+            .letters()
+            .chars()
+            .skip(1)
+            .zip([4, 2, 1])
+            .filter(|(letter, _)| *letter != '-')
+            .map(|(_, value)| value)
+            .sum::<u32>();
+        digit.saturating_mul(0o111)
+    }
+
+    /// GNU's ten characters: the kind, then one triplet three times, since every class of caller
+    /// is shown the same; `x` is the stored bit for a file and set for a directory.
+    pub fn letters(self) -> String {
+        let (first, executes) = match self.kind {
+            EntryKind::Directory => ('d', true),
+            EntryKind::File => ('-', self.executable),
+        };
+        let triplet = [
+            if self.readable { 'r' } else { '-' },
+            if self.writable { 'w' } else { '-' },
+            if executes { 'x' } else { '-' },
+        ];
+        std::iter::once(first)
+            .chain(triplet.iter().copied().cycle().take(9))
+            .collect()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The program
 // ---------------------------------------------------------------------------
 
 pub async fn chmod(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
-    let mut silent = false;
+    // A word such as `-x` is a mode, as GNU's `chmod -x` reads it, until `--`.
     let mut pieces: Vec<String> = Vec::new();
-    let mut operands: Vec<String> = Vec::new();
-    let mut done = false;
-    for arg in args {
-        if done || arg == "-" || !arg.starts_with('-') {
-            operands.push(arg.clone());
-            continue;
-        }
+    let mut words: Vec<String> = Vec::new();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
         if arg == "--" {
-            done = true;
-            continue;
+            words.push(arg.clone());
+            words.extend(rest.by_ref().cloned());
+            break;
         }
-        if UNSERVED.contains(&arg.as_str()) || arg.starts_with("--reference") {
-            prog.err(&format!("option '{arg}' is not supported"))
-                .await?;
-            return Ok(1);
-        }
-        if let Some(long) = arg.strip_prefix("--") {
-            if long == "silent" || long == "quiet" {
-                silent = true;
-                continue;
+        match arg.strip_prefix('-') {
+            Some(letters) if letters.starts_with(|c: char| MODE_LETTERS.contains(c)) => {
+                pieces.push(arg.clone());
             }
-            return usage(prog, &format!("unrecognized option '{arg}'")).await;
-        }
-        let letters = arg.get(1..).unwrap_or_default();
-        if letters.starts_with(|c: char| MODE_LETTERS.contains(c)) {
-            pieces.push(arg.clone());
-            continue;
-        }
-        for letter in letters.chars() {
-            match letter {
-                'f' => silent = true,
-                'R' | 'c' | 'v' => {
-                    prog.err(&format!("option '-{letter}' is not supported"))
-                        .await?;
-                    return Ok(1);
-                }
-                other => return usage(prog, &format!("invalid option -- '{other}'")).await,
-            }
+            _ => words.push(arg.clone()),
         }
     }
+    let parsed = match getopt(&words, &CHMOD) {
+        Ok(parsed) => parsed,
+        Err(error) => return misuse(prog, &CHMOD, error).await,
+    };
+    let silent = !parsed.options.is_empty();
+    let mut operands = parsed.operands;
     let from_operand = pieces.is_empty();
     let mode = if from_operand {
         if operands.is_empty() {
@@ -146,7 +163,7 @@ pub async fn chmod(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         };
         return usage(prog, &message).await;
     }
-    let Some(effect) = effect(&mode) else {
+    let Some(effect) = effect_with_umask(&mode, prog.umask()) else {
         return usage(prog, &format!("invalid mode: ‘{mode}’")).await;
     };
     let mut status = 0;
@@ -154,7 +171,7 @@ pub async fn chmod(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
         let outcome = match effect {
             Effect::Set(executable) => {
                 let path = prog.abs(&operand);
-                sync_path(prog.sh, &path).await?;
+                prog.sync_path(&path).await?;
                 match prog.request(Request::Chmod { path, executable }).await? {
                     Reply::Error(error) => Err(error),
                     _ => Ok(()),
@@ -179,11 +196,16 @@ pub async fn chmod(prog: &mut Prog<'_>, args: &[String]) -> Result<i32, Flow> {
 // The mode language
 // ---------------------------------------------------------------------------
 
-/// What `mode` does to a file's one bit, or `None` where it is no mode GNU's `chmod` reads.
+/// What `mode` does to a file's one bit under the default umask, or `None` if invalid.
 pub fn effect(mode: &str) -> Option<Effect> {
+    effect_with_umask(mode, UMASK)
+}
+
+/// What `mode` does to a file's one bit under `umask`, or `None` where GNU's `chmod` refuses it.
+pub fn effect_with_umask(mode: &str, umask: u32) -> Option<Effect> {
     let changes = compile(mode)?;
-    let with = adjust(WITH_BIT, &changes) & USER_EXECUTE != 0;
-    let without = adjust(WITHOUT_BIT, &changes) & USER_EXECUTE != 0;
+    let with = adjust(WITH_BIT, &changes, umask) & USER_EXECUTE != 0;
+    let without = adjust(WITHOUT_BIT, &changes, umask) & USER_EXECUTE != 0;
     Some(if with == without {
         Effect::Set(with)
     } else {
@@ -198,8 +220,7 @@ pub fn effect(mode: &str) -> Option<Effect> {
 /// `chmod: message`, then GNU's pointer to `--help`, and status 1.
 async fn usage(prog: &mut Prog<'_>, message: &str) -> Result<i32, Flow> {
     prog.err(message).await?;
-    prog.sh
-        .error_text("Try 'chmod --help' for more information.\n")
+    prog.err_raw("Try 'chmod --help' for more information.\n")
         .await?;
     Ok(1)
 }
@@ -344,7 +365,7 @@ fn octal_digits(bytes: &[u8]) -> Option<(u32, &[u8])> {
 }
 
 /// The mode `changes` make of a file's mode `old`, as GNU's `mode_adjust` makes it.
-fn adjust(old: u32, changes: &[Change]) -> u32 {
+fn adjust(old: u32, changes: &[Change], umask: u32) -> u32 {
     let mut mode = old & MODE_BITS;
     for change in changes {
         let mut value = change.value;
@@ -364,7 +385,7 @@ fn adjust(old: u32, changes: &[Change]) -> u32 {
         value &= if change.affected != 0 {
             change.affected
         } else {
-            !UMASK
+            !umask
         };
         mode = match change.op {
             b'=' => {
@@ -384,11 +405,11 @@ fn adjust(old: u32, changes: &[Change]) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Effect, adjust, compile, effect};
+    use super::{Effect, UMASK, adjust, compile, effect};
 
-    /// The mode GNU's `chmod` gives a file whose mode is `old`, under the shell's umask.
+    /// The mode GNU's `chmod` gives a file whose mode is `old`, under the default umask.
     fn mode_after(mode: &str, old: u32) -> Option<u32> {
-        Some(adjust(old, &compile(mode)?))
+        Some(adjust(old, &compile(mode)?, UMASK))
     }
 
     #[test]

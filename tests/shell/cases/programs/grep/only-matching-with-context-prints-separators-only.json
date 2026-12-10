@@ -1,0 +1,7 @@
+{
+  "image": "debian@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b",
+  "bash": "5.3.15(1)-release",
+  "status": 0,
+  "stdout": "5\n--\n5\n===\n5\n--\n5\n--\n5\n===\n1\n--\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n===\n2:2\n--\n12:2\n--\n20:2\n21:2\n22:2\n22:2\n23:2\n24:2\n25:2\n26:2\n27:2\n28:2\n29:2\n",
+  "stderr": ""
+}

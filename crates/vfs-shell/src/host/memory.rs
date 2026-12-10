@@ -3,13 +3,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::machine::{
-    Config, Entry, EntryKind, HostError, Machine, ProgramKind, Reply, Request, RequestKey, Status,
-    Stream, WriteMode,
+    Config, Entry, EntryKind, Fatal, HostError, Machine, ProgramKind, Reply, Request, RequestKey,
+    Status, Stream, ValueKind, WriteMode,
 };
 use crate::programs;
 
-/// The epoch second `time` answers with, so a run is a function of its line.
+/// The epoch second `time` answers with before any wait, so a run is a function of its line.
 pub const FIXED_TIME: i64 = 1_700_000_000;
+/// The principal `user` answers with.
+pub const USER: &str = "agent";
+/// The names `hostname` and `system` answer with: this host's, never the machine's it runs on.
+pub const HOST_NAME: &str = "reference";
+pub const SYSTEM: &str = "reference";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Node {
@@ -39,7 +44,7 @@ pub struct Outcome {
     /// Every request the line asked, in order.
     pub requests: Vec<String>,
     /// When a budget or a fault ended the line: why.
-    pub ended: Option<String>,
+    pub ended: Option<Fatal>,
     /// The `PIPESTATUS` of each pipeline of the line's top level that ran.
     pub statuses: Vec<Vec<i32>>,
 }
@@ -62,6 +67,9 @@ pub struct MemoryHost {
     running: BTreeMap<RequestKey, (HostProgram, Vec<String>, Vec<u8>)>,
     /// The most bytes one read answers with, to move chunk boundaries.
     pub read_chunk: Option<u64>,
+    /// The most children one listing answers with, to make a line list in pages; `None` answers
+    /// every child at once. A page's key is the path of its last child.
+    pub list_page: Option<usize>,
     /// Answer each step's requests last first, to move arrival order.
     pub reverse_replies: bool,
     /// Refuse the write to a path that has had this many writes before it, as a rights change
@@ -72,6 +80,17 @@ pub struct MemoryHost {
     pub keeps_no_bit: bool,
     /// How many writes each path has been asked for.
     writes: BTreeMap<String, usize>,
+    /// When each path last changed, where a test set it; a stat of any other path gives no time.
+    modified: BTreeMap<String, i64>,
+    /// What the caller may do at each path, readable then writable, where a test set it; any
+    /// other path may be read and written.
+    access: BTreeMap<String, (bool, bool)>,
+    /// The principal `user` answers with; `None` refuses the value.
+    pub user: Option<String>,
+    /// Milliseconds the host's clock has moved past [`FIXED_TIME`]: each `Wait` moves it, at once.
+    waited: u64,
+    /// Each wait asked for, in the order the line asked.
+    waits: Vec<u64>,
 }
 
 impl Default for MemoryHost {
@@ -92,10 +111,16 @@ impl MemoryHost {
             handed_back: BTreeSet::new(),
             running: BTreeMap::new(),
             read_chunk: None,
+            list_page: None,
             reverse_replies: false,
             refuse_write: None,
             keeps_no_bit: false,
             writes: BTreeMap::new(),
+            modified: BTreeMap::new(),
+            access: BTreeMap::new(),
+            user: Some(USER.to_owned()),
+            waited: 0,
+            waits: Vec::new(),
         }
     }
 
@@ -118,6 +143,21 @@ impl MemoryHost {
     /// Answer a start of `name` by handing it back to the library's program of that name.
     pub fn hand_back_program(&mut self, name: &str) {
         self.handed_back.insert(name.to_owned());
+    }
+
+    /// Say when `path` last changed, in microseconds since the epoch, for `-nt` and `-ot`.
+    pub fn set_modified(&mut self, path: &str, micros: i64) {
+        self.modified.insert(path.to_owned(), micros);
+    }
+
+    /// Say whether the caller may read, and may write, what stands at `path`.
+    pub fn set_access(&mut self, path: &str, readable: bool, writable: bool) {
+        self.access.insert(path.to_owned(), (readable, writable));
+    }
+
+    /// Whether the caller may read, and may write, `path`: both unless a test said otherwise.
+    fn access_of(&self, path: &str) -> (bool, bool) {
+        self.access.get(path).copied().unwrap_or((true, true))
     }
 
     /// Add a directory and its parents.
@@ -145,6 +185,16 @@ impl MemoryHost {
         if let Some(Node::File { executable, .. }) = self.nodes.get_mut(path) {
             *executable = true;
         }
+    }
+
+    /// Milliseconds the line has asked this host to wait, which its clock has moved by.
+    pub fn waited_millis(&self) -> u64 {
+        self.waited
+    }
+
+    /// Each wait the line asked for, in milliseconds, in the order it asked.
+    pub fn waits(&self) -> &[u64] {
+        &self.waits
     }
 
     /// Whether anything, a file or a directory, stands at `path`.
@@ -221,7 +271,7 @@ impl MemoryHost {
                 }
                 Status::Ended(fatal, status) => {
                     outcome.status = status;
-                    outcome.ended = Some(format!("{fatal:?}"));
+                    outcome.ended = Some(fatal);
                     return outcome;
                 }
             }
@@ -241,6 +291,24 @@ impl MemoryHost {
         }
     }
 
+    /// The children of `path` after the child whose path is `after`, at most `list_page` of them.
+    fn page(&self, path: &str, after: Option<&str>) -> Reply {
+        let mut entries = self.children(path);
+        let prefix = path.trim_end_matches('/');
+        let full = |entry: &Entry| format!("{prefix}/{}", entry.name);
+        if let Some(after) = after {
+            entries.retain(|entry| full(entry).as_str() > after);
+        }
+        let next = match self.list_page {
+            Some(size) if entries.len() > size => {
+                entries.truncate(size);
+                entries.last().map(full)
+            }
+            _ => None,
+        };
+        Reply::Entries { entries, next }
+    }
+
     fn children(&self, path: &str) -> Vec<Entry> {
         let prefix = if path == "/" {
             "/".to_owned()
@@ -256,17 +324,17 @@ impl MemoryHost {
             })
             .map(|(key, node)| {
                 let name = key.get(prefix.len()..).unwrap_or_default().to_owned();
-                match node {
-                    Node::File { executable, .. } => Entry {
-                        name,
-                        kind: EntryKind::File,
-                        executable: *executable,
-                    },
-                    Node::Directory => Entry {
-                        name,
-                        kind: EntryKind::Directory,
-                        executable: false,
-                    },
+                let (readable, writable) = self.access_of(key);
+                let (kind, executable) = match node {
+                    Node::File { executable, .. } => (EntryKind::File, *executable),
+                    Node::Directory => (EntryKind::Directory, false),
+                };
+                Entry {
+                    name,
+                    kind,
+                    executable,
+                    readable,
+                    writable,
                 }
             })
             .collect()
@@ -360,8 +428,11 @@ impl MemoryHost {
                     let start = usize::try_from(*offset)
                         .unwrap_or(usize::MAX)
                         .min(bytes.len());
+                    let cap = self
+                        .read_chunk
+                        .map_or(*length, |chunk| (*length).min(chunk));
                     let end = start
-                        .saturating_add(usize::try_from(*length).unwrap_or(usize::MAX))
+                        .saturating_add(usize::try_from(cap).unwrap_or(usize::MAX))
                         .min(bytes.len());
                     Ok(Reply::Data {
                         bytes: bytes.get(start..end).unwrap_or_default().to_vec(),
@@ -402,19 +473,24 @@ impl MemoryHost {
                     .or_insert(Node::file(Vec::new()));
                 Ok(Reply::Done)
             }
-            Request::Stat { path } => match self.nodes.get(path) {
-                Some(Node::File { data, executable }) => Ok(Reply::Stat {
-                    kind: EntryKind::File,
-                    size: data.len() as u64,
-                    executable: *executable,
-                }),
-                Some(Node::Directory) => Ok(Reply::Stat {
-                    kind: EntryKind::Directory,
-                    size: 4096,
-                    executable: false,
-                }),
-                None => Err(HostError::NotFound),
-            },
+            Request::Stat { path } => {
+                let (kind, size, executable) = match self.nodes.get(path) {
+                    Some(Node::File { data, executable }) => {
+                        (EntryKind::File, data.len() as u64, *executable)
+                    }
+                    Some(Node::Directory) => (EntryKind::Directory, 4096, false),
+                    None => return Err(HostError::NotFound),
+                };
+                let (readable, writable) = self.access_of(path);
+                Ok(Reply::Stat {
+                    kind,
+                    size,
+                    executable,
+                    readable,
+                    writable,
+                    modified: self.modified.get(path).copied(),
+                })
+            }
             Request::Chmod { path, executable } => {
                 if self.keeps_no_bit {
                     return Err(HostError::Unsupported);
@@ -430,8 +506,8 @@ impl MemoryHost {
                     None => Err(HostError::NotFound),
                 }
             }
-            Request::List { path } => match self.nodes.get(path) {
-                Some(Node::Directory) => Ok(Reply::Entries(self.children(path))),
+            Request::List { path, after } => match self.nodes.get(path) {
+                Some(Node::Directory) => Ok(self.page(path, after.as_deref())),
                 Some(Node::File { .. }) => Err(HostError::NotADirectory),
                 None => Err(HostError::NotFound),
             },
@@ -444,6 +520,13 @@ impl MemoryHost {
                     };
                 }
                 if *parents {
+                    let mut ancestor = path.as_str();
+                    while let Some((parent, _)) = ancestor.rsplit_once('/') {
+                        if matches!(self.nodes.get(parent), Some(Node::File { .. })) {
+                            return Err(HostError::NotADirectory);
+                        }
+                        ancestor = parent;
+                    }
                     self.add_dir(path);
                     return Ok(Reply::Done);
                 }
@@ -475,13 +558,16 @@ impl MemoryHost {
                 from,
                 to,
                 recursive,
+                replace,
             } => {
                 self.parent_ok(to)?;
                 match self.nodes.get(from).cloned() {
                     None => Err(HostError::NotFound),
                     Some(file @ Node::File { .. }) => {
-                        if self.nodes.get(to) == Some(&Node::Directory) {
-                            return Err(HostError::IsADirectory);
+                        match self.nodes.get(to) {
+                            Some(Node::Directory) => return Err(HostError::IsADirectory),
+                            Some(Node::File { .. }) if !*replace => return Err(HostError::Exists),
+                            _ => {}
                         }
                         self.copy_onto(to, file);
                         Ok(Reply::Done)
@@ -492,6 +578,18 @@ impl MemoryHost {
                         }
                         if to.starts_with(&format!("{from}/")) || to == from {
                             return Err(HostError::Invalid);
+                        }
+                        // A file never lands on a directory nor a directory on a file, anywhere in the tree.
+                        let clash = self.subtree(from).into_iter().any(|key| {
+                            let target =
+                                format!("{}{}", to, key.get(from.len()..).unwrap_or_default());
+                            let file =
+                                |node: Option<&Node>| matches!(node, Some(Node::File { .. }));
+                            let found = self.nodes.get(&target);
+                            found.is_some() && file(self.nodes.get(&key)) != file(found)
+                        });
+                        if clash {
+                            return Err(HostError::Exists);
                         }
                         for key in self.subtree(from) {
                             let target =
@@ -504,10 +602,13 @@ impl MemoryHost {
                     }
                 }
             }
-            Request::Move { from, to } => {
+            Request::Move { from, to, replace } => {
                 self.parent_ok(to)?;
                 if !self.nodes.contains_key(from) {
                     return Err(HostError::NotFound);
+                }
+                if !*replace && matches!(self.nodes.get(to), Some(Node::File { .. })) {
+                    return Err(HostError::Exists);
                 }
                 if to.starts_with(&format!("{from}/")) {
                     return Err(HostError::Invalid);
@@ -531,17 +632,31 @@ impl MemoryHost {
                 }
                 Ok(Reply::Done)
             }
-            Request::Value { name } => match name.as_str() {
-                "time" => Ok(Reply::Text(FIXED_TIME.to_string())),
-                "random" => {
+            Request::Value { kind } => match kind {
+                ValueKind::Time => {
+                    let moved = i64::try_from(self.waited / 1000).unwrap_or(i64::MAX);
+                    Ok(Reply::Text(FIXED_TIME.saturating_add(moved).to_string()))
+                }
+                ValueKind::User => self
+                    .user
+                    .clone()
+                    .map(Reply::Text)
+                    .ok_or(HostError::Unsupported),
+                ValueKind::Hostname => Ok(Reply::Text(HOST_NAME.to_owned())),
+                ValueKind::System => Ok(Reply::Text(SYSTEM.to_owned())),
+                ValueKind::Random => {
                     self.random = self
                         .random
                         .wrapping_mul(6_364_136_223_846_793_005)
                         .wrapping_add(1_442_695_040_888_963_407);
                     Ok(Reply::Text(((self.random >> 33) % 32768).to_string()))
                 }
-                _ => Err(HostError::Unsupported),
             },
+            Request::Wait { millis } => {
+                self.waited = self.waited.saturating_add(*millis);
+                self.waits.push(*millis);
+                Ok(Reply::Done)
+            }
         }
     }
 }

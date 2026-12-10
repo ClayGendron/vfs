@@ -55,6 +55,7 @@ from typing import TYPE_CHECKING, Any, Final, Generic, Literal, NamedTuple, asse
 from pydantic import ValidationError
 
 from vfs.authority import Authority, caller_for, owner_refusal, runs_anonymous, warn_if_system_default
+from vfs.caller_rights import shown_rights
 from vfs.cursor import Cursor
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.exceptions import MountError, raise_lone_or_group
@@ -135,7 +136,7 @@ from vfs.results.execution import run_of
 from vfs.results.kinds import Severity
 from vfs.session import AsyncSession
 from vfs.session_ids import new_session_id
-from vfs.shell.host import host_budgets, run_cli
+from vfs.shell.host import router_lines, run_cli
 from vfs.storage import (
     ResolvedPair,
     StorageBackend,
@@ -264,12 +265,12 @@ class AsyncVirtualFileSystem(Kernel):
     ``rerankers`` are the stages that ``search`` runs, in order, over the results of several mounts.
     ``default_authority`` is the caller for a call that names none. Without it, the caller is anonymous. If it is
     the system actor, such a call passes every rights check, so the kernel logs one warning on ``vfs.authority``.
-    ``shell_budgets`` sets by name, above or below its default, each budget of every line ``cli`` runs here
-    (``vfs.shell.host.BUDGETS``: ``verb_calls``, ``fuel`` and the rest); a ``cli`` call may only lower one.
+    ``shell_budgets`` sets by name, above or below its default, each budget of every line ``cli`` runs here, and
+    ``lines``, how many run at once (``vfs.shell.host.HOST_BUDGETS``); a ``cli`` call may only lower a budget.
 
     A ``storage`` that cannot be read or is a kernel, or a reranker with no ``rerank`` method, raises ``TypeError``. A
     ``deny_ops`` that masks a read operation, or a ``shell_budgets`` that names no budget or no count, raises
-    ``ValueError``.
+    ``ValueError``. A router serves one event loop: from a second, a line that waits its turn raises ``RuntimeError``.
 
     Every verb takes ``authority``, which names the caller. With none, the caller is
     ``default_authority``, or else the anonymous caller. Every verb returns an :class:`Outcome` of its
@@ -317,7 +318,7 @@ class AsyncVirtualFileSystem(Kernel):
         default_authority: Authority | None = None,
         shell_budgets: Mapping[str, int] | None = None,
     ) -> None:
-        self._shell_budgets = host_budgets(shell_budgets)
+        self._lines = router_lines(shell_budgets)
         if storage is None:
             storage = InMemoryStorage()
         require_storage(storage)
@@ -923,7 +924,8 @@ class AsyncVirtualFileSystem(Kernel):
         wrong = self._gate_params("stat", path=path, paths=paths, columns=columns, authority=authority)
         if wrong is not None:
             return refused("stat", wrong)
-        return await self._route_single("stat", Rows[EntryRow], path, paths, columns=columns, authority=authority)
+        stated = await self._route_single("stat", Rows[EntryRow], path, paths, columns=columns, authority=authority)
+        return shown_rights(stated, columns, self._listing)
 
     async def ls(
         self,
@@ -963,6 +965,7 @@ class AsyncVirtualFileSystem(Kernel):
         listed = await self._route_single(
             "ls", Rows[EntryRow], path, paths, cursor=cursor, columns=columns, authority=authority
         )
+        listed = shown_rights(listed, columns, self._listing)
         return listed if cursor is None else cursor.page(listed)
 
     async def tree(
@@ -1928,7 +1931,7 @@ class AsyncVirtualFileSystem(Kernel):
         A line never runs as the system actor. :mod:`vfs.shell` holds the whole contract.
         """
         who = caller_for(authority, self._default_authority, op="cli")
-        return await run_cli(self, line, who, self._shell_budgets, limits=limits, cwd=cwd, stdin=stdin)
+        return await run_cli(self, line, who, self._lines, limits=limits, cwd=cwd, stdin=stdin)
 
     async def exec(
         self,
@@ -3061,18 +3064,8 @@ class AsyncVirtualFileSystem(Kernel):
         return None
 
     def _permission_layers(self, full: Path) -> list[PermissionLayer]:
-        """Return the permission maps that govern ``full``, with the map of ``/`` first.
-
-        Every :term:`mount` at or above ``full`` that has a map contributes it, with the path as that
-        mount's storage sees it. Each map can only tighten what the maps above it allow.
-        """
-        return [
-            PermissionLayer(
-                permission_map=mount.permissions, rel=full.without_mount(mount.path), mount_prefix=mount.path
-            )
-            for mount in self._listing.governing(full)
-            if mount.permissions is not None
-        ]
+        """Return the permission maps that govern ``full`` in the table as it is now, the map of ``/`` first."""
+        return self._listing.permission_layers(full)
 
     async def _require_mount_rights(
         self, change: str, mount_path: Path, authority: Authority | None

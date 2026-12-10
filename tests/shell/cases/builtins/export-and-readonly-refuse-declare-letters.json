@@ -1,0 +1,7 @@
+{
+  "image": "debian@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b",
+  "bash": "5.3.15(1)-release",
+  "status": 0,
+  "stdout": "export -i 2\nexport -l 2\nexport -Z 2\nreadonly -i 2\nreadonly -x 2\nreadonly -Z 2\n",
+  "stderr": "bash: line 4: export: -i: invalid option\nexport: usage: export [-fn] [name[=value] ...] or export -p [-f]\nbash: line 5: export: -l: invalid option\nexport: usage: export [-fn] [name[=value] ...] or export -p [-f]\nbash: line 6: export: -Z: invalid option\nexport: usage: export [-fn] [name[=value] ...] or export -p [-f]\nbash: line 7: readonly: -i: invalid option\nreadonly: usage: readonly [-aAf] [name[=value] ...] or readonly -p\nbash: line 8: readonly: -x: invalid option\nreadonly: usage: readonly [-aAf] [name[=value] ...] or readonly -p\nbash: line 9: readonly: -Z: invalid option\nreadonly: usage: readonly [-aAf] [name[=value] ...] or readonly -p\n"
+}

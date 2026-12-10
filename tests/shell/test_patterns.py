@@ -112,15 +112,15 @@ def test_a_pattern_with_no_operator_keeps_its_text() -> None:
     [
         ("TODO", True),
         ("beta|gamma", True),
-        ("pipe", False),
-        ("TIME", False),
-        ("kmalloc", False),
-        ("LAKE", False),
-        ("[a-c]x", False),
+        ("pipe", True),
+        ("TIME", True),
+        ("kmalloc", True),
+        ("LAKE", True),
+        ("[a-c]x", True),
         ("\u00e9t\u00e9", False),
     ],
 )
-def test_i_is_served_only_where_glibc_and_the_verb_fold_alike(pattern: str, served: bool) -> None:
+def test_i_is_served_for_a_pattern_of_ascii(pattern: str, served: bool) -> None:
     assert case_folds_alike(pattern) is served
 
 

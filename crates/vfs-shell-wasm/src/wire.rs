@@ -2,19 +2,20 @@
 //! string in base64. A host in any language can speak it with its own JSON.
 
 use shell::machine::{
-    Config, Entry, EntryKind, HostError, Limits, ProgramKind, Reply, Request, RequestKey,
-    StartError, Status, Step, Stream, WriteMode,
+    BudgetKey, Config, Entry, EntryKind, Fatal, HostError, Limits, ProgramKind, Reply, Request,
+    RequestKey, StartError, Status, Step, Stream, ValueKind, WriteMode,
 };
-use shell::syntax::ParseError;
+use shell::syntax::{ParseError, Position};
 
 /// Nesting a document may have; deeper input is refused, never recursed into.
 const DEPTH: u32 = 32;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Json {
     Null,
     Bool(bool),
-    Number(f64),
+    Int(i64),
+    Uint(u64),
     Text(String),
     List(Vec<Json>),
     Object(Vec<(String, Json)>),
@@ -35,9 +36,18 @@ impl Json {
         }
     }
 
-    pub fn number(&self) -> Option<f64> {
+    pub fn as_u64(&self) -> Option<u64> {
         match self {
-            Json::Number(n) => Some(*n),
+            Json::Uint(n) => Some(*n),
+            Json::Int(n) => u64::try_from(*n).ok(),
+            _ => None,
+        }
+    }
+
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            Json::Int(n) => Some(*n),
+            Json::Uint(n) => i64::try_from(*n).ok(),
             _ => None,
         }
     }
@@ -54,9 +64,14 @@ impl Json {
     }
 
     fn u64_or(&self, key: &str, default: u64) -> u64 {
+        self.get(key).and_then(Json::as_u64).unwrap_or(default)
+    }
+
+    fn i32_or(&self, key: &str, default: i32) -> i32 {
         self.get(key)
-            .and_then(Json::number)
-            .map_or(default, |n| n.max(0.0) as u64)
+            .and_then(Json::as_i64)
+            .and_then(|n| i32::try_from(n).ok())
+            .unwrap_or(default)
     }
 }
 
@@ -140,6 +155,23 @@ pub fn decode_start(text: &str) -> Result<(String, Config), String> {
             },
         };
     }
+    if let Some(brand) = doc.get("brand").and_then(Json::text) {
+        config.brand = brand.to_owned();
+    }
+    for pair in doc.get("host_manuals").map(Json::list).unwrap_or_default() {
+        if let [Json::Text(k), Json::Text(v)] = pair.list() {
+            config.host_manuals.push((k.clone(), v.clone()));
+        }
+    }
+    for pair in doc
+        .get("host_spellings")
+        .map(Json::list)
+        .unwrap_or_default()
+    {
+        if let [Json::Text(k), Json::Text(v)] = pair.list() {
+            config.host_spellings.push((k.clone(), v.clone()));
+        }
+    }
     Ok((source, config))
 }
 
@@ -153,27 +185,6 @@ pub fn parse_key(text: &str) -> Option<RequestKey> {
         task,
         ordinal: ordinal.parse().ok()?,
     })
-}
-
-fn error_of(name: &str) -> HostError {
-    match name {
-        "not_found" => HostError::NotFound,
-        "not_a_directory" => HostError::NotADirectory,
-        "is_a_directory" => HostError::IsADirectory,
-        "exists" => HostError::Exists,
-        "not_empty" => HostError::NotEmpty,
-        "permission_denied" => HostError::PermissionDenied,
-        "unsupported" => HostError::Unsupported,
-        _ => HostError::Invalid,
-    }
-}
-
-fn kind_of(name: &str) -> EntryKind {
-    if name == "directory" {
-        EntryKind::Directory
-    } else {
-        EntryKind::File
-    }
 }
 
 /// The replies to what the machine asked.
@@ -193,24 +204,39 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
             },
             "done" => Reply::Done,
             "stat" => Reply::Stat {
-                kind: kind_of(item.get("kind").and_then(Json::text).unwrap_or_default()),
+                kind: item
+                    .get("kind")
+                    .and_then(Json::text)
+                    .and_then(EntryKind::from_wire)
+                    .unwrap_or(EntryKind::File),
                 size: item.u64_or("size", 0),
                 executable: matches!(item.get("executable"), Some(Json::Bool(true))),
+                readable: matches!(item.get("readable"), Some(Json::Bool(true))),
+                writable: matches!(item.get("writable"), Some(Json::Bool(true))),
+                modified: item.get("modified").and_then(Json::as_i64),
             },
-            "entries" => Reply::Entries(
-                item.get("entries")
+            "entries" => Reply::Entries {
+                entries: item
+                    .get("entries")
                     .map(Json::list)
                     .unwrap_or_default()
                     .iter()
                     .filter_map(|e| {
                         Some(Entry {
                             name: e.get("name")?.text()?.to_owned(),
-                            kind: kind_of(e.get("kind").and_then(Json::text).unwrap_or_default()),
+                            kind: e
+                                .get("kind")
+                                .and_then(Json::text)
+                                .and_then(EntryKind::from_wire)
+                                .unwrap_or(EntryKind::File),
                             executable: matches!(e.get("executable"), Some(Json::Bool(true))),
+                            readable: matches!(e.get("readable"), Some(Json::Bool(true))),
+                            writable: matches!(e.get("writable"), Some(Json::Bool(true))),
                         })
                     })
                     .collect(),
-            ),
+                next: item.get("next").and_then(Json::text).map(str::to_owned),
+            },
             "text" => Reply::Text(
                 item.get("text")
                     .and_then(Json::text)
@@ -224,19 +250,25 @@ pub fn decode_replies(text: &str) -> Result<Vec<(RequestKey, Reply)>, String> {
             "output" => Reply::Output {
                 stdout: item.get("stdout").map(Json::bytes).unwrap_or_default(),
                 stderr: item.get("stderr").map(Json::bytes).unwrap_or_default(),
-                status: item.get("status").and_then(Json::number).map(|n| n as i32),
+                status: item
+                    .get("status")
+                    .and_then(Json::as_i64)
+                    .and_then(|n| i32::try_from(n).ok()),
             },
             "refused" => Reply::Refused {
-                status: i32::try_from(item.u64_or("status", 126)).unwrap_or(126),
+                status: item.i32_or("status", 126),
                 message: item
                     .get("message")
                     .and_then(Json::text)
                     .unwrap_or_default()
                     .to_owned(),
             },
-            _ => Reply::Error(error_of(
-                item.get("error").and_then(Json::text).unwrap_or_default(),
-            )),
+            _ => Reply::Error(
+                item.get("error")
+                    .and_then(Json::text)
+                    .and_then(HostError::from_wire)
+                    .unwrap_or(HostError::Invalid),
+            ),
         };
         replies.push((key, reply));
     }
@@ -267,12 +299,19 @@ pub fn encode_step(step: &Step, memory: usize) -> String {
     match &step.status {
         Status::Running => out.push_str("{\"running\":true}"),
         Status::Done(status) => out.push_str(&format!("{{\"done\":{status}}}")),
-        Status::Ended(fatal, status) => {
-            out.push_str(&format!(
-                "{{\"ended\":{},\"status\":{status}}}",
-                quote(&format!("{fatal:?}"))
-            ));
-        }
+        Status::Ended(fatal, status) => match fatal {
+            Fatal::Budget(budget, limit) => out.push_str(&format!(
+                "{{\"ended\":\"budget\",\"budget\":{},\"limit\":{limit},\"status\":{status}}}",
+                quote(budget.as_str())
+            )),
+            Fatal::Cancelled => {
+                out.push_str(&format!("{{\"ended\":\"cancelled\",\"status\":{status}}}"))
+            }
+            Fatal::Internal(message) => out.push_str(&format!(
+                "{{\"ended\":\"internal\",\"message\":{},\"status\":{status}}}",
+                quote(message)
+            )),
+        },
     }
     out.push_str(",\"statuses\":[");
     for (index, entry) in step.statuses.iter().enumerate() {
@@ -320,9 +359,11 @@ pub fn encode_request(key: &RequestKey, request: &Request) -> String {
         Request::Stat { path } => {
             format!("{{\"key\":{key},\"op\":\"stat\",\"path\":{}}}", quote(path))
         }
-        Request::List { path } => {
-            format!("{{\"key\":{key},\"op\":\"list\",\"path\":{}}}", quote(path))
-        }
+        Request::List { path, after } => format!(
+            "{{\"key\":{key},\"op\":\"list\",\"path\":{},\"after\":{}}}",
+            quote(path),
+            after.as_deref().map_or_else(|| "null".to_owned(), quote)
+        ),
         Request::Mkdir { path, parents } => {
             format!(
                 "{{\"key\":{key},\"op\":\"mkdir\",\"path\":{},\"parents\":{parents}}}",
@@ -339,14 +380,15 @@ pub fn encode_request(key: &RequestKey, request: &Request) -> String {
             from,
             to,
             recursive,
+            replace,
         } => format!(
-            "{{\"key\":{key},\"op\":\"copy\",\"from\":{},\"to\":{},\"recursive\":{recursive}}}",
+            "{{\"key\":{key},\"op\":\"copy\",\"from\":{},\"to\":{},\"recursive\":{recursive},\"replace\":{replace}}}",
             quote(from),
             quote(to)
         ),
-        Request::Move { from, to } => {
+        Request::Move { from, to, replace } => {
             format!(
-                "{{\"key\":{key},\"op\":\"move\",\"from\":{},\"to\":{}}}",
+                "{{\"key\":{key},\"op\":\"move\",\"from\":{},\"to\":{},\"replace\":{replace}}}",
                 quote(from),
                 quote(to)
             )
@@ -355,10 +397,13 @@ pub fn encode_request(key: &RequestKey, request: &Request) -> String {
             "{{\"key\":{key},\"op\":\"chmod\",\"path\":{},\"executable\":{executable}}}",
             quote(path)
         ),
-        Request::Value { name } => format!(
+        Request::Value { kind } => format!(
             "{{\"key\":{key},\"op\":\"value\",\"name\":{}}}",
-            quote(name)
+            quote(kind.as_wire())
         ),
+        Request::Wait { millis } => {
+            format!("{{\"key\":{key},\"op\":\"wait\",\"millis\":{millis}}}")
+        }
         Request::Start {
             name,
             args,
@@ -383,27 +428,75 @@ pub fn encode_request(key: &RequestKey, request: &Request) -> String {
 
 /// Why a line could not start, as the module answers `start`.
 pub fn encode_start_error(error: &StartError) -> String {
-    let (kind, message, line, column) = match error {
-        StartError::Parse(ParseError::Syntax(at, message)) => {
-            ("syntax", message.clone(), at.line, at.column)
+    let (kind, message, fields) = start_fields(error);
+    let mut pairs = vec![
+        format!("\"kind\":\"{kind}\""),
+        format!("\"message\":{}", quote(&message)),
+    ];
+    for (name, field) in &fields {
+        let value = match field {
+            StartField::Count(count) => count.to_string(),
+            StartField::Flag(flag) => flag.to_string(),
+            StartField::Text(text) => quote(text),
+            StartField::Texts(texts) => {
+                let quoted: Vec<String> = texts.iter().map(|t| quote(t)).collect();
+                format!("[{}]", quoted.join(","))
+            }
+        };
+        pairs.push(format!("{}:{value}", quote(name)));
+    }
+    format!("{{\"error\":{{{}}}}}", pairs.join(","))
+}
+
+/// One field of a start error beside its kind and message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartField {
+    Count(u64),
+    Flag(bool),
+    Text(String),
+    Texts(Vec<String>),
+}
+
+/// A start error's kind, message and the fields it carries: a place for a syntax error or a
+/// refusal, what was expected and whether the text ended too soon for a syntax error, the
+/// construct and reason for a refusal, and the budget key and limit for a budget.
+fn start_fields(error: &StartError) -> (&'static str, String, Vec<(String, StartField)>) {
+    let place = |at: &Position| {
+        vec![
+            ("line".to_owned(), StartField::Count(u64::from(at.line))),
+            ("column".to_owned(), StartField::Count(u64::from(at.column))),
+            ("offset".to_owned(), StartField::Count(u64::from(at.offset))),
+        ]
+    };
+    match error {
+        StartError::Parse(ParseError::Syntax(syntax)) => {
+            let mut fields = place(&syntax.at);
+            let expected = syntax.expected.iter().map(|e| (*e).to_owned()).collect();
+            fields.push(("expected".to_owned(), StartField::Texts(expected)));
+            fields.push(("incomplete".to_owned(), StartField::Flag(syntax.incomplete)));
+            ("syntax", syntax.message.clone(), fields)
         }
-        StartError::Parse(ParseError::Refused(at, construct, reason)) => (
-            "refused",
-            format!("{construct}: {reason}"),
-            at.line,
-            at.column,
-        ),
+        StartError::Parse(ParseError::Refused(at, construct, reason)) => {
+            let mut fields = place(at);
+            fields.push((
+                "construct".to_owned(),
+                StartField::Text((*construct).to_owned()),
+            ));
+            fields.push(("reason".to_owned(), StartField::Text((*reason).to_owned())));
+            ("refused", format!("{construct}: {reason}"), fields)
+        }
         StartError::Parse(ParseError::Budget(which, limit)) | StartError::Budget(which, limit) => (
             "budget",
             format!("{which} budget of {limit} exceeded"),
-            0,
-            0,
+            vec![
+                (
+                    "budget".to_owned(),
+                    StartField::Text(which.as_str().to_owned()),
+                ),
+                ("limit".to_owned(), StartField::Count(*limit)),
+            ],
         ),
-    };
-    format!(
-        "{{\"error\":{{\"kind\":\"{kind}\",\"message\":{},\"line\":{line},\"column\":{column}}}}}",
-        quote(&message)
-    )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -428,9 +521,19 @@ pub fn encode_start(source: &str, config: &Config) -> String {
     };
     let programs = named(ProgramKind::Library);
     let host_programs = named(ProgramKind::Host);
+    let host_manuals: Vec<String> = config
+        .host_manuals
+        .iter()
+        .map(|(k, v)| format!("[{},{}]", quote(k), quote(v)))
+        .collect();
+    let host_spellings: Vec<String> = config
+        .host_spellings
+        .iter()
+        .map(|(k, v)| format!("[{},{}]", quote(k), quote(v)))
+        .collect();
     let l = &config.limits;
     format!(
-        "{{\"source\":{},\"env\":[{}],\"cwd\":{},\"name\":{},\"args\":[{}],\"stdin\":\"{}\",\"programs\":[{}],\"host_programs\":[{}],\"pid\":{},\"limits\":{{\"memory_bytes\":{},\"loop_iterations\":{},\"function_depth\":{},\"nesting\":{},\"slice\":{},\"output_bytes\":{},\"verb_calls\":{},\"source_bytes\":{},\"tokens\":{},\"depth\":{},\"pipeline_stages\":{}}}}}",
+        "{{\"source\":{},\"env\":[{}],\"cwd\":{},\"name\":{},\"args\":[{}],\"stdin\":\"{}\",\"programs\":[{}],\"host_programs\":[{}],\"pid\":{},\"brand\":{},\"host_manuals\":[{}],\"host_spellings\":[{}],\"limits\":{{\"memory_bytes\":{},\"loop_iterations\":{},\"function_depth\":{},\"nesting\":{},\"slice\":{},\"output_bytes\":{},\"verb_calls\":{},\"source_bytes\":{},\"tokens\":{},\"depth\":{},\"pipeline_stages\":{}}}}}",
         quote(source),
         pairs.join(","),
         quote(&config.cwd),
@@ -440,6 +543,9 @@ pub fn encode_start(source: &str, config: &Config) -> String {
         programs.join(","),
         host_programs.join(","),
         config.pid,
+        quote(&config.brand),
+        host_manuals.join(","),
+        host_spellings.join(","),
         l.memory_bytes,
         l.loop_iterations,
         l.function_depth,
@@ -470,25 +576,32 @@ pub fn encode_replies(replies: &[(RequestKey, Reply)]) -> String {
                     kind,
                     size,
                     executable,
+                    readable,
+                    writable,
+                    modified,
                 } => format!(
-                    "{{\"key\":{key},\"reply\":\"stat\",\"kind\":\"{}\",\"size\":{size},\"executable\":{executable}}}",
-                    kind_name(*kind)
+                    "{{\"key\":{key},\"reply\":\"stat\",\"kind\":\"{}\",\"size\":{size},\"executable\":{executable},\"readable\":{readable},\"writable\":{writable},\"modified\":{}}}",
+                    kind.as_wire(),
+                    modified.map_or_else(|| "null".to_owned(), |m| m.to_string())
                 ),
-                Reply::Entries(entries) => {
+                Reply::Entries { entries, next } => {
                     let listed: Vec<String> = entries
                         .iter()
                         .map(|e| {
                             format!(
-                                "{{\"name\":{},\"kind\":\"{}\",\"executable\":{}}}",
+                                "{{\"name\":{},\"kind\":\"{}\",\"executable\":{},\"readable\":{},\"writable\":{}}}",
                                 quote(&e.name),
-                                kind_name(e.kind),
-                                e.executable
+                                e.kind.as_wire(),
+                                e.executable,
+                                e.readable,
+                                e.writable
                             )
                         })
                         .collect();
                     format!(
-                        "{{\"key\":{key},\"reply\":\"entries\",\"entries\":[{}]}}",
-                        listed.join(",")
+                        "{{\"key\":{key},\"reply\":\"entries\",\"entries\":[{}],\"next\":{}}}",
+                        listed.join(","),
+                        next.as_deref().map_or_else(|| "null".to_owned(), quote)
                     )
                 }
                 Reply::Text(text) => format!(
@@ -497,7 +610,7 @@ pub fn encode_replies(replies: &[(RequestKey, Reply)]) -> String {
                 ),
                 Reply::Error(error) => format!(
                     "{{\"key\":{key},\"reply\":\"error\",\"error\":\"{}\"}}",
-                    error_name(*error)
+                    error.as_wire()
                 ),
                 Reply::Library => format!("{{\"key\":{key},\"reply\":\"library\"}}"),
                 Reply::Started { input } => {
@@ -528,8 +641,8 @@ pub fn encode_replies(replies: &[(RequestKey, Reply)]) -> String {
 pub enum WireStatus {
     Running,
     Done(i32),
-    /// Why the line ended outside its own control, as the machine words it, and its status.
-    Ended(String, i32),
+    /// Why the line ended outside its own control, and its status.
+    Ended(Fatal, i32),
 }
 
 /// One step's answer, as a host reads it back.
@@ -552,8 +665,10 @@ pub fn decode_step(text: &str) -> Result<WireStep, String> {
     }
     let mut output = Vec::new();
     for chunk in doc.get("output").map(Json::list).unwrap_or_default() {
-        if let [Json::Number(fd), Json::Text(bytes)] = chunk.list() {
-            let stream = if *fd == 2.0 {
+        if let [fd, Json::Text(bytes)] = chunk.list()
+            && let Some(fd) = fd.as_u64()
+        {
+            let stream = if fd == 2 {
                 Stream::Stderr
             } else {
                 Stream::Stdout
@@ -566,9 +681,29 @@ pub fn decode_step(text: &str) -> Result<WireStep, String> {
         requests.push(decode_request(item).ok_or("a request the host cannot read")?);
     }
     let status = doc.get("status").ok_or("a step without a status")?;
-    let code = |key: &str| i32::try_from(status.u64_or(key, 1)).unwrap_or(1);
-    let status = if let Some(reason) = status.get("ended").and_then(Json::text) {
-        WireStatus::Ended(reason.to_owned(), code("status"))
+    let code = |key: &str| status.i32_or(key, 1);
+    let status = if let Some(kind) = status.get("ended").and_then(Json::text) {
+        let fatal = match kind {
+            "budget" => {
+                let budget = status
+                    .get("budget")
+                    .and_then(Json::text)
+                    .and_then(BudgetKey::from_wire)
+                    .ok_or("a budget end without a known budget key")?;
+                let limit = status.u64_or("limit", 0);
+                Fatal::Budget(budget, limit)
+            }
+            "cancelled" => Fatal::Cancelled,
+            "internal" => Fatal::Internal(
+                status
+                    .get("message")
+                    .and_then(Json::text)
+                    .unwrap_or_default()
+                    .to_owned(),
+            ),
+            other => return Err(format!("an unknown end kind: {other}")),
+        };
+        WireStatus::Ended(fatal, code("status"))
     } else if status.get("done").is_some() {
         WireStatus::Done(code("done"))
     } else {
@@ -579,7 +714,7 @@ pub fn decode_step(text: &str) -> Result<WireStep, String> {
         let stages: Option<Vec<i32>> = entry
             .list()
             .iter()
-            .map(|stage| stage.number().and_then(|n| i32::try_from(n as i64).ok()))
+            .map(|stage| stage.as_i64().and_then(|n| i32::try_from(n).ok()))
             .collect();
         statuses.push(stages.ok_or("a status the host cannot read")?);
     }
@@ -621,6 +756,7 @@ pub fn decode_request(item: &Json) -> Option<(RequestKey, Request)> {
         },
         "list" => Request::List {
             path: text("path")?,
+            after: item.get("after").and_then(Json::text).map(str::to_owned),
         },
         "mkdir" => Request::Mkdir {
             path: text("path")?,
@@ -634,17 +770,22 @@ pub fn decode_request(item: &Json) -> Option<(RequestKey, Request)> {
             from: text("from")?,
             to: text("to")?,
             recursive: flag("recursive"),
+            replace: flag("replace"),
         },
         "move" => Request::Move {
             from: text("from")?,
             to: text("to")?,
+            replace: flag("replace"),
         },
         "chmod" => Request::Chmod {
             path: text("path")?,
             executable: flag("executable"),
         },
         "value" => Request::Value {
-            name: text("name")?,
+            kind: ValueKind::from_wire(&text("name")?)?,
+        },
+        "wait" => Request::Wait {
+            millis: item.u64_or("millis", 0),
         },
         "start" => Request::Start {
             name: text("name")?,
@@ -668,13 +809,12 @@ pub fn decode_request(item: &Json) -> Option<(RequestKey, Request)> {
     Some((key, request))
 }
 
-/// Why `start` refused a line: its kind, message, line and column.
+/// Why `start` refused a line: its kind, its message and the fields its kind carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartRefusal {
     pub kind: String,
     pub message: String,
-    pub line: u32,
-    pub column: u32,
+    pub fields: Vec<(String, StartField)>,
 }
 
 /// Read what `start` left in the buffer: started, or why not.
@@ -682,47 +822,48 @@ pub fn decode_started(text: &str) -> Result<(), StartRefusal> {
     let refusal = |kind: &str, message: String| StartRefusal {
         kind: kind.to_owned(),
         message,
-        line: 0,
-        column: 0,
+        fields: Vec::new(),
     };
     let doc = parse(text).map_err(|message| refusal("internal", message))?;
     match doc.get("error") {
         None => Ok(()),
         Some(Json::Text(message)) => Err(refusal("internal", message.clone())),
-        Some(error) => Err(StartRefusal {
-            kind: error
-                .get("kind")
-                .and_then(Json::text)
-                .unwrap_or("internal")
-                .to_owned(),
-            message: error
-                .get("message")
-                .and_then(Json::text)
-                .unwrap_or_default()
-                .to_owned(),
-            line: u32::try_from(error.u64_or("line", 0)).unwrap_or(0),
-            column: u32::try_from(error.u64_or("column", 0)).unwrap_or(0),
-        }),
-    }
-}
-
-fn kind_name(kind: EntryKind) -> &'static str {
-    match kind {
-        EntryKind::Directory => "directory",
-        EntryKind::File => "file",
-    }
-}
-
-fn error_name(error: HostError) -> &'static str {
-    match error {
-        HostError::NotFound => "not_found",
-        HostError::NotADirectory => "not_a_directory",
-        HostError::IsADirectory => "is_a_directory",
-        HostError::Exists => "exists",
-        HostError::NotEmpty => "not_empty",
-        HostError::PermissionDenied => "permission_denied",
-        HostError::Unsupported => "unsupported",
-        HostError::Invalid => "invalid",
+        Some(error) => {
+            let mut fields = Vec::new();
+            if let Json::Object(pairs) = error {
+                for (name, value) in pairs {
+                    let field = match value {
+                        Json::Uint(n) => StartField::Count(*n),
+                        Json::Int(n) => StartField::Count(u64::try_from(*n).unwrap_or(0)),
+                        Json::Bool(flag) => StartField::Flag(*flag),
+                        Json::Text(text) if name != "kind" && name != "message" => {
+                            StartField::Text(text.clone())
+                        }
+                        Json::List(items) => StartField::Texts(
+                            items
+                                .iter()
+                                .filter_map(|item| item.text().map(str::to_owned))
+                                .collect(),
+                        ),
+                        _ => continue,
+                    };
+                    fields.push((name.clone(), field));
+                }
+            }
+            Err(StartRefusal {
+                kind: error
+                    .get("kind")
+                    .and_then(Json::text)
+                    .unwrap_or("internal")
+                    .to_owned(),
+                message: error
+                    .get("message")
+                    .and_then(Json::text)
+                    .unwrap_or_default()
+                    .to_owned(),
+                fields,
+            })
+        }
     }
 }
 
@@ -749,27 +890,28 @@ pub fn quote(text: &str) -> String {
 // ---------------------------------------------------------------------------
 
 pub fn parse(text: &str) -> Result<Json, String> {
-    let chars: Vec<char> = text.chars().collect();
     let mut reader = Reader {
-        chars: &chars,
+        text,
+        bytes: text.as_bytes(),
         pos: 0,
     };
     let value = reader.value(0)?;
     reader.blank();
-    if reader.pos < chars.len() {
+    if reader.pos < reader.bytes.len() {
         return Err("trailing text after the document".to_owned());
     }
     Ok(value)
 }
 
 struct Reader<'a> {
-    chars: &'a [char],
+    text: &'a str,
+    bytes: &'a [u8],
     pos: usize,
 }
 
 impl Reader<'_> {
-    fn peek(&self) -> Option<char> {
-        self.chars.get(self.pos).copied()
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
     }
 
     fn bump(&mut self) {
@@ -777,18 +919,21 @@ impl Reader<'_> {
     }
 
     fn blank(&mut self) {
-        while self.peek().is_some_and(char::is_whitespace) {
+        while self
+            .peek()
+            .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+        {
             self.bump();
         }
     }
 
-    fn eat(&mut self, ch: char) -> Result<(), String> {
+    fn eat(&mut self, ch: u8) -> Result<(), String> {
         self.blank();
         if self.peek() == Some(ch) {
             self.bump();
             Ok(())
         } else {
-            Err(format!("expected `{ch}` at {}", self.pos))
+            Err(format!("expected `{}` at {}", char::from(ch), self.pos))
         }
     }
 
@@ -798,24 +943,24 @@ impl Reader<'_> {
         }
         self.blank();
         match self.peek() {
-            Some('{') => {
+            Some(b'{') => {
                 self.bump();
                 let mut fields = Vec::new();
                 self.blank();
-                if self.peek() == Some('}') {
+                if self.peek() == Some(b'}') {
                     self.bump();
                     return Ok(Json::Object(fields));
                 }
                 loop {
                     self.blank();
                     let key = self.string()?;
-                    self.eat(':')?;
+                    self.eat(b':')?;
                     let value = self.value(depth.saturating_add(1))?;
                     fields.push((key, value));
                     self.blank();
                     match self.peek() {
-                        Some(',') => self.bump(),
-                        Some('}') => {
+                        Some(b',') => self.bump(),
+                        Some(b'}') => {
                             self.bump();
                             return Ok(Json::Object(fields));
                         }
@@ -823,11 +968,11 @@ impl Reader<'_> {
                     }
                 }
             }
-            Some('[') => {
+            Some(b'[') => {
                 self.bump();
                 let mut items = Vec::new();
                 self.blank();
-                if self.peek() == Some(']') {
+                if self.peek() == Some(b']') {
                     self.bump();
                     return Ok(Json::List(items));
                 }
@@ -835,8 +980,8 @@ impl Reader<'_> {
                     items.push(self.value(depth.saturating_add(1))?);
                     self.blank();
                     match self.peek() {
-                        Some(',') => self.bump(),
-                        Some(']') => {
+                        Some(b',') => self.bump(),
+                        Some(b']') => {
                             self.bump();
                             return Ok(Json::List(items));
                         }
@@ -844,34 +989,37 @@ impl Reader<'_> {
                     }
                 }
             }
-            Some('"') => Ok(Json::Text(self.string()?)),
-            Some('t') => self.word("true", Json::Bool(true)),
-            Some('f') => self.word("false", Json::Bool(false)),
-            Some('n') => self.word("null", Json::Null),
+            Some(b'"') => Ok(Json::Text(self.string()?)),
+            Some(b't') => self.word(b"true", Json::Bool(true)),
+            Some(b'f') => self.word(b"false", Json::Bool(false)),
+            Some(b'n') => self.word(b"null", Json::Null),
             Some(_) => {
                 let start = self.pos;
                 while self
                     .peek()
-                    .is_some_and(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E'))
+                    .is_some_and(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+'))
                 {
                     self.bump();
                 }
-                let text: String = self
-                    .chars
-                    .get(start..self.pos)
-                    .unwrap_or_default()
-                    .iter()
-                    .collect();
-                text.parse::<f64>()
-                    .map(Json::Number)
-                    .map_err(|_| format!("bad number at {start}"))
+                let slice = self.text.get(start..self.pos).unwrap_or_default();
+                if slice.starts_with('-') {
+                    slice
+                        .parse::<i64>()
+                        .map(Json::Int)
+                        .map_err(|_| format!("bad number at {start}"))
+                } else {
+                    slice
+                        .parse::<u64>()
+                        .map(Json::Uint)
+                        .map_err(|_| format!("bad number at {start}"))
+                }
             }
             None => Err("unexpected end of the document".to_owned()),
         }
     }
 
-    fn word(&mut self, word: &str, value: Json) -> Result<Json, String> {
-        for expected in word.chars() {
+    fn word(&mut self, word: &[u8], value: Json) -> Result<Json, String> {
+        for &expected in word {
             if self.peek() != Some(expected) {
                 return Err(format!("bad literal at {}", self.pos));
             }
@@ -880,46 +1028,82 @@ impl Reader<'_> {
         Ok(value)
     }
 
+    fn hex4(&mut self) -> Result<u16, String> {
+        let end = self.pos.saturating_add(4);
+        let hex = self
+            .text
+            .get(self.pos..end)
+            .ok_or_else(|| "a bad \\u escape".to_owned())?;
+        self.pos = end;
+        u16::from_str_radix(hex, 16).map_err(|_| "a bad \\u escape".to_owned())
+    }
+
     fn string(&mut self) -> Result<String, String> {
-        if self.peek() != Some('"') {
+        if self.peek() != Some(b'"') {
             return Err(format!("expected a string at {}", self.pos));
         }
         self.bump();
         let mut out = String::new();
+        let mut chunk_start = self.pos;
         loop {
-            let Some(ch) = self.peek() else {
+            let Some(byte) = self.peek() else {
                 return Err("an unterminated string".to_owned());
             };
-            self.bump();
-            match ch {
-                '"' => return Ok(out),
-                '\\' => {
+            match byte {
+                b'"' => {
+                    out.push_str(self.text.get(chunk_start..self.pos).unwrap_or_default());
+                    self.bump();
+                    return Ok(out);
+                }
+                b'\\' => {
+                    out.push_str(self.text.get(chunk_start..self.pos).unwrap_or_default());
+                    self.bump();
                     let Some(escape) = self.peek() else {
                         return Err("an unterminated escape".to_owned());
                     };
                     self.bump();
                     match escape {
-                        'n' => out.push('\n'),
-                        't' => out.push('\t'),
-                        'r' => out.push('\r'),
-                        'b' => out.push('\u{8}'),
-                        'f' => out.push('\u{c}'),
-                        'u' => {
-                            let hex: String = self
-                                .chars
-                                .get(self.pos..self.pos.saturating_add(4))
-                                .unwrap_or_default()
-                                .iter()
-                                .collect();
-                            self.pos = self.pos.saturating_add(4);
-                            let code = u32::from_str_radix(&hex, 16)
-                                .map_err(|_| "a bad \\u escape".to_owned())?;
-                            out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                        b'n' => out.push('\n'),
+                        b't' => out.push('\t'),
+                        b'r' => out.push('\r'),
+                        b'b' => out.push('\u{8}'),
+                        b'f' => out.push('\u{c}'),
+                        b'u' => {
+                            let code = self.hex4()?;
+                            if (0xD800..=0xDBFF).contains(&code)
+                                && self.bytes.get(self.pos..self.pos.saturating_add(2))
+                                    == Some(b"\\u")
+                            {
+                                self.pos = self.pos.saturating_add(2);
+                                let low = self.hex4()?;
+                                if (0xDC00..=0xDFFF).contains(&low) {
+                                    let combined = 0x10000u32
+                                        .saturating_add(
+                                            u32::from(code).saturating_sub(0xD800) << 10,
+                                        )
+                                        .saturating_add(u32::from(low).saturating_sub(0xDC00));
+                                    out.push(char::from_u32(combined).unwrap_or('\u{fffd}'));
+                                } else {
+                                    out.push('\u{fffd}');
+                                }
+                            } else {
+                                out.push(char::from_u32(u32::from(code)).unwrap_or('\u{fffd}'));
+                            }
                         }
-                        other => out.push(other),
+                        other if other.is_ascii() => out.push(char::from(other)),
+                        _ => {
+                            self.pos = self.pos.saturating_sub(1);
+                            if let Some(ch) =
+                                self.text.get(self.pos..).and_then(|s| s.chars().next())
+                            {
+                                out.push(ch);
+                                self.pos = self.pos.saturating_add(ch.len_utf8());
+                            }
+                        }
                     }
+                    chunk_start = self.pos;
                 }
-                other => out.push(other),
+                _ => self.bump(),
             }
         }
     }

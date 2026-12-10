@@ -28,6 +28,7 @@ from vfs.models import EntryRow
 from vfs.offload import wall_truncation
 from vfs.paths import ROOT, Path
 from vfs.pattern_matching import ScopeChannel, compile_gates
+from vfs.permissions import PermissionLayer
 from vfs.results import ErrorKind, Graph, Outcome, ResultError, Rows, classified
 from vfs.results.kinds import Severity, kind_family
 
@@ -198,6 +199,20 @@ class MountListing:
         if root is not None:
             found.append(root)
         return tuple(reversed(found))
+
+    def permission_layers(self, full: Path) -> list[PermissionLayer]:
+        """Return the permission maps that govern ``full``, with the map of ``/`` first.
+
+        Every mount at or above ``full`` that has a map contributes it, with the path as that
+        mount's storage sees it. Each map can only tighten what the maps above it allow.
+        """
+        return [
+            PermissionLayer(
+                permission_map=mount.permissions, rel=full.without_mount(mount.path), mount_prefix=mount.path
+            )
+            for mount in self.governing(full)
+            if mount.permissions is not None
+        ]
 
     def beneath(self, path: Path) -> list[Mount]:
         """Return the mounts that lie strictly beneath ``path``, in table order.

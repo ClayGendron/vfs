@@ -1,0 +1,7 @@
+{
+  "image": "debian@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b",
+  "bash": "5.3.15(1)-release",
+  "status": 0,
+  "stdout": "a.txt 6 regular file\nempty 0 regular empty file\n6\na.txt|regular file\nmissing: 1\n",
+  "stderr": "stat: cannot statx 'nope': No such file or directory\n"
+}

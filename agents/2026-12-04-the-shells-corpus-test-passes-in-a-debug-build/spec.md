@@ -1,6 +1,6 @@
 # The shell's corpus test passes in a debug build
 
-A draft, written on 2026-12-04 from a run against `dev` at `bd9bc4d1`. It is not reviewed, and nothing is built.
+A spec written on 2026-12-04 from a run against `dev` at `bd9bc4d1`. Built on 2026-12-09: `cargo test -p vfs-shell`, a debug build, passes. The corpus test, two tests of `laws.rs` and four of `linear_regex.rs` run on a thread of 16 MiB that each file names as `STACK`. Run: `cargo test -p vfs-shell --no-fail-fast`, every file green, 234 seconds of test time after the build at a load average of about 14 on a shared four-core machine; and `cargo test --release -p vfs-shell -p vfs-shell-wasm`. The CI workflow and `scripts/ci.sh` are not changed.
 
 ## The outcome wanted
 
@@ -36,15 +36,21 @@ The shipped module is the release WebAssembly build, which the Python suite unde
 
 `crates/vfs-shell/tests/corpus.rs`, and one line of `.github/workflows/test.yml` and `scripts/ci.sh` if the debug run is added.
 
+## Found on 2026-12-09
+
+- The corpus case that overflows first is `arithmetic/self-referencing-variable-is-an-error` (`a=a; echo $((a))`). It rides on `RECURSION`, 1,024 evaluations, in `machine/arith.rs`. `corpus.rs` names both.
+- Three more test files abort in a debug build, each hidden behind the first abort of its binary. Found by running each test of `laws.rs`, `linear_regex.rs`, `linear_match.rs`, `standing_programs.rs`, `safety.rs` and `statuses.rs` alone: `laws.rs` `the_function_budget_admits_its_count_and_refuses_one_more` (50 nested shell functions) and `a_regex_search_that_spends_its_budget_fails_and_never_answers_no_match`; `linear_regex.rs` `stacked_quantifiers_cost_at_most_the_two_budgets`, `ten_thousand_stacked_quantifiers_answer_on_a_small_stack`, `the_review_lines_answer_as_the_walk_did` and `a_run_past_its_live_limit_hands_the_search_to_the_walk`. Each runs its body on the file's named stack.
+- Decided 2026-12-09: `ten_thousand_stacked_quantifiers_answer_on_a_small_stack` keeps its 2 MiB stack in a release build, the claim it pins, and takes the named stack only under `debug_assertions`.
+- Decided 2026-12-09: 16 MiB for every file, the size the corpus was measured to need; 4 MiB still aborts.
+
 ## Not checked
 
-- Which corpus case overflows, and which bound it rides on.
 - Whether the release WebAssembly module can overflow its own stack before a counted bound refuses.
 
-## Choices to confirm
+## Decisions taken
 
-1. **A named stack size in the test, or lower bounds in the crate?** Side taken: the stack size, since the bounds are part of what a shell line may do and lowering them changes what callers see. Its cost: the test no longer shows that the default stack is enough for a debug build.
-2. **Does CI run the debug form too?** Side taken: only if it is under two minutes. Its cost when added: the `shell` job grows by one build of the crate.
+1. Decided 2026-12-09: a named stack size in the tests, not lower bounds in the crate, since the bounds are part of what a shell line may do. Its cost: the tests no longer show that the default stack is enough for a debug build.
+2. Decided 2026-12-09: CI does not run the debug form. The debug run took 234 seconds of test time on a loaded shared machine, over the two-minute bar, so it stays a local check; the workflow and `scripts/ci.sh` are left unchanged.
 
 ## One line
 

@@ -1,6 +1,6 @@
 # Every library program returns to its slice
 
-A draft, written on 2026-12-04 from the code review of the standing program table (`context/reviews/2026-12-04-the-shell-runs-the-standing-program-table-code-review.md`, H2). It is not reviewed, and nothing is built.
+A spec written on 2026-12-04 from the code review of the standing program table (`context/reviews/2026-12-04-the-shell-runs-the-standing-program-table-code-review.md`, H2). Built on 2026-12-09: `Prog::out` checkpoints after each write and `Prog::stdin_chunk` after each chunk it returns, in `crates/vfs-shell/src/programs/mod.rs`. The law `every_library_program_hands_control_back_within_its_slice` in `crates/vfs-shell/tests/laws.rs` drives 8,000,000 bytes from `printf` into `cat`, `tr`, `sort`, `grep`, `sed`, `head` and `tail` with a slice of 100 and asserts more than one step for each; before the change all seven ran in one step. Built on 2026-12-09 after the code review: a here-string or here-document reaches a program a pipe's worth (64 KiB, `io::PIPE_CAPACITY`) at a time, and the law `a_program_reading_a_here_string_hands_control_back_within_its_slice` feeds the same seven families, and `cat` from a here-document, 8,000,000 bytes with a slice of 10 and asserts more than two steps beyond the assignment alone; before the change each took the assignment's one step. Run: `cargo test --release -p vfs-shell -p vfs-shell-wasm`, the corpus and `known_failures.txt` unchanged.
 
 ## The outcome wanted
 
@@ -36,9 +36,19 @@ No program of the shell's library runs more than a bounded amount of work betwee
 
 `crates/vfs-shell/src/programs/mod.rs` (`Prog::out`, `Prog::stdin_chunk`), and the laws.
 
-## Not checked
+### 3. A here-string or here-document is handed out a pipe's worth at a time.
 
-Whether a checkpoint per chunk changes the request keys a line asks; it should not, since a checkpoint asks nothing.
+Decided 2026-12-09: the `Fd::Buffer` arm of `Prog::next_stdin_chunk` returns at most `io::PIPE_CAPACITY` bytes per call. Reason: the buffer arm returned its whole rest in one chunk, so a program reading megabytes from `<<<` ticked the slice once; a pipe already hands out 64 KiB at a time, and the outcome covers every input.
+
+### 4. The checkpoint in `Prog::out` is defence in depth, not pinned by a test.
+
+Decided 2026-12-09: no library program writes more than a bounded number of times per chunk it reads, or per host request it makes, so removing the `out` checkpoint leaves every law green. Checked by reading every `prog.out` call site: `cat`, `tee`, `tr`, `sort`, `uniq`, `cut`, `wc`, `head` and `tail` in `programs/text.rs` write once per chunk read or once per operand; `grep` writes once per file in `programs/grep.rs`; `sed` reads its whole input and writes once in `programs/mod.rs`; `ls`, `cp`, `mv`, `rm -v` and `mkdir -v` in `programs/files.rs` write once per host request, and each request returns to the host; `basename`, `dirname` and the other one-shot programs of `programs/pure.rs` write once; `seq` and `nl` write through the `Sink`, which checkpoints at each flush of its own. The checkpoint stays: it costs one tick per write and covers a later program that writes in a loop.
+
+## Checked
+
+A checkpoint per chunk changes no request key a line asks: `two_runs_of_one_line_ask_equal_key_lists` and `the_order_replies_arrive_in_changes_nothing` pass unchanged, and the corpus passes with `known_failures.txt` unchanged.
+
+Decided 2026-12-09: the law moves 8 MB, not 3 MB. A pipe chunk is 64 KiB, so 3 MB is about 90 checkpoints, under a slice of 100.
 
 ## One line
 

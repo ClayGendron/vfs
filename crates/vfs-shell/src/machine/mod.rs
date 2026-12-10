@@ -5,20 +5,25 @@
 //! two runs of one line over one world ask the same keys in the same order.
 
 mod arith;
+pub(crate) mod bounds;
 mod builtins;
-pub(crate) use builtins::read_answer;
+pub(crate) use builtins::{builtin_names, read_answer};
+pub(crate) mod children;
 mod deparse;
 pub(crate) mod exec;
 mod expand;
 pub(crate) mod files;
 pub(crate) mod io;
 pub mod pattern;
+mod policy;
 mod printf;
 mod quote;
 pub mod regex;
 pub(crate) mod shell;
 mod test;
 mod vars;
+
+use policy::check_refused;
 
 use std::cell::RefCell;
 use std::fmt;
@@ -30,6 +35,7 @@ use std::task::{Context, Poll, Waker};
 use crate::syntax::ast::Script;
 use crate::syntax::{ParseError, ParseLimits, parse};
 
+pub use crate::syntax::BudgetKey;
 pub use exec::{Ctx, Flow};
 pub use io::Stream;
 pub use shell::Shell;
@@ -55,7 +61,7 @@ pub struct Limits {
     /// Bytes the line may write to its standard output and error, together.
     pub output_bytes: u64,
     /// Requests the line may send that its host may answer with a call of a verb: every
-    /// request but a `Value` and a `Feed`, which the host answers without one.
+    /// request but a `Value`, a `Wait` and a `Feed`, which the host answers without one.
     pub verb_calls: u64,
 }
 
@@ -117,6 +123,12 @@ pub struct Config {
     /// The value of `$$`, which a host chooses.
     pub pid: u32,
     pub limits: Limits,
+    /// Brand printed in `NAME --version`, e.g. `sort (shell) 0.1.0`.
+    pub brand: String,
+    /// Host-provided manuals (both host-only programs and overrides of library manuals).
+    pub host_manuals: Vec<(String, String)>,
+    /// Host-provided short names mapping an alias to the canonical manual name.
+    pub host_spellings: Vec<(String, String)>,
 }
 
 impl Default for Config {
@@ -130,6 +142,9 @@ impl Default for Config {
             programs: Vec::new(),
             pid: 1000,
             limits: Limits::default(),
+            brand: crate::manuals::DEFAULT_BRAND.to_owned(),
+            host_manuals: Vec::new(),
+            host_spellings: Vec::new(),
         }
     }
 }
@@ -168,6 +183,74 @@ pub enum EntryKind {
     Directory,
 }
 
+impl EntryKind {
+    /// Wire name of this entry kind.
+    pub const fn as_wire(self) -> &'static str {
+        match self {
+            EntryKind::File => "file",
+            EntryKind::Directory => "directory",
+        }
+    }
+
+    /// Decode a wire entry kind name.
+    pub fn from_wire(name: &str) -> Option<EntryKind> {
+        match name {
+            "file" => Some(EntryKind::File),
+            "directory" => Some(EntryKind::Directory),
+            _ => None,
+        }
+    }
+}
+
+/// Every non-deterministic or host-provided value the machine may ask its host for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueKind {
+    /// Seconds since the Unix epoch.
+    Time,
+    /// A host-provided pseudo-random integer in `0..32768`.
+    Random,
+    /// The principal the line runs as.
+    User,
+    /// The host's own hostname.
+    Hostname,
+    /// The host's own system name.
+    System,
+}
+
+impl ValueKind {
+    /// Every value kind the machine can ask for.
+    pub const ALL: &[ValueKind] = &[
+        ValueKind::Time,
+        ValueKind::Random,
+        ValueKind::User,
+        ValueKind::Hostname,
+        ValueKind::System,
+    ];
+
+    /// Canonical wire name of this value kind.
+    pub const fn as_wire(self) -> &'static str {
+        match self {
+            ValueKind::Time => "time",
+            ValueKind::Random => "random",
+            ValueKind::User => "user",
+            ValueKind::Hostname => "hostname",
+            ValueKind::System => "system",
+        }
+    }
+
+    /// Decode a canonical wire value name.
+    pub fn from_wire(name: &str) -> Option<ValueKind> {
+        match name {
+            "time" => Some(ValueKind::Time),
+            "random" => Some(ValueKind::Random),
+            "user" => Some(ValueKind::User),
+            "hostname" => Some(ValueKind::Hostname),
+            "system" => Some(ValueKind::System),
+            _ => None,
+        }
+    }
+}
+
 /// Every effect the machine can ask of its host. Paths are always absolute.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -191,8 +274,11 @@ pub enum Request {
     Stat {
         path: String,
     },
+    /// One page of a directory's children: those after the key `after`, the `next` of the page
+    /// before, or the first page when it is `None`. The key is the host's, handed back as given.
     List {
         path: String,
+        after: Option<String>,
     },
     Mkdir {
         path: String,
@@ -202,23 +288,33 @@ pub enum Request {
         path: String,
         recursive: bool,
     },
+    /// `replace` is set only where the program saw a file at `to` and its options accepted
+    /// replacing it; an unmarked transfer onto a file is refused `Exists`.
     Copy {
         from: String,
         to: String,
         recursive: bool,
+        replace: bool,
     },
     Move {
         from: String,
         to: String,
+        replace: bool,
     },
     /// Set or clear a file's executable bit. A directory answers `Done` and changes nothing.
     Chmod {
         path: String,
         executable: bool,
     },
-    /// A value that is not a function of the line: `time` (seconds since the epoch) or `random`.
+    /// A value that is not a function of the line.
     Value {
-        name: String,
+        kind: ValueKind,
+    },
+    /// Answer `Done` once `millis` have passed on the host's clock. The machine never waits
+    /// itself: a host waits without holding the machine, and answers at the line's deadline
+    /// when that comes first, which then ends the line.
+    Wait {
+        millis: u64,
     },
     /// Run the program `name`, which is no builtin, function or mounted library program. The host
     /// resolves it: its own program, the library's, a refusal, or not found. `piped` says the
@@ -245,6 +341,11 @@ pub struct Entry {
     pub kind: EntryKind,
     /// Whether the file carries the executable bit; false for a directory and for a row shown bare.
     pub executable: bool,
+    /// Whether a read of it by the caller would pass: for a directory, whether it may be listed.
+    pub readable: bool,
+    /// Whether an overwrite by the caller would pass: for a directory, whether a fresh name may
+    /// be created directly beneath it.
+    pub writable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -257,9 +358,89 @@ pub enum HostError {
     PermissionDenied,
     Invalid,
     Unsupported,
+    /// The store or its backend failed, or a body failed its check: `EIO`.
+    Io,
+    /// A live mount point the verb may not change: `EBUSY`.
+    Busy,
+}
+
+impl Request {
+    /// Whether this request counts against the line's `verb_calls` budget.
+    pub const fn is_counted(&self) -> bool {
+        !matches!(
+            self,
+            Request::Value { .. } | Request::Wait { .. } | Request::Feed { .. }
+        )
+    }
+
+    /// Whether the request names an empty path: a program's empty operand, which no host is
+    /// asked about, since the kernel answers it `ENOENT` before any lookup.
+    pub fn names_empty_path(&self) -> bool {
+        match self {
+            Request::Read { path, .. }
+            | Request::Write { path, .. }
+            | Request::Touch { path, .. }
+            | Request::Stat { path }
+            | Request::List { path, .. }
+            | Request::Mkdir { path, .. }
+            | Request::Remove { path, .. }
+            | Request::Chmod { path, .. } => path.is_empty(),
+            Request::Copy { from, to, .. } | Request::Move { from, to, .. } => {
+                from.is_empty() || to.is_empty()
+            }
+            _ => false,
+        }
+    }
 }
 
 impl HostError {
+    /// Every error a host may return on the wire.
+    pub const ALL: &[HostError] = &[
+        HostError::NotFound,
+        HostError::NotADirectory,
+        HostError::IsADirectory,
+        HostError::Exists,
+        HostError::NotEmpty,
+        HostError::PermissionDenied,
+        HostError::Invalid,
+        HostError::Unsupported,
+        HostError::Io,
+        HostError::Busy,
+    ];
+
+    /// Canonical wire name of this error.
+    pub const fn as_wire(self) -> &'static str {
+        match self {
+            HostError::NotFound => "not_found",
+            HostError::NotADirectory => "not_a_directory",
+            HostError::IsADirectory => "is_a_directory",
+            HostError::Exists => "exists",
+            HostError::NotEmpty => "not_empty",
+            HostError::PermissionDenied => "permission_denied",
+            HostError::Invalid => "invalid",
+            HostError::Unsupported => "unsupported",
+            HostError::Io => "io",
+            HostError::Busy => "busy",
+        }
+    }
+
+    /// Decode a canonical wire error name.
+    pub fn from_wire(name: &str) -> Option<HostError> {
+        Some(match name {
+            "not_found" => HostError::NotFound,
+            "not_a_directory" => HostError::NotADirectory,
+            "is_a_directory" => HostError::IsADirectory,
+            "exists" => HostError::Exists,
+            "not_empty" => HostError::NotEmpty,
+            "permission_denied" => HostError::PermissionDenied,
+            "invalid" => HostError::Invalid,
+            "unsupported" => HostError::Unsupported,
+            "io" => HostError::Io,
+            "busy" => HostError::Busy,
+            _ => return None,
+        })
+    }
+
     /// The text a Unix tool prints for it.
     pub fn message(self) -> &'static str {
         match self {
@@ -271,6 +452,8 @@ impl HostError {
             HostError::PermissionDenied => "Permission denied",
             HostError::Invalid => "Invalid argument",
             HostError::Unsupported => "Operation not supported",
+            HostError::Io => "Input/output error",
+            HostError::Busy => "Device or resource busy",
         }
     }
 }
@@ -287,8 +470,19 @@ pub enum Reply {
         size: u64,
         /// Whether the file carries the executable bit; false for a directory and for a bare row.
         executable: bool,
+        /// Whether the caller may read it, and may write it, as an `Entry` says.
+        readable: bool,
+        writable: bool,
+        /// When it last changed, in microseconds since the epoch, UTC; `None` where the host keeps
+        /// no time, and `-nt` and `-ot` then compare existence alone.
+        modified: Option<i64>,
     },
-    Entries(Vec<Entry>),
+    /// To a `List`: one page of children in byte order of name, and the key of the next page
+    /// while more may follow. Every key a host gives is greater, bytewise, than the one asked with.
+    Entries {
+        entries: Vec<Entry>,
+        next: Option<String>,
+    },
     Text(String),
     Error(HostError),
     /// To a `Start`: run the library's program of that name.
@@ -320,7 +514,7 @@ pub enum Reply {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fatal {
     /// A budget was spent: which one and its limit.
-    Budget(&'static str, u64),
+    Budget(BudgetKey, u64),
     Cancelled,
     /// A fault in the machine itself; the machine is poisoned.
     Internal(String),
@@ -360,7 +554,7 @@ pub struct Step {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StartError {
     Parse(ParseError),
-    Budget(&'static str, u64),
+    Budget(BudgetKey, u64),
 }
 
 // ---------------------------------------------------------------------------
@@ -376,31 +570,37 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// Parse `source` and make a machine ready to run it.
-    pub fn new(source: &str, config: Config) -> Result<Machine, StartError> {
+    /// Parse `source` and make a machine ready to run it with an optional library program runner.
+    pub fn with_library(
+        source: &str,
+        config: Config,
+        library: Option<exec::LibraryRunner>,
+    ) -> Result<Machine, StartError> {
         let script = parse(source, &config.limits.parse).map_err(StartError::Parse)?;
-        Machine::from_script(Rc::new(script), source, config)
+        Machine::from_script_with_library(Rc::new(script), source, config, library)
     }
 
-    /// A machine over a line already parsed, perhaps judged by its host first.
-    pub fn from_script(
+    /// A machine over a line already parsed, with an optional library program runner.
+    pub fn from_script_with_library(
         script: Rc<Script>,
         source: &str,
         config: Config,
+        library: Option<exec::LibraryRunner>,
     ) -> Result<Machine, StartError> {
+        check_refused(&script).map_err(StartError::Parse)?;
         let limits = config.limits;
         let hub = Rc::new(RefCell::new(io::Hub::new(
             limits.memory_bytes,
             limits.slice,
             limits.loop_iterations,
         )));
-        hub.borrow_mut().output_limit = limits.output_bytes;
-        hub.borrow_mut().verb_limit = limits.verb_calls;
+        hub.borrow_mut().set_output_limit(limits.output_bytes);
+        hub.borrow_mut().set_verb_limit(limits.verb_calls);
         let tree_bytes = script.footprint.saturating_add(source.len());
         hub.borrow_mut()
             .charge(tree_bytes)
-            .map_err(|_| StartError::Budget("memory", limits.memory_bytes as u64))?;
-        let root = exec::run_line(Rc::clone(&hub), script, Rc::from(source), config);
+            .map_err(|_| StartError::Budget(BudgetKey::MemoryBytes, limits.memory_bytes as u64))?;
+        let root = exec::run_line(Rc::clone(&hub), script, Rc::from(source), config, library);
         Ok(Machine {
             hub,
             root: Some(root),
@@ -418,51 +618,34 @@ impl Machine {
                 statuses: Vec::new(),
             };
         }
-        {
-            let mut hub = self.hub.borrow_mut();
-            for (key, reply) in replies {
-                if hub.outstanding.contains_key(&key) {
-                    hub.replies.insert(key, reply);
-                }
-            }
-            hub.slice_end = hub.ticks.saturating_add(hub.slice);
-            hub.yielded = false;
-        }
+        self.hub.borrow_mut().begin_step(replies);
         let status = self.run();
-        let mut hub = self.hub.borrow_mut();
-        let output = std::mem::take(&mut hub.output);
-        let released: usize = output.iter().map(|(_, bytes)| bytes.len()).sum();
-        hub.release(released);
-        let requests = std::mem::take(&mut hub.requests);
-        let statuses = std::mem::take(&mut hub.statuses);
-        let held: usize = statuses.iter().map(|entry| status_bytes(entry)).sum();
-        hub.release(held);
-        drop(hub);
+        let batch = self.hub.borrow_mut().finish_step();
         if !matches!(status, Status::Running) {
             self.finished = Some(status.clone());
             self.root = None;
         }
         Step {
-            output,
-            requests,
+            output: batch.output,
+            requests: batch.requests,
             status,
-            statuses,
+            statuses: batch.statuses,
         }
     }
 
     /// Stop the line: its next step ends it, as an interrupt would.
     pub fn cancel(&mut self) {
-        self.hub.borrow_mut().cancelled = true;
+        self.hub.borrow_mut().cancel();
     }
 
     /// Let the host judge when a step's slice is spent, in place of the machine's own count.
     pub fn set_slice_probe(&mut self, probe: Box<dyn FnMut() -> bool>) {
-        self.hub.borrow_mut().probe = Some(probe);
+        self.hub.borrow_mut().set_probe(probe);
     }
 
     /// Bytes the machine holds now, as it counts them.
     pub fn memory_used(&self) -> usize {
-        self.hub.borrow().memory_used
+        self.hub.borrow().memory_used()
     }
 
     fn run(&mut self) -> Status {
@@ -471,13 +654,15 @@ impl Machine {
         };
         let mut cx = Context::from_waker(Waker::noop());
         loop {
-            self.hub.borrow_mut().progress = false;
-            if self.hub.borrow().cancelled {
+            self.hub.borrow_mut().clear_progress();
+            if self.hub.borrow().is_cancelled() {
                 return Status::Ended(Fatal::Cancelled, CANCELLED_STATUS);
             }
-            match root.as_mut().poll(&mut cx) {
-                Poll::Ready(Ok(status)) => return Status::Done(status),
-                Poll::Ready(Err(fatal)) => {
+            let polled = root.as_mut().poll(&mut cx);
+            // A stop a job latched ends the line whatever the foreground did since: the first stop wins.
+            let latched = self.hub.borrow().fatal();
+            match (latched, polled) {
+                (Some(fatal), _) | (None, Poll::Ready(Err(fatal))) => {
                     let status = match fatal {
                         Fatal::Budget(..) => BUDGET_STATUS,
                         Fatal::Cancelled => CANCELLED_STATUS,
@@ -485,14 +670,15 @@ impl Machine {
                     };
                     return Status::Ended(fatal, status);
                 }
-                Poll::Pending => {}
+                (None, Poll::Ready(Ok(status))) => return Status::Done(status),
+                (None, Poll::Pending) => {}
             }
             let hub = self.hub.borrow();
-            if hub.yielded || !hub.requests.is_empty() {
+            if hub.is_yielded() || hub.has_pending_requests() {
                 return Status::Running;
             }
-            if !hub.progress {
-                if hub.outstanding.is_empty() {
+            if !hub.has_progress() {
+                if !hub.has_outstanding() {
                     return Status::Ended(
                         Fatal::Internal("the line waits on nothing".to_owned()),
                         1,
@@ -501,5 +687,126 @@ impl Machine {
                 return Status::Running;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
+    )]
+
+    use super::io::PIPE_CAPACITY;
+    use super::{Machine, Reply, Request, RequestKey, Status, Stream};
+    use crate::host::MemoryHost;
+
+    /// Bytes of each record a name prints: a numeric prefix, a space, a backslash, and a newline.
+    const RECORD: usize = 129;
+
+    #[test]
+    fn while_read_drains_a_full_pipe_across_listing_pages() {
+        // A slice of 1 yields at every checkpoint, so no count holds for one order of tasks alone.
+        for slice in [Some(1), Some(2), Some(5), None] {
+            drain_a_full_pipe_across_listing_pages(slice);
+        }
+    }
+
+    fn drain_a_full_pipe_across_listing_pages(slice: Option<u64>) {
+        let page = PIPE_CAPACITY / RECORD + 1;
+        let names: Vec<String> = (0..2 * page + 1)
+            .map(|n| format!("{n:06} a\\{}", "x".repeat(RECORD - 10)))
+            .collect();
+        assert_eq!(names[0].len() + 1, RECORD);
+        let mut host = MemoryHost::new();
+        host.add_dir("/work/d");
+        for name in &names {
+            host.add_file(&format!("/work/d/{name}"), b"");
+        }
+        host.list_page = Some(page);
+        let mut config = host.config();
+        config.cwd = "/work".to_owned();
+        if let Some(slice) = slice {
+            config.limits.slice = slice;
+        }
+        let line = "ls d | { test -f /release; while IFS= read -r line; do printf '%s\\n' \"$line\"; done; }";
+        let mut machine = Machine::new(line, config).unwrap();
+        let mut held: Option<RequestKey> = None;
+        let mut released = false;
+        let mut replies = Vec::new();
+        let mut pages = Vec::new();
+        let (mut stdout, mut stderr, mut statuses) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..100_000 {
+            let step = machine.step(std::mem::take(&mut replies));
+            for (stream, bytes) in step.output {
+                match stream {
+                    Stream::Stdout => stdout.extend_from_slice(&bytes),
+                    Stream::Stderr => stderr.extend_from_slice(&bytes),
+                }
+            }
+            statuses.extend(step.statuses);
+            let asked = !step.requests.is_empty();
+            for (key, request) in step.requests {
+                if matches!(&request, Request::Stat { path } if path == "/release") {
+                    held = Some(key);
+                    continue;
+                }
+                let reply = host.answer_keyed(&key, &request);
+                if let Reply::Entries { entries, .. } = &reply {
+                    pages.push(entries.len());
+                }
+                replies.push((key, reply));
+            }
+            let status = step.status;
+            if !released {
+                assert!(
+                    matches!(status, Status::Running),
+                    "stopped before the pipe filled"
+                );
+                let hub = machine.hub.borrow();
+                if hub.pipe_blocked {
+                    assert_eq!(hub.pipe_peak, PIPE_CAPACITY);
+                    assert_eq!(pages, vec![page], "a page asked before the reader read");
+                    drop(hub);
+                    let key = held.take().expect("the reader's stat is held");
+                    let reply = host.answer_keyed(
+                        &key,
+                        &Request::Stat {
+                            path: "/release".to_owned(),
+                        },
+                    );
+                    replies.push((key, reply));
+                    released = true;
+                } else {
+                    let yielded = machine.hub.borrow().is_yielded();
+                    assert!(
+                        asked || !replies.is_empty() || yielded,
+                        "the line waits on the held reply alone"
+                    );
+                }
+                continue;
+            }
+            match status {
+                Status::Running => {}
+                Status::Done(code) => {
+                    assert_eq!(code, 0);
+                    assert_eq!(pages, vec![page, page, 1]);
+                    assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
+                    let want: Vec<u8> = names
+                        .iter()
+                        .flat_map(|n| format!("{n}\n").into_bytes())
+                        .collect();
+                    assert_eq!(stdout, want);
+                    assert_eq!(statuses, vec![vec![0, 0]]);
+                    assert_eq!(machine.hub.borrow().pipe_peak, PIPE_CAPACITY);
+                    return;
+                }
+                Status::Ended(fatal, code) => panic!("ended with {code}: {fatal:?}"),
+            }
+        }
+        panic!("the line did not end");
     }
 }

@@ -3,9 +3,10 @@
 //! shares nothing it can change, with a new place in the walk.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use super::bounds::Bounds;
 use super::files::{FileReader, FileWriter, ReadBuffer};
 use super::io::{HubRef, ReadEnd, Stream, WriteEnd, Written};
 use super::vars::{Value, Var, Vars};
@@ -203,8 +204,34 @@ impl Options {
     }
 
     pub fn get_set_option(&self, name: &str) -> Option<bool> {
-        let mut copy = self.clone();
-        copy.set_option(name).map(|flag| *flag)
+        Some(match name {
+            "allexport" => self.allexport,
+            "braceexpand" => self.braceexpand,
+            "emacs" => self.emacs,
+            "errexit" => self.errexit,
+            "errtrace" => self.errtrace,
+            "functrace" => self.functrace,
+            "hashall" => self.hashall,
+            "history" => self.history,
+            "ignoreeof" => self.ignoreeof,
+            "interactive-comments" => self.interactive_comments,
+            "keyword" => self.keyword,
+            "monitor" => self.monitor,
+            "noclobber" => self.noclobber,
+            "noexec" => self.noexec,
+            "noglob" => self.noglob,
+            "notify" => self.notify,
+            "nounset" => self.nounset,
+            "onecmd" => self.onecmd,
+            "physical" => self.physical,
+            "pipefail" => self.pipefail,
+            "posix" => self.posix,
+            "privileged" => self.privileged,
+            "verbose" => self.verbose,
+            "vi" => self.vi,
+            "xtrace" => self.xtrace,
+            _ => return None,
+        })
     }
 
     /// The short flag letter of a `set -o` name.
@@ -271,10 +298,17 @@ pub struct JobRef {
     pub pid: u32,
 }
 
+/// Persistent shell state inherited by a subshell on [`Shell::fork`].
 #[derive(Clone)]
-pub struct Shell {
+pub struct ShellState {
     pub vars: Vars,
     pub functions: BTreeMap<String, Rc<FunctionDef>>,
+    /// The functions `readonly -f` froze: never redefined or unset.
+    pub readonly_functions: BTreeSet<String>,
+    /// The here-documents whose missing delimiter has been warned of, by index.
+    pub warned_heredocs: BTreeSet<usize>,
+    /// `local -`: the set options a function call saved, by its depth, restored when it returns.
+    pub local_options: Vec<(u32, Vec<(&'static str, bool)>)>,
     pub positional: Vec<String>,
     pub arg0: String,
     pub options: Options,
@@ -284,35 +318,18 @@ pub struct Shell {
     pub pipestatus: Vec<i32>,
     /// The `PIPESTATUS` the walk last set, and a count of how often it has set one.
     pub published: (u64, Vec<i32>),
-    /// Whether the next pipeline is one of the main shell's top level, whose statuses the line reports.
-    pub top_level: bool,
     pub lineno: u32,
-    /// This shell's place in the walk, and its counters there.
-    pub task: Vec<u32>,
-    pub next_child: u32,
-    pub next_request: u32,
     pub function_depth: u32,
     /// Compound commands and substitutions open inside one another, counted against `nesting`.
     pub nesting: u32,
-    /// While a simple command's redirections open: whether its files may wait for one write each.
-    pub defer_writes: bool,
     /// A job run with `&`, whose status bash reports without its pipeline's `!`.
     pub in_background: bool,
-    /// The status a loop takes from the `break` that left it, when it is not 0: `break 0` is 1.
-    pub break_status: Option<i32>,
     pub loop_depth: u32,
     /// Inside an `if` or `while` condition, a `!`, or the left of `&&` and `||`.
     pub in_condition: bool,
-    /// A pipeline gave this shell's next command its input: set for a stage after the first,
-    /// and taken by that command as it starts, so nothing the command runs inherits it.
-    pub stage_input: bool,
-    /// The simple command now dispatching has a directly connected input, for a start to say.
-    /// A caller that starts a program for another command, as xargs will, sets this false around the start.
-    pub piped: bool,
     pub subshell: u32,
     /// The function call stack: name, and the line it was called from.
     pub frames: Vec<(String, u32)>,
-    pub jobs: Vec<JobRef>,
     pub last_job_pid: Option<u32>,
     pub pid: u32,
     /// The shell's own pid as `$BASHPID`, which a subshell changes.
@@ -321,48 +338,104 @@ pub struct Shell {
     /// The `OPTIND` that `getopts_char` belongs to.
     pub getopts_optind: usize,
     pub programs: Rc<BTreeMap<String, ProgramKind>>,
+    pub brand: Rc<str>,
+    pub host_manuals: Rc<BTreeMap<String, String>>,
+    pub host_spellings: Rc<BTreeMap<String, String>>,
     pub hub: HubRef,
     pub dir_stack: Vec<String>,
+    /// The mask `umask` sets and prints; the file system, not the shell, gives files their modes.
+    pub umask: u32,
     /// Descriptors a redirection saved, to restore when its command ends.
     pub next_fd: u32,
     pub source: Rc<str>,
-    pub hashed: BTreeMap<String, String>,
-    pub in_funsub: bool,
+    /// The `timeout`s this shell runs under, which its forks copy and its siblings never see.
+    pub bounds: Bounds,
+    /// How deep in command substitutions this shell is, for `set -x`.
+    pub sub_depth: u32,
+}
+
+/// Ephemeral per-execution-frame state that resets on [`Shell::fork`] rather than leaking
+/// into subshells or command substitutions.
+#[derive(Clone, Default)]
+pub struct ExecFrame {
+    /// This shell's place in the walk, and its counters there.
+    pub task: Vec<u32>,
+    pub next_child: u32,
+    pub next_request: u32,
+    /// Whether the next pipeline is one of the main shell's top level, whose statuses the line reports.
+    pub top_level: bool,
+    /// While a simple command's redirections open: whether its files may wait for one write each.
+    pub defer_writes: bool,
+    /// The status a loop takes from the `break` that left it, when it is not 0: `break 0` is 1.
+    pub break_status: Option<i32>,
+    /// A pipeline gave this shell's next command its input: set for a stage after the first,
+    /// and taken by that command as it starts, so nothing the command runs inherits it.
+    pub stage_input: bool,
+    /// The simple command now dispatching has a directly connected input, for a start to say.
+    /// A caller that starts a program for another command, as xargs will, sets this false around the start.
+    pub piped: bool,
+    pub jobs: Vec<JobRef>,
     /// Expanding the word of an unquoted `${x:-word}`: its literal text splits too.
     pub literal_splits: bool,
     /// Expanding a word that will be one string: unquoted `$*` joins on `IFS` there.
     pub single_word: bool,
     /// Each `>(list)` of the current command: its descriptor, what was written, and the list.
     pub pending_outputs: Vec<(u32, ReadEnd, crate::syntax::ast::List)>,
+    /// The status of the last command substitution, for a command of assignments alone.
+    pub last_sub_status: Option<i32>,
+}
+
+/// One shell instance: persistent [`ShellState`] paired with its ephemeral [`ExecFrame`].
+#[derive(Clone)]
+pub struct Shell {
+    pub state: ShellState,
+    pub exec: ExecFrame,
+}
+
+impl std::ops::Deref for Shell {
+    type Target = ShellState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.state
+    }
+}
+
+impl std::ops::DerefMut for Shell {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.state
+    }
 }
 
 impl Shell {
     pub fn key(&mut self) -> RequestKey {
         let key = RequestKey {
-            task: self.task.clone(),
-            ordinal: self.next_request,
+            task: self.exec.task.clone(),
+            ordinal: self.exec.next_request,
         };
-        self.next_request = self.next_request.saturating_add(1);
+        self.exec.next_request = self.exec.next_request.saturating_add(1);
         key
     }
 
-    /// A copy of this shell for a subshell, at a new place in the walk.
+    /// A copy of this shell for a subshell, at a new place in the walk with a fresh [`ExecFrame`].
     pub fn fork(&mut self) -> Shell {
-        let mut child = self.clone();
-        child.task.push(self.next_child);
-        self.next_child = self.next_child.saturating_add(1);
-        child.next_child = 0;
-        child.next_request = 0;
-        child.subshell = child.subshell.saturating_add(1);
-        child.single_word = false;
-        child.literal_splits = false;
-        child.jobs = Vec::new();
-        child.top_level = false;
-        child.bash_pid = self
+        let mut state = self.state.clone();
+        let mut task = self.exec.task.clone();
+        task.push(self.exec.next_child);
+        self.exec.next_child = self.exec.next_child.saturating_add(1);
+        state.subshell = state.subshell.saturating_add(1);
+        state.bash_pid = self
+            .state
             .bash_pid
-            .wrapping_add(self.next_child)
+            .wrapping_add(self.exec.next_child)
             .wrapping_add(100);
-        child
+        let exec = ExecFrame {
+            task,
+            break_status: self.exec.break_status,
+            stage_input: self.exec.stage_input,
+            piped: self.exec.piped,
+            ..ExecFrame::default()
+        };
+        Shell { state, exec }
     }
 
     // -- variables -----------------------------------------------------------
@@ -453,6 +526,147 @@ impl Shell {
     /// Write to standard error, which never stops the shell.
     pub async fn error_text(&mut self, text: &str) -> Result<(), Fatal> {
         self.write_fd(2, text.as_bytes()).await.map(|_| ())
+    }
+
+    // -- synced host queries -------------------------------------------------
+
+    /// Flush every open dirty file writer at or beneath `path` before reading or stating it.
+    pub async fn sync_path(&mut self, path: &str) -> Result<(), Fatal> {
+        for writer in super::files::dirty_writers(&self.hub, path) {
+            let key = self.key();
+            FileWriter::flush(&writer, &self.hub, key).await?;
+        }
+        Ok(())
+    }
+
+    /// Stat `path` after flushing any dirty open writer at or beneath it.
+    pub async fn stat_path(&mut self, path: &str) -> Result<super::Reply, Fatal> {
+        self.sync_path(path).await?;
+        let key = self.key();
+        super::io::host_call(
+            &self.hub,
+            key,
+            super::Request::Stat {
+                path: path.to_owned(),
+            },
+        )
+        .await
+    }
+
+    /// List one page of `path` after flushing any dirty open writer at or beneath it.
+    pub async fn list_path(
+        &mut self,
+        path: &str,
+        after: Option<String>,
+    ) -> Result<super::Reply, Fatal> {
+        self.sync_path(path).await?;
+        let key = self.key();
+        super::io::host_call(
+            &self.hub,
+            key,
+            super::Request::List {
+                path: path.to_owned(),
+                after,
+            },
+        )
+        .await
+    }
+
+    /// Read one chunk of `path` after flushing any dirty open writer at or beneath it.
+    /// When `open` is `None`, the request's own key becomes the open handle and is returned.
+    pub async fn read_path(
+        &mut self,
+        path: &str,
+        open: Option<&RequestKey>,
+        offset: u64,
+        length: u64,
+    ) -> Result<(RequestKey, super::Reply), Fatal> {
+        if offset == 0 {
+            self.sync_path(path).await?;
+        }
+        let key = self.key();
+        let handle = open.cloned().unwrap_or_else(|| key.clone());
+        let reply = super::io::host_call(
+            &self.hub,
+            key,
+            super::Request::Read {
+                path: path.to_owned(),
+                open: handle.clone(),
+                offset,
+                length,
+            },
+        )
+        .await?;
+        Ok((handle, reply))
+    }
+
+    /// Read-only view of this shell's command/builtin/manual configuration for `manuals`.
+    pub fn manual_env(&self) -> crate::manuals::ManualEnv<'_> {
+        crate::manuals::ManualEnv {
+            commands: self.programs.keys().map(String::as_str).collect(),
+            builtins: super::builtin_names(),
+            host_manuals: &self.host_manuals,
+            host_spellings: &self.host_spellings,
+        }
+    }
+
+    /// Read the next chunk from descriptor `fd`, ticking the execution slice on non-empty reads.
+    pub async fn read_fd_chunk(
+        &mut self,
+        fd: u32,
+    ) -> Result<Result<Option<Vec<u8>>, super::HostError>, Fatal> {
+        let Some(source) = self.fds.get(&fd).cloned() else {
+            return Ok(Ok(None));
+        };
+        let chunk = match source {
+            Fd::Buffer(buffer) => {
+                let mut buffer = buffer.borrow_mut();
+                let rest = buffer.rest();
+                if rest.is_empty() {
+                    Ok(None)
+                } else {
+                    let data = rest
+                        .get(..rest.len().min(super::io::PIPE_CAPACITY))
+                        .unwrap_or(rest)
+                        .to_vec();
+                    buffer.advance(data.len());
+                    Ok(Some(data))
+                }
+            }
+            Fd::FileIn(reader) => {
+                let rest = reader.borrow().rest().to_vec();
+                if !rest.is_empty() {
+                    let count = rest.len();
+                    reader.borrow_mut().advance(count);
+                    Ok(Some(rest))
+                } else {
+                    let key = self.key();
+                    match FileReader::refill(&reader, &self.hub, key).await? {
+                        Ok(true) => {
+                            let rest = reader.borrow().rest().to_vec();
+                            let count = rest.len();
+                            reader.borrow_mut().advance(count);
+                            Ok(Some(rest))
+                        }
+                        Ok(false) => Ok(None),
+                        Err(error) => Err(error),
+                    }
+                }
+            }
+            Fd::PipeIn(end) => {
+                let data = end.read(super::io::PIPE_CAPACITY).await;
+                if data.is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(data))
+                }
+            }
+            _ => Ok(None),
+        };
+        if matches!(chunk, Ok(Some(_))) {
+            super::io::checkpoint(&self.hub).await?;
+        }
+        Ok(chunk)
     }
 }
 

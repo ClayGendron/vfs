@@ -30,7 +30,25 @@ A redirection is opened as bash opens it, before its command runs, so a command 
 
 Each open of a file is one `read` of its whole body, judged under the caller's rights at that moment. So `cat f; cat f` reads twice, and the second `cat` sees an edit or a revoke made in between. Every chunk one open reads comes from the version that open saw. When bodies held for open files pass 128 MiB, the one read least recently gives way; its open reads it again, and is refused, with a `vfs.conflict` warning, if the file has changed since.
 
+A directory is listed a page at a time: each page is one `ls` of 1,000 names, judged under the caller's rights at that moment, after the last name of the page before. A plain `ls` prints each page as it comes, in the byte order of its names, as GNU `ls` prints under `LC_ALL=C.UTF-8`, and asks for the next page only once its reader has taken the last. So `ls d | wc -l` over 10,000 names is ten `ls` calls, and `ls d | head -3` is one: once `head` has gone, `ls` asks no more and exits 141, as a writer ended by `SIGPIPE` does. A caller who loses the right to list between two pages sees only the names of the pages judged before, and `ls` prints `reading directory` and exits 2. `ls -r` prints its last name first, so it reads the whole directory before it prints; so do pathname expansion (`*`), `find`, `grep -r`, `rm -r` and `cp -r`. `ls -R` prints each directory as it comes and keeps the names of its subdirectories until the directory is done.
+
 A write vfs refuses ends its writer: nothing more is sent to that file, and the command fails with status 1. A refusal found only as the line ends, as through `{fd}>`, is printed and fails the line with status 1.
+
+A refused verb reads as the error a Unix tool would see:
+
+| vfs refused it as | The line prints |
+|---|---|
+| `not_found` | `No such file or directory` |
+| `exists` | `File exists` |
+| `not_empty` | `Directory not empty` |
+| `wrong_kind` | `Is a directory` or `Not a directory` |
+| `permission_denied`, `unauthenticated`, `read_only` | `Permission denied` |
+| `unsupported` | `Operation not supported` |
+| `busy` | `Device or resource busy` |
+| `unavailable` and every kind beneath it: the store or its backend failed, a body failed its check, a commit did not answer | `Input/output error` |
+| any other kind | `Invalid argument` |
+
+A kind beneath one in the table reads as that one. The status stays the command's own, 1 for a failed redirection or `cat`. A write that answers `unavailable.in_doubt` may have landed: the line prints `Input/output error`, and the warning on the result says the write is in doubt, so read the file before you write it again. `rm -rf` of a mount point, or of a directory that holds one, prints `rm: cannot remove '/mnt': Device or resource busy`, exits 1 and removes nothing.
 
 The interpreter runs inside a WebAssembly module, in a runtime linked into vfs. The runtime is the wall around the line. It counts every instruction the line executes, holds the module's memory under a hard limit, and ends the line when its deadline passes or its call is cancelled. A fault inside the interpreter ends that line with an error; the process goes on. Each line runs in a fresh instance, one slice at a time on vfs's worker pool, so the event loop keeps serving other calls while a line computes.
 
@@ -53,17 +71,39 @@ The call fails when the line did not run to its end: it did not parse, it holds 
 | `stdout`, `stderr` | What the line printed to each stream, as UTF-8 text with invalid bytes replaced. |
 | `exit_code` | `$?` of the line, as bash would exit; the statuses are listed below. |
 | `statuses` | For each pipeline of the line's top level that set `PIPESTATUS`, in order, the `PIPESTATUS` bash reads right after it. A pipeline inside a loop, a function or a compound command adds no entry of its own, so the list is bounded by the line's text. A function definition, and a compound command that ran no pipeline, set none and add no entry. A job run with `&` adds none, and `wait` reports it. |
-| `errors` | Why the line did not run to its end, and, as warnings, each distinct thing vfs refused inside it, once. Past 100 distinct refusals, the rest are counted in one `truncated` warning. |
+| `errors` | Why the line did not run to its end, and, as warnings, each distinct thing vfs refused inside it, once, with each name the line ran that vfs knows and never runs. Past 100 distinct refusals, the rest are counted in one `truncated` warning. |
 | `fuel_used` | The instructions the line executed. |
 | `ops` | Always `("cli",)`. |
 
-`str(result)` prints the line's standard output, then its standard error, then its facts. `result.to_str(budget=N)` keeps the printed lines that fit, then one marker line, then every fact.
+`str(result)` prints the line's standard output, then its standard error, then its facts, then, under a line that did not parse, the place and a caret. `result.to_str(budget=N)` keeps the printed lines that fit, then one marker line, then every fact, then the caret's two lines.
+
+A line that does not parse fails with one `vfs.invalid.syntax` fact, exit status 2 and no statuses, and its standard error is the line bash prints. The fact's `data` says where and what:
+
+| Key | What it holds |
+|---|---|
+| `line`, `column`, `offset` | The place: the line from 1, the byte within the line from 1, the byte within the whole text from 0. |
+| `expected` | What the parser wanted there, a list: a token as bash spells it (`fi`, `do`, `)`, `'`, ...), or a class in angle brackets: `<command>`, `<compound command>`, `<word>`, `<name>`, `<pattern>`, `<end of command>`. |
+| `incomplete` | `true` when the text ran out with a construct still open, where bash would read more: an unclosed quote, `ls \|`, an `if` with no `fi`. |
+| `text`, `caret` | The source line around the place, at most 80 characters, and the place's index in it. |
+
+```text
+>>> print(fs.cli("echo )", authority=alice))
+bash: line 1: syntax error near unexpected token `)'
+
+ERROR: Does not parse: syntax error near unexpected token `)' — Fix the line where the caret points; the parser names what it expected there. (retry: never)
+echo )
+     ^
+```
+
+A control character in the shown text is written as its `\xNN` escape, and a format character, such as a bidirectional override, as its `\uNNNN` escape. A double-width character counts as one column, so the `^` may stand left of the place on a line that holds one. A refused word fails as `vfs.unsupported` with the place, and `data["construct"]` and `data["reason"]` name the word and why. A budget spent before the line starts fails as `vfs.budget_exhausted` with no place, and prints `bash: source budget of 1048576 exceeded`.
+
+A budget that ends a running line prints one line on standard error, `bash: the line stopped at its verb_calls budget of 100`, and its fact's `data` holds the budget's name and size, `{"budget": "verb_calls", "limit": 100}`, so a caller can raise it by the right amount. The name is always the key `limits` takes, such as `output_bytes`; a limit no key sets, the native stack or a fixed cap on brace or glob expansion, is named with no size and no `limit`. What the line wrote before it stopped stays written.
 
 `cli` is no mount's operation. It is not in `capabilities()`, and a mount's `deny_ops` refuses to name it. Each verb inside the line is judged and masked as its own operation, so a mount's mask holds inside a line as it holds outside one.
 
 ## The Language
 
-The shell speaks bash 5.3: pipes, lists, redirections, here-documents, `for`, `while`, `until`, `if`, `case`, `select`, functions, `[[ ]]`, `(( ))`, arithmetic, indexed and associative arrays, the parameter operators, brace, tilde and pathname expansion, command and process substitution, `&` and `wait`, and bash's builtins. Where it still differs from bash, the case is named in the corpus's list of known failures, described at the end of this page.
+The shell speaks bash 5.3: pipes, lists, redirections, here-documents, `for`, `while`, `until`, `if`, `case`, `select`, functions, `[[ ]]`, `(( ))`, arithmetic, indexed and associative arrays, the parameter operators, brace, tilde and pathname expansion, command and process substitution, the function substitutions `${ list; }` and `${| list; }`, `&` and `wait`, and bash's builtins. Where it still differs from bash, the case is named in the corpus's list of known failures, described at the end of this page.
 
 These words are refused, because they have no meaning inside one call:
 
@@ -75,6 +115,8 @@ These words are refused, because they have no meaning inside one call:
 | `jobs`, `fg`, `bg`, `disown`, `suspend`, `coproc` | Job control does not reach past the call. |
 | `alias`, `unalias` | Aliases are not expanded in a non-interactive shell. |
 
+A builtin of bash prints its manual with `help NAME`, and with `NAME --help`, which exits 2 as bash's builtins do. `:`, `true`, `false`, `echo`, `test` and `[` read no option, so `echo --help` prints `--help`. A keyword that opens a construct, such as `if` or `[[`, has a manual that `help NAME` prints. A refused word has a manual too: `help eval` says that the shell refuses `eval`, why, and what to write instead.
+
 ## The Builtins
 
 Every command word this page lists is a builtin of the shell. A builtin is a command word the shell runs itself, at no path. Some are bash's own, such as `cd` and `echo`. The rest are vfs's: a spelling of a verb, such as `cat` for `read` or `search`, or a text utility, such as `sort` or `head`. None is a file. So the shell answers for `grep` as bash answers for `cd`:
@@ -84,44 +126,88 @@ Every command word this page lists is a builtin of the shell. A builtin is a com
 - `which grep` prints nothing and exits 1, since no file holds `grep`.
 - `builtin grep` runs `grep`, even past a function named `grep`.
 
-These builtins run inside the shell and print what GNU coreutils, grep, sed and findutils print: `basename`, `cat`, `chmod`, `cp`, `cut`, `dirname`, `env`, `find`, `grep`, `head`, `ls`, `mkdir`, `mv`, `nl`, `printenv`, `rm`, `sed`, `seq`, `sort`, `tail`, `tee`, `touch`, `tr`, `uniq`, `wc` and `which`.
+These builtins run inside the shell and print what GNU coreutils, grep, sed and findutils print: `basename`, `cat`, `chmod`, `cp`, `cut`, `date`, `dirname`, `env`, `file`, `find`, `grep`, `head`, `hostname`, `ls`, `man`, `mkdir`, `mv`, `nl`, `printenv`, `rm`, `rmdir`, `sed`, `seq`, `sleep`, `sort`, `stat`, `tail`, `tee`, `timeout`, `touch`, `tr`, `tree`, `uname`, `uniq`, `wc`, `which`, `whoami` and `xargs`.
 
-A form GNU's program knows and the shell does not serve prints `option '-X' is not supported` and exits 1 (2 for `printenv` and `which`, 125 for `env`). A long option may be shortened to any unique prefix, as with GNU. `seq` takes decimal integers that fit 64 bits, and says so for any other number, an infinity included. `env` with no argument prints what `printenv` prints and runs no command.
+Each of these programs reads its options as GNU's getopt does. Flags may be clustered, as `-rn`. A value may be attached or the next word, as `-n5` or `-n 5`. `--` ends the options. A long option may be shortened to any unique prefix, and a prefix of several prints GNU's `option '--X' is ambiguous; possibilities:` and their names. A misuse prints GNU's words and exits with that program's status: 2 for `ls`, `grep`, `sort`, `printenv` and `which`, 125 for `env`, and 1 for the rest. A long option GNU's program knows and the shell does not serve prints `option '--X' is not supported`. A short one prints the same in `basename`, `dirname`, `seq`, `nl`, `printenv`, `env`, `which` and `chmod`, and GNU's `invalid option` in the rest. `head` and `tail` read GNU's legacy count, as `head -5` or `tail +3`, only as the first argument. `grep -NUM` is a context of NUM lines. `seq` and `tr` end their options at the first operand, as GNU's do. `seq` takes decimal integers that fit 64 bits, and says so for any other number, an infinity included. `env` with no argument prints what `printenv` prints; `env NAME=VALUE... COMMAND` runs the command with those variables exported to it alone. `touch` refuses `-d`, `-r` and `-t` with `option '-X' is not supported` and status 1, creating nothing; each took the option or its value as a file before.
 
-`ls -l` prints each entry's kind, `file` or `directory`, in a column of nine characters, then its name. It asks what a plain `ls` asks: one `stat` and one `ls`, never one call per entry. It prints no mode, size, owner or time yet. `ls -F` and `ls --classify` mark a directory with `/` and a file with the executable bit with `*`, as GNU does; `ls -p` marks only directories.
+Every builtin prints its own manual. `NAME --help`, `help NAME` and `man NAME` print one text and exit 0. A manual gives the synopsis and purpose, then the options the line serves; then, under `Not served`, the forms the shell knows and does not serve; and any option it does not list is refused. `help` alone lists every name that has a manual, in four groups: the commands, bash's builtins, the keywords and the refused words; `help -d` adds each name's purpose. `man 1 NAME` reads the section and ignores it, and a name with no manual exits 16. `NAME --version` prints `NAME (vfs shell)` and the shell's version; where the builtin serves a subset of a GNU program's options, a second line says so. No GNU banner, copyright or version number is printed. `--help` and `--version` are read as options, before any operand, by any unique prefix; read as an option's value, as in `grep -e --help`, they are that value. `xargs` and `timeout` answer them only as their first word, whole, and the verbs with no Unix name only whole. `help trav` and `man trav` print `traverse`'s manual. `printf` does not serve the hex floats `%a` and `%A`: each is an invalid format character, status 1.
+
+`ls -l` prints each entry's mode in GNU's ten characters, then its kind, `file` or `directory`, in a column of nine characters, then its name: `-rw-rw-rw- file      notes.md`. It asks what a plain `ls` asks: one `stat` and one `ls`, never one call per entry; with `-a` it asks one `stat` more per directory listed, of its parent, for the mode of `..`. It prints no size, owner or time yet. The mode is described under *Modes* below. `ls -F` and `ls --classify` mark a directory with `/` and a file with the executable bit with `*`, as GNU does; `ls -p` marks only directories.
+
+### Time, waits and names
+
+`date` reads the clock of vfs, never the clock of the machine the line runs on. It serves `+FORMAT`, `-u`, `-d STRING` (`@SECONDS`, `YYYY-MM-DD [HH:MM[:SS]]`, `now`, `yesterday`, `tomorrow`, `N days ago` and the like), `-I[date|hours|minutes|seconds|ns]` and `-R`. A conversion takes GNU's flags `-`, `_`, `0` and `^` and a width, so `+%-d` prints `5`, not `05`. A flag or conversion it does not serve, such as `%#a` or `%U`, is refused in words with status 1, never printed as written. Every time is UTC. `-r FILE` prints the time the file last changed, its `updated_at` from a `stat` as the caller; where vfs keeps no time for it, `date` says so and exits 1. `-s` is not supported.
+
+`sleep N` asks vfs to wait. The shell holds no worker while it waits. A wait that would run past the line's deadline ends there, and the line ends with status 124 and a `timeout` error. The stages of a pipeline wait together, so `sleep 2 | sleep 2` takes two seconds, as in bash. `timeout N COMMAND` bounds what the command and everything it starts wait: a `sleep` inside it stops at `N` seconds, and `timeout` exits 124. It never bounds another stage of the same pipeline. A command's verb calls are bounded by the line's deadline, not by `N`. `timeout` exits 125 for its own misuse, 127 when the command is not found, and 126 when it names a file or a directory. `timeout -v` prints GNU's `sending signal TERM to command ‘X’` when `N` passes, naming the signal `-s` gave. A signal Linux does not know is refused with GNU's `invalid signal` and status 125, before the command runs; with `-s KILL` or `--preserve-status`, `timeout` exits 128 and the signal's number.
+
+`whoami` prints the principal the line runs as. `hostname` prints `vfs`. `uname` prints `vfs` for the kernel name, the node name and the operating system, `wasm32` for the machine, `shell` for the kernel version, and the shell's version for the release. None names the server.
+
+### `xargs`, `stat`, `file` and `tree`
+
+`xargs` splits its input into arguments and runs one command for each batch. The command is a builtin or a program, never a function, and its arguments are never read as shell text. It serves `-n`, `-I`, `-0`, `-d`, `-r`, `-t` and `-P`. `-P` is accepted and the commands run one at a time. Each command reads empty input. With `-I`, each line is one item, read with the same quotes as the blank split. The status is 123 when a command failed, 124 when one exited 255, 126 when the command names a file or a directory, and 127 when the command is not found. `xargs` reads all of its input before it runs the first command. An unmatched quote prints GNU's words; the items before it still run, and the status is 1.
+
+`stat -c` serves `%n`, `%N`, `%s`, `%F`, `%A`, `%a` and `%%`. `%N` quotes a name only where a shell would read it otherwise, as coreutils does. The kind and the size come from vfs. `%A` is the mode `ls -l` prints, and `%a` its octal digits, such as `666` for a file the caller may read and write. `%y` and `%Y` print the time the file last changed, as `-nt` reads it, and `-` and `0` where vfs keeps none, as GNU prints a birth time it does not know. No other time and no owner is carried, so `%x`, `%z`, `%U` and the other sequences are refused. `file` names a directory, an empty file, ASCII or UTF-8 text, or `data`. `tree` draws directories in name order, with `-a`, `-d`, `-L`, `-I`, `-P` and `--noreport`; a root that is missing prints `  [error opening dir]` and makes the status 2, as `tree` does.
 
 ### `chmod` and `test -x`
 
 A file keeps one mode bit, the executable bit. `chmod` sets and clears it, one call of the verb `chmod` for each operand, as the caller. It takes every form GNU's `chmod` takes: an octal mode such as `755` or `+100`, and symbolic modes such as `+x`, `-x`, `u+x`, `a=rx`, `go+x`, `u=g`, `+X` and comma lists of them. The new bit is the owner's execute bit of the mode GNU would compute from `755` when the file has the bit and from `644` when it does not, with the umask at `022`. A mode that changes only read, write, group, other, setuid, setgid or sticky bits leaves the bit as it was, succeeds, and asks one `stat` instead. Who may read or write a file is decided by grants, not by bits, so `chmod 000 f` leaves `f` readable to whoever could read it.
 
-`chmod -f`, `--silent` and `--quiet` silence the message for each file and still exit 1 when one failed. `-R`, `-c`, `-v`, `--reference`, `--preserve-root`, `--no-preserve-root`, `--help` and `--version` print `option '-R' is not supported`, with their own spelling, and exit 1. A missing file prints `cannot access`; a file the caller may not change prints `Operation not permitted`; a mount whose storage keeps no bit prints `Operation not supported`. A directory operand succeeds and changes nothing. A mode written as an option, such as `chmod -x f`, is the mode, as with GNU; GNU's warning when the umask kept such a mode from applying in full is never printed.
+`chmod -f`, `--silent` and `--quiet` silence the message for each file and still exit 1 when one failed. `-R`, `-c`, `-v`, `--reference`, `--preserve-root` and `--no-preserve-root` print `option '-R' is not supported`, with their own spelling, and exit 1. A missing file prints `cannot access`; a file the caller may not change prints `Operation not permitted`; a mount whose storage keeps no bit prints `Operation not supported`. A directory operand succeeds and changes nothing. A mode written as an option, such as `chmod -x f`, is the mode, as with GNU; GNU's warning when the umask kept such a mode from applying in full is never printed.
 
 `test -x`, `[ -x ]` and `[[ -x ]]` are true for a file with the bit and for any directory. A caller who may only list a file sees no bit, so `test -x` is false for it.
+
+### Modes
+
+A mode is shown from what the caller may do at the moment of asking, never from stored bits. vfs stores no read or write bits: grants decide who may read and write. So the three triplets of a mode are always the same, as on a mount with no permission bits, and two callers may see different modes for one file.
+
+| Letter | On a file | On a directory |
+|---|---|---|
+| `r` | a `read` of it by the caller would pass | always: the caller may list it |
+| `w` | an overwrite by the caller would pass: `contribute`, or the caller owns it | a fresh name directly beneath it may be created: `add` there, never by owning the directory |
+| `x` | the file carries the executable bit | always: who may list a directory may enter it |
+
+`w` is never shown on a read-only mount, a mount that masks `write`, a path a permission map keeps read-only, or anything under `/.vfs`, the trash included. An append needs only `add`, so `>>` can work on a file shown without `w`. A file the caller may only list is shown `----------`, and such a directory `dr-xr-xr-x`. One gap is known: a posture or a permission-map rule that closes a single name beneath a directory is not seen, so the directory shows `w` and a create at that one name is refused.
+
+`test -r`, `test -w`, `[ -r ]`, `[ -w ]`, `[[ -r ]]` and `[[ -w ]]` answer the same `r` and `w` from one `stat`. `-O` and `-G` are true for anything that exists, for now.
+
+`-nt` and `-ot` compare the time each file last changed, its `updated_at` from a `stat` as the caller, to the microsecond. Equal times are neither newer nor older. A file that exists is newer than one that does not, as in bash, and two files that do not exist are neither.
 
 ### `grep -r` and `find`
 
 vfs serves `grep -r` and `find` from its indexed verbs, so a search of a large tree costs one call, not one call per file.
 
-- `grep -r` is one `stat` of the paths it names and one call of `grep`. It is served with the options `-E`, `-F`, `-G`, `-n`, `-l`, `-L`, `-c`, `-h`, `-H`, `-s`, `-q`, `-e` and `-R`, their long forms, and `--include` and `--exclude`. `-i` is served for a pattern of ASCII that holds no `i`, no `k` and no bracket, since GNU folds `i` with the dotless `ı` and the indexed `grep` does not, and the indexed `grep` folds `k` with the Kelvin sign and GNU does not. `-c` and `-L` over a directory add one call of `glob`, to list the files that hold no match.
+- `grep -r` is one `stat` of the paths it names and one call of `grep`. It is served with the options `-E`, `-F`, `-G`, `-n`, `-l`, `-L`, `-c`, `-h`, `-H`, `-s`, `-q`, `-e`, `-R`, `-v`, `-w`, `-x`, `-m`, and the context lines of `-A`, `-B`, `-C` and `-NUM`, their long forms, and `--include` and `--exclude`. A count is served written in digits, and `-m` above 0. A context line prints with `-` where a matching line has `:`, and `--` stands between groups that do not touch. `-w` is served for a plain word, whose first and last characters are a letter, a digit or `_`. `-i` is served for a pattern of ASCII that holds no `i`, no `k` and no bracket, since GNU folds `i` with the dotless `ı` and the indexed `grep` does not, and the indexed `grep` folds `k` with the Kelvin sign and GNU does not. `-c` and `-L` over a directory add one call of `glob`, to list the files that hold no match.
 - `grep` with `--files-from=FILE` reads more paths from a list, by the rules under [Steps](#steps). The option implies `-r`, for the listed paths and for the paths typed beside them. It is read only in the served forms, and only written with `=`.
 - `find` is one `stat` and one call of `glob` for each place it starts from. It is served with `-name`, `-iname`, `-path`, `-ipath`, `-wholename`, `-type f`, `-type d`, `-maxdepth`, `-mindepth`, `-true` and `-print`, joined by `-a`.
 
-Any other form runs as the shell's own `grep` or `find`, which reads the tree with one `read`, `ls` or `stat` for each entry. That includes `grep`'s `-v`, `-o`, `-x`, `-w` and context lines, `find`'s `-o`, `!` and `-prune`, and a pattern construct the two matchers read differently, such as `\<`, `\w` or `[[:alpha:]]`. Either way the output is what the shell's own `grep` or `find` prints, in its order. Only the cost differs. The shell's own `grep` knows no `--include` or `--exclude`, so a form of those that is not served ends in `unrecognized option`, as when a `--include` follows an `--exclude`.
+Any other form runs as the shell's own `grep` or `find`, which reads the tree with one `read`, `ls` or `stat` for each entry. That includes `grep`'s `-o`, `-b`, `-Z`, `-m 0` and `-w` of a pattern that is not a plain word, `find`'s `-o`, `!`, `-prune`, `-quit`, `-depth`, `-size` and `-newer` (each of which asks one `stat` of every entry visited, directories included; `-newer` reads each entry's `updated_at`, and an entry with none is newer than nothing), and a pattern construct the two matchers read differently, such as `\<`, `\w` or `[[:alpha:]]`. Either way the output is what the shell's own `grep` or `find` prints, in its order. Only the cost differs. A test or action of GNU's `find` that the shell does not serve, such as `-exec`, `-delete`, `-mtime` or `-printf`, prints `predicate '-X' is not supported` and exits 1 before it reads anything; for `-exec`, `-execdir`, `-ok`, `-okdir` and `-delete` it adds what to type instead, a pipe to `xargs -0` or to `while read`. `grep --help` prints one manual, the library's, and says in one paragraph which forms of `--include`, `--exclude` and `--files-from` only vfs serves; `grep --help` and `find -help` are answered by the shell's own program, which calls no verb. The shell's own `grep` knows no `--include` or `--exclude`, so a form of those that is not served ends in `option '--include=GLOB' is not supported`, as when a `--include` follows an `--exclude`.
 
-The shell's own `grep` reads no list. A form that is not served and names `--files-from` prints which forms take a list and exits 2. Give such a form its files as operands: `grep -w refund $(search refund)`. A served `grep` that has read a list is never handed to the shell's own program. When its verb cannot answer for every path, it prints the matches it found, then each reason on standard error, and exits 2. With a list, `--include` and `--exclude` need every listed path to be a directory. `-c` with `--include` or `--exclude` is not served, with a list or without one, and ends in `unrecognized option`.
+The shell's own `grep` reads no list. A form that is not served and names `--files-from` prints which forms take a list and exits 2. Give such a form its files as operands: `grep -w refund $(search refund)`. A served `grep` that has read a list is never handed to the shell's own program. When its verb cannot answer for every path, it prints the matches it found, then each reason on standard error, and exits 2. With a list, `--include` and `--exclude` need every listed path to be a directory. `-c` with `--include` or `--exclude` is not served, with a list or without one, and ends in `is not supported`.
 
-A served `grep -r` differs from GNU grep in two cases. No verb can tell these cases apart without reading every file:
+A search of a tree runs in one of three ways, and each has a limit on the work of one line, never on the tree:
+
+| Way | Which lines | Limit |
+|---|---|---|
+| From the index | a pattern with a run of 3 characters the index can look up | none: an answer the verb cut short prints what it holds, says so in one line, and exits 2 |
+| A scan of every file | a pattern with no such run, and `-v` | the roots hold at most 25,000 files, counted first by one `glob` |
+| A walk by the shell's own program | the forms above that are not served | the roots hold at most 1,000 entries, counted the same way |
+
+Over its limit a line is refused before it reads anything, in one line that says what to type instead, such as `grep: -o is not served from the index, and /docs holds more than 1,000 entries; name a smaller directory, or use -n to print the matching lines`; `grep` exits 2 and `find` 1. `-c` and `-L` over a directory print a line for each file beneath it, so they too stop at 25,000 files. The count is one page of `glob` whose limit stops just past the bound, so it costs the same whatever the directory holds. It is made as the caller, so a caller who sees part of a directory is counted on that part. A count that fails or is cut short refuses the line with the verb's words: `grep: could not count the files beneath ROOT: ...; name a smaller directory`. A misuse, and a line that names no directory, is never counted.
+
+A served `grep -r` differs from GNU grep in four cases. No verb can tell the first two apart without reading every file:
 
 | Case | GNU grep | A served `grep -r` |
 |---|---|---|
 | A file the caller may list but not read | prints `Permission denied` and exits 2 | leaves the file out, and `-c` counts it 0 |
 | A body stored as bytes, not as text | matches its raw bytes and prints `Binary file ... matches` | never matches it |
+| `-i` over text that holds the Kelvin sign `K` or the dotless `ı` | folds `ı` with `i`, and not `K` with `k` | folds `K` with `k`, and not `ı` with `i` |
+| `-w` with a combining mark or a digit such as `²` beside the match | the mark and `²` end a word | a combining mark is part of a word and `²` ends one, as Unicode's `\w` has it; the shell's own `grep` has it the other way round |
 
 A file the shell writes is stored as text when it is UTF-8. So the second case meets only bodies a caller wrote as bytes.
 
 ### The verbs with no Unix name
 
-vfs runs these builtins itself. Each is one call of its verb, as the caller. Each takes its options as GNU tools do and prints its options with `--help`. A misuse prints its reason and a usage line, and exits 2. A refusal prints `name: path: reason`, and exits 1.
+vfs runs these builtins itself. Each is one call of its verb, as the caller. Each takes its options as GNU tools do, prints its manual with `--help` and the shell's version with `--version`. A misuse prints its reason and a usage line, and exits 2. A refusal prints `name: path: reason`, and exits 1.
 
 | Builtin | What it prints |
 |---|---|
@@ -134,6 +220,10 @@ vfs runs these builtins itself. Each is one call of its verb, as the caller. Eac
 | `mkedge -t TYPE SOURCE TARGET`, `rmedge -t TYPE SOURCE TARGET` | Nothing, when the edge is made or removed. |
 
 `glob`, `search` and `traverse` print absolute paths, and exit 0 when they print something, 1 when they find nothing and 2 on trouble, as `grep` does.
+
+A warning the verb returned is printed on standard error once, as `name: warning: reason`, and kept on the result: that binaries in scope are still pending a rendering, for one. It does not change the exit status, since the rows printed are the verb's answer.
+
+`trav` is a short name for `traverse`: it runs `traverse`, as the caller, and names no verb of its own. A function named `trav` runs in its place.
 
 ### Steps
 
@@ -190,6 +280,10 @@ To shorten a step, hand it fewer paths, or name a directory in place of the file
 
 `rm` refuses an empty operand as a missing file, and an operand whose last component is `.` or `..` with `refusing to remove '.' or '..' directory`, before it looks anything up, as GNU rm does; with `-f` the empty operand is silent, and the `.` and `..` refusals are not. So `X=; rm -rf "$X"` removes nothing. `-i` asks before each removal and `-I` once, for more than three operands or any recursion; the question goes to standard error and the answer is one line of standard input, yes when it begins with `y` or `Y`. The last of `-f`, `-i` and `-I` wins. `rm -ri` removes each entry alone, deepest first, so a directory that still holds a kept child, or one that arrived meanwhile, fails `Directory not empty` and survives; when descent into a directory is declined, no directory above it is asked about.
 
+`rm -r /`, and `//` or `///`, prints GNU's `it is dangerous to operate recursively on '/'` and its `--no-preserve-root` line, exits 1 and removes nothing; `--no-preserve-root` itself is not served. A lookup that fails for any reason but absence is never read as absence: `rm` and `rm -f` print `cannot remove` with the reason, exit 1 and remove nothing. A recursive removal whose host refused part of the tree, or that could not list or look at an entry beneath it, prints `cannot remove` for that entry and exits 1.
+
+`cp` and `mv` check their operands before they ask for any transfer, in GNU's words. An empty source is `cannot stat '': No such file or directory`, and an empty destination never names the working directory. `mv` of `.`, `..`, the root or a path ending in `/.` or `/..` is `Device or resource busy`. A directory is never moved or copied into its own subtree. `-t DIR` and `--target-directory=DIR` need `DIR` to be a directory, even for one source, and refuse with `target directory 'DIR': Not a directory` or `No such file or directory` before anything is sent; an empty `DIR` is not found. A destination ending in `/` must be a directory too: `cp a b/` with `b` a file prints `cannot stat 'b/': Not a directory`, and with `b` missing `cp` and `mv` refuse with `Not a directory`, keeping both files. A lookup of a destination or of what stands at the target that fails for any reason but absence is refused with `cannot stat` and the reason, so `-n` and `-i` are never passed over; a directory at the target that cannot be listed is refused with `cannot overwrite` and the reason. A directory never replaces a file, a file never replaces a directory, and a moved directory replaces only an empty one; `mv -n` skips such a target quietly, as does `mv -n` onto an empty name; `cp -n` skips a file whose target is a directory and refuses a directory whose target is a file, as GNU 9.12 does. `cp -i` and `mv -i` ask `overwrite 'b'?` on standard error before they replace a target that exists; `cp -ri` onto a directory that exists merges into it, asking only about each file that exists there, as GNU does, while `mv -i` asks about the directory itself; and read the answer as `rm -i` does; a declined or unanswered question keeps the target and exits 1. The last of `-i` and `-n` wins, and for `mv` the last of `-f`, `-i` and `-n`; `cp -f` does not cancel `-i`. A file copied or moved onto a file that exists replaces it, as bash does. The `copy` and `move` verbs never replace, so the shell reads the source and writes it over the target as the caller, bytes as bytes and text as text: the target keeps its identity and gains a version, `cp` leaves its executable bit as it was and `mv` gives it the source's. `mv` onto a file that exists is that write and then a `delete` of the source, two calls and not one atomic step: when the delete is refused, both files stand, the target already replaced, and `mv` reports the reason and exits 1; a spent `verb_calls` budget between the two ends the line first, with both files standing. Only a target the shell looked at and found a file is replaced: a target that appears after that look, under `-n`, a declined `-i` or a plain `cp`, is kept, and the line prints `File exists` and exits 1. Each of those calls counts against the line's `verb_calls` budget and is judged against the caller's rights, so a caller who may not write the target or delete the source is refused as by any other verb. A directory copied or moved onto a directory that exists is refused whole with `File exists`, where GNU merges. Two differences from GNU are deliberate. `cp -r d ''` copies nothing and exits 1, where GNU copies `d`'s entries into the working directory. `cp -r d d/sub` copies nothing, where GNU copies `d` into `d/sub` until it meets the copy; both print `cannot copy a directory, 'd', into itself, 'd/sub'` and exit 1.
+
 `sed --sandbox` refuses `e`, `r`, `R`, `w`, `W` and the `w` and `e` flags of `s` when the script compiles, before any file is read or written. It applies to the whole script wherever the option stands, where GNU sed exempts an `-e` that comes before it. `sed -i` replaces a file only when its edit ends at its last line or at `q` or `Q`; a fault discards the edit and leaves the file as it was. A refused backup or replacement stops that edit and every later one, with status 4.
 
 ### Other names
@@ -199,7 +293,16 @@ The interpreter asks vfs for every other name, and vfs answers in one of two way
 | Name | What happens |
 |---|---|
 | `curl`, `wget` | Refused, exit 126: the line prints that network access is not available. |
-| `git`, `sudo`, `python3`, `python`, `perl`, and any other name | Exit 127, `command not found`. For the first five, a hint follows at what does the work here. |
+| `git`, `sudo`, `python3`, `python`, `perl` | Exit 127, `command not found`, and a hint at what does the work here. |
+| `awk` | Exit 127, `command not found; use cut, sed, or a while read loop`. |
+| `rg` | Exit 127, `command not found; use grep -r, which searches a tree through the index`. `rg` is not served: it would read every file beneath its root, where `grep -r` reads the index, so its cost follows what matched. |
+| `rev`, `comm`, `paste`, `column`, `readlink`, `realpath`, `ln`, `du`, `df`, `yes`, `md5sum`, `sha256sum`, `base64`, `less` | Exit 127, `command not found`, and a hint where one exists: `less` says `use head or tail`, `du` that `wc -c` counts a file's bytes; one with no substitute says `not a program in this shell`. |
+| Host tools: `uv`, `cargo`, `npm`, `npx`, `pip`, `make`, `gh`, `docker`, `psql`, `ssh`, `ps`, `top`, `su`, `chown`, `mount`, `id`, `clear`, and others of their kind | Exit 127, `command not found`, and a hint that says why the program has no place inside a line. |
+| `destroy`, `set_posture`, `add_member`, `remove_member`, `add_mount`, `remove_mount`, `update_mount`, `install_extensions` | Exit 127, `command not found`, with the hint that the name is a developer's verb, left off the tools a line is given. No verb is called. |
+| `scrub` | Exit 127: storage maintenance is not done inside a shell line. |
+| any other name | Exit 127, `command not found`. |
+
+Each name with a hint also leaves one `vfs.unrecognized` warning on the result, naming the program, so a caller can tell a program vfs does not run from a typo. A function of the same name runs in its place.
 
 ## Exit Statuses
 
@@ -214,9 +317,11 @@ The interpreter asks vfs for every other name, and vfs answers in one of two way
 | 130 | The line was cancelled. |
 | 137 | A budget ended the line. |
 
+The deadline bounds the whole call, not only the interpreter's own work: the wait for a turn among the router's running lines, the wait for a worker, each slice, and each verb the line calls. A line whose deadline has passed before it starts runs nothing. Once it passes, no further request is sent, and a verb still running is cancelled. The verb's storage settles that cancel before the call returns, so a database's cleanup can make the call return a little after the deadline. A write that committed before the stop stays committed, and the line still ends with status 124. A budget, a cancel or a fault that ends one job of the line ends the whole line, a job started with `&` included: nothing the line would do after it is asked of storage.
+
 ## Budgets
 
-A line runs under budgets. A host sets them for every line on its router at construction, `AsyncVirtualFileSystem(shell_budgets={"verb_calls": 2_000})`, higher or lower than these defaults; a budget it leaves out keeps its default. A `cli` call may lower any of them but the module's memory for one line, `fs.cli(line, limits={"verb_calls": 100})`, and never raise one: any other name, a value that is no plain integer, or a value above the host's fails the call as `invalid` with status 2 and runs nothing. A budget spent while the line runs ends it with status 137; one spent before it starts (instructions, tokens, depth, source text, the bytes the shell holds) fails it with status 2. `vfs.shell.run_line` takes each of them, lower or higher. The shell is for an agent's lines, not for bulk work: a loop over ten thousand files is ten thousand verb calls, where the batch verbs (`write` with many entries, `copy` and `move` with many pairs) do the same work in one call.
+A line runs under budgets. A host sets them for every line on its router at construction, `AsyncVirtualFileSystem(shell_budgets={"verb_calls": 2_000})`, higher or lower than these defaults; a budget it leaves out keeps its default. A `cli` call may lower any of them but the module's memory for one line, `fs.cli(line, limits={"verb_calls": 100})`, and never raise one: any other name, a value that is no plain integer, or a value above the host's fails the call as `invalid` with status 2 and runs nothing. One budget is the host's alone: `lines`, how many lines its router runs at once. A line past it waits for its turn, first come first served, holding no worker and no memory and sending nothing; the wait counts against its deadline, never its instructions or its verb calls, and a line whose deadline passes while it waits ends with status 124 having done nothing. A `cli` call that names `lines` is `invalid`, and a host that sets it below 1 is refused with `ValueError`. The lines of every router in a process run on one pool of their own, as wide as the machine has cores, so a line never delays a verb but only other lines. A line that a router's verb or a program runs from inside a line runs on the turn of the line it is in. A budget spent while the line runs ends it with status 137; one spent before it starts (instructions, tokens, depth, source text, the bytes the shell holds) fails it with status 2. `vfs.shell.run_line` takes each of them, lower or higher. The shell is for an agent's lines, not for bulk work: a loop over ten thousand files is ten thousand verb calls, where the batch verbs (`write` with many entries, `copy` and `move` with many pairs) do the same work in one call.
 
 | Budget | Default |
 |---|---|
@@ -233,6 +338,7 @@ A line runs under budgets. A host sets them for every line on its router at cons
 | Instructions executed (`fuel`) | 20,000,000,000, about five seconds of work |
 | Memory of the module | 256 MiB |
 | Seconds from the line's start to its end, its verbs included | 30 |
+| Lines one router runs at once (`lines`, set by its host only) | four a core of the machine |
 
 Moving bytes between the interpreter and vfs costs instructions too: about 270 for each byte `cat` reads, and about 1,100 for each byte `grep` searches. So under the default budget a line reads tens of megabytes, not more. A served `grep -r` moves what it matches, and a served `find` what its first `-name` matches, or every entry beneath its start when it has none; it holds all of it before the line reads the first, so `| head` does not make it stop early, as it does the shell's own `grep` or `find`. A form the shell's own `grep` or `find` runs reads every entry beneath its root, which bounds it to thousands of files a line.
 
@@ -240,4 +346,4 @@ The instruction count is a function of the line and its replies, and the result 
 
 ## How Closely It Follows Bash
 
-The shell is tested against a corpus of 3,369 scripts, each recorded once by bash 5.3 and GNU coreutils in a pinned container image, 13 of them found by a differential fuzzer that runs generated scripts through the shell and through bash. A run compares standard output and the exit status exactly, and standard error as empty or not. 3,249 of the 3,369 pass; the other 120 are listed by name in `tests/shell/known_failures.txt`, and the corpus test fails when a listed case starts to pass or an unlisted one fails.
+The shell is tested against a corpus of 3,532 scripts, each recorded once by bash 5.3 and GNU coreutils in a pinned container image, 13 of them found by a differential fuzzer that runs generated scripts through the shell and through bash. A run compares standard output and the exit status exactly, and standard error as empty or not. 3,494 of the 3,532 pass; the other 38 are listed by name in `tests/shell/known_failures.txt`, and the corpus test fails when a listed case starts to pass or an unlisted one fails.

@@ -1,0 +1,7 @@
+{
+  "image": "debian@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b",
+  "bash": "5.3.15(1)-release",
+  "status": 0,
+  "stdout": "'empty.txt' -> 'e2'\n'empty.txt' -> 'e3'\na.md\nb.md\nempty.txt\nnotes.txt\nstatus=1\nstatus=1\nstatus=1\n-x\nstatus=1\nstatus=1\n",
+  "stderr": "cp: option '--re' is ambiguous; possibilities: '--recursive' '--remove-destination' '--reflink'\nTry 'cp --help' for more information.\ncp: invalid option -- 'j'\nTry 'cp --help' for more information.\ncp: unrecognized option '--nosuch'\nTry 'cp --help' for more information.\ncp: option requires an argument -- 't'\nTry 'cp --help' for more information.\ncp: option '--target-directory' requires an argument\nTry 'cp --help' for more information.\n"
+}

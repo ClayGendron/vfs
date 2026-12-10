@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Final, Literal, NamedTuple, Protocol
 
 from vfs.offload import at_the_wall, call_offloaded, offload_pool
 from vfs.paths import resolve_path
-from vfs.results import ErrorKind
+from vfs.results import ErrorKind, kind_family
 from vfs.results.kinds import KIND_CONTRACTS
 
 if TYPE_CHECKING:
@@ -53,18 +53,24 @@ _LIST_TOO_LONG: Final = f"the list of paths is larger than {FILES_FROM_BYTES >> 
 _LIST_COLUMNS: Final = frozenset({"content"})
 """The one column a ranged read of a list names: a list is text, and a body of bytes holds none."""
 
-_UNIX_ERRORS: Final[dict[str, str]] = {
-    ErrorKind.not_found: "No such file or directory",
-    ErrorKind.permission_denied: "Permission denied",
-    ErrorKind.unauthenticated: "Permission denied",
-    ErrorKind.read_only: "Permission denied",
-    ErrorKind.exists: "File exists",
-    ErrorKind.not_empty: "Directory not empty",
+_HOST_ERROR_TABLE: Final[dict[str, tuple[str, str]]] = {
+    ErrorKind.not_found: ("not_found", "No such file or directory"),
+    ErrorKind.exists: ("exists", "File exists"),
+    ErrorKind.not_empty: ("not_empty", "Directory not empty"),
+    ErrorKind.permission_denied: ("permission_denied", "Permission denied"),
+    ErrorKind.unauthenticated: ("permission_denied", "Permission denied"),
+    ErrorKind.read_only: ("permission_denied", "Permission denied"),
+    ErrorKind.unsupported: ("unsupported", "Operation not supported"),
+    ErrorKind.busy: ("busy", "Device or resource busy"),
+    ErrorKind.unavailable: ("io", "Input/output error"),
 }
-"""The ``strerror`` text a refusal reads as, by its kind."""
+"""Single dotted-family mapping from router error kind to ``(wire_error_code, strerror_text)``."""
 
 INCOMPLETE: Final = "the answer is incomplete"
 """What a program prints before a verb's own words for an answer that a budget cut short."""
+
+WARNING: Final = "warning"
+"""What a program prints before a warning its verb returned that does not cut its answer short."""
 
 Cuts = Literal["trouble", "wall", "limit"]
 """What an answer cut short means to a program. ``trouble``: the program's answer is exact, so any
@@ -97,10 +103,24 @@ class Router(Protocol):
     ) -> Rows[EntryRow]: ...
 
     async def stat(
-        self, path: str | None = ..., paths: Sequence[str] | None = ..., *, authority: Authority | None
+        self,
+        path: str | None = ...,
+        paths: Sequence[str] | None = ...,
+        *,
+        columns: frozenset[str] | None = ...,
+        authority: Authority | None,
     ) -> Rows[EntryRow]: ...
 
-    async def ls(self, path: str, /, *, authority: Authority | None) -> Rows[EntryRow]: ...
+    async def ls(
+        self,
+        path: str,
+        /,
+        *,
+        after: str | None = ...,
+        limit: int | None = ...,
+        columns: frozenset[str] | None = ...,
+        authority: Authority | None,
+    ) -> Rows[EntryRow]: ...
 
     async def glob(
         self,
@@ -109,7 +129,8 @@ class Router(Protocol):
         *,
         paths: Sequence[str] | None,
         kind: ObjectKind | None,
-        max_count: int | None,
+        max_count: int | None = ...,
+        limit: int | None = ...,
         authority: Authority | None,
     ) -> Rows[EntryRow]: ...
 
@@ -123,7 +144,12 @@ class Router(Protocol):
         globs_not: tuple[str, ...],
         case_mode: CaseMode,
         fixed_strings: bool,
+        word_regexp: bool,
+        invert_match: bool,
+        before_context: int,
+        after_context: int,
         output_mode: GrepOutputMode,
+        max_count: int | None,
         allow_scan: bool,
         authority: Authority | None,
     ) -> Rows[GrepHit]: ...
@@ -155,6 +181,7 @@ class Router(Protocol):
         data: bytes | None = ...,
         if_absent: bool = ...,
         append: bool = ...,
+        executable: bool | None = ...,
     ) -> Rows[Change]: ...
 
     async def edit(
@@ -229,6 +256,9 @@ class Ran(NamedTuple):
 class Reads:
     """The answer of a program that needs its standard input before it can run: :data:`READS`."""
 
+    def __init__(self, max_bytes: int | None = None) -> None:
+        self.max_bytes = max_bytes
+
 
 READS: Final = Reads()
 """What a program started with no input answers, before it calls any verb, to be handed its input."""
@@ -260,26 +290,44 @@ class Out:
 def report(
     caller: Caller, out: Out, name: str, result: Outcome, typed: dict[str, str], *, cuts: Cuts = "trouble"
 ) -> bool:
-    """Print each fact of ``result`` worth saying as ``name: path: reason`` and keep it; whether one is trouble.
+    """Print each fact of ``result`` as ``name: path: reason`` and keep it; whether one is trouble.
 
     ``result`` is any verb's answer, read by the envelope alone: its rows are the program's to print.
     An error is trouble. A warning that the answer was cut short is printed too, since the rows
     are then not all there are and a program that dropped it would print a part as the whole.
-    ``cuts`` says what such a warning means to the program, as :data:`Cuts` reads. A line printed
-    once is not printed again.
+    ``cuts`` says what such a warning means to the program, as :data:`Cuts` reads. Any other
+    warning prints as ``name: warning: reason`` and is no trouble: the rows are the answer, and
+    the warning says what the verb could not look at. A note of any other severity is not printed.
+    A line printed once is not printed again.
     """
+    return report_facts(caller, out, name, result.errors, typed, cuts=cuts)
+
+
+def report_facts(
+    caller: Caller,
+    out: Out,
+    name: str,
+    errors: Sequence[ResultError],
+    typed: dict[str, str],
+    *,
+    cuts: Cuts = "trouble",
+) -> bool:
+    """Print each error or warning in ``errors`` once and keep it; return whether any is trouble."""
     printed: set[str] = set()
     trouble = False
-    for fact in result.errors:
+    for fact in errors:
         cut = cut_short(fact)
-        if fact.severity != "error" and (cuts == "limit" or not cut):
+        if fact.severity not in ("error", "warning") or (cut and cuts == "limit"):
             continue
         caller.keep(fact)
         where = typed.get(str(fact.path), str(fact.path)) if fact.path is not None else None
-        line = f"{name}: {where}: {reason(fact)}\n" if where is not None else f"{name}: {reason(fact)}\n"
+        said = reason(fact) if fact.severity == "error" or cut else f"{WARNING}: {reason(fact)}"
+        line = f"{name}: {where}: {said}\n" if where is not None else f"{name}: {said}\n"
         if line not in printed:
             out.err(line)
         printed.add(line)
+        if fact.severity != "error" and not cut:
+            continue
         trouble = trouble or not cut or cuts == "trouble" or at_the_wall(fact)
     return trouble
 
@@ -287,6 +335,20 @@ def report(
 def cut_short(fact: ResultError) -> bool:
     """Whether ``fact`` warns that a verb's answer stopped at a budget before it was whole."""
     return fact.kind == ErrorKind.truncated and fact.severity == "warning"
+
+
+def _host_error_entry(kind: str) -> tuple[str, str] | None:
+    """Lookup ``(wire_code, strerror_text)`` for ``kind`` or its nearest dotted parent."""
+    value = str(kind_family(kind) or kind)
+    while value not in _HOST_ERROR_TABLE and "." in value:
+        value = value.rsplit(".", 1)[0]
+    return _HOST_ERROR_TABLE.get(value)
+
+
+def host_error_code(kind: str) -> str:
+    """The wire host-error code for a refusal of ``kind``: its row, else its nearest parent's, else ``invalid``."""
+    entry = _host_error_entry(kind)
+    return "invalid" if entry is None else entry[0]
 
 
 def reason(fact: ResultError) -> str:
@@ -297,8 +359,10 @@ def reason(fact: ResultError) -> str:
     """
     if fact.kind == ErrorKind.wrong_kind:
         return "Is a directory" if (fact.data or {}).get("kind") == "directory" else "Not a directory"
-    if fact.path is not None and fact.kind in _UNIX_ERRORS:
-        return _UNIX_ERRORS[fact.kind]
+    if fact.path is not None:
+        entry = _host_error_entry(fact.kind)
+        if entry is not None:
+            return entry[1]
     contract = KIND_CONTRACTS.get(fact.kind)
     detail = fact.message.removeprefix(f"{contract.phrase}: " if contract is not None else "")
     return f"{INCOMPLETE}: {detail}" if fact.kind == ErrorKind.truncated else detail
@@ -390,14 +454,14 @@ async def named_paths(
 async def read_list(caller: Caller, name: str, asked: Invocation, source: str) -> bytes | Ran | Reads:
     """The bytes of the list ``source`` names, which :func:`listed` reads as paths.
 
-    ``-`` is standard input: a program that has not been handed it answers :data:`READS`, before
+    ``-`` is standard input: a program that has not been handed it answers :class:`Reads`, before
     any verb is called. Any other source is a file, read as the caller with one ``read`` of the
     bound and one byte; a refusal names the source as the line wrote it, whatever path the verb
     refused. A list past :data:`FILES_FROM_BYTES` ends the program.
     """
     if source == "-":
         if asked.stdin is None:
-            return READS
+            return Reads(max_bytes=FILES_FROM_BYTES)
         data = asked.stdin
     else:
         result = await caller.fs.read(

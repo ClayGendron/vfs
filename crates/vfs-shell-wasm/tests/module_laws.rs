@@ -16,6 +16,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 use shell::host::MemoryHost;
+use shell::machine::{BudgetKey, Fatal};
 use shell_wasm::wire::{self, Json};
 use wasmi::{
     Caller, Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc,
@@ -68,7 +69,7 @@ struct Instance {
 #[derive(Debug, PartialEq, Eq)]
 enum End {
     Done(i32),
-    Ended(String, i32),
+    Ended(Fatal, i32),
     /// The runtime stopped the call: fuel spent, or memory refused.
     Trapped(String),
 }
@@ -188,27 +189,49 @@ fn run(source: &str, fuel: u64, slice: u64, memory_limit: usize, limits: &str) -
             }
         };
         for chunk in step.get("output").map(Json::list).unwrap_or_default() {
-            if let [Json::Number(fd), bytes] = chunk.list()
-                && *fd == 1.0
+            if let [fd, bytes] = chunk.list()
+                && fd.as_u64() == Some(1)
             {
                 stdout.extend(bytes.bytes());
             }
         }
         let requests = step.get("requests").map(Json::list).unwrap_or_default();
         let status = step.get("status").unwrap();
-        if let Some(code) = status.get("done").and_then(Json::number) {
+        if let Some(code) = status.get("done").and_then(Json::as_i64) {
             return Run {
                 stdout,
-                end: End::Done(code as i32),
+                end: End::Done(i32::try_from(code).unwrap_or(1)),
                 spent,
                 yields,
             };
         }
         if let Some(why) = status.get("ended").and_then(Json::text) {
-            let code = status.get("status").and_then(Json::number).unwrap_or(-1.0) as i32;
+            let code = status
+                .get("status")
+                .and_then(Json::as_i64)
+                .and_then(|n| i32::try_from(n).ok())
+                .unwrap_or(-1);
+            let fatal = match why {
+                "budget" => {
+                    let budget =
+                        BudgetKey::from_wire(status.get("budget").and_then(Json::text).unwrap())
+                            .unwrap();
+                    let limit = status.get("limit").and_then(Json::as_u64).unwrap();
+                    Fatal::Budget(budget, limit)
+                }
+                "cancelled" => Fatal::Cancelled,
+                "internal" => Fatal::Internal(
+                    status
+                        .get("message")
+                        .and_then(Json::text)
+                        .unwrap_or_default()
+                        .to_owned(),
+                ),
+                other => panic!("unexpected ended kind: {other}"),
+            };
             return Run {
                 stdout,
-                end: End::Ended(why.to_owned(), code),
+                end: End::Ended(fatal, code),
                 spent,
                 yields,
             };
@@ -305,7 +328,7 @@ fn the_machine_counts_its_bytes_before_the_runtime_limit_is_reached() {
     let run = run(line, PLENTY, SLICE, MEMORY, "\"memory_bytes\":1048576");
     assert_eq!(
         run.end,
-        End::Ended("Budget(\"memory\", 1048576)".to_owned(), 137)
+        End::Ended(Fatal::Budget(BudgetKey::MemoryBytes, 1_048_576), 137)
     );
 }
 

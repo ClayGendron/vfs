@@ -782,6 +782,8 @@ _ENTRY_ROW_RULES = {
     "mime_type": "text",
     "size_bytes": "integer",
     "executable": "boolean",
+    "can_read": "boolean",
+    "can_write": "boolean",
     "version": "integer",
     "vid": "text",
     "created_at": "datetime",

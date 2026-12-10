@@ -1,0 +1,7 @@
+{
+  "image": "debian@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b",
+  "bash": "5.3.15(1)-release",
+  "status": 0,
+  "stdout": "[lead  x]\n[b c d]\nunmatched: 1\nzero: 1\na\na\nb\n{} a b\n{} c\nnot a command: 126\n",
+  "stderr": "xargs: unmatched single quote; by default quotes are special to xargs unless you use the -0 option\nxargs: value 0 for -n option should be >= 1\nTry 'xargs --help' for more information.\nxargs: warning: options --max-args and --replace/-I/-i are mutually exclusive, ignoring previous --max-args value\nxargs: warning: options --replace and --max-args/-n are mutually exclusive, ignoring previous --replace value\nxargs: failed to run command ‘./data.txt’: Permission denied\n"
+}

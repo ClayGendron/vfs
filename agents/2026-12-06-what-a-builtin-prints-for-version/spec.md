@@ -1,5 +1,7 @@
 # A builtin of the shell answers `--version` in its own words
 
+Folded on 2026-12-09 into [the spec for a builtin's own manual](../2026-12-06-a-builtin-of-the-shell-prints-its-own-manual/spec.md), whose decision 9 carries this work: `NAME (vfs shell) VERSION`, and a second line `Serves a subset of the options of GNU sed; 'sed --help' lists them.` where the builtin follows another program, with no GNU banner, copyright or version number. Its four choices are taken as recommended. This directory is kept for its history and is not built on its own. The draft follows unchanged.
+
 A draft, written on 2026-12-06 from [the first review](../2026-12-06-a-builtin-of-the-shell-prints-its-own-manual-and-is-named-a-builtin/reviews/2026-12-06-spec-review.md) (its finding M3) of the spec for a builtin's own manual, which was cut the same day and whose manuals are now [a spec of their own](../2026-12-06-a-builtin-of-the-shell-prints-its-own-manual/spec.md), which leaves `--version` as it is. It is not reviewed, and nothing is built. It was checked against `dev` at `57c61c88`. It is short on purpose: it states the facts and the choices it leaves.
 
 ## The outcome wanted
