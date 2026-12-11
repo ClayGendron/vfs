@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 import pytest
 from sqlalchemy import delete, event, func, insert, select, text, true, update
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import IntegrityError
 from ulid import ULID
 
 from tests.support.commit_worlds import ALICE, EVE, attempts, clearing, drop_world, land, paths_under, row_at
@@ -35,7 +36,7 @@ from tests.support.server_schemas import server_storage
 from tests.support.statements import is_statistics_statement, recorded
 from tests.support.tokens import lawful_claims, sign, verifier
 from tests.support.vids import vid_in, vids_in
-from vfs import AsyncVirtualFileSystem, VirtualFileSystem
+from vfs import AsyncVirtualFileSystem, PostgresStorage, SQLiteStorage, VirtualFileSystem
 from vfs.authority import ATTEST_MEMBERS_SCOPE, Authority, Principal, authority_from_attestation, authority_from_token
 from vfs.models import Change, Edge, Entry
 from vfs.models.rows import build_vfs_tables
@@ -43,7 +44,7 @@ from vfs.paths import MAX_PATH_LENGTH, TRASH_ROOT, Path
 from vfs.pattern_matching import compile_gates
 from vfs.results import ErrorKind, ResultError, RetentionReport, Rows, Severity, classified
 from vfs.results.kinds import DELETED_AT_KEY, TRASHED_KEY
-from vfs.storage import ResolvedPair, RestoreCall
+from vfs.storage import DestroyCall, ResolvedPair, RestoreCall
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import authorized as authorized_module
 from vfs.storage.backends.database import backend as backend_module
@@ -3610,6 +3611,41 @@ class TestStoredTrashRetention:
         assert failed.success is False
         assert failed.ops == ("set_trash_days",)
         assert failed.errors[0].kind == ErrorKind.schema_mismatch
+        await storage.close()
+
+    async def test_a_negative_trash_period_is_refused_at_every_public_door_and_by_the_stored_row(
+        self, tmp_path
+    ) -> None:
+        constructors = [
+            lambda: DatabaseStorage(url=_fresh_url(tmp_path), trash_days=-1),
+            lambda: SQLiteStorage(path=tmp_path / "door.sqlite", trash_days=-1),
+            lambda: InMemoryStorage(trash_days=-1),
+            lambda: PostgresStorage(url="postgresql+asyncpg://vfs@localhost/vfs", trash_days=-1),
+            lambda: EngineHost(url=_fresh_url(tmp_path), trash_days=-1),
+        ]
+        for build in constructors:
+            with pytest.raises(ValueError, match="trash_days must be an int between 0"):
+                build()
+
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
+        assert (await storage.write(entries=[Entry(path=Path("/gone.txt"), content="x")])).success is True
+        assert (await storage.delete(path=Path("/gone.txt"))).success is True
+        with pytest.raises(ValueError, match="trash_days must be an int between 0"):
+            await storage.set_trash_days(-1)
+        # A statement that goes round the storage meets the row's own check, on the mount as provisioned.
+        meta = storage._host.tables.meta
+        async with storage._host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            with pytest.raises(IntegrityError, match="ck_vfs_meta_trash_days_non_negative"):
+                await conn.execute(update(meta).values(trash_days=-1))
+            await session.rollback()
+        async with storage._host.session_factory() as session:
+            assert (await session.execute(select(meta.c.trash_days))).scalar_one() == 0
+        # So the trash head judges and sweeps with a period the shared cutoff rule takes.
+        head = Path("/.vfs/trash")
+        assert (await storage.admits(DestroyCall(path=head), authority=Authority.system())).success is True
+        swept = await storage.destroy(path=head, authority=Authority.system())
+        assert swept.success is True and [str(row.path) for row in swept.rows] == ["/.vfs/trash/gone.txt"]
         await storage.close()
 
     async def test_orphans_reclaimed_is_explicit_and_does_not_double_count_retries(
