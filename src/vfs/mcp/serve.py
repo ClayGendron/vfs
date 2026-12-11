@@ -100,7 +100,6 @@ WIRE_LIST_ROWS: Final[int] = RENDER_CHARACTER_BUDGET
 _SHIELDED_OPS: Final[frozenset[Op]] = WRITE_GATED_OPS | EXEC_OPS
 _LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"127.0.0.1", "localhost", "::1"})
 _SCOPE_AUTH_KEY: Final[str] = "vfs.mcp.request_auth"
-_SESSION_CLIENT: Final[str] = "vfs.mcp"
 
 _CACHE_HINTS: Final[dict[CacheableMethod, CacheHint]] = {
     "tools/list": CacheHint(ttl_ms=0, scope="private"),
@@ -557,13 +556,14 @@ def _internal_auth_payload() -> dict[str, Any]:
 
 
 def _session_owner(authority: Authority) -> AuthenticatedUser:
-    """The SDK user a legacy session is bound to: the request's subjects, whichever client sent it.
+    """The SDK user a legacy session is bound to: the request's subjects and its actor.
 
-    The SDK serves a session only to the user that opened it, so a caller with other subjects, or an
-    anonymous one, is answered as if the session did not exist. Anonymous callers share one owner, none.
+    The SDK serves a session only to the user that opened it, so a caller with other subjects, another
+    actor, or none at all is answered as if the session did not exist. Anonymous callers share one owner, none.
     """
-    subjects = ",".join(sorted(f"{p.kind}:{p.sub}" for p in authority.subjects))
-    return AuthenticatedUser(AccessToken(token="", client_id=_SESSION_CLIENT, scopes=[], subject=subjects))
+    subjects = json.dumps(sorted([p.kind, p.sub] for p in authority.subjects))
+    actor = json.dumps([authority.actor.kind, authority.actor.sub])
+    return AuthenticatedUser(AccessToken(token="", client_id=actor, scopes=[], subject=subjects))
 
 
 def _parse_bearer(raw_header: bytes) -> str | None:

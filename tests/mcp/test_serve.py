@@ -715,10 +715,11 @@ async def test_http_auth_internal_error_returns_500_without_leaks(auth_edge: _Au
 
 async def test_http_legacy_session_isolates_interleaved_authorities(auth_edge: _AuthEdgeEnv) -> None:
     async with auth_edge.app.lifespan(), mcp_http_client(auth_edge.app) as client:
-        # A session serves only its opener's subjects, so each subject's calls interleave on a session of its own.
+        # A session serves only its opener's subjects and actor, so each token's calls interleave on its own.
+        tokens = ("tok-alice-default", "tok-alice-client", "tok-alice-act", "tok-svc-direct")
         session_ids = {
-            subject: await _init_http_session(client, "/mcp/verbs", headers={"Authorization": f"Bearer {tok}"})
-            for subject, tok in (("alice", "tok-alice-default"), ("svc-bot", "tok-svc-direct"))
+            tok: await _init_http_session(client, "/mcp/verbs", headers={"Authorization": f"Bearer {tok}"})
+            for tok in tokens
         }
         tokens_and_expected = [
             ("tok-alice-default", ("alice",), MCP_DEFAULT_ACTOR, "edge"),
@@ -738,7 +739,7 @@ async def test_http_legacy_session_isolates_interleaved_authorities(auth_edge: _
                 "/mcp/verbs",
                 "tools/call",
                 {"name": "stat", "arguments": {"path": "/open.md"}},
-                headers={"MCP-Session-Id": session_ids[exp_subs[0]], "Authorization": f"Bearer {tok}"},
+                headers={"MCP-Session-Id": session_ids[tok], "Authorization": f"Bearer {tok}"},
                 req_id=idx,
             )
             assert r_call.status_code == 200
