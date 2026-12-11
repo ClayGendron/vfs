@@ -81,6 +81,7 @@ def test_every_op_has_one_step_class() -> None:
     assert set(STEPS) == ALL_OPS
     assert len(STEPS) == len(ALL_OPS)
     for op, step_type in STEPS.items():
+        assert issubclass(step_type, Step), op
         assert step_type.verb == op
         expected_name = "".join(part.capitalize() for part in op.split("_")) + "Step"
         assert step_type.__name__ == expected_name
@@ -212,6 +213,8 @@ def test_paths_parameters_are_renamed_off_step_paths() -> None:
                 elif spec.kind == "path_seq":
                     assert f.name == "targets", (op, f.name)
                     found_batch.add(op)
+                else:
+                    raise AssertionError(f"unexpected paths kind on {op}: {spec.kind}")
     assert found_scope == scope_verbs
     assert found_batch == batch_verbs
 
@@ -229,7 +232,14 @@ def test_a_step_is_frozen() -> None:
             if spec.required:
                 kwargs[f.name] = _REQUIRED_SAMPLE_FOR_KIND[spec.kind]
         instance = step_type(**kwargs)
+        assert not hasattr(instance, "__dict__"), op
         assert first_field is not None
+        try:
+            step_type(None)  # ty: ignore[too-many-positional-arguments]
+        except TypeError:
+            pass
+        else:
+            raise AssertionError(f"{op} step accepted a positional argument")
         try:
             setattr(instance, first_field, None)
         except FrozenInstanceError:
@@ -242,3 +252,5 @@ def test_a_steps_repr_holds_no_field() -> None:
     marker = "SUPER_SECRET_BODY_MARKER_9911"
     step = WriteStep(path=Path("/f"), content=marker)
     assert marker not in repr(step)
+    for op, step_type in STEPS.items():
+        assert step_type.__repr__ is object.__repr__, op

@@ -1,7 +1,7 @@
 # ruff: noqa: RUF009
 """Typed verb step classes — the single source of truth for every verb's arguments.
 
-Each of the 26 verbs in :data:`~vfs.ops.Op` has one frozen dataclass here,
+Each verb in :data:`~vfs.ops.Op` has one frozen dataclass here,
 carrying its parameter rows via :func:`param`. :data:`vfs.params.PARAMS` is
 built from :data:`STEPS` at import time so verb parameters are never written
 twice.
@@ -217,7 +217,7 @@ class Mutation(Step):
 
 
 # ---------------------------------------------------------------------------
-# The 26 verb step classes
+# Verb step classes
 # ---------------------------------------------------------------------------
 
 
