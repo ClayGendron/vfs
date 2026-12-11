@@ -87,6 +87,10 @@ class ErrorKind(StrEnum):
     line around the place) and ``caret`` (the place's index in ``text``).
     ``replayed`` carries ``first_at`` and ``expires_at``, UTC ISO 8601
     text: when the answer was kept, and when it stops being kept.
+    ``permission_denied.policy`` carries ``policy`` (the refusing
+    policy's name), ``failed`` (``raised``, ``returned`` or ``timeout``,
+    when a policy failed rather than returning a denial), and ``paths``
+    (the count of paths in the refused step, when more than one).
     A failure of any kind classified from a database engine's error may
     carry ``vfs.engine_error``: ``dialect``, then whichever of
     ``sqlstate``, ``code`` and ``name`` the driver reports, and never
@@ -110,6 +114,7 @@ class ErrorKind(StrEnum):
     # authorization
     unauthenticated = "vfs.unauthenticated"  # 401: the target's posture needs a named authority; who are you
     permission_denied = "vfs.permission_denied"  # EACCES / EPERM / 403: the caller is known and may not
+    policy_denied = "vfs.permission_denied.policy"  # 403: a host @policy refused or failed closed on this step
     read_only = "vfs.read_only"  # EROFS: the mount or prefix is read-only, whoever the caller is
 
     # capability / method discovery
@@ -238,6 +243,13 @@ KIND_CONTRACTS: dict[ErrorKind, KindContract] = {
         RetryClass.never,
         "Target a path this caller may access, or request access.",
         "the entry access was denied to",
+    ),
+    ErrorKind.policy_denied: KindContract(
+        "Refused by a policy",
+        RetryClass.never,
+        "A rule of this file system refused this step, so nothing was changed. "
+        "Do not retry it or make the change another way.",
+        "the one path the refused step names; None when it names several, because the policy judged the step whole",
     ),
     ErrorKind.read_only: KindContract(
         "Read-only",

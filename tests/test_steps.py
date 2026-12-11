@@ -7,11 +7,14 @@ import json
 from collections.abc import Mapping
 from dataclasses import MISSING, FrozenInstanceError, dataclass, field, fields
 from pathlib import Path as FilePath
+from types import MappingProxyType
 from typing import Any, Literal, get_args, get_type_hints
+
+import pytest
 
 import vfs.params as params_module
 import vfs.steps as steps_module
-from vfs import AsyncVirtualFileSystem
+from vfs import AsyncVirtualFileSystem, Authority, Principal
 from vfs.models import Edge, Entry
 from vfs.ops import ALL_OPS, KEYED_OPS, WRITE_GATED_OPS, ByteRange, Op, TwoPathOperation
 from vfs.params import PARAMS, RULES, VALUE_RULES, ParamSpec
@@ -20,7 +23,11 @@ from vfs.steps import (
     _ROW_META,
     STEPS,
     ChmodStep,
+    EditStep,
     ExecStep,
+    Line,
+    MkedgeStep,
+    MoveStep,
     Mutation,
     Step,
     WriteStep,
@@ -220,8 +227,9 @@ def test_paths_parameters_are_renamed_off_step_paths() -> None:
 
 
 def test_a_step_is_frozen() -> None:
+    system = Authority.system()
     for op, step_type in STEPS.items():
-        kwargs: dict[str, Any] = {}
+        kwargs: dict[str, Any] = {"authority": system}
         first_field: str | None = None
         for f in fields(step_type):
             spec: ParamSpec | None = f.metadata.get(_ROW_META)
@@ -235,7 +243,8 @@ def test_a_step_is_frozen() -> None:
         assert not hasattr(instance, "__dict__"), op
         assert first_field is not None
         try:
-            step_type(None)  # ty: ignore[too-many-positional-arguments]
+            ctor: Any = step_type
+            ctor(None)
         except TypeError:
             pass
         else:
@@ -248,9 +257,211 @@ def test_a_step_is_frozen() -> None:
             raise AssertionError(f"{op} step accepted mutation of {first_field}")
 
 
-def test_a_steps_repr_holds_no_field() -> None:
+def test_a_steps_repr_holds_no_body() -> None:
+    alice = Authority.of(Principal("alice"))
     marker = "SUPER_SECRET_BODY_MARKER_9911"
-    step = WriteStep(path=Path("/f"), content=marker)
-    assert marker not in repr(step)
-    for op, step_type in STEPS.items():
-        assert step_type.__repr__ is object.__repr__, op
+    w = steps_module.build("write", {"path": "/a.md", "content": marker}, authority=alice)
+    assert marker not in repr(w)
+    assert repr(w) == "WriteStep(/a.md, 1 path, user)"
+    ex = steps_module.build(
+        "exec",
+        {"path": "/tools/run", "stdin": marker.encode(), "env": {"SECRET": marker}},
+        authority=alice,
+    )
+    assert marker not in repr(ex)
+    assert repr(ex) == "ExecStep(/tools/run, 1 path, user)"
+    multi = steps_module.build("read", {"paths": ["/a.md", "/b.md"]}, authority=alice)
+    assert repr(multi) == "ReadStep(/a.md, 2 paths, user)"
+
+
+def test_an_exec_step_holds_its_arguments() -> None:
+    alice = Authority.of(Principal("alice"))
+    payload = b"x"
+    step = steps_module.build(
+        "exec",
+        {
+            "path": "/tools/t",
+            "args": ["a"],
+            "arguments": {"k": 1},
+            "stdin": payload,
+            "cwd": "/work",
+            "env": {"K": "v"},
+        },
+        authority=alice,
+    )
+    assert isinstance(step, ExecStep)
+    assert step.paths == (Path("/tools/t"),)
+    assert step.touches("/work") is False
+    assert step.cwd == Path("/work")
+    assert step.tool == "t"
+    assert step.stdin is payload
+    assert isinstance(step.env, MappingProxyType)
+    assert isinstance(step.arguments, MappingProxyType)
+    assert step.subtree is False
+    env_mut: Any = step.env
+    with pytest.raises(TypeError):
+        env_mut["K"] = "mutated"
+    empty = steps_module.build("exec", {"path": "/tools/t", "stdin": b""}, authority=alice)
+    none_in = steps_module.build("exec", {"path": "/tools/t", "stdin": None}, authority=alice)
+    assert isinstance(empty, ExecStep) and isinstance(none_in, ExecStep)
+    assert empty.stdin == b"" and none_in.stdin is None and empty != none_in
+
+
+def test_a_built_step_is_frozen() -> None:
+    alice = Authority.of(Principal("alice"))
+    step = steps_module.build(
+        "edit",
+        {"paths": ["/a.md"], "old": "a", "new": "b", "if_vids": {"/a.md": "v1"}},
+        authority=alice,
+        via=Line(text="sed ...", cwd="/"),
+    )
+    assert isinstance(step, EditStep)
+    for attr in ("paths", "subtree", "authority", "via"):
+        with pytest.raises(FrozenInstanceError):
+            setattr(step, attr, None)
+    assert isinstance(step.if_vids, MappingProxyType)
+    vids_mut: Any = step.if_vids
+    with pytest.raises(TypeError):
+        vids_mut["/a.md"] = "v2"
+    ex = steps_module.build("exec", {"path": "/tools/t", "arguments": {"a": 1}}, authority=alice)
+    assert isinstance(ex, ExecStep) and isinstance(ex.arguments, MappingProxyType)
+    args_mut: Any = ex.arguments
+    with pytest.raises(TypeError):
+        args_mut["a"] = 2
+
+
+def test_paths_and_subtree_of_each_verb() -> None:
+    alice = Authority.of(Principal("alice"))
+    cases: list[tuple[Op, dict[str, object], tuple[Path, ...], bool]] = [
+        ("read", {"path": "/a.md", "range": (0, 5)}, (Path("/a.md"),), False),
+        ("read", {"paths": ["/a.md", "/b.md"], "columns": ["content"]}, (Path("/a.md"), Path("/b.md")), False),
+        ("stat", {"path": "/a.md"}, (Path("/a.md"),), False),
+        ("stat", {"paths": ["/a.md", "/b.md"]}, (Path("/a.md"), Path("/b.md")), False),
+        ("ls", {"path": "/dir", "after": "/dir/a.md"}, (Path("/dir"),), True),
+        ("ls", {"paths": ["/d1", "/d2"]}, (Path("/d1"), Path("/d2")), True),
+        ("tree", {"path": "/dir"}, (Path("/dir"),), True),
+        ("write", {"path": "/a.md", "content": "hi"}, (Path("/a.md"),), False),
+        (
+            "write",
+            {"entries": [Entry(path=Path("/a.md"), content="1"), Entry(path=Path("/b.md"), content="2")]},
+            (Path("/a.md"), Path("/b.md")),
+            False,
+        ),
+        ("edit", {"path": "/a.md", "old": "a", "new": "b"}, (Path("/a.md"),), False),
+        ("edit", {"paths": ["/a.md", "/b.md"], "old": "a", "new": "b"}, (Path("/a.md"), Path("/b.md")), False),
+        ("delete", {"path": "/dir", "cascade": True}, (Path("/dir"),), True),
+        ("delete", {"path": "/dir", "cascade": False}, (Path("/dir"),), False),
+        ("delete", {"paths": ["/a", "/b"], "cascade": True}, (Path("/a"), Path("/b")), True),
+        ("restore", {"path": "/.vfs/trash/a.md"}, (Path("/.vfs/trash/a.md"),), True),
+        ("restore", {"paths": ["/a.md", "/b.md"]}, (Path("/a.md"), Path("/b.md")), True),
+        ("destroy", {"path": "/.vfs/trash"}, (Path("/.vfs/trash"),), True),
+        ("mkdir", {"path": "/dir"}, (Path("/dir"),), False),
+        ("mkedge", {"source": "/a", "target": "/b", "edge_type": "ref"}, (Path("/a"), Path("/b")), False),
+        (
+            "mkedge",
+            {"edges": [Edge(source=Path("/a"), target=Path("/b"), edge_type="ref")]},
+            (Path("/a"), Path("/b")),
+            False,
+        ),
+        ("rmedge", {"source": "/a", "target": "/b", "edge_type": "ref"}, (Path("/a"), Path("/b")), False),
+        (
+            "rmedge",
+            {"edges": [Edge(source=Path("/a"), target=Path("/b"), edge_type="ref")]},
+            (Path("/a"), Path("/b")),
+            False,
+        ),
+        ("move", {"src": "/a", "dest": "/b"}, (Path("/a"), Path("/b")), True),
+        ("move", {"moves": [TwoPathOperation(src="/a", dest="/b")]}, (Path("/a"), Path("/b")), True),
+        ("copy", {"src": "/a", "dest": "/b"}, (Path("/a"), Path("/b")), True),
+        ("copy", {"copies": [TwoPathOperation(src="/a", dest="/b")]}, (Path("/a"), Path("/b")), True),
+        ("chmod", {"path": "/a.sh", "executable": True}, (Path("/a.sh"),), False),
+        ("chmod", {"paths": ["/a.sh", "/b.sh"], "executable": False}, (Path("/a.sh"), Path("/b.sh")), False),
+        ("glob", {"pattern": "*.md", "paths": None}, (Path("/"),), True),
+        ("glob", {"pattern": "*.md", "paths": ["/d1", "/d2"]}, (Path("/d1"), Path("/d2")), True),
+        ("grep", {"pattern": "x", "paths": None}, (Path("/"),), True),
+        ("grep", {"pattern": "x", "paths": ["/d1"]}, (Path("/d1"),), True),
+        ("search", {"query": "q", "paths": None}, (Path("/"),), True),
+        ("search", {"query": "q", "paths": ["/d1"]}, (Path("/d1"),), True),
+        ("traverse", {"method": "outbound", "path": "/a"}, (Path("/a"),), False),
+        ("traverse", {"method": "meet", "paths": ["/a", "/b"]}, (Path("/a"), Path("/b")), False),
+        ("exec", {"path": "/tools/t"}, (Path("/tools/t"),), False),
+        ("grant", {"path": "/p", "principal": "u", "level": "read"}, (Path("/p"),), True),
+        ("revoke", {"path": "/p", "principal": "u"}, (Path("/p"),), True),
+        ("grants", {"path": "/p"}, (Path("/p"),), False),
+        ("set_posture", {"path": "/p", "posture": "read"}, (Path("/p"),), True),
+        ("add_member", {"group": "group:g", "member": "u", "path": "/"}, (Path("/"),), False),
+        ("remove_member", {"group": "group:g", "member": "u", "path": "/"}, (Path("/"),), False),
+    ]
+    covered_ops: set[Op] = set()
+    for op, call, expected_paths, expected_subtree in cases:
+        step = steps_module.build(op, call, authority=alice)
+        assert step.paths == expected_paths, (op, step.paths, expected_paths)
+        assert step.subtree is expected_subtree, (op, step.subtree, expected_subtree)
+        covered_ops.add(op)
+    assert covered_ops == ALL_OPS
+    ls_step = steps_module.build("ls", {"path": "/dir", "after": "/dir/a.md"}, authority=alice)
+    assert ls_step.paths == (Path("/dir"),)
+
+
+def test_a_single_form_keeps_its_form() -> None:
+    alice = Authority.of(Principal("alice"))
+    w = steps_module.build("write", {"path": "/a.md", "content": "x", "entries": None}, authority=alice)
+    assert isinstance(w, WriteStep) and w.entries is None and w.path == Path("/a.md")
+    ed = steps_module.build("edit", {"path": "/a.md", "old": "a", "new": "b", "edits": None}, authority=alice)
+    assert isinstance(ed, EditStep) and ed.edits is None and ed.targets is None
+    ch = steps_module.build("chmod", {"path": "/a.sh", "paths": None, "executable": True}, authority=alice)
+    assert isinstance(ch, ChmodStep) and ch.targets is None and ch.path == Path("/a.sh")
+    mv = steps_module.build("move", {"src": "/a", "dest": "/b", "moves": None}, authority=alice)
+    assert isinstance(mv, MoveStep) and mv.moves is None and mv.src == Path("/a") and mv.dest == Path("/b")
+    mk = steps_module.build(
+        "mkedge", {"source": "/a", "target": "/b", "edge_type": "ref", "edges": None}, authority=alice
+    )
+    assert isinstance(mk, MkedgeStep) and mk.edges is None and mk.source == Path("/a")
+    gen = (Entry(path=Path(f"/f{i}.md"), content="c") for i in range(5))
+    batch = steps_module.build("write", {"entries": gen}, authority=alice)
+    assert isinstance(batch, WriteStep) and batch.entries is not None and len(batch.entries) == 5
+
+
+def test_touches() -> None:
+    alice = Authority.of(Principal("alice"))
+    step = steps_module.build("write", {"path": "/contracts/acme.md", "content": "x"}, authority=alice)
+    assert step.touches("/") is True
+    assert step.touches("/contracts") is True
+    assert step.touches("/contracts/acme.md") is True
+    assert step.touches("/contracts2") is False
+    assert step.touches("/contracts/acme.md/child") is False
+
+    cascading = steps_module.build("delete", {"path": "/contracts", "cascade": True}, authority=alice)
+    assert cascading.touches("/contracts/acme.md") is True
+    assert cascading.touches("/contracts2/acme.md") is False
+    non_cascading = steps_module.build("delete", {"path": "/contracts", "cascade": False}, authority=alice)
+    assert non_cascading.touches("/contracts/acme.md") is False
+    assert non_cascading.touches("/contracts") is True
+
+    unscoped = steps_module.build("grep", {"pattern": "secret", "paths": None}, authority=alice)
+    assert unscoped.touches("/anything/deep/file.txt") is True
+    assert unscoped.touches("/") is True
+
+    with pytest.raises(ValueError):
+        step.touches("contracts/acme.md")
+    with pytest.raises(ValueError):
+        step.touches("/bad\x00path")
+
+
+def test_a_ten_thousand_entry_step_copies_no_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    alice = Authority.of(Principal("alice"))
+    copies = 0
+    real_copy = Entry.model_copy
+
+    def spy_copy(self: Entry, *args: Any, **kwargs: Any) -> Entry:
+        nonlocal copies
+        copies += 1
+        return real_copy(self, *args, **kwargs)
+
+    monkeypatch.setattr(Entry, "model_copy", spy_copy)
+    entries = [Entry(path=Path(f"/bulk/f{i}.md"), content="x") for i in range(10_000)]
+    step = steps_module.build("write", {"entries": entries}, authority=alice)
+    assert isinstance(step, WriteStep) and step.entries is not None
+    assert len(step.paths) == 10_000
+    assert all(step.entries[i] is entries[i] for i in range(10_000))
+    assert copies == 0

@@ -28,7 +28,16 @@ from vfs.paths import METADATA_ROOT, ROOT, Path
 from vfs.permissions import check_writable_composed
 from vfs.results import ErrorKind, Grants, ResultError, Rows, classified, refused
 from vfs.results.kinds import kind_family
-from vfs.storage import HOLDS, StorageBackend, SupportsGrants, SupportsHolds, SupportsRead, TransportError
+from vfs.storage import (
+    ADMITS,
+    HOLDS,
+    StorageBackend,
+    SupportsAdmits,
+    SupportsGrants,
+    SupportsHolds,
+    SupportsRead,
+    TransportError,
+)
 from vfs.storage.request_keys import keeps_answers
 
 if TYPE_CHECKING:
@@ -398,6 +407,29 @@ async def rights_refusal(owner: Mount, mount_path: Path, who: Authority) -> Outc
     if owner.declared_caps & GRANT_OPS:
         detail = "the storage that holds the mount point keeps grants and cannot say what the caller holds"
         return refused(HOLDS, classified(ErrorKind.unsupported, owner.path, detail=detail))
+    return None
+
+
+async def admits_refusal(mount: Mount, op: Op, who: Authority, arguments: Mapping[str, Any]) -> Outcome | None:
+    """Return why *who* is refused to run changing verb *op* on *mount*, or ``None`` when admitted.
+
+    A storage implementing :class:`~vfs.storage.SupportsAdmits` runs the verb's
+    own judgement function in a read session (with ``request_key`` stripped). A
+    storage that declares grant verbs without implementing ``SupportsAdmits``
+    refuses with ``unsupported``; a storage that keeps no grants returns ``None``.
+    """
+    storage = mount.storage
+    if isinstance(storage, SupportsAdmits):
+        args = {key: value for key, value in arguments.items() if key != "request_key"}
+        try:
+            answer = await storage.admits(op, authority=who, **args)
+        except TransportError as exc:
+            fact = classified(ErrorKind.backend_unavailable, ROOT, detail=f"the transport failed: {exc}")
+            answer = refused(ADMITS, fact)
+        return None if answer.success else answer.with_mount(mount.path)
+    if mount.declared_caps & GRANT_OPS:
+        detail = "the storage here keeps grants and cannot judge a step before a policy is asked"
+        return refused(ADMITS, classified(ErrorKind.unsupported, mount.path, detail=detail))
     return None
 
 

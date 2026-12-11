@@ -124,6 +124,19 @@ class TestErrorRendering:
         # unknown kind: no hint, no retry — bare beats wrong
         assert second == "ERROR mount /m: odd"
 
+    def test_policy_denied_renders_its_exact_line(self) -> None:
+        error = classified(
+            ErrorKind.policy_denied,
+            Path("/contracts/acme.md"),
+            detail="Contracts are frozen until Friday. (policy contracts_are_frozen)",
+            data={"policy": "contracts_are_frozen"},
+        )
+        assert refused("edit", error).to_str() == (
+            "ERROR /contracts/acme.md: Refused by a policy: Contracts are frozen until Friday. "
+            "(policy contracts_are_frozen) — A rule of this file system refused this step, so "
+            "nothing was changed. Do not retry it or make the change another way. (retry: never)"
+        )
+
     def test_errors_group_by_severity_tier(self) -> None:
         # Fatal first, then warnings, then info — whatever the input order.
         result = refused(

@@ -19,7 +19,7 @@ import pytest
 from sqlalchemy.exc import DBAPIError
 
 from tests.support.base_doubles import RunnerStorage
-from vfs import AsyncVirtualFileSystem, VirtualFileSystem
+from vfs import AsyncVirtualFileSystem, Decision, Line, ReadStep, Step, VirtualFileSystem, policy
 from vfs.authority import Authority, Principal
 from vfs.deadline import Deadline
 from vfs.native import extension
@@ -1491,3 +1491,60 @@ async def test_a_sandboxed_sed_writes_no_file_through_the_router() -> None:
     result = await fs.cli("sed --sandbox 'w /work/out' /work/f.txt; echo st=$?", authority=ADA)
     assert result.stdout == "st=1\n"
     assert not (await fs.stat("/work/out", authority=SYSTEM)).rows
+
+
+async def test_each_verb_of_a_line_is_a_step_with_via() -> None:
+    seen: list[Step] = []
+
+    @policy
+    async def record(step: Step) -> Decision:
+        seen.append(step)
+        return Decision.allow()
+
+    fs = await _seeded(seed=False)
+    ok(await fs.write(path="/a", content="hello\n", authority=SYSTEM))
+    ok(await fs.write(path="/c", content="bye\n", authority=SYSTEM))
+    fs.add_policy(record)
+
+    line = "cat /a; echo x > /b; rm /c"
+    result = await fs.cli(line, authority=ADA)
+    assert result.exit_code == 0
+    assert [s.verb for s in seen] == ["stat", "read", "stat", "stat", "write", "stat", "delete"]
+    assert all(s.via == Line(text=line, cwd="/") for s in seen)
+
+    seen.clear()
+    await fs.read("/a", authority=ADA)
+    assert len(seen) == 1 and seen[0].via is None
+
+
+async def test_a_line_is_shown_to_no_policy_itself() -> None:
+    calls = 0
+
+    @policy
+    async def count(step: Step) -> Decision:
+        nonlocal calls
+        calls += 1
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(policies=[count])
+    result = await fs.cli("echo hi", authority=ADA)
+    assert result.exit_code == 0 and result.stdout == "hi\n"
+    assert calls == 0
+
+
+async def test_a_denied_step_fails_as_a_command() -> None:
+    @policy
+    async def block_contracts(step: ReadStep) -> Decision:
+        if step.touches("/contracts"):
+            return Decision.deny("no peeking")
+        return Decision.allow()
+
+    fs = await _seeded(seed=False)
+    ok(await fs.write(path="/contracts/a", content="secret\n", parents=True, authority=SYSTEM))
+    fs.add_policy(block_contracts)
+
+    result = await fs.cli("cat /contracts/a || echo fallback", authority=ADA)
+    assert result.exit_code == 0
+    assert result.stdout == "fallback\n"
+    assert "Permission denied" in result.stderr
+    assert any(e.kind is ErrorKind.policy_denied for e in result.errors)

@@ -25,6 +25,7 @@ from tests.support.base_doubles import BindableStorage, CannedStorage, RecorderS
 from tests.support.kernel_store import PROBE_TABLE, file_rows, files_in, probe_kind, probe_rows, probe_table
 from tests.support.server_schemas import server_schema
 from tests.support.statements import is_statistics_statement
+from vfs import Authority, Decision, Principal, Step, WriteStep, policy
 from vfs.base import AsyncVirtualFileSystem
 from vfs.embedding import HashEmbeddingProvider
 from vfs.models import Entry, EntryRow, SearchHit, SearchRegion
@@ -1050,3 +1051,48 @@ def test_the_docs_name_the_two_faces() -> None:
     sync_fence = readme.index("VirtualFileSystem(")
     assert "await" not in readme[readme.rfind("```python", 0, sync_fence) : sync_fence]
     assert sync_fence < readme.index("AsyncVirtualFileSystem(")
+
+
+def test_the_policy_methods_have_plain_twins() -> None:
+    @policy
+    async def guard(step: Step) -> Decision:
+        return Decision.allow()
+
+    with VirtualFileSystem(policies=[guard]) as fs:
+        assert fs.policies() == (guard,)
+        fs.remove_policy(guard)
+        assert fs.policies() == ()
+        fs.add_policy(guard)
+        assert fs.policies() == (guard,)
+
+
+def test_a_policy_runs_on_the_facades_loop() -> None:
+    seen_threads: list[str] = []
+
+    @policy
+    async def record_thread(step: WriteStep) -> Decision:
+        seen_threads.append(threading.current_thread().name)
+        return Decision.allow()
+
+    with VirtualFileSystem(policies=[record_thread]) as fs:
+        ans = fs.write(path="/a.txt", content="hi", authority=Authority.of(Principal("alice")))
+        assert ans.success is True
+    assert seen_threads == [LOOP_THREAD_NAME]
+
+
+def test_a_policy_that_calls_the_synchronous_face_is_refused_not_hung() -> None:
+    seen_refusal: list[Rows[EntryRow]] = []
+    holder: list[VirtualFileSystem] = []
+
+    @policy
+    async def calls_sync(step: WriteStep) -> Decision:
+        seen_refusal.append(holder[0].read("/a.txt", authority=Authority.system()))
+        return Decision.allow()
+
+    with VirtualFileSystem(policies=[calls_sync]) as fs:
+        holder.append(fs)
+        ans = fs.write(path="/a.txt", content="hi", authority=Authority.of(Principal("alice")))
+        assert ans.success is True
+    assert len(seen_refusal) == 1
+    assert seen_refusal[0].success is False
+    assert seen_refusal[0].errors[0].kind is ErrorKind.invalid

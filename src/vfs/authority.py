@@ -378,7 +378,8 @@ def warn_if_system_default(default: Authority | None) -> None:
     """
     if default is not None and default.is_system:
         _log.warning(
-            "default_authority is the system actor, so every call that names no authority passes every rights check"
+            "default_authority is the system actor, so every call that names no authority "
+            "passes every rights check and is shown to no policy"
         )
 
 

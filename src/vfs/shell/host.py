@@ -41,6 +41,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, TypeVar, cast
 
+from vfs import decisions
 from vfs.deadline import Deadline
 from vfs.native import extension
 from vfs.offload import call_offloaded, shell_pool
@@ -122,6 +123,7 @@ from vfs.shell.unavailable import (
 from vfs.shell.unavailable import (
     UNKNOWN_PROGRAMS as UNKNOWN_PROGRAMS,
 )
+from vfs.steps import Line
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -270,15 +272,18 @@ async def run_line(
         host_spellings=list(HOST_SPELLINGS),
     )
     held = _HELD.get()
+    via = Line(text=line, cwd=cwd)
     if turns is None or turns in held:
-        return await _driven(fs, line, authority, start, limits, deadline)
+        with decisions.in_line(via):
+            return await _driven(fs, line, authority, start, limits, deadline)
     try:
         await _within(deadline, turns.acquire)
     except _DeadlinePassedError:
         return _timed_out()
     token = _HELD.set((*held, turns))
     try:
-        return await _driven(fs, line, authority, start, limits, deadline)
+        with decisions.in_line(via):
+            return await _driven(fs, line, authority, start, limits, deadline)
     finally:
         _HELD.reset(token)
         turns.release()

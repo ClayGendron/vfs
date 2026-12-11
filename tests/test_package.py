@@ -112,3 +112,44 @@ def test_the_serving_package_names_its_extra_when_the_library_is_missing() -> No
 def test_importing_vfs_loads_no_mcp_types() -> None:
     """The wire's models load only with the module that projects a reply, never with the package."""
     assert _fresh_interpreter_prints("import sys, vfs; print('mcp_types' in sys.modules)") == "False"
+
+
+def test_the_policy_names_are_exported() -> None:
+    expected = {
+        "Step",
+        "Mutation",
+        "Line",
+        "policy",
+        "Policy",
+        "Decision",
+        "ReadStep",
+        "WriteStep",
+        "EditStep",
+        "DeleteStep",
+        "RestoreStep",
+        "DestroyStep",
+        "StatStep",
+        "MkdirStep",
+        "MkedgeStep",
+        "RmedgeStep",
+        "MoveStep",
+        "CopyStep",
+        "ChmodStep",
+        "LsStep",
+        "TreeStep",
+        "GlobStep",
+        "GrepStep",
+        "SearchStep",
+        "TraverseStep",
+        "ExecStep",
+        "GrantStep",
+        "RevokeStep",
+        "GrantsStep",
+        "SetPostureStep",
+        "AddMemberStep",
+        "RemoveMemberStep",
+    }
+    assert len(expected) == 32
+    assert expected <= set(vfs.__all__)
+    for name in expected:
+        assert hasattr(vfs, name), name

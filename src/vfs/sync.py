@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     from types import TracebackType
 
     from vfs.authority import Authority
+    from vfs.decisions import Policy
     from vfs.models import Edge, Entry
     from vfs.mounts import EdgeLocation, Location, Mount
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, TwoPathOperation
@@ -127,6 +128,7 @@ class VirtualFileSystem(Kernel):
         close_timeout: float = 10.0,
         rerankers: Iterable[Reranker] = (BM25Rerank(),),
         default_authority: Authority | None = None,
+        policies: Iterable[Policy] = (),
         shell_budgets: Mapping[str, int] | None = None,
     ) -> None:
         # Construction binds nothing to a loop, so it runs here and a refused
@@ -143,6 +145,7 @@ class VirtualFileSystem(Kernel):
             close_timeout=close_timeout,
             rerankers=rerankers,
             default_authority=default_authority,
+            policies=policies,
             shell_budgets=shell_budgets,
         )
         self._attach(router)
@@ -281,6 +284,18 @@ class VirtualFileSystem(Kernel):
 
     def capabilities(self) -> frozenset[str]:
         return self._fs.capabilities()
+
+    def add_policy(self, policy: Policy) -> None:
+        """Register *policy* on the wrapped kernel without hopping to the loop thread."""
+        self._fs.add_policy(policy)
+
+    def remove_policy(self, policy: Policy) -> None:
+        """Remove *policy* from the wrapped kernel without hopping to the loop thread."""
+        self._fs.remove_policy(policy)
+
+    def policies(self) -> tuple[Policy, ...]:
+        """Return the wrapped kernel's registered policies in registration order."""
+        return self._fs.policies()
 
     # -------------------------------------------------------------------
     # reads

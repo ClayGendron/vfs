@@ -72,9 +72,11 @@ LAYERS: Ladder = (
     ("vfs.offload",),
     ("vfs.storage", "vfs.embedding", "vfs.rendering"),
     ("vfs.steps",),
+    ("vfs.decisions",),
     (
         "vfs.storage.backends",
         "vfs.params",
+        "vfs.judging",
         "vfs.rerank",
         "vfs.permissions",
         "vfs.exceptions",

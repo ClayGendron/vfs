@@ -132,19 +132,19 @@ The hits of the two verbs do not join. `&` and `|` between an [answer](#answer) 
 
 ## Interrupt
 
-An interrupt is a question that a person must answer before VFS goes on. It comes up when an agent tries something that needs a person's say, such as an edit to a contract. VFS stops the [job](#job) before anything is changed and hands the interrupt back to the application.
+An interrupt is a question that a stopped [job](#job) asks its caller to answer before VFS goes on. It comes up when an agent tries something that needs an external answer, such as an edit to a contract. VFS stops the job before anything is changed and hands the interrupt back to the caller.
 
 An interrupt has three parts.
 
 | Part | What it is |
 |---|---|
-| Message | The question, in words a person can read |
+| Message | The question, in words the caller can display |
 | Schema | The form the answer must take, such as approve or deny |
-| Preview | What would change if the person says yes |
+| Preview | What would change if the caller approves |
 
-The application shows these to a person in whatever way it likes, such as a chat window, an email or a ticket. VFS does not ask the person and does not wait for them. When the person answers, the application passes the answer to `resume`, and the job carries on from where it stopped.
+The caller handles the question however it likes — in a chat window, an email, a ticket, or another service. VFS does not contact anyone and does not wait. When the caller has an answer, it passes the answer to `resume`, and the job carries on from where it stopped.
 
-A job waits on one interrupt at a time. An answer is for that one interrupt and cannot be used on another job. An interrupt is raised by a [policy](#policy), when the policy sees a [step](#step) that needs a person.
+A job waits on one interrupt at a time. An answer is for that one interrupt and cannot be used on another job. An interrupt is raised by a [policy](#policy), when the policy sees a [step](#step) that needs an answer from its caller.
 
 The interrupt is part of a design that is not yet built. [Jobs and Interrupts](planned-api/jobs-and-interrupts.md) has its details.
 
@@ -152,9 +152,9 @@ The interrupt is part of a design that is not yet built. [Jobs and Interrupts](p
 
 A job is one piece of work a caller asks VFS to do. One call is one job. A call such as `edit` is a job with one [step](#step). A line of shell such as `cp a b && rm a` is a job with several.
 
-Almost every job starts and finishes inside its call, and VFS keeps no record of it. A job is saved only when it has to stop and ask a person something. VFS then saves the job in the database and returns at once. The question it left behind is the job's [interrupt](#interrupt).
+Almost every job starts and finishes inside its call, and VFS keeps no record of it. A job is saved only when it has to stop and ask its caller something. VFS then saves the job in the database and returns at once. The question it left behind is the job's [interrupt](#interrupt).
 
-A saved job has an id. The application passes that id and the person's answer to `resume`, and the job carries on as the caller that started it. Any program that can reach the same database can do this, so the person may answer hours later and from another server. A job that nobody answers within a day is ended.
+A saved job has an id. The caller passes that id and the answer to `resume`, and the job carries on as the caller that started it. Any program that can reach the same database can do this, so the answer may arrive hours later and from another server. A job that receives no answer within a day is ended.
 
 A job here is not a shell job. The shell commands `jobs`, `fg` and `wait` are about commands running inside one line.
 
@@ -204,23 +204,20 @@ Some calls take no page. `ls` of a batch of `paths` is refused with `invalid` wh
 
 ## Policy
 
-A policy is a rule that the application writes as a Python function. VFS calls the function just before each [step](#step) runs, and the function gives one of three answers.
+A policy is a rule that the host writes as an `async` Python function marked with `@policy`. VFS calls the function just before each matching [step](#step) runs, and the function returns `Decision.allow()` or `Decision.deny(reason)` (or, once asking ships, awaits an [interrupt](#interrupt) asking its caller).
 
 | Answer | What happens |
 |---|---|
-| Allow | The step runs |
-| Deny | The step is refused, and the agent is told the reason |
-| Ask a person | The step stops and waits for an answer, as an [interrupt](#interrupt) |
+| `Decision.allow()` | The step runs |
+| `Decision.deny(reason)` | The step is refused under `vfs.permission_denied.policy`, and the caller reads the reason |
 
-For example, one policy can let an agent edit any file and ask a person before an edit under `/contracts`.
+For example, one policy can forbid deletes or moves under `/contracts` until Friday while leaving every read untouched.
 
-A policy chooses the steps it sees by the type of its argument. A policy written for deletes is never called for a read.
+A policy chooses the steps it sees by the type of its argument. A policy typed `Mutation` is never called for a read.
 
-A policy can take access away and can never give it. For a change, VFS first checks that the caller is allowed to make the change at all, and it calls a policy only when the caller is. When several policies see one step, every one of them is asked, and one "deny" is enough to refuse the step.
+A policy can take access away and can never give it. For a change, VFS first proves the caller's rights with the verb's own judgement, narrowing multi-mount batches to admitted mounts, and asks a policy only for what can land. When several policies see one step, every one of them is asked in order, and one denial refuses the step.
 
-A policy that breaks refuses the step. That covers a policy that raises an error, one that returns something other than the three answers, and one that takes longer than ten seconds. Policies are not called for work VFS does as the system.
-
-The policy is part of a design that is not yet built. [Policies and Steps](planned-api/policies-and-steps.md) has its details.
+A policy that breaks fails closed and refuses the step. That covers a policy that raises an error, one that returns anything other than a `Decision`, and one that takes longer than its timeout (10 seconds by default). Policies are not called for work VFS does as `Authority.system()`. See [Policies](python-api/policies.md).
 
 ## Row
 
@@ -277,15 +274,13 @@ The stamp is part of a design that is not yet built. [Sessions and Turns](planne
 
 ## Step
 
-A step is one action that VFS is about to take, such as an edit of `/contracts/acme.md`. VFS describes the action before it happens, so that a [policy](#policy) can look at it and decide whether it may run.
+A step is one action that VFS is about to take, such as an edit of `/contracts/acme.md`. VFS builds the frozen step value after checking the call's arguments and paths, so that a [policy](#policy) can inspect it and decide whether it may run.
 
-A direct call such as `edit` makes one step. A line of shell makes one step for each action it carries out. A step is usually one verb, and a rewind is the exception. A rewind that puts a [session's](#session) files back may restore many files, and it is still one step that is judged once.
+A direct call such as `edit` makes one step. A line of shell makes one step for each verb it calls, each carrying `via` as a `Line`.
 
-A step holds what a policy needs to judge it. Every step says which verb it is, which paths it names, and who is calling. Each kind of step adds the arguments of its own verb, so the step for an edit also has the old text and the new text.
+A step holds what a policy needs to judge it. Every step carries `verb`, `paths`, `subtree`, `authority`, `via`, and `touches(path)`. Each verb's step class adds its own checked arguments, such as `old` and `new` on `EditStep`, `targets` on batched path verbs, and `roots` on scoped search verbs. `Mutation` is the shared base of the 16 write-gated verb steps.
 
-A step cannot be changed. A policy reads it and decides, and nothing more. VFS builds the step after it has checked the call's arguments, so what a policy reads is what will run.
-
-The step is part of a design that is not yet built. [Policies and Steps](planned-api/policies-and-steps.md) has its details.
+A step is frozen: a policy reads it and cannot rebind its fields. See [Steps](python-api/steps.md).
 
 ## Storage
 

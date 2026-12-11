@@ -20,10 +20,12 @@ never mutable instances; ``RUF009`` is disabled at file scope for that reason.
 
 from __future__ import annotations
 
-from collections.abc import Mapping  # noqa: TC003
+from collections.abc import Iterable, Mapping  # noqa: TC003
 from dataclasses import dataclass, field, fields
-from typing import Any, ClassVar, Final, Literal, NamedTuple, get_args
+from types import MappingProxyType
+from typing import Any, ClassVar, Final, Literal, NamedTuple, cast, get_args
 
+from vfs.authority import Authority  # noqa: TC001
 from vfs.models import Edge, Entry  # noqa: TC001
 from vfs.ops import (
     KEYED_OPS,
@@ -36,7 +38,7 @@ from vfs.ops import (
     Op,
     TwoPathOperation,
 )
-from vfs.paths import ObjectKind, Path
+from vfs.paths import ROOT, ObjectKind, Path, resolve_path
 from vfs.storage.grants import GRANTABLE_LEVELS, Posture
 from vfs.storage.replace import EditOperation  # noqa: TC001
 from vfs.vid import Vid  # noqa: TC001
@@ -205,10 +207,48 @@ def _edge_type() -> Any:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class Line:
+    """One shell line that invoked a step."""
+
+    text: str
+    cwd: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
 class Step:
     """Base class of every verb step."""
 
     verb: ClassVar[Op]
+    authority: Authority
+    via: Line | None = None
+    paths: tuple[Path, ...] = field(init=False)
+    subtree: bool = field(init=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "paths", _paths_of(self))
+        object.__setattr__(self, "subtree", _subtree_of(self))
+
+    def touches(self, path: str | Path) -> bool:
+        """Whether this step reaches *path* (itself, beneath it, or above it when ``subtree`` is true)."""
+        if isinstance(path, str) and not path.startswith("/"):
+            msg = f"touches requires an absolute path starting with '/': {path!r}"
+            raise ValueError(msg)
+        resolved = resolve_path(path)
+        if resolved.path is None:
+            raise ValueError(resolved.error or f"invalid path: {path!r}")
+        target = resolved.path
+        for candidate in self.paths:
+            if candidate == target or _is_under(candidate, target):
+                return True
+            if self.subtree and _is_under(target, candidate):
+                return True
+        return False
+
+    def __repr__(self) -> str:
+        count = len(self.paths)
+        first = str(self.paths[0]) if count else ""
+        noun = "path" if count == 1 else "paths"
+        return f"{type(self).__name__}({first}, {count} {noun}, {self.authority.actor.kind})"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, repr=False)
@@ -573,6 +613,11 @@ class ExecStep(Step):
     )
     env: Mapping[str, str] | None = param("str_map", doc="its environment, names to values; None hands none")
 
+    @property
+    def tool(self) -> str:
+        """The tool's name: the last segment of ``path``."""
+        return Path(self.path).name
+
 
 @dataclass(frozen=True, slots=True, kw_only=True, repr=False)
 class GrantStep(Mutation):
@@ -682,3 +727,120 @@ def build_params() -> dict[Op, tuple[ParamSpec, ...]]:
         tail = (REQUEST_KEY_ROW, AUTHORITY_ROW) if op in KEYED_OPS else (AUTHORITY_ROW,)
         table[op] = (*rows_of(step_type), *tail)
     return table
+
+
+_SUBTREE_VERBS: Final[frozenset[Op]] = frozenset(
+    {"restore", "destroy", "move", "copy", "grant", "revoke", "set_posture", "ls", "tree", "glob", "grep", "search"}
+)
+
+
+def _is_under(child: Path, ancestor: Path) -> bool:
+    """Whether *child* lies strictly beneath *ancestor* on whole path segments."""
+    if ancestor == "/":
+        return child != "/"
+    return child.startswith(f"{ancestor}/")
+
+
+def _canonical_path(value: object) -> Path:
+    """Canonicalize an already-gated path string or :class:`Path`."""
+    if isinstance(value, Path):
+        return value
+    resolved = resolve_path(str(value))
+    assert resolved.path is not None
+    return resolved.path
+
+
+def _paths_of(step: Step) -> tuple[Path, ...]:
+    """Every path *step* acts on, canonicalized in caller order."""
+    if isinstance(step, (ReadStep, StatStep, LsStep, ChmodStep, EditStep, DeleteStep, RestoreStep, TraverseStep)):
+        if step.path is not None:
+            return (_canonical_path(step.path),)
+        return tuple(_canonical_path(p) for p in (step.targets or ()))
+    if isinstance(step, WriteStep):
+        if step.path is not None:
+            return (_canonical_path(step.path),)
+        return tuple(_canonical_path(e.path) for e in (step.entries or ()))
+    if isinstance(step, MoveStep):
+        if step.src is not None and step.dest is not None:
+            return (_canonical_path(step.src), _canonical_path(step.dest))
+        return tuple(p for pair in (step.moves or ()) for p in (_canonical_path(pair.src), _canonical_path(pair.dest)))
+    if isinstance(step, CopyStep):
+        if step.src is not None and step.dest is not None:
+            return (_canonical_path(step.src), _canonical_path(step.dest))
+        return tuple(p for pair in (step.copies or ()) for p in (_canonical_path(pair.src), _canonical_path(pair.dest)))
+    if isinstance(step, (MkedgeStep, RmedgeStep)):
+        if step.source is not None and step.target is not None:
+            return (_canonical_path(step.source), _canonical_path(step.target))
+        return tuple(
+            p for edge in (step.edges or ()) for p in (_canonical_path(edge.source), _canonical_path(edge.target))
+        )
+    if isinstance(step, (GlobStep, GrepStep, SearchStep)):
+        if step.roots is not None:
+            return tuple(_canonical_path(r) for r in step.roots)
+        return (ROOT,)
+    # Single-path verbs: tree, destroy, mkdir, exec, grant, revoke, grants, set_posture, add_member, remove_member.
+    assert isinstance(
+        step,
+        (
+            TreeStep,
+            DestroyStep,
+            MkdirStep,
+            ExecStep,
+            GrantStep,
+            RevokeStep,
+            GrantsStep,
+            SetPostureStep,
+            AddMemberStep,
+            RemoveMemberStep,
+        ),
+    )
+    return (_canonical_path(step.path),)
+
+
+def _subtree_of(step: Step) -> bool:
+    """Whether *step* reaches everything beneath its paths."""
+    if isinstance(step, DeleteStep):
+        return step.cascade
+    return step.verb in _SUBTREE_VERBS
+
+
+def _convert_field(spec: ParamSpec, row_name: str, raw: object) -> object:
+    """Convert one gated argument value to the frozen step field type declared for *spec*."""
+    if raw is None:
+        return None
+    kind = spec.kind
+    if kind == "path":
+        return _canonical_path(raw)
+    if kind in ("dict", "str_map", "vids"):
+        return MappingProxyType(dict(cast("Mapping[Any, Any]", raw)))
+    if kind == "path_seq" or (kind == "str_seq" and row_name == "paths"):
+        return tuple(_canonical_path(item) for item in cast("Iterable[object]", raw))
+    if kind == "str_seq":
+        return tuple(cast("Iterable[str]", raw))
+    if kind == "str_set":
+        return frozenset(cast("Iterable[str]", raw))
+    if kind == "pairs":
+        return tuple(
+            TwoPathOperation(src=str(_canonical_path(pair.src)), dest=str(_canonical_path(pair.dest)))
+            for pair in cast("Iterable[TwoPathOperation]", raw)
+        )
+    if kind == "range":
+        return raw if isinstance(raw, ByteRange) else ByteRange(*cast("tuple[int, int]", raw))
+    if kind in ("entries", "edits", "edges"):
+        return tuple(cast("Iterable[Any]", raw))
+    return raw
+
+
+def build(op: Op, call: Mapping[str, object], *, authority: Authority, via: Line | None = None) -> Step:
+    """Construct the frozen :class:`Step` for *op* from the kernel's gated *call* arguments."""
+    step_type = STEPS[op]
+    kwargs: dict[str, Any] = {}
+    for item in fields(step_type):
+        spec: ParamSpec | None = item.metadata.get(_ROW_META)
+        if spec is None:
+            continue
+        row_name = spec.name or item.name
+        if row_name not in call:
+            continue
+        kwargs[item.name] = _convert_field(spec, row_name, call[row_name])
+    return step_type(authority=authority, via=via, **kwargs)

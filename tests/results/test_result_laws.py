@@ -20,7 +20,7 @@ from pydantic import ValidationError
 
 from vfs.exceptions import VFSError, exception_for_kind
 from vfs.models import Change, EntryRow, GrepHit, SearchHit
-from vfs.paths import MAX_PATH_LENGTH
+from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.results import (
     KIND_CONTRACTS,
     ErrorKind,
@@ -201,6 +201,20 @@ class TestKindContracts:
         assert (contract.phrase, contract.retry_class) == ("Outcome unknown", RetryClass.refresh)
         assert kind_family("vfs.unavailable.in_doubt.x") is ErrorKind.in_doubt
         assert exception_for_kind(ErrorKind.in_doubt) is VFSError
+
+    def test_policy_denied_round_trips_and_degrades_under_permission_denied(self) -> None:
+        assert ErrorKind.policy_denied == "vfs.permission_denied.policy"
+        contract = KIND_CONTRACTS[ErrorKind.policy_denied]
+        assert contract.retry_class is RetryClass.never
+        error = classified(
+            ErrorKind.policy_denied,
+            Path("/contracts/acme.md"),
+            detail="Contracts are frozen until Friday. (policy contracts_are_frozen)",
+            data={"policy": "contracts_are_frozen"},
+        )
+        answer = refused("edit", error)
+        assert Rows[Change].from_payload(answer.to_payload()) == answer
+        assert exception_for_kind(ErrorKind.policy_denied).__name__ == "WriteConflictError"
 
     def test_the_in_doubt_hint_tells_every_caller_to_read_first_and_names_no_argument(self) -> None:
         """Guards a hint that tells a caller to resend with its key, which no keyless caller may do safely."""

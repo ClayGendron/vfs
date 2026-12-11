@@ -1,8 +1,8 @@
 # Policies and Steps
 
-A [policy](../glossary.md#policy) is a function you write that VFS shows each [step](../glossary.md#step) before the step runs. The policy allows the step, denies it, or asks for a person. This page lists every name, argument, value and refusal of that design. [Interrupt a Job and Ask a Person](../../how-to/interrupt-a-job-and-ask-a-person.md) shows it in use.
+A [policy](../glossary.md#policy) is a function you write that VFS shows each [step](../glossary.md#step) before the step runs. The policy allows the step, denies it, or (when asking ships) asks its caller. This page lists the full design, including what is still planned. [Interrupt a Job and Ask a Person](../../how-to/interrupt-a-job-and-ask-a-person.md) shows it in use.
 
-> **This page describes an API that is designed and not yet built.** It is written so the API can be agreed before the code is written. The names on this page may still change.
+> **Partially built.** `@policy`, `Policy`, `Decision`, `Step`, `Mutation`, `Line`, all 26 verb step classes, and `policies=` / `add_policy` / `remove_policy` / `policies()` on the file system are built — see [Policies](../python-api/policies.md) and [Steps](../python-api/steps.md). Asking (`interrupt`, `require_approval`, `policies.review`), `step.parameters()`, `step.to_payload()`, `RewindStep`, and per-session policies remain planned.
 
 Every name is imported from `vfs`.
 
@@ -12,7 +12,7 @@ Every name is imported from `vfs`.
 from vfs import Decision, DeleteStep, MoveStep, Mutation, policy
 
 @policy
-async def contracts_need_a_person(
+async def contracts_need_approval(
     step: Mutation,
 ) -> Decision: ...
 
@@ -38,12 +38,12 @@ Decision.allow()
 Decision.deny(reason)
 ```
 
-There is no third value. A policy that needs a person awaits `interrupt` or `require_approval`, which [Jobs and Interrupts](jobs-and-interrupts.md) describes, and returns a decision once it has the answer. A `Decision` has `allowed` and `reason`. The reason of a denial is a string that is not blank, and it is carried whole into the refusal.
+There is no third value. A policy that needs an answer awaits `interrupt` or `require_approval`, which [Jobs and Interrupts](jobs-and-interrupts.md) describes, and returns a decision once its caller answers. A `Decision` has `allowed` and `reason`. The reason of a denial is a string that is not blank, and it is carried whole into the refusal.
 
 ## Give a File System Its Policies
 
 ```python
-VirtualFileSystem(..., policies=[contracts_need_a_person])
+VirtualFileSystem(..., policies=[contracts_need_approval])
 
 fs.add_policy(a_policy)
 fs.remove_policy(a_policy)
@@ -56,7 +56,7 @@ Policies are kept and asked in the order they were added. A change to the list i
 
 A session's policies are asked after the file system's. A session can add a policy and can never remove one, so it can ask for more review and never for less.
 
-One ready-made policy ships.
+One ready-made policy ships with asking.
 
 ```python
 from vfs import policies
@@ -64,7 +64,7 @@ from vfs import policies
 policies.review(paths=["/contracts", "/finance"])
 ```
 
-It asks for a person's approval before any change under one of its paths, and before any run of a tool. It is never asked about a read.
+It asks its caller for approval before any change under one of its paths, and before any run of a tool. It is never asked about a read.
 
 ## Step
 
@@ -78,10 +78,10 @@ VFS builds a step and hands it to a policy. A step is frozen, so a policy reads 
 | `step.authority` | `Authority` | The caller |
 | `step.via` | `Line` or `None` | The shell line that made the step, with its `text` and `cwd`, or `None` for a direct call |
 | `step.touches(path)` | `bool` | True when a path the step names is `path` or beneath it, or when the step acts on everything beneath one of its paths and `path` is beneath that |
-| `step.parameters()` | Mapping | The verb's arguments, so the same call can be made again |
-| `step.to_payload()` | `dict` | The step as JSON-native data |
+| `step.parameters()` | Mapping | The verb's arguments, so the same call can be made again (planned) |
+| `step.to_payload()` | `dict` | The step as JSON-native data (planned) |
 
-Each step class adds the arguments of its own verb. An `EditStep` has `path`, `old`, `new` and `edits`. A `WriteStep` has `path`, `content`, `entries`, `if_vid` and the rest. For `GlobStep`, `GrepStep` and `SearchStep`, the folders the search is scoped to are `step.roots`.
+Each step class adds the arguments of its own verb. An `EditStep` has `path`, `old`, `new`, `edits` and `targets`. A `WriteStep` has `path`, `content`, `entries`, `if_vid` and the rest. For the eight batched path verbs (`read`, `stat`, `ls`, `chmod`, `edit`, `delete`, `restore`, `traverse`), the batch paths live in `step.targets`; for `GlobStep`, `GrepStep` and `SearchStep`, the folders the search is scoped to are `step.roots`.
 
 ### The Step Classes
 
@@ -104,7 +104,7 @@ A policy is asked once for each call of a verb, after VFS has checked the call's
 - **For a read, nothing is proven first.** A read is filtered by the caller's rights when it is answered.
 - **No policy is asked about a step of the system authority.**
 - **Each verb a shell line makes is a step,** with `via` set to the line. That includes the checks the shell makes on its way. The line `cat /a; echo x > /b; rm /c` makes four `stat` steps beside one read, one write and one delete. The line itself is not a step.
-- **A policy is asked again when its job is resumed.** So what it asks a person, and whether it asks, must depend only on the step and on the answers it has been given.
+- **A policy is asked again when its job is resumed.** So what it asks its caller, and whether it asks, must depend only on the step and on the answers it has been given.
 - **A policy may call its own file system only as the system authority.**
 
 ## Refusals
@@ -127,7 +127,7 @@ An agent reads this line for a denial.
 ERROR /contracts/acme.md: Refused by a policy: Contracts are frozen until Friday. (policy contracts_are_frozen) — A rule of this file system refused this step, so nothing was changed. Do not retry it or make the change another way. (retry: never)
 ```
 
-A "no" from a person, given through `require_approval`, is not this kind. It is `vfs.interrupt.denied`.
+A "no" returned from the caller through `require_approval` is not this kind. It is `vfs.interrupt.denied`.
 
 ## Limits
 

@@ -12,6 +12,19 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 - [`AsyncSession`](sessions.md#vfs.AsyncSession): one caller and one file system, with calls you `await`.
 - [`Session`](sessions.md#vfs.Session): the same, with plain calls.
 
+## Steps
+
+- [`Step`](steps.md#vfs.Step): base class of every typed verb step shown to a policy.
+- [`Mutation`](steps.md#vfs.Mutation): base class of the 16 write-gated verb steps (`WRITE_GATED_OPS`, including `ChmodStep`).
+- [`Line`](steps.md#vfs.Line): the shell line (`text` and `cwd`) that invoked a step.
+- [`ReadStep`](steps.md#vfs.ReadStep), [`WriteStep`](steps.md#vfs.WriteStep), [`EditStep`](steps.md#vfs.EditStep), [`DeleteStep`](steps.md#vfs.DeleteStep), [`RestoreStep`](steps.md#vfs.RestoreStep), [`DestroyStep`](steps.md#vfs.DestroyStep), [`StatStep`](steps.md#vfs.StatStep), [`MkdirStep`](steps.md#vfs.MkdirStep), [`MkedgeStep`](steps.md#vfs.MkedgeStep), [`RmedgeStep`](steps.md#vfs.RmedgeStep), [`MoveStep`](steps.md#vfs.MoveStep), [`CopyStep`](steps.md#vfs.CopyStep), [`ChmodStep`](steps.md#vfs.ChmodStep), [`LsStep`](steps.md#vfs.LsStep), [`TreeStep`](steps.md#vfs.TreeStep), [`GlobStep`](steps.md#vfs.GlobStep), [`GrepStep`](steps.md#vfs.GrepStep), [`SearchStep`](steps.md#vfs.SearchStep), [`TraverseStep`](steps.md#vfs.TraverseStep), [`ExecStep`](steps.md#vfs.ExecStep), [`GrantStep`](steps.md#vfs.GrantStep), [`RevokeStep`](steps.md#vfs.RevokeStep), [`GrantsStep`](steps.md#vfs.GrantsStep), [`SetPostureStep`](steps.md#vfs.SetPostureStep), [`AddMemberStep`](steps.md#vfs.AddMemberStep), [`RemoveMemberStep`](steps.md#vfs.RemoveMemberStep): the 26 frozen verb step classes.
+
+## Policies
+
+- [`policy`](policies.md#vfs.policy): decorator that marks an `async` function as a policy.
+- [`Policy`](policies.md#vfs.Policy): a validated host policy registered on a file system.
+- [`Decision`](policies.md#vfs.Decision): what a policy returns — `Decision.allow()` or `Decision.deny(reason)`.
+
 ## Entries and Paths
 
 - [`Entry`](entry.md#vfs.Entry): the full record of one file or directory.

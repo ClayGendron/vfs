@@ -41,12 +41,12 @@
   },
   {
     "term": "Interrupt",
-    "summary": "A question a stopped job needs a person to answer, with a message, the form of the answer, and a preview of the change.",
+    "summary": "A question a stopped job asks its caller to answer, with a message, the form of the answer, and a preview of the change.",
     "types": []
   },
   {
     "term": "Job",
-    "summary": "One piece of work a caller asks of VFS, saved only when it stops to ask a person and carried on with the answer.",
+    "summary": "One piece of work a caller asks of VFS, saved only when it stops to ask its caller and carried on with the answer.",
     "types": []
   },
   {
@@ -66,8 +66,8 @@
   },
   {
     "term": "Policy",
-    "summary": "A rule the application writes as a function, which sees each step before it runs and allows it, denies it, or asks a person.",
-    "types": []
+    "summary": "A host async function that sees each matching step before it runs and allows it, denies it, or asks its caller.",
+    "types": ["Policy", "Decision"]
   },
   {
     "term": "Row",
@@ -86,8 +86,8 @@
   },
   {
     "term": "Step",
-    "summary": "One action VFS is about to take, described before it happens so a policy can decide whether it may run.",
-    "types": []
+    "summary": "One action VFS is about to take, frozen after gating so a policy can decide whether it may run.",
+    "types": ["Step", "Mutation", "Line"]
   },
   {
     "term": "Storage",
