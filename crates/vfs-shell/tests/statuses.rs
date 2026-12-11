@@ -12,6 +12,7 @@
 #![allow(clippy::arithmetic_side_effects)]
 
 use shell::host::{MemoryHost, Outcome};
+use shell::machine::{Machine, Request, RequestKey, Status, Stream, TerminalSpan};
 
 fn run(source: &str) -> Outcome {
     let mut host = MemoryHost::new();
@@ -113,166 +114,104 @@ fn each_entry_is_the_pipestatus_bash_reads_after_it() {
     }
 }
 
-#[test]
-fn only_a_completed_terminal_cat_marks_its_open() {
-    use shell::machine::{Machine, Request, RequestKey, Status, Stream, TerminalSpan};
+const PIXEL: &[u8] = b"\x89PNG\r\n\x1a\n12345678";
 
-    struct RunTrace {
-        stdout: Vec<u8>,
-        reads: Vec<(String, RequestKey, bool)>,
-        terminal: Option<TerminalSpan>,
-        status: Status,
-    }
+/// One `Request::Read` the machine sent: the open it names, and whether it asked to be terminal.
+#[derive(Debug)]
+struct Read {
+    open: RequestKey,
+    terminal: bool,
+}
 
-    fn drive(source: &str) -> RunTrace {
-        let mut host = MemoryHost::new();
-        host.add_dir("/work");
-        host.add_file("/work/pixel.png", b"\x89PNG\r\n\x1a\n12345678");
-        host.add_file("/work/other.txt", b"other\n");
-        host.add_file("/work/empty.bin", b"");
-        let mut config = host.config();
-        config.cwd = "/work".to_owned();
-        let mut machine = Machine::new(source, config).unwrap();
-        let mut replies = Vec::new();
-        let mut stdout = Vec::new();
-        let mut reads = Vec::new();
-        let final_terminal;
-        let final_status;
-        loop {
-            let step = machine.step(std::mem::take(&mut replies));
-            for (stream, bytes) in step.output {
-                if stream == Stream::Stdout {
-                    stdout.extend_from_slice(&bytes);
-                }
-            }
-            for (key, req) in step.requests {
-                if let Request::Read {
-                    ref path,
-                    ref open,
-                    terminal,
-                    ..
-                } = req
-                {
-                    reads.push((path.clone(), open.clone(), terminal));
-                }
-                let reply = host.answer_keyed(&key, &req);
-                replies.push((key, reply));
-            }
-            match step.status {
-                Status::Running => {
-                    assert_eq!(step.terminal, None, "{source}: running step had terminal");
-                }
-                other => {
-                    final_terminal = step.terminal;
-                    final_status = other;
-                    break;
-                }
+struct RunTrace {
+    stdout: Vec<u8>,
+    reads: Vec<Read>,
+    terminal: Option<TerminalSpan>,
+    status: Status,
+}
+
+fn drive(source: &str) -> RunTrace {
+    let mut host = MemoryHost::new();
+    host.add_dir("/work");
+    host.add_file("/work/pixel.png", PIXEL);
+    host.add_file("/work/other.txt", b"other\n");
+    host.add_file("/work/empty.bin", b"");
+    let mut config = host.config();
+    config.cwd = "/work".to_owned();
+    let mut machine = Machine::new(source, config).unwrap();
+    let mut replies = Vec::new();
+    let mut stdout = Vec::new();
+    let mut reads = Vec::new();
+    loop {
+        let step = machine.step(std::mem::take(&mut replies));
+        for (stream, bytes) in step.output {
+            if stream == Stream::Stdout {
+                stdout.extend_from_slice(&bytes);
             }
         }
-        RunTrace {
+        for (key, req) in step.requests {
+            if let Request::Read {
+                ref open, terminal, ..
+            } = req
+            {
+                reads.push(Read {
+                    open: open.clone(),
+                    terminal,
+                });
+            }
+            let reply = host.answer_keyed(&key, &req);
+            replies.push((key, reply));
+        }
+        if step.status == Status::Running {
+            assert_eq!(step.terminal, None, "{source}: running step had terminal");
+            continue;
+        }
+        return RunTrace {
             stdout,
             reads,
-            terminal: final_terminal,
-            status: final_status,
-        }
+            terminal: step.terminal,
+            status: step.status,
+        };
     }
+}
 
-    // 1. Eligible terminal plain `cat` cases.
-    let img = b"\x89PNG\r\n\x1a\n12345678";
-    let plain = drive("cat pixel.png");
-    assert_eq!(plain.status, Status::Done(0));
-    assert_eq!(plain.stdout, img);
-    assert_eq!(plain.reads.len(), 1);
-    assert!(plain.reads[0].2);
-    assert_eq!(
-        plain.terminal,
-        Some(TerminalSpan {
-            open: plain.reads[0].1.clone(),
-            start: 0,
-            end: img.len() as u64,
-        })
-    );
+/// `source` prints `prefix` then `body` whole, and marks the one terminal read's open over `body`'s span.
+fn assert_captured(source: &str, prefix: &[u8], body: &[u8]) {
+    let trace = drive(source);
+    assert_eq!(trace.status, Status::Done(0), "{source}");
+    assert_eq!(trace.stdout, [prefix, body].concat(), "{source}");
+    assert_eq!(trace.reads.len(), 1, "{source}: {:?}", trace.reads);
+    let read = &trace.reads[0];
+    assert!(read.terminal, "{source}: {read:?}");
+    let start = prefix.len() as u64;
+    let span = TerminalSpan {
+        open: read.open.clone(),
+        start,
+        end: start + body.len() as u64,
+    };
+    assert_eq!(trace.terminal, Some(span), "{source}");
+}
 
-    let with_dashdash = drive("f=pixel.png; cat -- \"$f\"");
-    assert_eq!(with_dashdash.status, Status::Done(0));
-    assert!(with_dashdash.reads[0].2);
-    assert_eq!(
-        with_dashdash.terminal,
-        Some(TerminalSpan {
-            open: with_dashdash.reads[0].1.clone(),
-            start: 0,
-            end: img.len() as u64,
-        })
-    );
+#[test]
+fn a_completed_terminal_plain_cat_marks_its_open() {
+    for (source, prefix, body) in [
+        ("cat pixel.png", &b""[..], PIXEL),
+        ("f=pixel.png; cat -- \"$f\"", b"", PIXEL),
+        ("cat *.png", b"", PIXEL),
+        ("echo hi; cat pixel.png", b"hi\n", PIXEL),
+        ("echo hi | cat pixel.png", b"", PIXEL),
+        ("cat pixel.png || echo skip", b"", PIXEL),
+        ("cat empty.bin", b"", b""),
+    ] {
+        assert_captured(source, prefix, body);
+    }
+}
 
-    let globbed = drive("cat *.png");
-    assert_eq!(globbed.status, Status::Done(0));
-    assert!(globbed.reads[0].2);
-    assert_eq!(
-        globbed.terminal,
-        Some(TerminalSpan {
-            open: globbed.reads[0].1.clone(),
-            start: 0,
-            end: img.len() as u64,
-        })
-    );
-
-    let prefixed = drive("echo hi; cat pixel.png");
-    assert_eq!(prefixed.status, Status::Done(0));
-    assert_eq!(&prefixed.stdout[..3], b"hi\n");
-    assert_eq!(&prefixed.stdout[3..], img);
-    assert!(prefixed.reads[0].2);
-    assert_eq!(
-        prefixed.terminal,
-        Some(TerminalSpan {
-            open: prefixed.reads[0].1.clone(),
-            start: 3,
-            end: 3 + img.len() as u64,
-        })
-    );
-
-    let upstream_pipe = drive("echo hi | cat pixel.png");
-    assert_eq!(upstream_pipe.status, Status::Done(0));
-    assert_eq!(upstream_pipe.stdout, img);
-    assert!(upstream_pipe.reads[0].2);
-    assert_eq!(
-        upstream_pipe.terminal,
-        Some(TerminalSpan {
-            open: upstream_pipe.reads[0].1.clone(),
-            start: 0,
-            end: img.len() as u64,
-        })
-    );
-
-    let skipped_or = drive("cat pixel.png || echo skip");
-    assert_eq!(skipped_or.status, Status::Done(0));
-    assert_eq!(skipped_or.stdout, img);
-    assert!(skipped_or.reads[0].2);
-    assert_eq!(
-        skipped_or.terminal,
-        Some(TerminalSpan {
-            open: skipped_or.reads[0].1.clone(),
-            start: 0,
-            end: img.len() as u64,
-        })
-    );
-
-    let empty = drive("cat empty.bin");
-    assert_eq!(empty.status, Status::Done(0));
-    assert!(empty.stdout.is_empty());
-    assert!(empty.reads[0].2);
-    assert_eq!(
-        empty.terminal,
-        Some(TerminalSpan {
-            open: empty.reads[0].1.clone(),
-            start: 0,
-            end: 0,
-        })
-    );
-
-    // 2. Disqualified: a later pipeline, downstream pipe, stdin, flags, several operands, stdout
-    //    redirect (>&1 too), substitution, compound stage, shadowing function, background job.
-    for (line, expect_terminal_read) in [
+/// A later pipeline, downstream pipe, stdin, flag, second operand, stdout redirect, substitution, compound
+/// stage, shadowing function, device or background job marks no open; `reads_as_terminal` is the read's flag.
+#[test]
+fn a_cat_that_is_not_the_completed_terminal_marks_no_open() {
+    for (source, reads_as_terminal) in [
         ("cat pixel.png; echo after", true),
         ("cat pixel.png; true", true),
         ("cat pixel.png | wc -c", false),
@@ -288,12 +227,12 @@ fn only_a_completed_terminal_cat_marks_its_open() {
         ("cat /dev/null", false),
         ("(cat other.txt) & cat pixel.png", true),
     ] {
-        let trace = drive(line);
-        assert_eq!(trace.terminal, None, "expected None terminal for: {line}");
-        if !expect_terminal_read {
+        let trace = drive(source);
+        assert_eq!(trace.terminal, None, "{source}");
+        if !reads_as_terminal {
             assert!(
-                trace.reads.iter().all(|(_, _, term)| !term),
-                "expected no Request::Read.terminal=true for: {line}, got {:?}",
+                trace.reads.iter().all(|read| !read.terminal),
+                "{source}: {:?}",
                 trace.reads
             );
         }
