@@ -110,13 +110,14 @@ ANSWERS: Final[dict[str, type[Outcome]]] = {
     "refresh": Maintenance,
     "install_extensions": Outcome,
     "holds": Outcome,
+    "admits": Outcome,
 }
 """The type each verb answers with: every routed op, the fronts, and the methods that are no routed verb.
 
 Listed, never derived. A payload or a stored answer of a verb is read by
 ``ANSWERS[op].from_payload``, since the type names the row: read as an
-unparametrized ``Rows``, a row comes back holding its path alone. The two
-methods that say only whether they failed answer the bare ``Outcome``."""
+unparametrized ``Rows``, a row comes back holding its path alone. The
+unrouted methods that say only whether they failed answer the bare ``Outcome``."""
 
 # ---------------------------------------------------------------------------
 # A verb's refusal
@@ -165,7 +166,7 @@ def refused(op: Literal["rebuild", "refresh"], *errors: ResultError) -> Maintena
 
 
 @overload
-def refused(op: Literal["install_extensions", "holds"], *errors: ResultError) -> Outcome: ...
+def refused(op: Literal["install_extensions", "holds", "admits"], *errors: ResultError) -> Outcome: ...
 
 
 @overload

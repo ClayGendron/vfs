@@ -40,7 +40,7 @@ from tests.support.commit_worlds import (
 from tests.support.database_helpers import _url, _waits_out_every_lock
 from tests.support.plan_store import PATH_KEYS
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
-from tests.support.statements import is_statistics_statement, sqlite_steps
+from tests.support.statements import is_statistics_statement, recorded, sqlite_steps
 from vfs.authority import Authority, Principal
 from vfs.models import Edge, Entry
 from vfs.models.rows import LIVE_PATH_INDEX
@@ -49,7 +49,7 @@ from vfs.paths import Path
 from vfs.results import ErrorKind
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
-from vfs.storage.backends.database import backend as backend_module
+from vfs.storage.backends.database import judgements as judgements_module
 from vfs.storage.backends.database import rights as rights_module
 from vfs.storage.backends.database import writes as writes_module
 from vfs.storage.backends.database.authorized import left_nothing_live
@@ -562,7 +562,7 @@ class TestCost:
         """
         storage = await _gate_world(size)
         statements = _statements(storage)
-        counts = _while(monkeypatch, backend_module, "admit_destinations", statements)
+        counts = _while(monkeypatch, judgements_module, "admit_destinations", statements)
 
         async def calls(who: Authority) -> list[Rows[Change]]:
             pair = [ResolvedPair(src=Path("/src"), dest=Path("/dst/c"))]
@@ -849,3 +849,17 @@ class TestClosedWindows:
         if second is not storage:
             await second.close()
         await storage.close()
+
+
+async def test_admits_for_a_write_issues_four_reads(tmp_path) -> None:
+    """A cached named caller's one-file write proof issues 4 SELECTs and zero writes on SQLite."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    await grant_world(storage)
+    # Warm bob's rights cache before measuring the steady-state proof.
+    assert (await storage.stat(path=Path("/g/d/f.txt"), authority=BOB)).success is True
+    await storage._host.settle_statistics()
+    statements = recorded(storage)
+    answer = await storage.admits("write", entries=[Entry(path=Path("/g/new.txt"), content="n")], authority=BOB)
+    assert answer.success is True, answer.errors
+    assert statements.verbs() == ["SELECT"] * 4
+    await storage.close()

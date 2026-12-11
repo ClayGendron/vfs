@@ -223,6 +223,10 @@ class RecorderStorage:
     async def holds(self, *, authority: Authority | None = None, **kwargs: Any) -> Outcome:
         return self._answer("holds", kwargs, authority)
 
+    async def admits(self, op: Op, *, authority: Authority | None = None, **kwargs: Any) -> Outcome:
+        self._answer("admits", {"op": op, **kwargs}, authority)
+        return Outcome(ops=(op,))
+
     async def add_member(self, *, authority: Authority | None = None, **kwargs: Any) -> Grants:
         return self._answer("add_member", kwargs, authority)
 

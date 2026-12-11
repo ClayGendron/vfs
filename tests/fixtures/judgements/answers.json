@@ -1,0 +1,2195 @@
+{
+  "add_member_anon_closed": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied: add_member is reserved to the system actor",
+          "path": null,
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": []
+  },
+  "add_member_anon_open": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied: add_member is reserved to the system actor",
+          "path": null,
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": []
+  },
+  "add_member_named_denied": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied: add_member is reserved to the system actor",
+          "path": null,
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": []
+  },
+  "add_member_system_ok": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "UPDATE",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "UPDATE",
+      "INSERT"
+    ]
+  },
+  "chmod_anon_closed": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.unauthenticated",
+          "message": "Unauthenticated",
+          "path": "/work/a.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "chmod_anon_open": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "UPDATE",
+      "SELECT"
+    ]
+  },
+  "chmod_named_admitted": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "UPDATE",
+      "SELECT"
+    ]
+  },
+  "chmod_named_denied": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied",
+          "path": "/work/a.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "copy_anon_closed": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.unauthenticated",
+          "message": "Unauthenticated",
+          "path": "/work/a.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        },
+        {
+          "data_keys": [],
+          "kind": "vfs.unauthenticated",
+          "message": "Unauthenticated",
+          "path": "/work/a3.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "copy_anon_open": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "INSERT",
+      "INSERT",
+      "INSERT",
+      "SELECT",
+      "INSERT",
+      "UPDATE",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "copy_named_admitted": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "INSERT",
+      "INSERT",
+      "INSERT",
+      "SELECT",
+      "INSERT",
+      "UPDATE",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "copy_named_denied": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied",
+          "path": "/work/a3.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "delete_anon_closed": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.unauthenticated",
+          "message": "Unauthenticated",
+          "path": "/work/a.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "delete_anon_open": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "UPDATE",
+      "UPDATE",
+      "SELECT"
+    ]
+  },
+  "delete_named_admitted": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "UPDATE",
+      "UPDATE",
+      "SELECT"
+    ]
+  },
+  "delete_named_denied": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied",
+          "path": "/work/a.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "destroy_anon_closed": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.unauthenticated",
+          "message": "Unauthenticated",
+          "path": "/work/gone.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "destroy_anon_open": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "WITH",
+      "SELECT",
+      "SELECT",
+      "DELETE",
+      "DELETE",
+      "DELETE",
+      "DELETE",
+      "DELETE",
+      "DELETE",
+      "DELETE",
+      "DELETE",
+      "DELETE",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "destroy_bad_address": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.invalid",
+          "message": "Invalid: destroy acts on the trash: delete the entry, then destroy `/.vfs/trash/<path>`",
+          "path": "/work/a.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": []
+  },
+  "destroy_head_closed_posture": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied",
+          "path": "/.vfs/trash",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "destroy_head_expired_below_open": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied",
+          "path": "/.vfs/trash",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "destroy_head_open_ok": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "DELETE",
+      "DELETE",
+      "DELETE",
+      "DELETE",
+      "DELETE",
+      "DELETE",
+      "DELETE",
+      "DELETE",
+      "DELETE",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "DELETE",
+      "DELETE"
+    ]
+  },
+  "destroy_hidden": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.not_found",
+          "message": "Not found",
+          "path": "/.vfs/trash/priv/gone.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "WITH"
+    ]
+  },
+  "destroy_missing": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.not_found",
+          "message": "Not found",
+          "path": "/.vfs/trash/priv/never.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "WITH"
+    ]
+  },
+  "destroy_named_admitted": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied",
+          "path": "/.vfs/trash/work/gone.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "WITH",
+      "SELECT"
+    ]
+  },
+  "destroy_named_denied": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied",
+          "path": "/.vfs/trash/work/gone.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "WITH",
+      "SELECT"
+    ]
+  },
+  "edit_anon_closed": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.unauthenticated",
+          "message": "Unauthenticated",
+          "path": "/work/a.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "edit_anon_open": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "UPDATE",
+      "SELECT",
+      "INSERT",
+      "INSERT",
+      "DELETE",
+      "DELETE",
+      "INSERT",
+      "SELECT"
+    ]
+  },
+  "edit_named_admitted": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "UPDATE",
+      "SELECT",
+      "INSERT",
+      "INSERT",
+      "DELETE",
+      "DELETE",
+      "INSERT",
+      "SELECT"
+    ]
+  },
+  "edit_named_denied": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied",
+          "path": "/work/a.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "grant_anon_closed": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.unauthenticated",
+          "message": "Unauthenticated",
+          "path": "/work",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "UPDATE",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "grant_anon_open": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "UPDATE",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "UPDATE",
+      "INSERT",
+      "UPDATE",
+      "INSERT"
+    ]
+  },
+  "grant_named_admitted": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "UPDATE",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "UPDATE",
+      "INSERT",
+      "UPDATE",
+      "INSERT"
+    ]
+  },
+  "grant_named_denied": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied",
+          "path": "/work",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "UPDATE",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "grant_unlawful_everyone": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.invalid",
+          "message": "Invalid: grant: '*' is not a grantable principal id",
+          "path": null,
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "UPDATE",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "mkdir_anon_closed": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.unauthenticated",
+          "message": "Unauthenticated",
+          "path": "/work/sub",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "mkdir_anon_open": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "INSERT",
+      "INSERT",
+      "INSERT",
+      "UPDATE",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "mkdir_named_admitted": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "INSERT",
+      "INSERT",
+      "INSERT",
+      "UPDATE",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "mkdir_named_denied": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied",
+          "path": "/work/sub",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "mkedge_anon_closed": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.unauthenticated",
+          "message": "Unauthenticated",
+          "path": "/work/a.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        },
+        {
+          "data_keys": [],
+          "kind": "vfs.unauthenticated",
+          "message": "Unauthenticated",
+          "path": "/work/b.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "mkedge_anon_open": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "INSERT",
+      "SELECT"
+    ]
+  },
+  "mkedge_named_admitted": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "INSERT",
+      "SELECT"
+    ]
+  },
+  "mkedge_named_denied": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied",
+          "path": "/work/a.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "move_anon_closed": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.unauthenticated",
+          "message": "Unauthenticated",
+          "path": "/work/a.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        },
+        {
+          "data_keys": [],
+          "kind": "vfs.unauthenticated",
+          "message": "Unauthenticated",
+          "path": "/work/a2.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "move_anon_open": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "UPDATE",
+      "UPDATE",
+      "SELECT",
+      "UPDATE",
+      "UPDATE",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "move_named_admitted": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "UPDATE",
+      "UPDATE",
+      "SELECT",
+      "UPDATE",
+      "UPDATE",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "move_named_denied": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied",
+          "path": "/work/a.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        },
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied",
+          "path": "/work/a2.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "remove_member_anon_closed": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied: remove_member is reserved to the system actor",
+          "path": null,
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": []
+  },
+  "remove_member_anon_open": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied: remove_member is reserved to the system actor",
+          "path": null,
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": []
+  },
+  "remove_member_named_denied": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied: remove_member is reserved to the system actor",
+          "path": null,
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": []
+  },
+  "remove_member_system_ok": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [
+            "group_id",
+            "principal_id"
+          ],
+          "kind": "vfs.not_found",
+          "message": "Not found: alice is not a direct member of group:eng",
+          "path": null,
+          "retryable": false,
+          "severity": "warning",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": true
+    },
+    "statements": [
+      "UPDATE",
+      "SELECT",
+      "DELETE"
+    ]
+  },
+  "restore_anon_closed": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.unauthenticated",
+          "message": "Unauthenticated",
+          "path": "/work/gone.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "restore_anon_open": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "WITH",
+      "UPDATE",
+      "UPDATE",
+      "UPDATE",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "restore_hidden": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [
+            "vfs.target"
+          ],
+          "kind": "vfs.not_found",
+          "message": "Not found",
+          "path": "/priv",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": "/priv/gone.md"
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "WITH",
+      "WITH",
+      "SELECT",
+      "SELECT",
+      "WITH",
+      "WITH",
+      "WITH"
+    ]
+  },
+  "restore_missing": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [
+            "vfs.target"
+          ],
+          "kind": "vfs.not_found",
+          "message": "Not found",
+          "path": "/priv",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": "/priv/never.md"
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "WITH",
+      "SELECT",
+      "SELECT",
+      "WITH",
+      "WITH",
+      "WITH"
+    ]
+  },
+  "restore_named_admitted": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "WITH",
+      "UPDATE",
+      "UPDATE",
+      "UPDATE",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "restore_named_denied": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied",
+          "path": "/work/gone.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "WITH",
+      "WITH"
+    ]
+  },
+  "restore_two_row_denied_then_stale": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [
+            "vfs.target"
+          ],
+          "kind": "vfs.not_found",
+          "message": "Not found",
+          "path": "/priv",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": "/priv/gone.md"
+        },
+        {
+          "data_keys": [
+            "version",
+            "vid"
+          ],
+          "kind": "vfs.conflict",
+          "message": "Conflict: the vid required is not the vid of what is stored",
+          "path": "/work/gone.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "WITH",
+      "WITH",
+      "SELECT",
+      "SELECT",
+      "WITH",
+      "WITH",
+      "WITH"
+    ]
+  },
+  "restore_two_row_stale_then_denied": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [
+            "version",
+            "vid"
+          ],
+          "kind": "vfs.conflict",
+          "message": "Conflict: the vid required is not the vid of what is stored",
+          "path": "/work/gone.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        },
+        {
+          "data_keys": [
+            "vfs.target"
+          ],
+          "kind": "vfs.not_found",
+          "message": "Not found",
+          "path": "/priv",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": "/priv/gone.md"
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "WITH",
+      "WITH",
+      "SELECT",
+      "SELECT",
+      "WITH",
+      "WITH",
+      "WITH"
+    ]
+  },
+  "revoke_anon_closed": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.unauthenticated",
+          "message": "Unauthenticated",
+          "path": "/work",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "UPDATE",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "revoke_anon_open": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [
+            "principal_id"
+          ],
+          "kind": "vfs.not_found",
+          "message": "Not found: no grant held by bob",
+          "path": "/work",
+          "retryable": false,
+          "severity": "warning",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": true
+    },
+    "statements": [
+      "UPDATE",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "DELETE"
+    ]
+  },
+  "revoke_named_admitted": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "UPDATE",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "DELETE",
+      "UPDATE"
+    ]
+  },
+  "revoke_named_denied": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied",
+          "path": "/work",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "UPDATE",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "rmedge_anon_closed": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.unauthenticated",
+          "message": "Unauthenticated",
+          "path": "/work/a.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "rmedge_anon_open": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "DELETE",
+      "SELECT"
+    ]
+  },
+  "rmedge_named_admitted": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "DELETE",
+      "SELECT"
+    ]
+  },
+  "rmedge_named_denied": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied",
+          "path": "/work/a.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "rmedge_unnamed_target": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [
+            "edge_type",
+            "vfs.target"
+          ],
+          "kind": "vfs.not_found",
+          "message": "Not found: no rel edge to the target",
+          "path": "/work/a.md",
+          "retryable": false,
+          "severity": "warning",
+          "vfs_target": "/priv/secret.md"
+        }
+      ],
+      "row_count": 0,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "set_posture_anon_closed": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.unauthenticated",
+          "message": "Unauthenticated",
+          "path": "/work",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "UPDATE",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "set_posture_anon_open": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "UPDATE",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "UPDATE",
+      "UPDATE",
+      "INSERT",
+      "UPDATE",
+      "INSERT",
+      "UPDATE",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "UPDATE",
+      "UPDATE",
+      "DELETE",
+      "UPDATE",
+      "SELECT",
+      "UPDATE",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "set_posture_named_admitted": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "UPDATE",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "UPDATE",
+      "UPDATE",
+      "INSERT",
+      "UPDATE",
+      "INSERT",
+      "UPDATE",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "UPDATE",
+      "UPDATE",
+      "DELETE",
+      "UPDATE",
+      "SELECT",
+      "UPDATE",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "set_posture_named_denied": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied",
+          "path": "/work",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "UPDATE",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "write_anon_closed": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.unauthenticated",
+          "message": "Unauthenticated",
+          "path": "/work/new.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "write_anon_open": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "INSERT",
+      "INSERT",
+      "INSERT",
+      "INSERT",
+      "UPDATE",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "write_append_absent": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.invalid",
+          "message": "Invalid: an append takes no ABSENT: an append to an absent path already creates it",
+          "path": null,
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": []
+  },
+  "write_append_executable": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.invalid",
+          "message": "Invalid: an append keeps the file's executable bit; chmod sets it",
+          "path": null,
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": []
+  },
+  "write_append_two_files": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.invalid",
+          "message": "Invalid: an append takes one file",
+          "path": null,
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": []
+  },
+  "write_bodiless_at_unwritable": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.invalid",
+          "message": "Invalid: a file write needs a body: content or data",
+          "path": "/priv/x.bin",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": []
+  },
+  "write_named_admitted": {
+    "answer": {
+      "errors": [],
+      "row_count": 1,
+      "success": true
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "INSERT",
+      "INSERT",
+      "INSERT",
+      "INSERT",
+      "UPDATE",
+      "SELECT",
+      "SELECT"
+    ]
+  },
+  "write_named_denied": {
+    "answer": {
+      "errors": [
+        {
+          "data_keys": [],
+          "kind": "vfs.permission_denied",
+          "message": "Permission denied",
+          "path": "/work/new.md",
+          "retryable": false,
+          "severity": "error",
+          "vfs_target": null
+        }
+      ],
+      "row_count": 0,
+      "success": false
+    },
+    "statements": [
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT"
+    ]
+  }
+}

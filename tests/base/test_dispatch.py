@@ -2367,3 +2367,14 @@ async def test_a_vid_guards_a_restore_named_by_its_trash_path() -> None:
         vid = vid_in(await root.stat(trash))
         assert (await root.restore(paths=listed, if_vids={trash: vid})).success is True, mount
         assert await alive() == 1
+
+
+async def test_the_recorder_answers_admits() -> None:
+    recorder = RecorderStorage()
+    answer = await recorder.admits("mkdir", path=Path("/m"), authority=ALICE)
+    assert type(answer) is Outcome
+    assert answer.ops == ("mkdir",)
+    assert answer.success is True
+    assert answer.errors == []
+    assert recorder.calls == [("admits", {"op": "mkdir", "path": Path("/m")})]
+    assert recorder.authorities == [ALICE]

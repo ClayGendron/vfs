@@ -30,10 +30,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from vfs.authority import Authority
 from vfs.deadline import WALL_TIME_BUDGET
 from vfs.models import Change, EdgeChange, EntryRow, GrepHit
-from vfs.models.entry import APPEND_STATES_NO_BIT
 from vfs.models.rows import PGVECTOR_INDEX_MAX_DIMENSION
 from vfs.offload import offload_pool
-from vfs.ops import ADDITIVE_WRITE, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, VERB_RUNGS
+from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, VERB_RUNGS
 from vfs.paths import TRASH_ROOT, Path, address_of
 from vfs.pattern_matching import PatternError, ScopeChannel, folds
 from vfs.rendering.registry import RendererRegistry
@@ -41,7 +40,7 @@ from vfs.rendering.seam import RenderLimits
 from vfs.results import A, ErrorKind, Grants, Graph, Outcome, Ranking, ResultError, Rows, Severity, classified, refused
 from vfs.results.grants import RelabelReport
 from vfs.storage.backends.database.addressing import addressed_by
-from vfs.storage.backends.database.authorized import admit_destinations, fenced, opening, remember
+from vfs.storage.backends.database.authorized import fenced, opening, remember
 from vfs.storage.backends.database.caller_rights import names_caller_fields, stamped, view_for
 from vfs.storage.backends.database.commits import CommitInDoubt, commit
 from vfs.storage.backends.database.descent import ROOT
@@ -60,6 +59,22 @@ from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.failures import plain
 from vfs.storage.backends.database.grep import grep_rows
 from vfs.storage.backends.database.integrity import BodyCheck
+from vfs.storage.backends.database.judgements import (
+    admit_op,
+    destroy_prelude,
+    judge_chmod,
+    judge_copy,
+    judge_delete,
+    judge_destroy,
+    judge_edit,
+    judge_mkdir,
+    judge_mkedge,
+    judge_move,
+    judge_restore,
+    judge_rmedge,
+    judge_write,
+    write_prelude,
+)
 from vfs.storage.backends.database.keyset import page_refused
 from vfs.storage.backends.database.labels import Relabel, Relabeller
 from vfs.storage.backends.database.listings import ls_rows, tree_rows
@@ -74,7 +89,6 @@ from vfs.storage.backends.database.rights import (
     Visibility,
     WriteGate,
     add_member_rows,
-    denied,
     grant_rows,
     remove_member_rows,
     resolve_authority,
@@ -87,12 +101,11 @@ from vfs.storage.backends.database.scoped_gate import ScopedGate, scoped_gate, s
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.search import VectorLeg, search_rows
 from vfs.storage.backends.database.topology import transfer_rows
-from vfs.storage.backends.database.trash import delete_rows, destroy_rows, restore_rows
+from vfs.storage.backends.database.trash import DestroyPlan, RestorePlan, delete_rows, destroy_rows, restore_rows
 from vfs.storage.backends.database.traverse import GraphRequest, Site, traverse_rows
 from vfs.storage.backends.database.writes import append_rows, edit_rows, measured_entries, mkdir_rows, write_rows
 from vfs.storage.protocol import HOLDS, storage_ops, targets_of
 from vfs.storage.ranking import Ranker
-from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -758,30 +771,31 @@ class DatabaseStorage:
         entries, refusals = await measured_entries(entries, offload_pool())
         if refusals:
             return refused("write", *refusals)
-        if append and (len(entries) != 1 or entries[0].kind == "directory"):
-            return refused("write", classified(ErrorKind.invalid, detail="an append takes one file"))
-        if append and entries[0].executable is not None:
-            return refused("write", classified(ErrorKind.invalid, detail=APPEND_STATES_NO_BIT))
-        if append and (if_vids or {}).get(entries[0].path) == ABSENT:
-            refusal = classified(
-                ErrorKind.invalid, detail="an append takes no ABSENT: an append to an absent path already creates it"
-            )
-            return refused("write", refusal)
-        # A write that only creates or only appends replaces no stored byte, so an occupied target is judged at
-        # the rung of a creation; so is a call whose every file carries the mark, whose rung is the call's own.
+        prelude_refusals, needs = write_prelude(
+            entries=entries, if_vids=if_vids, if_absent=if_absent, append=append, parents=parents
+        )
+        if prelude_refusals:
+            return refused("write", *prelude_refusals)
         required = if_vids or {}
-        marked = [required.get(e.path) == ABSENT for e in entries if e.kind != "directory"]
-        needs = ADDITIVE_WRITE if if_absent or append or (marked and all(marked)) else VERB_RUNGS["write"]
+        who = self._named(authority)
         call = {"entries": entries, "if_vids": if_vids, "if_absent": if_absent, "append": append, "parents": parents}
         keyed = await self._keyed("write", request_key, authority, call, Rows[Change])
         assert not isinstance(keyed, Rows), "a write's key was refused before its entries were measured"
 
         async def run(session: AsyncSession) -> Rows[Change]:
-            gate = await self._gate(session, authority, needs)
-            if isinstance(gate, ResultError):
-                return refused("write", gate)
-            if refusals := await gate.targets(session, [e.path for e in entries], "upsert", parents=parents):
-                return refused("write", *refusals)
+            judged = await judge_write(
+                session,
+                host,
+                self._gate,
+                who,
+                entries=entries,
+                if_vids=if_vids,
+                if_absent=if_absent,
+                append=append,
+                parents=parents,
+            )
+            if judged.refusals:
+                return refused("write", *judged.refusals)
             if append:
                 (tail,) = entries
                 return await append_rows(
@@ -793,7 +807,7 @@ class DatabaseStorage:
                     entry=tail,
                     expected=required.get(tail.path),
                     parents=parents,
-                    authority=self._named(authority),
+                    authority=who,
                     executor=offload_pool(),
                     primary=needs.primary,
                     mint=host.mint,
@@ -807,7 +821,7 @@ class DatabaseStorage:
                 entries=entries,
                 overwrite=not if_absent,
                 parents=parents,
-                authority=self._named(authority),
+                authority=who,
                 if_vids=if_vids,
                 mint=host.mint,
             )
@@ -826,12 +840,16 @@ class DatabaseStorage:
     ) -> Rows[Change]:
         targets = targets_of(path, paths)
         host = self._host
+        who = self._named(authority)
 
-        async def run(session: AsyncSession) -> Rows[Change]:
-            gate = await self._gate(session, authority, VERB_RUNGS["chmod"])
-            if isinstance(gate, ResultError):
-                return refused("chmod", gate)
-            return await chmod_rows(
+        async def gate(session: AsyncSession) -> list[ResultError]:
+            judged = await judge_chmod(session, host, self._gate, who, executable=executable, path=path, paths=paths)
+            return list(judged.refusals)
+
+        # The rows are locked and then read, so the reads must see what a rival committed while the lock waited.
+        return await self._execute_topology(
+            "chmod",
+            lambda session: chmod_rows(
                 session,
                 host.tables,
                 host.profile,
@@ -840,10 +858,8 @@ class DatabaseStorage:
                 executable=executable,
                 gate=gate,
                 mint=host.mint,
-            )
-
-        # The rows are locked and then read, so the reads must see what a rival committed while the lock waited.
-        return await self._execute_topology("chmod", run)
+            ),
+        )
 
     async def edit(
         self,
@@ -857,16 +873,17 @@ class DatabaseStorage:
     ) -> Rows[Change]:
         targets = targets_of(path, paths)
         host = self._host
+        who = self._named(authority)
         call = {"targets": targets, "edits": edits, "if_vids": if_vids}
         if isinstance(keyed := await self._keyed("edit", request_key, authority, call, Rows[Change]), Rows):
             return keyed
 
         async def run(session: AsyncSession) -> Rows[Change]:
-            gate = await self._gate(session, authority, VERB_RUNGS["edit"])
-            if isinstance(gate, ResultError):
-                return refused("edit", gate)
-            if refusals := await gate.targets(session, targets, "modify"):
-                return refused("edit", *refusals)
+            judged = await judge_edit(
+                session, host, self._gate, who, edits=edits, path=path, paths=paths, if_vids=if_vids
+            )
+            if judged.refusals:
+                return refused("edit", *judged.refusals)
             return await edit_rows(
                 session,
                 host.tables,
@@ -875,7 +892,7 @@ class DatabaseStorage:
                 host.membership_budget,
                 edits=edits,
                 targets=targets,
-                authority=self._named(authority),
+                authority=who,
                 executor=offload_pool(),
                 if_vids=if_vids,
                 mint=host.mint,
@@ -894,17 +911,16 @@ class DatabaseStorage:
         authority: Authority | None = None,
     ) -> Rows[Change]:
         targets = targets_of(path, paths)
+        who = self._named(authority)
         call = {"targets": targets, "cascade": cascade, "if_vids": if_vids}
         if isinstance(keyed := await self._keyed("delete", request_key, authority, call, Rows[Change]), Rows):
             return keyed
 
         async def gate(session: AsyncSession) -> list[ResultError]:
-            checks = await self._gate(session, authority, VERB_RUNGS["delete"])
-            if isinstance(checks, ResultError):
-                return [checks]
-            if refusals := await checks.targets(session, targets, "modify"):
-                return refusals
-            return await checks.subtrees(session, targets, checks.needs.primary) if cascade else []
+            judged = await judge_delete(
+                session, self._host, self._gate, who, path=path, paths=paths, cascade=cascade, if_vids=if_vids
+            )
+            return list(judged.refusals)
 
         return await self._execute_topology(
             "delete",
@@ -934,47 +950,14 @@ class DatabaseStorage:
         authority: Authority | None = None,
     ) -> Rows[Change]:
         targets = targets_of(path, paths)
+        who = self._named(authority)
         call = {"targets": targets, "if_vids": if_vids}
         if isinstance(keyed := await self._keyed("restore", request_key, authority, call, Rows[Change]), Rows):
             return keyed
-        checks: WriteGate | None = None
 
-        async def gate(session: AsyncSession) -> list[ResultError]:
-            nonlocal checks
-            resolved = await self._gate(session, authority, VERB_RUNGS["restore"])
-            if isinstance(resolved, ResultError):
-                return [resolved]
-            checks = resolved
-            return await checks.anonymous(session, targets)
-
-        async def permit(
-            session: AsyncSession, target: Path, row: Mapping[Any, Any] | None, verdict: ResultError | None
-        ) -> ResultError | None:
-            """The caller's verdict on one target, worded from the path it sent.
-
-            A deleted row is judged at its own path with the label it kept; a live occupant the caller may
-            see is left to the ladder's exists. A row it cannot see is absent, or denied on the road.
-            """
-            assert checks is not None
-            if checks.whole:
-                return None
-            if (trashed := address_of(str(target)).trashed) and (row is None or not checks.view.shows(row)):
-                return classified(ErrorKind.not_found, target)
-            if row is None or not checks.view.shows(row):
-                door = row is not None and row["kind"] == "directory"
-                if door and await checks.view.road(session, [target], trashed=True):
-                    return denied(target)
-                return await checks.missing(session, target)
-            if row["deleted_at"] is None:
-                return None
-            refusal = checks.row(target, row["path"], row["owner_id"], row["everyone_level"], checks.needs.primary)
-            if refusal is None and row["kind"] == "directory":
-                beneath = await checks.subtrees(session, [Path._brand(row["path"])], checks.needs.primary)
-                refusal = denied(target) if beneath else None
-            if refusal is None and verdict is not None and verdict.path != target and not trashed:
-                # The ladder named an ancestor: it is worded over what the caller may see.
-                return await checks.missing(session, target)
-            return refusal
+        async def judge(session: AsyncSession) -> tuple[tuple[ResultError, ...], RestorePlan | None]:
+            judged = await judge_restore(session, self._host, self._gate, who, path=path, paths=paths, if_vids=if_vids)
+            return judged.refusals, judged.plan
 
         return await self._execute_topology(
             "restore",
@@ -986,10 +969,7 @@ class DatabaseStorage:
                 self._host.membership_budget,
                 targets=targets,
                 authority=authority,
-                gate=gate,
-                permit=permit,
-                reach=lambda row: checks is None or checks.whole or checks.view.holds(row, checks.needs.primary),
-                hint=lambda session, errors: cast("WriteGate", checks).view.hint(session, errors),
+                judge=judge,
                 if_vids=if_vids,
                 mint=self._host.mint,
             ),
@@ -1002,16 +982,13 @@ class DatabaseStorage:
         path: Path,
         authority: Authority | None = None,
     ) -> Rows[Change]:
-        checks: WriteGate | None = None
+        if prelude_refusals := destroy_prelude(path=path):
+            return refused("destroy", *prelude_refusals)
+        who = self._named(authority)
 
-        async def gate(session: AsyncSession) -> list[ResultError]:
-            nonlocal checks
-            resolved = await self._gate(session, authority, VERB_RUNGS["destroy"])
-            if isinstance(resolved, ResultError):
-                return [resolved]
-            checks = resolved
-            stored = Path._brand(address_of(str(path)).stored)
-            return [] if path == TRASH_ROOT else await checks.anonymous(session, [stored])
+        async def judge(session: AsyncSession) -> tuple[tuple[ResultError, ...], DestroyPlan | None]:
+            judged = await judge_destroy(session, self._host, self._gate, who, self._trash_days, path=path)
+            return judged.refusals, judged.plan
 
         outcome = await self._execute_topology(
             "destroy",
@@ -1022,9 +999,8 @@ class DatabaseStorage:
                 self._host.membership_budget,
                 path=path,
                 trash_days=self._trash_days,
-                authority=self._named(authority),
-                gate=gate,
-                shows=lambda row: checks is None or checks.whole or checks.view.shows(row),
+                authority=who,
+                judge=judge,
                 mint=self._host.mint,
             ),
         )
@@ -1045,16 +1021,15 @@ class DatabaseStorage:
         authority: Authority | None = None,
     ) -> Rows[Change]:
         host = self._host
+        who = self._named(authority)
         call = {"path": path, "parents": parents, "exist_ok": exist_ok}
         if isinstance(keyed := await self._keyed("mkdir", request_key, authority, call, Rows[Change]), Rows):
             return keyed
 
         async def run(session: AsyncSession) -> Rows[Change]:
-            gate = await self._gate(session, authority, VERB_RUNGS["mkdir"])
-            if isinstance(gate, ResultError):
-                return refused("mkdir", gate)
-            if refusals := await gate.targets(session, [path], "create", parents=parents):
-                return refused("mkdir", *refusals)
+            judged = await judge_mkdir(session, host, self._gate, who, path=path, parents=parents, exist_ok=exist_ok)
+            if judged.refusals:
+                return refused("mkdir", *judged.refusals)
             return await mkdir_rows(
                 session,
                 host.tables,
@@ -1104,18 +1079,15 @@ class DatabaseStorage:
         authority: Authority | None = None,
     ) -> Rows[EdgeChange]:
         host = self._host
+        who = self._named(authority)
         call = {"edges": edges, "provenance": provenance}
         if isinstance(keyed := await self._keyed("mkedge", request_key, authority, call, Rows[EdgeChange]), Rows):
             return keyed
 
         async def run(session: AsyncSession) -> Rows[EdgeChange]:
-            gate = await self._gate(session, authority, VERB_RUNGS["mkedge"])
-            if isinstance(gate, ResultError):
-                return refused("mkedge", gate)
-            refusals = await gate.targets(session, [edge.source for edge in edges], "modify")
-            refusals += await gate.targets(session, [edge.target for edge in edges], "read")
-            if refusals:
-                return refused("mkedge", *refusals)
+            judged = await judge_mkedge(session, host, self._gate, who, edges=edges, provenance=provenance)
+            if judged.refusals:
+                return refused("mkedge", *judged.refusals)
             return await mkedge_rows(
                 session,
                 host.tables,
@@ -1137,19 +1109,19 @@ class DatabaseStorage:
         authority: Authority | None = None,
     ) -> Rows[EdgeChange]:
         host = self._host
+        who = self._named(authority)
         call = {"edges": edges}
         if isinstance(keyed := await self._keyed("rmedge", request_key, authority, call, Rows[EdgeChange]), Rows):
             return keyed
 
         async def run(session: AsyncSession) -> Rows[EdgeChange]:
-            gate = await self._gate(session, authority, VERB_RUNGS["rmedge"])
-            if isinstance(gate, ResultError):
-                return refused("rmedge", gate)
-            if refusals := await gate.targets(session, [edge.source for edge in edges], "modify"):
-                return refused("rmedge", *refusals)
+            judged = await judge_rmedge(session, host, self._gate, who, edges=edges)
+            if judged.refusals:
+                return refused("rmedge", *judged.refusals)
+            assert judged.gate is not None
             # A target the caller cannot name is folded into the per-row record an absent one gets.
             targets = [edge.target for edge in edges]
-            unnamed = {str(target) for target in targets} - await gate.named(session, targets)
+            unnamed = {str(target) for target in targets} - await judged.gate.named(session, targets)
             return await rmedge_rows(
                 session,
                 host.tables,
@@ -1263,6 +1235,29 @@ class DatabaseStorage:
         who = self._named(authority)
         return await self._execute_as(
             HOLDS, lambda session: held(session, self._host, self._gate, who, path, level), Outcome
+        )
+
+    async def admits(self, op: Op, *, authority: Authority | None = None, **arguments: Any) -> Outcome:
+        """Judge whether *authority* would be admitted to run changing verb *op* with *arguments*.
+
+        Returns an :class:`~vfs.results.Outcome` with ``ops=(op,)``: ``success``
+        is ``True`` with empty ``errors`` when the verb's own judgement passes,
+        or ``False`` with the verb's exact refusals in order. Runs the verb's
+        judgement function in an unfenced read session (or directly without
+        opening a session for pure preludes and membership checks), writing
+        nothing and taking no lock.
+
+        Rights are resolved through the cached gate and revalidated against
+        current grant stamps and in-flight relabel marks in the read snapshot.
+        Between this proof and a later verb call, a concurrent rights change or
+        rival write may commit; the verb always re-runs its judgement and proves
+        its rights again before committing. On a single snapshot, the sole
+        exception is a chained ``move`` or ``copy`` batch whose later pair's
+        source subtree contains rows placed by an earlier pair of the same call,
+        which ``transfer_rows`` still judges and rolls back in place.
+        """
+        return await admit_op(
+            op, self._host, self._gate, self._named(authority), self._trash_days, self._execute_as, arguments
         )
 
     async def add_member(self, *, group: str, member: str, authority: Authority | None = None) -> Grants:
@@ -1568,20 +1563,14 @@ class DatabaseStorage:
     ) -> Rows[Change]:
         """Move or copy under the gate: a moved source is modified and a copied one read, whole
         subtrees included; every destination is a creation."""
-        needs = VERB_RUNGS[op]
-        passing: Rung = needs.primary if op == "move" else needs.passing or needs.primary
+        who = self._named(authority)
 
         async def gate(session: AsyncSession) -> list[ResultError]:
-            checks = await self._gate(session, authority, needs)
-            if isinstance(checks, ResultError):
-                return [checks]
-            sources = [pair.src for pair in operations]
-            refusals = await checks.targets(session, sources, "modify" if op == "move" else "read")
-            refusals += await checks.targets(
-                session, [pair.dest for pair in operations if pair.dest != pair.src], "create"
-            )
-            refusals = refusals or await checks.subtrees(session, sources, passing)
-            return refusals or await admit_destinations(session, self._host, checks, op, operations)
+            if op == "move":
+                judged = await judge_move(session, self._host, self._gate, who, operations=operations, if_vids=if_vids)
+            else:
+                judged = await judge_copy(session, self._host, self._gate, who, operations=operations)
+            return list(judged.refusals)
 
         return await self._execute_topology(
             op,

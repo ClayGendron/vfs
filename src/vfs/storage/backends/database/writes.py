@@ -136,6 +136,15 @@ _CLOBBER_COLUMNS: Final[tuple[str, ...]] = (
 # ---------------------------------------------------------------------------
 
 
+def bodiless_refusals(entries: Sequence[Entry]) -> list[ResultError]:
+    """Return an invalid refusal for every file entry in *entries* that carries no body."""
+    return [
+        classified(ErrorKind.invalid, entry.path, detail=BODILESS_DETAIL)
+        for entry in entries
+        if entry.kind in CONTENT_KINDS and _body(entry) is None
+    ]
+
+
 async def measured_entries(entries: list[Entry], executor: Executor) -> tuple[list[Entry], list[ResultError]]:
     """*entries* with each body's hash, size and lines measured here, and every bodiless file's refusal.
 
@@ -149,12 +158,7 @@ async def measured_entries(entries: list[Entry], executor: Executor) -> tuple[li
     the call is hashed in one offloaded hop.
     """
     snapshots = [entry.model_copy() for entry in entries]
-    refusals = [
-        classified(ErrorKind.invalid, entry.path, detail=BODILESS_DETAIL)
-        for entry in snapshots
-        if entry.kind in CONTENT_KINDS and _body(entry) is None
-    ]
-    if refusals:
+    if refusals := bodiless_refusals(snapshots):
         return [], refusals
     bodies = [(index, body) for index, entry in enumerate(snapshots) if (body := _body(entry)) is not None]
     metrics = await offloaded_per_call(executor, [body for _, body in bodies], _measure, size=len)

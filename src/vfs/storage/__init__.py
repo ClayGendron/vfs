@@ -6,12 +6,14 @@ implementations live under ``backends``.
 """
 
 from vfs.storage.protocol import (
+    ADMITS,
     HOLDS,
     TRAIT_KEYS,
     TRAIT_VALUES,
     RecordPlace,
     ResolvedPair,
     StorageBackend,
+    SupportsAdmits,
     SupportsClose,
     SupportsExec,
     SupportsGrants,
@@ -33,12 +35,14 @@ from vfs.storage.protocol import (
 )
 
 __all__ = [
+    "ADMITS",
     "HOLDS",
     "TRAIT_KEYS",
     "TRAIT_VALUES",
     "RecordPlace",
     "ResolvedPair",
     "StorageBackend",
+    "SupportsAdmits",
     "SupportsClose",
     "SupportsExec",
     "SupportsGrants",

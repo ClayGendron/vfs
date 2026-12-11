@@ -64,6 +64,7 @@ from vfs.results import ErrorKind, Grants, Maintenance, Outcome, Ranking, Result
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, bulk, dialects, indexing, seams
 from vfs.storage.backends.database import backend as backend_module
+from vfs.storage.backends.database import judgements as judgements_module
 from vfs.storage.backends.database import maintenance as maintenance_module
 from vfs.storage.backends.database import search as search_module
 from vfs.storage.backends.database import writes as writes_module
@@ -2287,7 +2288,7 @@ class TestRightsAtCommit:
                 def record(conn, cursor, statement, parameters, context, executemany) -> None:
                     recorded.append(statement)
 
-                original = backend_module.admit_destinations
+                original = judgements_module.admit_destinations
 
                 async def counted(*args: Any, **kwargs: Any) -> Any:
                     start = len(recorded)
@@ -2296,7 +2297,7 @@ class TestRightsAtCommit:
                     finally:
                         counts.append(len(recorded) - start)
 
-                monkeypatch.setattr(backend_module, "admit_destinations", counted)
+                monkeypatch.setattr(judgements_module, "admit_destinations", counted)
                 sqlalchemy_event.listen(listen, "before_cursor_execute", record)
                 try:
                     copied = await storage.copy(operations=pair, authority=EVE)

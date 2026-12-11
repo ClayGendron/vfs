@@ -23,10 +23,12 @@ from vfs.ops import ALL_OPS, GRANT_OPS, MODE_OPS, MUTATING_OPS, WRITE_GATED_OPS
 from vfs.paths import Path
 from vfs.results import Outcome
 from vfs.storage import (
+    ADMITS,
     TRAIT_KEYS,
     TRAIT_VALUES,
     ResolvedPair,
     StorageBackend,
+    SupportsAdmits,
     SupportsClose,
     SupportsInstallExtensions,
     SupportsModes,
@@ -41,6 +43,8 @@ from vfs.storage import (
 )
 from vfs.storage import protocol as protocol_module
 from vfs.storage.backends.memory import InMemoryStorage
+from vfs.storage.backends.postgres import PostgresStorage
+from vfs.storage.backends.sqlite import SQLiteStorage
 from vfs.storage.protocol import METHOD_ATOMICITY, Atomicity
 
 if TYPE_CHECKING:
@@ -443,3 +447,19 @@ def test_the_seam_docstring_states_the_atomic_unit_once() -> None:
 def test_the_atomic_unit_sentence_is_written_once_under_src() -> None:
     found = sum(" ".join(module.read_text().split()).count(ATOMIC_UNIT_SENTENCE) for module in SRC.rglob("*.py"))
     assert found == 1
+
+
+async def test_the_database_storages_answer_admits(tmp_path: FilePath) -> None:
+    """SQLite, Postgres, and in-memory storages satisfy SupportsAdmits without exposing admits as a verb."""
+    sqlite = SQLiteStorage(path=str(tmp_path / "admits.sqlite"))
+    postgres = PostgresStorage(url="postgresql+asyncpg://user:pass@localhost/vfs")
+    memory = InMemoryStorage()
+    try:
+        for storage in (sqlite, postgres, memory):
+            assert isinstance(storage, SupportsAdmits)
+            assert ADMITS not in storage_ops(storage)
+            assert ADMITS not in storage.capabilities()
+    finally:
+        await sqlite.close()
+        await postgres.close()
+        await memory.close()

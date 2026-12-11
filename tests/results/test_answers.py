@@ -31,8 +31,8 @@ from vfs.storage import protocol
 if TYPE_CHECKING:
     import pathlib
 
-# The methods that answer and are no routed verb: a storage's maintenance and its probe of a rung.
-_UNROUTED = frozenset({"rebuild", "refresh", "install_extensions", "holds"})
+# The methods that answer and are no routed verb: a storage's maintenance and its rights probes.
+_UNROUTED = frozenset({"rebuild", "refresh", "install_extensions", "holds", "admits"})
 _FACES = (AsyncVirtualFileSystem, VirtualFileSystem, AsyncSession, Session)
 # The names a return annotation may be written in: the answer types and the rows they hold.
 _NAMES: dict[str, Any] = {
@@ -69,7 +69,7 @@ def test_every_verb_has_one_answer_type() -> None:
         Grants: set(GRANT_OPS),
         Run: {"cli", "exec"},
         Maintenance: {"rebuild", "refresh"},
-        Outcome: {"install_extensions", "holds"},
+        Outcome: {"install_extensions", "holds", "admits"},
     }
     for answer, ops in by_answer.items():
         assert {op for op, named in ANSWERS.items() if named is answer} == ops
