@@ -274,7 +274,7 @@ async def test_versions_tool_pages_a_long_history_with_every_version_once(
     cut_pages = 0
     arguments: dict[str, Any] = {"path": "/log.txt", "limit": 420}
     async with verbs_app.lifespan(), _verbs_session(verbs_app, _service_token()) as session:
-        for _ in range(10):  # pragma: no branch
+        for _ in range(10):
             page = (await session.call_tool("versions", arguments)).structured_content
             assert page is not None
             seen.extend(row["version"] for row in page["rows"])
