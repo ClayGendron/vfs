@@ -107,3 +107,44 @@ Six commits were added to the branch above `940dde3a`: one per group, and a seco
 - Nothing in G1 to G5 is left undone.
 - The Low findings named in decision 3 are untouched.
 - The three limits listed under G2, the `serve("stdio", host=...)` form under G3, and the names a listing of the bare trash root shows under G1 are found and not changed; each would be a change of behaviour beyond its paragraph.
+
+## Four decisions taken after G1 to G5, and the fixes they call for
+
+The three limits and two leftovers named under "What is left" were each put as a choice, with the prior art below, and each was decided. The fixes H1 to H4 follow, made test first on the same branch, one commit each.
+
+### The prior art that was read
+
+Sources: the Plan 9 source at `plan9foundation/plan9`, commit `ed1a9c2` of 2025-10-28, MIT license (READ, `LICENSE`); the Linux manual pages at `mkerrisk/man-pages`, commit `ae6b221` of 2021-09-02, each page under its own notice, the two pages cited being under the verbatim-copying notice (READ, the page headers); one file of the Linux kernel, `fs/namei.c` at tag `v6.12`, GPL-2.0, read as a single raw file and not cloned. All three were cloned or fetched on 2026-12-11, studied and not copied.
+
+- A directory owns its names, and a caller needs permission on each directory on the way. Plan 9: for a walk to succeed "the implied user of the request must have permission to search the directory" (READ, `sys/man/5/walk:86-93`). Unix: "If the process does not have search permission on the current lookup directory, an EACCES error is returned" (READ, `man7/path_resolution.7:76-80`).
+- A snapshot tree is checked like the live tree. Plan 9's dump and fossil's snapshots present each past file with the owner, group and permission bits it had, and the same checks apply on the way to it (INFERRED from recall of `fossil(4)` and `fs(4)`; the passage was not located in the clone).
+- An argument that does not apply is an error, never dropped. Unix: `getopt()` "prints an error message on standard error" for an option it does not know (READ, `man3/getopt.3:195-199`). Plan 9: the `ARGBEGIN` idiom sends any flag with no case to `usage()` (READ, `sys/man/2/arg:65-67`).
+- A move or copy across file servers is done file by file with no rollback. Unix: `rename()` fails with `EXDEV` when the two paths "are not on the same mounted filesystem" (READ, `man2/rename.2:427-433`), and `mv` then copies and removes (INFERRED from recall). Plan 9: `mv` renames only "if the files are in the same directory" and otherwise copies (READ, `sys/man/1/cp:94-100`).
+- A policy module is asked only after the ordinary permission check passes. Linux's `inode_permission` returns the result of `do_inode_permission` first and calls `security_inode_permission` only when that is zero (READ, `fs/namei.c:535-543` at `v6.12`).
+
+### What vfs did before these fixes
+
+With a policy that denies when a step touches `/contracts`, a named caller's `ls /`, `tree /`, `glob("**/*.md", paths=["/"])` and the shell's `find /` are refused whole, because a listing step has `subtree=True` and the root is above the folder; the same caller's `ls /.vfs/trash`, `tree /.vfs/trash`, `glob` there and `find /.vfs/trash` succeed and return `/.vfs/trash/contracts/old.md` (EXECUTED on `ce0dab41`, a throwaway script; the step shown for the trash root held the one path `/.vfs/trash`).
+
+### The decisions
+
+1. The bare trash root of a mount is judged as the mount's root is. This replaces the rule, kept until now, that the bare trash root is not matched. Retention's `destroy()` stays unmatched.
+2. `serve()` with the transport named as a string raises for a keyword that transport has no use for, as it now does beside a transport value.
+3. The rights proof of a cross-mount copy stays per page, and the documentation says so.
+4. The step a policy is shown for a batch that holds a cross-mount group is narrowed to what passed the rights proof.
+
+### H1. The bare trash root shows a policy its mount's root
+
+A step on `/<mount>/.vfs/trash` holds the mount's root path beside the address. A listing there (`ls`, `tree`, `glob`, the shell's `ls` and `find`) is therefore refused by any policy that refuses the same listing at the mount's root, and a step that is not a subtree step (`stat` of the trash root) touches the root alone, as `stat` of the root does. Accepted when, under a policy that closes `/contracts` and one that closes `/work/contracts`, each listing verb answers the same kind at the trash root as at the mount root, on the root mount and on a second mount, and with no policy the trash listing answers as before. The sentence on the policies page and the step docstrings that say the bare trash root is not matched are rewritten.
+
+### H2. `serve()` with a string transport refuses a keyword it would ignore
+
+`serve("stdio", host=..., port=...)` and every other keyword the named transport has no field for raises `ValueError` naming the keyword, by the one rule G3 wrote for transport values, not a second one. Accepted when a test over every keyword of `serve()` and both transport names shows each pair either honoured or refused, none dropped.
+
+### H3. The per-page proof is stated
+
+The policies page and the docstring of `copy` say that a copy across mounts is proven and run page by page, that rights are checked on every page, and that a later page the destination refuses is found after the policy was asked and after earlier pages landed. No code changes.
+
+### H4. A policy is shown only what passed the rights proof
+
+For a batch that holds a cross-mount group, the step holds the paths of the in-mount parts that were kept and of the cross-mount groups whose proof passed, and no path of a part refused for rights. Accepted when a policy that records its steps sees no refused path for a batch mixing a kept in-mount pair, a refused in-mount pair, a proven cross-mount group and a refused cross-mount group, and when the statement count of the proof is unchanged at 10 and 10,000 pairs.
