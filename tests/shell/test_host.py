@@ -857,8 +857,11 @@ async def main():
     later = [await run_line(fs, f"echo {i}", ADA) for i in range(10)]
     tickers = 0
     for task in os.listdir("/proc/self/task"):
-        with open(f"/proc/self/task/{task}/comm") as comm:
-            tickers += comm.read().strip() == "vfs-shell-epoch"
+        try:
+            with open(f"/proc/self/task/{task}/comm") as comm:
+                tickers += comm.read().strip() == "vfs-shell-epoch"
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # a thread that ended between the listing and the read is no ticker
     print(first.exit_code, [line.stdout for line in later] == [f"{i}\\n" for i in range(10)], tickers)
 
 asyncio.run(main())
