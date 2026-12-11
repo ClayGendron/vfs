@@ -2,35 +2,34 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
-import os
-from uuid import uuid4
 
 import pytest
-from sqlalchemy.engine import make_url
 
+from tests.support.server_schemas import DRIVER_LEGS, server_schema
 from vfs.cli import EX_OK, _run
 from vfs.url import router_from_url
 
 
-@pytest.mark.postgres
-async def test_router_from_url_and_rebuild_on_postgres() -> None:
+async def _seed_postgres(url: str, schema: str) -> None:
+    fs = router_from_url(url, schema=schema, embedder="hash:32")
+    try:
+        written = await fs.write(path="/hello.txt", content="hello postgres")
+        assert written.success is True
+    finally:
+        await fs.close()
+
+
+@pytest.mark.parametrize("env_var", DRIVER_LEGS)
+def test_router_from_url_and_rebuild_on_postgres(env_var: str) -> None:
     """``router_from_url`` and ``vfs rebuild`` work against PostgreSQL on both asyncpg and psycopg."""
-    base_url = os.environ["VFS_TEST_POSTGRES_URL"]
-    parsed = make_url(base_url)
-    for driver in ("asyncpg", "psycopg"):
-        driver_url = parsed.set(drivername=f"postgresql+{driver}").render_as_string(hide_password=False)
-        schema = f"vfs_cli_{driver}_{uuid4().hex[:8]}"
-        fs = router_from_url(driver_url, schema=schema, embedder="hash:32")
-        try:
-            written = await fs.write(path="/hello.txt", content="hello postgres")
-            assert written.success is True
-        finally:
-            await fs.close()
+    with server_schema(env_var) as (url, schema):
+        asyncio.run(_seed_postgres(url, schema))
 
         out, err = io.StringIO(), io.StringIO()
         code = _run(
-            ["rebuild", "--url", driver_url, "--schema", schema, "--embedder", "hash:32"],
+            ["rebuild", "--url", url, "--schema", schema, "--embedder", "hash:32"],
             stdout=out,
             stderr=err,
         )

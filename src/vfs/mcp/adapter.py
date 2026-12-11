@@ -34,6 +34,16 @@ only nonzero keys::
 
     reply = to_call_tool_result(await fs.cli("false"), revision="2025-11-25")
     reply.content[0].text, reply.is_error  # ("[exit status: 1]", False)
+
+:func:`from_call_tool_result` is the inverse: it reads an MCP ``tools/call``
+reply (either a ``CallToolResult`` or raw JSON mapping) back into a typed
+:class:`~vfs.results.Outcome` under the same :class:`WireBudgets`, never
+mutating its input, opening storage, or fetching URIs. Native VFS replies
+reconstruct their answer class (with ``_meta`` media reattachment and bounded
+legacy embedded bytes); foreign MCP replies project into ``Rows[EntryRow]``
+at ``at/<i>`` (or ``Run(exit_code=1, success=True)`` on ``isError=True``),
+recording links, structured payloads, and unknown blocks under ``vfs.blocks``
+and stopping at ``budgets.payload_bytes`` with ``vfs.elided``.
 """
 
 from __future__ import annotations
@@ -55,7 +65,7 @@ except ImportError as exc:
     raise ImportError(msg) from exc
 
 from vfs.mcp.uri import vfs_uri
-from vfs.models import Change, EntryRow, Row
+from vfs.models import Change, EntryRow, Node, Row
 from vfs.paths import Path, is_trash_path
 from vfs.result_errors import ErrorKind, ResultError, Severity, classified
 from vfs.results import ANSWERS
@@ -1238,8 +1248,8 @@ _VFS_DATA_KEYS: Final[frozenset[str]] = frozenset(
     }
 )
 
-_STD_B64_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9+/]*={0,2}$")
-_URLSAFE_B64_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]*={0,2}$")
+_STD_B64_RE: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z0-9+/]*={0,2}\Z")
+_URLSAFE_B64_RE: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z0-9_-]*={0,2}\Z")
 
 
 def from_call_tool_result(
@@ -1479,51 +1489,94 @@ def _format_resource_link(block: Mapping[str, Any]) -> str:
     return f"[{head} -- {name}]" if name else f"[{head}]"
 
 
-def _strip_legacy_row_data(
-    raw_rows: list[Any],
+_E = TypeVar("_E", bound=EntryRow)
+
+
+def _strip_legacy_data(
+    raw_items: Any,
     *,
+    falsy_empty: bool = False,
+) -> tuple[list[Any], dict[int, str | bytes | bytearray | memoryview]]:
+    """Strip embedded legacy ``data`` fields before Pydantic validation without decoding them."""
+    if raw_items is None or (falsy_empty and not raw_items):
+        return [], {}
+    items = list(raw_items) if isinstance(raw_items, (list, tuple)) else [raw_items]
+    sanitized: list[Any] = []
+    stripped: dict[int, str | bytes | bytearray | memoryview] = {}
+    for idx, item in enumerate(items):
+        if not isinstance(item, Mapping):
+            sanitized.append(item)
+            continue
+        raw_val = item.get("data")
+        if not isinstance(raw_val, (str, bytes, bytearray, memoryview)):
+            sanitized.append(item)
+            continue
+        row_copy = dict(item)
+        row_copy.pop("data")
+        if isinstance(row_copy.get("populated"), (list, tuple)):
+            row_copy["populated"] = [f for f in row_copy["populated"] if f != "data"]
+        stripped[idx] = raw_val
+        sanitized.append(row_copy)
+    return sanitized, stripped
+
+
+def _attach_legacy_data(
+    surviving: list[_E],
+    wire_to_surviving: Mapping[int, int],
+    stripped: Mapping[int, str | bytes | bytearray | memoryview],
+    *,
+    label: str,
     budgets: WireBudgets,
     media_enabled: bool,
     warnings: list[ResultError],
-) -> tuple[list[Any], dict[int, bytes]]:
-    """Strip and pre-decode bounded legacy ``row['data']`` strings before ``EntryRow`` validation."""
-    sanitized_rows: list[Any] = []
-    pre_decoded: dict[int, bytes] = {}
-    tentative_count = 0
-    tentative_bytes = 0
-    for idx, item in enumerate(raw_rows):
-        if not (isinstance(item, Mapping) and isinstance(item.get("data"), str)):
-            sanitized_rows.append(item)
+) -> tuple[int, int, bool]:
+    """Decode and attach stripped legacy ``data`` only for surviving items under ``budgets``."""
+    media_count = 0
+    media_raw_bytes = 0
+    changed = False
+    for w_idx, raw_val in stripped.items():
+        s_idx = wire_to_surviving.get(w_idx)
+        if s_idx is None:
             continue
-        row_copy = dict(item)
-        b64_val = row_copy.pop("data")
-        if isinstance(row_copy.get("populated"), (list, tuple)):
-            row_copy["populated"] = [f for f in row_copy["populated"] if f != "data"]
-        if not media_enabled or tentative_count >= budgets.media_blocks:
+        if not media_enabled or media_count >= budgets.media_blocks:
             warnings.append(
                 classified(
                     ErrorKind.truncated,
-                    detail=f"row {idx}: embedded bytes exceed media budget",
+                    detail=f"{label} {w_idx}: embedded bytes exceed media budget",
                     severity=Severity.warning,
                 )
             )
-        else:
-            rem = min(budgets.media_block_bytes, budgets.media_bytes - tentative_bytes)
-            dec, err, over = _decode_legacy_urlsafe_b64(b64_val, max_raw_bytes=rem)
+            continue
+        rem = min(budgets.media_block_bytes, budgets.media_bytes - media_raw_bytes)
+        if isinstance(raw_val, str):
+            dec, err, over = _decode_legacy_urlsafe_b64(raw_val, max_raw_bytes=rem)
             if dec is None:
                 warnings.append(
                     classified(
                         ErrorKind.truncated if over else ErrorKind.internal,
-                        detail=f"row {idx}: {err}",
+                        detail=f"{label} {w_idx}: {err}",
                         severity=Severity.warning,
                     )
                 )
-            else:
-                pre_decoded[idx] = dec
-                tentative_count += 1
-                tentative_bytes += len(dec)
-        sanitized_rows.append(row_copy)
-    return sanitized_rows, pre_decoded
+                continue
+        else:
+            raw_len = raw_val.nbytes if isinstance(raw_val, memoryview) else len(raw_val)
+            if raw_len > rem:
+                warnings.append(
+                    classified(
+                        ErrorKind.truncated,
+                        detail=f"{label} {w_idx}: embedded bytes exceed media budget",
+                        severity=Severity.warning,
+                    )
+                )
+                continue
+            dec = raw_val if isinstance(raw_val, bytes) else bytes(raw_val)
+        item = surviving[s_idx]
+        surviving[s_idx] = item.model_copy(update={"data": dec, "populated": item.populated | {"data"}})
+        media_count += 1
+        media_raw_bytes += len(dec)
+        changed = True
+    return media_count, media_raw_bytes, changed
 
 
 def _parse_media_meta(
@@ -1619,12 +1672,13 @@ def _from_native_reply(
     media_enabled = budgets.media_blocks > 0 and budgets.media_block_bytes > 0 and budgets.media_bytes > 0
     extra_warnings: list[ResultError] = list(envelope_warnings)
     accepts_entry_rows = issubclass(cls, Rows) and issubclass(cls._row_type(), EntryRow)
+    is_graph_cls = issubclass(cls, Graph)
 
-    pre_decoded_legacy: dict[int, bytes] = {}
-    if accepts_entry_rows and isinstance(payload.get("rows"), list):
-        payload["rows"], pre_decoded_legacy = _strip_legacy_row_data(
-            payload["rows"], budgets=budgets, media_enabled=media_enabled, warnings=extra_warnings
-        )
+    stripped_legacy: dict[int, str | bytes | bytearray | memoryview] = {}
+    if accepts_entry_rows and "rows" in payload:
+        payload["rows"], stripped_legacy = _strip_legacy_data(payload["rows"])
+    elif is_graph_cls and "nodes" in payload:
+        payload["nodes"], stripped_legacy = _strip_legacy_data(payload["nodes"], falsy_empty=True)
 
     built, wire_to_surviving = cls._from_payload_indexed(payload)
 
@@ -1633,18 +1687,30 @@ def _from_native_reply(
     has_entry_rows = isinstance(built, Rows) and accepts_entry_rows
     surviving_rows: list[EntryRow] = [row for row in built.rows if isinstance(row, EntryRow)] if has_entry_rows else []
     rows_changed = False
+    surviving_nodes: list[Node] = []
+    nodes_changed = False
 
-    if has_entry_rows and pre_decoded_legacy:
-        for w_idx, raw_bytes in pre_decoded_legacy.items():
-            s_idx = wire_to_surviving.get(w_idx)
-            if s_idx is not None:
-                row = surviving_rows[s_idx]
-                surviving_rows[s_idx] = row.model_copy(
-                    update={"data": raw_bytes, "populated": row.populated | {"data"}}
-                )
-                media_count += 1
-                media_raw_bytes += len(raw_bytes)
-                rows_changed = True
+    if has_entry_rows and stripped_legacy:
+        media_count, media_raw_bytes, rows_changed = _attach_legacy_data(
+            surviving_rows,
+            wire_to_surviving,
+            stripped_legacy,
+            label="row",
+            budgets=budgets,
+            media_enabled=media_enabled,
+            warnings=extra_warnings,
+        )
+    elif isinstance(built, Graph) and stripped_legacy:
+        surviving_nodes = list(built.nodes)
+        media_count, media_raw_bytes, nodes_changed = _attach_legacy_data(
+            surviving_nodes,
+            wire_to_surviving,
+            stripped_legacy,
+            label="node",
+            budgets=budgets,
+            media_enabled=media_enabled,
+            warnings=extra_warnings,
+        )
 
     attached_surviving: set[int] = set()
     by_path: dict[str, list[int]] | None = None
@@ -1763,6 +1829,8 @@ def _from_native_reply(
     updates: dict[str, Any] = {}
     if rows_changed:
         updates["rows"] = tuple(surviving_rows)
+    if nodes_changed:
+        updates["nodes"] = tuple(surviving_nodes)
     if extra_warnings:
         updates["errors"] = list(built.errors) + extra_warnings
     if unknown_blocks:

@@ -84,7 +84,13 @@ def router_from_url(
         if driver != "aiosqlite":
             msg = "SQLite URLs require the async driver 'sqlite+aiosqlite://...'"
             raise ValueError(msg)
-        if not parsed.query and parsed.database and parsed.database != ":memory:":
+        if (
+            not parsed.query
+            and not parsed.host
+            and not parsed.username
+            and parsed.database
+            and parsed.database != ":memory:"
+        ):
             storage = SQLiteStorage(
                 path=parsed.database,
                 schema=schema,
@@ -131,6 +137,10 @@ def router_from_url(
                 posture=posture,
                 engine_arguments=engine_arguments,
             )
+        except ModuleNotFoundError as exc:
+            mod = (exc.name or "").split(".", 1)[0]
+            msg = f"database dialect {backend!r} (driver {driver!r}) is missing dependency {mod!r}"
+            raise ImportError(msg) from None
         except (InvalidRequestError, NoSuchModuleError):
             msg = f"unsupported or non-async database dialect {backend!r} (driver {driver!r})"
             raise ValueError(msg) from None

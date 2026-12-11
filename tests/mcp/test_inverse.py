@@ -881,3 +881,155 @@ def test_foreign_is_error_returns_run_exit_one_with_no_minted_kind() -> None:
     assert bad_err.stderr == "ok"
     assert len(bad_err.errors) == 3
     assert all(e.severity == Severity.warning for e in bad_err.errors)
+
+
+def test_legacy_data_budgets_cover_non_list_rows_graph_nodes_raw_bytes_and_quarantine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Non-list rows, Graph.nodes, raw bytes, and quarantined siblings all respect WireBudgets."""
+    decode_calls: list[int] = []
+    real_b64decode = base64.b64decode
+
+    def spy_b64decode(data: Any, *args: Any, **kwargs: Any) -> bytes:
+        decode_calls.append(len(data))
+        return real_b64decode(data, *args, **kwargs)
+
+    monkeypatch.setattr(base64, "b64decode", spy_b64decode)
+
+    b64_2m = base64.urlsafe_b64encode(b"\xab" * (2 * 1024 * 1024)).decode("ascii")
+    b64_ok = base64.urlsafe_b64encode(b"hello").decode("ascii")
+
+    # 1. Bare dict and tuple structuredContent["rows"] never bypass WireBudgets.
+    for raw_rows in (
+        {"path": "/bomb.bin", "source": "bytes", "data": b64_2m, "populated": ["source", "data"]},
+        ({"path": "/bomb.bin", "source": "bytes", "data": b64_2m, "populated": ["source", "data"]},),
+    ):
+        for budgets in (WireBudgets(), WireBudgets(media_blocks=0)):
+            decode_calls.clear()
+            ans = from_call_tool_result(
+                {
+                    "isError": False,
+                    "structuredContent": {"ops": ["read"], "errors": [], "success": True, "rows": raw_rows},
+                },
+                at="/mnt",
+                budgets=budgets,
+            )
+            rows = _entry_rows(ans)
+            assert len(rows) == 1
+            assert rows[0].data is None
+            assert "data" not in rows[0].populated
+            assert any(e.kind == ErrorKind.truncated for e in ans.errors)
+            assert decode_calls == []
+
+    # 2. Graph.nodes strips oversized base64 under WireBudgets, attaches small valid bytes, and handles empty dict.
+    decode_calls.clear()
+    graph_over = from_call_tool_result(
+        {
+            "isError": False,
+            "structuredContent": {
+                "ops": ["traverse"],
+                "errors": [],
+                "success": True,
+                "nodes": [{"path": "/bomb.bin", "depth": 0, "data": b64_2m}],
+                "edges": [],
+            },
+        },
+        at="/mnt",
+        budgets=WireBudgets(media_blocks=0),
+    )
+    assert isinstance(graph_over, Graph)
+    assert len(graph_over.nodes) == 1 and graph_over.nodes[0].data is None
+    assert any(e.kind == ErrorKind.truncated for e in graph_over.errors)
+    assert decode_calls == []
+
+    graph_ok = from_call_tool_result(
+        {
+            "isError": False,
+            "structuredContent": {
+                "ops": ["traverse"],
+                "errors": [],
+                "success": True,
+                "nodes": [{"path": "/ok.bin", "depth": 0, "data": b64_ok}],
+                "edges": [],
+            },
+        },
+        at="/mnt",
+    )
+    assert isinstance(graph_ok, Graph)
+    assert graph_ok.nodes[0].data == b"hello" and "data" in graph_ok.nodes[0].populated
+
+    graph_empty = from_call_tool_result(
+        {
+            "isError": False,
+            "structuredContent": {"ops": ["traverse"], "errors": [], "success": True, "nodes": {}, "edges": []},
+        },
+        at="/mnt",
+    )
+    assert isinstance(graph_empty, Graph)
+    assert graph_empty.nodes == () and graph_empty.errors == []
+
+    # 3. Raw bytes / bytearray / memoryview values are budget-gated without bypassing WireBudgets.
+    for raw_val in (b"x" * 16, bytearray(b"y" * 16), memoryview(b"z" * 16)):
+        blocked = from_call_tool_result(
+            {
+                "isError": False,
+                "structuredContent": {
+                    "ops": ["read"],
+                    "errors": [],
+                    "success": True,
+                    "rows": [{"path": "/raw.bin", "source": "bytes", "data": raw_val}],
+                },
+            },
+            at="/mnt",
+            budgets=WireBudgets(media_block_bytes=8, media_bytes=8),
+        )
+        assert _entry_rows(blocked)[0].data is None
+        assert any(e.kind == ErrorKind.truncated for e in blocked.errors)
+
+        admitted = from_call_tool_result(
+            {
+                "isError": False,
+                "structuredContent": {
+                    "ops": ["read"],
+                    "errors": [],
+                    "success": True,
+                    "rows": [{"path": "/raw.bin", "source": "bytes", "data": raw_val}],
+                },
+            },
+            at="/mnt",
+            budgets=WireBudgets(media_block_bytes=32, media_bytes=32),
+        )
+        assert _entry_rows(admitted)[0].data == bytes(raw_val)
+
+    # 4. Quarantined row 0 with legacy data does not starve surviving row 1 or invoke b64decode.
+    decode_calls.clear()
+    quarantined_sibling = from_call_tool_result(
+        {
+            "isError": False,
+            "structuredContent": {
+                "ops": ["read"],
+                "errors": [],
+                "success": True,
+                "rows": [
+                    {"path": "/\x00bad", "source": "bytes", "data": b64_ok},
+                    "not-a-mapping",
+                    {"path": "/valid.bin", "source": "bytes", "data": b64_ok},
+                ],
+            },
+        },
+        at="/mnt",
+        budgets=WireBudgets(media_blocks=1),
+    )
+    q_rows = _entry_rows(quarantined_sibling)
+    assert len(q_rows) == 1
+    assert q_rows[0].path == Path("/valid.bin")
+    assert q_rows[0].data == b"hello"
+    assert not any(e.kind == ErrorKind.truncated for e in quarantined_sibling.errors)
+    assert len(decode_calls) == 1
+
+    # 5. rows=None is handled cleanly.
+    none_rows = from_call_tool_result(
+        {"isError": False, "structuredContent": {"ops": ["read"], "errors": [], "success": True, "rows": None}},
+        at="/mnt",
+    )
+    assert isinstance(none_rows, Rows) and none_rows.rows == ()

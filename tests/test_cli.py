@@ -429,6 +429,62 @@ def test_serve_http_flags_key_files_and_python_m_delegation(
         assert rc == EX_CONFIG, extra
         assert out.getvalue() == ""
         assert "SECRET_NOT_A_PEM_BYTES_12345" not in err.getvalue()
+        if str(bad_key) in " ".join(extra):
+            assert str(bad_key) in err.getvalue(), err.getvalue()
+
+    # Multi-key rotation where the second key is corrupt names the offending key file path.
+    out, err = io.StringIO(), io.StringIO()
+    rc = _run(
+        [
+            "serve",
+            "--url",
+            db_url,
+            "--transport",
+            "http",
+            "--issuer",
+            "i",
+            "--audience",
+            "a",
+            "--public-key",
+            f"k1={k1}",
+            "--public-key",
+            f"k2={bad_key}",
+        ],
+        stdout=out,
+        stderr=err,
+    )
+    assert rc == EX_CONFIG and out.getvalue() == ""
+    assert str(bad_key) in err.getvalue() and "SECRET_NOT_A_PEM_BYTES_12345" not in err.getvalue()
+
+    # Non-PEM PyJWTVerifier configuration rejection falls back to the generic config message.
+    with monkeypatch.context() as mp:
+        real_verifier = vfs.mcp.PyJWTVerifier
+
+        def _reject_once(*, issuer: str, audience: str, **kwargs: Any) -> Any:
+            if issuer == "bad-iss":
+                raise ValueError("bad issuer config")
+            return real_verifier(issuer=issuer, audience=audience, **kwargs)
+
+        mp.setattr(vfs.mcp, "PyJWTVerifier", _reject_once)
+        out, err = io.StringIO(), io.StringIO()
+        rc = _run(
+            [
+                "serve",
+                "--url",
+                db_url,
+                "--transport",
+                "http",
+                "--issuer",
+                "bad-iss",
+                "--audience",
+                "a",
+                "--public-key",
+                str(k1),
+            ],
+            stdout=out,
+            stderr=err,
+        )
+        assert rc == EX_CONFIG and "invalid JWT verifier key configuration" in err.getvalue()
 
     # 7. --version, --help, main(), _main_serve() direct & python -m vfs.mcp subprocess parity.
     out, err = io.StringIO(), io.StringIO()

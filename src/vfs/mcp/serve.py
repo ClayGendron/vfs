@@ -1,4 +1,4 @@
-"""MCP serving front: per-request authority isolation, dual HTTP endpoints, and open-mount checks.
+"""MCP serving front: per-request authority isolation, dual HTTP endpoints, attestation, and open-mount checks.
 
 :func:`serve` exposes an :class:`~vfs.base.AsyncVirtualFileSystem` over MCP on
 either ``stdio`` or Streamable HTTP (``http``), validating configuration and
@@ -13,13 +13,29 @@ token verifier and the same rights:
 
 Both endpoints serve ``resources/list``, ``resources/templates/list``, and
 ``resources/read`` under :data:`~vfs.mcp.resources.RESOURCE_READ_BYTE_BUDGET`
-(12 MiB raw) with private zero-TTL cache hints. Missing, malformed, duplicate,
-or rejected ``Authorization`` headers return HTTP 401 with
-``WWW-Authenticate: Bearer`` and ``vfs.unauthenticated`` unless
+(12 MiB raw) with private zero-TTL cache hints. Layer 1 HTTP middleware rejects
+missing, malformed, duplicate, or invalid ``Authorization`` headers with HTTP
+401 (``WWW-Authenticate: Bearer`` and ``vfs.unauthenticated``) unless
 ``allow_anonymous=True`` (which admits only an absent header as
 :meth:`~vfs.authority.Authority.anonymous`). Every authenticated user call runs
 with a ``service`` actor derived from ``act``, ``client_id`` (optionally mapped
 via ``actor_for_client``), or :data:`MCP_DEFAULT_ACTOR` (``service:mcp``).
+
+A direct, non-delegated edge service carrying :data:`~vfs.authority.ATTEST_MEMBERS_SCOPE`
+(``vfs:attest-members``) may narrow a single request to the intersection of a
+room's members by passing ``params._meta["dev.vfs/members"]`` (a non-empty list
+of up to 64 member principal identifiers). Omitting the key runs as the caller's
+own authority; passing explicit ``null``, an empty or malformed list, or sending
+the key from an ineligible or anonymous caller (including under
+``allow_anonymous=True`` or ``stdio``) is refused at Layer 2 with JSON-RPC
+``-32602`` carrying ``vfs.invalid``, ``vfs.permission_denied``, or
+``vfs.unauthenticated`` and never falls back to the caller's own rights. Under
+attested room authority, every member must hold access (``everyone`` posture
+semantics, so an unseen member narrows to public files), and audit rows in
+``vfs_versions`` and ``vfs_jobs`` record ``provenance="attested"``, the service
+``actor`` and ``source_identity``, and only the attested member subjects. Roll
+out by upgrading all serving replicas before enabling attestation in a caller,
+so no older replica silently ignores ``dev.vfs/members``.
 """
 
 from __future__ import annotations
@@ -860,12 +876,24 @@ async def serve(
     ``/mcp`` serves ``cli`` alone and ``/mcp/verbs`` serves eligible verbs
     (``AGENT_OPS & fs.capabilities()``). Both endpoints serve canonical
     ``vfs:///`` resources up to 12 MiB raw with private zero-TTL cache hints.
-    Missing, malformed, duplicate, or rejected credentials receive HTTP 401
-    with ``WWW-Authenticate: Bearer`` unless ``allow_anonymous=True`` (which
-    admits only an absent ``Authorization`` header as
-    :meth:`~vfs.authority.Authority.anonymous`). Authenticated user calls run
-    under a ``service`` actor derived from ``act``, ``client_id`` (optionally
-    mapped through *actor_for_client*), or :data:`MCP_DEFAULT_ACTOR`.
+    Layer 1 HTTP middleware returns HTTP 401 with ``WWW-Authenticate: Bearer``
+    on missing, malformed, duplicate, or rejected credentials unless
+    ``allow_anonymous=True`` (which admits only an absent ``Authorization``
+    header as :meth:`~vfs.authority.Authority.anonymous`). Authenticated user
+    calls run under a ``service`` actor derived from ``act``, ``client_id``
+    (optionally mapped through *actor_for_client*), or :data:`MCP_DEFAULT_ACTOR`.
+
+    Direct, non-delegated edge services holding
+    :data:`~vfs.authority.ATTEST_MEMBERS_SCOPE` (``vfs:attest-members``) may
+    pass ``params._meta["dev.vfs/members"]`` to run a single tool or resource
+    call under the attested intersection of those room members (``everyone``
+    posture semantics). Omitting the key uses the caller's own authority;
+    explicit ``null``, malformed lists, or requests from ineligible, anonymous,
+    or ``stdio`` callers fail at Layer 2 with JSON-RPC ``-32602``
+    (``vfs.invalid``, ``vfs.permission_denied``, or ``vfs.unauthenticated``).
+    Writes and jobs record ``provenance="attested"`` with the service actor
+    and member subjects in ``vfs_versions`` and ``vfs_jobs``. Upgrade all
+    serving replicas before enabling attestation in a calling service.
     """
     selection = _validate_config(
         fs,

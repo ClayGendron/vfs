@@ -16,7 +16,7 @@ from pydantic import model_validator
 
 from vfs.models import EdgeRow, Node
 from vfs.paths import Path, rebase_overflows
-from vfs.results.envelope import Outcome, _unaddressable, _validated_each
+from vfs.results.envelope import Outcome, _unaddressable, _validated_each, _validated_indexed
 from vfs.results.projection import validate_projection
 from vfs.results.render import render_graph
 
@@ -174,7 +174,7 @@ class Graph(Outcome):
         return self.model_copy(update={"nodes": nodes})
 
     @classmethod
-    def _validated_items(cls, data: dict[str, Any]) -> tuple[dict[str, Any], list[ResultError]]:
+    def _validated_items_indexed(cls, data: dict[str, Any]) -> tuple[dict[str, Any], list[ResultError], dict[int, int]]:
         """The nodes and edges of *data* one at a time, a bad one quarantined as a warning, then the errors.
 
         A payload that holds ``rows`` raises: a walk held its nodes and
@@ -182,7 +182,7 @@ class Graph(Outcome):
         """
         if "rows" in data:
             raise ValueError(_OLD_WALK)
-        nodes, bad_nodes = _validated_each(data.pop("nodes", None) or [], Node, "node")
+        nodes, bad_nodes, node_map = _validated_indexed(data.pop("nodes", None) or [], Node, "node")
         edges, bad_edges = _validated_each(data.pop("edges", None) or [], EdgeRow, "edge")
         _, errors = super()._validated_items(data)
-        return {"nodes": nodes, "edges": edges}, bad_nodes + bad_edges + errors
+        return {"nodes": nodes, "edges": edges}, bad_nodes + bad_edges + errors, node_map

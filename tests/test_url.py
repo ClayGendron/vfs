@@ -143,6 +143,11 @@ async def test_router_from_url_signature_and_dispatch(
     with pytest.raises(ImportError, match="missing dependency 'other_dep'"):
         router_from_url("postgresql+asyncpg://u:pw123@host/db")
 
+    monkeypatch.setattr(vfs.url, "DatabaseStorage", _raise_missing("aiomysql"))
+    with pytest.raises(ImportError, match="missing dependency 'aiomysql'") as exc_generic_mod:
+        router_from_url("mysql+aiomysql://u:pw_secret_987@host:3306/db")
+    assert "pw_secret_987" not in str(exc_generic_mod.value) and exc_generic_mod.value.__cause__ is None
+
     # 6. Invalid / blank / non-str URLs never leak secret passwords in str(exc) or __cause__.
     for bad_url in ("", "   ", 123, "not a url ://u:TOPSECRET_PW@host:badport/db"):
         with pytest.raises(ValueError, match="invalid database URL") as exc_bad:

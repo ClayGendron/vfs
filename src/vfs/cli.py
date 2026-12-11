@@ -291,19 +291,26 @@ def _build_http_verifier(
     if is_mapping:
         assert isinstance(key_spec, dict)
         pems_map = {kid: _read_key_file(path) for kid, path in key_spec.items()}
-        try:
-            return vfs_mcp.PyJWTVerifier(issuer=issuer, audience=audience, public_keys=pems_map, leeway=leeway)
-        except (TypeError, ValueError):
-            msg = "invalid JWT verifier key configuration"
-            raise ValueError(msg) from None
-
-    assert isinstance(key_spec, list)
-    pems_list = [_read_key_file(path) for path in key_spec]
-    try:
+        key_entries = [(key_spec[kid], pem) for kid, pem in pems_map.items()]
+        verifier_kwargs: dict[str, Any] = {"public_keys": pems_map, "leeway": leeway}
+    else:
+        assert isinstance(key_spec, list)
+        pems_list = [_read_key_file(path) for path in key_spec]
+        key_entries = list(zip(key_spec, pems_list, strict=True))
         if len(pems_list) == 1 and leeway == 0:
-            return vfs_mcp.PyJWTVerifier(issuer=issuer, audience=audience, public_key=pems_list[0])
-        return vfs_mcp.PyJWTVerifier(issuer=issuer, audience=audience, public_keys=pems_list, leeway=leeway)
+            verifier_kwargs = {"public_key": pems_list[0]}
+        else:
+            verifier_kwargs = {"public_keys": pems_list, "leeway": leeway}
+
+    try:
+        return vfs_mcp.PyJWTVerifier(issuer=issuer, audience=audience, **verifier_kwargs)
     except (TypeError, ValueError):
+        for path_str, pem in key_entries:
+            try:
+                vfs_mcp.PyJWTVerifier(issuer="vfs", audience="vfs", public_key=pem)
+            except (TypeError, ValueError):
+                msg = f"invalid RSA public key PEM in {path_str!r}"
+                raise ValueError(msg) from None
         msg = "invalid JWT verifier key configuration"
         raise ValueError(msg) from None
 

@@ -271,6 +271,9 @@ def test_a_run_read_from_a_damaged_payload_fails_with_nonzero_status() -> None:
         {"ops": ["exec"], "stderr": ["x"], "exit_code": 1},
         {"ops": ["cli"], "statuses": "nope", "exit_code": 1},
         {"ops": ["cli"], "statuses": [[True]], "exit_code": 0},
+        {"ops": ["cli"], "statuses": [{True}], "exit_code": 0},
+        {"ops": ["cli"], "statuses": (frozenset({False}),), "exit_code": 0},
+        {"ops": ["cli"], "statuses": [123], "exit_code": 0},
         {"ops": ["cli"], "fuel_used": "many", "exit_code": 0},
         {"ops": ["cli"], "fuel_used": True, "exit_code": 0},
         {"ops": 42, "exit_code": 1},
@@ -300,9 +303,16 @@ def test_a_run_read_from_a_damaged_payload_fails_with_nonzero_status() -> None:
     )
     assert fatal_invalid.success is False and fatal_invalid.exit_code == 2
 
-    # Valid statuses and nonzero failure exit codes stay intact.
-    ok_zero = Run.from_payload({"ops": ["cli"], "stdout": "ok\n", "exit_code": 0, "statuses": [[0]]})
-    assert ok_zero.success is True and ok_zero.exit_code == 0 and ok_zero.stdout == "ok\n"
+    # Valid statuses (including iterables) and nonzero failure exit codes stay intact.
+    ok_zero = Run.from_payload(
+        {"ops": ["cli"], "stdout": "ok\n", "exit_code": 0, "statuses": ((0, 1) for _ in range(1))}
+    )
+    assert (
+        ok_zero.success is True
+        and ok_zero.exit_code == 0
+        and ok_zero.statuses == ((0, 1),)
+        and ok_zero.stdout == "ok\n"
+    )
 
     ok_one = Run.from_payload({"ops": ["cli"], "stderr": "no\n", "exit_code": 1, "statuses": [[1]]})
     assert ok_one.success is True and ok_one.exit_code == 1
@@ -318,3 +328,5 @@ def test_a_run_read_from_a_damaged_payload_fails_with_nonzero_status() -> None:
         Run.from_payload({"ops": ["cli"], "fuel_used": True}, strict=True)
     with pytest.raises(ValidationError):
         Run.from_payload({"ops": ["cli"], "statuses": [[False]]}, strict=True)
+    with pytest.raises(ValidationError):
+        Run.from_payload({"ops": ["cli"], "statuses": [{True}]}, strict=True)

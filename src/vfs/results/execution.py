@@ -11,6 +11,7 @@ included, so a caller reads ``exit_code`` without asking what came back:
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, ClassVar, Final, NamedTuple, NoReturn, Self, cast
 
 from pydantic import Field, field_validator
@@ -21,8 +22,6 @@ from vfs.results.projection import validate_projection
 from vfs.results.render import fit_output
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-
     from vfs.result_errors import ResultError
 
 NOT_RUN: Final = 126
@@ -72,6 +71,13 @@ class Run(Outcome):
     what it printed. The streams are text, decoded as UTF-8 with invalid
     bytes replaced. The exit status is an integer from 0 to 255, as a
     shell's ``$?`` is; one outside that range raises ``ValidationError``.
+    Boolean values are rejected for ``exit_code``, ``fuel_used``, and
+    elements of ``statuses`` rather than coerced to ``0`` or ``1``.
+
+    :meth:`from_payload` fails closed on any malformed field: quarantined
+    envelope fields carry error severity so ``success`` becomes ``False``,
+    and every failed ``Run`` reconstructed from a payload carries a
+    non-zero ``exit_code`` lifted from its errors.
     """
 
     _envelope_quarantine_severity: ClassVar[Severity] = Severity.error
@@ -103,11 +109,18 @@ class Run(Outcome):
     @field_validator("statuses", mode="before")
     @classmethod
     def _reject_bool_statuses(cls, value: Any) -> Any:
-        if isinstance(value, (list, tuple)):
+        if isinstance(value, Iterable) and not isinstance(value, (str, bytes, bytearray, Mapping)):
+            normalized: list[Any] = []
             for pipeline in value:
-                if isinstance(pipeline, (list, tuple)) and any(isinstance(code, bool) for code in pipeline):
-                    msg = "boolean is not a valid integer"
-                    raise ValueError(msg)
+                if isinstance(pipeline, Iterable) and not isinstance(pipeline, (str, bytes, bytearray, Mapping)):
+                    inner = list(pipeline)
+                    if any(isinstance(code, bool) for code in inner):
+                        msg = "boolean is not a valid integer"
+                        raise ValueError(msg)
+                    normalized.append(inner)
+                else:
+                    normalized.append(pipeline)
+            return normalized
         return value
 
     @classmethod
