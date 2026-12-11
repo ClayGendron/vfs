@@ -1,0 +1,1071 @@
+"""Tests for ``vfs.mcp.serve``: startup validation, posture inventory, HTTP auth, endpoints, tenants, shielding."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import importlib
+import json
+import logging
+import socket
+import sys
+from typing import TYPE_CHECKING, Any, cast
+
+import anyio
+import httpx2
+import pytest
+from mcp.client.session import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+from mcp.shared.exceptions import MCPError
+from mcp.shared.message import SessionMessage
+
+from tests.support.tokens import lawful_claims, sign, verifier
+from vfs import AsyncVirtualFileSystem, InMemoryStorage
+from vfs.authority import Authority, Principal
+from vfs.mcp import serve
+from vfs.mcp.adapter import DEFAULT_BUDGETS
+from vfs.mcp.serve import (
+    MCP_DEFAULT_ACTOR,
+    RequestAuth,
+    _build_cli_server,
+    _build_http_app,
+    _build_verbs_server,
+    _MutationTracker,
+    _resolve_stdio_authority,
+)
+from vfs.models import EntryRow
+from vfs.ops import DEVELOPER_OPS
+from vfs.paths import Path
+from vfs.results import ErrorKind, ResultError, Rows, Run, classified, refused
+from vfs.storage.backends.database.dialects import GENERIC
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+SYSTEM = Authority.system()
+ALICE_USER = Principal("alice", kind="user")
+ALICE = Authority.of(ALICE_USER)
+SVC_ACTOR = Principal("service:custom-cli", kind="service")
+
+
+class _StubStorage:
+    name = "stub"
+    description = "Minimal read-only grantless storage"
+
+    def capabilities(self) -> frozenset[Any]:
+        return frozenset({"read", "stat", "ls", "tree"})
+
+    async def read(self, **_kwargs: Any) -> Rows[EntryRow]:
+        return refused("read", classified(ErrorKind.not_found))
+
+    async def stat(self, **_kwargs: Any) -> Rows[EntryRow]:
+        return refused("stat", classified(ErrorKind.not_found))
+
+    async def ls(self, **_kwargs: Any) -> Rows[EntryRow]:
+        return Rows[EntryRow](ops=("ls",), rows=[])
+
+    async def tree(self, **_kwargs: Any) -> Rows[EntryRow]:
+        return Rows[EntryRow](ops=("tree",), rows=[])
+
+
+class _UnverifiedGrantsStorage(_StubStorage):
+    name = "unverified"
+
+    def capabilities(self) -> frozenset[Any]:
+        return frozenset({"read", "stat", "ls", "tree", "grants", "grant", "revoke", "set_posture"})
+
+
+class _ExecStorage(_StubStorage):
+    name = "execable"
+
+    def capabilities(self) -> frozenset[Any]:
+        return frozenset({"read", "stat", "ls", "tree", "exec"})
+
+    async def exec(self, **_kwargs: Any) -> Run:
+        return Run(ops=("exec",), stdout="ok\n", exit_code=0)
+
+
+class _BrokenOpenPosturesStorage(_UnverifiedGrantsStorage):
+    name = "broken"
+
+    async def open_postures(self) -> list[tuple[Path, Any]]:
+        raise OSError("db connection lost")
+
+
+class _MutatingOpenPosturesStorage(_UnverifiedGrantsStorage):
+    name = "mutating"
+
+    def __init__(self, fs: AsyncVirtualFileSystem) -> None:
+        self._fs = fs
+
+    async def open_postures(self) -> list[tuple[Path, Any]]:
+        await self._fs.add_mount(_StubStorage(), "/race", authority=SYSTEM)
+        return []
+
+
+class _CallbackVerifier:
+    def __init__(self, handler: Any) -> None:
+        self._handler = handler
+        self.calls: list[str] = []
+
+    async def verify_token(self, token: str) -> Mapping[str, object] | ResultError:
+        self.calls.append(token)
+        return await self._handler(token)
+
+
+@contextlib.asynccontextmanager
+async def _http_client(app: Any, *, headers: dict[str, str] | None = None) -> Any:
+    transport = httpx2.ASGITransport(app=app)
+    async with httpx2.AsyncClient(
+        transport=transport,
+        base_url="http://127.0.0.1:8000",
+        headers=headers or {},
+    ) as client:
+        yield client
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+async def _read_fs() -> AsyncVirtualFileSystem:
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    assert (await fs.set_posture("/", "read", authority=SYSTEM)).success
+    return fs
+
+
+async def test_startup_validates_before_binding(monkeypatch: pytest.MonkeyPatch) -> None:
+    storage_calls: list[str] = []
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    assert (await fs.set_posture("/", "read", authority=SYSTEM)).success
+    orig_open = storage.open_postures
+
+    async def spy_open() -> Any:
+        storage_calls.append("open_postures")
+        return await orig_open()
+
+    monkeypatch.setattr(storage, "open_postures", spy_open)
+    tok_verifier = verifier()
+    serve_any: Any = serve
+    try:
+        # Bad fs type.
+        with pytest.raises(ValueError, match="AsyncVirtualFileSystem"):
+            await serve_any("not-a-fs", transport="stdio", authority=ALICE)
+
+        # System default_authority refused on BOTH transports even with allow_open=True.
+        sys_fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), default_authority=SYSTEM)
+        try:
+            for allow_open in (False, True):
+                with pytest.raises(ValueError, match="default_authority"):
+                    await serve(sys_fs, transport="stdio", authority=ALICE, allow_open=allow_open)
+                with pytest.raises(ValueError, match="default_authority"):
+                    await serve(sys_fs, transport="http", token_verifier=tok_verifier, allow_open=allow_open)
+        finally:
+            await sys_fs.close()
+
+        # Non-system default_authority is allowed (validates cleanly and proceeds to later transport check).
+        non_sys_fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), default_authority=ALICE)
+        try:
+            with pytest.raises(ValueError, match="transport"):
+                await serve_any(non_sys_fs, transport="ws", authority=ALICE)
+        finally:
+            await non_sys_fs.close()
+
+        # Bad bool / budgets / transport.
+        with pytest.raises(ValueError, match="allow_open"):
+            await serve_any(fs, transport="stdio", authority=ALICE, allow_open=1)
+        with pytest.raises(ValueError, match="allow_anonymous"):
+            await serve_any(fs, transport="http", token_verifier=tok_verifier, allow_anonymous="yes")
+        with pytest.raises(ValueError, match="budgets"):
+            await serve_any(fs, transport="stdio", authority=ALICE, budgets={})
+
+        # Stdio validation rules.
+        with pytest.raises(ValueError, match="Authority"):
+            await serve(fs, transport="stdio")
+        with pytest.raises(ValueError, match="system"):
+            await serve(fs, transport="stdio", authority=SYSTEM)
+        with pytest.raises(ValueError, match="token_verifier"):
+            await serve(fs, transport="stdio", authority=ALICE, token_verifier=tok_verifier)
+        with pytest.raises(ValueError, match="allow_anonymous"):
+            await serve(fs, transport="stdio", authority=ALICE, allow_anonymous=True)
+        with pytest.raises(ValueError, match="actor_for_client"):
+            await serve(fs, transport="stdio", authority=ALICE, actor_for_client=lambda c: c)
+        bad_stdio_auth = Authority.on_behalf_of({ALICE_USER}, actor=Principal("bob", kind="user"))
+        with pytest.raises(ValueError, match="service actor"):
+            await serve(fs, transport="stdio", authority=bad_stdio_auth)
+
+        # HTTP validation rules.
+        with pytest.raises(ValueError, match="TokenVerifier"):
+            await serve(fs, transport="http")
+        with pytest.raises(ValueError, match="authority"):
+            await serve(fs, transport="http", token_verifier=tok_verifier, authority=ALICE)
+        with pytest.raises(ValueError, match="host"):
+            await serve(fs, transport="http", token_verifier=tok_verifier, host="   ")
+        for bad_port in (-1, 65536, True, "8000"):
+            with pytest.raises(ValueError, match="port"):
+                await serve_any(fs, transport="http", token_verifier=tok_verifier, port=bad_port)
+        with pytest.raises(ValueError, match="actor_for_client"):
+            await serve_any(fs, transport="http", token_verifier=tok_verifier, actor_for_client=123)
+
+        # tools validation rules (never iterate bare strings as characters; refuse cli+verbs on stdio).
+        for bad_tools in ("read", "", b"cli", [123], 42):
+            with pytest.raises(ValueError, match="tools"):
+                await serve_any(fs, transport="http", token_verifier=tok_verifier, tools=bad_tools)
+        with pytest.raises(ValueError, match="tools"):
+            await serve(fs, transport="stdio", authority=ALICE, tools={"cli", "read"})
+
+        assert storage_calls == [], "configuration validation must precede any storage inspection"
+    finally:
+        await fs.close()
+
+    # Closed router is refused with ValueError.
+    with pytest.raises(ValueError, match="closed"):
+        await serve(fs, transport="stdio", authority=ALICE)
+
+
+async def test_posture_inventory_lists_every_open_binding(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fs = await _read_fs()
+    try:
+        assert (await fs.set_posture("/nested", "add", authority=SYSTEM)).success
+        assert (await fs.set_posture("/contrib", "contribute", authority=SYSTEM)).success
+        assert (await fs.set_posture("/rw", "read_write", authority=SYSTEM)).success
+        assert (await fs.grant("/named", "alice", "read_write", authority=SYSTEM)).success
+        assert (await fs.grant("/grouped", "group:eng", "read_write", authority=SYSTEM)).success
+
+        closed_sub = InMemoryStorage()
+        await fs.add_mount(closed_sub, "/closed", posture="none", authority=SYSTEM)
+        open_sub = InMemoryStorage()
+        await fs.add_mount(open_sub, "/sub", posture="read", authority=SYSTEM)
+        assert (await fs.set_posture("/sub/drop", "add", authority=SYSTEM)).success
+        await fs.add_mount(_StubStorage(), "/grantless", authority=SYSTEM)
+        await fs.add_mount(_UnverifiedGrantsStorage(), "/unverified", authority=SYSTEM)
+
+        # Without allow_open: one ValueError listing every open binding and rebased prefix in deterministic order.
+        with pytest.raises(ValueError) as exc_info:
+            await serve(fs, transport="http", token_verifier=verifier(), allow_open=False)
+        msg = str(exc_info.value)
+        for expected in (
+            "/contrib=contribute",
+            "/nested=add",
+            "/rw=read_write",
+            "/grantless",
+            "/sub/drop=add",
+            "/unverified",
+        ):
+            assert expected in msg
+        assert "/closed" not in msg
+        assert "/named" not in msg and "/grouped" not in msg
+
+        # With allow_open=True: exactly one WARNING on logger vfs.mcp per open binding (4 open, 0 for /closed).
+        async def noop_http(*_a: Any, **_kw: Any) -> None:
+            return None
+
+        monkeypatch.setattr(sys.modules["vfs.mcp.serve"], "_serve_http", noop_http)
+        with caplog.at_level(logging.WARNING, logger="vfs.mcp"):
+            await serve(fs, transport="http", token_verifier=verifier(), allow_open=True)
+        warnings = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.WARNING]
+        assert len(warnings) == 4
+        assert not any("/closed" in w for w in warnings)
+    finally:
+        await fs.close()
+
+    # Failed inspector raises RuntimeError even when allow_open=True.
+    broken_fs = await _read_fs()
+    try:
+        await broken_fs.add_mount(_BrokenOpenPosturesStorage(), "/broken", authority=SYSTEM)
+        with pytest.raises(RuntimeError, match="/broken"):
+            await serve(broken_fs, transport="http", token_verifier=verifier(), allow_open=True)
+    finally:
+        await broken_fs.close()
+
+    # Topology mutation mid-inspection raises RuntimeError even when allow_open=True.
+    race_fs = await _read_fs()
+    try:
+        await race_fs.add_mount(_MutatingOpenPosturesStorage(race_fs), "/mut", authority=SYSTEM)
+        with pytest.raises(RuntimeError, match="topology changed"):
+            await serve(race_fs, transport="http", token_verifier=verifier(), allow_open=True)
+    finally:
+        await race_fs.close()
+
+
+async def test_http_auth_actor_derivation_and_anonymous_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs = await _read_fs()
+    try:
+        assert (await fs.write(path="/open.md", content="hello", authority=SYSTEM)).success
+        assert (await fs.grant("/", "alice", "read_write", authority=SYSTEM)).success
+        assert (await fs.grant("/", "bob", "read", authority=SYSTEM)).success
+        assert (await fs.grant("/", "svc-bot", "read", authority=SYSTEM)).success
+
+        seen_authorities: list[Authority] = []
+        orig_call_storage = fs._call_storage
+
+        async def spy_call_storage(mount: Any, op: Any, answer: Any, *, authority: Any = None, **kwargs: Any) -> Any:
+            assert authority is not None and not authority.is_system
+            seen_authorities.append(authority)
+            return await orig_call_storage(mount, op, answer, authority=authority, **kwargs)
+
+        monkeypatch.setattr(fs, "_call_storage", spy_call_storage)
+
+        async def handle_token(tok: str) -> Any:
+            if tok == "tok-alice-default":
+                return {"sub": "alice"}
+            if tok == "tok-alice-client":
+                return {"sub": "alice", "client_id": "ide-ext"}
+            if tok == "tok-alice-act":
+                return {"sub": "alice", "act": {"sub": "service:delegated", "kind": "service"}}
+            if tok == "tok-svc-direct":
+                return {"sub": "svc-bot", "kind": "service", "scope": "vfs:attest"}
+            if tok == "tok-bad-sub":
+                return {"sub": "system"}
+            if tok == "tok-bad-cid":
+                return {"sub": "alice", "client_id": "group:evil"}
+            if tok == "tok-mapper-boom":
+                return {"sub": "alice", "client_id": "boom"}
+            if tok == "tok-mapper-reserved":
+                return {"sub": "alice", "client_id": "badmap"}
+            if tok == "tok-verifier-boom":
+                raise RuntimeError("secret-db-password")
+            if tok == "tok-verifier-nonmap":
+                return "not-a-mapping"
+            return classified(ErrorKind.unauthenticated)
+
+        def map_client(cid: str) -> str:
+            if cid == "boom":
+                raise RuntimeError("mapper-secret")
+            if cid == "badmap":
+                return "system"
+            return f"service:mapped:{cid}"
+
+        cb_verifier = _CallbackVerifier(handle_token)
+        app = _build_http_app(
+            fs,
+            selection=None,
+            token_verifier=cb_verifier,
+            host="127.0.0.1",
+            allow_anonymous=False,
+            actor_for_client=map_client,
+            budgets=DEFAULT_BUDGETS,
+            tracker=_MutationTracker(),
+        )
+
+        rpc_body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+        base_headers = {"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2026-07-28"}
+
+        async with app.inner.router.lifespan_context(app.inner), _http_client(app) as client:
+            # Missing Authorization header -> 401 + WWW-Authenticate: Bearer, 0 verifier calls, 0 storage calls.
+            r_missing = await client.post("/mcp/verbs", json=rpc_body, headers=base_headers)
+            assert r_missing.status_code == 401
+            assert r_missing.headers["www-authenticate"] == "Bearer"
+            assert r_missing.json()["error"]["kind"] == "vfs.unauthenticated"
+            assert cb_verifier.calls == []
+
+            # Malformed Bearer headers -> 401 without calling verifier.
+            for bad_auth in ("Basic abc", "Bearer", "Bearer ", "Bearer a b", "Bearer  tok", "Bearer tok\t1"):
+                r_bad = await client.post(
+                    "/mcp/verbs", json=rpc_body, headers={**base_headers, "Authorization": bad_auth}
+                )
+                assert r_bad.status_code == 401 and r_bad.headers["www-authenticate"] == "Bearer"
+            assert cb_verifier.calls == []
+
+            # Duplicate Authorization headers -> 401 without calling verifier.
+            r_dup = await client.post(
+                "/mcp/verbs",
+                json=rpc_body,
+                headers=[
+                    *list(base_headers.items()),
+                    ("Authorization", "Bearer tok-alice-default"),
+                    ("Authorization", "Bearer tok-alice-client"),
+                ],
+            )
+            assert r_dup.status_code == 401 and cb_verifier.calls == []
+
+            # Rejected token -> 401, verifier called once.
+            r_rej = await client.post(
+                "/mcp/verbs", json=rpc_body, headers={**base_headers, "Authorization": "Bearer unknown-tok"}
+            )
+            assert r_rej.status_code == 401 and cb_verifier.calls == ["unknown-tok"]
+
+            # Reserved sub / reserved client_id -> 400 vfs.invalid.
+            for tok in ("tok-bad-sub", "tok-bad-cid"):
+                r_inv = await client.post(
+                    "/mcp/verbs", json=rpc_body, headers={**base_headers, "Authorization": f"Bearer {tok}"}
+                )
+                assert r_inv.status_code == 400 and r_inv.json()["error"]["kind"] == "vfs.invalid"
+
+            # Verifier exception / mapper exception / reserved mapped id -> 500 generic without leaking secrets.
+            for tok in ("tok-verifier-boom", "tok-verifier-nonmap", "tok-mapper-boom", "tok-mapper-reserved"):
+                r_err = await client.post(
+                    "/mcp/verbs", json=rpc_body, headers={**base_headers, "Authorization": f"Bearer {tok}"}
+                )
+                assert r_err.status_code == 500
+                text = r_err.text
+                assert "secret" not in text and "system" not in text and tok not in text
+
+            assert seen_authorities == [], "rejected HTTP auth requests must never touch storage"
+
+            # Interleaved identities on the SAME legacy HTTP session (2025-11-25) isolate per-request authority.
+            legacy_init = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "spoofed-client", "version": "1.0"},
+                },
+            }
+            r_init = await client.post(
+                "/mcp/verbs",
+                json=legacy_init,
+                headers={"Accept": "application/json, text/event-stream", "Authorization": "Bearer tok-alice-default"},
+            )
+            assert r_init.status_code == 200
+            session_id = r_init.headers["mcp-session-id"]
+            r_notif = await client.post(
+                "/mcp/verbs",
+                json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+                headers={
+                    "Accept": "application/json, text/event-stream",
+                    "MCP-Session-Id": session_id,
+                    "MCP-Protocol-Version": "2025-11-25",
+                    "Authorization": "Bearer tok-alice-default",
+                },
+            )
+            assert r_notif.status_code == 202
+
+            tokens_and_expected = [
+                ("tok-alice-default", ("alice",), MCP_DEFAULT_ACTOR, "edge"),
+                ("tok-alice-client", ("alice",), Principal("service:mapped:ide-ext", kind="service"), "edge"),
+                ("tok-alice-act", ("alice",), Principal("service:delegated", kind="service"), "edge"),
+                (
+                    "tok-svc-direct",
+                    ("svc-bot",),
+                    Principal("svc-bot", kind="service", scopes=frozenset({"vfs:attest"})),
+                    "edge",
+                ),
+            ]
+            for idx, (tok, exp_subs, exp_actor, exp_prov) in enumerate(tokens_and_expected, start=10):
+                seen_authorities.clear()
+                r_call = await client.post(
+                    "/mcp/verbs",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": idx,
+                        "method": "tools/call",
+                        "params": {"name": "stat", "arguments": {"path": "/open.md"}},
+                    },
+                    headers={
+                        "Accept": "application/json, text/event-stream",
+                        "MCP-Session-Id": session_id,
+                        "MCP-Protocol-Version": "2025-11-25",
+                        "Authorization": f"Bearer {tok}",
+                    },
+                )
+                assert r_call.status_code == 200
+                assert len(seen_authorities) == 1
+                got = seen_authorities[0]
+                assert got.subject_names == exp_subs
+                assert got.actor == exp_actor
+                assert got.provenance == exp_prov
+                if exp_subs == ("alice",):
+                    assert got.actor != Principal("alice")
+
+            # Missing header on an existing legacy session still gets 401 (session never vouches for auth!).
+            r_unauth_sess = await client.post(
+                "/mcp/verbs",
+                json={"jsonrpc": "2.0", "id": 99, "method": "tools/list", "params": {}},
+                headers={
+                    "Accept": "application/json, text/event-stream",
+                    "MCP-Session-Id": session_id,
+                    "MCP-Protocol-Version": "2025-11-25",
+                },
+            )
+            assert r_unauth_sess.status_code == 401
+
+        # Anonymous gate: allow_anonymous=True admits absent header as Authority.anonymous(), still rejects dup/bad.
+        anon_app = _build_http_app(
+            fs,
+            selection=None,
+            token_verifier=cb_verifier,
+            host="127.0.0.1",
+            allow_anonymous=True,
+            actor_for_client=None,
+            budgets=DEFAULT_BUDGETS,
+            tracker=_MutationTracker(),
+        )
+        async with anon_app.inner.router.lifespan_context(anon_app.inner), _http_client(anon_app) as client:
+            seen_authorities.clear()
+            r_anon = await client.post(
+                "/mcp/verbs",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "stat",
+                        "arguments": {"path": "/open.md"},
+                        "_meta": {
+                            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                            "io.modelcontextprotocol/clientCapabilities": {},
+                        },
+                    },
+                },
+                headers={**base_headers, "MCP-Method": "tools/call", "MCP-Name": "stat"},
+            )
+            assert r_anon.status_code == 200
+            assert seen_authorities == [Authority.anonymous()]
+
+            r_dup_anon = await client.post(
+                "/mcp/verbs",
+                json=rpc_body,
+                headers=[
+                    *list(base_headers.items()),
+                    ("Authorization", "Bearer tok-alice-default"),
+                    ("Authorization", "Bearer tok-alice-default"),
+                ],
+            )
+            assert r_dup_anon.status_code == 401
+    finally:
+        await fs.close()
+
+
+async def test_wire_rights_do_not_leak_across_tenants() -> None:
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    try:
+        assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        assert (
+            await fs.write(path="/shared/public.md", content="common alpha", parents=True, authority=SYSTEM)
+        ).success
+        assert (await fs.write(path="/a/doc.md", content="alpha tenant_a", parents=True, authority=SYSTEM)).success
+        assert (await fs.write(path="/a/other.md", content="beta", parents=True, authority=SYSTEM)).success
+        assert (
+            await fs.mkedge(source="/a/doc.md", target="/a/other.md", edge_type="relates_to", authority=SYSTEM)
+        ).success
+        assert (await fs.grant("/a", "tenant-a", "read", authority=SYSTEM)).success
+        assert (await fs.grant("/shared", "tenant-a", "read", authority=SYSTEM)).success
+        assert (await fs.set_posture("/shared", "read", authority=SYSTEM)).success
+        assert (await storage.rebuild()).success
+
+        tok_a = sign(lawful_claims(sub="tenant-a"))
+        app = _build_http_app(
+            fs,
+            selection=None,
+            token_verifier=verifier(),
+            host="127.0.0.1",
+            allow_anonymous=True,
+            actor_for_client=None,
+            budgets=DEFAULT_BUDGETS,
+            tracker=_MutationTracker(),
+        )
+
+        async def snapshot_tenant_a() -> dict[str, Any]:
+            async with (
+                _http_client(app, headers={"Authorization": f"Bearer {tok_a}"}) as hc,
+                streamable_http_client("http://127.0.0.1:8000/mcp/verbs", http_client=hc) as (read_s, write_s),
+                ClientSession(read_s, write_s) as sess,
+            ):
+                await sess.initialize()
+                ls_r = await sess.call_tool("ls", {"path": "/"})
+                grep_r = await sess.call_tool("grep", {"pattern": "alpha"})
+                search_r = await sess.call_tool("search", {"query": "alpha"})
+                trav_r = await sess.call_tool("traverse", {"path": "/a/doc.md", "method": "outbound"})
+                try:
+                    await sess.read_resource("vfs:///b/secret.md")
+                    res_err = None
+                except MCPError as exc:
+                    res_err = (exc.code, exc.message, exc.data)
+                try:
+                    await sess.read_resource("vfs:///missing/nope.md")
+                    miss_err = None
+                except MCPError as exc:
+                    miss_err = (exc.code, exc.message, exc.data)
+            async with (
+                _http_client(app, headers={"Authorization": f"Bearer {tok_a}"}) as hc,
+                streamable_http_client("http://127.0.0.1:8000/mcp", http_client=hc) as (read_s, write_s),
+                ClientSession(read_s, write_s) as sess,
+            ):
+                await sess.initialize()
+                cli_r = await sess.call_tool("cli", {"line": "ls /"})
+            return {
+                "ls": json.dumps(ls_r.structured_content, sort_keys=True),
+                "grep": json.dumps(grep_r.structured_content, sort_keys=True),
+                "search": json.dumps(search_r.structured_content, sort_keys=True),
+                "traverse": json.dumps(trav_r.structured_content, sort_keys=True),
+                "cli": json.dumps(cli_r.structured_content, sort_keys=True),
+                "res_err": res_err,
+                "miss_err": miss_err,
+            }
+
+        async with app.inner.router.lifespan_context(app.inner):
+            before = await snapshot_tenant_a()
+
+            assert (
+                await fs.write(path="/b/secret.md", content="alpha secret_b", parents=True, authority=SYSTEM)
+            ).success
+            assert (await fs.write(path="/b/extra.md", content="alpha extra", parents=True, authority=SYSTEM)).success
+            assert (
+                await fs.mkedge(source="/b/secret.md", target="/b/extra.md", edge_type="relates_to", authority=SYSTEM)
+            ).success
+            assert (await fs.grant("/b", "tenant-b", "read_write", authority=SYSTEM)).success
+            assert (await storage.rebuild()).success
+
+            after = await snapshot_tenant_a()
+            assert before["ls"] == after["ls"]
+            assert before["grep"] == after["grep"]
+            assert before["search"] == after["search"]
+            assert before["traverse"] == after["traverse"]
+            assert before["cli"] == after["cli"]
+            assert after["res_err"] is not None and after["miss_err"] is not None
+            assert (
+                (after["res_err"][0], after["res_err"][1])
+                == (after["miss_err"][0], after["miss_err"][1])
+                == (-32602, "resource not found")
+            )
+
+            # Anonymous access under allow_anonymous=True follows the permission ladder.
+            async with (
+                _http_client(app) as hc,
+                streamable_http_client("http://127.0.0.1:8000/mcp/verbs", http_client=hc) as (read_s, write_s),
+                ClientSession(read_s, write_s) as sess,
+            ):
+                await sess.initialize()
+                pub = await sess.call_tool("read", {"path": "/shared/public.md"})
+                assert pub.is_error is False
+                hidden = await sess.call_tool("read", {"path": "/b/secret.md"})
+                assert hidden.is_error is True and hidden.structured_content is not None
+                assert hidden.structured_content["errors"][0]["kind"] == "vfs.unauthenticated"
+                write_refused = await sess.call_tool("write", {"path": "/root_write.md", "content": "nope"})
+                assert write_refused.is_error is True and write_refused.structured_content is not None
+                assert write_refused.structured_content["errors"][0]["kind"] == "vfs.unauthenticated"
+            assert not (await fs.stat("/root_write.md", authority=SYSTEM)).success
+    finally:
+        await fs.close()
+
+
+async def test_two_endpoints_and_tools_filtering(monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    tok = sign(lawful_claims(sub="alice"))
+    try:
+        assert (await fs.set_posture("/", "read", authority=SYSTEM)).success
+        assert (await fs.write(path="/hello.txt", content="hi", authority=SYSTEM)).success
+        assert (await fs.grant("/", "alice", "read_write", authority=SYSTEM)).success
+
+        app = _build_http_app(
+            fs,
+            selection=None,
+            token_verifier=verifier(),
+            host="127.0.0.1",
+            allow_anonymous=False,
+            actor_for_client=None,
+            budgets=DEFAULT_BUDGETS,
+            tracker=_MutationTracker(),
+        )
+
+        async with app.inner.router.lifespan_context(app.inner):
+            # /mcp lists ONLY cli (1) and rejects verb calls with -32602.
+            async with (
+                _http_client(app, headers={"Authorization": f"Bearer {tok}"}) as hc,
+                streamable_http_client("http://127.0.0.1:8000/mcp", http_client=hc) as (read_s, write_s),
+                ClientSession(read_s, write_s) as sess,
+            ):
+                await sess.initialize()
+                cli_tools = await sess.list_tools()
+                assert [t.name for t in cli_tools.tools] == ["cli"]
+                with pytest.raises(MCPError) as exc_info:
+                    await sess.call_tool("read", {"path": "/hello.txt"})
+                assert exc_info.value.code == -32602
+
+                res = await sess.read_resource("vfs:///hello.txt")
+                assert len(res.contents) == 1
+
+            # /mcp/verbs lists 21 on DatabaseStorage/InMemoryStorage, rejects cli and DEVELOPER_OPS with -32602.
+            async with (
+                _http_client(app, headers={"Authorization": f"Bearer {tok}"}) as hc,
+                streamable_http_client("http://127.0.0.1:8000/mcp/verbs", http_client=hc) as (read_s, write_s),
+                ClientSession(read_s, write_s) as sess,
+            ):
+                await sess.initialize()
+                verbs_list = await sess.list_tools()
+                names = [t.name for t in verbs_list.tools]
+                assert names == sorted(names)
+                assert len(names) == 21
+                assert "cli" not in names
+                assert not (set(names) & set(DEVELOPER_OPS))
+
+                for forbidden in ("cli", "destroy", "set_posture", "nonexistent"):
+                    with pytest.raises(MCPError) as exc_info:
+                        await sess.call_tool(forbidden, {})
+                    assert exc_info.value.code == -32602
+
+                # Dynamic capability update: mounting an exec-capable storage raises count to 22.
+                await fs.add_mount(_ExecStorage(), "/bin", authority=SYSTEM)
+                verbs_22 = await sess.list_tools()
+                assert len(verbs_22.tools) == 22
+                assert "exec" in [t.name for t in verbs_22.tools]
+                await fs.remove_mount("/bin", authority=SYSTEM)
+
+                # Generic dialect floor (search withheld) -> 20 tools.
+                with monkeypatch.context() as mp:
+                    mp.setattr(storage._host, "_profile", GENERIC)
+                    await fs.update_mount("/", refresh_caps=True, authority=SYSTEM)
+                    verbs_20 = await sess.list_tools()
+                    assert len(verbs_20.tools) == 20
+                    assert "search" not in [t.name for t in verbs_20.tools]
+                await fs.update_mount("/", refresh_caps=True, authority=SYSTEM)
+
+        # tools="cli" -> /mcp/verbs lists [] and still serves resources.
+        app_cli_only = _build_http_app(
+            fs,
+            selection="cli",
+            token_verifier=verifier(),
+            host="127.0.0.1",
+            allow_anonymous=False,
+            actor_for_client=None,
+            budgets=DEFAULT_BUDGETS,
+            tracker=_MutationTracker(),
+        )
+        async with (
+            app_cli_only.inner.router.lifespan_context(app_cli_only.inner),
+            _http_client(app_cli_only, headers={"Authorization": f"Bearer {tok}"}) as hc,
+            streamable_http_client("http://127.0.0.1:8000/mcp/verbs", http_client=hc) as (read_s, write_s),
+            ClientSession(read_s, write_s) as sess,
+        ):
+            await sess.initialize()
+            assert (await sess.list_tools()).tools == []
+            assert len((await sess.list_resource_templates()).resource_templates) == 1
+            assert len((await sess.read_resource("vfs:///hello.txt")).contents) == 1
+
+        # tools=frozenset() -> both endpoints list [] and serve resources.
+        app_empty = _build_http_app(
+            fs,
+            selection=frozenset(),
+            token_verifier=verifier(),
+            host="127.0.0.1",
+            allow_anonymous=False,
+            actor_for_client=None,
+            budgets=DEFAULT_BUDGETS,
+            tracker=_MutationTracker(),
+        )
+        async with app_empty.inner.router.lifespan_context(app_empty.inner):
+            for path in ("/mcp", "/mcp/verbs"):
+                async with (
+                    _http_client(app_empty, headers={"Authorization": f"Bearer {tok}"}) as hc,
+                    streamable_http_client(f"http://127.0.0.1:8000{path}", http_client=hc) as (read_s, write_s),
+                    ClientSession(read_s, write_s) as sess,
+                ):
+                    await sess.initialize()
+                    assert (await sess.list_tools()).tools == []
+                    assert (await sess.list_resources()).resources == []
+
+        # tools=frozenset({"read", "stat"}) -> /mcp/verbs lists ["read", "stat"].
+        app_subset = _build_http_app(
+            fs,
+            selection=frozenset({"read", "stat"}),
+            token_verifier=verifier(),
+            host="127.0.0.1",
+            allow_anonymous=False,
+            actor_for_client=None,
+            budgets=DEFAULT_BUDGETS,
+            tracker=_MutationTracker(),
+        )
+        async with (
+            app_subset.inner.router.lifespan_context(app_subset.inner),
+            _http_client(app_subset, headers={"Authorization": f"Bearer {tok}"}) as hc,
+            streamable_http_client("http://127.0.0.1:8000/mcp/verbs", http_client=hc) as (read_s, write_s),
+            ClientSession(read_s, write_s) as sess,
+        ):
+            await sess.initialize()
+            assert [t.name for t in (await sess.list_tools()).tools] == ["read", "stat"]
+    finally:
+        await fs.close()
+
+
+async def test_disconnect_shields_admitted_mutation_and_cancels_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs = await _read_fs()
+    try:
+        assert (await fs.grant("/", "alice", "read_write", authority=SYSTEM)).success
+        assert (await fs.write(path="/slow.txt", content="hi", authority=SYSTEM)).success
+
+        write_entered = asyncio.Event()
+        release_write = asyncio.Event()
+        write_commits = 0
+        orig_write = fs.write
+
+        async def gated_write(*args: Any, **kwargs: Any) -> Any:
+            nonlocal write_commits
+            write_entered.set()
+            await release_write.wait()
+            res = await orig_write(*args, **kwargs)
+            write_commits += 1
+            return res
+
+        read_entered = asyncio.Event()
+        read_cancelled = asyncio.Event()
+
+        async def slow_read(*_args: Any, **_kwargs: Any) -> Any:
+            read_entered.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                read_cancelled.set()
+                raise
+
+        monkeypatch.setattr(fs, "write", gated_write)
+        monkeypatch.setattr(fs, "read", slow_read)
+
+        tracker = _MutationTracker()
+        auth = RequestAuth(authority=_resolve_stdio_authority(ALICE))
+        verbs_server = _build_verbs_server(
+            fs, selection="verbs", transport="stdio", stdio_auth=auth, budgets=DEFAULT_BUDGETS, tracker=tracker
+        )
+        cli_server = _build_cli_server(
+            fs, selection="cli", transport="stdio", stdio_auth=auth, budgets=DEFAULT_BUDGETS, tracker=tracker
+        )
+
+        # 1. Slow read cancels promptly when client disconnects.
+        c2s_send, c2s_recv = anyio.create_memory_object_stream[SessionMessage | Exception](16)
+        s2c_send, s2c_recv = anyio.create_memory_object_stream[SessionMessage](16)
+        srv_task = asyncio.create_task(
+            verbs_server.run(c2s_recv, s2c_send, verbs_server.create_initialization_options())
+        )
+        async with ClientSession(cast("Any", s2c_recv), cast("Any", c2s_send)) as sess:
+            await sess.initialize()
+            read_task = asyncio.create_task(sess.call_tool("read", {"path": "/slow.txt"}))
+            await read_entered.wait()
+            srv_task.cancel()
+            read_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await srv_task
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await read_task
+        await asyncio.wait_for(read_cancelled.wait(), timeout=2.0)
+
+        # 2. Admitted mutating verb (write) is shielded and commits once even when caller/server cancels.
+        c2s_send2, c2s_recv2 = anyio.create_memory_object_stream[SessionMessage | Exception](16)
+        s2c_send2, s2c_recv2 = anyio.create_memory_object_stream[SessionMessage](16)
+        srv_task2 = asyncio.create_task(
+            verbs_server.run(c2s_recv2, s2c_send2, verbs_server.create_initialization_options())
+        )
+        async with ClientSession(cast("Any", s2c_recv2), cast("Any", c2s_send2)) as sess:
+            await sess.initialize()
+            write_call = asyncio.create_task(sess.call_tool("write", {"path": "/shielded.txt", "content": "kept"}))
+            await write_entered.wait()
+            srv_task2.cancel()
+            write_call.cancel()
+            release_write.set()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await srv_task2
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await write_call
+        await tracker.drain()
+        assert write_commits == 1
+        assert (await fs.stat("/shielded.txt", authority=SYSTEM)).success
+
+        # 3. Admitted cli call is also shielded on disconnect and commits once.
+        write_entered.clear()
+        release_write.clear()
+        c2s_send3, c2s_recv3 = anyio.create_memory_object_stream[SessionMessage | Exception](16)
+        s2c_send3, s2c_recv3 = anyio.create_memory_object_stream[SessionMessage](16)
+        srv_task3 = asyncio.create_task(
+            cli_server.run(c2s_recv3, s2c_send3, cli_server.create_initialization_options())
+        )
+        async with ClientSession(cast("Any", s2c_recv3), cast("Any", c2s_send3)) as sess:
+            await sess.initialize()
+            cli_call = asyncio.create_task(sess.call_tool("cli", {"line": "echo ok > /cli_shielded.txt"}))
+            await write_entered.wait()
+            srv_task3.cancel()
+            cli_call.cancel()
+            release_write.set()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await srv_task3
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await cli_call
+        await tracker.drain()
+        assert write_commits == 2
+        assert (await fs.stat("/cli_shielded.txt", authority=SYSTEM)).success
+        assert len(fs.mounts()) == 1
+    finally:
+        await fs.close()
+
+
+async def test_live_http_and_stdio_serve_and_dns_rebinding(monkeypatch: pytest.MonkeyPatch) -> None:
+    fs = await _read_fs()
+    try:
+        assert (await fs.write(path="/a.txt", content="hello", authority=SYSTEM)).success
+        assert (await fs.grant("/", "alice", "read_write", authority=SYSTEM)).success
+
+        # 1. Verify stdio authority resolution rules.
+        assert _resolve_stdio_authority(Authority.anonymous()) == Authority.anonymous()
+        custom_svc = Authority.on_behalf_of({ALICE_USER}, actor=SVC_ACTOR)
+        assert _resolve_stdio_authority(custom_svc) == custom_svc
+        wrapped = _resolve_stdio_authority(ALICE)
+        assert wrapped.actor == MCP_DEFAULT_ACTOR and wrapped.subjects == frozenset({ALICE_USER})
+
+        # 2. Live stdio serve() using patched stdio_server memory streams.
+        c2s_send, c2s_recv = anyio.create_memory_object_stream[SessionMessage | Exception](16)
+        s2c_send, s2c_recv = anyio.create_memory_object_stream[SessionMessage](16)
+
+        @contextlib.asynccontextmanager
+        async def fake_stdio() -> Any:
+            yield c2s_recv, s2c_send
+
+        monkeypatch.setattr(sys.modules["vfs.mcp.serve"], "stdio_server", fake_stdio)
+        stdio_task = asyncio.create_task(serve(fs, transport="stdio", authority=ALICE, tools="cli"))
+        async with ClientSession(cast("Any", s2c_recv), cast("Any", c2s_send)) as sess:
+            await sess.initialize()
+            assert [t.name for t in (await sess.list_tools()).tools] == ["cli"]
+            out = await sess.call_tool("cli", {"line": "cat /a.txt"})
+            assert out.is_error is False and out.structured_content is not None
+            assert out.structured_content["stdout"] == "hello"
+        await c2s_send.aclose()
+        await stdio_task
+
+        # 3. Live HTTP serve() on an ephemeral loopback port + DNS-rebinding Host check.
+        port = _free_port()
+        tok = sign(lawful_claims(sub="alice"))
+        http_task = asyncio.create_task(
+            serve(fs, transport="http", token_verifier=verifier(), host="127.0.0.1", port=port)
+        )
+        try:
+            url = f"http://127.0.0.1:{port}"
+            async with httpx2.AsyncClient() as hc:
+                for _ in range(50):
+                    try:
+                        r = await hc.post(f"{url}/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+                        if r.status_code == 401:
+                            break
+                    except httpx2.ConnectError:
+                        await asyncio.sleep(0.02)
+                else:
+                    pytest.fail("HTTP server did not start listening")
+
+                # DNS rebinding check: hostile Host header rejected with 421.
+                r_host = await hc.post(
+                    f"{url}/mcp",
+                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                    headers={
+                        "Host": "evil.example.com",
+                        "Authorization": f"Bearer {tok}",
+                        "Accept": "application/json, text/event-stream",
+                    },
+                )
+                assert r_host.status_code == 421
+
+            async with (
+                httpx2.AsyncClient(headers={"Authorization": f"Bearer {tok}"}) as hc,
+                streamable_http_client(f"{url}/mcp/verbs", http_client=hc) as (read_s, write_s),
+                ClientSession(read_s, write_s) as sess,
+            ):
+                await sess.initialize()
+                res = await sess.call_tool("read", {"path": "/a.txt"})
+                assert res.is_error is False and res.structured_content is not None
+                assert res.structured_content["rows"][0]["content"] == "hello"
+        finally:
+            http_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await http_task
+        assert (await fs.stat("/a.txt", authority=SYSTEM)).success
+    finally:
+        await fs.close()
+
+
+async def test_serve_edge_helpers_and_missing_extra(monkeypatch: pytest.MonkeyPatch) -> None:
+    serve_mod = sys.modules["vfs.mcp.serve"]
+
+    # Non-ASCII Authorization header -> _parse_bearer returns None.
+    assert serve_mod._parse_bearer(b"Bearer \xff\xfe") is None
+
+    # _admits_cli("verbs") is False; _security_settings_for non-loopback is None.
+    assert serve_mod._admits_cli("verbs") is False
+    assert serve_mod._security_settings_for("0.0.0.0") is None
+
+    # _request_auth_for ContextVar fallback and missing authority error.
+    class _FakeCtx:
+        request = None
+
+    with pytest.raises(MCPError) as exc_info:
+        serve_mod._request_auth_for(_FakeCtx(), stdio_auth=None)
+    assert exc_info.value.code == -32603
+
+    req_auth = RequestAuth(authority=ALICE)
+    tok_ctx = serve_mod._REQUEST_AUTH.set(req_auth)
+    try:
+        assert serve_mod._request_auth_for(_FakeCtx(), stdio_auth=None) is req_auth
+    finally:
+        serve_mod._REQUEST_AUTH.reset(tok_ctx)
+
+    # _HTTPAuthMiddleware passes non-HTTP ASGI scopes directly to inner app, and supports client_id without mapper.
+    fs = await _read_fs()
+    try:
+        assert (await fs.write(path="/open.md", content="ok", authority=SYSTEM)).success
+        assert (await fs.grant("/", "alice", "read", authority=SYSTEM)).success
+
+        async def handle_cid(_tok: str) -> dict[str, object]:
+            return {"sub": "alice", "client_id": "raw-client-service"}
+
+        app = _build_http_app(
+            fs,
+            selection="cli",
+            token_verifier=_CallbackVerifier(handle_cid),
+            host="127.0.0.1",
+            allow_anonymous=False,
+            actor_for_client=None,
+            budgets=DEFAULT_BUDGETS,
+            tracker=_MutationTracker(),
+        )
+        seen_scopes: list[str] = []
+
+        async def fake_inner(scope: Any, _receive: Any, _send: Any) -> None:
+            seen_scopes.append(scope["type"])
+
+        orig_inner = app._app
+        app._app = fake_inner
+        await cast("Any", app)({"type": "lifespan"}, None, None)
+        assert seen_scopes == ["lifespan"]
+        app._app = orig_inner
+
+        # Live request on /mcp with client_id (no actor_for_client) and list_resource_templates on /mcp.
+        async with (
+            app.inner.router.lifespan_context(app.inner),
+            _http_client(app, headers={"Authorization": "Bearer any-tok"}) as hc,
+            streamable_http_client("http://127.0.0.1:8000/mcp", http_client=hc) as (read_s, write_s),
+            ClientSession(read_s, write_s) as sess,
+        ):
+            await sess.initialize()
+            assert len((await sess.list_resource_templates()).resource_templates) == 1
+            out = await sess.call_tool("cli", {"line": "whoami"})
+            assert out.is_error is False and out.structured_content is not None
+            assert out.structured_content["stdout"] == "raw-client-service\n"
+
+        # _MutationTracker.drain waits for a still-pending background task.
+        gate = asyncio.Event()
+        tracker = _MutationTracker()
+
+        async def slow_mut() -> None:
+            await gate.wait()
+
+        mut_task = asyncio.create_task(tracker.run_shielded(slow_mut()))
+        await asyncio.sleep(0)
+        drain_task = asyncio.create_task(tracker.drain())
+        await asyncio.sleep(0)
+        gate.set()
+        await drain_task
+        await mut_task
+    finally:
+        await fs.close()
+
+    # _validate_tools returns frozenset for a valid collection.
+    assert serve_mod._validate_tools(["read", "stat"], transport="http") == frozenset({"read", "stat"})
+
+    monkeypatch.setitem(sys.modules, "mcp_types", None)
+    monkeypatch.delitem(sys.modules, "vfs.mcp.serve", raising=False)
+    with pytest.raises(ImportError, match=r"vfs-py\[mcp\]"):
+        importlib.import_module("vfs.mcp.serve")

@@ -690,6 +690,37 @@ class SupportsReplayLookup(Protocol):
 
 
 @runtime_checkable
+class SupportsOpenPostures(Protocol):
+    """Optional startup inspection: list anonymously writable posture rows on a storage.
+
+    Returns every stored everyone-posture row whose level allows writes
+    (``add``, ``contribute``, or ``read_write``), ordered by ``path_prefix``
+    with relative :class:`~vfs.paths.Path` prefixes. This is a host-side check
+    and is not a routed verb or capability.
+    """
+
+    async def open_postures(self) -> Sequence[tuple[Path, Rung]]: ...
+
+
+@runtime_checkable
+class SupportsReadBounded(Protocol):
+    """Optional bounded single-target read for wire resource fetches.
+
+    Enforces ``byte_budget`` inside the storage's own read snapshot and query
+    so oversize body bytes never reach the Python driver. This is an internal
+    serving seam and is not a routed verb or capability.
+    """
+
+    async def read_bounded(
+        self,
+        *,
+        path: Path,
+        byte_budget: int,
+        authority: Authority | None = None,
+    ) -> Rows[EntryRow]: ...
+
+
+@runtime_checkable
 class StorageBackend(SupportsRead, Protocol):
     """What a mount-table entry binds: identity, declared capability, read verbs.
 

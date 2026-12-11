@@ -154,6 +154,7 @@ from vfs.storage import (
     SupportsMutation,
     SupportsPatternSearch,
     SupportsRankedSearch,
+    SupportsReadBounded,
     SupportsTraversal,
     TransportError,
 )
@@ -2107,6 +2108,50 @@ class AsyncVirtualFileSystem(Kernel):
             return refused_line(classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL))
         who = caller_for(authority, self._default_authority, op="cli")
         return await run_cli(self, line, who, self._lines, limits=limits, cwd=cwd, stdin=stdin)
+
+    def _shell_deadline_ms(self) -> int:
+        """Return this router's configured shell deadline ceiling in milliseconds."""
+        return self._lines.budgets.deadline_ms
+
+    def _configured_default_authority(self) -> Authority | None:
+        """Return the router's configured default authority without triggering caller_for."""
+        return self._default_authority
+
+    async def _read_bounded(
+        self,
+        path: Path,
+        *,
+        byte_budget: int,
+        authority: Authority,
+    ) -> Rows[EntryRow]:
+        """Read one target's source body within *byte_budget* through a bounded storage seam."""
+        if not self._mounts:
+            return refused("read", _closed(), answer=Rows[EntryRow])
+        terminal = self._resolve_terminal(path)
+        mount = terminal.mount
+        if "read" not in mount.caps:
+            return refused(
+                "read",
+                classified(ErrorKind.unsupported, mount.path, detail="mount does not support read"),
+                answer=Rows[EntryRow],
+            )
+        storage = mount.storage
+        if not isinstance(storage, SupportsReadBounded):
+            return refused(
+                "read",
+                classified(ErrorKind.unsupported, path, detail="storage does not support bounded reads"),
+                answer=Rows[EntryRow],
+            )
+        try:
+            result = await storage.read_bounded(path=terminal.rel, byte_budget=byte_budget, authority=authority)
+        except TransportError as exc:
+            return refused(
+                "read", classified(ErrorKind.backend_unavailable, path, detail=str(exc)), answer=Rows[EntryRow]
+            )
+        checked = as_answer(result, Rows[EntryRow])
+        if not checked.success and not self._mounts:
+            return refused("read", _closed(), answer=Rows[EntryRow])
+        return checked.with_mount(str(mount.path))
 
     async def exec(
         self,

@@ -158,3 +158,12 @@ def test_the_policy_names_are_exported() -> None:
     assert expected <= set(vfs.__all__)
     for name in expected:
         assert hasattr(vfs, name), name
+
+
+def test_core_import_does_not_load_the_mcp_stack() -> None:
+    probe = (
+        "import sys, vfs\n"
+        "names = ('mcp', 'mcp_types', 'starlette', 'uvicorn', 'jwt', 'vfs.mcp')\n"
+        "print(sorted(n for n in names if n in sys.modules))\n"
+    )
+    assert _fresh_interpreter_prints(probe) == "[]"

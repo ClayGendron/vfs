@@ -26,5 +26,6 @@ mapping, plus an optional clock-skew ``leeway``::
 """
 
 from vfs.mcp.auth import PyJWTVerifier, TokenVerifier
+from vfs.mcp.serve import serve
 
-__all__ = ["PyJWTVerifier", "TokenVerifier"]
+__all__ = ["PyJWTVerifier", "TokenVerifier", "serve"]

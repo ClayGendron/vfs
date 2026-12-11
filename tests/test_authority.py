@@ -575,3 +575,48 @@ def test_the_token_door_is_named_with_the_doors() -> None:
     assert "authority_from_token" in _DOORS
     with pytest.raises(TypeError, match="authority_from_token"):
         Authority(subjects=frozenset({MEMBER}), actor=MEMBER, provenance="edge")
+
+
+def test_authority_from_token_default_actor_preserves_edge_and_service_self() -> None:
+    mcp_actor = Principal("service:mcp", kind="service")
+
+    # Plain user token without act adopts default_actor while preserving provenance="edge".
+    user_auth = authority_from_token(_claims(), default_actor=mcp_actor)
+    assert isinstance(user_auth, Authority)
+    assert user_auth.subjects == frozenset({MEMBER})
+    assert user_auth.actor == mcp_actor
+    assert user_auth.provenance == "edge"
+    assert user_auth.source_identity == "member-7"
+
+    # Explicit act claim takes precedence over default_actor.
+    delegated = authority_from_token(_claims(act={"sub": "worker", "kind": "service"}), default_actor=mcp_actor)
+    assert isinstance(delegated, Authority)
+    assert delegated.actor == WORKER
+    assert delegated.provenance == "edge"
+
+    # Direct service token keeps actor == subject with scopes intact and provenance="edge".
+    svc_auth = authority_from_token(
+        _claims(kind="service", scope="vfs:attest rooms:read"),
+        default_actor=mcp_actor,
+    )
+    assert isinstance(svc_auth, Authority)
+    (svc_subject,) = svc_auth.subjects
+    assert svc_auth.actor == svc_subject
+    assert svc_auth.actor.kind == "service"
+    assert svc_auth.actor.scopes == frozenset({"vfs:attest", "rooms:read"})
+    assert svc_auth.provenance == "edge"
+
+    # default_actor=None keeps existing behavior unchanged.
+    plain = authority_from_token(_claims(), default_actor=None)
+    assert plain == authority_from_token(_claims())
+
+    # Non-service default_actor is refused with ValueError.
+    bad_actors: tuple[Any, ...] = (
+        Principal("alice", kind="user"),
+        Principal(SYSTEM_NAME, kind="system"),
+        Principal(ANONYMOUS_NAME, kind="anonymous"),
+        "service:mcp",
+    )
+    for bad in bad_actors:
+        with pytest.raises(ValueError, match="service"):
+            authority_from_token(_claims(), default_actor=bad)

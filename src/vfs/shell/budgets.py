@@ -30,14 +30,18 @@ RUNNING_LINES: Final = 4 * SHELL_WORKERS
 its life awaiting verbs on the loop, not holding a worker, so more lines than workers is right; the figure is a
 starting point, which a counted measurement at the reference deployment replaces."""
 
-HOST_BUDGETS: Final[frozenset[str]] = BUDGETS | {"lines"}
-"""The budgets a host sets on its router by name: :data:`BUDGETS`, and ``lines``, how many lines the router
-runs at once, :data:`RUNNING_LINES` by default and a count from 1. A line past it waits for its turn, in
-arrival order, under its own deadline. No ``cli`` call names ``lines``: one caller's line does not choose
-how many others run."""
+DEFAULT_DEADLINE_MS: Final[int] = 30_000
+"""The default wall-time ceiling for one shell line in milliseconds, its verbs and queue wait included."""
 
-LOWERABLE: Final[frozenset[str]] = BUDGETS - {"module_memory_bytes"}
-"""The budgets a ``cli`` call may lower: a module too small to start fails as a fault, not as a budget."""
+HOST_BUDGETS: Final[frozenset[str]] = BUDGETS | {"lines", "deadline_ms"}
+"""The budgets a host sets on its router by name: :data:`BUDGETS`, ``lines`` (how many lines the router
+runs at once, :data:`RUNNING_LINES` by default and a count from 1), and ``deadline_ms`` (the wall-time
+ceiling in milliseconds, :data:`DEFAULT_DEADLINE_MS` by default and a count from 1). A line past ``lines``
+waits for its turn, in arrival order, under its own deadline. No ``cli`` call names ``lines``: one caller's
+line does not choose how many others run."""
+
+LOWERABLE: Final[frozenset[str]] = (BUDGETS - {"module_memory_bytes"}) | {"deadline_ms"}
+"""The budgets a ``cli`` call may lower: every host budget except ``lines`` and ``module_memory_bytes``."""
 
 BUDGET_STATUS: Final[int] = extension().SHELL_BUDGET_STATUS
 """The status of a line a budget ended, as the machine's own budgets end one."""
@@ -73,6 +77,7 @@ class ShellBudgets(NamedTuple):
     module_memory_bytes: int
     fuel: int
     lines: int
+    deadline_ms: int
 
     @classmethod
     def from_mapping(cls, given: Mapping[str, int] | None = None) -> ShellBudgets:
@@ -83,11 +88,18 @@ class ShellBudgets(NamedTuple):
             raise ValueError(detail)
         if given.get("lines") == 0:
             raise ValueError("lines is a count from 1: a router that runs no line would answer every cli call 124")
-        merged = {**dict(extension().SHELL_BUDGETS), "lines": RUNNING_LINES, **given}
+        if given.get("deadline_ms") == 0:
+            raise ValueError("deadline_ms is a count from 1: a zero deadline ends every cli call 124")
+        merged = {
+            **dict(extension().SHELL_BUDGETS),
+            "lines": RUNNING_LINES,
+            "deadline_ms": DEFAULT_DEADLINE_MS,
+            **given,
+        }
         return cls(**merged)
 
     def to_limits(self) -> dict[str, int]:
-        """Machine and module limits passed to ``ShellMachine`` (excluding ``fuel`` and ``lines``)."""
+        """Machine and module limits passed to ``ShellMachine`` (excluding ``fuel``, ``lines``, and ``deadline_ms``)."""
         return {name: value for name, value in self._asdict().items() if name in LIMITS}
 
     def lower(self, asked: Mapping[str, int] | None) -> tuple[ShellBudgets | None, str | None]:
@@ -96,6 +108,8 @@ class ShellBudgets(NamedTuple):
         detail = validate_budget_mapping(given, LOWERABLE)
         if detail is not None:
             return None, detail
+        if given.get("deadline_ms") == 0:
+            return None, "deadline_ms is a count from 1: a zero deadline ends every cli call 124"
         current = self._asdict()
         requested = dict(given)
         raised = sorted(name for name, value in requested.items() if value > current[name])

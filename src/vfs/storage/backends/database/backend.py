@@ -93,7 +93,7 @@ from vfs.storage.backends.database.labels import Relabel, Relabeller
 from vfs.storage.backends.database.listings import ls_rows, tree_rows
 from vfs.storage.backends.database.maintenance import MaintenanceContext, rebuild, refresh
 from vfs.storage.backends.database.modes import chmod_rows
-from vfs.storage.backends.database.point_reads import read_rows, stat_rows
+from vfs.storage.backends.database.point_reads import read_bounded_row, read_rows, stat_rows
 from vfs.storage.backends.database.reads import admit_scope, effective_columns, glob_rows
 from vfs.storage.backends.database.replays import KeyedCall, ReplayStore, checked_replay_hours
 from vfs.storage.backends.database.revision import bump_revision
@@ -109,7 +109,7 @@ from vfs.storage.backends.database.rights import (
     set_posture,
     unauthenticated_refusals,
 )
-from vfs.storage.backends.database.rights_reads import held, listed_grants
+from vfs.storage.backends.database.rights_reads import held, listed_grants, open_posture_rows
 from vfs.storage.backends.database.scoped_gate import ScopedGate, scoped_gate, scoped_refusals
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.search import VectorLeg, search_rows
@@ -443,6 +443,39 @@ class DatabaseStorage:
                 mint=host.mint,
                 check=check,
                 span=range,
+            ),
+            Rows[EntryRow],
+        )
+
+    async def read_bounded(
+        self,
+        *,
+        path: Path,
+        byte_budget: int,
+        authority: Authority | None = None,
+    ) -> Rows[EntryRow]:
+        """Read one target's source body only when its stored byte length fits within *byte_budget*."""
+        host = self._host
+        if host.profile.body_slice is None:
+            return refused(
+                "read",
+                classified(ErrorKind.unsupported, path, detail="bounded resource read is unsupported on this dialect"),
+            )
+        check = BodyCheck(offload_pool())
+        return await self._viewed(
+            "read",
+            authority,
+            [str(path)],
+            lambda session, view: read_bounded_row(
+                session,
+                host.tables,
+                host.profile,
+                host.membership_budget,
+                path,
+                byte_budget,
+                view,
+                mint=host.mint,
+                check=check,
             ),
             Rows[EntryRow],
         )
@@ -1363,6 +1396,12 @@ class DatabaseStorage:
         return await self._execute_as(
             HOLDS, lambda session: held(session, self._host, self._gate, who, path, level), Outcome
         )
+
+    async def open_postures(self) -> Sequence[tuple[Path, Rung]]:
+        """Return every stored everyone-posture row granting writes, in path order."""
+        if (refusal := await self._host.ensure_ready()) is not None:
+            raise RuntimeError(refusal.message)
+        return await self._rows("open_postures", lambda session: open_posture_rows(session, self._host))
 
     async def admits(self, op: Op, *, authority: Authority | None = None, **arguments: Any) -> Outcome:
         """Judge whether *authority* would be admitted to run changing verb *op* with *arguments*.

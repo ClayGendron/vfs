@@ -61,6 +61,9 @@ from vfs.shell.budgets import (
     DEADLINE_STATUS as DEADLINE_STATUS,
 )
 from vfs.shell.budgets import (
+    DEFAULT_DEADLINE_MS as DEFAULT_DEADLINE_MS,
+)
+from vfs.shell.budgets import (
     HOST_BUDGETS as HOST_BUDGETS,
 )
 from vfs.shell.budgets import (
@@ -146,7 +149,7 @@ ENVIRONMENT: Final[tuple[tuple[str, str], ...]] = (
 )
 """The environment a line starts with."""
 
-DEADLINE_SECONDS: Final = 30.0
+DEADLINE_SECONDS: Final[float] = DEFAULT_DEADLINE_MS / 1000
 """The wall a line runs under, from its start to its end, the time its verbs take included."""
 
 HOST_NAME: Final = "vfs"
@@ -322,6 +325,7 @@ async def run_cli(
         stdin=stdin,
         limits=lowered.to_limits(),
         fuel=lowered.fuel,
+        deadline=Deadline.after(lowered.deadline_ms / 1000),
         turns=lines.turns,
     )
 

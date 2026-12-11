@@ -283,7 +283,11 @@ _ANONYMOUS_AUTHORITY: Final = Authority.anonymous()
 # ---------------------------------------------------------------------------
 
 
-def authority_from_token(claims: Mapping[str, object]) -> Authority | ResultError:
+def authority_from_token(
+    claims: Mapping[str, object],
+    *,
+    default_actor: Principal | None = None,
+) -> Authority | ResultError:
     """The authority a verified bearer token proves, or the one ``vfs.invalid`` refusal.
 
     *claims* is the JSON object a trusted verifier returned on success, and
@@ -294,11 +298,15 @@ def authority_from_token(claims: Mapping[str, object]) -> Authority | ResultErro
     The signed ``sub`` is the one subject, kept exactly as signed, and
     ``source_identity`` is that same string. Its ``kind`` is ``user`` or
     ``service``, ``user`` when absent, and the top-level OAuth ``scope``
-    string becomes its scopes. With no ``act`` claim the subject is its own
-    actor. With ``act``, the outer actor object names the actor, with empty
-    scopes and none of its own rights; an ``iss`` it carries must equal the
-    top-level ``iss``, and actors nested inside it are history and never read.
-    The authority's provenance is ``edge`` and its narrowing is nothing.
+    string becomes its scopes. With ``act``, the outer actor object names the
+    actor, with empty scopes and none of its own rights; an ``iss`` it carries
+    must equal the top-level ``iss``, and actors nested inside it are history
+    and never read. With no ``act`` claim, a ``user`` subject runs under
+    *default_actor* when supplied (which must be a ``Principal`` with
+    ``kind == "service"``, else ``ValueError``) or as itself when
+    *default_actor* is ``None``; a direct ``service`` subject always remains
+    its own actor with its scopes intact. The authority's provenance is
+    ``edge`` and its narrowing is nothing.
 
     Groups are never read from the token: a ``groups`` claim, a display
     ``name``, a claimed provenance and every other claim are ignored, and
@@ -313,6 +321,9 @@ def authority_from_token(claims: Mapping[str, object]) -> Authority | ResultErro
     ``classified(ErrorKind.invalid, detail="invalid token identity")``,
     which names no claim value.
     """
+    if default_actor is not None and (not isinstance(default_actor, Principal) or default_actor.kind != "service"):
+        msg = "default_actor must be a Principal with kind='service'"
+        raise ValueError(msg)
     if not isinstance(claims, Mapping):
         return _invalid_identity()
     sub = _principal_id(claims.get("sub"))
@@ -321,7 +332,12 @@ def authority_from_token(claims: Mapping[str, object]) -> Authority | ResultErro
     if sub is None or kind is None or scopes is None:
         return _invalid_identity()
     subject = Principal(sub, kind=kind, scopes=scopes)
-    actor = _actor(claims) if "act" in claims else subject
+    if "act" in claims:
+        actor = _actor(claims)
+    elif default_actor is not None and subject.kind == "user":
+        actor = default_actor
+    else:
+        actor = subject
     if actor is None:
         return _invalid_identity()
     return Authority(
