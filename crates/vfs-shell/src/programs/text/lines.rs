@@ -39,7 +39,7 @@ pub async fn cat(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
         }
     }
     let plain = !(number || nonblank || squeeze || ends || tabs || visible);
-    if prog.is_terminal_stage()
+    if prog.is_terminal_capture()
         && plain
         && operands.len() == 1
         && let Some(name) = operands.first()

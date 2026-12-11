@@ -233,8 +233,7 @@ impl Hub {
     }
 
     pub fn abort_terminal(&mut self) {
-        self.output.active_terminal = None;
-        self.output.terminal = None;
+        self.clear_terminal();
     }
 
     pub fn finish_terminal(&mut self, open: RequestKey, start: u64) {

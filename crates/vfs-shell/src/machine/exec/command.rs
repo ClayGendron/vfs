@@ -509,16 +509,16 @@ pub(super) async fn exec_simple_inner(
     // The mark is this command's alone: whatever it runs sets its own, and the outer one returns.
     let piped = directly_connected(&saved, staged);
     let outer = std::mem::replace(&mut sh.exec.piped, piped);
-    let terminal_cat = terminal_stage
+    let terminal_capture = terminal_stage
         && !saved.previous.iter().any(|(fd, _)| *fd == 1)
         && matches!(sh.fds.get(&1), Some(Fd::Terminal(Stream::Stdout)))
-        && name == "cat"
+        && crate::programs::captures_terminal(&name)
         && !sh.functions.contains_key(&name)
         && sh.programs.get(&name) == Some(&ProgramKind::Library);
-    let outer_terminal = std::mem::replace(&mut sh.exec.terminal_stage, terminal_cat);
+    let outer_capture = std::mem::replace(&mut sh.exec.terminal_capture, terminal_capture);
     let last_arg = words.last().cloned();
     let mut result = dispatch(ctx, sh, &name, words, args).await;
-    sh.exec.terminal_stage = outer_terminal;
+    sh.exec.terminal_capture = outer_capture;
     sh.exec.piped = outer;
     if !sh.exec.pending_outputs.is_empty()
         && let Err(flow) = run_pending_outputs(ctx, sh).await

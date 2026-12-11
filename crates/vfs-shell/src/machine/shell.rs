@@ -383,6 +383,8 @@ pub struct ExecFrame {
     pub pending_outputs: Vec<(u32, ReadEnd, crate::syntax::ast::List)>,
     /// Whether this command is the last stage of an executed top-level foreground pipeline.
     pub terminal_stage: bool,
+    /// Whether the currently dispatched program is eligible to capture its terminal stdout read.
+    pub terminal_capture: bool,
     /// The status of the last command substitution, for a command of assignments alone.
     pub last_sub_status: Option<i32>,
 }
