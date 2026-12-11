@@ -546,8 +546,8 @@ async def test_a_body_read_to_its_end_is_let_go(monkeypatch: pytest.MonkeyPatch)
     held: list[int] = []
     real_read = host_module._Host._read
 
-    async def counted(self: Any, *args: Any) -> tuple[str, object]:
-        reply = await real_read(self, *args)
+    async def counted(self: Any, *args: Any, **kwargs: Any) -> tuple[str, object]:
+        reply = await real_read(self, *args, **kwargs)
         held.append(self._held)
         return reply
 
@@ -586,8 +586,8 @@ async def test_bodies_whose_readers_stopped_early_are_bounded(monkeypatch: pytes
     held: list[int] = []
     real_read = host_module._Host._read
 
-    async def counted(self: Any, *args: Any) -> tuple[str, object]:
-        reply = await real_read(self, *args)
+    async def counted(self: Any, *args: Any, **kwargs: Any) -> tuple[str, object]:
+        reply = await real_read(self, *args, **kwargs)
         held.append(self._held)
         return reply
 

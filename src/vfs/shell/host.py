@@ -545,7 +545,6 @@ class _Host:
         self._log = RefusalLog(limit=LINE_FACTS)
         self._files = OpenFileCache(fs, authority, self._log, max_bytes=READING_BYTES, capture=capture)
         self._programs = ProgramRunner(self._log)
-        self._next_read_terminal = False
 
     @property
     def _held(self) -> int:
@@ -583,11 +582,8 @@ class _Host:
         if op not in _UNCOUNTED:
             self.draw()
         if op == "read":
-            self._next_read_terminal = bool(args.get("terminal", False))
-            try:
-                return await self._read(args["path"], args["open"], args["offset"], args["length"])
-            finally:
-                self._next_read_terminal = False
+            terminal = bool(args.get("terminal", False))
+            return await self._read(args["path"], args["open"], args["offset"], args["length"], terminal=terminal)
         if op == "stat":
             return await self._stat(args["path"])
         if op == "list":
@@ -616,9 +612,7 @@ class _Host:
         await sleep(seconds)
         return "done", None
 
-    async def _read(self, path: str, opened: str, offset: int, length: int) -> tuple[str, object]:
-        terminal = self._next_read_terminal
-        self._next_read_terminal = False
+    async def _read(self, path: str, opened: str, offset: int, length: int, *, terminal: bool) -> tuple[str, object]:
         return await self._files.read(path, opened, offset, length, terminal=terminal)
 
     async def _stat(self, path: str) -> tuple[str, object]:
