@@ -156,7 +156,6 @@ async def test_a_policy_that_holds_the_loop_past_its_timeout_refuses(
 ) -> None:
     now = [100.0]
     monkeypatch.setattr(deadline_module, "monotonic", lambda: now[0])
-    judging_module._HELD_LOOP_WARNED.discard("loop_hog")
 
     @policy(name="loop_hog", timeout=1.0)
     async def loop_hog(step: Step) -> Decision:
@@ -176,6 +175,26 @@ async def test_a_policy_that_holds_the_loop_past_its_timeout_refuses(
     assert v2.refusals[0].failed == "timeout"
     second_warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(second_warnings) == 1
+
+
+async def test_the_loop_hold_warning_is_given_once_per_policy_object_not_per_name(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    now = [100.0]
+    monkeypatch.setattr(deadline_module, "monotonic", lambda: now[0])
+
+    async def hog(step: Step) -> Decision:
+        now[0] += 5.0
+        return Decision.allow()
+
+    first, second = (policy(name="same_name_hog", timeout=1.0)(hog) for _ in range(2))
+    held_warnings: list[int] = []
+    for item in (first, first, second):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="vfs.decisions"):
+            await judging_module.judge(_sample_step(), [item])
+        held_warnings.append(sum("held the event loop" in r.getMessage() for r in caplog.records))
+    assert held_warnings == [1, 0, 1]
 
 
 async def test_a_policy_that_swallows_its_timeout_refuses(caplog: pytest.LogCaptureFixture) -> None:

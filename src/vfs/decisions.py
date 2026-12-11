@@ -66,6 +66,20 @@ class Decision:
         return cls(allowed=False, reason=reason)
 
 
+@dataclass(slots=True)
+class _Once:
+    """A flag whose :meth:`first` answers true on its first call and false on every later one."""
+
+    given: bool = False
+
+    def first(self) -> bool:
+        """Whether this is the first call; every call after it answers false."""
+        if self.given:
+            return False
+        self.given = True
+        return True
+
+
 @dataclass(frozen=True, slots=True)
 class Policy:
     """A validated host policy function registered on a file system.
@@ -78,6 +92,8 @@ class Policy:
     name: str
     timeout: float = POLICY_TIMEOUT_SECONDS
     covers: frozenset[type[Step]] = field(default=frozenset(), compare=False)
+    # Whether this policy was found holding the event loop past its timeout; judging warns of it once.
+    _held_loop: _Once = field(default_factory=_Once, init=False, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         label = self.name if isinstance(self.name, str) and self.name.strip() else repr(self.function)

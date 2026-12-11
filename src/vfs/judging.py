@@ -23,9 +23,6 @@ if TYPE_CHECKING:
 PolicyFailure = Literal["raised", "returned", "timeout"]
 """How a policy failed closed: it raised, returned something other than a ``Decision``, or ran past its timeout."""
 
-# Track policy names that have already logged the event-loop-hold warning once per process.
-_HELD_LOOP_WARNED: set[str] = set()
-
 
 @dataclass(frozen=True, slots=True)
 class Refusal:
@@ -78,8 +75,7 @@ async def judge(step: Step, policies: Sequence[Policy]) -> Verdict:
             refusals.append(_timed_out(item, step))
             continue
         if deadline.expired():
-            if item.name not in _HELD_LOOP_WARNED:
-                _HELD_LOOP_WARNED.add(item.name)
+            if item._held_loop.first():
                 _log.warning(
                     "policy %s held the event loop past its %s second timeout on %s",
                     item.name,
