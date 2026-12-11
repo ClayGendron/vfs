@@ -134,7 +134,7 @@ class StdioTransport:
     def __post_init__(self) -> None:
         if not isinstance(self.authority, Authority):
             msg = "stdio transport requires an explicit Authority"
-            raise ValueError(msg)
+            raise TypeError(msg)
         if self.authority.is_system:
             msg = "stdio authority must not be the system authority"
             raise ValueError(msg)
@@ -166,19 +166,25 @@ class HttpTransport:
     def __post_init__(self) -> None:
         if not isinstance(self.token_verifier, TokenVerifier):
             msg = "http transport requires a TokenVerifier"
-            raise ValueError(msg)
-        if not isinstance(self.host, str) or not self.host.strip():
+            raise TypeError(msg)
+        if not isinstance(self.host, str):
+            msg = f"host must be a non-empty string, got {type(self.host).__name__}"
+            raise TypeError(msg)
+        if not self.host.strip():
             msg = "host must be a non-empty string"
             raise ValueError(msg)
-        if type(self.port) is not int or not (0 <= self.port <= 65535):
+        if type(self.port) is not int:
+            msg = f"port must be an integer between 0 and 65535, got {self.port!r}"
+            raise TypeError(msg)
+        if not (0 <= self.port <= 65535):
             msg = f"port must be an integer between 0 and 65535, got {self.port!r}"
             raise ValueError(msg)
         if type(self.allow_anonymous) is not bool:
             msg = f"allow_anonymous must be a bool, got {type(self.allow_anonymous).__name__}"
-            raise ValueError(msg)
+            raise TypeError(msg)
         if self.actor_for_client is not None and not callable(self.actor_for_client):
             msg = "actor_for_client must be callable or None"
-            raise ValueError(msg)
+            raise TypeError(msg)
         _validate_common_options(allow_open=self.allow_open, budgets=self.budgets)
         object.__setattr__(self, "tools", _validate_tools(self.tools, transport="http"))
 
@@ -199,7 +205,7 @@ async def http_app(fs: AsyncVirtualFileSystem, transport: HttpTransport) -> _HTT
     _validate_fs(fs)
     if not isinstance(transport, HttpTransport):
         msg = f"transport must be an HttpTransport, got {type(transport).__name__}"
-        raise ValueError(msg)
+        raise TypeError(msg)
     await _check_open_postures(fs, allow_open=transport.allow_open)
     return _build_http_app(fs, transport, tracker=_MutationTracker())
 
@@ -294,7 +300,7 @@ async def serve(
 def _validate_fs(fs: AsyncVirtualFileSystem) -> None:
     if not isinstance(fs, AsyncVirtualFileSystem):
         msg = "fs must be an AsyncVirtualFileSystem"
-        raise ValueError(msg)
+        raise TypeError(msg)
     if not fs.mounts():
         msg = "fs is closed (no mounts)"
         raise ValueError(msg)
@@ -307,10 +313,10 @@ def _validate_fs(fs: AsyncVirtualFileSystem) -> None:
 def _validate_common_options(*, allow_open: object, budgets: object) -> None:
     if type(allow_open) is not bool:
         msg = f"allow_open must be a bool, got {type(allow_open).__name__}"
-        raise ValueError(msg)
+        raise TypeError(msg)
     if not isinstance(budgets, WireBudgets):
         msg = f"budgets must be a WireBudgets instance, got {type(budgets).__name__}"
-        raise ValueError(msg)
+        raise TypeError(msg)
 
 
 def _validate_tools(tools: Literal["cli", "verbs"] | Collection[str] | None, *, transport: str) -> _ToolsSelection:
@@ -323,12 +329,12 @@ def _validate_tools(tools: Literal["cli", "verbs"] | Collection[str] | None, *, 
         return tools
     if isinstance(tools, (bytes, bytearray)) or not isinstance(tools, Collection):
         msg = "tools must be 'cli', 'verbs', None, or a collection of tool names"
-        raise ValueError(msg)
+        raise TypeError(msg)
     names: set[str] = set()
     for item in tools:
         if not isinstance(item, str):
             msg = f"tools collection must contain only strings, got {type(item).__name__}"
-            raise ValueError(msg)
+            raise TypeError(msg)
         names.add(item)
     frozen = frozenset(names)
     if transport == "stdio" and CLI_TOOL_NAME in frozen and len(frozen) > 1:
@@ -348,7 +354,7 @@ def _resolve_transport(
     if transport == "http":
         return _named(HttpTransport, **keywords)
     msg = f"transport must be 'stdio', 'http', StdioTransport, or HttpTransport, got {transport!r}"
-    raise ValueError(msg)
+    raise ValueError(msg) if isinstance(transport, str) else TypeError(msg)
 
 
 def _keyword_defaults() -> dict[str, object]:

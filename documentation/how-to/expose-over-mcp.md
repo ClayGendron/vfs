@@ -98,7 +98,7 @@ A direct service token (`"kind": "service"`) acts as itself with `subjects == {a
 
 ### Host the App in Your Own ASGI Server
 
-`HttpTransport` holds the HTTP settings as one validated value: `token_verifier`, `host`, `port`, `tools`, `allow_open`, `allow_anonymous`, `actor_for_client`, and `budgets`. A bad setting raises `ValueError` when the value is built, before any storage is touched. `StdioTransport` is its `stdio` counterpart, holding `authority`, `tools`, `allow_open`, and `budgets`. Either value can be passed to `serve()` as `transport=`.
+`HttpTransport` holds the HTTP settings as one validated value: `token_verifier`, `host`, `port`, `tools`, `allow_open`, `allow_anonymous`, `actor_for_client`, and `budgets`. A setting of the wrong type raises `TypeError`, and a setting of the right type that is refused raises `ValueError`, when the value is built and before any storage is touched. `StdioTransport` is its `stdio` counterpart, holding `authority`, `tools`, `allow_open`, and `budgets`. Either value can be passed to `serve()` as `transport=`.
 
 To run the endpoints under an ASGI server you already operate, build the application with `http_app()` instead of calling `serve()`:
 

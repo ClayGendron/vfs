@@ -549,6 +549,14 @@ def test_every_function_that_takes_a_revision_takes_a_revision_type() -> None:
     assert [inspect.signature(taker).parameters["revision"].annotation for taker in takers] == ["Revision"] * 7
 
 
+def test_a_revision_that_is_not_text_raises_type_error() -> None:
+    for wrong in (None, 20251125, b"2025-11-25"):
+        with pytest.raises(TypeError, match="revision must be a str"):
+            revision_of(cast("Any", wrong))
+        with pytest.raises(TypeError, match="revision must be a str"):
+            to_call_tool_result(Run(ops=("cli",)), revision=cast("Any", wrong))
+
+
 def test_unknown_revision_raises_value_error() -> None:
     with pytest.raises(ValueError, match="2099-01-01"):
         to_call_tool_result(Run(ops=("cli",)), revision=cast("Revision", "2099-01-01"))

@@ -238,7 +238,7 @@ async def spied_read_fs(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[
 
 async def test_serve_rejects_non_vfs_argument() -> None:
     serve_any: Any = serve
-    with pytest.raises(ValueError, match="AsyncVirtualFileSystem"):
+    with pytest.raises(TypeError, match="AsyncVirtualFileSystem"):
         await serve_any("not-a-fs", transport="stdio", authority=ALICE)
 
 
@@ -268,66 +268,78 @@ async def test_serve_allows_non_system_default_authority_past_fs_check() -> None
         await non_sys_fs.close()
 
 
-BAD_STDIO_OPTIONS: dict[str, tuple[dict[str, Any], str]] = {
-    "non-bool-allow-open": ({"authority": ALICE, "allow_open": 1}, "allow_open"),
-    "bad-budgets": ({"authority": ALICE, "budgets": {}}, "budgets"),
-    "missing-authority": ({}, "Authority"),
-    "system-authority": ({"authority": SYSTEM}, "system"),
-    "token-verifier-set": ({"authority": ALICE, "token_verifier": verifier}, "token_verifier"),
-    "allow-anonymous-true": ({"authority": ALICE, "allow_anonymous": True}, "allow_anonymous"),
-    "actor-for-client-set": ({"authority": ALICE, "actor_for_client": lambda c: c}, "actor_for_client"),
+BAD_STDIO_OPTIONS: dict[str, tuple[dict[str, Any], type[Exception], str]] = {
+    "non-bool-allow-open": ({"authority": ALICE, "allow_open": 1}, TypeError, "allow_open"),
+    "bad-budgets": ({"authority": ALICE, "budgets": {}}, TypeError, "budgets"),
+    "missing-authority": ({}, TypeError, "Authority"),
+    "system-authority": ({"authority": SYSTEM}, ValueError, "system"),
+    "token-verifier-set": ({"authority": ALICE, "token_verifier": verifier}, ValueError, "token_verifier"),
+    "allow-anonymous-true": ({"authority": ALICE, "allow_anonymous": True}, ValueError, "allow_anonymous"),
+    "actor-for-client-set": ({"authority": ALICE, "actor_for_client": lambda c: c}, ValueError, "actor_for_client"),
     "non-service-actor": (
         {"authority": Authority.on_behalf_of({ALICE_USER}, actor=Principal("bob", kind="user"))},
+        ValueError,
         "service actor",
     ),
-    "cli-combined-with-verb": ({"authority": ALICE, "tools": {"cli", "read"}}, "tools"),
+    "cli-combined-with-verb": ({"authority": ALICE, "tools": {"cli", "read"}}, ValueError, "tools"),
 }
 
 
-@pytest.mark.parametrize(("raw_kwargs", "match"), BAD_STDIO_OPTIONS.values(), ids=BAD_STDIO_OPTIONS.keys())
+@pytest.mark.parametrize(("raw_kwargs", "error", "match"), BAD_STDIO_OPTIONS.values(), ids=BAD_STDIO_OPTIONS.keys())
 async def test_serve_rejects_invalid_stdio_options(
     spied_read_fs: tuple[AsyncVirtualFileSystem, list[str]],
     raw_kwargs: dict[str, Any],
+    error: type[Exception],
     match: str,
 ) -> None:
     fs, storage_calls = spied_read_fs
     serve_any: Any = serve
     kwargs = {k: (v() if k == "token_verifier" and callable(v) else v) for k, v in raw_kwargs.items()}
-    with pytest.raises(ValueError, match=match):
+    with pytest.raises(error, match=match):
         await serve_any(fs, transport="stdio", **kwargs)
     assert storage_calls == []
 
 
-BAD_HTTP_OPTIONS: dict[str, tuple[dict[str, Any], str]] = {
-    "non-bool-allow-anonymous": ({"allow_anonymous": "yes"}, "allow_anonymous"),
-    "missing-verifier": ({"token_verifier": None}, "TokenVerifier"),
-    "authority-set": ({"authority": ALICE}, "authority"),
-    "blank-host": ({"host": "   "}, "host"),
-    "negative-port": ({"port": -1}, "port"),
-    "port-too-high": ({"port": 65536}, "port"),
-    "bool-port": ({"port": True}, "port"),
-    "str-port": ({"port": "8000"}, "port"),
-    "non-callable-actor-mapper": ({"actor_for_client": 123}, "actor_for_client"),
-    "tools-bare-verb-str": ({"tools": "read"}, "tools"),
-    "tools-empty-str": ({"tools": ""}, "tools"),
-    "tools-bytes": ({"tools": b"cli"}, "tools"),
-    "tools-int-item": ({"tools": [123]}, "tools"),
-    "tools-non-collection": ({"tools": 42}, "tools"),
+BAD_HTTP_OPTIONS: dict[str, tuple[dict[str, Any], type[Exception], str]] = {
+    "non-bool-allow-anonymous": ({"allow_anonymous": "yes"}, TypeError, "allow_anonymous"),
+    "missing-verifier": ({"token_verifier": None}, TypeError, "TokenVerifier"),
+    "authority-set": ({"authority": ALICE}, ValueError, "authority"),
+    "blank-host": ({"host": "   "}, ValueError, "host"),
+    "non-str-host": ({"host": 8000}, TypeError, "host"),
+    "negative-port": ({"port": -1}, ValueError, "port"),
+    "port-too-high": ({"port": 65536}, ValueError, "port"),
+    "bool-port": ({"port": True}, TypeError, "port"),
+    "str-port": ({"port": "8000"}, TypeError, "port"),
+    "non-callable-actor-mapper": ({"actor_for_client": 123}, TypeError, "actor_for_client"),
+    "tools-bare-verb-str": ({"tools": "read"}, ValueError, "tools"),
+    "tools-empty-str": ({"tools": ""}, ValueError, "tools"),
+    "tools-bytes": ({"tools": b"cli"}, TypeError, "tools"),
+    "tools-int-item": ({"tools": [123]}, TypeError, "tools"),
+    "tools-non-collection": ({"tools": 42}, TypeError, "tools"),
 }
 
 
-@pytest.mark.parametrize(("overrides", "match"), BAD_HTTP_OPTIONS.values(), ids=BAD_HTTP_OPTIONS.keys())
+@pytest.mark.parametrize(("overrides", "error", "match"), BAD_HTTP_OPTIONS.values(), ids=BAD_HTTP_OPTIONS.keys())
 async def test_serve_rejects_invalid_http_options(
     spied_read_fs: tuple[AsyncVirtualFileSystem, list[str]],
     overrides: dict[str, Any],
+    error: type[Exception],
     match: str,
 ) -> None:
     fs, storage_calls = spied_read_fs
     serve_any: Any = serve
     kwargs: dict[str, Any] = {"token_verifier": verifier(), **overrides}
-    with pytest.raises(ValueError, match=match):
+    with pytest.raises(error, match=match):
         await serve_any(fs, transport="http", **kwargs)
     assert storage_calls == []
+
+
+async def test_serve_rejects_a_transport_that_is_neither_a_name_nor_a_value(read_fs: AsyncVirtualFileSystem) -> None:
+    serve_any: Any = serve
+    with pytest.raises(TypeError, match="transport must be"):
+        await serve_any(read_fs, transport=42, authority=ALICE)
+    with pytest.raises(ValueError, match="transport must be"):
+        await serve_any(read_fs, transport="ws", authority=ALICE)
 
 
 async def test_serve_rejects_closed_router() -> None:
@@ -461,7 +473,7 @@ async def test_serve_validates_a_keyword_it_adds_to_a_transport_value(
     read_fs: AsyncVirtualFileSystem, served_configs: list[Any]
 ) -> None:
     serve_any: Any = serve
-    with pytest.raises(ValueError, match="allow_anonymous must be a bool"):
+    with pytest.raises(TypeError, match="allow_anonymous must be a bool"):
         await serve_any(read_fs, transport=HttpTransport(token_verifier=verifier()), allow_anonymous=0)
     with pytest.raises(ValueError, match="combine 'cli'"):
         await serve_any(read_fs, transport=StdioTransport(authority=ALICE), tools={"cli", "read"})
@@ -2174,8 +2186,10 @@ async def test_http_app_allows_open_mount_when_enabled() -> None:
 async def test_http_app_rejects_non_http_transport() -> None:
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     try:
-        with pytest.raises(ValueError, match="HttpTransport"):
+        with pytest.raises(TypeError, match="HttpTransport"):
             await http_app(fs, cast("Any", "not-a-transport"))
+        with pytest.raises(TypeError, match="AsyncVirtualFileSystem"):
+            await http_app(cast("Any", "not-a-fs"), HttpTransport(token_verifier=verifier()))
     finally:
         await fs.close()
 
@@ -2197,15 +2211,22 @@ def test_stdio_transport_rejects_invalid_settings(factory: Callable[[], Any], ma
         factory()
 
 
+def test_stdio_transport_rejects_an_authority_that_is_not_one() -> None:
+    with pytest.raises(TypeError, match="Authority"):
+        StdioTransport(authority=cast("Any", "alice"))
+
+
 @pytest.mark.parametrize(
-    ("factory", "match"),
+    ("factory", "error", "match"),
     [
-        (lambda: HttpTransport(token_verifier=cast("Any", "not-a-verifier")), "TokenVerifier"),
-        (lambda: HttpTransport(token_verifier=verifier(), port=70000), "port"),
-        (lambda: HttpTransport(token_verifier=verifier(), host="   "), "host"),
+        (lambda: HttpTransport(token_verifier=cast("Any", "not-a-verifier")), TypeError, "TokenVerifier"),
+        (lambda: HttpTransport(token_verifier=verifier(), port=70000), ValueError, "port"),
+        (lambda: HttpTransport(token_verifier=verifier(), host="   "), ValueError, "host"),
     ],
     ids=["bad-verifier", "port-out-of-range", "blank-host"],
 )
-def test_http_transport_rejects_invalid_settings(factory: Callable[[], Any], match: str) -> None:
-    with pytest.raises(ValueError, match=match):
+def test_http_transport_rejects_invalid_settings(
+    factory: Callable[[], Any], error: type[Exception], match: str
+) -> None:
+    with pytest.raises(error, match=match):
         factory()

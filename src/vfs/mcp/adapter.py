@@ -169,7 +169,13 @@ DEFAULT_BUDGETS: Final[WireBudgets] = WireBudgets()
 
 
 def revision_of(text: str) -> Revision:
-    """*text*, the protocol version a client negotiated, as a :data:`Revision`; any other text raises ``ValueError``."""
+    """*text*, the protocol version a client negotiated, as a :data:`Revision`.
+
+    Text that names no placed revision raises ``ValueError``; a value that is not text raises ``TypeError``.
+    """
+    if not isinstance(text, str):
+        msg = f"revision must be a str, not {type(text).__name__}"
+        raise TypeError(msg)
     if text not in KNOWN_REVISIONS:
         msg = f"unknown MCP protocol revision {text!r}: expected one of {sorted(KNOWN_REVISIONS)}"
         raise ValueError(msg)
