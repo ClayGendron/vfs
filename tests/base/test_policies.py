@@ -337,6 +337,143 @@ async def test_a_change_the_caller_may_not_make_reaches_no_policy() -> None:
     assert policy_calls == 0
 
 
+async def _seed_cross_copy(policies: list[Any], storages: tuple[Any, Any] | None = None) -> AsyncVirtualFileSystem:
+    """A router with mounts ``/`` and ``/m2`` closed to everyone; BOB reads ``/`` whole and writes ``/m2`` whole."""
+    root, second = storages or (InMemoryStorage(), InMemoryStorage())
+    fs = AsyncVirtualFileSystem(storage=root, policies=policies)
+    await fs.add_mount(second, "/m2", authority=SYSTEM)
+    for mount in ("/", "/m2"):
+        assert (await fs.set_posture(mount, "none", authority=SYSTEM)).success
+    for name in ("a", "b"):
+        assert (await fs.write(path=f"/d/{name}.txt", content=name, parents=True, authority=SYSTEM)).success
+    assert (await fs.write(path="/m2/d/z.txt", content="z", parents=True, authority=SYSTEM)).success
+    assert (await fs.grant("/", "bob", "read", authority=SYSTEM)).success
+    assert (await fs.grant("/m2", "bob", "read_write", authority=SYSTEM)).success
+    return fs
+
+
+async def _cross_copy_parity(
+    call: Callable[[AsyncVirtualFileSystem], Any],
+) -> tuple[Outcome, Outcome, list[Step]]:
+    """Run *call* on a plain router and on one whose policy records each step and denies it."""
+    seen: list[Step] = []
+
+    @policy
+    async def deny_and_record(step: Mutation) -> Decision:
+        seen.append(step)
+        return Decision.deny("closed to everyone")
+
+    fs_plain = await _seed_cross_copy([])
+    fs_guarded = await _seed_cross_copy([deny_and_record])
+    try:
+        return await call(fs_plain), await call(fs_guarded), seen
+    finally:
+        await fs_plain.close()
+        await fs_guarded.close()
+
+
+_CROSS_COPIES: dict[str, Callable[[AsyncVirtualFileSystem, Authority], Any]] = {
+    "single": lambda fs, who: fs.copy("/d/a.txt", "/m2/d/new.txt", authority=who),
+    "replace": lambda fs, who: fs.copy("/d/a.txt", "/m2/d/z.txt", replace=True, authority=who),
+    "onto_taken": lambda fs, who: fs.copy("/d/a.txt", "/m2/d/z.txt", authority=who),
+    "batch_both_ways_with_one_in_mount": lambda fs, who: fs.copy(
+        copies=[("/d/a.txt", "/d/new.txt"), ("/d/b.txt", "/m2/d/new.txt"), ("/m2/d/z.txt", "/d/back.txt")],
+        authority=who,
+    ),
+}
+
+
+@pytest.mark.parametrize("form", list(_CROSS_COPIES))
+@pytest.mark.parametrize(
+    ("who", "kind"),
+    [(ANON, ErrorKind.unauthenticated), (ALICE, ErrorKind.not_found)],
+    ids=["anonymous", "named_with_no_right"],
+)
+async def test_a_cross_mount_copy_by_a_caller_with_no_right_reaches_no_policy(
+    form: str, who: Authority, kind: ErrorKind
+) -> None:
+    plain, guarded, seen = await _cross_copy_parity(lambda fs: _CROSS_COPIES[form](fs, who))
+    assert plain.success is False and {e.kind for e in plain.errors} == {kind}
+    assert _shape(guarded) == _shape(plain)
+    assert seen == []
+
+
+async def test_a_cross_mount_copy_the_destination_refuses_reaches_no_policy() -> None:
+    plain, guarded, seen = await _cross_copy_parity(lambda fs: fs.copy("/m2/d/z.txt", "/d/new.txt", authority=BOB))
+    assert plain.success is False and [e.path for e in plain.errors] == [Path("/d/new.txt")]
+    assert _shape(guarded) == _shape(plain)
+    assert seen == []
+
+
+async def test_a_cross_mount_copy_onto_a_path_no_file_takes_reaches_no_policy() -> None:
+    plain, guarded, seen = await _cross_copy_parity(lambda fs: fs.copy("/d/a.txt", "/m2/.agents", authority=BOB))
+    assert plain.success is False and [(e.kind, e.path) for e in plain.errors] == [
+        (ErrorKind.invalid, Path("/m2/.agents"))
+    ]
+    assert guarded.errors == plain.errors
+    assert seen == []
+
+
+async def test_a_cross_mount_copy_the_caller_may_make_is_shown_to_the_policy_once() -> None:
+    plain, guarded, seen = await _cross_copy_parity(lambda fs: fs.copy("/d/a.txt", "/m2/d/new.txt", authority=BOB))
+    assert plain.success is True
+    assert guarded.success is False and [e.kind for e in guarded.errors] == [ErrorKind.policy_denied]
+    assert [step.paths for step in seen] == [(Path("/d/a.txt"), Path("/m2/d/new.txt"))]
+
+
+async def test_a_refused_cross_mount_group_keeps_its_place_beside_one_that_lands() -> None:
+    @policy
+    async def allow_all(step: Mutation) -> Decision:
+        return Decision.allow()
+
+    def both_ways(fs: AsyncVirtualFileSystem) -> Any:
+        return fs.copy(copies=[("/m2/d/z.txt", "/d/back.txt"), ("/d/a.txt", "/m2/d/new.txt")], authority=BOB)
+
+    fs_plain = await _seed_cross_copy([])
+    fs_guarded = await _seed_cross_copy([allow_all])
+    try:
+        plain, guarded = await both_ways(fs_plain), await both_ways(fs_guarded)
+        assert [row.path for row in plain.rows] == [Path("/m2/d/new.txt")]
+        assert [e.kind for e in plain.errors if e.is_fatal] == [ErrorKind.permission_denied]
+        assert _shape(guarded) == _shape(plain)
+        assert [(e.kind, e.path, e.severity) for e in guarded.errors] == [
+            (e.kind, e.path, e.severity) for e in plain.errors
+        ]
+    finally:
+        await fs_plain.close()
+        await fs_guarded.close()
+
+
+@pytest.mark.slow
+async def test_a_cross_mount_copy_proof_issues_the_same_statements_at_ten_and_ten_thousand_pairs(
+    tmp_path: FsPath,
+) -> None:
+    @policy
+    async def allow_all(step: Mutation) -> Decision:
+        return Decision.allow()
+
+    async def statements(count: int, policies: list[Any]) -> int:
+        home = tmp_path / f"{count}-{len(policies)}"
+        (home / "root").mkdir(parents=True)
+        (home / "second").mkdir()
+        storages = DatabaseStorage(url=_url(home / "root")), DatabaseStorage(url=_url(home / "second"))
+        fs = await _seed_cross_copy(policies, storages)
+        try:
+            entries = [Entry(path=Path(f"/d/f{i}.txt"), content="x") for i in range(count)]
+            assert (await fs.write(entries, authority=SYSTEM)).success
+            logs = [recorded(storage) for storage in storages]
+            copies = [(f"/d/f{i}.txt", f"/m2/d/f{i}.txt") for i in range(count)]
+            copied = await fs.copy(copies=copies, authority=BOB)
+            assert copied.success is True and len(copied.rows) == count
+            return sum(len(log.verbs()) for log in logs)
+        finally:
+            await fs.close()
+
+    added_at_ten = await statements(10, [allow_all]) - await statements(10, [])
+    added_at_ten_thousand = await statements(10_000, [allow_all]) - await statements(10_000, [])
+    assert 0 < added_at_ten == added_at_ten_thousand
+
+
 @pytest.mark.parametrize(
     "scenario",
     [
