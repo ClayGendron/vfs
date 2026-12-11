@@ -258,6 +258,7 @@ async def cross_copy_refusal(
     who: Authority,
     *,
     replace: bool,
+    src_vids: Mapping[Path, VidOrAbsent],
     dest_vids: Mapping[Path, VidOrAbsent],
     authority: Authority | None,
 ) -> Rows[Change] | None:
@@ -268,9 +269,11 @@ async def cross_copy_refusal(
     judgement of the first page's ``write``, with the ``invalid`` of a
     destination in that page that can hold no file. A refusal is the answer
     :func:`copy_across_mounts` would give, so the caller reads the same
-    words with a policy registered as without one. A later page the
-    destination would refuse is left to the copy, which lands the pages
-    before it as it does with no policy.
+    words with a policy registered as without one: where a source's vid
+    is not the one the call requires, that refusal is the source's
+    ``conflict``, which the copy finds before it asks the destination. A
+    later page the destination would refuse is left to the copy, which
+    lands the pages before it as it does with no policy.
 
     Nothing is written. The cost is one sizing read and one judgement
     for the group, whatever its size; the copy sizes the group again.
@@ -278,6 +281,7 @@ async def cross_copy_refusal(
     sized, errors = await _size_group(group, dispatch, authority)
     if sized is None:
         return Rows[Change](ops=("copy",), errors=errors)
+    stale = _stale_sources(group, sized, src_vids)
     page = next(_pages(group, sized))
     # The judgement reads an entry's path and kind, never its body, so an empty body stands for each file.
     empty = measure_body("")
@@ -285,13 +289,13 @@ async def cross_copy_refusal(
     for pair in page:
         blank = _dest_entry(pair, {"content": ""}, empty)
         if isinstance(blank, ResultError):
-            return Rows[Change](ops=("copy",), errors=[*errors, blank])
+            return Rows[Change](ops=("copy",), errors=[*errors, *(stale or [blank])])
         blanks.append(blank)
     write = _page_write(blanks, _page_vids(page, dest_vids), replace=replace)
     refusal = await admits_refusal(group.dest_mount, "write", who, write)
     if refusal is None:
         return None
-    return Rows[Change](ops=("copy",), errors=[*errors, *refusal.errors])
+    return Rows[Change](ops=("copy",), errors=[*errors, *(stale or refusal.errors)])
 
 
 async def copy_across_mounts(
@@ -308,18 +312,8 @@ async def copy_across_mounts(
     if sized is None:
         return Rows[Change](ops=("copy",), errors=errors)
 
-    if src_vids:
-        stale: list[ResultError] = []
-        checked_srcs: set[Path] = set()
-        for pair in group.pairs:
-            if pair.src_full in checked_srcs or pair.src_rel not in src_vids:
-                continue
-            checked_srcs.add(pair.src_full)
-            row = sized[pair.src_full]
-            if src_vids[pair.src_rel] != row.vid:
-                stale.append(stale_vid(pair.src_full, row.version, row.vid))
-        if stale:
-            return Rows[Change](ops=("copy",), errors=[*errors, *stale])
+    if stale := _stale_sources(group, sized, src_vids):
+        return Rows[Change](ops=("copy",), errors=[*errors, *stale])
 
     landed: list[Change] = []
     can_chmod = "chmod" in group.dest_mount.caps
@@ -434,6 +428,22 @@ def _dir_cross_mount(pair: CrossPair) -> ResultError:
 
 def _is_dir_wrong_kind(error: ResultError) -> bool:
     return error.kind == ErrorKind.wrong_kind and (error.data or {}).get("kind") == "directory"
+
+
+def _stale_sources(
+    group: CrossMountGroup, sized: Mapping[Path, EntryRow], src_vids: Mapping[Path, VidOrAbsent]
+) -> list[ResultError]:
+    """The ``conflict`` of each source of *group* whose vid is not the one the call requires, once a source."""
+    stale: list[ResultError] = []
+    checked: set[Path] = set()
+    for pair in group.pairs:
+        if pair.src_full in checked or pair.src_rel not in src_vids:
+            continue
+        checked.add(pair.src_full)
+        row = sized[pair.src_full]
+        if src_vids[pair.src_rel] != row.vid:
+            stale.append(stale_vid(pair.src_full, row.version, row.vid))
+    return stale
 
 
 def _pages(group: CrossMountGroup, sized: Mapping[Path, EntryRow]) -> Iterator[Sequence[CrossPair]]:

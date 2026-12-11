@@ -417,6 +417,47 @@ async def test_a_cross_mount_copy_onto_a_path_no_file_takes_reaches_no_policy() 
     assert seen == []
 
 
+_STALE = "0" * 20
+_REFUSED_WITH_A_STALE_SOURCE: dict[str, tuple[Callable[[AsyncVirtualFileSystem], Any], Path]] = {
+    "the_destination_refuses": (
+        lambda fs: fs.copy("/m2/d/z.txt", "/d/new.txt", if_vid=_STALE, authority=BOB),
+        Path("/m2/d/z.txt"),
+    ),
+    "the_destination_takes_no_file": (
+        lambda fs: fs.copy("/d/a.txt", "/m2/.agents", if_vid=_STALE, authority=BOB),
+        Path("/d/a.txt"),
+    ),
+    "a_batch_the_destination_refuses": (
+        lambda fs: fs.copy(
+            copies=[("/m2/d/z.txt", "/d/n1.txt"), ("/m2/d/z.txt", "/d/n2.txt")],
+            if_vids={"/m2/d/z.txt": _STALE},
+            authority=BOB,
+        ),
+        Path("/m2/d/z.txt"),
+    ),
+}
+
+
+@pytest.mark.parametrize("form", list(_REFUSED_WITH_A_STALE_SOURCE))
+async def test_a_refused_cross_mount_copy_of_a_stale_source_answers_the_conflict_and_reaches_no_policy(
+    form: str,
+) -> None:
+    call, source = _REFUSED_WITH_A_STALE_SOURCE[form]
+    plain, guarded, seen = await _cross_copy_parity(call)
+    assert [(e.kind, e.path) for e in plain.errors] == [(ErrorKind.conflict, source)]
+    assert _shape(guarded) == _shape(plain)
+    assert seen == []
+
+
+async def test_a_cross_mount_copy_of_a_stale_source_the_caller_may_make_is_shown_to_the_policy() -> None:
+    plain, guarded, seen = await _cross_copy_parity(
+        lambda fs: fs.copy("/d/a.txt", "/m2/d/new.txt", if_vid=_STALE, authority=BOB)
+    )
+    assert [(e.kind, e.path) for e in plain.errors] == [(ErrorKind.conflict, Path("/d/a.txt"))]
+    assert [e.kind for e in guarded.errors] == [ErrorKind.policy_denied]
+    assert [step.paths for step in seen] == [(Path("/d/a.txt"), Path("/m2/d/new.txt"))]
+
+
 async def test_a_cross_mount_copy_the_caller_may_make_is_shown_to_the_policy_once() -> None:
     plain, guarded, seen = await _cross_copy_parity(lambda fs: fs.copy("/d/a.txt", "/m2/d/new.txt", authority=BOB))
     assert plain.success is True

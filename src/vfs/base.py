@@ -3238,6 +3238,7 @@ class AsyncVirtualFileSystem(Kernel):
                 group,
                 self._dispatch_entry,
                 replace=replace,
+                src_vids=src_keyed.get(group.src_mount.path, {}),
                 dest_vids=dest_keyed.get(group.dest_mount.path, {}),
                 authority=authority,
             )
