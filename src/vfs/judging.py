@@ -103,8 +103,8 @@ def refused(op: Op, step: Step, verdict: Verdict, *, answer: None = None) -> Out
 
 def refused(op: Op, step: Step, verdict: Verdict, *, answer: type[A] | None = None) -> Any:
     """Build *op*'s typed refusal carrying one ``ErrorKind.policy_denied`` error per refusal in *verdict*."""
-    count = len(step.paths)
-    path = step.paths[0] if count == 1 else None
+    count = len(step.reach)
+    path = step.reach[0] if count == 1 else None
     errors: list[ResultError] = []
     for item in verdict.refusals:
         data: dict[str, Any] = {"policy": item.policy}

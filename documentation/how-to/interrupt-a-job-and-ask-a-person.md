@@ -41,7 +41,7 @@ Every step carries the same core attributes, and each type adds the arguments of
 | Attribute | What it holds |
 |---|---|
 | `step.verb` | The name of the verb, such as `"edit"`, `"delete"`, `"exec"` for a tool, or `"rewind"` for a rewind that puts files back |
-| `step.paths` | Every path the step names |
+| `step.reach` | Every path the step names |
 | `step.authority` | Who is making the call |
 | `step.subtree` | `True` when the step acts on everything beneath its paths, as a delete of a directory does |
 | `step.via` | Where the step came from: `None` for a direct call, or a `Line` with the shell line's `text` and `cwd` |

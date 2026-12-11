@@ -7,7 +7,7 @@ parameters, without the identity argument the session already holds.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Literal, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from vfs.models import Change, EdgeChange, EntryRow, GrepHit
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
     from vfs.authority import Authority
     from vfs.models import Edge, Entry
-    from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, TwoPathOperation
+    from vfs.ops import AuthoredProvenance, ByteRange, CaseMode, GrepOutputMode, Op, TwoPathOperation
     from vfs.paths import ObjectKind
     from vfs.results import A, Run
     from vfs.storage.grants import GrantLevel, Posture
@@ -237,7 +237,7 @@ class Session:
         source: str | None = None,
         target: str | None = None,
         edge_type: str | None = None,
-        provenance: Literal["user", "agent", "system"] = "system",
+        provenance: AuthoredProvenance = "system",
         request_key: str | None = None,
     ) -> Rows[EdgeChange]:
         return self._result(

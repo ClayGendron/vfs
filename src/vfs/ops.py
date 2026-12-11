@@ -400,6 +400,9 @@ CaseMode = Literal["sensitive", "insensitive", "smart"]
 GrepOutputMode = Literal["lines", "files", "count"]
 """What ``grep`` returns. The matching lines, the files that hold a match, or the number of matches in each file."""
 
+AuthoredProvenance = Literal["user", "agent", "system"]
+"""Who ``mkedge`` says made its edges: a person, an agent, or the system. ``extracted`` is reserved to ``rebuild``."""
+
 SCAN_TIER_BUDGET: Final = 25_000
 """The candidate cap shared by the ``grep`` and ``search`` verbs' scan tier and the shell's scan gate."""
 

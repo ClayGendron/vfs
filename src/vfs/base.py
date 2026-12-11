@@ -101,6 +101,7 @@ from vfs.ops import (
     MUTATING_OPS,
     TRAVERSE_DEPTH_DEFAULT,
     TRAVERSE_LIMIT_DEFAULT,
+    AuthoredProvenance,
     ByteRange,
     CaseMode,
     GrepOutputMode,
@@ -1699,7 +1700,7 @@ class AsyncVirtualFileSystem(Kernel):
         source: str | None = None,
         target: str | None = None,
         edge_type: str | None = None,
-        provenance: Literal["user", "agent", "system"] = "system",
+        provenance: AuthoredProvenance = "system",
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[EdgeChange]:

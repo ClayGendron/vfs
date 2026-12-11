@@ -54,6 +54,7 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 - [`TwoPathOperation`](operations.md#vfs.TwoPathOperation): one pair of paths for `move` or `copy`.
 - [`CaseMode`](operations.md#vfs.CaseMode): how `grep` treats letter case.
 - [`GrepOutputMode`](operations.md#vfs.GrepOutputMode): what `grep` returns.
+- [`AuthoredProvenance`](operations.md#vfs.AuthoredProvenance): who `mkedge` says made its edges.
 - [`ByteRange`](operations.md#vfs.ByteRange): the part of a body that a ranged `read` asks for.
 
 ## Results

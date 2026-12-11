@@ -455,14 +455,14 @@ async def test_a_cross_mount_copy_of_a_stale_source_the_caller_may_make_is_shown
     )
     assert [(e.kind, e.path) for e in plain.errors] == [(ErrorKind.conflict, Path("/d/a.txt"))]
     assert [e.kind for e in guarded.errors] == [ErrorKind.policy_denied]
-    assert [step.paths for step in seen] == [(Path("/d/a.txt"), Path("/m2/d/new.txt"))]
+    assert [step.reach for step in seen] == [(Path("/d/a.txt"), Path("/m2/d/new.txt"))]
 
 
 async def test_a_cross_mount_copy_the_caller_may_make_is_shown_to_the_policy_once() -> None:
     plain, guarded, seen = await _cross_copy_parity(lambda fs: fs.copy("/d/a.txt", "/m2/d/new.txt", authority=BOB))
     assert plain.success is True
     assert guarded.success is False and [e.kind for e in guarded.errors] == [ErrorKind.policy_denied]
-    assert [step.paths for step in seen] == [(Path("/d/a.txt"), Path("/m2/d/new.txt"))]
+    assert [step.reach for step in seen] == [(Path("/d/a.txt"), Path("/m2/d/new.txt"))]
 
 
 async def test_a_refused_cross_mount_group_keeps_its_place_beside_one_that_lands() -> None:
@@ -518,7 +518,7 @@ async def test_a_batch_with_a_cross_mount_group_shows_a_policy_only_what_passed_
         assert _shape(guarded) == _shape(plain)
         [step] = seen
         assert isinstance(step, CopyStep)
-        assert step.paths == _paths_in(_KEPT_IN_MOUNT, _PROVEN_ACROSS)
+        assert step.reach == _paths_in(_KEPT_IN_MOUNT, _PROVEN_ACROSS)
         assert step.copies is not None
         assert [(pair.src, pair.dest) for pair in step.copies] == [_KEPT_IN_MOUNT, _PROVEN_ACROSS]
     finally:
@@ -532,7 +532,7 @@ async def test_a_refused_cross_mount_group_is_not_shown_beside_a_proven_one() ->
     try:
         copied = await fs.copy(copies=[_REFUSED_ACROSS, _PROVEN_ACROSS], authority=BOB)
         assert [row.path for row in copied.rows] == [Path("/m2/d/proven.txt")]
-        assert [step.paths for step in seen] == [_paths_in(_PROVEN_ACROSS)]
+        assert [step.reach for step in seen] == [_paths_in(_PROVEN_ACROSS)]
     finally:
         await fs.close()
 
@@ -543,7 +543,7 @@ async def test_a_batch_with_a_cross_mount_group_nothing_refuses_is_shown_whole()
     try:
         copied = await fs.copy(copies=[_PROVEN_ACROSS, _KEPT_IN_MOUNT], authority=BOB)
         assert copied.success is True
-        assert [step.paths for step in seen] == [_paths_in(_PROVEN_ACROSS, _KEPT_IN_MOUNT)]
+        assert [step.reach for step in seen] == [_paths_in(_PROVEN_ACROSS, _KEPT_IN_MOUNT)]
     finally:
         await fs.close()
 
@@ -565,7 +565,7 @@ async def test_a_required_vid_of_a_refused_cross_mount_pair_is_not_shown_to_a_po
         assert [row.path for row in copied.rows] == [Path("/m2/d/z.txt")]
         [step] = seen
         assert isinstance(step, CopyStep)
-        assert step.paths == (Path("/d/b.txt"), Path("/m2/d/z.txt"))
+        assert step.reach == (Path("/d/b.txt"), Path("/m2/d/z.txt"))
         assert step.if_vids == {"/d/b.txt": vids["/d/b.txt"]}
         assert step.if_dest_vids == {"/m2/d/z.txt": vids["/m2/d/z.txt"]}
     finally:
@@ -669,7 +669,7 @@ async def test_two_mount_interleaved_write_narrows_step_to_admitted_mount() -> N
     )
     assert _shape(r_p) == _shape(r_g)
     assert b_calls == 0
-    assert len(steps_seen) == 1 and steps_seen[0].paths == (Path("/a/n1.txt"), Path("/a/n2.txt"))
+    assert len(steps_seen) == 1 and steps_seen[0].reach == (Path("/a/n1.txt"), Path("/a/n2.txt"))
 
 
 async def test_two_mount_reverse_write_narrows_step_to_admitted_mount() -> None:
@@ -680,7 +680,7 @@ async def test_two_mount_reverse_write_narrows_step_to_admitted_mount() -> None:
         )
     )
     assert _shape(r_p) == _shape(r_g) and b_calls == 0
-    assert steps_seen[0].paths == (Path("/a/rev.txt"),)
+    assert steps_seen[0].reach == (Path("/a/rev.txt"),)
 
 
 async def test_two_mount_edit_narrows_paths_with_if_vids() -> None:
@@ -699,7 +699,7 @@ async def test_two_mount_edit_narrows_paths_with_if_vids() -> None:
     r_p, r_g, steps_seen, _ = await _run_two_mount_parity(edit_with_vids)
     assert _shape(r_p) == _shape(r_g)
     assert isinstance(steps_seen[0], EditStep)
-    assert steps_seen[0].paths == (Path("/a/f1.txt"),)
+    assert steps_seen[0].reach == (Path("/a/f1.txt"),)
     assert steps_seen[0].if_vids is not None and set(steps_seen[0].if_vids) == {"/a/f1.txt"}
 
 
@@ -734,7 +734,7 @@ async def test_two_mount_batch_mutation_narrows_step_to_admitted_mount(
     r_p, r_g, steps_seen, b_calls = await _run_two_mount_parity(scenario)
     assert _shape(r_p) == _shape(r_g)
     assert b_calls == 0
-    assert all(str(p).startswith("/a/") for p in steps_seen[0].paths)
+    assert all(str(p).startswith("/a/") for p in steps_seen[0].reach)
 
 
 async def test_two_mount_policy_denial_preserves_other_mount_permission_refusal() -> None:
@@ -781,7 +781,7 @@ async def test_three_mount_narrowing_preserves_admitted_path_order() -> None:
             ],
             authority=ALICE,
         )
-        assert seen_steps[0].paths == (Path("/a/1"), Path("/c/1"), Path("/a/2"), Path("/c/2"))
+        assert seen_steps[0].reach == (Path("/a/1"), Path("/c/1"), Path("/a/2"), Path("/c/2"))
     finally:
         await fs3.close()
 
@@ -1488,7 +1488,7 @@ async def test_partial_commit_resend_denies_newly_granted_mount_via_policy(tmp_p
         denied_b = await fs.write(entries=entries, request_key="k-partial", authority=ALICE)
         assert denied_b.success is False
         assert len(seen_steps) == 1
-        assert seen_steps[0].paths == (Path("/b/1.txt"),)
+        assert seen_steps[0].reach == (Path("/b/1.txt"),)
         assert [r.path for r in denied_b.rows] == [Path("/a/1.txt")]
         assert {e.kind for e in denied_b.errors} == {ErrorKind.policy_denied, ErrorKind.replayed}
         assert not [s for s in stmt_b if s.strip().upper().startswith(("INSERT", "UPDATE", "DELETE"))]
@@ -1512,7 +1512,7 @@ async def test_partial_commit_resend_commits_missed_mount_once_allowed(tmp_path:
         completed = await fs.write(entries=entries, request_key="k-partial", authority=ALICE)
         assert completed.success is True
         assert len(seen_steps) == 1
-        assert seen_steps[0].paths == (Path("/b/1.txt"),)
+        assert seen_steps[0].reach == (Path("/b/1.txt"),)
         assert [r.path for r in completed.rows] == [Path("/a/1.txt"), Path("/b/1.txt")]
         assert [e.kind for e in completed.errors] == [ErrorKind.replayed]
         assert not [s for s in stmt_a if s.strip().upper().startswith(("INSERT", "UPDATE", "DELETE"))]
@@ -2114,7 +2114,7 @@ async def test_a_denied_restore_to_shows_the_callers_step_and_lands_nothing() ->
         assert [(step.to, step.parents) for step in seen if isinstance(step, RestoreStep)] == [
             (Path("/archive/old.md"), True)
         ]
-        assert set(seen[0].paths) == {
+        assert set(seen[0].reach) == {
             Path("/.vfs/trash/contracts/old.md"),
             Path("/contracts/old.md"),
             Path("/archive/old.md"),
@@ -2169,7 +2169,7 @@ async def test_a_denied_replace_shows_the_callers_step_and_leaves_both_files(for
     try:
         denied = await call(fs)
         assert denied.success is False and [e.kind for e in denied.errors] == [ErrorKind.policy_denied]
-        assert [(type(step), step.authority, step.paths) for step in seen] == [
+        assert [(type(step), step.authority, step.reach) for step in seen] == [
             (step_type, ALICE, (Path("/d/a.txt"), Path("/d/z.txt")))
         ]
         assert [step.replace for step in seen if isinstance(step, MoveStep | CopyStep)] == [True]
@@ -2213,7 +2213,7 @@ async def test_a_denied_read_of_a_version_shows_the_callers_step_and_serves_no_b
         denied = await fs.read("/d/a.txt", version=1, authority=ALICE)
         assert denied.success is False and [e.kind for e in denied.errors] == [ErrorKind.policy_denied]
         assert list(denied.rows) == []
-        assert [(type(step), step.authority, step.paths) for step in seen] == [(ReadStep, ALICE, (Path("/d/a.txt"),))]
+        assert [(type(step), step.authority, step.reach) for step in seen] == [(ReadStep, ALICE, (Path("/d/a.txt"),))]
         assert [step.version for step in seen if isinstance(step, ReadStep)] == [1]
     finally:
         await fs.close()
@@ -2269,9 +2269,9 @@ async def test_a_denied_versions_shows_the_callers_step_and_lists_nothing(form: 
         assert denied.success is False and [e.kind for e in denied.errors] == [ErrorKind.policy_denied]
         assert list(denied.rows) == [] and denied.next_versions == {}
         assert [(type(step), step.authority) for step in seen] == [(VersionsStep, ALICE)]
-        assert [
-            (step.path, step.targets, step.limit, step.paths) for step in seen if isinstance(step, VersionsStep)
-        ] == [shown]
+        assert [(step.path, step.paths, step.limit, step.reach) for step in seen if isinstance(step, VersionsStep)] == [
+            shown
+        ]
     finally:
         await fs.close()
 
@@ -2342,7 +2342,7 @@ async def test_a_cross_mount_copy_lands_when_the_in_mount_part_of_its_batch_is_r
         assert [e.path for e in plain.errors if e.is_fatal] == [Path("/d/new.txt")]
         assert _shape(guarded) == _shape(plain)
         assert [(type(step), step.authority) for step in seen] == [(CopyStep, BOB)]
-        assert {Path("/d/b.txt"), Path("/m2/d/new.txt")} <= set(seen[0].paths)
+        assert {Path("/d/b.txt"), Path("/m2/d/new.txt")} <= set(seen[0].reach)
         assert [row.content for row in (await fs_guarded.read("/m2/d/new.txt", authority=SYSTEM)).rows] == ["b"]
     finally:
         await fs_plain.close()

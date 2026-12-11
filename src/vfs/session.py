@@ -17,7 +17,7 @@ result = await s.read("/reports/q2.md")  # no identity argument
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn
+from typing import TYPE_CHECKING, Any, Final, NoReturn
 
 from vfs.authority import Authority
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
     from vfs.base import AsyncVirtualFileSystem
     from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
-    from vfs.ops import ByteRange, CaseMode, GrepOutputMode, TwoPathOperation
+    from vfs.ops import AuthoredProvenance, ByteRange, CaseMode, GrepOutputMode, TwoPathOperation
     from vfs.paths import ObjectKind
     from vfs.results import Grants, Graph, Ranking, Rows, Run, Versions
     from vfs.storage.grants import GrantLevel, Posture
@@ -237,7 +237,7 @@ class AsyncSession:
         source: str | None = None,
         target: str | None = None,
         edge_type: str | None = None,
-        provenance: Literal["user", "agent", "system"] = "system",
+        provenance: AuthoredProvenance = "system",
         request_key: str | None = None,
     ) -> Rows[EdgeChange]:
         return await self._fs.mkedge(

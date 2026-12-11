@@ -50,7 +50,7 @@ if TYPE_CHECKING:
     from vfs.decisions import Policy
     from vfs.models import Edge, Entry
     from vfs.mounts import EdgeLocation, Location, Mount
-    from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, TwoPathOperation
+    from vfs.ops import AuthoredProvenance, ByteRange, CaseMode, GrepOutputMode, Op, TwoPathOperation
     from vfs.paths import ObjectKind
     from vfs.permissions import Permission, PermissionMap
     from vfs.rerank import Reranker
@@ -543,7 +543,7 @@ class VirtualFileSystem(Kernel):
         source: str | None = None,
         target: str | None = None,
         edge_type: str | None = None,
-        provenance: Literal["user", "agent", "system"] = "system",
+        provenance: AuthoredProvenance = "system",
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[EdgeChange]:

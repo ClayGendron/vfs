@@ -73,7 +73,7 @@ VFS builds a step and hands it to a policy. A step is frozen, so a policy reads 
 | Attribute | Type | Meaning |
 |---|---|---|
 | `step.verb` | `str` | The verb's name, such as `"edit"`, or `"rewind"` |
-| `step.paths` | Tuple of paths | Every path the step names |
+| `step.reach` | Tuple of paths | Every path the step names |
 | `step.subtree` | `bool` | True when the step acts on everything beneath its paths, as a delete of a directory does |
 | `step.authority` | `Authority` | The caller |
 | `step.via` | `Line` or `None` | The shell line that made the step, with its `text` and `cwd`, or `None` for a direct call |
@@ -81,7 +81,7 @@ VFS builds a step and hands it to a policy. A step is frozen, so a policy reads 
 | `step.parameters()` | Mapping | The verb's arguments, so the same call can be made again (planned) |
 | `step.to_payload()` | `dict` | The step as JSON-native data (planned) |
 
-Each step class adds the arguments of its own verb. An `EditStep` has `path`, `old`, `new`, `edits` and `targets`. A `WriteStep` has `path`, `content`, `entries`, `if_vid` and the rest. For the eight batched path verbs (`read`, `stat`, `ls`, `chmod`, `edit`, `delete`, `restore`, `traverse`), the batch paths live in `step.targets`; for `GlobStep`, `GrepStep` and `SearchStep`, the folders the search is scoped to are `step.roots`.
+Each step class adds the arguments of its own verb. An `EditStep` has `path`, `old`, `new`, `edits` and `paths`. A `WriteStep` has `path`, `content`, `entries`, `if_vid` and the rest. Each field keeps the name of the verb's parameter. For the batched path verbs (`read`, `stat`, `versions`, `ls`, `chmod`, `edit`, `delete`, `restore`, `traverse`), the batch paths live in `step.paths`; for `GlobStep`, `GrepStep` and `SearchStep`, the folders the search is scoped to are `step.paths` too.
 
 ### The Step Classes
 

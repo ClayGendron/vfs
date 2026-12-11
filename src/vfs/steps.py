@@ -12,8 +12,9 @@ name to :data:`~vfs.ops.Op`, declaring its step class here (subclassing
 :class:`Mutation` when the verb belongs to :data:`~vfs.ops.WRITE_GATED_OPS`,
 else :class:`Step`), registering it in :data:`STEPS` in ``Op`` order,
 recording its rows in ``tests/fixtures/params/table.json``, naming the
-paths it acts on in ``_raw_paths_of``, and listing it in ``_SUBTREE_VERBS``
-when it reaches everything beneath those paths.
+paths it acts on in ``_raw_reach_of``, and listing it in ``_SUBTREE_VERBS``
+when it reaches everything beneath those paths. A field keeps the name of
+the verb's parameter, ``paths`` included, and the type the verb gives it.
 
 ``param()`` and its shared row factories return ``dataclasses.field(...)``
 descriptors whose runtime defaults are immutable scalars or empty tuples,
@@ -38,6 +39,7 @@ from vfs.ops import (
     TRAVERSE_DEPTH_DEFAULT,
     TRAVERSE_LIMIT_DEFAULT,
     TRAVERSE_METHODS,
+    AuthoredProvenance,
     ByteRange,
     CaseMode,
     GrepOutputMode,
@@ -45,7 +47,7 @@ from vfs.ops import (
     TwoPathOperation,
 )
 from vfs.paths import ROOT, ObjectKind, Path, resolve_path, strip_trash_head
-from vfs.storage.grants import GRANTABLE_LEVELS, Posture
+from vfs.storage.grants import GRANTABLE_LEVELS, GrantLevel, Posture
 from vfs.storage.replace import EditOperation  # noqa: TC001 — get_type_hints resolves step annotations at runtime
 from vfs.vid import Vid  # noqa: TC001 — get_type_hints resolves step annotations at runtime
 
@@ -85,6 +87,7 @@ OUTPUT_MODES: Final[frozenset[str]] = frozenset(get_args(GrepOutputMode))
 OBJECT_KINDS: Final[frozenset[str]] = frozenset(get_args(ObjectKind))
 GRANTABLE: Final[frozenset[str]] = frozenset(GRANTABLE_LEVELS)
 POSTURES: Final[frozenset[str]] = frozenset(get_args(Posture))
+PROVENANCES: Final[frozenset[str]] = frozenset(get_args(AuthoredProvenance))
 
 
 class ParamSpec(NamedTuple):
@@ -156,14 +159,13 @@ def _columns() -> Any:
     return param("str_set", doc="row fields to fetch and render")
 
 
-def _targets() -> Any:
-    return param("path_seq", name="paths", doc="batch form: the entries addressed, each by its path")
+def _batch_paths() -> Any:
+    return param("path_seq", doc="batch form: the entries addressed, each by its path")
 
 
 def _scope_paths() -> Any:
     return param(
         "str_seq",
-        name="paths",
         doc="the roots to look beneath; None reaches every mount, and an empty sequence finds nothing",
     )
 
@@ -225,13 +227,15 @@ class Line:
 class Step:
     """Base class of every verb step.
 
-    ``paths`` holds every path the step acts on. A trash address on any
-    mount, ``<mount>/.vfs/trash/<rest>``, adds the original path
-    ``<mount>/<rest>`` beside itself, so ``touches`` matches both names.
+    ``reach`` holds every path the step acts on; a step's own ``paths``
+    field, where its verb has one, is the caller's argument as given. A
+    trash address on any mount, ``<mount>/.vfs/trash/<rest>``, adds the
+    original path ``<mount>/<rest>`` beside itself, so ``touches`` matches
+    both names.
     The bare trash root of a mount, ``<mount>/.vfs/trash``, adds the
     mount's root path, so a listing there is judged as the same listing
     of the mount's root is, and a step that reaches nothing beneath its
-    paths touches the root alone. A ``destroy`` there is the retention
+    reach touches the root alone. A ``destroy`` there is the retention
     pass and adds nothing.
 
     Which mount holds a path is asked of ``mount_of``, a
@@ -246,12 +250,12 @@ class Step:
     verb: ClassVar[Op]
     authority: Authority
     via: Line | None = None
-    paths: tuple[Path, ...] = field(init=False)
+    reach: tuple[Path, ...] = field(init=False)
     subtree: bool = field(init=False)
     mount_of: InitVar[Callable[[Path], Path] | None] = None
 
     def __post_init__(self, mount_of: Callable[[Path], Path] | None) -> None:
-        object.__setattr__(self, "paths", _paths_of(self, _root_mount if mount_of is None else mount_of))
+        object.__setattr__(self, "reach", _reach_of(self, _root_mount if mount_of is None else mount_of))
         object.__setattr__(self, "subtree", _subtree_of(self))
 
     def touches(self, path: str | Path) -> bool:
@@ -263,7 +267,7 @@ class Step:
         if resolved.path is None:
             raise ValueError(resolved.error or f"invalid path: {path!r}")
         target = resolved.path
-        for candidate in self.paths:
+        for candidate in self.reach:
             if candidate == target or _is_under(candidate, target):
                 return True
             if self.subtree and _is_under(target, candidate):
@@ -271,8 +275,8 @@ class Step:
         return False
 
     def __repr__(self) -> str:
-        count = len(self.paths)
-        first = str(self.paths[0]) if count else ""
+        count = len(self.reach)
+        first = str(self.reach[0]) if count else ""
         noun = "path" if count == 1 else "paths"
         return f"{type(self).__name__}({first}, {count} {noun}, {self.authority.actor.kind})"
 
@@ -293,7 +297,7 @@ class ReadStep(Step):
 
     verb: ClassVar[Op] = "read"
     path: Path | None = param("path", doc="the entry to read")
-    targets: tuple[Path, ...] | None = _targets()
+    paths: tuple[Path, ...] | None = _batch_paths()
     columns: frozenset[str] | None = _columns()
     verify: bool = param(
         "bool",
@@ -318,7 +322,7 @@ class StatStep(Step):
 
     verb: ClassVar[Op] = "stat"
     path: Path | None = param("path", doc="the entry to stat")
-    targets: tuple[Path, ...] | None = _targets()
+    paths: tuple[Path, ...] | None = _batch_paths()
     columns: frozenset[str] | None = _columns()
 
 
@@ -328,7 +332,7 @@ class VersionsStep(Step):
 
     verb: ClassVar[Op] = "versions"
     path: Path | None = param("path", doc="the file whose versions to list")
-    targets: tuple[Path, ...] | None = _targets()
+    paths: tuple[Path, ...] | None = _batch_paths()
     after: str | None = param(
         "version_key", doc="resume after this version key: the previous page's next_versions[path]"
     )
@@ -341,7 +345,7 @@ class LsStep(Step):
 
     verb: ClassVar[Op] = "ls"
     path: Path | None = param("path", doc="the directory to list")
-    targets: tuple[Path, ...] | None = _targets()
+    paths: tuple[Path, ...] | None = _batch_paths()
     after: Path | None = _after()
     limit: int | None = _limit()
     columns: frozenset[str] | None = _columns()
@@ -386,7 +390,7 @@ class ChmodStep(Mutation):
 
     verb: ClassVar[Op] = "chmod"
     path: Path | None = param("path", doc="the file whose executable bit is set or cleared")
-    targets: tuple[Path, ...] | None = _targets()
+    paths: tuple[Path, ...] | None = _batch_paths()
     executable: bool = param(
         "bool",
         required=True,
@@ -404,7 +408,7 @@ class EditStep(Mutation):
     old: str | None = param("str", doc="sugar form: text to find")
     new: str | None = param("str", doc="sugar form: replacement text")
     edits: tuple[EditOperation, ...] | None = param("edits", doc="native form: sequential, atomic EditOperation list")
-    targets: tuple[Path, ...] | None = _targets()
+    paths: tuple[Path, ...] | None = _batch_paths()
     replace_all: bool = param("bool", nullable=False, default=False, doc="replace every match of old")
     if_vid: Vid | Literal["absent"] | None = param(
         "vid", doc="single form: the vid of the file the edit changes, or ABSENT"
@@ -420,7 +424,7 @@ class DeleteStep(Mutation):
 
     verb: ClassVar[Op] = "delete"
     path: Path | None = param("path", doc="the entry to delete")
-    targets: tuple[Path, ...] | None = _targets()
+    paths: tuple[Path, ...] | None = _batch_paths()
     cascade: bool = param("bool", nullable=False, default=True, doc="delete the subtree beneath a directory")
     if_vid: Vid | Literal["absent"] | None = param(
         "vid", doc="single form: the vid of the entry the delete changes, or ABSENT"
@@ -436,7 +440,7 @@ class RestoreStep(Mutation):
 
     verb: ClassVar[Op] = "restore"
     path: Path | None = param("path", doc="the original path — or the exact trash-side path — of the row to restore")
-    targets: tuple[Path, ...] | None = _targets()
+    paths: tuple[Path, ...] | None = _batch_paths()
     to: Path | None = param("path", doc="optional destination path on the same mount for a single restored entry")
     parents: bool = param(
         "bool",
@@ -492,11 +496,11 @@ class MkedgeStep(Mutation):
     source: Path | None = _edge_source()
     target: Path | None = _edge_target()
     edge_type: str | None = _edge_type()
-    provenance: str = param(
+    provenance: AuthoredProvenance = param(
         "str",
         nullable=False,
         default="system",
-        choices=frozenset({"user", "agent", "system"}),
+        choices=PROVENANCES,
         doc="author class stamped on every edge in the call; 'extracted' is reserved to rebuild",
     )
 
@@ -572,12 +576,12 @@ class GlobStep(Step):
     pattern: str = param(
         "str", required=True, doc="glob: * within a segment, ** across; a / anchors at each scope root"
     )
-    roots: tuple[Path, ...] | None = _scope_paths()
+    paths: tuple[Path, ...] | None = _scope_paths()
     ext: tuple[str, ...] = param("str_seq", nullable=False, default=(), doc="keep only these extensions")
     ext_not: tuple[str, ...] = param("str_seq", nullable=False, default=(), doc="drop these extensions")
     globs_not: tuple[str, ...] = param("str_seq", nullable=False, default=(), doc="drop paths matching these globs")
-    case_mode: str = param("str", nullable=False, choices=CASE_MODES, default="sensitive", doc="case sensitivity")
-    kind: str | None = param("str", choices=OBJECT_KINDS, doc="keep only rows of this kind; None keeps both")
+    case_mode: CaseMode = param("str", nullable=False, choices=CASE_MODES, default="sensitive", doc="case sensitivity")
+    kind: ObjectKind | None = param("str", choices=OBJECT_KINDS, doc="keep only rows of this kind; None keeps both")
     max_count: int | None = param("int", minimum=1, maximum=INT_CEILING, doc="bound per entry and on the merged result")
     after: Path | None = _after()
     limit: int | None = _limit()
@@ -590,12 +594,12 @@ class GrepStep(Step):
 
     verb: ClassVar[Op] = "grep"
     pattern: str = param("str", required=True, doc="regex (or literal with fixed_strings)")
-    roots: tuple[Path, ...] | None = _scope_paths()
+    paths: tuple[Path, ...] | None = _scope_paths()
     ext: tuple[str, ...] = param("str_seq", nullable=False, default=(), doc="keep only these extensions")
     ext_not: tuple[str, ...] = param("str_seq", nullable=False, default=(), doc="drop these extensions")
     globs: tuple[str, ...] = param("str_seq", nullable=False, default=(), doc="keep only paths matching these globs")
     globs_not: tuple[str, ...] = param("str_seq", nullable=False, default=(), doc="drop paths matching these globs")
-    case_mode: str = param("str", nullable=False, choices=CASE_MODES, default="sensitive", doc="case sensitivity")
+    case_mode: CaseMode = param("str", nullable=False, choices=CASE_MODES, default="sensitive", doc="case sensitivity")
     fixed_strings: bool = param("bool", nullable=False, default=False, doc="treat pattern as a literal")
     word_regexp: bool = param("bool", nullable=False, default=False, doc="match whole words only")
     invert_match: bool = param("bool", nullable=False, default=False, doc="report non-matching lines")
@@ -615,7 +619,7 @@ class GrepStep(Step):
         default=0,
         doc="context lines after a match",
     )
-    output_mode: str = param("str", nullable=False, choices=OUTPUT_MODES, default="lines", doc="row shape")
+    output_mode: GrepOutputMode = param("str", nullable=False, choices=OUTPUT_MODES, default="lines", doc="row shape")
     max_count: int | None = param("int", minimum=1, maximum=INT_CEILING, doc="matches per file, ripgrep's -m")
     allow_scan: bool = param("bool", nullable=False, default=False, doc="opt into an unindexed scan tier")
     columns: frozenset[str] | None = _columns()
@@ -635,7 +639,7 @@ class SearchStep(Step):
         default=10,
         doc="bound per entry and on the merged result",
     )
-    roots: tuple[Path, ...] | None = _scope_paths()
+    paths: tuple[Path, ...] | None = _scope_paths()
     ext: tuple[str, ...] = param("str_seq", nullable=False, default=(), doc="keep only these extensions")
     ext_not: tuple[str, ...] = param("str_seq", nullable=False, default=(), doc="drop these extensions")
     globs: tuple[str, ...] = param("str_seq", nullable=False, default=(), doc="keep only paths matching these globs")
@@ -655,7 +659,7 @@ class TraverseStep(Step):
         doc="inbound, outbound or neighborhood from the seeds; meet joins them",
     )
     path: Path | None = param("path", doc="the seed node")
-    targets: tuple[Path, ...] | None = _targets()
+    paths: tuple[Path, ...] | None = _batch_paths()
     depth: int | None = param(
         "int",
         minimum=1,
@@ -718,7 +722,7 @@ class GrantStep(Mutation):
     verb: ClassVar[Op] = "grant"
     path: Path = param("path", required=True, doc="the prefix the grant covers, itself and below")
     principal: str = _principal()
-    level: str = param("str", required=True, choices=GRANTABLE, doc="what the principal may do there")
+    level: GrantLevel = param("str", required=True, choices=GRANTABLE, doc="what the principal may do there")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, repr=False)
@@ -744,7 +748,7 @@ class SetPostureStep(Mutation):
 
     verb: ClassVar[Op] = "set_posture"
     path: Path = param("path", required=True, doc="the prefix whose everyone row is set")
-    posture: str = param("str", required=True, choices=POSTURES, doc="what everyone holds there and below")
+    posture: Posture = param("str", required=True, choices=POSTURES, doc="what everyone holds there and below")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, repr=False)
@@ -908,17 +912,17 @@ def _with_trash_originals(
     return paths if not extra else (*paths, *extra)
 
 
-def _raw_paths_of(step: Step) -> tuple[Path, ...]:
+def _raw_reach_of(step: Step) -> tuple[Path, ...]:
     """Every path *step* acts on as addressed by the caller, canonicalized in caller order."""
     if isinstance(step, RestoreStep):
         if step.path is not None:
             src = _canonical_path(step.path)
             return (src, _canonical_path(step.to)) if step.to is not None else (src,)
-        return tuple(_canonical_path(p) for p in (step.targets or ()))
+        return tuple(_canonical_path(p) for p in (step.paths or ()))
     if isinstance(step, (ReadStep, StatStep, VersionsStep, LsStep, ChmodStep, EditStep, DeleteStep, TraverseStep)):
         if step.path is not None:
             return (_canonical_path(step.path),)
-        return tuple(_canonical_path(p) for p in (step.targets or ()))
+        return tuple(_canonical_path(p) for p in (step.paths or ()))
     if isinstance(step, WriteStep):
         if step.path is not None:
             return (_canonical_path(step.path),)
@@ -938,8 +942,8 @@ def _raw_paths_of(step: Step) -> tuple[Path, ...]:
             p for edge in (step.edges or ()) for p in (_canonical_path(edge.source), _canonical_path(edge.target))
         )
     if isinstance(step, (GlobStep, GrepStep, SearchStep)):
-        if step.roots is not None:
-            return tuple(_canonical_path(r) for r in step.roots)
+        if step.paths is not None:
+            return tuple(_canonical_path(r) for r in step.paths)
         return (ROOT,)
     # Single-path verbs: tree, destroy, accept_body, mkdir, exec, grant, revoke, grants, set_posture, memberships.
     assert isinstance(
@@ -961,17 +965,17 @@ def _raw_paths_of(step: Step) -> tuple[Path, ...]:
     return (_canonical_path(step.path),)
 
 
-def _paths_of(step: Step, mount_of: Callable[[Path], Path]) -> tuple[Path, ...]:
+def _reach_of(step: Step, mount_of: Callable[[Path], Path]) -> tuple[Path, ...]:
     """Every path *step* acts on, adding the original path of each trash address on the mount that holds it.
 
     A ``destroy`` of a mount's bare trash root is the retention pass over
     what is already deleted, so it alone adds no root path there.
     """
-    return _with_trash_originals(_raw_paths_of(step), mount_of, head_names_root=not isinstance(step, DestroyStep))
+    return _with_trash_originals(_raw_reach_of(step), mount_of, head_names_root=not isinstance(step, DestroyStep))
 
 
 def _subtree_of(step: Step) -> bool:
-    """Whether *step* reaches everything beneath its paths."""
+    """Whether *step* reaches everything beneath the paths it reaches."""
     if isinstance(step, DeleteStep):
         return step.cascade
     return step.verb in _SUBTREE_VERBS

@@ -40,7 +40,7 @@ from vfs.models import (
     VersionRow,
 )
 from vfs.mounts import EdgeLocation, Location, Mount, MountPayload
-from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung, TwoPathOperation
+from vfs.ops import AuthoredProvenance, ByteRange, CaseMode, GrepOutputMode, Op, Rung, TwoPathOperation
 from vfs.paths import ObjectKind, Path
 from vfs.pattern_matching import ScopeChannel
 from vfs.permissions import PermissionMap, PermissionsPayload
@@ -143,6 +143,7 @@ __all__ = [
     "AddMemberStep",
     "AsyncSession",
     "AsyncVirtualFileSystem",
+    "AuthoredProvenance",
     "Authority",
     "ByteRange",
     "CaseMode",

@@ -286,7 +286,7 @@ A step is one action that VFS is about to take, such as an edit of `/contracts/a
 
 A direct call such as `edit` makes one step. A line of shell makes one step for each verb it calls, each carrying `via` as a `Line`.
 
-A step holds what a policy needs to judge it. Every step carries `verb`, `paths`, `subtree`, `authority`, `via`, and `touches(path)`. Each verb's step class adds its own checked arguments, such as `old` and `new` on `EditStep`, `targets` on batched path verbs, and `roots` on scoped search verbs. `Mutation` is the shared base of the 16 write-gated verb steps.
+A step holds what a policy needs to judge it. Every step carries `verb`, `reach`, `subtree`, `authority`, `via`, and `touches(path)`; `reach` is every path the step acts on. Each verb's step class adds its own checked arguments under the verb's own names, such as `old` and `new` on `EditStep`, and `paths` on batched path verbs and on scoped search verbs. `Mutation` is the shared base of the 16 write-gated verb steps.
 
 A step is frozen: a policy reads it and cannot rebind its fields. See [Steps](python-api/steps.md).
 

@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import MISSING, FrozenInstanceError, dataclass, field, fields
 from pathlib import Path as FilePath
 from types import MappingProxyType
-from typing import Any, Literal, get_args, get_type_hints
+from typing import Any, Literal, get_args, get_origin, get_type_hints
 
 import pytest
 
@@ -85,6 +85,11 @@ def _serialize_spec(spec: ParamSpec) -> dict[str, Any]:
     }
 
 
+def _choice_type(hint: Any) -> Any:
+    """*hint* without the ``None`` a nullable field adds."""
+    return next(arg for arg in get_args(hint) if arg is not type(None)) if type(None) in get_args(hint) else hint
+
+
 def test_every_op_has_one_step_class() -> None:
     assert tuple(STEPS) == get_args(Op)
     assert set(STEPS) == ALL_OPS
@@ -146,7 +151,7 @@ def test_non_row_base_fields_do_not_change_built_rows() -> None:
     class ExtendedBase(Step):
         authority: object = None
         via: object = None
-        paths: tuple[Path, ...] = field(init=False, default=())
+        reach: tuple[Path, ...] = field(init=False, default=())
         subtree: bool = field(init=False, default=False)
 
     @dataclass(frozen=True, slots=True, kw_only=True, repr=False)
@@ -198,13 +203,40 @@ def test_each_field_type_follows_its_kind() -> None:
             row_name = spec.name or f.name
             if spec.kind == "str_seq" and row_name == "paths":
                 base: Any = tuple[Path, ...]
+            elif spec.kind == "str" and spec.choices is not None:
+                base = _choice_type(hints[f.name])
+                literal = base is not str
+                assert not literal or get_origin(base) is Literal, (op, f.name, base)
+                assert not literal or spec.choices <= set(get_args(base)), (op, f.name, spec.choices, base)
             else:
                 base = _BASE_TYPE_FOR_KIND[spec.kind]
             expected = base | None if (spec.nullable and not spec.required) else base
             assert hints[f.name] == expected, (op, f.name, hints[f.name], expected)
 
 
-def test_paths_parameters_are_renamed_off_step_paths() -> None:
+def test_a_field_with_choices_is_typed_as_its_verbs_parameter_is() -> None:
+    checked: set[str] = set()
+    for op, step_type in STEPS.items():
+        sig = inspect.signature(getattr(AsyncVirtualFileSystem, op))
+        for f in fields(step_type):
+            spec: ParamSpec | None = f.metadata.get(_ROW_META)
+            if spec is None or spec.choices is None:
+                continue
+            assert f.type == sig.parameters[spec.name or f.name].annotation, (op, f.name, f.type)
+            checked.add(f"{op}.{f.name}")
+    assert checked == {
+        "mkedge.provenance",
+        "glob.case_mode",
+        "glob.kind",
+        "grep.case_mode",
+        "grep.output_mode",
+        "traverse.method",
+        "grant.level",
+        "set_posture.posture",
+    }
+
+
+def test_the_paths_parameter_keeps_its_name_on_the_step() -> None:
     scope_verbs = {"glob", "grep", "search"}
     batch_verbs = {"read", "stat", "versions", "ls", "chmod", "edit", "delete", "restore", "traverse"}
     found_scope: set[str] = set()
@@ -214,13 +246,12 @@ def test_paths_parameters_are_renamed_off_step_paths() -> None:
             spec: ParamSpec | None = f.metadata.get(_ROW_META)
             if spec is None:
                 continue
-            assert f.name != "paths", (op, f.name)
-            if spec.name == "paths":
+            assert f.name != "reach", (op, f.name)
+            if (spec.name or f.name) == "paths":
+                assert f.name == "paths", (op, f.name)
                 if spec.kind == "str_seq":
-                    assert f.name == "roots", (op, f.name)
                     found_scope.add(op)
                 elif spec.kind == "path_seq":
-                    assert f.name == "targets", (op, f.name)
                     found_batch.add(op)
                 else:
                     raise AssertionError(f"unexpected paths kind on {op}: {spec.kind}")
@@ -292,7 +323,7 @@ def test_an_exec_step_holds_its_arguments() -> None:
         authority=alice,
     )
     assert isinstance(step, ExecStep)
-    assert step.paths == (Path("/tools/t"),)
+    assert step.reach == (Path("/tools/t"),)
     assert step.touches("/work") is False
     assert step.cwd == Path("/work")
     assert step.tool == "t"
@@ -407,12 +438,12 @@ def test_paths_and_subtree_of_each_verb() -> None:
     covered_ops: set[Op] = set()
     for op, call, expected_paths, expected_subtree in cases:
         step = steps_module.build(op, call, authority=alice)
-        assert step.paths == expected_paths, (op, step.paths, expected_paths)
+        assert step.reach == expected_paths, (op, step.reach, expected_paths)
         assert step.subtree is expected_subtree, (op, step.subtree, expected_subtree)
         covered_ops.add(op)
     assert covered_ops == ALL_OPS
     ls_step = steps_module.build("ls", {"path": "/dir", "after": "/dir/a.md"}, authority=alice)
-    assert ls_step.paths == (Path("/dir"),)
+    assert ls_step.reach == (Path("/dir"),)
 
 
 def _deepest_of(*mounts: str) -> Callable[[Path], Path]:
@@ -437,7 +468,7 @@ def test_a_trash_address_on_a_second_mount_shows_the_original_path(op: Op) -> No
     alice = Authority.of(Principal("alice"))
     call = {"path": "/work/.vfs/trash/contracts/old.md"}
     step = steps_module.build(op, call, authority=alice, mount_of=_deepest_of("/work"))
-    assert step.paths == (Path("/work/.vfs/trash/contracts/old.md"), Path("/work/contracts/old.md"))
+    assert step.reach == (Path("/work/.vfs/trash/contracts/old.md"), Path("/work/contracts/old.md"))
     assert step.touches("/work/contracts") is True
 
 
@@ -445,7 +476,7 @@ def test_a_batch_of_trash_addresses_shows_each_mounts_original_path() -> None:
     alice = Authority.of(Principal("alice"))
     call = {"paths": ["/.vfs/trash/a.md", "/work/.vfs/trash/b.md", "/work/c.md"]}
     step = steps_module.build("read", call, authority=alice, mount_of=_deepest_of("/work"))
-    assert step.paths == (
+    assert step.reach == (
         Path("/.vfs/trash/a.md"),
         Path("/work/.vfs/trash/b.md"),
         Path("/work/c.md"),
@@ -458,9 +489,9 @@ def test_a_trash_address_is_read_in_the_deepest_mount_that_holds_it() -> None:
     alice = Authority.of(Principal("alice"))
     mount_of = _deepest_of("/work", "/work/deep")
     nested = steps_module.build("read", {"path": "/work/deep/.vfs/trash/a.md"}, authority=alice, mount_of=mount_of)
-    assert nested.paths == (Path("/work/deep/.vfs/trash/a.md"), Path("/work/deep/a.md"))
+    assert nested.reach == (Path("/work/deep/.vfs/trash/a.md"), Path("/work/deep/a.md"))
     outer = steps_module.build("read", {"path": "/work/.vfs/trash/deep/a.md"}, authority=alice, mount_of=mount_of)
-    assert outer.paths == (Path("/work/.vfs/trash/deep/a.md"), Path("/work/deep/a.md"))
+    assert outer.reach == (Path("/work/.vfs/trash/deep/a.md"), Path("/work/deep/a.md"))
 
 
 @pytest.mark.parametrize(("mount", "prefix"), [("/", ""), ("/work", "/work")])
@@ -469,7 +500,7 @@ def test_the_bare_trash_root_of_a_mount_shows_the_mounts_root(op: Op, mount: str
     alice = Authority.of(Principal("alice"))
     trash = f"{prefix}/.vfs/trash"
     step = steps_module.build(op, _listing_call(op, trash), authority=alice, mount_of=_deepest_of("/work"))
-    assert step.paths == (Path(trash), Path(mount))
+    assert step.reach == (Path(trash), Path(mount))
     assert step.touches(f"{prefix}/contracts") is True
 
 
@@ -477,7 +508,7 @@ def test_the_bare_trash_root_of_a_mount_shows_the_mounts_root(op: Op, mount: str
 def test_a_step_that_is_no_subtree_step_touches_the_mounts_root_alone_at_the_bare_trash_root(op: Op) -> None:
     alice = Authority.of(Principal("alice"))
     step = steps_module.build(op, {"path": "/work/.vfs/trash"}, authority=alice, mount_of=_deepest_of("/work"))
-    assert step.paths == (Path("/work/.vfs/trash"), Path("/work"))
+    assert step.reach == (Path("/work/.vfs/trash"), Path("/work"))
     assert step.touches("/work") is True
     assert step.touches("/work/contracts") is False
 
@@ -486,7 +517,7 @@ def test_a_step_that_is_no_subtree_step_touches_the_mounts_root_alone_at_the_bar
 def test_a_destroy_of_the_bare_trash_root_shows_no_other_path(trash: str) -> None:
     alice = Authority.of(Principal("alice"))
     step = steps_module.build("destroy", {"path": trash}, authority=alice, mount_of=_deepest_of("/work"))
-    assert step.paths == (Path(trash),)
+    assert step.reach == (Path(trash),)
     assert step.touches("/contracts") is False and step.touches("/work/contracts") is False
 
 
@@ -494,7 +525,7 @@ def test_a_batch_naming_the_mounts_root_and_its_trash_root_shows_the_root_once()
     alice = Authority.of(Principal("alice"))
     call = {"paths": ["/work", "/work/.vfs/trash"]}
     step = steps_module.build("stat", call, authority=alice, mount_of=_deepest_of("/work"))
-    assert step.paths == (Path("/work"), Path("/work/.vfs/trash"))
+    assert step.reach == (Path("/work"), Path("/work/.vfs/trash"))
 
 
 def test_trash_text_in_a_path_no_mount_heads_shows_no_original_path() -> None:
@@ -502,14 +533,14 @@ def test_trash_text_in_a_path_no_mount_heads_shows_no_original_path() -> None:
     call = {"path": "/work/.vfs/trash/contracts/old.md"}
     rooted = steps_module.build("read", call, authority=alice)
     elsewhere = steps_module.build("read", call, authority=alice, mount_of=_deepest_of("/other"))
-    assert rooted.paths == elsewhere.paths == (Path("/work/.vfs/trash/contracts/old.md"),)
+    assert rooted.reach == elsewhere.reach == (Path("/work/.vfs/trash/contracts/old.md"),)
 
 
 def test_a_restore_to_on_a_second_mount_shows_the_sources_original_and_the_destination() -> None:
     alice = Authority.of(Principal("alice"))
     call = {"path": "/work/.vfs/trash/contracts/old.md", "to": "/work/open/out.md"}
     step = steps_module.build("restore", call, authority=alice, mount_of=_deepest_of("/work"))
-    assert step.paths == (
+    assert step.reach == (
         Path("/work/.vfs/trash/contracts/old.md"),
         Path("/work/open/out.md"),
         Path("/work/contracts/old.md"),
@@ -520,8 +551,8 @@ def test_a_step_made_by_hand_takes_the_mount_route() -> None:
     alice = Authority.of(Principal("alice"))
     path = Path("/work/.vfs/trash/contracts/old.md")
     step = ReadStep(path=path, authority=alice, mount_of=_deepest_of("/work"))
-    assert step.paths == (path, Path("/work/contracts/old.md"))
-    assert ReadStep(path=path, authority=alice).paths == (path,)
+    assert step.reach == (path, Path("/work/contracts/old.md"))
+    assert ReadStep(path=path, authority=alice).reach == (path,)
 
 
 def test_a_single_form_keeps_its_form() -> None:
@@ -529,9 +560,9 @@ def test_a_single_form_keeps_its_form() -> None:
     w = steps_module.build("write", {"path": "/a.md", "content": "x", "entries": None}, authority=alice)
     assert isinstance(w, WriteStep) and w.entries is None and w.path == Path("/a.md")
     ed = steps_module.build("edit", {"path": "/a.md", "old": "a", "new": "b", "edits": None}, authority=alice)
-    assert isinstance(ed, EditStep) and ed.edits is None and ed.targets is None
+    assert isinstance(ed, EditStep) and ed.edits is None and ed.paths is None
     ch = steps_module.build("chmod", {"path": "/a.sh", "paths": None, "executable": True}, authority=alice)
-    assert isinstance(ch, ChmodStep) and ch.targets is None and ch.path == Path("/a.sh")
+    assert isinstance(ch, ChmodStep) and ch.paths is None and ch.path == Path("/a.sh")
     mv = steps_module.build("move", {"src": "/a", "dest": "/b", "moves": None}, authority=alice)
     assert isinstance(mv, MoveStep) and mv.moves is None and mv.src == Path("/a") and mv.dest == Path("/b")
     mk = steps_module.build(
@@ -583,6 +614,6 @@ def test_a_ten_thousand_entry_step_copies_no_entry(monkeypatch: pytest.MonkeyPat
     entries = [Entry(path=Path(f"/bulk/f{i}.md"), content="x") for i in range(10_000)]
     step = steps_module.build("write", {"entries": entries}, authority=alice)
     assert isinstance(step, WriteStep) and step.entries is not None
-    assert len(step.paths) == 10_000
+    assert len(step.reach) == 10_000
     assert all(step.entries[i] is entries[i] for i in range(10_000))
     assert copies == 0
