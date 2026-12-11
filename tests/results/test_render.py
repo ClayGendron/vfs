@@ -217,9 +217,9 @@ class TestErrorRendering:
         calls: list[ResultError] = []
         drawn = render._error_line
 
-        def counted(error: ResultError, sources: list[str]) -> str:
+        def counted(error: ResultError, sources: list[str], *, ops: tuple[str, ...] = ()) -> str:
             calls.append(error)
-            return drawn(error, sources)
+            return drawn(error, sources, ops=ops)
 
         monkeypatch.setattr(render, "_error_line", counted)
         equal = [_fanned(("/a", "/b", "/c")[i % 3]) for i in range(10_000)]
@@ -227,6 +227,98 @@ class TestErrorRendering:
         calls.clear()
         own = [ResultError(kind=ErrorKind.unavailable, message="down", path=Path(f"/f{i}")) for i in range(10_000)]
         assert _error_section(own).count("\n") == 9_999 and len(calls) == 10_000
+
+    def test_missing_folder_hints_name_trash_restore_or_mkdir_and_parents(self) -> None:
+        trashed = classified(
+            ErrorKind.not_found,
+            Path("/d"),
+            target=Path("/d/a.txt"),
+            data={
+                "vfs.trashed": True,
+                "vfs.deleted_at": "2026-01-01T00:00:00+00:00",
+                "vfs.trash_path": "/.vfs/trash/d",
+            },
+        )
+        assert "Restore /.vfs/trash/d first, or pass parents=True." in refused("restore", trashed).to_str()
+
+        submounted = trashed.with_mount("/m")
+        assert "Restore /m/.vfs/trash/d first, or pass parents=True." in refused("restore", submounted).to_str()
+
+        # Fallback when vfs.trash_path is absent (e.g. a peer or overflowed trash_path): mount-aware derivation.
+        fallback_sub = ResultError(
+            kind=ErrorKind.not_found,
+            message="Not found",
+            path=Path("/m/d"),
+            source=Path("/m"),
+            data={"vfs.target": "/m/d/a.txt", "vfs.trashed": True},
+        )
+        assert "Restore /m/.vfs/trash/d first, or pass parents=True." in refused("restore", fallback_sub).to_str()
+        fallback_root = ResultError(
+            kind=ErrorKind.not_found,
+            message="Not found",
+            path=Path("/d"),
+            data={"vfs.target": "/d/a.txt", "vfs.trashed": True},
+        )
+        assert "Restore /.vfs/trash/d first, or pass parents=True." in refused("restore", fallback_root).to_str()
+        fallback_mismatch = ResultError(
+            kind=ErrorKind.not_found,
+            message="Not found",
+            path=Path("/other/d"),
+            source=Path("/m"),
+            data={"vfs.target": "/other/d/a.txt", "vfs.trashed": True},
+        )
+        rendered_mismatch = refused("restore", fallback_mismatch).to_str()
+        assert "Restore /.vfs/trash/other/d first, or pass parents=True." in rendered_mismatch
+
+        # Absent/destroyed ancestor, including two levels deep, on verbs that accept parents=True.
+        absent = classified(ErrorKind.not_found, Path("/a"), target=Path("/a/b/c.txt"))
+        assert "Create /a first (mkdir /a), or pass parents=True." in refused("restore", absent).to_str()
+        assert "Create /a first (mkdir /a), or pass parents=True." in refused("write", absent).to_str()
+        assert "Create /a first (mkdir /a), or pass parents=True." in refused("mkdir", absent).to_str()
+
+        # Verbs that do not take parents=True omit parents=True and absent-folder mkdir hints.
+        read_trashed = refused("read", trashed).to_str()
+        assert "Restore /.vfs/trash/d first." in read_trashed and "parents=True" not in read_trashed
+        for non_parent_op in ("read", "delete", "move"):
+            non_parent_absent = refused(non_parent_op, absent).to_str()
+            assert "parents=True" not in non_parent_absent and "Create /a first" not in non_parent_absent
+
+        # Guards against false positives: leaf miss, move source-miss with dest occupant, and rmedge warning.
+        leaf = classified(ErrorKind.not_found, Path("/d/a.txt"))
+        assert "parents=True" not in refused("read", leaf).to_str()
+        move_miss = classified(
+            ErrorKind.not_found,
+            Path("/a"),
+            target=Path("/a/sub"),
+            data={"dest": {"kind": "file", "version": 1, "vid": "v1"}},
+        )
+        assert "parents=True" not in refused("move", move_miss).to_str()
+        rmedge_warn = classified(
+            ErrorKind.not_found,
+            Path("/a"),
+            target=Path("/a/b"),
+            severity=Severity.warning,
+            data={"edge_type": "ref"},
+        )
+        assert "parents=True" not in refused("rmedge", rmedge_warn).to_str()
+
+    def test_cross_mount_hint_and_info_line_render(self) -> None:
+        msg = (
+            "Crosses a mount boundary: 2 of 2 pairs copied, each as a read of the source mount and a write of this one"
+        )
+        info = ResultError(
+            kind=ErrorKind.cross_mount,
+            message=msg,
+            path=Path("/dst"),
+            source=Path("/dst"),
+            severity=Severity.info,
+            data={"copied": 2, "pairs": 2, "vfs.target": "/src"},
+        )
+        rendered = _error_section([info])
+        hint = "Only a file copy crosses a mount boundary, as a read and a write that are not one atomic step."
+        assert "INFO /dst: Crosses a mount boundary:" in rendered
+        assert "(target /src)" in rendered
+        assert hint in rendered
 
     def test_a_group_keeps_its_first_members_place_in_both_error_blocks(self) -> None:
         other = ResultError(kind=ErrorKind.timeout, message="slow", severity=Severity.warning)
@@ -568,7 +660,7 @@ class TestEmptyMarkers:
 
     def test_no_successful_result_renders_the_empty_string(self) -> None:
         ops = [*sorted(ALL_OPS), "zzz"]
-        assert "exec" in ops and len(ALL_OPS) == 26
+        assert "exec" in ops and len(ALL_OPS) == 28
         assert all(answered(op).to_str() for op in ops)
         assert Rows[EntryRow](ops=("ls", "grep")).to_str() == "(no rows)"
         for op in ("read", "stat", "exec", "traverse", "zzz"):
@@ -1411,3 +1503,159 @@ class TestRenderBudget:
             assert rolled[1].endswith("[+4 more rolled up]")
             assert len([line for line in answer.to_str().split("\n") if "WARNING" in line]) == 5
             assert len(answer.errors) == len(warnings) + (0 if answer.success else 1)
+
+
+def test_read_marks_each_slice_with_only_known_bounds() -> None:
+    """Ranged read rendering appends [slice: bytes A-B...] using only facts present on each row."""
+    # 1. Whole reads stay byte-for-byte unchanged.
+    whole = Rows[EntryRow](
+        ops=("read",), rows=[entry("/a.txt", content="hello", source="text", size_bytes=5, version=1)]
+    )
+    assert str(whole) == "hello"
+    assert whole.to_str(projection=("path", "content")) == "/a.txt\n  content: hello"
+
+    # 2. Single-row text slice with known total: partial (next offset) and EOF (end).
+    part = entry("/a.txt", content="hel", source="text", size_bytes=10, version=1, range_start=0, range_length=3)
+    assert str(Rows[EntryRow](ops=("read",), rows=[part])) == "hel\n[slice: bytes 0\u20133 of 10; next offset=3]"
+    # Trailing newline does not insert a blank line before the marker.
+    nl_part = entry("/a.txt", content="hel\n", source="text", size_bytes=10, version=1, range_start=0, range_length=4)
+    assert str(Rows[EntryRow](ops=("read",), rows=[nl_part])) == "hel\n[slice: bytes 0\u20134 of 10; next offset=4]"
+    eof = entry("/a.txt", content="lo", source="text", size_bytes=5, version=1, range_start=3, range_length=2)
+    assert str(Rows[EntryRow](ops=("read",), rows=[eof])) == "lo\n[slice: bytes 3\u20135 of 5; end]"
+    # Empty text slice at EOF and empty slice with unknown total.
+    empty_eof = entry("/a.txt", content="", source="text", size_bytes=5, version=1, range_start=5, range_length=0)
+    assert str(Rows[EntryRow](ops=("read",), rows=[empty_eof])) == "[slice: bytes 5\u20135 of 5; end]"
+    empty_unk = entry("/a.txt", content="", range_start=0, range_length=0)
+    assert str(Rows[EntryRow](ops=("read",), rows=[empty_unk])) == "[slice: bytes 0\u20130]"
+
+    # 3. Multi-row verbatim read.
+    multi = Rows[EntryRow](ops=("read",), rows=[eof, entry("/b.txt", content="whole")])
+    assert str(multi) == "==> /a.txt <==\nlo\n[slice: bytes 3\u20135 of 5; end]\n\n==> /b.txt <==\nwhole"
+
+    # 4. Raw bytes vs bytes rendering vs omitted size_bytes vs conflicted version.
+    raw_slice = entry("/b.bin", data=b"abc", source="bytes", size_bytes=10, version=1, range_start=0, range_length=3)
+    assert "[slice: bytes 0\u20133 of 10; next offset=3]" in Rows[EntryRow](ops=("read",), rows=[raw_slice]).to_str(
+        projection=("data",)
+    )
+    # Bytes rendering must NOT show "of 100" because size_bytes measures the binary, not the rendering.
+    bin_rend = entry(
+        "/doc.pdf",
+        content="Page 1",
+        source="bytes",
+        mime_type="application/pdf",
+        size_bytes=100,
+        version=2,
+        range_start=0,
+        range_length=6,
+    )
+    rendered_bin = str(Rows[EntryRow](ops=("read",), rows=[bin_rend]))
+    assert rendered_bin.endswith("\n[slice: bytes 0\u20136; next offset=6]")
+    assert "of 100" not in rendered_bin
+    # Text slice with omitted size_bytes or version=None (conflicted merge) omits "of N".
+    no_size = entry("/a.txt", content="abc", source="text", version=1, range_start=0, range_length=3)
+    assert str(Rows[EntryRow](ops=("read",), rows=[no_size])) == "abc\n[slice: bytes 0\u20133; next offset=3]"
+    conflicted = EntryRow.model_validate(
+        {
+            "path": "/a.txt",
+            "content": "abc",
+            "source": "text",
+            "size_bytes": 10,
+            "version": None,
+            "range_start": 0,
+            "range_length": 3,
+            "populated": frozenset(
+                {"path", "content", "source", "size_bytes", "version", "range_start", "range_length"}
+            ),
+        }
+    )
+    assert str(Rows[EntryRow](ops=("read",), rows=[conflicted])) == "abc\n[slice: bytes 0\u20133; next offset=3]"
+    # Raw bytes slice with conflicted version also omits "of N".
+    raw_conf = EntryRow.model_validate(
+        {
+            "path": "/b.bin",
+            "data": b"abc",
+            "source": "bytes",
+            "size_bytes": 10,
+            "version": None,
+            "range_start": 0,
+            "range_length": 3,
+            "populated": frozenset({"path", "data", "source", "size_bytes", "version", "range_start", "range_length"}),
+        }
+    )
+    assert (
+        Rows[EntryRow](ops=("read",), rows=[raw_conf])
+        .to_str(projection=("data",))
+        .endswith("\n[slice: bytes 0\u20133; next offset=3]")
+    )
+
+    # 5. Custom block projections, bare Row under read, non-read verb untouched, and budget truncation.
+    block = Rows[EntryRow](ops=("read",), rows=[part]).to_str(projection=("path", "content", "size_bytes"))
+    assert block == "/a.txt\n  content: hel\n  size_bytes: 10\n[slice: bytes 0\u20133 of 10; next offset=3]"
+    assert Rows[Row](ops=("read",), rows=[Row(path=Path("/bare"))]).to_str(projection=("path",)) == "/bare"
+    assert Rows[EntryRow](ops=("read",), rows=[]).to_str(projection=("all",)) == "(no rows)"
+    # Non-read verb (stat) never adds a slice marker.
+    assert "[slice:" not in Rows[EntryRow](ops=("stat",), rows=[part]).to_str(projection=("path", "size_bytes"))
+    # Budget truncation preserves the real slice marker uncut after the truncation marker,
+    # even when the file content itself starts with a fake slice-marker-shaped line.
+    fake = "[slice: bytes 0\u2013999 of 999; end]"
+    real = "[slice: bytes 0\u2013200 of 500; next offset=200]"
+    big_slice = entry(
+        "/big.txt",
+        content=f"{fake}\n" + ("line\n" * 40),
+        source="text",
+        size_bytes=500,
+        version=1,
+        range_start=0,
+        range_length=200,
+    )
+    cut_fit = Rows[EntryRow](ops=("read",), rows=[big_slice]).to_str(budget=180)
+    assert len(cut_fit) <= 180 and "[output truncated:" in cut_fit and cut_fit.endswith(f"\n{real}")
+    assert cut_fit.index("[output truncated:") < cut_fit.index(real)
+    # Tight budget (smaller than marker + slice footer) still keeps the real slice marker uncut.
+    cut_tight = Rows[EntryRow](ops=("read",), rows=[big_slice]).to_str(budget=100)
+    assert "[output truncated:" in cut_tight and cut_tight.endswith(f"\n{real}")
+    # Block projection and multi-row read also keep the real slice marker uncut when cut partway.
+    cut_block = Rows[EntryRow](ops=("read",), rows=[big_slice]).to_str(projection=("path", "content"), budget=180)
+    assert "[output truncated:" in cut_block and cut_block.endswith(f"\n{real}")
+    cut_multi = Rows[EntryRow](ops=("read",), rows=[big_slice, entry("/z.txt", content="tail")]).to_str(budget=200)
+    assert "[output truncated:" in cut_multi and cut_multi.endswith(f"\n{real}")
+    # Multi-row tight budget where Block 0's header does not fit must not emit an unattributed Block 0 slice marker.
+    empty_a = entry("/a.txt", content="", source="text", size_bytes=0, version=1, range_start=0, range_length=0)
+    cut_zero = Rows[EntryRow](ops=("read",), rows=[empty_a, big_slice]).to_str(budget=100)
+    assert "[output truncated:" in cut_zero and "[slice:" not in cut_zero
+
+
+def test_only_an_unverified_slice_has_the_hash_note() -> None:
+    """Only range_verified=False appends ', source hash unverified' inside the slice marker."""
+    unverified = entry(
+        "/a.txt",
+        content="abcd",
+        source="text",
+        size_bytes=32,
+        version=1,
+        range_start=0,
+        range_length=4,
+        range_verified=False,
+    )
+    assert str(Rows[EntryRow](ops=("read",), rows=[unverified])) == (
+        "abcd\n[slice: bytes 0\u20134 of 32; next offset=4, source hash unverified]"
+    )
+    unverified_empty = entry("/a.txt", content="", range_start=0, range_length=0, range_verified=False)
+    assert (
+        str(Rows[EntryRow](ops=("read",), rows=[unverified_empty])) == "[slice: bytes 0\u20130, source hash unverified]"
+    )
+
+    verified = entry(
+        "/a.txt",
+        content="abcd",
+        source="text",
+        size_bytes=32,
+        version=1,
+        range_start=0,
+        range_length=4,
+        range_verified=True,
+    )
+    assert str(Rows[EntryRow](ops=("read",), rows=[verified])) == "abcd\n[slice: bytes 0\u20134 of 32; next offset=4]"
+
+    unstamped = entry("/a.txt", content="abcd", source="text", size_bytes=32, version=1, range_start=0, range_length=4)
+    assert str(Rows[EntryRow](ops=("read",), rows=[unstamped])) == "abcd\n[slice: bytes 0\u20134 of 32; next offset=4]"

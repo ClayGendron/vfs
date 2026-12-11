@@ -7,8 +7,9 @@ and is never placed in the namespace; traversal is a verb over rows, never a
 directory listing.
 
 Construction is the validation door: endpoints must be user-space paths
-(never the root or the reserved ``/.vfs`` scope) and ``edge_type`` must be a
-lawful single segment. Edges are caller-authored *except* the filesystem
+(never the root or the reserved ``/.vfs`` scope), ``edge_type`` must be a
+lawful single segment, and ``weight`` and ``distance``, when given, must be
+finite floats. Edges are caller-authored *except* the filesystem
 hierarchy family: the reserved ``"fs"`` type is refused here because storage
 mints those rows directly at the row layer, mirroring ``parent_id`` — no
 caller, and no domain model, ever holds one.
@@ -16,9 +17,10 @@ caller, and no domain model, ever holds one.
 
 from __future__ import annotations
 
+import math
 from typing import Final
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, ValidationInfo, field_validator, model_validator
 
 from vfs.paths import Path, is_meta_path, validate_segment
 
@@ -39,6 +41,14 @@ class Edge(BaseModel):
     edge_type: str
     weight: float | None = None
     distance: float | None = None
+
+    @field_validator("weight", "distance")
+    @classmethod
+    def _must_be_finite(cls, value: float | None, info: ValidationInfo) -> float | None:
+        if value is not None and not math.isfinite(value):
+            msg = f"{info.field_name} must be finite, got {value}"
+            raise ValueError(msg)
+        return value
 
     @model_validator(mode="after")
     def _validate_shape(self) -> Edge:

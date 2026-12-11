@@ -39,16 +39,19 @@ from tests.support.commit_worlds import (
 )
 from tests.support.commit_worlds import replace as replace_row
 from tests.support.database_helpers import _ReturningSession, _staged_material, _url, begin_as_writer, writer_engine
+from tests.support.integrity_contract import plant_rewrite
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import is_statistics_statement, sqlite_steps
 from tests.support.vids import TEST_MINT, vid_in, vids_in
+from vfs import AsyncVirtualFileSystem
 from vfs import offload as offload_module
 from vfs.authority import Authority, Principal
 from vfs.models import MEASURED_BODY, BodyMetrics, Change, Entry, measure_bytes
 from vfs.models.rows import build_vfs_tables, vid_at
 from vfs.paths import ObjectKind, Path
-from vfs.results import ErrorKind, ResultError
+from vfs.results import ErrorKind, ResultError, Severity
 from vfs.storage.backends.database import DatabaseStorage
+from vfs.storage.backends.database import write_checks as write_checks_module
 from vfs.storage.backends.database import writes as writes_module
 from vfs.storage.backends.database.dialects import (
     POSTGRESQL,
@@ -58,8 +61,9 @@ from vfs.storage.backends.database.dialects import (
     supports_values_update,
 )
 from vfs.storage.backends.database.engine import EngineHost
+from vfs.storage.backends.database.integrity import BodyCheck
 from vfs.storage.backends.database.seams import installed
-from vfs.storage.backends.database.staging import StagedEntry, WritePlan
+from vfs.storage.backends.database.staging import PreImage, StagedEntry, WritePlan
 from vfs.storage.backends.database.writes import (
     _CLOBBER_COLUMNS,
     _catch_retry_layer,
@@ -71,6 +75,7 @@ from vfs.storage.backends.database.writes import (
     _update_materials,
     _upsert_layer,
     _values_update_stmt,
+    edit_rows,
 )
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.protocol import ResolvedPair
@@ -111,21 +116,21 @@ class TestWriteMechanics:
         assert set(material) == set(_CLOBBER_COLUMNS)
 
     def test_the_values_join_row_carries_the_bit_as_one_bind(self) -> None:
-        """A row is 23 cells: its address, its bit and its material; each cell that is not NULL is one bind."""
+        """A row is 24 cells: its address, its bit and its material; each cell that is not NULL is one bind."""
         entry = build_vfs_tables().entry
         dialect = asyncpg_dialect.dialect()
 
         def binds(rows: list[tuple[object, ...]]) -> int:
-            return len(_values_update_stmt(entry, rows, guard=True).compile(dialect=dialect).params)
+            return len(_values_update_stmt(entry, rows).compile(dialect=dialect).params)
 
         staged = _staged_material("/f.txt", str(ULID()))
         quiet = _values_row(staged)
         stating = _values_row(replace(staged, executable=True))
-        assert len(stating) == 23 == 4 + 1 + len(_CLOBBER_COLUMNS)
+        assert len(stating) == 24 == 5 + 1 + len(_CLOBBER_COLUMNS)
         # A NULL cell renders as a literal, so one more row costs the binds of its stated cells.
         assert binds([stating] * 2) - binds([stating]) == sum(cell is not None for cell in stating)
         assert binds([stating]) - binds([quiet]) == 1
-        sql = str(_values_update_stmt(entry, [stating], guard=True).compile(dialect=dialect))
+        sql = str(_values_update_stmt(entry, [stating]).compile(dialect=dialect))
         # A NULL cell keeps the stored bit: the SET reads the column back, never the cell alone.
         assert "executable=coalesce(CAST(incoming.v_executable AS BOOLEAN), vfs_entries.executable)" in sql
 
@@ -151,7 +156,7 @@ class TestWriteMechanics:
                 return
             row = _values_row(_staged_material("/o/f00000.txt", str(ULID())))
             rows = statement_budget(
-                lambda probe: _values_update_stmt(host.tables.entry, probe, guard=True),
+                lambda probe: _values_update_stmt(host.tables.entry, probe),
                 row,
                 engine.dialect,
                 parameter_budget=host.parameter_budget,
@@ -194,10 +199,10 @@ class TestWriteMechanics:
         assert len(result.rows) == 100
         await storage._host.settle_statistics()
         # BEGIN + session PRAGMAs + plan select + the stamp watch + one insert
-        # chunk + content insert + parent bump + the stamp hold — O(tables),
-        # never O(entries).
+        # chunk + version mint (revision read + live rows) + content insert +
+        # parent bump + the stamp hold — O(tables), never O(entries).
         own = [statement for statement in statements if not is_statistics_statement(statement)]
-        assert len(own) <= 12, own
+        assert len(own) <= 14, own
         await storage.close()
 
     async def test_write_statement_counts_are_pinned(self, tmp_path) -> None:
@@ -216,19 +221,18 @@ class TestWriteMechanics:
         created = await storage.write(entries=[Entry(path=Path("/pin.txt"), content="a")])
         assert created.success is True
         # The round-trip budget is a contract: fetch, the stamp watch, the
-        # posture rows read for the label, insert, fs mirror insert, content
-        # insert, parent bump, the stamp hold. A fresh row has no body to
-        # clear, so no delete runs.
-        assert len(mutations()) == 8, mutations()
+        # posture rows read for the label, insert, fs mirror insert, version
+        # mint (revision read + live v1 insert), content insert, parent bump,
+        # the stamp hold. A fresh row has no body to clear, so no delete runs.
+        assert len(mutations()) == 10, mutations()
         assert not [s for s in mutations() if s.startswith("DELETE")], mutations()
         statements.clear()
         overwritten = await storage.write(entries=[Entry(path=Path("/pin.txt"), content="b")])
         assert overwritten.success is True
-        # Fetch, guarded update, the version mint (the revision read, the
-        # body read, the version insert), the two body deletes + content
-        # insert — the update is attributed from its own statement, so no
-        # read-back appears.
-        assert len(mutations()) == 8, mutations()
+        # Fetch, guarded update, the version mint (revision read, body read,
+        # in-place completion update via body_version, live v2 insert), the
+        # two body deletes + content insert — no entry read-back or version SELECT.
+        assert len(mutations()) == 9, mutations()
         await storage.close()
 
     async def test_a_one_file_keyed_create_adds_three_statements(self, tmp_path) -> None:
@@ -245,7 +249,7 @@ class TestWriteMechanics:
         created = await storage.write(entries=[Entry(path=Path("/pin.txt"), content="a")], request_key="k")
         assert created.success is True
         counted = [s for s in statements if not s.startswith(control) and not is_statistics_statement(s)]
-        assert len(counted) == 11, counted
+        assert len(counted) == 13, counted
         added = [s for s in counted if "vfs_replay" in s]
         assert [s.split()[0] for s in added] == ["SELECT", "INSERT", "INSERT"], added
         assert "vfs_replay_pages" in added[0] and "INTO vfs_replay_pages" in added[2]
@@ -267,11 +271,13 @@ class TestWriteMechanics:
         assert [(o.status, o.version) for o in again.rows] == [("unchanged", 1)]
         control = ("BEGIN", "COMMIT", "PRAGMA", "SAVEPOINT", "RELEASE", "ROLLBACK")
         own = [s for s in statements if not s.startswith(control) and not is_statistics_statement(s)]
-        # The snapshot is the whole call: no guarded update, no mint, no body read, no body replaced.
-        assert len(own) == 1 and own[0].startswith("SELECT"), own
+        # The snapshot and the byte proof are the whole call: no guarded update, no mint, no body replaced.
+        assert len(own) == 2 and all(s.startswith("SELECT") for s in own), own
         versions = storage._host.tables.versions
         async with storage._host.session_factory() as peek:
-            assert (await peek.execute(select(versions.c.entry_id))).all() == []
+            assert (await peek.execute(select(versions.c.version_number, versions.c.payload_kind))).all() == [
+                (1, "live")
+            ]
         await storage.close()
 
     async def test_an_unchanged_row_keeps_its_index_marks(self, tmp_path) -> None:
@@ -331,20 +337,105 @@ class TestWriteMechanics:
         assert edited.success is True
         control = ("BEGIN", "COMMIT", "PRAGMA", "SAVEPOINT", "RELEASE")
         mutations = [(s, p) for s, p in statements if not s.startswith(control)]
-        # Snapshot with content, guarded update, the version mint (revision
-        # read, version insert), two body deletes, content insert. When
-        # every target is found no miss probe runs, and the mint keeps the
-        # snapshot's body instead of reading it again: two SELECTs in all.
-        assert len(mutations) == 7, [s for s, _ in mutations]
-        assert len([s for s, _ in mutations if s.startswith("SELECT")]) == 2, [s for s, _ in mutations]
+        # Row lock, snapshot with content, guarded update, the version mint
+        # (revision read, completion update via body_version, live v2 insert),
+        # two body deletes, content insert. When every target is found no miss
+        # probe runs, and the mint keeps the snapshot's body and reads no
+        # version row: three SELECTs in all.
+        assert len(mutations) == 9, [s for s, _ in mutations]
+        assert len([s for s, _ in mutations if s.startswith("SELECT")]) == 3, [s for s, _ in mutations]
         assert not [p for s, p in mutations if s.startswith("SELECT") and p == ("/",)], mutations
-        # The version row is the body the snapshot saw, measured by the one law.
+        # v1 holds the replaced snapshot measured by the one law; v2 is the live-body row.
         versions = storage._host.tables.versions
         async with storage._host.session_factory() as peek:
             kept = (
-                await peek.execute(select(versions.c.version_number, versions.c.content, versions.c.content_hash))
+                await peek.execute(
+                    select(
+                        versions.c.version_number,
+                        versions.c.content,
+                        versions.c.content_hash,
+                        versions.c.payload_kind,
+                    ).order_by(versions.c.version_number)
+                )
             ).all()
-        assert kept == [(1, "xyz", hashlib.sha256(b"xyz").hexdigest())]
+        assert kept == [
+            (1, "xyz", hashlib.sha256(b"xyz").hexdigest(), "snapshot"),
+            (2, None, hashlib.sha256(b"xzz").hexdigest(), "live"),
+        ]
+        await storage.close()
+
+    async def test_an_edit_of_many_targets_takes_no_lock_first(self, tmp_path) -> None:
+        """Single-target edit emits ``FOR UPDATE`` on Postgres; multi-target edit emits none."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await storage.first_touch()
+        assert (
+            await storage.write(
+                entries=[
+                    Entry(path=Path("/a.txt"), content="old"),
+                    Entry(path=Path("/b.txt"), content="old"),
+                    Entry(path=Path("/c.txt"), content="old"),
+                ]
+            )
+        ).success
+        pg_dialect = postgresql.dialect()
+        compiled_sql: dict[str, list[str]] = {"single": [], "multi": []}
+
+        class _SpySession:
+            def __init__(self, real: Any, bucket: list[str]) -> None:
+                self._real = real
+                self._bucket = bucket
+                self.info = real.info
+
+            async def execute(self, stmt: Any, *args: Any, **kwargs: Any) -> Any:
+                if isinstance(stmt, Select):
+                    self._bucket.append(str(stmt.compile(dialect=pg_dialect)))
+                return await self._real.execute(stmt, *args, **kwargs)
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._real, name)
+
+        host = storage._host
+        tables = host.tables
+
+        # Run single-target edit_rows and multi-target edit_rows; compile captured SELECTs under Postgres dialect.
+        async with host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            spy = _SpySession(session, compiled_sql["single"])
+            res = await edit_rows(
+                cast("Any", spy),
+                tables,
+                host.profile,
+                host.parameter_budget,
+                host.membership_budget,
+                edits=[EditOperation("old", "new1")],
+                targets=[Path("/a.txt")],
+                authority=None,
+                executor=offload_module.offload_pool(),
+                mint=host.mint,
+                check=BodyCheck(offload_module.offload_pool()),
+            )
+            assert res.success is True, res.errors
+
+        async with host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            spy = _SpySession(session, compiled_sql["multi"])
+            res = await edit_rows(
+                cast("Any", spy),
+                tables,
+                host.profile,
+                host.parameter_budget,
+                host.membership_budget,
+                edits=[EditOperation("old", "new2")],
+                targets=[Path("/b.txt"), Path("/c.txt")],
+                authority=None,
+                executor=offload_module.offload_pool(),
+                mint=host.mint,
+                check=BodyCheck(offload_module.offload_pool()),
+            )
+            assert res.success is True, res.errors
+
+        assert any("FOR UPDATE" in sql for sql in compiled_sql["single"]), compiled_sql["single"]
+        assert not any("FOR UPDATE" in sql for sql in compiled_sql["multi"]), compiled_sql["multi"]
         await storage.close()
 
     async def test_entry_rows_are_addressed_in_path_order(self, tmp_path) -> None:
@@ -643,8 +734,8 @@ class TestArbitration:
         # stamp hold that proves the labels, last.
         own = [s for s in statements if not s.startswith(("BEGIN", "SAVEPOINT", "RELEASE"))]
         shapes = [s.split(None, 1)[0] for s in own if not is_statistics_statement(s)]
-        expected = ["SELECT", "SELECT", "SELECT", "INSERT", "INSERT", "INSERT", "INSERT", "INSERT", "INSERT"]
-        expected.extend(["UPDATE", "SELECT"])
+        expected = ["SELECT", "SELECT", "SELECT", "INSERT", "INSERT", "INSERT", "INSERT", "INSERT"]
+        expected.extend(["SELECT", "INSERT", "INSERT", "UPDATE", "SELECT"])
         assert shapes == expected, statements
         assert (await storage.read(path=Path("/bulk/d0/f007.txt"))).rows[0].content == "v7"
         again = await storage.write(entries=[Entry(path=Path("/bulk/d0/f007.txt"), content="y")])
@@ -665,7 +756,6 @@ class TestArbitration:
         async with storage._host.session_factory() as session:
             conn = await begin_as_writer(session)
             root_key = (await conn.execute(select(entry.c.entry_id).where(entry.c.path == "/"))).scalar_one()
-            rival_key = (await conn.execute(select(entry.c.entry_id).where(entry.c.path == "/f005.txt"))).scalar_one()
             now = datetime.now(UTC)
             layer = [
                 StagedEntry(
@@ -680,10 +770,9 @@ class TestArbitration:
             ]
             rows = [_entry_values(s, root_key, None, now, 2) for s in layer]
             statements.clear()
-            errors = await _catch_retry_layer(session, entry, layer, rows, 4, overwrite=True, mint=TEST_MINT)
-        assert errors == []
-        assert layer[5].persistence == "absorb" and layer[5].entry_id == rival_key  # rival's row absorbed the write
-        assert all(s.persistence == "insert" for i, s in enumerate(layer) if i != 5)
+            errors = await _catch_retry_layer(session, entry, layer, rows, 4, overwrite=False, mint=TEST_MINT)
+        assert [(e.kind, str(e.path)) for e in errors] == [(ErrorKind.exists, "/f005.txt")]
+        assert all(s.persistence == "insert" for s in layer)
         # One conflict re-drives its own 4-row chunk, never the 12-row layer:
         # three chunk inserts, four row retries, one occupant probe.
         inserts = [s for s in statements if s.startswith("INSERT INTO")]
@@ -745,19 +834,18 @@ class TestArbitration:
                     content="mine",
                 )
 
-            # overwrite=True over a rival file: converted to a clobbering
-            # update that adopts the rival row's identity.
+            # overwrite=True over a rival file redrives so the fresh snapshot sees its rights and recorded hash.
             clobber = staged_for("/f.txt", "file")
-            errors = await _resolve_rows(
-                session,
-                entry,
-                [clobber],
-                [_entry_values(clobber, root_key, None, now, 2)],
-                overwrite=True,
-                mint=TEST_MINT,
-            )
-            assert errors == []
-            assert clobber.persistence == "absorb" and clobber.entry_id == rival_key
+            with pytest.raises(StaleSnapshot):
+                await _resolve_rows(
+                    session,
+                    entry,
+                    [clobber],
+                    [_entry_values(clobber, root_key, None, now, 2)],
+                    overwrite=True,
+                    mint=TEST_MINT,
+                )
+            assert clobber.persistence == "insert" and clobber.entry_id != rival_key
 
             # overwrite=False over a rival file: a definite exists outcome.
             refused = staged_for("/f.txt", "file")
@@ -770,7 +858,7 @@ class TestArbitration:
                 mint=TEST_MINT,
             )
             assert [(e.kind, sorted((e.data or {}).keys())) for e in errors] == [
-                (ErrorKind.exists, ["content_hash", "version", "vid"])
+                (ErrorKind.exists, ["content_hash", "kind", "version", "vid"])
             ]
 
             # overwrite=True where the rival is a directory: wrong_kind.
@@ -878,39 +966,22 @@ class TestArbitration:
 
         async with host.session_factory() as writer:
             await begin_as_writer(writer)
-            result = await _finish(
-                writer,
-                host.tables,
-                profile,
-                host.parameter_budget,
-                host.membership_budget,
-                plan,
-                op="write",
-                overwrite=True,
-            )
-            await writer.commit()
-
-        # The losing create clobbered the rival's row: identity kept, the
-        # version advanced SQL-side, and the observation equals a stat.
-        assert result.success is True
-        assert [(o.status, o.version) for o in result.rows] == [("created", 2)]
-        async with host.session_factory() as peek:
-            rows = (
-                await peek.execute(select(entry.c.entry_id, entry.c.version).where(entry.c.path == str(target)))
-            ).all()
-        assert rows == [(rival_key, 2)]
-        assert (await storage.read(path=target)).rows[0].content == "mine"
-        # The clobber replaced the rival's body, so it kept that body as the one version.
-        versions = host.tables.versions
-        async with host.session_factory() as peek:
-            kept = (
-                await peek.execute(
-                    select(versions.c.version_number, versions.c.content, versions.c.is_snapshot).where(
-                        versions.c.entry_id == rival_key
-                    )
+            with pytest.raises(StaleSnapshot):
+                await _finish(
+                    writer,
+                    host.tables,
+                    profile,
+                    host.parameter_budget,
+                    host.membership_budget,
+                    plan,
+                    op="write",
+                    overwrite=True,
                 )
-            ).all()
-        assert kept == [(1, "rival", True)]
+            await writer.rollback()
+
+        # The rival row is untouched until a fresh snapshot sees its recorded hash.
+        assert (await storage.read(path=target)).rows[0].content == "rival"
+        assert rival_key is not None
         await storage.close()
 
     async def test_upsert_clobber_stays_insert_through_apply(self, tmp_path) -> None:
@@ -947,41 +1018,22 @@ class TestArbitration:
 
         async with host.session_factory() as writer:
             await begin_as_writer(writer)
-            result = await _finish(
-                writer,
-                host.tables,
-                host.profile,
-                host.parameter_budget,
-                host.membership_budget,
-                plan,
-                op="write",
-                overwrite=True,
-            )
-            await writer.commit()
-
-        # The upsert clobber already wrote the final row, so the staged
-        # entry stays "insert" and no update pass bumps it a second time.
-        assert result.success is True
-        assert [(o.status, o.version) for o in result.rows] == [("created", 2)]
-        staged = plan.staged[target]
-        assert staged.persistence == "insert" and staged.entry_id == rival_key
-        async with host.session_factory() as peek:
-            rows = (
-                await peek.execute(select(entry.c.entry_id, entry.c.version).where(entry.c.path == str(target)))
-            ).all()
-        assert rows == [(rival_key, 2)]
-        assert (await storage.read(path=target)).rows[0].content == "mine"
-        # The clobber replaced the rival's body, so it kept that body as the one version.
-        versions = host.tables.versions
-        async with host.session_factory() as peek:
-            kept = (
-                await peek.execute(
-                    select(versions.c.version_number, versions.c.content, versions.c.is_snapshot).where(
-                        versions.c.entry_id == rival_key
-                    )
+            with pytest.raises(StaleSnapshot):
+                await _finish(
+                    writer,
+                    host.tables,
+                    host.profile,
+                    host.parameter_budget,
+                    host.membership_budget,
+                    plan,
+                    op="write",
+                    overwrite=True,
                 )
-            ).all()
-        assert kept == [(1, "rival", True)]
+            await writer.rollback()
+
+        # The rival row is untouched until a fresh snapshot sees its recorded hash.
+        assert (await storage.read(path=target)).rows[0].content == "rival"
+        assert rival_key is not None
         await storage.close()
 
     async def test_upsert_layer_adopts_identity_or_classifies_per_rival(self, tmp_path) -> None:
@@ -1014,20 +1066,13 @@ class TestArbitration:
                     session, entry, profile, layer, rows, 50, overwrite=overwrite, mint=TEST_MINT
                 )
 
-            # overwrite=True over a rival file: the clobber lands on the
-            # rival's row and adopts its identity and bumped version...
+            # overwrite=True over a rival file redrives via StaleSnapshot so the next attempt sees its hash.
             clobber = staged_for("/f.txt", "file")
             fresh = staged_for("/new.txt", "file")
             minted = fresh.entry_id
-            errors = await run([clobber, fresh], overwrite=True)
-            assert errors == []
-            assert clobber.entry_id == rival.entry_id
-            assert clobber.version == rival.version + 1
-            # The clobber stays "insert": the upsert already wrote its final
-            # row, so the update passes must never see it again.
-            assert clobber.persistence == "insert"
-            # ...while the non-conflicted winner in the same statement
-            # keeps its staged-minted identity untouched.
+            with pytest.raises(StaleSnapshot):
+                await run([clobber, fresh], overwrite=True)
+            assert clobber.entry_id != rival.entry_id
             assert fresh.entry_id == minted and fresh.version == 1
             assert fresh.persistence == "insert"
 
@@ -1070,7 +1115,7 @@ class TestArbitration:
                 persistence="update",
                 entry_id=row.entry_id,
                 content="b",
-                base_version=999_999,  # a rival moved the row past our snapshot
+                base=PreImage(version=999_999),  # a rival moved the row past our snapshot
                 version=1_000_000,
             )
             host = storage._host
@@ -1087,70 +1132,6 @@ class TestArbitration:
         assert [e.kind for e in errors] == [ErrorKind.conflict]
         assert errors[0].retryable is True
         assert errors[0].message == "Conflict: concurrent modification"
-        await storage.close()
-
-    async def test_absorb_row_relocated_before_version_learning_redrives(self, tmp_path) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path))
-        assert (await storage.write(entries=[Entry(path=Path("/f.txt"), content="theirs")])).success
-        host = storage._host
-        entry = host.tables.entry
-        async with host.session_factory() as session:
-            await begin_as_writer(session)
-            row_id = (await session.execute(select(entry.c.entry_id).where(entry.c.path == "/f.txt"))).scalar_one()
-            # A rival relocation rewrote the row's address mid-window: the
-            # absorb's read-back must catch the mismatch and redrive.
-            relocate = update(entry).where(entry.c.entry_id == row_id).values(path="/moved.txt", name="moved.txt")
-            await session.execute(relocate)
-            relocated = StagedEntry(
-                path=Path("/f.txt"),
-                parent=Path("/"),
-                kind="file",
-                persistence="absorb",
-                entry_id=row_id,
-                content="mine",
-            )
-            with pytest.raises(StaleSnapshot):
-                await _update_materials(
-                    session,
-                    entry,
-                    host.profile,
-                    host.parameter_budget,
-                    host.membership_budget,
-                    [relocated],
-                    now=datetime.now(UTC),
-                    mint=host.mint,
-                )
-            await session.rollback()
-        await storage.close()
-
-    async def test_absorb_row_vanishing_before_version_learning_redrives(self, tmp_path) -> None:
-        storage = DatabaseStorage(url=_url(tmp_path))
-        await storage.first_touch()
-        entry = storage._host.tables.entry
-        async with storage._host.session_factory() as session:
-            await begin_as_writer(session)
-            # An absorb row whose adopted rival vanished before its
-            # version learning: the address proof fails and redrives.
-            vanished = StagedEntry(
-                path=Path("/f.txt"),
-                parent=Path("/"),
-                kind="file",
-                persistence="absorb",
-                entry_id=str(ULID()),
-                content="mine",
-            )
-            host = storage._host
-            with pytest.raises(StaleSnapshot):
-                await _update_materials(
-                    session,
-                    entry,
-                    host.profile,
-                    host.parameter_budget,
-                    host.membership_budget,
-                    [vanished],
-                    now=datetime.now(UTC),
-                    mint=host.mint,
-                )
         await storage.close()
 
     async def test_losing_create_without_overwrite_fails_the_batch(self, tmp_path) -> None:
@@ -1326,27 +1307,6 @@ class TestGuardedAttribution:
         assert "RETURNING" in sql
         assert "incoming.v_base" in sql  # the version guard joins the VALUES row
 
-    async def test_returning_arm_absorb_learns_returned_version_or_redrives(self) -> None:
-        tables = build_vfs_tables()
-        absorbed = _staged_material("/won.txt", str(ULID()), persistence="absorb")
-        vanished = _staged_material("/gone.txt", str(ULID()), persistence="absorb")
-        double = _ReturningSession([{"entry_id": absorbed.entry_id, "version": 7}])
-        with pytest.raises(StaleSnapshot):
-            await _update_materials(
-                cast("AsyncSession", double),
-                tables.entry,
-                POSTGRESQL,
-                32_000,
-                900,
-                [absorbed, vanished],
-                now=datetime.now(UTC),
-                mint=TEST_MINT,
-            )
-        assert absorbed.version == 7  # the statement reported the version it assigned
-        sql = str(double.statements[0].compile(dialect=postgresql.dialect()))
-        assert "incoming.v_base" not in sql  # no version guard: increments SQL-side
-        assert "incoming.v_path" in sql  # the address proof joins the VALUES row
-
     async def test_values_arm_chunks_by_parameter_budget_and_merges_attribution(self) -> None:
         # A budget of 2*width - 1 fits exactly one VALUES tuple per statement:
         # three staged rows must ride three statements, and attribution
@@ -1388,7 +1348,7 @@ class TestGuardedAttribution:
                 persistence="update",
                 entry_id=rows["/a.txt"]["entry_id"],
                 content="a2",
-                base_version=rows["/a.txt"]["version"],
+                base=PreImage(version=rows["/a.txt"]["version"]),
                 version=rows["/a.txt"]["version"] + 1,
             )
             stale = StagedEntry(
@@ -1398,7 +1358,7 @@ class TestGuardedAttribution:
                 persistence="update",
                 entry_id=rows["/b.txt"]["entry_id"],
                 content="b2",
-                base_version=999_999,
+                base=PreImage(version=999_999),
                 version=1_000_000,
             )
             errors = await _update_materials(
@@ -1438,7 +1398,7 @@ class TestGuardedAttribution:
                 persistence="update",
                 entry_id=rows["/a.txt"]["entry_id"],
                 content="a2",
-                base_version=rows["/a.txt"]["version"],
+                base=PreImage(version=rows["/a.txt"]["version"]),
                 version=rows["/a.txt"]["version"] + 1,
             )
             stale = StagedEntry(
@@ -1448,7 +1408,7 @@ class TestGuardedAttribution:
                 persistence="update",
                 entry_id=rows["/b.txt"]["entry_id"],
                 content="b2",
-                base_version=999_999,
+                base=PreImage(version=999_999),
                 version=1_000_000,
             )
             errors = await _update_materials(
@@ -1713,7 +1673,7 @@ async def test_an_edit_call_matches_in_one_hop_with_a_budget_per_match(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     hops: list[int] = []
-    real = writes_module.call_offloaded
+    real = write_checks_module.call_offloaded
 
     async def counted(executor: Any, work: Any) -> Any:
         hops.append(1)
@@ -1725,7 +1685,7 @@ async def test_an_edit_call_matches_in_one_hop_with_a_budget_per_match(
         body = "a\n" + "x" * 707 + "\nb\n"
         entries = [Entry(path=Path(f"/e/{n}.txt"), content=body) for n in range(10)]
         assert (await storage.write(entries=entries, parents=True)).success is True
-        monkeypatch.setattr(writes_module, "call_offloaded", counted)
+        monkeypatch.setattr(write_checks_module, "call_offloaded", counted)
         edit = EditOperation(old="a\n" + "x" * 706 + "y" + "\nb", new="done")
         result = await storage.edit(edits=[edit], paths=[e.path for e in entries])
         assert result.success is True, result.errors
@@ -1788,49 +1748,133 @@ class TestLandingJudgment:
         row = await row_at(storage, "/drop/x.txt")
         assert row is not None
         assert (row["owner_id"], row["version"], row["content"]) == ("bob", 1, "bob")
-        assert await version_count(storage, row["entry_id"]) == 0
+        assert await version_count(storage, row["entry_id"]) == 1
 
     @pytest.mark.parametrize("arm", ["upsert", "catch_retry"])
-    async def test_a_create_that_lands_on_the_callers_own_row_absorbs_it(self, monkeypatch, arm) -> None:
-        """The owner floor admits a landing on the caller's own row: no redrive, the row kept and bumped."""
-        storage = InMemoryStorage()
+    async def test_a_create_that_lands_on_the_callers_own_row_redrives_and_overwrites(
+        self, tmp_path, monkeypatch, arm
+    ) -> None:
+        """A committed rival create by the same owner forces a redrive that keeps identity and bumps to version 2."""
+        storage = DatabaseStorage(url=_url(tmp_path))
         await drop_world(storage)
         _arm(monkeypatch, storage, arm)
         sessions = attempts(monkeypatch, storage)
-        landed: list[str] = []
+        planted = False
+        real_with_retry = storage._host.with_retry
 
-        async def act() -> None:
-            landed.append(await land(sessions[-1], storage._host.tables, "/drop/x.txt", "bob", "add"))
+        async def retry_with_rival(fn: Any) -> Any:
+            nonlocal planted
 
-        with installed("write:before-apply", clearing("write:before-apply", act)):
-            result = await storage.write(entries=[Entry(path=Path("/drop/x.txt"), content="bob")], authority=BOB)
+            async def wrapped() -> Any:
+                nonlocal planted
+                if len(sessions) == 1 and not planted:
+                    planted = True
+                    assert (
+                        await storage.write(entries=[Entry(path=Path("/drop/x.txt"), content="bob-v1")], authority=BOB)
+                    ).success
+                return await fn()
+
+            return await real_with_retry(wrapped)
+
+        monkeypatch.setattr(storage._host, "with_retry", retry_with_rival)
+        rival = clearing(
+            "write:before-apply", lambda: land(sessions[-1], storage._host.tables, "/drop/x.txt", "bob", "add")
+        )
+        with installed("write:before-apply", rival):
+            result = await storage.write(entries=[Entry(path=Path("/drop/x.txt"), content="bob-v2")], authority=BOB)
         assert result.success is True, result.errors
-        assert len(sessions) == 1
+        assert len(sessions) == 3
         row = await row_at(storage, "/drop/x.txt")
         assert row is not None
-        assert (row["entry_id"], row["version"], row["owner_id"], row["content"]) == (landed[0], 2, "bob", "bob")
+        assert (row["owner_id"], row["version"], row["content"]) == ("bob", 2, "bob-v2")
+        assert await version_count(storage, row["entry_id"]) == 2
+        await storage.close()
 
     @pytest.mark.parametrize("arm", ["upsert", "catch_retry"])
-    async def test_a_create_that_lands_where_the_caller_may_contribute_absorbs_it(self, monkeypatch, arm) -> None:
-        """``contribute`` admits a landing on another owner's row: the row keeps its id and owner."""
-        storage = InMemoryStorage()
+    async def test_a_create_that_lands_where_the_caller_may_contribute_redrives_and_overwrites(
+        self, tmp_path, monkeypatch, arm
+    ) -> None:
+        """A committed rival create by another owner redrives; a contributor preserves alice's ownership at v2."""
+        storage = DatabaseStorage(url=_url(tmp_path))
         await drop_world(storage)
         granted = await storage.grant(path=Path("/drop"), principal="carol", level="contribute", authority=SYSTEM)
         assert granted.success is True
         _arm(monkeypatch, storage, arm)
         sessions = attempts(monkeypatch, storage)
-        landed: list[str] = []
+        planted = False
+        real_with_retry = storage._host.with_retry
 
-        async def act() -> None:
-            landed.append(await land(sessions[-1], storage._host.tables, "/drop/x.txt", "alice", "add"))
+        async def retry_with_rival(fn: Any) -> Any:
+            nonlocal planted
 
-        with installed("write:before-apply", clearing("write:before-apply", act)):
-            result = await storage.write(entries=[Entry(path=Path("/drop/x.txt"), content="carol")], authority=CAROL)
+            async def wrapped() -> Any:
+                nonlocal planted
+                if len(sessions) == 1 and not planted:
+                    planted = True
+                    assert (
+                        await storage.write(
+                            entries=[Entry(path=Path("/drop/x.txt"), content="alice-v1")],
+                            authority=Authority.of(Principal("alice")),
+                        )
+                    ).success
+                return await fn()
+
+            return await real_with_retry(wrapped)
+
+        monkeypatch.setattr(storage._host, "with_retry", retry_with_rival)
+        rival = clearing(
+            "write:before-apply", lambda: land(sessions[-1], storage._host.tables, "/drop/x.txt", "alice", "add")
+        )
+        with installed("write:before-apply", rival):
+            result = await storage.write(entries=[Entry(path=Path("/drop/x.txt"), content="carol-v2")], authority=CAROL)
         assert result.success is True, result.errors
-        assert len(sessions) == 1
+        assert len(sessions) == 3
         row = await row_at(storage, "/drop/x.txt")
         assert row is not None
-        assert (row["entry_id"], row["owner_id"], row["version"], row["content"]) == (landed[0], "alice", 2, "carol")
+        assert (row["owner_id"], row["version"], row["content"]) == ("alice", 2, "carol-v2")
+        assert await version_count(storage, row["entry_id"]) == 2
+        await storage.close()
+
+    @pytest.mark.parametrize("arm", ["upsert", "catch_retry"])
+    async def test_an_unseen_rival_create_with_damaged_body_redrives_and_archives_evidence(
+        self, tmp_path, monkeypatch, arm
+    ) -> None:
+        """A rival creating a damaged file before our create commits forces a redrive that archives its evidence."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await storage.first_touch()
+        _arm(monkeypatch, storage, arm)
+        sessions = attempts(monkeypatch, storage)
+        planted_rival = False
+        real_with_retry = storage._host.with_retry
+
+        async def retry_with_committed_rival(fn: Any) -> Any:
+            nonlocal planted_rival
+
+            async def wrapped() -> Any:
+                nonlocal planted_rival
+                if len(sessions) == 1 and not planted_rival:
+                    planted_rival = True
+                    assert (await storage.write(entries=[Entry(path=Path("/raced.txt"), content="rival-orig")])).success
+                    await plant_rewrite(storage, "/raced.txt", "rival-corrupt")
+                return await fn()
+
+            return await real_with_retry(wrapped)
+
+        monkeypatch.setattr(storage._host, "with_retry", retry_with_committed_rival)
+        rival_in_attempt_1 = clearing(
+            "write:before-apply",
+            lambda: land(sessions[-1], storage._host.tables, "/raced.txt", "alice", "add"),
+        )
+        with installed("write:before-apply", rival_in_attempt_1):
+            result = await storage.write(entries=[Entry(path=Path("/raced.txt"), content="mine")])
+        assert result.success is True and len(sessions) == 3
+        assert result.one().version == 2
+        assert len(result.errors) == 1 and result.errors[0].kind == ErrorKind.integrity
+        assert result.errors[0].severity == Severity.warning
+        assert (await storage.read(path=Path("/raced.txt"))).one().content == "mine"
+        v1 = await storage.read(path=Path("/raced.txt"), version=1, verify=False)
+        assert v1.success is True and v1.one().content == "rival-corrupt"
+        await storage.close()
 
     async def test_a_landed_row_carries_the_side_rows_a_written_one_does(self) -> None:
         """The rival helper builds what a create builds: one fs mirror row and one segment posting per row."""
@@ -2050,7 +2094,8 @@ async def _plain_store(env_var: str | None, tmp_path: FsPath) -> AsyncIterator[D
 def _values_row(staged: StagedEntry) -> tuple[object, ...]:
     """The values-join row the update builds for *staged*: its address, its bit, then its material."""
     material = _material_values(staged, datetime.now(UTC))
-    address = (staged.entry_id, staged.base_version, staged.version, str(staged.path))
+    assert staged.base is not None
+    address = (staged.entry_id, staged.base.version, staged.version, staged.version, str(staged.path))
     return (*address, staged.executable, *(material[name] for name in _CLOBBER_COLUMNS))
 
 
@@ -2206,13 +2251,13 @@ class TestRequiredVid:
         )
         assert keyed.success is True, keyed.errors
         assert [statement.split()[0] for statement in _own(statements)] == without
-        assert len(without) == 7
+        assert len(without) == 9
         statements.clear()
         stale = await storage.edit(
             path=Path("/b.txt"), edits=[EditOperation("beta", "gamma")], if_vids={Path("/b.txt"): seen}
         )
         assert [error.kind for error in stale.errors] == [ErrorKind.conflict]
-        assert len(_own(statements)) == 1 and _own(statements)[0].startswith("SELECT")
+        assert len(_own(statements)) == 2 and all(s.startswith("SELECT") for s in _own(statements))
         await storage.close()
 
     @pytest.mark.slow
@@ -2362,7 +2407,7 @@ class TestRequiredVid:
         written = await storage.write(entries=[Entry(path=path, content="x") for path in paths], if_vids=marks)
         assert written.success is True, written.errors
         inserts = [s for s in _own(statements) if s.startswith("INSERT INTO vfs_entries")]
-        assert len(inserts) == (2 if mixed else 1)
+        assert len(inserts) == 1
         await storage.close()
 
 
@@ -2378,12 +2423,23 @@ class TestAppend:
         statements = _statements_of(storage)
         grown = await storage.write(entries=[_holding("/log", stored)], append=True)
         assert [(o.status, o.version) for o in grown.rows] == [("updated", 2)]
-        # The lock, the snapshot, the guarded update, the revision read, the version that
-        # keeps the old body, two body deletes and the new body. The mint reads nothing.
+        # The lock, the snapshot, the guarded update, the revision read,
+        # completing v1 via body_version, inserting live v2, two body deletes
+        # and the new body. The mint reads no pre-image body and no version row.
         own = _own(statements)
         verbs = [statement.split()[0] for statement in own]
-        assert verbs == ["SELECT", "SELECT", "UPDATE", "SELECT", "INSERT", "DELETE", "DELETE", "INSERT"], own
-        assert "vfs_versions" in own[4], own[4]
+        assert verbs == [
+            "SELECT",
+            "SELECT",
+            "UPDATE",
+            "SELECT",
+            "UPDATE",
+            "INSERT",
+            "DELETE",
+            "DELETE",
+            "INSERT",
+        ], own
+        assert "vfs_versions" in own[4] and "vfs_versions" in own[5], own[4:6]
         both = frozenset({"content", "data"})
         row = (await storage.read(path=Path("/log"), columns=both)).one()
         assert (row.data if isinstance(stored, bytes) else row.content) == stored * 2
@@ -2446,6 +2502,21 @@ class TestAppend:
         with installed("write:before-apply", clearing("write:before-apply", rival)):
             grown = await storage.write(entries=[Entry(path=Path("/log.txt"), content="mine\n")], append=True)
         # Never "exists", and never the rival's row replaced: the call ran again from a new snapshot.
+        assert grown.success is True, grown.errors
+        assert len(sessions) == 2
+        await storage.close()
+
+    async def test_an_append_redrives_when_a_rival_creates_before_snapshot(self, tmp_path, monkeypatch) -> None:
+        """If a rival creates the target between lock (miss) and snapshot, append redrives to lock it."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await storage.first_touch()
+        sessions = attempts(monkeypatch, storage)
+
+        async def rival() -> None:
+            await land(sessions[-1], storage._host.tables, "/log.txt", "eve", "read_write", body="rival\n")
+
+        with installed("write:before-snapshot", clearing("write:before-snapshot", rival)):
+            grown = await storage.write(entries=[Entry(path=Path("/log.txt"), content="mine\n")], append=True)
         assert grown.success is True, grown.errors
         assert len(sessions) == 2
         await storage.close()
@@ -2530,6 +2601,43 @@ def _with_parameters(storage: DatabaseStorage) -> list[tuple[str, Any]]:
             seen.append((statement, parameters))
 
     return seen
+
+
+async def test_edit_with_lone_surrogate_returns_invalid_in_every_form(tmp_path) -> None:
+    """edit with a lone surrogate in new answers vfs.invalid (never raises UnicodeEncodeError) across all forms."""
+    system = Authority.system()
+    storage = DatabaseStorage(url=_url(tmp_path))
+    fs = AsyncVirtualFileSystem(storage=storage, default_authority=system)
+    try:
+        assert (await fs.write(path="/a.txt", content="hello world\n", authority=system)).success is True
+        assert (await fs.write(path="/b.txt", content="hello hello\n", authority=system)).success is True
+        assert (await fs.grant("/", "alice", "read_write", authority=system)).success is True
+
+        for label, who in (("system", system), ("alice", Authority.of(Principal("alice")))):
+            single = await fs.edit(path="/a.txt", old="hello", new="\ud800", authority=who)
+            assert single.success is False
+            assert [e.kind for e in single.errors] == [ErrorKind.invalid]
+
+            all_rep = await fs.edit(path="/b.txt", old="hello", new="\ud800", replace_all=True, authority=who)
+            assert all_rep.success is False
+            assert [e.kind for e in all_rep.errors] == [ErrorKind.invalid]
+
+            multi = await fs.edit(
+                paths=["/a.txt", "/b.txt"], old="hello", new="\ud800", replace_all=True, authority=who
+            )
+            assert multi.success is False
+            assert {e.kind for e in multi.errors} == {ErrorKind.invalid}
+
+            keyed = await fs.edit(
+                path="/a.txt", old="hello", new="\ud800", request_key=f"surrogate-{label}", authority=who
+            )
+            assert keyed.success is False
+            assert [e.kind for e in keyed.errors] == [ErrorKind.invalid]
+
+        assert (await fs.read("/a.txt", authority=system)).one().content == "hello world\n"
+        assert (await fs.read("/b.txt", authority=system)).one().content == "hello hello\n"
+    finally:
+        await fs.close()
 
 
 def _holding(path: str, body: str | bytes) -> Entry:

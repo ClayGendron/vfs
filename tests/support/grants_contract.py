@@ -22,7 +22,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from itertools import pairwise
-from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
 import pytest
 from sqlalchemy import and_, event, insert, select, update
@@ -754,12 +754,13 @@ class GrantsContract:
 
     @needs("grant", "delete", "destroy", "stat")
     async def test_a_retention_pass_refused_at_the_head_destroys_nothing(self, storage: GrantsBackend) -> None:
-        if not hasattr(storage, "_trash_days"):
+        set_trash_days = getattr(storage, "set_trash_days", None)
+        if set_trash_days is None:
             pytest.skip("backend declares no retention window")
         assert (await storage.write(entries=[Entry(path=Path("/c/f.md"), content="x")], parents=True)).success
         assert (await storage.delete(path=Path("/c/f.md"), authority=SYSTEM)).success is True
         assert (await storage.set_posture(path=Path("/c"), posture="none", authority=SYSTEM)).success is True
-        cast("Any", storage)._trash_days = 0
+        assert (await set_trash_days(0)).success is True
         refused = await storage.destroy(path=Path("/.vfs/trash"), authority=DAVE)
         assert [e.kind for e in refused.errors] == [ErrorKind.permission_denied]
         assert (await storage.stat(path=Path("/.vfs/trash/c/f.md"), authority=SYSTEM)).success is True
@@ -1565,6 +1566,115 @@ class GrantsContract:
         assert (await storage.set_posture(path=Path("/hr"), posture="none", authority=SYSTEM)).success is True
         anonymous = await _pending_answer(storage, ANON)
         assert anonymous[-1] == [{"reason": "pending_rendering", "unrendered": 2, "exact": True}], anonymous
+
+    @needs("grant", "move", "copy", "write", "read", "stat")
+    async def test_replacing_transfers_enforce_replaced_rungs_and_owner_floor(self, storage: GrantsBackend) -> None:
+        await _world(storage)
+        # /eng/src.md (ann has read_write), /drop/bob.md (bob owns), /drop/ann.md (ann owns).
+        assert (await storage.mkdir(path=Path("/drop"), authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/drop"), principal="bob", level="add", authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/drop"), principal="ann", level="add", authority=SYSTEM)).success is True
+        assert (
+            await storage.write(entries=[Entry(path=Path("/eng/src.md"), content="from eng")], authority=ANN)
+        ).success
+        assert (await storage.write(entries=[Entry(path=Path("/drop/bob.md"), content="bob")], authority=BOB)).success
+        assert (await storage.write(entries=[Entry(path=Path("/drop/ann.md"), content="ann")], authority=ANN)).success
+        # At add: ann cannot replace bob's file via move or copy.
+        mv_denied = await storage.move(
+            operations=[ResolvedPair(Path("/eng/src.md"), Path("/drop/bob.md"))], replace=True, authority=ANN
+        )
+        cp_denied = await storage.copy(
+            operations=[ResolvedPair(Path("/eng/src.md"), Path("/drop/bob.md"))], replace=True, authority=ANN
+        )
+        assert _kind(mv_denied) == ErrorKind.permission_denied
+        assert _kind(cp_denied) == ErrorKind.permission_denied
+        # Owner floor: ann can replace her own file at /drop/ann.md even under posture none with no add grant.
+        assert (await storage.revoke(path=Path("/drop"), principal="ann", authority=SYSTEM)).success is True
+        cp_own = await storage.copy(
+            operations=[ResolvedPair(Path("/eng/src.md"), Path("/drop/ann.md"))], replace=True, authority=ANN
+        )
+        assert cp_own.success is True, cp_own.errors
+        assert (await storage.read(path=Path("/drop/ann.md"), authority=SYSTEM)).one().content == "from eng"
+        # At contribute: ann can replace bob's file via copy, still denied for move (needs read_write).
+        assert (await storage.grant(path=Path("/drop"), principal="ann", level="contribute", authority=SYSTEM)).success
+        mv_still = await storage.move(
+            operations=[ResolvedPair(Path("/eng/src.md"), Path("/drop/bob.md"))], replace=True, authority=ANN
+        )
+        assert _kind(mv_still) == ErrorKind.permission_denied
+        cp_ok = await storage.copy(
+            operations=[ResolvedPair(Path("/eng/src.md"), Path("/drop/bob.md"))], replace=True, authority=ANN
+        )
+        assert cp_ok.success is True, cp_ok.errors
+        # Owner floor on move: ann replaces her own file at /drop/ann.md even below read_write.
+        mv_own = await storage.move(
+            operations=[ResolvedPair(Path("/eng/src.md"), Path("/drop/ann.md"))], replace=True, authority=ANN
+        )
+        assert mv_own.success is True, mv_own.errors
+
+    @needs("grant", "move", "copy", "write", "stat")
+    async def test_replacing_transfer_hides_unlisted_occupant_identically_to_plain(
+        self, storage: GrantsBackend
+    ) -> None:
+        await _world(storage)
+        # /hr is posture none; ann owns /hr/case.md (so /hr is on her road) but cannot list /hr/other.md.
+        assert (
+            await storage.write(entries=[Entry(path=Path("/eng/m.md"), content="m")], authority=ANN)
+        ).success is True
+        for verb in ("move", "copy"):
+            call = storage.move if verb == "move" else storage.copy
+            plain = await call(operations=[ResolvedPair(Path("/eng/m.md"), Path("/hr/other.md"))], authority=ANN)
+            replacing = await call(
+                operations=[ResolvedPair(Path("/eng/m.md"), Path("/hr/other.md"))], replace=True, authority=ANN
+            )
+            assert [(e.kind, e.message, e.data) for e in replacing.errors] == [
+                (e.kind, e.message, e.data) for e in plain.errors
+            ]
+        # Also test a stored label below posture (caller passes create gate, ladder step 3 must refuse bare exists).
+        assert (await storage.mkdir(path=Path("/open"), authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/open"), posture="add", authority=SYSTEM)).success is True
+        assert (
+            await storage.write(entries=[Entry(path=Path("/open/hidden.md"), content="secret")], authority=SYSTEM)
+        ).success
+        host = getattr(storage, "_host", None)
+        if host is not None:
+            entry = host.tables.entry
+            async with host.session_factory() as session, session.begin():
+                await session.execute(update(entry).where(entry.c.path == "/open/hidden.md").values(everyone_level=0))
+            for verb in ("move", "copy"):
+                call = storage.move if verb == "move" else storage.copy
+                plain = await call(operations=[ResolvedPair(Path("/eng/m.md"), Path("/open/hidden.md"))], authority=ANN)
+                replacing = await call(
+                    operations=[ResolvedPair(Path("/eng/m.md"), Path("/open/hidden.md"))], replace=True, authority=ANN
+                )
+                assert [(e.kind, e.message, e.data) for e in replacing.errors] == [
+                    (e.kind, e.message, e.data) for e in plain.errors
+                ]
+                assert replacing.errors[0].kind == ErrorKind.exists
+            assert (await storage.stat(path=Path("/open/hidden.md"), authority=SYSTEM)).one().version == 1
+
+    @needs("grant", "move", "copy", "write", "read")
+    async def test_anonymous_replacing_transfers_judge_at_replaced_rung(self, storage: GrantsBackend) -> None:
+        await _world(storage)
+        assert (await storage.mkdir(path=Path("/box"), authority=SYSTEM)).success is True
+        assert (await storage.write(entries=[Entry(path=Path("/box/src.md"), content="new")], authority=SYSTEM)).success
+        assert (await storage.write(entries=[Entry(path=Path("/box/dst.md"), content="old")], authority=SYSTEM)).success
+        # Under posture contribute: anon copy(replace=True) succeeds; anon move(replace=True) is unauthenticated.
+        assert (await storage.set_posture(path=Path("/box"), posture="contribute", authority=SYSTEM)).success is True
+        cp_ok = await storage.copy(
+            operations=[ResolvedPair(Path("/box/src.md"), Path("/box/dst.md"))], replace=True, authority=ANON
+        )
+        assert cp_ok.success is True, cp_ok.errors
+        assert (await storage.read(path=Path("/box/dst.md"), authority=SYSTEM)).one().content == "new"
+        mv_unauth = await storage.move(
+            operations=[ResolvedPair(Path("/box/src.md"), Path("/box/dst.md"))], replace=True, authority=ANON
+        )
+        assert _kind(mv_unauth) == ErrorKind.unauthenticated
+        # Under posture add: anonymous copy(replace=True) onto occupied file fails unauthenticated (needs contribute).
+        assert (await storage.set_posture(path=Path("/box"), posture="add", authority=SYSTEM)).success is True
+        cp_unauth = await storage.copy(
+            operations=[ResolvedPair(Path("/box/src.md"), Path("/box/dst.md"))], replace=True, authority=ANON
+        )
+        assert _kind(cp_unauth) == ErrorKind.unauthenticated
 
 
 # ---------------------------------------------------------------------------

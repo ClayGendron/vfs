@@ -38,6 +38,7 @@ from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, ValidationInfo, computed_field, field_validator, model_validator
 
+from vfs.authority import Provenance  # noqa: TC001 — Pydantic needs Provenance at runtime
 from vfs.models.media import SNIFF_LENGTH, RenderStatus, Source, sniff_mime
 from vfs.models.version import BodyMetrics, Version, measure_bytes, measure_text
 from vfs.paths import ROOT, ObjectKind, Path, is_reserved_directory
@@ -502,7 +503,12 @@ class EntryRow(Row):
     ``version`` is, shares its mask, is stored nowhere, and is compared and
     never taken apart. ``range_start`` and ``range_length`` are the byte
     interval a ranged read served, in bytes of the served body's UTF-8 or
-    raw form, and are never persisted. ``executable`` mirrors the entry's
+    raw form, and are never persisted. ``range_verified`` sits beside them:
+    ``True`` when a whole-source hash comparison matched for the version
+    supplying the slice, ``False`` when no whole-source hash match backs
+    the slice (a proper partial engine slice, a bytes rendering, a storage
+    without ``read_check``, or a salvaged fault), and absent when unsliced
+    or when no body was delivered. ``executable`` mirrors the entry's
     executable bit; a directory's row, like its ``size_bytes``, carries
     none. ``can_read`` and ``can_write`` are the one fact on a row that
     depends on who asked: whether a ``read`` and an overwrite of a file by
@@ -551,6 +557,7 @@ class EntryRow(Row):
 
     range_start: int | None = None
     range_length: int | None = None
+    range_verified: bool | None = None
 
     # --- What the caller may do with it ----------------------------------------
 
@@ -600,6 +607,13 @@ class EntryRow(Row):
         conflation the mask exists to kill). Filled list fields are copied
         so frozen rows never share a mutable list across answers.
 
+        When either operand is sliced (carries a range bound in its mask),
+        the first sliced operand's body and range fields
+        (``content``, ``data``, ``range_start``, ``range_length``,
+        ``range_verified``) are kept together as one atomic group — both
+        their values and their mask membership come from that operand alone —
+        so a whole body and a slice's bounds never mix on one row.
+
         ``version`` is the row's snapshot coordinate, not fillable state:
         when both sides carry differing versions the merged row stamps
         ``version=None`` (still masked) — a composite of two snapshots
@@ -610,26 +624,61 @@ class EntryRow(Row):
         disagreement nulls both, since one path at one version under two
         vids is two entries and the version names neither.
         """
+        self_sliced = _is_sliced(self)
+        other_sliced = _is_sliced(other)
         updates: dict[str, Any] = {}
-        for name in type(self).model_fields:
-            if name == "populated" or name in self.populated or name not in other.populated:
-                continue
-            value = getattr(other, name)
-            updates[name] = list(value) if isinstance(value, list) else value
+        if not self_sliced and not other_sliced:
+            for name in type(self).model_fields:
+                if name == "populated" or name in self.populated or name not in other.populated:
+                    continue
+                value = getattr(other, name)
+                updates[name] = list(value) if isinstance(value, list) else value
+            mask = self.populated | other.populated
+        else:
+            keeper = self if self_sliced else other
+            for name in type(self).model_fields:
+                if name == "populated":
+                    continue
+                if name in _SLICE_BODY_FIELDS:
+                    value = getattr(keeper, name) if name in keeper.populated else None
+                    if value != getattr(self, name):
+                        updates[name] = list(value) if isinstance(value, list) else value
+                    continue
+                if name in self.populated or name not in other.populated:
+                    continue
+                value = getattr(other, name)
+                updates[name] = list(value) if isinstance(value, list) else value
+            mask = ((self.populated | other.populated) - _SLICE_BODY_FIELDS) | (keeper.populated & _SLICE_BODY_FIELDS)
         # Two vids of one path at one version are two entries, so either disagreement nulls both.
         both = {"version", "vid"} & self.populated & other.populated
         if any(getattr(self, name) != getattr(other, name) for name in both):
             updates |= dict.fromkeys({"version", "vid"} & (self.populated | other.populated), None)
-        mask = self.populated | other.populated
         if mask != self.populated:
             updates["populated"] = mask
         return self.model_copy(update=updates) if updates else self
 
     def without_bytes(self) -> Self:
-        """A copy with no bytes and no mask naming ``data``; this row when it has neither."""
+        """A copy with no bytes and no mask naming ``data``; this row when it has neither.
+
+        Dropping ``data`` from a sliced row that carries no ``content`` also
+        clears its range fields so a bodiless ghost slice never remains.
+        """
         if self.data is None and "data" not in self.populated:
             return self
-        return self.model_copy(update={"data": None, "populated": self.populated - {"data"}})
+        updates: dict[str, Any] = {"data": None, "populated": self.populated - {"data"}}
+        if self.content is None and (
+            self.populated & _RANGE_META_FIELDS
+            or self.range_start is not None
+            or self.range_length is not None
+            or self.range_verified is not None
+        ):
+            updates |= {
+                "range_start": None,
+                "range_length": None,
+                "range_verified": None,
+                "populated": self.populated - {"data"} - _RANGE_META_FIELDS,
+            }
+        return self.model_copy(update=updates)
 
 
 ChangeStatus = Literal["created", "updated", "unchanged", "deleted", "destroyed"]
@@ -640,14 +689,36 @@ class Change(EntryRow):
     """One entry a changing verb acted on: an entry row with what was done to it.
 
     The row ``write``, ``edit``, ``chmod``, ``delete``, ``restore``,
-    ``destroy``, ``mkdir``, ``move`` and ``copy`` answer with. ``status``
-    says what the verb did: ``created``, ``updated``, ``unchanged``,
-    ``deleted`` for a row a restore can bring back, and ``destroyed`` for
-    one removed for good. It rides the mask like any other field, so two
-    changes of one path joined in a merge keep the first one's status.
+    ``destroy``, ``accept_body``, ``mkdir``, ``move`` and ``copy`` answer
+    with. ``status`` says what the verb did: ``created``, ``updated``,
+    ``unchanged``, ``deleted`` for a row a restore can bring back, and
+    ``destroyed`` for one removed for good. It rides the mask like any
+    other field, so two changes of one path joined in a merge keep the
+    first one's status.
     """
 
     status: ChangeStatus | None = None
+
+
+class VersionRow(EntryRow):
+    """One body version of a file: its identity, writer attribution, edit timestamp and text diff size.
+
+    The row ``versions`` answers with. ``version`` is the body-start
+    revision label, ``created_at`` is when that version was written,
+    ``actor`` / ``subjects`` / ``provenance`` / ``source_identity`` /
+    ``grant_revision`` record who wrote it, and ``lines_added`` /
+    ``lines_removed`` carry text diff counts (``None`` for binary files,
+    source switches, or text replacements above the diff ceiling).
+    """
+
+    actor: str | None = None
+    subjects: tuple[str, ...] = ()
+    provenance: Provenance | None = None
+    source_identity: str | None = None
+    grant_revision: int | None = None
+    lines_added: int | None = None
+    lines_removed: int | None = None
+    accepted_as_version: int | None = None
 
 
 class GrepHit(EntryRow):
@@ -757,10 +828,14 @@ class EdgeChange(EdgeRow):
 CALLER_FIELDS: Final[frozenset[str]] = frozenset({"can_read", "can_write"})
 """What the caller may do with a row: stored nowhere, filled by ``stat`` and ``ls`` when a projection names them."""
 
+_RANGE_BOUND_FIELDS: Final[frozenset[str]] = frozenset({"range_start", "range_length"})
+_RANGE_META_FIELDS: Final[frozenset[str]] = _RANGE_BOUND_FIELDS | {"range_verified"}
+_SLICE_BODY_FIELDS: Final[frozenset[str]] = frozenset({"content", "data"}) | _RANGE_META_FIELDS
+
 # Mirror/query partition of an entry row's fields. The drift test pins every
 # mirror to its owning model's field type; query fields exist on no model.
 ENTRY_ROW_QUERY_FIELDS: Final[frozenset[str]] = frozenset(
-    {"vid", "range_start", "range_length", "populated"} | CALLER_FIELDS
+    {"vid", "range_start", "range_length", "range_verified", "populated"} | CALLER_FIELDS
 )
 ENTRY_ROW_MIRROR_FIELDS: Final[frozenset[str]] = frozenset(EntryRow.model_fields) - ENTRY_ROW_QUERY_FIELDS
 
@@ -773,6 +848,18 @@ ENTRY_ROW_MIRROR_OWNERS: Final[dict[str, tuple[type[BaseModel], str]]] = {
 ENTRY_OWNED_MIRRORS: Final[frozenset[str]] = frozenset(
     field for field, (owner, _) in ENTRY_ROW_MIRROR_OWNERS.items() if owner is Entry
 )
+
+# The field of ``Version`` each version-only field of ``VersionRow`` mirrors.
+VERSION_ROW_MIRROR_OWNERS: Final[dict[str, str]] = {
+    "actor": "actor",
+    "subjects": "subjects",
+    "provenance": "provenance",
+    "source_identity": "source_identity",
+    "grant_revision": "grant_revision",
+    "lines_added": "lines_added",
+    "lines_removed": "lines_removed",
+    "accepted_as_version": "accepted_as_version",
+}
 
 # The field of ``Edge`` each field of an edge row mirrors; ``path`` is the source again and mirrors none.
 EDGE_ROW_MIRROR_OWNERS: Final[dict[str, str]] = {
@@ -787,6 +874,11 @@ EDGE_ROW_MIRROR_OWNERS: Final[dict[str, str]] = {
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _is_sliced(row: EntryRow) -> bool:
+    """Whether *row* carries at least one populated, non-null range bound."""
+    return any(name in row.populated and getattr(row, name) is not None for name in _RANGE_BOUND_FIELDS)
 
 
 def _measured_body(info: ValidationInfo) -> BodyMetrics | None:

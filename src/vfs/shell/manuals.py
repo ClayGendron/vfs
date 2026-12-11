@@ -186,6 +186,23 @@ Exit status: 0 found; 1 found nothing; 2 trouble.
 Example:
   traverse -d 2 outbound /docs/a.md
 """,
+    "versions": """\
+Usage: versions [-n LIMIT] [--after=KEY] PATH
+Print version history for PATH newest first: VERSION DATE ACTOR DIFF SIZE.
+
+Options:
+  -n, --limit=LIMIT  print at most LIMIT versions (100)
+      --after=KEY    resume after the continuation key from a previous page
+      --help         print this manual and exit
+      --version      print the shell's version and exit
+
+  Any option not listed here is refused.
+
+Exit status: 0 done; 1 refused; 2 misuse.
+
+Example:
+  versions -n 10 /docs/a.md
+""",
 }
 
 _GREP_VFS_NOTE: Final = """\

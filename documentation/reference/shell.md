@@ -276,7 +276,9 @@ A listed `glob` slows with the store too: 1,000 listed files took 0.4 seconds ov
 
 To shorten a step, hand it fewer paths, or name a directory in place of the files beneath it: a directory is one path, however many files it holds. A list of 64 KiB or more is split and checked off the event loop, so a long list does not stall the process's other callers while it is read.
 
-### `rm` and `sed`
+### `cp`, `mv`, `rm` and `sed`
+
+`cp` and `mv` overwrite an existing destination file by default — keeping the displaced file restorable in version history (`cp`) or the trash (`mv`) — unless `-n` (`--no-clobber`) is given; the last of `-n` and `-f` (`--force`) wins. A file `cp` crosses mount boundaries as a verified read and write; `mv` and `cp -r` across mounts exit 1 with `Invalid cross-device link`.
 
 `rm` refuses an empty operand as a missing file, and an operand whose last component is `.` or `..` with `refusing to remove '.' or '..' directory`, before it looks anything up, as GNU rm does; with `-f` the empty operand is silent, and the `.` and `..` refusals are not. So `X=; rm -rf "$X"` removes nothing. `-i` asks before each removal and `-I` once, for more than three operands or any recursion; the question goes to standard error and the answer is one line of standard input, yes when it begins with `y` or `Y`. The last of `-f`, `-i` and `-I` wins. `rm -ri` removes each entry alone, deepest first, so a directory that still holds a kept child, or one that arrived meanwhile, fails `Directory not empty` and survives; when descent into a directory is declined, no directory above it is asked about.
 

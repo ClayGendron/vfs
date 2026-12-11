@@ -176,7 +176,7 @@ async def test_cp_keeps_the_targets_bit_and_mv_carries_the_sources(
 @pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize(
     ("verb", "calls"),
-    [("cp", {"copy": 1, "read": 1, "write": 1}), ("mv", {"move": 1, "read": 1, "write": 1, "delete": 1})],
+    [("cp", {"copy": 1}), ("mv", {"move": 1})],
 )
 async def test_a_replacement_costs_one_call_of_each_verb_it_needs(
     engine: str, verb: str, calls: dict[str, int], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -223,9 +223,8 @@ async def test_a_replacement_the_caller_may_not_make_leaves_both_files(engine: s
 @pytest.mark.parametrize(
     ("verb", "refused", "words", "target"),
     [
-        ("cp", "read", "cp: cannot create regular file 'b': No such file or directory\n", b"old\n"),
-        ("cp", "write", "cp: cannot create regular file 'b': No such file or directory\n", b"old\n"),
-        ("mv", "delete", "mv: cannot move 'a' to 'b': No such file or directory\n", b"new\n"),
+        ("cp", "copy", "cp: cannot create regular file 'b': No such file or directory\n", b"old\n"),
+        ("mv", "move", "mv: cannot move 'a' to 'b': No such file or directory\n", b"old\n"),
     ],
 )
 async def test_a_refused_step_of_a_replacement_is_reported_and_leaves_both_files(
@@ -241,10 +240,7 @@ async def test_a_refused_step_of_a_replacement_is_reported_and_leaves_both_files
         real = getattr(fs, refused)
 
         async def refusing(*args: Any, **kwargs: Any) -> Any:
-            kwargs["authority"] = SYSTEM
-            if refused == "write":
-                return await real(path="/nowhere/x", content="", authority=SYSTEM)
-            return await real("/nowhere/x", authority=SYSTEM)
+            return await real("/nowhere/x", "/nowhere/y", authority=SYSTEM)
 
         monkeypatch.setattr(fs, refused, refusing)
         result = await fs.cli(f"{verb} a b; echo st=$?", cwd="/w", authority=ADA)

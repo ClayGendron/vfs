@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Final, NamedTuple
 from vfs.native import extension
 from vfs.ops import RUNGS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, TRAVERSE_METHODS
 from vfs.params import INT_CEILING
+from vfs.results.versions import format_diff_stats, format_iso_utc
 from vfs.shell.invocation import FILES_FROM, Out, Ran, Reads, absolute, cut_short, named_paths, quoted, report
 from vfs.shell.manuals import manual, version
 from vfs.shell.served import find, grep
@@ -45,7 +46,18 @@ if TYPE_CHECKING:
     from vfs.results import Outcome
     from vfs.shell.invocation import Caller, Invocation
 
-_VERB_PROGRAMS: Final = ("glob", "search", "traverse", "grant", "revoke", "grants", "edit", "mkedge", "rmedge")
+_VERB_PROGRAMS: Final = (
+    "glob",
+    "search",
+    "traverse",
+    "grant",
+    "revoke",
+    "grants",
+    "versions",
+    "edit",
+    "mkedge",
+    "rmedge",
+)
 
 USAGE: Final[dict[str, str]] = {name: (manual(name) or "").splitlines(keepends=True)[0] for name in _VERB_PROGRAMS}
 """Each verb program's usage line, derived from its manual."""
@@ -238,6 +250,36 @@ async def grants(caller: Caller, asked: Invocation) -> Ran:
     return out.done(0)
 
 
+async def versions(caller: Caller, asked: Invocation) -> Ran:
+    """``versions [-n LIMIT] [--after=KEY] PATH``: headerless Plan 9 TSV newest first."""
+    parsed = _getopt("versions", asked.words, values="n", longs={"limit": "n"}, named=("after",))
+    if isinstance(parsed, Ran):
+        return parsed
+    options, operands = parsed
+    named = _exactly("versions", operands, ("path",))
+    if isinstance(named, Ran):
+        return named
+    limit = _count(_last(options, "n"))
+    if not limit.valid:
+        return _misuse("versions", f"invalid limit: {quoted(_last(options, 'n') or '')}")
+    after = _last(options, "after") if "after" in options else None
+    (path,) = named
+    target = absolute(asked.cwd, path)
+    result = await caller.fs.versions(target, after=after, limit=limit.value, authority=caller.authority)
+    out = Out("versions")
+    if report(caller, out, "versions", result, {target: path}):
+        return out.done(1)
+    for row in result.rows:
+        date = format_iso_utc(row.created_at)
+        actor = " ".join((row.actor or "-").split()) or "-"
+        diff = format_diff_stats(row.lines_added, row.lines_removed)
+        size = f"{row.size_bytes}B" if row.size_bytes is not None else "-"
+        out.out(f"v{row.version}\t{date}\t{actor}\t{diff}\t{size}\n")
+    if next_key := result.next_versions.get(target):
+        out.err(f"versions: more: after={next_key}\n")
+    return out.done(0)
+
+
 async def edit(caller: Caller, asked: Invocation) -> Ran:
     """``edit [-a] PATH OLD NEW``: one call of the ``edit`` verb, silent when it applies."""
     parsed = _getopt("edit", asked.words, flags="a", longs={"all": "a"})
@@ -276,6 +318,7 @@ PROGRAMS: Final[dict[str, Callable[[Caller, Invocation], Awaitable[Ran | Reads |
     "grant": grant,
     "revoke": revoke,
     "grants": grants,
+    "versions": versions,
     "edit": edit,
     "mkedge": mkedge,
     "rmedge": rmedge,

@@ -23,7 +23,7 @@ import zlib
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from enum import Enum, IntEnum
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
@@ -77,6 +77,7 @@ from vfs.results import (
     RelabelReport,
     RenderingReport,
     ResultError,
+    RetentionReport,
     Rows,
     Severity,
     classified,
@@ -276,8 +277,8 @@ PINNED_FINGERPRINTS: dict[str, str] = {
     "delete": "622768169d542a1f859fa57d05363ebc05acdf095e9d8954b095361b336bf2ff",
     "restore": "775f29e390f9244cded92f542ac43a8ead375d24a917e91cb033392ce391714a",
     "mkdir": "f0222c058a31bfaa6416ee896a85b4e16e978e5e78d591f385cdd571199f8f91",
-    "copy": "a9f5302c751a91dd7ed07f7b20782ad78f11a6ad2c77ae12fecaacd5694dc65d",
-    "move": "7451bc612e6bba4766dc8d168bf68f9e3504b328626912419b4cb377b7328b89",
+    "copy": "8322bb0a8ca831e37b6afc50d87a4099c2f6e224220b0875575a5c52efba01f9",
+    "move": "b2c714f82cd7278f920cc8435c73f4a00196c5595cd9d0fcebc87388e47595a1",
     "mkedge": "8f43237c9b2f2a8c01bd52276d56b6b3e7727a88aad706340a79a316c3f9ba55",
     "rmedge": "3f02a4601e47eb9112143f2b881a45731e22c7e49017701075f4ffeeadf91c66",
     "grant": "5ca0c3de0522f06875fa8f167375f99147bf8f659e3eb143d5a5920f26e94d55",
@@ -349,12 +350,32 @@ async def test_a_fingerprint_is_the_digest_of_the_effective_call() -> None:
                 {"path": Path("/d"), "parents": True, "exist_ok": True},
             ],
         ),
-        "copy": ({"operations": [pair]}, [{"operations": [ResolvedPair(Path("/a.txt"), Path("/e.txt"))]}]),
-        "move": (
-            {"operations": [pair], "if_vids": None},
+        "copy": (
+            {"operations": [pair], "replace": False, "if_vids": None, "if_dest_vids": None},
             [
-                {"operations": [ResolvedPair(Path("/b.txt"), Path("/c.txt"))], "if_vids": None},
-                {"operations": [pair], "if_vids": {Path("/a.txt"): "absent"}},
+                {
+                    "operations": [ResolvedPair(Path("/a.txt"), Path("/e.txt"))],
+                    "replace": False,
+                    "if_vids": None,
+                    "if_dest_vids": None,
+                },
+                {"operations": [pair], "replace": True, "if_vids": None, "if_dest_vids": None},
+                {"operations": [pair], "replace": False, "if_vids": {Path("/a.txt"): "absent"}, "if_dest_vids": None},
+                {"operations": [pair], "replace": True, "if_vids": None, "if_dest_vids": {Path("/c.txt"): "absent"}},
+            ],
+        ),
+        "move": (
+            {"operations": [pair], "replace": False, "if_vids": None, "if_dest_vids": None},
+            [
+                {
+                    "operations": [ResolvedPair(Path("/b.txt"), Path("/c.txt"))],
+                    "replace": False,
+                    "if_vids": None,
+                    "if_dest_vids": None,
+                },
+                {"operations": [pair], "replace": True, "if_vids": None, "if_dest_vids": None},
+                {"operations": [pair], "replace": False, "if_vids": {Path("/a.txt"): "absent"}, "if_dest_vids": None},
+                {"operations": [pair], "replace": True, "if_vids": None, "if_dest_vids": {Path("/c.txt"): "absent"}},
             ],
         ),
         "mkedge": (
@@ -403,6 +424,9 @@ async def test_a_fingerprint_is_the_digest_of_the_effective_call() -> None:
     assert fingerprint_of("write", _write([one], if_vids=two)) == fingerprint_of(
         "write", _write([one], if_vids=dict(reversed(two.items())))
     )
+    assert fingerprint_of("write", _write([one], if_vids=MappingProxyType(two))) == fingerprint_of(
+        "write", _write([one], if_vids=two)
+    )
     assert fingerprint_of("write", _write([one], if_vids={})) == found["write"]
     assert fingerprint_of("write", _write([second, one])) != fingerprint_of("write", _write([one, second]))
     zero, minus_zero = (edge.model_copy(update={"weight": w}) for w in (0.0, -0.0))
@@ -410,6 +434,20 @@ async def test_a_fingerprint_is_the_digest_of_the_effective_call() -> None:
     assert fingerprint_of("write", _write([both])) != fingerprint_of("write", _write([one]))
     *_, mkdir = _fresh_process_digests()
     assert mkdir == found["mkdir"]
+
+
+@pytest.mark.parametrize("op", ["move", "copy"])
+async def test_replace_flag_changes_replay_fingerprint_and_refuses_mismatch(op: str) -> None:
+    storage = InMemoryStorage()
+    assert (await storage.write(entries=[_file("/a.txt", "a")])).success is True
+    method = getattr(storage, op)
+    pair = [ResolvedPair(Path("/a.txt"), Path("/b.txt"))]
+    first = await method(operations=pair, replace=False, request_key=KEY, authority=ALICE)
+    assert first.success is True
+    mismatch = await method(operations=pair, replace=True, request_key=KEY, authority=ALICE)
+    assert mismatch.success is False
+    assert [e.kind for e in mismatch.errors] == [ErrorKind.invalid]
+    await storage.close()
 
 
 # The methods whose path and paths are one argument to the fingerprint, and what no fingerprint names.
@@ -533,12 +571,8 @@ async def _lawful_answers() -> list[tuple[str, KeyedAnswer]]:
             "mkedge extremes",
             lambda: storage.mkedge(edges=[edge(-0.0, 1.7976931348623157e308, "ext"), edge(5e-324, -1e-300, "tiny")]),
         ),
-        ("mkedge inf", lambda: storage.mkedge(edges=[edge(math.inf, -math.inf, "inf")])),
-        ("mkedge nan", lambda: storage.mkedge(edges=[edge(math.nan, None, "nan")])),
         ("mkedge agent", lambda: storage.mkedge(edges=[edge(1.0, None, "byagent")], provenance="agent")),
         ("rmedge finite", lambda: storage.rmedge(edges=[edge(0.5, 2.0)])),
-        ("rmedge inf", lambda: storage.rmedge(edges=[edge(math.inf, -math.inf, "inf")])),
-        ("rmedge nan", lambda: storage.rmedge(edges=[edge(math.nan, None, "nan")])),
         ("rmedge missing", lambda: storage.rmedge(edges=[edge(0.5, 2.0)])),
         ("delete file", lambda: storage.delete(path=Path("/new.txt"))),
         ("delete cascade", lambda: storage.delete(path=Path("/d3"))),
@@ -662,9 +696,10 @@ def test_the_codec_keeps_a_report_an_answer_holds_as_one_model() -> None:
     everyone = Grant(principal_id="*", path_prefix="/", level="read")
     relabel = RelabelReport(rows=3, statements=2, transactions=1)
     rendering, embedding = RenderingReport(rendered=2, cached=1), EmbeddingReport(model="m@8", embedded=3)
+    retention = RetentionReport(destroyed=2, orphans_reclaimed=1, ran_at=datetime(2026, 12, 9, 12, 0, tzinfo=UTC))
     answers: list[Outcome] = [
         Grants(ops=("set_posture",), grants=(everyone,), relabel=relabel),
-        Maintenance(ops=("rebuild",), rendering=rendering, embedding=embedding),
+        Maintenance(ops=("rebuild",), rendering=rendering, embedding=embedding, retention=retention),
     ]
     for answer in answers:
         back = decode_answer(answer.ops[0], [(0, encode_answer(answer))])
@@ -791,6 +826,7 @@ _ENTRY_ROW_RULES = {
     "deleted_at": "datetime",
     "range_start": "integer",
     "range_length": "integer",
+    "range_verified": "boolean",
     "populated": "text list",
 }
 # The rule of every field of an edge's row, which an edge change carries too.
@@ -815,6 +851,17 @@ _ROWS_RULES = _OUTCOME_RULES | {"next_after": "text"}
 # The rule of every field of a search's answer, which names its own fields, and of the hit it holds.
 _RANKING_RULES = _ROWS_RULES | {"rows": "SearchHit list", "legs": "free-form", "lexical_stats": "free-form"}
 _SEARCH_HIT_RULES = _ENTRY_ROW_RULES | {"score": "float", "regions": "SearchRegion list"}
+_VERSIONS_RULES = _ROWS_RULES | {"rows": "VersionRow list", "next_versions": "text map"}
+_VERSION_ROW_RULES = _ENTRY_ROW_RULES | {
+    "actor": "text",
+    "provenance": "text",
+    "source_identity": "text",
+    "subjects": "text list",
+    "grant_revision": "integer",
+    "lines_added": "integer",
+    "lines_removed": "integer",
+    "accepted_as_version": "integer",
+}
 # The rule of every field of each answer that holds no rows, and of each model it holds, by the model's name.
 _ROWLESS_RULES = {
     "Outcome": _OUTCOME_RULES,
@@ -832,7 +879,8 @@ _ROWLESS_RULES = {
     },
     "Membership": {"principal_id": "text", "group_id": "text", "granted_by": "text", "granted_at": "datetime"},
     "RelabelReport": {"rows": "integer", "statements": "integer", "transactions": "integer"},
-    "Maintenance": _OUTCOME_RULES | {"rendering": "RenderingReport", "embedding": "EmbeddingReport"},
+    "Maintenance": _OUTCOME_RULES
+    | {"rendering": "RenderingReport", "embedding": "EmbeddingReport", "retention": "RetentionReport"},
     "RenderingReport": {
         "rendered": "integer",
         "empty": "integer",
@@ -851,6 +899,7 @@ _ROWLESS_RULES = {
         "unembedded": "integer",
         "refused": "integer",
     },
+    "RetentionReport": {"destroyed": "integer", "orphans_reclaimed": "integer", "ran_at": "datetime"},
 }
 
 # Every field an answer can carry, by model and name, with the rule the codec carries it by.
@@ -863,6 +912,8 @@ _RULES = {
     **{(row, name): rule for row, fields in _ROW_RULES.items() for name, rule in fields.items()},
     **{("Ranking", name): rule for name, rule in _RANKING_RULES.items()},
     **{("SearchHit", name): rule for name, rule in _SEARCH_HIT_RULES.items()},
+    **{("Versions", name): rule for name, rule in _VERSIONS_RULES.items()},
+    **{("VersionRow", name): rule for name, rule in _VERSION_ROW_RULES.items()},
     **{(model, name): rule for model, fields in _ROWLESS_RULES.items() for name, rule in fields.items()},
     ("Run", "ops"): "text list",
     ("Run", "errors"): "ResultError list",
@@ -1766,3 +1817,191 @@ async def test_the_retention_pass_skips_a_head_a_renewal_holds(env_var: str, mon
         kept = {row["request_id"] for row in await heads(storage)}
         assert request_id_of(ALICE, "late") in kept and len(kept) == 2
         assert await answer_rows(storage) == (2, 2)
+
+
+# ---------------------------------------------------------------------------
+# Keyless replayed move destination probes
+# ---------------------------------------------------------------------------
+
+
+async def test_replayed_move_probes_destinations_once_and_chained_move_probes_none(tmp_path: pathlib.Path) -> None:
+    """Replayed move probes destinations in one chunked query; landed/chained moves add zero probes."""
+    async with _storage(None, tmp_path) as storage:
+        assert (
+            await storage.write(
+                entries=[_file("/a.txt", "a"), _file("/b.txt", "b"), _file("/c.txt", "c"), _file("/tomb.txt", "t")],
+                authority=ALICE,
+            )
+        ).success
+        assert (await storage.delete(path=Path("/tomb.txt"), authority=ALICE)).success
+
+        # Landed chained move: zero destination probes (only normal move statements).
+        chain_ops = [ResolvedPair(Path("/a.txt"), Path("/a1.txt")), ResolvedPair(Path("/a1.txt"), Path("/a2.txt"))]
+        chain_stmts = recorded(storage)
+        chained = await storage.move(operations=chain_ops, authority=SYSTEM)
+        chain_sql = list(chain_stmts)
+        assert chained.success is True
+        assert (await storage.read(path=Path("/a2.txt"), authority=ALICE)).one().content == "a"
+        assert not any("owner_id" in sql and "content_hash" in sql and " IN " in sql for sql in chain_sql)
+
+        # Move /b.txt -> /b2.txt and /c.txt -> /c2.txt, then replay both as named caller AND system.
+        moved_pairs = [ResolvedPair(Path("/b.txt"), Path("/b2.txt")), ResolvedPair(Path("/c.txt"), Path("/c2.txt"))]
+        assert (await storage.move(operations=moved_pairs, authority=ALICE)).success
+        b2_stat = (await storage.stat(path=Path("/b2.txt"), authority=SYSTEM)).one()
+        c2_stat = (await storage.stat(path=Path("/c2.txt"), authority=SYSTEM)).one()
+        for who in (ALICE, SYSTEM):
+            stmts = recorded(storage)
+            again = await storage.move(operations=moved_pairs, authority=who)
+            assert again.success is False and len(again.errors) == 2
+            probe_selects = [
+                sql
+                for sql in stmts
+                if sql.lstrip().upper().startswith("SELECT")
+                and "owner_id" in sql
+                and "content_hash" in sql
+                and " IN " in sql
+            ]
+            assert len(probe_selects) == 1, (who, probe_selects)
+            for err, src, dst, stat in (
+                (again.errors[0], "/b.txt", "/b2.txt", b2_stat),
+                (again.errors[1], "/c.txt", "/c2.txt", c2_stat),
+            ):
+                assert (err.kind, err.path) == (ErrorKind.not_found, src)
+                assert err.data == {
+                    "vfs.target": dst,
+                    "dest": {
+                        "kind": "file",
+                        "version": stat.version,
+                        "vid": stat.vid,
+                        "content_hash": stat.content_hash,
+                    },
+                }
+                assert err.data is not None and "entry_id" not in err.data["dest"]
+
+        # Edge cases that stay bare: dest == ROOT, ancestor miss, tombstoned dest.
+        root_miss = await storage.move(operations=[ResolvedPair(Path("/missing.txt"), Path("/"))], authority=ALICE)
+        assert [(e.kind, e.path, e.data) for e in root_miss.errors] == [(ErrorKind.not_found, "/missing.txt", None)]
+
+        anc_miss = await storage.move(
+            operations=[ResolvedPair(Path("/no_dir/x.txt"), Path("/b2.txt"))], authority=ALICE
+        )
+        assert anc_miss.errors[0].kind == ErrorKind.not_found
+        assert anc_miss.errors[0].path == "/no_dir"
+        assert "dest" not in (anc_miss.errors[0].data or {})
+
+        tomb_miss = await storage.move(
+            operations=[ResolvedPair(Path("/missing.txt"), Path("/tomb.txt"))], authority=ALICE
+        )
+        assert [(e.kind, e.path, e.data) for e in tomb_miss.errors] == [(ErrorKind.not_found, "/missing.txt", None)]
+
+        # Intra-batch duplicate destination in copy stays bare already_exists (own entry_id).
+        dup_copy = await storage.copy(
+            operations=[
+                ResolvedPair(Path("/b2.txt"), Path("/dup.txt")),
+                ResolvedPair(Path("/c2.txt"), Path("/dup.txt")),
+            ],
+            authority=SYSTEM,
+        )
+        assert [(e.kind, e.path, e.data) for e in dup_copy.errors] == [
+            (ErrorKind.exists, "/dup.txt", {"vfs.target": "/c2.txt"})
+        ]
+
+        # Mixed move batch where pair 1 creates /uncommitted.txt and pair 2 misses into it never leaks /uncommitted.txt.
+        mixed = await storage.move(
+            operations=[
+                ResolvedPair(Path("/b2.txt"), Path("/uncommitted.txt")),
+                ResolvedPair(Path("/missing.txt"), Path("/uncommitted.txt")),
+            ],
+            authority=SYSTEM,
+        )
+        assert [(e.kind, e.path, e.data) for e in mixed.errors] == [(ErrorKind.not_found, "/missing.txt", None)]
+
+
+@pytest.mark.slow
+async def test_ten_thousand_replayed_moves_probe_in_one_chunk_for_named_caller(tmp_path: pathlib.Path) -> None:
+    """10,000 replayed moves by a named caller probe destinations in one chunked SELECT."""
+    async with _storage(None, tmp_path) as storage:
+        assert (await storage.mkdir(path=Path("/src"), authority=ALICE)).success
+        entries = [_file(f"/dst/f{i:05d}.txt", f"v{i}") for i in range(10_000)]
+        assert (await storage.write(entries=entries, parents=True, authority=ALICE)).success
+        await storage._host.settle_statistics()
+        pairs = [ResolvedPair(Path(f"/src/f{i:05d}.txt"), Path(f"/dst/f{i:05d}.txt")) for i in range(10_000)]
+        stmts = recorded(storage)
+        again = await storage.move(operations=pairs, authority=ALICE)
+        assert again.success is False and len(again.errors) == 10_000
+        probe_selects = [sql for sql in stmts if sql.lstrip().upper().startswith("SELECT") and "content_hash" in sql]
+        assert len(probe_selects) == 1
+        sample = again.errors[0]
+        assert sample.kind == ErrorKind.not_found and sample.path == "/src/f00000.txt"
+        assert sample.data is not None and sample.data["vfs.target"] == "/dst/f00000.txt"
+        assert set(sample.data["dest"]) == {"kind", "version", "vid", "content_hash"}
+
+
+async def test_move_miss_enrichment_isolates_dest_vid_misses_prior_dests_and_exists_targets(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Regression pins for post-snapshot move miss enrichment across mixed-pair batches."""
+    async with _storage(None, tmp_path) as storage:
+        assert (
+            await storage.write(
+                entries=[_file("/a.txt", "a"), _file("/live.txt", "live")],
+                authority=SYSTEM,
+            )
+        ).success
+        live_stat = (await storage.stat(path=Path("/live.txt"), authority=SYSTEM)).one()
+        expected_dest = {
+            "vfs.target": "/live.txt",
+            "dest": {
+                "kind": "file",
+                "version": live_stat.version,
+                "vid": live_stat.vid,
+                "content_hash": live_stat.content_hash,
+            },
+        }
+
+        # 1. Pair 2 destination concrete-vid miss at /b.txt must NOT be rewritten with Pair 1's /live.txt dest.
+        mixed_vid = await storage.move(
+            operations=[ResolvedPair(Path("/b.txt"), Path("/live.txt")), ResolvedPair(Path("/a.txt"), Path("/b.txt"))],
+            replace=True,
+            if_dest_vids={Path("/b.txt"): "0" * 20},
+            authority=SYSTEM,
+        )
+        assert mixed_vid.success is False and len(mixed_vid.errors) == 2
+        assert (mixed_vid.errors[0].kind, mixed_vid.errors[0].path, mixed_vid.errors[0].data) == (
+            ErrorKind.not_found,
+            "/b.txt",
+            expected_dest,
+        )
+        assert (mixed_vid.errors[1].kind, mixed_vid.errors[1].path, mixed_vid.errors[1].data) == (
+            ErrorKind.not_found,
+            "/b.txt",
+            None,
+        )
+
+        # 2. Later pair landing at /b.txt must NOT retroactively suppress Pair 1's earlier /b.txt -> /live.txt miss.
+        later_dest = await storage.move(
+            operations=[ResolvedPair(Path("/b.txt"), Path("/live.txt")), ResolvedPair(Path("/a.txt"), Path("/b.txt"))],
+            authority=SYSTEM,
+        )
+        assert later_dest.success is False and len(later_dest.errors) == 1
+        assert (later_dest.errors[0].kind, later_dest.errors[0].path, later_dest.errors[0].data) == (
+            ErrorKind.not_found,
+            "/b.txt",
+            expected_dest,
+        )
+
+        # 3. Pair 2 exists("/a.txt", target="/live.txt") names /live.txt as a source, not a refused dest.
+        sibling_exists = await storage.move(
+            operations=[
+                ResolvedPair(Path("/b.txt"), Path("/live.txt")),
+                ResolvedPair(Path("/live.txt"), Path("/a.txt")),
+            ],
+            authority=SYSTEM,
+        )
+        assert sibling_exists.success is False and len(sibling_exists.errors) == 2
+        assert (sibling_exists.errors[0].kind, sibling_exists.errors[0].path, sibling_exists.errors[0].data) == (
+            ErrorKind.not_found,
+            "/b.txt",
+            expected_dest,
+        )
+        assert sibling_exists.errors[1].kind == ErrorKind.exists and sibling_exists.errors[1].path == "/a.txt"

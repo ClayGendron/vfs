@@ -53,7 +53,7 @@ async def test_set_bits_raises_stale_snapshot_for_a_row_that_left_the_live_side(
 async def test_a_create_that_lands_on_a_rivals_row_sets_the_bit_it_states_or_keeps_the_rivals(
     tmp_path: FsPath, stated: bool | None, after: bool
 ) -> None:
-    """The arbitration insert's clobber: a stated bit lands on the rival's row, an unstated one keeps it."""
+    """A rival file landing before apply redrives via StaleSnapshot; the retry's overwrite sets or keeps the bit."""
     storage = DatabaseStorage(url=_url(tmp_path))
     await storage.write(entries=[Entry(path=Path("/model.sh"), content="rival", executable=True)])
     host = storage._host
@@ -67,8 +67,8 @@ async def test_a_create_that_lands_on_a_rivals_row_sets_the_bit_it_states_or_kee
             made |= {"entry_id": str(ULID()), "path": "/f.sh", "name": "f.sh"}
             await session.execute(insert(entry).values(made))
 
-        with installed("write:before-apply", rival):
-            result = await write_rows(
+        with installed("write:before-apply", rival), pytest.raises(StaleSnapshot, match="rival created"):
+            await write_rows(
                 session,
                 host.tables,
                 host.profile,
@@ -80,8 +80,13 @@ async def test_a_create_that_lands_on_a_rivals_row_sets_the_bit_it_states_or_kee
                 authority=None,
                 mint=host.mint,
             )
-        assert result.success is True, result.errors
-        landed = (await session.execute(select(entry.c.executable).where(entry.c.path == "/f.sh"))).scalar_one()
-        assert landed is after
         await session.rollback()
+
+    # Once the rival's row is committed, the redriven overwrite sees it and applies stated bit (or keeps rival's).
+    assert (await storage.write(entries=[Entry(path=Path("/f.sh"), content="rival", executable=True)])).success is True
+    result = await storage.write(entries=[Entry(path=Path("/f.sh"), content="mine", executable=stated)])
+    assert result.success is True, result.errors
+    async with host.session_factory() as session:
+        landed = (await session.execute(select(entry.c.executable).where(entry.c.path == "/f.sh"))).scalar_one()
+    assert landed is after
     await storage.close()

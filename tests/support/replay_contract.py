@@ -14,20 +14,21 @@ storage keeps it as.
 from __future__ import annotations
 
 import math
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import pytest
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
+from tests.support.database_helpers import begin_as_writer
 from tests.support.statements import recorded
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
 from vfs.models import Edge, Entry
-from vfs.ops import KEYED_OPS
-from vfs.paths import Path
+from vfs.ops import KEYED_OPS, REPLAY, Op
+from vfs.paths import TRASH_ROOT, Path
 from vfs.results import ErrorKind, Grants, Outcome, ResultError, Severity
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
@@ -232,12 +233,6 @@ CASES: dict[str, tuple[Callable[[DatabaseStorage], Awaitable[None]] | None, Any]
         None,
         lambda s, k: s.revoke(path=Path("/d"), principal="nobody", request_key=k, authority=ALICE),
     ),
-    "mkedge-not-finite": (
-        None,
-        lambda s, k: s.mkedge(
-            edges=[_edge(edge_type="odd", weight=float("nan"), distance=float("inf"))], request_key=k, authority=ALICE
-        ),
-    ),
     "grant-level-enum": (
         None,
         lambda s, k: s.grant(path=Path("/d"), principal="erin", level=Level.READ, request_key=k, authority=ALICE),
@@ -307,9 +302,6 @@ class ReplayContract:
             [row] = first.grants
             [kept] = plain.grants
             assert type(kept.granted_at) is datetime and kept.granted_at == row.granted_at
-        if case == "mkedge-not-finite":
-            [change] = plain.rows
-            assert math.isnan(change.weight or 0.0) and change.distance == math.inf
 
     async def test_a_changed_call_under_a_live_key_is_refused_and_reveals_nothing(
         self, storage: DatabaseStorage
@@ -465,3 +457,187 @@ class ReplayContract:
         assert counted(statements) == ["SELECT"]
         plain, [_mark] = replayed_apart(again)
         assert same_answer(first, plain)
+
+    def test_every_replay_form_has_a_conformance_driver(self) -> None:
+        """Breaks if a form is added to ``REPLAY`` without a conformance driver here."""
+        expected = {(op, answer.form) for op, row in REPLAY.items() for answer in row.answers}
+        assert set(KEYLESS_DRIVERS) == expected
+
+    @pytest.mark.parametrize(
+        ("op", "form"),
+        [(op, answer.form) for op, row in REPLAY.items() for answer in row.answers],
+        ids=[f"{op}-{answer.form}" for op, row in REPLAY.items() for answer in row.answers],
+    )
+    async def test_each_form_sent_twice_answers_as_its_row_says(
+        self, storage: DatabaseStorage, op: Op, form: str
+    ) -> None:
+        """Every ``(op, form)`` in ``REPLAY`` sent twice without a key matches its declared answer and state."""
+        answer = next(item for item in REPLAY[op].answers if item.form == form)
+        await _seed(storage)
+        call = await KEYLESS_DRIVERS[(op, form)](storage)
+        first = await call()
+        assert first.success is True, (op, form, first.errors)
+        after_first = await _keyless_state(storage)
+
+        second = await call()
+        if answer.severity == "error":
+            assert second.success is False, (op, form, second)
+            assert not getattr(second, "rows", ()), (op, form, second)
+            [error] = second.errors
+            assert (error.kind, error.severity) == (answer.kind, Severity.error), (op, form, error)
+            assert set((error.data or {}).keys()) == answer.data, (op, form, error.data)
+            if "dest" in answer.data:
+                assert error.data is not None and isinstance(error.data["dest"], dict)
+                assert set(error.data["dest"]) == {"kind", "version", "vid", "content_hash"}
+                assert "entry_id" not in error.data["dest"]
+            assert "entry_id" not in (error.data or {})
+        else:
+            assert second.success is True, (op, form, second.errors)
+            if answer.status is not None:
+                rows = getattr(second, "rows", ())
+                assert len(rows) == 1 and rows[0].status == answer.status, (op, form, rows)
+            else:
+                assert not getattr(second, "rows", ()), (op, form, second)
+            if answer.kind is not None:
+                [note] = second.errors
+                assert (note.kind, note.severity) == (answer.kind, Severity(answer.severity)), (op, form, note)
+                assert set((note.data or {}).keys()) == answer.data, (op, form, note.data)
+            else:
+                assert second.errors == [], (op, form, second.errors)
+
+        after_second = await _keyless_state(storage)
+        if answer.applies_twice:
+            assert after_second != after_first, (op, form)
+        else:
+            assert after_second == after_first, (op, form, after_first, after_second)
+
+
+# ---------------------------------------------------------------------------
+# Keyless replay drivers — one per (op, form) in REPLAY
+# ---------------------------------------------------------------------------
+
+
+async def _keyless_state(storage: DatabaseStorage) -> tuple[Any, ...]:
+    """Observable namespace, version, edge, grant and membership counts plus live /a.txt body."""
+    tables = storage._host.tables
+    counts = await world_counts(storage)
+    members = await count_rows(storage, tables.memberships)
+    read_a = await storage.read(path=Path("/a.txt"), authority=SYSTEM)
+    a_body = read_a.rows[0].content if read_a.success and read_a.rows else None
+    a_ver = read_a.rows[0].version if read_a.success and read_a.rows else None
+    return (*counts, members, a_body, a_ver)
+
+
+async def _vid_of(storage: DatabaseStorage, path: str) -> str:
+    row = (await storage.stat(path=Path(path), authority=SYSTEM)).one()
+    assert row.vid is not None
+    return row.vid
+
+
+async def _prepare_write_if_vid(storage: DatabaseStorage) -> Callable[[], Awaitable[Outcome]]:
+    vid = await _vid_of(storage, "/a.txt")
+    return lambda: storage.write(entries=[_file("/a.txt", "same-v2\n")], if_vids={Path("/a.txt"): vid}, authority=ALICE)
+
+
+async def _prepare_edit_if_vid(storage: DatabaseStorage) -> Callable[[], Awaitable[Outcome]]:
+    vid = await _vid_of(storage, "/a.txt")
+    return lambda: storage.edit(
+        path=Path("/a.txt"), edits=[EditOperation("one", "uno")], if_vids={Path("/a.txt"): vid}, authority=ALICE
+    )
+
+
+async def _prepare_delete_if_vid(storage: DatabaseStorage) -> Callable[[], Awaitable[Outcome]]:
+    vid = await _vid_of(storage, "/a.txt")
+    return lambda: storage.delete(path=Path("/a.txt"), if_vids={Path("/a.txt"): vid}, authority=ALICE)
+
+
+async def _prepare_restore(storage: DatabaseStorage) -> Callable[[], Awaitable[Outcome]]:
+    await _trashed(storage)
+    return lambda: storage.restore(path=Path("/t.txt"), authority=ALICE)
+
+
+async def _prepare_destroy_trash_view(storage: DatabaseStorage) -> Callable[[], Awaitable[Outcome]]:
+    await _trashed(storage)
+    tables = storage._host.tables
+    async with storage._host.session_factory() as session:
+        await begin_as_writer(session)
+        stored_days = int(
+            (await session.execute(select(tables.meta.c.trash_days).where(tables.meta.c.id == 1))).scalar_one()
+        )
+        old_time = datetime.now(UTC) - timedelta(days=stored_days + 2)
+        await session.execute(update(tables.entry).where(tables.entry.c.path == "/t.txt").values(deleted_at=old_time))
+        await session.commit()
+    return lambda: storage.destroy(path=Path(TRASH_ROOT), authority=SYSTEM)
+
+
+async def _prepare_destroy_path(storage: DatabaseStorage) -> Callable[[], Awaitable[Outcome]]:
+    await _trashed(storage)
+    return lambda: storage.destroy(path=Path(f"{TRASH_ROOT}/t.txt"), authority=SYSTEM)
+
+
+async def _prepare_accept_body(storage: DatabaseStorage) -> Callable[[], Awaitable[Outcome]]:
+    tables = storage._host.tables
+    async with storage._host.session_factory() as session:
+        eid = (
+            await session.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/a.txt"))
+        ).scalar_one()
+    async with storage._host.session_factory() as session, session.begin():
+        await session.execute(
+            update(tables.content).where(tables.content.c.entry_id == eid).values(content="corrupt\n")
+        )
+    return lambda: storage.accept_body(path=Path("/a.txt"), authority=SYSTEM)
+
+
+async def _prepare_remove_member(storage: DatabaseStorage) -> Callable[[], Awaitable[Outcome]]:
+    assert (await storage.add_member(group="group:team", member="erin", authority=SYSTEM)).success
+    return lambda: storage.remove_member(group="group:team", member="erin", authority=SYSTEM)
+
+
+def _direct(
+    fn: Callable[[DatabaseStorage], Awaitable[Outcome]],
+) -> Callable[[DatabaseStorage], Awaitable[Callable[[], Awaitable[Outcome]]]]:
+    async def _prep(storage: DatabaseStorage) -> Callable[[], Awaitable[Outcome]]:
+        return lambda: fn(storage)
+
+    return _prep
+
+
+KEYLESS_DRIVERS: dict[tuple[Op, str], Callable[[DatabaseStorage], Awaitable[Callable[[], Awaitable[Outcome]]]]] = {
+    ("write", "plain"): _direct(lambda s: s.write(entries=[_file("/w.txt", "body\n")], authority=ALICE)),
+    ("write", "if_vid"): _prepare_write_if_vid,
+    ("write", "if_absent"): _direct(
+        lambda s: s.write(entries=[_file("/w.txt", "body\n")], if_absent=True, authority=ALICE)
+    ),
+    ("write", "append"): _direct(lambda s: s.write(entries=[_file("/a.txt", "tail\n")], append=True, authority=ALICE)),
+    ("edit", "old_gone"): _direct(
+        lambda s: s.edit(path=Path("/a.txt"), edits=[EditOperation("one", "uno")], authority=ALICE)
+    ),
+    ("edit", "new_holds_old"): _direct(
+        lambda s: s.edit(path=Path("/a.txt"), edits=[EditOperation("one", "one+")], authority=ALICE)
+    ),
+    ("edit", "if_vid"): _prepare_edit_if_vid,
+    ("mkdir", "plain"): _direct(lambda s: s.mkdir(path=Path("/newdir"), authority=ALICE)),
+    ("mkdir", "exist_ok"): _direct(lambda s: s.mkdir(path=Path("/newdir"), exist_ok=True, authority=ALICE)),
+    ("delete", "plain"): _direct(lambda s: s.delete(path=Path("/a.txt"), authority=ALICE)),
+    ("delete", "if_vid"): _prepare_delete_if_vid,
+    ("restore", "plain"): _prepare_restore,
+    ("destroy", "trash_view"): _prepare_destroy_trash_view,
+    ("destroy", "path"): _prepare_destroy_path,
+    ("accept_body", "plain"): _prepare_accept_body,
+    ("chmod", "plain"): _direct(lambda s: s.chmod(path=Path("/a.txt"), executable=True, authority=ALICE)),
+    ("copy", "plain"): _direct(lambda s: s.copy(operations=[_pair("/a.txt", "/d/c.txt")], authority=ALICE)),
+    ("copy", "replace"): _direct(
+        lambda s: s.copy(operations=[_pair("/a.txt", "/b.txt")], replace=True, authority=ALICE)
+    ),
+    ("move", "plain"): _direct(lambda s: s.move(operations=[_pair("/a.txt", "/d/m.txt")], authority=ALICE)),
+    ("move", "replace"): _direct(
+        lambda s: s.move(operations=[_pair("/a.txt", "/b.txt")], replace=True, authority=ALICE)
+    ),
+    ("mkedge", "plain"): _direct(lambda s: s.mkedge(edges=[_edge(edge_type="refs", weight=1.0)], authority=ALICE)),
+    ("rmedge", "plain"): _direct(lambda s: s.rmedge(edges=[_edge()], authority=ALICE)),
+    ("grant", "plain"): _direct(lambda s: s.grant(path=Path("/d"), principal="erin", level="read", authority=ALICE)),
+    ("revoke", "plain"): _direct(lambda s: s.revoke(path=Path("/d"), principal="dave", authority=ALICE)),
+    ("set_posture", "plain"): _direct(lambda s: s.set_posture(path=Path("/d"), posture="read", authority=SYSTEM)),
+    ("add_member", "plain"): _direct(lambda s: s.add_member(group="group:team", member="erin", authority=SYSTEM)),
+    ("remove_member", "plain"): _prepare_remove_member,
+}

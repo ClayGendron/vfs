@@ -186,10 +186,10 @@ Counts to keep in view, 2026-11-22: 38 active specs under `context/specification
 #### K6 — The ranged read · spec 178 · S · gate b
 
 *Story.* As an agent, I want `head` and `sed -n 1,20p` on a 4 MB file to read only the bytes I asked for, so that looking at the top of a big file costs what the top costs. *Why.* `head` and `sed -n 1,20p` on a 4 MB body read the whole body. *Depends on.* K3. *Acceptance.*
-1. `read(path, range=(0, 4096))` on a 4 MB body binds and fetches at most 4,096 body bytes, on SQLite and on each engine leg.
+1. `read(path, range=(0, n))` on a 4 MB body fetches at most `n` bytes for raw `data` and at most `n + 6` bytes for UTF-8 `content` (3-byte lookaround on each edge), on SQLite and on each engine leg.
 2. The row says which slice it carries; `size_bytes` is the whole body's.
 3. A range whose offset is at or past `size_bytes` answers an empty slice with `success is True`; a negative or non-integer offset is `vfs.invalid`; a range on a directory is `vfs.wrong_kind`.
-4. A 10,000-path ranged read (the batch form spec 178 chooses) binds at most `10,000 × length` body bytes and issues `ceil(10000 / membership_budget)` statements.
+4. A 10,000-path ranged read moves at most `D × n` raw bytes (`D` distinct targets) or `T × (n + 6)` UTF-8 text window bytes and issues `ceil(K / membership_budget)` point-select statements over the `K` distinct targets and ancestors (transaction control separate).
 
 #### K7 — The storage seam as the kernel: atomic unit, crash points, engine error · spec 179 (slices) · L · gate f
 

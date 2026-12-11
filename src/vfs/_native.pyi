@@ -7,6 +7,8 @@ the typed surface the seam (vfs/native.py) programs against.
 from collections.abc import Sequence
 
 PROTOCOL_VERSION: int
+DIFF_MAX_EDIT_DISTANCE: int
+DIFF_MAX_CHANGED_BYTES: int
 LEXICAL_UNICODE_VERSION: str
 LEXICAL_PYTHON_VERSION: str
 SHELL_PROGRAMS: list[str]
@@ -56,6 +58,10 @@ def select_blocks(
     summaries: Sequence[tuple[bytes, bytes]], candidates: bytes, scores: bytes, theta: float
 ) -> list[list[int]]: ...
 def vector_topk(query: bytes, ids: bytes, vectors: bytes, k: int) -> list[tuple[int, float]]: ...
+def line_diff_stats(old: str, new: str, max_edit_distance: int = ...) -> tuple[int, int] | None: ...
+def line_diff_stats_batch(
+    pairs: Sequence[tuple[str, str]], max_edit_distance: int = ...
+) -> list[tuple[int, int] | None]: ...
 
 class PostingsBuilder:
     def add_docs(self, docs: list[tuple[int, bytes]]) -> None: ...

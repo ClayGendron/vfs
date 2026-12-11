@@ -246,9 +246,9 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_index_pending"] == ["encoded", "chunked", "indexable", "deleted_at", "id"]
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
 
-    def test_the_schema_format_is_32(self) -> None:
-        # The kept answers' tables, then the executable bit on the entries row: each refuses an older database.
-        assert SCHEMA_FORMAT_VERSION == 32
+    def test_the_schema_format_is_36(self) -> None:
+        # Stored vfs_meta.trash_days beside body_version and explicit payload_kind: refuses an older database.
+        assert SCHEMA_FORMAT_VERSION == 36
 
     def test_the_replay_tables_key_their_answers_and_index_their_expiry(self, tables: VFSTables) -> None:
         """Breaks if a head can name two answers, a page lacks its key, or a reclaim must scan for expiry."""
@@ -745,8 +745,20 @@ class TestDDL:
         }
         with engine.begin() as conn:
             conn.execute(insert(tables.meta), [row])
+            assert conn.execute(select(tables.meta.c.trash_days)).scalar_one() == 90
         with pytest.raises(IntegrityError), engine.begin() as conn:
             conn.execute(insert(tables.meta), [{**row, "id": 2}])
+
+    def test_meta_table_rejects_negative_trash_days(self, tables: VFSTables, engine: Engine) -> None:
+        tables.metadata.create_all(engine)
+        row = {
+            "id": 1,
+            "schema_format_version": SCHEMA_FORMAT_VERSION,
+            "mount_identity": "0" * ULID_LENGTH,
+            "trash_days": -1,
+        }
+        with pytest.raises(IntegrityError), engine.begin() as conn:
+            conn.execute(insert(tables.meta), [row])
 
     def test_duplicate_names_under_one_parent_are_refused(self, tables: VFSTables, engine: Engine) -> None:
         tables.metadata.create_all(engine)

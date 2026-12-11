@@ -28,7 +28,8 @@ import sqlite3
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeVar
 
-from sqlalchemy import Table
+from sqlalchemy import LargeBinary, Table, Text, bindparam
+from sqlalchemy import cast as sql_cast
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import DBAPIError, ProgrammingError
@@ -384,16 +385,16 @@ class DialectProfile:
     take: it declares ``supports_schemas`` on SQLite too, where a schema
     is a database the application attaches. Postgres alone declares it.
 
-    ``target_seek`` names the spelling of a lookup on the deleted side that
-    is driven by its list of target paths, one seek of the deleted side's
-    path index for each target, which reads the newest deleted row there
-    as that index's last entry for the path. ``"lateral"`` joins each
-    target to its own ordered, limited select; ``"scalar_join"`` joins each
-    target to the row a scalar subquery names by id. Which spelling keeps
-    the target list driving the read at a full chunk is a matter of plan
-    SQLAlchemy takes no position on: Postgres was measured to keep it only
-    with the lateral join, which SQLite cannot spell, and on Postgres the
-    scalar form at 32,000 targets reads the table by a sequential scan.
+    ``target_seek`` names the spelling of a target-driven ordered seek —
+    both on the deleted side (reading the newest deleted row per path) and
+    on ``vfs_versions`` (listing pages or floor-seeking by version per
+    entry). ``"lateral"`` joins each target to its own ordered, limited
+    select; ``"scalar_join"`` joins each target to the row a scalar
+    subquery names by id. Which spelling keeps the target list driving
+    the read at a full chunk is a matter of plan SQLAlchemy takes no
+    position on: Postgres was measured to keep it only with the lateral
+    join, which SQLite cannot spell, and on Postgres the scalar form at
+    32,000 targets reads the table by a sequential scan.
 
     ``bytewise_keys``: the path keys order byte by byte (``BINARY``, the pinned
     ``COLLATE "C"``), so a subtree is the range from ``root/`` to ``root0``, which
@@ -798,6 +799,18 @@ def supports_values_update(profile: DialectProfile, dialect: Dialect) -> bool:
 def upsert_constructor(profile: DialectProfile) -> Callable[[Table], SQLiteInsert | PostgresInsert]:
     """The dialect's ``ON CONFLICT`` insert — only upsert-arbitration engines get here."""
     return sqlite_insert if profile.name == "sqlite" else pg_insert
+
+
+def raw_content(column: Any, profile: DialectProfile, *, label: str | None = None) -> Any:
+    """Select *column* as raw bytes on ``content_bytes`` dialects so corrupt UTF-8 never raises on fetch."""
+    if not profile.content_bytes:
+        return column if label is None else column.label(label)
+    return sql_cast(column, LargeBinary).label(column.name if label is None else label)
+
+
+def raw_text_bind(name: str = "content") -> Any:
+    """Bind raw bytes cast to ``Text`` so a ``content_bytes`` dialect stores pre-image bytes verbatim."""
+    return sql_cast(bindparam(name, type_=LargeBinary()), Text)
 
 
 # ---------------------------------------------------------------------------

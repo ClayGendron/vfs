@@ -29,12 +29,22 @@ never cut.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeGuard, TypeVar
 
 from vfs.models import Change, EntryRow, GrepHit, GrepLine, Row, SearchHit, SearchRegion
+from vfs.paths import trash_path_of
 from vfs.pattern_matching.grep import split_lines
 from vfs.results.cut import Block, Body, checked_budget, cut_body
-from vfs.results.kinds import KIND_CONTRACTS, Severity, kind_family
+from vfs.results.kinds import (
+    KIND_CONTRACTS,
+    TARGET_KEY,
+    TRASH_PATH_KEY,
+    TRASHED_KEY,
+    ErrorKind,
+    Severity,
+    kind_family,
+)
 from vfs.results.paging import resume_key
 from vfs.results.preview import select_preview
 from vfs.results.projection import (
@@ -44,15 +54,17 @@ from vfs.results.projection import (
     resolve_projection,
     validate_projection,
 )
+from vfs.results.slice_marker import slice_marker
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from vfs.models import EdgeRow
     from vfs.results import ResultError, Rows
     from vfs.results.cut import Cut
     from vfs.results.grants import Grants
     from vfs.results.graph import Graph
+    from vfs.results.kinds import KindContract
 
 
 R = TypeVar("R", bound=Row)
@@ -166,7 +178,7 @@ def render_result(
         return _render_write(result)
 
     if not result.success and not result.rows:
-        return _render_errors(result.errors)
+        return _render_errors(result.errors, ops=result.ops)
 
     resolved = resolve_projection(proj, result.op, result.rows)
     if result.rows or result.op in _SELF_WORDED_FUNCTIONS:
@@ -178,20 +190,20 @@ def render_result(
         body,
         note=note,
         next_after=result.next_after,
-        errors=_render_errors(result.errors),
+        errors=_render_errors(result.errors, ops=result.ops),
         budget=limit,
         hint=_hint_of(result.op),
     )
 
 
-def render_errors(errors: list[ResultError]) -> str:
+def render_errors(errors: list[ResultError], *, ops: tuple[str, ...] = ()) -> str:
     """The errors section alone, as :func:`render_result` draws it after a body; empty for no errors.
 
     For a caller whose text has no rows of its own, such as a shell line's
     facts: it adds no word for an empty answer, since the caller prints
     what it printed.
     """
-    return _render_errors(errors)
+    return _render_errors(errors, ops=ops)
 
 
 def render_graph(graph: Graph, *, budget: int | None = None) -> str:
@@ -207,9 +219,9 @@ def render_graph(graph: Graph, *, budget: int | None = None) -> str:
     limit = checked_budget(budget)
     held = bool(graph.nodes or graph.edges)
     if not graph.success and not held:
-        return _render_errors(graph.errors)
+        return _render_errors(graph.errors, ops=graph.ops)
     body = _render_walk(graph) if held else _word_body(_NO_ROWS)
-    return _fitted(body, errors=_render_errors(graph.errors), budget=limit, hint=_hint_of(graph.op))
+    return _fitted(body, errors=_render_errors(graph.errors, ops=graph.ops), budget=limit, hint=_hint_of(graph.op))
 
 
 def render_grants(grants: Grants, *, budget: int | None = None) -> str:
@@ -221,8 +233,10 @@ def render_grants(grants: Grants, *, budget: int | None = None) -> str:
     """
     limit = checked_budget(budget)
     if not grants.success:
-        return _render_errors(grants.errors)
-    return _fitted(_render_grants_table(grants), errors=_render_errors(grants.errors), budget=limit, hint=None)
+        return _render_errors(grants.errors, ops=grants.ops)
+    return _fitted(
+        _render_grants_table(grants), errors=_render_errors(grants.errors, ops=grants.ops), budget=limit, hint=None
+    )
 
 
 def render_output(output: str, errors: list[ResultError], *, budget: int | None = None, hint: str | None = None) -> str:
@@ -353,12 +367,16 @@ def _fitted(
     if next_after is not None:
         widths.append(len(_MORE) + max([len(next_after), *map(len, paths)]))
     rows = sum(block.rows for block in body.blocks)
-    reservation = 1 + len(_marker(len(drawn), rows, hint)) + sum(2 + width for width in widths)
+    max_footer = max((1 + len(block.footer) for block in body.blocks if block.footer), default=0)
+    reservation = 1 + len(_marker(len(drawn), rows, hint)) + max_footer + sum(2 + width for width in widths)
     cut = cut_body(body, max(0, budget - reservation))
     if next_after is not None and cut.rows_remaining:
         key = resume_key(paths, cut.shown)
         more = "" if key is None else f"{_MORE}{key}"
-    text = _joined(_with_marker(cut, hint), note, more, errors)
+    marked = _with_marker(cut, hint)
+    if cut.footer:
+        marked = f"{marked}\n{cut.footer}"
+    text = _joined(marked, note, more, errors)
     return text if len(text) < len(whole) else whole
 
 
@@ -398,9 +416,13 @@ def _with_marker(cut: Cut, hint: str | None) -> str:
 _SEVERITY_ORDER: dict[str, int] = {Severity.warning: 1, Severity.info: 2}
 
 
-def _render_errors(errors: list[ResultError]) -> str:
+# Verbs that accept parents=True to mint missing ancestors.
+_PARENTS_OPS: frozenset[str] = frozenset({"write", "mkdir", "restore"})
+
+
+def _render_errors(errors: list[ResultError], *, ops: tuple[str, ...] = ()) -> str:
     """One line per group of equal entries, grouped errors → warnings → info."""
-    return "\n".join(_error_line(head, sources) for head, sources in _error_groups(errors))
+    return "\n".join(_error_line(head, sources, ops=ops) for head, sources in _error_groups(errors))
 
 
 def _error_groups(errors: list[ResultError]) -> list[tuple[ResultError, list[str]]]:
@@ -424,7 +446,7 @@ def _error_groups(errors: list[ResultError]) -> list[tuple[ResultError, list[str
     return [(head, list(sources)) for head, sources in groups.values()]
 
 
-def _error_line(error: ResultError, sources: list[str]) -> str:
+def _error_line(error: ResultError, sources: list[str], *, ops: tuple[str, ...] = ()) -> str:
     """``SEVERITY locus: message (target <second entry>) — hint (retry: class)`` on one line.
 
     The locus is the implicated ``path``, else ``mount <source>`` for one
@@ -449,17 +471,61 @@ def _error_line(error: ResultError, sources: list[str]) -> str:
     else:
         locus = ""
     line = f"{severity}{locus}: {error.message}"
-    target = (error.data or {}).get("vfs.target")
+    target = (error.data or {}).get(TARGET_KEY)
     if target is not None:
         line += f" (target {target})"
     family = kind_family(error.kind)
     if family is not None:
         contract = KIND_CONTRACTS[family]
-        line += f" — {contract.hint} (retry: {contract.retry_class})"
+        hint = _error_hint(error, family, contract, ops=ops)
+        line += f" — {hint} (retry: {contract.retry_class})"
     rollup = (error.data or {}).get("vfs.rollup")
     if isinstance(rollup, dict) and "count" in rollup:
         line += f" [+{rollup['count']} more rolled up]"
     return " ".join(line.splitlines())
+
+
+def _is_missing_parent(error: ResultError, family: ErrorKind, data: Mapping[str, Any]) -> bool:
+    """Whether *error* is a missing-ancestor ``not_found`` refusal rather than a direct, move, or edge miss."""
+    target = data.get(TARGET_KEY)
+    return (
+        family == ErrorKind.not_found
+        and error.severity == Severity.error
+        and error.path is not None
+        and isinstance(target, str)
+        and target.startswith(str(error.path) + "/")
+        and "dest" not in data
+        and "edge_type" not in data
+    )
+
+
+def _error_hint(error: ResultError, family: ErrorKind, contract: KindContract, *, ops: tuple[str, ...] = ()) -> str:
+    """The agent-facing hint for *error*, specializing missing-ancestor ``not_found`` refusals."""
+    data = error.data or {}
+    if _is_missing_parent(error, family, data):
+        takes_parents = not ops or any(op in _PARENTS_OPS for op in ops)
+        if data.get(TRASHED_KEY):
+            trash_path = data.get(TRASH_PATH_KEY)
+            if not isinstance(trash_path, str):
+                trash_path = _derived_trash_path(error)
+            if takes_parents:
+                return f"Restore {trash_path} first, or pass parents=True."
+            return f"Restore {trash_path} first."
+        if takes_parents:
+            return f"Create {error.path} first (mkdir {error.path}), or pass parents=True."
+    return contract.hint
+
+
+def _derived_trash_path(error: ResultError) -> str:
+    """Mount-aware fallback trash path for a trashed ancestor when ``vfs.trash_path`` is absent."""
+    assert error.path is not None
+    if error.source is not None and str(error.source) != "/":
+        try:
+            local = error.path.without_mount(error.source)
+        except ValueError:
+            return trash_path_of(str(error.path))
+        return f"{error.source}{trash_path_of(str(local))}"
+    return trash_path_of(str(error.path))
 
 
 # Functions whose body ignores per-field projection columns — a
@@ -647,7 +713,7 @@ def _markdown_table(headers: list[str], rows: list[list[str]]) -> list[str]:
     newlines in cell values are escaped/stripped so each row stays on
     one line.
     """
-    cells = [[_escape_table_cell(c) for c in row] for row in rows]
+    cells = [[escape_table_cell(c) for c in row] for row in rows]
     widths = [max(3, len(h)) for h in headers]
     for row in cells:
         for i, cell in enumerate(row):
@@ -671,12 +737,17 @@ def _markdown_table(headers: list[str], rows: list[list[str]]) -> list[str]:
     return out
 
 
-def _escape_table_cell(value: str) -> str:
-    """Keep a cell one-line and pipe-safe."""
-    return value.replace("|", r"\|").replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+_CELL_LINE_BREAKS: Final = str.maketrans(dict.fromkeys("\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029", " "))
+_PIPE_RUN: Final = re.compile(r"(\\*)\|")
 
 
-def _render_block(result: Rows[R], projection: tuple[str, ...]) -> Body:
+def escape_table_cell(value: str) -> str:
+    """Keep a Markdown table cell one-line and pipe-safe."""
+    one_line = value.replace("\r\n", " ").translate(_CELL_LINE_BREAKS)
+    return _PIPE_RUN.sub(lambda m: m.group(1) * 2 + r"\|", one_line)
+
+
+def _render_block(result: Rows[R], projection: tuple[str, ...], *, mark_slices: bool = False) -> Body:
     """First projection column is the block header; remaining columns are indented.
 
     A multi-line field value keeps its continuation lines indented under the
@@ -693,7 +764,8 @@ def _render_block(result: Rows[R], projection: tuple[str, ...]) -> Body:
             shown = is_bytes_sourced(o) if field == "data" else getattr(o, field, None) is not None
             if shown:
                 lines.append(_format_block_field(field, _row_field(o, field)))
-        blocks.append(Block("\n".join(lines), 1, ()))
+        footer = (slice_marker(o) or "") if mark_slices and isinstance(o, EntryRow) else ""
+        blocks.append(Block("\n".join(lines), 1, (), footer))
     return Body(blocks, "\n\n")
 
 
@@ -710,11 +782,15 @@ def _render_read(result: Rows[R], projection: tuple[str, ...]) -> Body:
     """Dump content verbatim. Multi-observation gets ``==> path <==`` headers, one block for each row."""
     if projection != ("content",) or not _holds(result, EntryRow):
         # More than content was asked for, or the rows hold no content to dump: the block format.
-        return _render_block(result, projection)
+        return _render_block(result, projection, mark_slices=True)
     if len(result.rows) == 1:
-        return Body([Block(_read_body(result.one()), 1, ())], "\n")
+        row = result.one()
+        return Body([Block(_read_body(row), 1, (), slice_marker(row) or "")], "\n")
     rows = sorted(result.rows, key=lambda x: x.path)
-    return Body([Block(f"==> {o.path} <==\n{_read_body(o)}", 1, ()) for o in rows], "\n\n")
+    return Body(
+        [Block(f"==> {o.path} <==\n{_read_body(o)}", 1, (), slice_marker(o) or "") for o in rows],
+        "\n\n",
+    )
 
 
 def _read_body(observation: EntryRow) -> str:
@@ -1033,7 +1109,10 @@ def _render_write(result: Rows[Change]) -> str:
 def _render_write_errors(errors: list[ResultError]) -> str:
     if not errors:
         return ""
-    lines = ["write errors:", *(f"  {_error_line(head, sources)}" for head, sources in _error_groups(errors))]
+    lines = [
+        "write errors:",
+        *(f"  {_error_line(head, sources, ops=('write',))}" for head, sources in _error_groups(errors)),
+    ]
     return "\n".join(lines)
 
 

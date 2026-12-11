@@ -15,7 +15,10 @@ from typing import Any
 
 import pytest
 
+from vfs.paths import Path
+from vfs.results import ErrorKind, ResultError
 from vfs.storage import replace as replace_module
+from vfs.storage.editing import applied_text
 from vfs.storage.replace import (
     FUZZY_WORK_BUDGET,
     REPLACERS,
@@ -498,3 +501,27 @@ def test_levenshtein_keeps_its_rows_to_the_shorter_string() -> None:
     finally:
         tracemalloc.stop()
     assert peak < 100_000
+
+
+def test_applied_text_refuses_non_content_kind() -> None:
+    res = applied_text(Path("/dir"), kind="directory", content="", edits=[EditOperation(old="a", new="b")])
+    assert isinstance(res, ResultError) and res.kind is ErrorKind.wrong_kind
+
+
+def test_replace_reports_new_present_only_when_old_is_absent_and_normalized_new_is_present() -> None:
+    hit = replace("alpha\nbeta\n", "old", "beta")
+    assert hit.success is False and hit.new_present is True
+    crlf = replace("alpha\r\nbeta\r\n", "old", "alpha\r\nbeta")
+    assert crlf.success is False and crlf.new_present is True
+    absent = replace("alpha\n", "old", "gamma")
+    assert absent.success is False and absent.new_present is False
+    empty_new = replace("alpha\n", "old", "")
+    assert empty_new.success is False and empty_new.new_present is False
+    assert replace("alpha\n", "", "alpha").new_present is False
+    assert replace("alpha\n", "alpha", "alpha").new_present is False
+    multi = replace("dup dup target", "dup", "target")
+    assert multi.success is False and multi.new_present is False
+    budgeted = replace("a\n" + "x" * 2_400 + "\nb\n", "a\n" + "x" * 2_399 + "y" + "\nb", "a")
+    assert budgeted.success is False and budgeted.error == BUDGET_REFUSAL and budgeted.new_present is False
+    fuzzy_all = replace("  hello  \n  sub  \nworld", "hello\nsub", "world", replace_all=True)
+    assert fuzzy_all.success is False and fuzzy_all.new_present is False

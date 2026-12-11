@@ -22,7 +22,7 @@ from vfs.batching import byte_chunked
 from vfs.offload import call_offloaded, offload_pool
 from vfs.paths import Path
 from vfs.rendering.seam import failure
-from vfs.results import A, ErrorKind, Maintenance, ResultError, Severity, classified, refused
+from vfs.results import A, ErrorKind, Maintenance, ResultError, RetentionReport, Severity, classified, refused
 from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, chunked
 from vfs.storage.backends.database.edges import EdgeRebuildState, collect_edge_drift, repair_edge_drift
 from vfs.storage.backends.database.embed import (
@@ -133,6 +133,9 @@ class MaintenanceContext:
     execute_leased: _Runner
     rows: _RowsRunner
     verb: Literal["rebuild", "refresh"]
+    run_retention: (
+        Callable[[asyncio.Event, str], Awaitable[tuple[RetentionReport | None, list[ResultError]]]] | None
+    ) = None
 
 
 # ---------------------------------------------------------------------------
@@ -141,11 +144,12 @@ class MaintenanceContext:
 
 
 async def rebuild(context: MaintenanceContext) -> Maintenance:
-    """The full pass over *context*: claim the lease, run the phases, fill the vectors, release.
+    """The full pass over *context*: claim the lease, run the phases, fill the vectors, run retention, release.
 
-    The answer holds what the render step did as ``rendering`` and what
-    the embed step did as ``embedding``, each ``None`` when the step
-    touched nothing or the pass did not reach it.
+    The answer holds what the render step did as ``rendering``, what the
+    embed step did as ``embedding``, and what the sliced trash retention
+    pass removed as ``retention``, each ``None`` when the step did not
+    run or touch anything.
     """
     tables = context.host.tables
     token = str(ULID())
@@ -154,7 +158,24 @@ async def rebuild(context: MaintenanceContext) -> Maintenance:
     if not claimed.success:
         return claimed
     async with _held_index_lease(context, tables, token) as lost:
-        return await _embedded(context, tables, lost, token, await _rebuild_phases(context, tables, lost, token))
+        result = await _embedded(context, tables, lost, token, await _rebuild_phases(context, tables, lost, token))
+        if not result.success or context.run_retention is None:
+            return result
+        if lost.is_set():
+            return Maintenance(
+                ops=result.ops,
+                errors=[*result.errors, *lease_lost_result().errors],
+                rendering=result.rendering,
+                embedding=result.embedding,
+            )
+        report, notes = await context.run_retention(lost, token)
+        return Maintenance(
+            ops=result.ops,
+            errors=[*result.errors, *notes],
+            rendering=result.rendering,
+            embedding=result.embedding,
+            retention=report,
+        )
 
 
 async def refresh(context: MaintenanceContext) -> Maintenance:

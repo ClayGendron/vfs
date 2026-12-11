@@ -26,6 +26,7 @@ UPWARD_IMPORT_ALLOWANCE: frozenset[tuple[str, str]] = frozenset(
 )
 
 PATH_STATEMENT_SIDES: dict[str, dict[str, tuple[str, ...]]] = {
+    "acceptance.py": {"_fetch_entry": ("live",), "_lock_entry": ("live",)},
     "authorized.py": {"_least_inside": ("live",)},
     "edges.py": {"_endpoint_rows": ("live", "live")},
     "labels.py": {"relabel_spans": ("both",)},
@@ -34,10 +35,8 @@ PATH_STATEMENT_SIDES: dict[str, dict[str, tuple[str, ...]]] = {
     "pathterms.py": {"_path_ids": ("both",)},
     "serialized.py": {"point_row": ("live",)},
     "writes.py": {
-        "append_rows": ("live",),
-        "_upsert_layer": ("live",),
+        "_lock_live_path": ("live",),
         "_occupant_query": ("live",),
-        "_update_materials": ("live",),
         "_values_update_stmt": ("live",),
         "_guarded_stmt": ("live",),
         "_bump_values_stmt": ("live",),

@@ -28,6 +28,7 @@ from vfs.models import (
     SearchHit,
     SearchRegion,
     Source,
+    VersionRow,
 )
 from vfs.mounts import EdgeLocation, Location, Mount, MountPayload
 from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung, TwoPathOperation
@@ -47,10 +48,12 @@ from vfs.results import (
     RelabelReport,
     RenderingReport,
     ResultError,
+    RetentionReport,
     RetryClass,
     Rows,
     Run,
     Severity,
+    Versions,
 )
 from vfs.session import AsyncSession
 from vfs.storage import RecordPlace, ResolvedPair, StorageBackend, ranking
@@ -121,6 +124,7 @@ __all__ = [
     "RenderingReport",
     "ResolvedPair",
     "ResultError",
+    "RetentionReport",
     "RetryClass",
     "Row",
     "Rows",
@@ -138,6 +142,8 @@ __all__ = [
     "UnauthenticatedError",
     "VFSError",
     "ValidationError",
+    "VersionRow",
+    "Versions",
     "Vid",
     "VidMint",
     "VirtualFileSystem",
