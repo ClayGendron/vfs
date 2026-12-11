@@ -1,11 +1,9 @@
-"""Answer and statement-shape regression pins for the 16 mutating verbs' shared judgements.
+"""Answer and statement-shape regression pins for the changing verbs' shared judgements.
 
-The checked-in fixture ``tests/fixtures/judgements/answers.json`` was
-recorded from ``dev`` before ``judgements.py`` was extracted. Every test
-here loads that fixture read-only and pins that the refactor leaves
-every verb's answer and statement sequence unchanged, except the single
-bounded ``SELECT`` added before ``destroy`` purges at the trash head for
-a non-system caller.
+The checked-in fixture ``tests/fixtures/judgements/answers.json`` holds
+each case's answer and statement sequence. Every test here loads that
+fixture read-only and pins that each verb still gives the recorded
+answer through the recorded statements.
 """
 
 from __future__ import annotations
@@ -263,7 +261,7 @@ async def test_each_verbs_answers_are_unchanged() -> None:
         assert answer == expected[name]["answer"], name
 
 
-async def test_each_verbs_statements_are_unchanged_but_the_heads_one_read() -> None:
+async def test_each_verbs_statements_are_unchanged() -> None:
     """Every mutating verb issues the exact recorded statement sequence."""
     expected = json.loads(FIXTURE.read_text(encoding="utf-8"))
     for name, setup, call in _cases():
@@ -272,7 +270,7 @@ async def test_each_verbs_statements_are_unchanged_but_the_heads_one_read() -> N
         assert verbs == recorded_verbs, (name, verbs, recorded_verbs)
 
 
-async def test_admits_covers_pr129_preludes(monkeypatch: Any) -> None:
+async def test_admits_covers_the_verb_preludes(monkeypatch: Any) -> None:
     """``admits`` enforces ``accept_body``, ``restore(to=...)``, and ``move``/``copy`` ``if_dest_vids`` preludes."""
     storage = InMemoryStorage()
     try:

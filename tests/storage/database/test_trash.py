@@ -1984,14 +1984,14 @@ class TestDestroyAndRestoreJudgements:
                 .values(deleted_at=pinned + timedelta(seconds=1), everyone_level=LEVEL_RANK["read"])
             )
             await session.commit()
-        # Because /new.txt is after the shared cutoff, destroy_plan skips it and the purge removes only /old.txt.
+        # Because /new.txt is after the shared cutoff, the head's retention purge skips it and removes only /old.txt.
         result = await storage.destroy(path=Path(TRASH_ROOT), authority=ANN)
         assert result.success is True, result.errors
         assert calls == [30]
         assert [str(r.path) for r in result.rows] == ["/.vfs/trash/old.txt"]
         assert await row_at(storage, "/old.txt") is None
         assert await row_at(storage, "/new.txt") is not None
-        # Once the shared cutoff moves past /new.txt, destroy_plan meets /new.txt and refuses before purging.
+        # Once the shared cutoff moves past /new.txt, the purge's rights check meets it and refuses before purging.
         calls.clear()
         pinned = datetime(2026, 6, 1, 12, 0, 5, tzinfo=UTC)
         refused = await storage.destroy(path=Path(TRASH_ROOT), authority=ANN)
