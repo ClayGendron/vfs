@@ -512,7 +512,6 @@ pub(super) async fn exec_simple_inner(
     let terminal_capture = terminal_stage
         && !saved.previous.iter().any(|(fd, _)| *fd == 1)
         && matches!(sh.fds.get(&1), Some(Fd::Terminal(Stream::Stdout)))
-        && crate::programs::captures_terminal(&name)
         && !sh.functions.contains_key(&name)
         && sh.programs.get(&name) == Some(&ProgramKind::Library);
     let outer_capture = std::mem::replace(&mut sh.exec.terminal_capture, terminal_capture);

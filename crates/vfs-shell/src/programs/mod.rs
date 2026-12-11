@@ -169,14 +169,6 @@ const PROGRAM_NAMES: [&str; PROGRAMS.len()] = {
 /// Every program name the library implements, derived directly from [`PROGRAMS`].
 pub const NAMES: &[&str] = &PROGRAM_NAMES;
 
-/// Whether the library program `name` declares eligibility to capture its terminal stdout read.
-pub fn captures_terminal(name: &str) -> bool {
-    PROGRAMS
-        .iter()
-        .find(|def| def.name == name)
-        .is_some_and(|def| def.terminal_capture)
-}
-
 /// Parse options once for standard programs: `--help` / `--version` and misuses exit immediately.
 async fn parse_standard(
     prog: &mut Prog<'_>,
@@ -201,9 +193,11 @@ pub async fn run(
         return Ok(None);
     };
     let args: Vec<String> = words.into_iter().skip(1).collect();
+    let terminal_capture = sh.exec.terminal_capture && def.terminal_capture;
     let mut prog = Prog {
         sh,
         name: name.to_owned(),
+        terminal_capture,
     };
     let status = match def.entry {
         ProgramEntry::Raw(runner) => runner(&mut prog, &args).await?,
@@ -263,12 +257,13 @@ pub struct Stat {
 pub struct Prog<'s> {
     sh: &'s mut Shell,
     pub name: String,
+    terminal_capture: bool,
 }
 
 impl Prog<'_> {
     /// Whether this program runs as the eligible terminal capture stage of the line.
     pub fn is_terminal_capture(&self) -> bool {
-        self.sh.exec.terminal_capture
+        self.terminal_capture
     }
 
     /// Read one plain file with `Request::Read.terminal = true`, copy it to terminal stdout,
