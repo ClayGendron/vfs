@@ -1400,7 +1400,7 @@ async def test_a_claimed_group_and_a_delegated_actor_disclose_no_hidden_rows(tmp
     await storage.close()
 
 
-async def test_open_postures_scan_only_everyone_rows(tmp_path: pathlib.Path) -> None:
+async def test_open_postures_scan_only_everyone_rows(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
     storage = DatabaseStorage(url=_url(tmp_path), posture="read")
     assert (await storage.first_touch()).success is True
     assert (
@@ -1437,4 +1437,11 @@ async def test_open_postures_scan_only_everyone_rows(tmp_path: pathlib.Path) -> 
     assert len(selects) == 1
     assert "vfs_content" not in selects[0] and "vfs_blobs" not in selects[0]
     assert not any(s.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")) for s in statements)
+
+    async def broken_ready() -> ResultError:
+        return ResultError(kind=ErrorKind.backend_unavailable, message="provisioning failed")
+
+    monkeypatch.setattr(storage._host, "ensure_ready", broken_ready)
+    with pytest.raises(RuntimeError, match="provisioning failed"):
+        await storage.open_postures()
     await storage.close()

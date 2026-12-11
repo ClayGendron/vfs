@@ -162,11 +162,6 @@ async def read_bounded_row(
         return refused(
             "read", classified(ErrorKind.invalid, target, detail="byte_budget must be a non-negative integer")
         )
-    if profile.body_slice is None:
-        return refused(
-            "read",
-            classified(ErrorKind.unsupported, target, detail="bounded resource read is unsupported on this dialect"),
-        )
     found = await mappings_by_path(
         session,
         tables,

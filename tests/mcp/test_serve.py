@@ -980,12 +980,18 @@ async def test_live_http_and_stdio_serve_and_dns_rebinding(monkeypatch: pytest.M
 async def test_serve_edge_helpers_and_missing_extra(monkeypatch: pytest.MonkeyPatch) -> None:
     serve_mod = sys.modules["vfs.mcp.serve"]
 
-    # Non-ASCII Authorization header -> _parse_bearer returns None.
+    # Non-ASCII and ASCII control characters in Authorization header -> _parse_bearer returns None.
     assert serve_mod._parse_bearer(b"Bearer \xff\xfe") is None
+    assert serve_mod._parse_bearer(b"Bearer \x00tok") is None
+    assert serve_mod._parse_bearer(b"Bearer tok\x7f") is None
 
-    # _admits_cli("verbs") is False; _security_settings_for non-loopback is None.
+    # _admits_cli("verbs") is False; _security_settings_for is case-insensitive and includes portless loopback.
     assert serve_mod._admits_cli("verbs") is False
     assert serve_mod._security_settings_for("0.0.0.0") is None
+    loopback_sec = serve_mod._security_settings_for("LOCALHOST")
+    assert loopback_sec is not None and loopback_sec.enable_dns_rebinding_protection is True
+    assert "localhost" in loopback_sec.allowed_hosts and "127.0.0.1" in loopback_sec.allowed_hosts
+    assert "[::1]" in loopback_sec.allowed_hosts and "http://localhost" in loopback_sec.allowed_origins
 
     # _request_auth_for ContextVar fallback and missing authority error.
     class _FakeCtx:
@@ -1002,14 +1008,24 @@ async def test_serve_edge_helpers_and_missing_extra(monkeypatch: pytest.MonkeyPa
     finally:
         serve_mod._REQUEST_AUTH.reset(tok_ctx)
 
-    # _HTTPAuthMiddleware passes non-HTTP ASGI scopes directly to inner app, and supports client_id without mapper.
+    # _HTTPAuthMiddleware passes non-HTTP ASGI scopes directly to inner app, supports client_id without mapper,
+    # ignores client_id on kind="service" tokens, and does not 307-redirect trailing slashes.
     fs = await _read_fs()
     try:
         assert (await fs.write(path="/open.md", content="ok", authority=SYSTEM)).success
         assert (await fs.grant("/", "alice", "read", authority=SYSTEM)).success
+        assert (await fs.grant("/", "svc-worker", "read", authority=SYSTEM)).success
 
-        async def handle_cid(_tok: str) -> dict[str, object]:
+        async def handle_cid(tok: str) -> dict[str, object]:
+            if tok == "svc-tok":
+                return {"sub": "svc-worker", "kind": "service", "client_id": "system"}
             return {"sub": "alice", "client_id": "raw-client-service"}
+
+        mapper_calls: list[str] = []
+
+        def fail_if_called(cid: str) -> str:
+            mapper_calls.append(cid)
+            raise RuntimeError("must not be invoked for kind=service")
 
         app = _build_http_app(
             fs,
@@ -1032,18 +1048,49 @@ async def test_serve_edge_helpers_and_missing_extra(monkeypatch: pytest.MonkeyPa
         assert seen_scopes == ["lifespan"]
         app._app = orig_inner
 
-        # Live request on /mcp with client_id (no actor_for_client) and list_resource_templates on /mcp.
+        # Live request on /mcp with client_id (no actor_for_client), list_resource_templates, and trailing-slash 404.
         async with (
             app.inner.router.lifespan_context(app.inner),
             _http_client(app, headers={"Authorization": "Bearer any-tok"}) as hc,
+        ):
+            slash_cli = await hc.post("http://127.0.0.1:8000/mcp/", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+            slash_verbs = await hc.post(
+                "http://127.0.0.1:8000/mcp/verbs/", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}
+            )
+            assert slash_cli.status_code == 404 and slash_verbs.status_code == 404
+
+            async with (
+                streamable_http_client("http://127.0.0.1:8000/mcp", http_client=hc) as (read_s, write_s),
+                ClientSession(read_s, write_s) as sess,
+            ):
+                await sess.initialize()
+                assert len((await sess.list_resource_templates()).resource_templates) == 1
+                out = await sess.call_tool("cli", {"line": "whoami"})
+                assert out.is_error is False and out.structured_content is not None
+                assert out.structured_content["stdout"] == "raw-client-service\n"
+
+        # Direct kind="service" token with client_id="system" never calls actor_for_client and succeeds as self-actor.
+        svc_app = _build_http_app(
+            fs,
+            selection="cli",
+            token_verifier=_CallbackVerifier(handle_cid),
+            host="127.0.0.1",
+            allow_anonymous=False,
+            actor_for_client=fail_if_called,
+            budgets=DEFAULT_BUDGETS,
+            tracker=_MutationTracker(),
+        )
+        async with (
+            svc_app.inner.router.lifespan_context(svc_app.inner),
+            _http_client(svc_app, headers={"Authorization": "Bearer svc-tok"}) as hc,
             streamable_http_client("http://127.0.0.1:8000/mcp", http_client=hc) as (read_s, write_s),
             ClientSession(read_s, write_s) as sess,
         ):
             await sess.initialize()
-            assert len((await sess.list_resource_templates()).resource_templates) == 1
-            out = await sess.call_tool("cli", {"line": "whoami"})
-            assert out.is_error is False and out.structured_content is not None
-            assert out.structured_content["stdout"] == "raw-client-service\n"
+            out_svc = await sess.call_tool("cli", {"line": "whoami"})
+            assert out_svc.is_error is False and out_svc.structured_content is not None
+            assert out_svc.structured_content["stdout"] == "svc-worker\n"
+        assert mapper_calls == []
 
         # _MutationTracker.drain waits for a still-pending background task.
         gate = asyncio.Event()

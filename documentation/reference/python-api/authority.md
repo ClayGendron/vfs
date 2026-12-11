@@ -12,7 +12,7 @@ from vfs import Authority, Principal
 
 ## From a Verified Token
 
-A serving front checks a bearer token with a verifier, then passes the verifier's claims, and nothing else, to `authority_from_token`. The authority it returns names the token's `sub` as its one subject, the outer `act` object as its actor when there is one, and `edge` as its provenance. A claim that names no lawful principal gives one `vfs.invalid` refusal; a failed proof is the verifier's one `vfs.unauthenticated` refusal, and the door is never called.
+A serving front checks a bearer token with a verifier, then passes the verifier's claims, and nothing else, to `authority_from_token`. The authority it returns names the token's `sub` as its one subject, the outer `act` object as its actor when there is one (or an optional `default_actor` service principal supplied by the serving front when a user token has no `act` claim), and `edge` as its provenance. A claim that names no lawful principal gives one `vfs.invalid` refusal; a failed proof is the verifier's one `vfs.unauthenticated` refusal, and the door is never called.
 
 ```python
 from vfs import authority_from_token

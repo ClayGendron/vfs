@@ -1727,8 +1727,21 @@ async def test_bounded_body_fetch_checks_size_and_rights_again(tmp_path: Any, mo
         as_dir = await storage.read_bounded(path=Path("/dir"), byte_budget=100, authority=alice)
         assert not as_dir.success and as_dir.errors[0].kind == ErrorKind.wrong_kind
 
+        trash_root = await storage.read_bounded(path=Path("/.vfs/trash"), byte_budget=100, authority=alice)
+        assert not trash_root.success and trash_root.errors[0].kind == ErrorKind.wrong_kind
+
         bad_budget = await storage.read_bounded(path=Path("/dir/utf8.txt"), byte_budget=-1, authority=alice)
         assert not bad_budget.success and bad_budget.errors[0].kind == ErrorKind.invalid
+
+        # Corrupt negative size_bytes returns unavailable before body SQL.
+        async with storage._host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            await conn.execute(
+                update(tables.entry).where(tables.entry.c.path == "/dir/corrupt_size.txt").values(size_bytes=-1)
+            )
+            await session.commit()
+        neg_meta = await storage.read_bounded(path=Path("/dir/corrupt_size.txt"), byte_budget=100, authority=alice)
+        assert not neg_meta.success and neg_meta.errors[0].kind == ErrorKind.unavailable
 
         # Revoked caller gets not_found; missing path gets not_found.
         assert (await storage.revoke(path=Path("/dir"), principal="alice", authority=system)).success

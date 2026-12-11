@@ -86,6 +86,9 @@ async def read_resource(
     byte_budget: int = RESOURCE_READ_BYTE_BUDGET,
 ) -> mcp_types.ReadResourceResult:
     """Read one ``vfs:///`` resource under *authority* within *byte_budget* raw bytes."""
+    if type(byte_budget) is not int or byte_budget < 0:
+        msg = "byte_budget must be a non-negative integer"
+        raise ValueError(msg)
     try:
         path = path_from_vfs_uri(uri)
     except (ValueError, TypeError) as exc:
@@ -94,7 +97,10 @@ async def read_resource(
     mounts = {str(mount.path): mount for mount in fs.mounts()}
     if not mounts:
         raise _unavailable()
-    location = await fs.locate(str(path))
+    try:
+        location = await fs.locate(str(path))
+    except ValueError as exc:
+        raise _unavailable() from exc
     mount = mounts.get(location.mount)
     if mount is None:
         raise _unavailable()

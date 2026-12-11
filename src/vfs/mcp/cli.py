@@ -84,6 +84,12 @@ def _has_surrogate(text: str) -> bool:
     return False
 
 
+def _safe_key(key: object) -> str:
+    """Return a bounded UTF-8-safe display name for an unknown argument key."""
+    cleaned = str(key).encode("utf-8", "replace").decode("utf-8")
+    return cleaned if len(cleaned) <= 64 else f"{cleaned[:61]}..."
+
+
 def validate_cli_arguments(arguments: object) -> tuple[str, str, int | None] | Run:
     """Strictly validate MCP ``cli`` *arguments* without coercion or directory probes.
 
@@ -94,7 +100,7 @@ def validate_cli_arguments(arguments: object) -> tuple[str, str, int | None] | R
     if not isinstance(arguments, dict):
         return refused_line(classified(ErrorKind.invalid, detail="cli arguments must be a JSON object"))
     args = cast("dict[object, object]", arguments)
-    extra = sorted(str(key) for key in args if not isinstance(key, str) or key not in _ALLOWED_KEYS)
+    extra = sorted(_safe_key(key) for key in args if not isinstance(key, str) or key not in _ALLOWED_KEYS)
     if extra:
         shown = ", ".join(extra[:5])
         return refused_line(classified(ErrorKind.invalid, detail=f"unknown cli argument(s): {shown}"))

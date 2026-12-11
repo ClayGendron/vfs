@@ -397,8 +397,42 @@ async def test_resources_defensive_branches_and_missing_extra(monkeypatch: pytes
             with pytest.raises(MCPError) as exc_info:
                 await read_resource(fs, "vfs:///x.txt", authority=ALICE)
             assert exc_info.value.code == -32603
+        # Invalid byte_budget raises ValueError up front.
+        for bad_budget in (-1, True):
+            with pytest.raises(ValueError, match="byte_budget"):
+                await read_resource(fs, "vfs:///x.txt", authority=ALICE, byte_budget=bad_budget)
+
+        # Narrow close race where fs.locate raises ValueError after fs.mounts() -> -32603.
+        async def closed_locate(_p: str) -> Any:
+            raise ValueError("closed")
+
+        monkeypatch.setattr(fs, "locate", closed_locate)
+        with pytest.raises(MCPError) as exc_info:
+            await read_resource(fs, "vfs:///x.txt", authority=ALICE)
+        assert (exc_info.value.code, exc_info.value.message) == (-32603, "resource unavailable")
+        monkeypatch.undo()
+
+        # Direct _read_bounded on a read-less mount -> unsupported.
+        await fs.add_mount(_ReadlessStorage(), "/noread", authority=SYSTEM)
+        readless_res = await fs._read_bounded(Path("/noread/a.txt"), byte_budget=10, authority=ALICE)
+        assert not readless_res.success and readless_res.errors[0].kind == ErrorKind.unsupported
+
+        # Direct _read_bounded where storage closes router and returns failure -> backend_unavailable refusal.
+        root_storage = fs._mounts[Path("/")].storage
+
+        async def close_and_fail(**_kw: Any) -> Rows[EntryRow]:
+            await fs.close()
+            return refused("read", classified(ErrorKind.not_found, Path("/x.txt")))
+
+        monkeypatch.setattr(root_storage, "read_bounded", close_and_fail)
+        closed_mid = await fs._read_bounded(Path("/x.txt"), byte_budget=10, authority=ALICE)
+        assert not closed_mid.success and closed_mid.errors[0].kind == ErrorKind.backend_unavailable
     finally:
         await fs.close()
+
+    # Direct _read_bounded on an already-closed router -> backend_unavailable refusal.
+    closed_before = await fs._read_bounded(Path("/x.txt"), byte_budget=10, authority=ALICE)
+    assert not closed_before.success and closed_before.errors[0].kind == ErrorKind.backend_unavailable
 
     monkeypatch.setitem(sys.modules, "mcp_types", None)
     monkeypatch.delitem(sys.modules, "vfs.mcp.resources", raising=False)

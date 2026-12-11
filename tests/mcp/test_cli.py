@@ -217,6 +217,24 @@ async def test_cli_cancellation_propagates() -> None:
         await fs.close()
 
 
+async def test_cli_unknown_surrogate_and_huge_keys_project_cleanly() -> None:
+    fs = AsyncVirtualFileSystem()
+    try:
+        surrogate_reply = await call_cli(fs, {"line": "echo hi", "\ud800": "x"}, authority=ALICE, revision="2025-11-25")
+        assert surrogate_reply.is_error is True
+        assert surrogate_reply.structured_content is not None
+        assert surrogate_reply.structured_content["errors"][0]["kind"] == "vfs.invalid"
+        assert "\ud800" not in surrogate_reply.structured_content["errors"][0]["message"]
+
+        huge_reply = await call_cli(fs, {"line": "echo hi", "k" * 10_000: "x"}, authority=ALICE, revision="2025-11-25")
+        assert huge_reply.is_error is True
+        assert huge_reply.structured_content is not None
+        msg = huge_reply.structured_content["errors"][0]["message"]
+        assert len(msg) < 200 and "..." in msg
+    finally:
+        await fs.close()
+
+
 def test_cli_names_its_extra_when_mcp_types_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "mcp_types", None)
     monkeypatch.delitem(sys.modules, "vfs.mcp.cli", raising=False)

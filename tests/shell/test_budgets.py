@@ -427,17 +427,21 @@ async def test_deadline_ms_host_budget_and_lowering(monkeypatch: pytest.MonkeyPa
     refused_as_invalid(zero_call, "deadline_ms")
     assert sent == []
 
+    captured_seconds: list[float] = []
     captured_deadlines: list[Any] = []
-    orig_run_line = host_module.run_line
+    orig_after = host_module.Deadline.after
 
-    async def spy_run_line(*args: Any, **kwargs: Any) -> Run:
+    def spy_after(cls: Any, seconds: float) -> Any:
+        captured_seconds.append(seconds)
+        return orig_after(seconds)
+
+    async def stub_run_line(*_args: Any, **kwargs: Any) -> Run:
         captured_deadlines.append(kwargs.get("deadline"))
-        return await orig_run_line(*args, **kwargs)
+        return host_module.Run(ops=("cli",), stdout="ok\n", stderr="", exit_code=0)
 
-    monkeypatch.setattr(host_module, "run_line", spy_run_line)
+    monkeypatch.setattr(host_module.Deadline, "after", classmethod(spy_after))
+    monkeypatch.setattr(host_module, "run_line", stub_run_line)
     ok = await fs.cli("echo ok", limits={"deadline_ms": 4_000}, authority=ADA)
     assert ok.success and ok.stdout == "ok\n"
-    assert len(captured_deadlines) == 1
-    assert captured_deadlines[0] is not None
-    remaining = captured_deadlines[0].remaining()
-    assert remaining is not None and 0 < remaining <= 4.0
+    assert captured_seconds == [4.0]
+    assert len(captured_deadlines) == 1 and captured_deadlines[0] is not None

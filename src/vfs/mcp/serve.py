@@ -338,7 +338,7 @@ def _parse_bearer(raw_header: bytes) -> str | None:
     if len(parts) != 2 or parts[0].lower() != "bearer":
         return None
     token = parts[1]
-    if not token or any(ch.isspace() for ch in token):
+    if not token or not all(0x21 <= ord(ch) <= 0x7E for ch in token):
         return None
     return token
 
@@ -406,7 +406,12 @@ class _HTTPAuthMiddleware:
             return None
 
         fallback_actor: Principal = MCP_DEFAULT_ACTOR
-        if "act" not in verified and "client_id" in verified and verified["client_id"] is not None:
+        if (
+            "act" not in verified
+            and verified.get("kind", "user") == "user"
+            and "client_id" in verified
+            and verified["client_id"] is not None
+        ):
             raw_cid = _principal_id(verified["client_id"])
             if raw_cid is None:
                 await _send_json_error(send, 400, _invalid_identity_payload())
@@ -670,11 +675,18 @@ class _SessionManagerASGI:
 
 
 def _security_settings_for(host: str) -> TransportSecuritySettings | None:
-    if host in _LOOPBACK_HOSTS:
+    if host.lower() in _LOOPBACK_HOSTS:
         return TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
-            allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
-            allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"],
+            allowed_hosts=["127.0.0.1", "127.0.0.1:*", "localhost", "localhost:*", "[::1]", "[::1]:*"],
+            allowed_origins=[
+                "http://127.0.0.1",
+                "http://127.0.0.1:*",
+                "http://localhost",
+                "http://localhost:*",
+                "http://[::1]",
+                "http://[::1]:*",
+            ],
         )
     return None
 
@@ -717,6 +729,7 @@ def _build_http_app(
         ],
         lifespan=lifespan,
     )
+    inner.router.redirect_slashes = False
     return _HTTPAuthMiddleware(
         inner,
         token_verifier=token_verifier,
