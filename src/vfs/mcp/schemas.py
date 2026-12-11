@@ -10,7 +10,7 @@ combinators, and zero withheld identity/provenance fields (:data:`WITHHELD`).
 filesystem's declared capabilities (and optional host allowlist) in lexical
 order, gating ``outputSchema`` (derived from :data:`~vfs.results.ANSWERS` and
 :data:`~vfs.results.projection.ROW_TYPES`, enforcing byte-free rows on the
-wire) to :data:`~vfs.mcp.adapter.STRUCTURED_REVISIONS` and
+wire) to :data:`~vfs.mcp.reply.STRUCTURED_REVISIONS` and
 ``annotations`` to :data:`ANNOTATED_REVISIONS`. :func:`call_args` strictly
 validates JSON wire arguments without silent coercions (rejecting ``bool`` for
 ``int``, URL-safe or unpadded base64, withheld fields, and unknown nested
@@ -36,7 +36,7 @@ except ImportError as exc:
     msg = "vfs.mcp.schemas needs the 'mcp-types' package: install vfs-py[mcp]"
     raise ImportError(msg) from exc
 
-from vfs.mcp.adapter import STRUCTURED_REVISIONS, Revision, revision_of
+from vfs.mcp.reply import STRUCTURED_REVISIONS, Revision, revision_of
 from vfs.mcp.strict_base64 import decode_strict_base64
 from vfs.models import Edge, Entry
 from vfs.ops import AGENT_OPS, DESTRUCTIVE_OPS, EXEC_OPS, READ_OPS, ByteRange, Op, TwoPathOperation

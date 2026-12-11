@@ -26,11 +26,11 @@ import pytest
 from mcp_types import methods
 from packaging.requirements import Requirement
 
-import vfs.mcp.adapter
 import vfs.mcp.line_tool
+import vfs.mcp.reply
 import vfs.mcp.schemas
 from vfs.base import AsyncVirtualFileSystem
-from vfs.mcp.adapter import (
+from vfs.mcp.reply import (
     DEFAULT_BUDGETS,
     MEDIA_BLOCK_BUDGET,
     MEDIA_BLOCK_BYTE_BUDGET,
@@ -539,7 +539,7 @@ def test_a_revision_is_one_of_the_placed_revisions() -> None:
 def test_every_function_that_takes_a_revision_takes_a_revision_type() -> None:
     """Breaks if a public function goes back to a bare string revision."""
     takers = (
-        vfs.mcp.adapter.to_call_tool_result,
+        vfs.mcp.reply.to_call_tool_result,
         vfs.mcp.schemas.output_schema,
         vfs.mcp.schemas.tool_annotations,
         vfs.mcp.schemas.tool_descriptor,
@@ -686,7 +686,7 @@ def test_the_structured_answer_serializes_only_the_shown_streams(monkeypatch: py
     fitted: list[int] = []
     rendered: list[int] = []
     to_payload = Run.to_payload
-    fit_run = vfs.mcp.adapter.fit_run
+    fit_run = vfs.mcp.reply.fit_run
     to_str = Run.to_str
 
     def counted(calls: list[int], real: Callable[..., Any]) -> Callable[..., Any]:
@@ -697,7 +697,7 @@ def test_the_structured_answer_serializes_only_the_shown_streams(monkeypatch: py
         return spy
 
     monkeypatch.setattr(Run, "to_payload", counted(serialized, to_payload))
-    monkeypatch.setattr(vfs.mcp.adapter, "fit_run", counted(fitted, fit_run))
+    monkeypatch.setattr(vfs.mcp.reply, "fit_run", counted(fitted, fit_run))
     monkeypatch.setattr(Run, "to_str", counted(rendered, to_str))
     to_call_tool_result(answer, revision=MODERN)
     assert len(serialized) == 1
@@ -706,16 +706,16 @@ def test_the_structured_answer_serializes_only_the_shown_streams(monkeypatch: py
     assert rendered == []
 
 
-def test_the_adapter_names_its_extra_when_mcp_types_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The module's source runs as a copy no other test can import, so ``vfs.mcp.adapter`` itself stays whole."""
+def test_the_reply_module_names_its_extra_when_mcp_types_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The module's source runs as a copy no other test can import, so ``vfs.mcp.reply`` itself stays whole."""
     monkeypatch.setitem(sys.modules, "mcp_types", None)
-    spec = importlib.util.spec_from_file_location("vfs_mcp_adapter_without_extra", vfs.mcp.adapter.__file__)
+    spec = importlib.util.spec_from_file_location("vfs_mcp_reply_without_extra", vfs.mcp.reply.__file__)
     assert spec is not None and spec.loader is not None
     with pytest.raises(ImportError, match=r"install vfs-py\[mcp\]$") as raised:
         spec.loader.exec_module(importlib.util.module_from_spec(spec))
     assert isinstance(raised.value.__cause__, ModuleNotFoundError)
-    assert "vfs_mcp_adapter_without_extra" not in sys.modules
-    assert sys.modules["vfs.mcp.adapter"] is vfs.mcp.adapter
+    assert "vfs_mcp_reply_without_extra" not in sys.modules
+    assert sys.modules["vfs.mcp.reply"] is vfs.mcp.reply
 
 
 # ---------------------------------------------------------------------------
@@ -1704,7 +1704,7 @@ def test_first_fit_media_budgets_skip_over_budget_blocks_without_encoding(monkey
         encode_calls += 1
         return real_b64(buf)
 
-    monkeypatch.setattr(vfs.mcp.adapter.base64, "b64encode", spy_b64)
+    monkeypatch.setattr(vfs.mcp.reply.base64, "b64encode", spy_b64)
     reply = to_call_tool_result(Rows[EntryRow](ops=("read",), rows=rows), revision=MODERN)
     assert encode_calls == 5
     imgs = [b for b in reply.content[1:] if isinstance(b, mcp_types.ImageContent)]
@@ -1724,7 +1724,7 @@ def test_ten_thousand_image_listing_caps_inline_blocks_to_media_budget(monkeypat
         encode_calls += 1
         return real_b64(buf)
 
-    monkeypatch.setattr(vfs.mcp.adapter.base64, "b64encode", spy_b64)
+    monkeypatch.setattr(vfs.mcp.reply.base64, "b64encode", spy_b64)
     big_rows = [_bin_row(f"/b/{i:05d}.png", data=b"x", size_bytes=1, version=1) for i in range(10_000)]
     reply = to_call_tool_result(Rows[EntryRow](ops=("ls",), rows=big_rows), revision=MODERN)
     assert encode_calls == 8

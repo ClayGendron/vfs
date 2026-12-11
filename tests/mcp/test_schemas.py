@@ -18,7 +18,7 @@ from pydantic import create_model
 import vfs.mcp.schemas as schemas_mod
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
-from vfs.mcp.adapter import (
+from vfs.mcp.reply import (
     STRUCTURED_REVISIONS,
     TEXT_ONLY_REVISIONS,
     Revision,

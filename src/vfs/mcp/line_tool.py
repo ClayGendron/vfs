@@ -9,7 +9,7 @@ without coercion against :data:`CLI_INPUT_SCHEMA` (rejecting unknown keys,
 ``None``, ``bool``/``float`` timeouts, non-positive timeouts, and lone Unicode
 surrogates) before any router dispatch; invalid inputs return a bounded
 ``vfs.invalid`` refusal (exit status 2) projected through
-:func:`~vfs.mcp.adapter.to_call_tool_result`.
+:func:`~vfs.mcp.reply.to_call_tool_result`.
 
 ``timeout_ms`` may only tighten the single shared deadline governing turn
 admission, WebAssembly execution, and verb waits, clipped as unbounded Python
@@ -31,7 +31,7 @@ except ImportError as exc:
     raise ImportError(msg) from exc
 
 from vfs.deadline import WALL_TIME_BUDGET
-from vfs.mcp.adapter import DEFAULT_BUDGETS, Revision, WireBudgets, to_call_tool_result
+from vfs.mcp.reply import DEFAULT_BUDGETS, Revision, WireBudgets, to_call_tool_result
 from vfs.mcp.schemas import output_schema
 from vfs.paths import resolve_path
 from vfs.result_errors import ErrorKind, classified

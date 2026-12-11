@@ -2,13 +2,13 @@
 
 Nothing in the package calls this module and no package exports it. It pins,
 round trip by round trip, the wire format that
-:func:`~vfs.mcp.adapter.to_call_tool_result` emits, until a client of a
+:func:`~vfs.mcp.reply.to_call_tool_result` emits, until a client of a
 mounted MCP server consumes it.
 
 :func:`from_call_tool_result` reads an MCP ``tools/call`` reply (either a
 ``CallToolResult`` or raw JSON mapping) back into a typed
 :class:`~vfs.results.Outcome` under the same
-:class:`~vfs.mcp.adapter.WireBudgets`, never mutating its input, opening
+:class:`~vfs.mcp.reply.WireBudgets`, never mutating its input, opening
 storage, or fetching URIs. Native VFS replies reconstruct their answer class
 (with ``_meta`` media reattachment and bounded legacy embedded bytes); foreign
 MCP replies project into ``Rows[EntryRow]`` at ``at/<i>`` (or
@@ -30,7 +30,7 @@ except ImportError as exc:
     msg = "vfs.mcp.testing needs the 'mcp-types' package: install vfs-py[mcp]"
     raise ImportError(msg) from exc
 
-from vfs.mcp.adapter import (
+from vfs.mcp.reply import (
     _META_PATH,
     _META_ROW,
     _META_VERSION,

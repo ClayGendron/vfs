@@ -59,7 +59,7 @@ import pydantic_core
 try:
     import mcp_types
 except ImportError as exc:
-    msg = "vfs.mcp.adapter needs the 'mcp-types' package: install vfs-py[mcp]"
+    msg = "vfs.mcp.reply needs the 'mcp-types' package: install vfs-py[mcp]"
     raise ImportError(msg) from exc
 
 from vfs.models import Change, EntryRow, Node, Row

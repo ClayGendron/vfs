@@ -15,7 +15,6 @@ import pytest
 from vfs import AsyncVirtualFileSystem
 from vfs.authority import Authority, Principal
 from vfs.deadline import Deadline
-from vfs.mcp.adapter import STRUCTURED_REVISIONS, TEXT_ONLY_REVISIONS, Revision
 from vfs.mcp.line_tool import (
     CLI_DESCRIPTION,
     CLI_INPUT_SCHEMA,
@@ -26,6 +25,7 @@ from vfs.mcp.line_tool import (
     tighten_deadline_ms,
     validate_cli_arguments,
 )
+from vfs.mcp.reply import STRUCTURED_REVISIONS, TEXT_ONLY_REVISIONS, Revision
 from vfs.results import ErrorKind, Run
 from vfs.shell import host as host_module
 

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from vfs.mcp.adapter import to_call_tool_result
+from vfs.mcp.reply import to_call_tool_result
 from vfs.mcp.testing import from_call_tool_result
 from vfs.results import ErrorKind, Rows
 
