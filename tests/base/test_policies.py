@@ -1317,3 +1317,56 @@ async def test_replay_lookup_transport_error_and_fallback_storage() -> None:
     fs_custom = AsyncVirtualFileSystem(storage=CustomKeyedNoLookup(), policies=[allow_mutations])
     ok = await fs_custom.write(path="/a.txt", content="x", request_key="k-cust", authority=ALICE)
     assert ok.success is True
+
+
+async def test_routed_keyed_grant_replay_and_reverse_order_partial_commit(tmp_path: FsPath) -> None:
+    # 1. Routed keyed grant resend hits before policy without calling Grants.merge.
+    policy_calls = 0
+
+    @policy
+    async def deny_mutations(step: Mutation) -> Decision:
+        nonlocal policy_calls
+        policy_calls += 1
+        return Decision.deny("denied")
+
+    fs_grant = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    try:
+        assert (await fs_grant.mkdir("/g", authority=SYSTEM)).success
+        first = await fs_grant.grant("/g", "bob", "read", request_key="k-g1", authority=ALICE)
+        assert first.success is True
+        fs_grant.add_policy(deny_mutations)
+        replayed = await fs_grant.grant("/g", "bob", "read", request_key="k-g1", authority=ALICE)
+        assert replayed.success is True
+        assert replayed.grants == first.grants
+        assert [e.kind for e in replayed.errors] == [ErrorKind.replayed]
+        changed = await fs_grant.grant("/g", "bob", "read_write", request_key="k-g1", authority=ALICE)
+        assert changed.success is False
+        assert [e.kind for e in changed.errors] == [ErrorKind.invalid]
+        assert policy_calls == 0
+    finally:
+        await fs_grant.close()
+
+    # 2. Reverse-order partial commit: slot 0 (/a) misses + fails admits while slot 1 (/b) hits replay.
+    dir_a, dir_b = tmp_path / "rev_a", tmp_path / "rev_b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    sa, sb = DatabaseStorage(url=_url(dir_a)), DatabaseStorage(url=_url(dir_b))
+    fs_rev = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    try:
+        await fs_rev.add_mount(sa, "/a", authority=SYSTEM)
+        await fs_rev.add_mount(sb, "/b", authority=SYSTEM)
+        assert (await fs_rev.set_posture("/a", "read", authority=SYSTEM)).success
+        entries = [Entry(path=Path("/a/1.txt"), content="one"), Entry(path=Path("/b/1.txt"), content="two")]
+        first_batch = await fs_rev.write(entries=entries, request_key="k-rev", authority=ALICE)
+        assert first_batch.success is False
+        assert [r.path for r in first_batch.rows] == [Path("/b/1.txt")]
+
+        fs_rev.add_policy(deny_mutations)
+        # Slot 0 (/a) fails admits, slot 1 (/b) hits replay -> plan order [permission_denied, replayed].
+        second_batch = await fs_rev.write(entries=entries, request_key="k-rev", authority=ALICE)
+        assert second_batch.success is False
+        assert [r.path for r in second_batch.rows] == [Path("/b/1.txt")]
+        assert [e.kind for e in second_batch.errors] == [ErrorKind.permission_denied, ErrorKind.replayed]
+        assert policy_calls == 0
+    finally:
+        await fs_rev.close()

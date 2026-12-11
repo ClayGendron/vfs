@@ -2355,7 +2355,7 @@ class AsyncVirtualFileSystem(Kernel):
         request_key = call.get("request_key")
         settled: list[tuple[int, A]] = []
         remaining: list[tuple[int, _PlanSlot]] = list(enumerate(plan))
-        if isinstance(request_key, str):
+        if plan and isinstance(request_key, str):
             # Sentinel Outcome lets gather_settled preserve slot order on misses (None).
             sentinel = Outcome(ops=(op,))
 

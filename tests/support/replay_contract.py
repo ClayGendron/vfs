@@ -496,6 +496,29 @@ class ReplayContract:
         )
         assert counted(statements) == []
         statements = recorded(storage)
+        assert (
+            await storage.lookup_replay(
+                "write",
+                request_key="k-prelude-append",
+                authority=ALICE,
+                entries=[_file("/team/a.txt", "a\n"), _file("/team/b.txt", "b\n")],
+                append=True,
+            )
+            is None
+        )
+        assert (
+            await storage.lookup_replay(
+                "write",
+                request_key="k-prelude-absent",
+                authority=ALICE,
+                entries=[_file("/team/a.txt", "a\n")],
+                if_vids={Path("/team/a.txt"): "absent"},
+                append=True,
+            )
+            is None
+        )
+        assert counted(statements) == []
+        statements = recorded(storage)
         anon_refused = await storage.lookup_replay(
             "write", request_key="k-anon", authority=Authority.anonymous(), entries=[_file("/team/w.txt", "hi\n")]
         )
