@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import importlib.util
+import inspect
 import json
 import logging
 import sys
-from dataclasses import dataclass
+from dataclasses import MISSING, dataclass, fields
 from typing import TYPE_CHECKING, Any, cast
 
 import anyio
@@ -25,7 +26,7 @@ from tests.support.tokens import lawful_claims, sign, verifier
 from vfs import AsyncVirtualFileSystem, InMemoryStorage
 from vfs.authority import ATTEST_MEMBERS_SCOPE, MAX_SUBJECTS, Authority, Principal
 from vfs.mcp import HttpTransport, StdioTransport, http_app, serve
-from vfs.mcp.adapter import DEFAULT_BUDGETS
+from vfs.mcp.adapter import DEFAULT_BUDGETS, WireBudgets
 from vfs.mcp.serve import (
     ATTEST_MEMBERS_META_KEY,
     MCP_DEFAULT_ACTOR,
@@ -48,6 +49,7 @@ serve_mod: Any = sys.modules["vfs.mcp.serve"]
 
 ALICE_USER = Principal("alice", kind="user")
 ALICE = Authority.of(ALICE_USER)
+BOB = Authority.of(Principal("bob", kind="user"))
 SVC_ACTOR = Principal("service:custom-cli", kind="service")
 BASE_RPC_HEADERS = {"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2026-07-28"}
 TOOLS_LIST_BODY = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
@@ -348,6 +350,159 @@ async def test_serve_accepts_transport_config_object(
     cfg = HttpTransport(token_verifier=verifier())
     await serve(read_fs, transport=cfg)
     assert seen == [cfg]
+
+
+@pytest.fixture
+def served_configs(monkeypatch: pytest.MonkeyPatch) -> list[StdioTransport | HttpTransport]:
+    """The transport values ``serve`` hands its two serving loops, which are replaced by recorders."""
+    seen: list[StdioTransport | HttpTransport] = []
+
+    async def record(_fs: AsyncVirtualFileSystem, config: StdioTransport | HttpTransport) -> None:
+        seen.append(config)
+
+    monkeypatch.setattr(serve_mod, "_serve_http", record)
+    monkeypatch.setattr(serve_mod, "_serve_stdio", record)
+    return seen
+
+
+def _map_client(client_id: str) -> str:
+    return f"service:{client_id}"
+
+
+_SMALL_BUDGETS = WireBudgets(text=7)
+
+KEYWORDS_AN_HTTP_VALUE_LEAVES: dict[str, Any] = {
+    "host": "127.0.0.2",
+    "port": 8123,
+    "tools": {"read"},
+    "allow_open": True,
+    "allow_anonymous": True,
+    "actor_for_client": _map_client,
+    "budgets": _SMALL_BUDGETS,
+}
+
+KEYWORDS_A_STDIO_VALUE_LEAVES: dict[str, Any] = {
+    "tools": {"read"},
+    "allow_open": True,
+    "budgets": _SMALL_BUDGETS,
+}
+
+
+@pytest.mark.parametrize("keyword", list(KEYWORDS_AN_HTTP_VALUE_LEAVES))
+async def test_serve_honours_a_keyword_an_http_transport_value_leaves_unset(
+    read_fs: AsyncVirtualFileSystem, served_configs: list[Any], keyword: str
+) -> None:
+    serve_any: Any = serve
+    setting = KEYWORDS_AN_HTTP_VALUE_LEAVES[keyword]
+    token_verifier = verifier()
+    await serve_any(read_fs, transport=HttpTransport(token_verifier=token_verifier), **{keyword: setting})
+    assert served_configs == [HttpTransport(token_verifier=token_verifier, **{keyword: setting})]
+
+
+@pytest.mark.parametrize("keyword", list(KEYWORDS_A_STDIO_VALUE_LEAVES))
+async def test_serve_honours_a_keyword_a_stdio_transport_value_leaves_unset(
+    read_fs: AsyncVirtualFileSystem, served_configs: list[Any], keyword: str
+) -> None:
+    serve_any: Any = serve
+    setting = KEYWORDS_A_STDIO_VALUE_LEAVES[keyword]
+    await serve_any(read_fs, transport=StdioTransport(authority=ALICE), **{keyword: setting})
+    assert served_configs == [StdioTransport(authority=ALICE, **{keyword: setting})]
+
+
+@pytest.mark.parametrize("keyword", list(KEYWORDS_AN_HTTP_VALUE_LEAVES))
+async def test_serve_refuses_a_keyword_an_http_transport_value_already_states(
+    read_fs: AsyncVirtualFileSystem, served_configs: list[Any], keyword: str
+) -> None:
+    serve_any: Any = serve
+    stated = HttpTransport(token_verifier=verifier(), **{keyword: KEYWORDS_AN_HTTP_VALUE_LEAVES[keyword]})
+    other = {**KEYWORDS_AN_HTTP_VALUE_LEAVES, "host": "127.0.0.3", "port": 8124, "tools": {"stat"}}[keyword]
+    with pytest.raises(ValueError, match=rf"\b{keyword}\b"):
+        await serve_any(read_fs, transport=stated, **{keyword: other})
+    assert served_configs == []
+
+
+@pytest.mark.parametrize(
+    ("value", "keyword", "setting"),
+    [
+        (lambda: HttpTransport(token_verifier=verifier()), "token_verifier", verifier),
+        (lambda: HttpTransport(token_verifier=verifier()), "authority", lambda: ALICE),
+        (lambda: StdioTransport(authority=ALICE), "authority", lambda: BOB),
+        (lambda: StdioTransport(authority=ALICE), "token_verifier", verifier),
+        (lambda: StdioTransport(authority=ALICE), "host", lambda: "127.0.0.2"),
+        (lambda: StdioTransport(authority=ALICE), "port", lambda: 8123),
+        (lambda: StdioTransport(authority=ALICE), "allow_anonymous", lambda: True),
+        (lambda: StdioTransport(authority=ALICE), "actor_for_client", lambda: _map_client),
+    ],
+    ids=[
+        "http-value-states-its-verifier",
+        "http-takes-no-authority",
+        "stdio-value-states-its-authority",
+        "stdio-takes-no-verifier",
+        "stdio-takes-no-host",
+        "stdio-takes-no-port",
+        "stdio-takes-no-allow-anonymous",
+        "stdio-takes-no-actor-mapper",
+    ],
+)
+async def test_serve_refuses_a_keyword_a_transport_value_cannot_take(
+    read_fs: AsyncVirtualFileSystem,
+    served_configs: list[Any],
+    value: Callable[[], Any],
+    keyword: str,
+    setting: Callable[[], Any],
+) -> None:
+    serve_any: Any = serve
+    with pytest.raises(ValueError, match=rf"\b{keyword}\b"):
+        await serve_any(read_fs, transport=value(), **{keyword: setting()})
+    assert served_configs == []
+
+
+async def test_serve_validates_a_keyword_it_adds_to_a_transport_value(
+    read_fs: AsyncVirtualFileSystem, served_configs: list[Any]
+) -> None:
+    serve_any: Any = serve
+    with pytest.raises(ValueError, match="allow_anonymous must be a bool"):
+        await serve_any(read_fs, transport=HttpTransport(token_verifier=verifier()), allow_anonymous=0)
+    with pytest.raises(ValueError, match="combine 'cli'"):
+        await serve_any(read_fs, transport=StdioTransport(authority=ALICE), tools={"cli", "read"})
+    assert served_configs == []
+
+
+def test_serve_keywords_default_to_what_the_transport_values_default_to() -> None:
+    signature = inspect.signature(serve)
+    for kind in (StdioTransport, HttpTransport):
+        for item in fields(kind):
+            expected = None if item.default is MISSING else item.default
+            assert signature.parameters[item.name].default == expected, (kind.__name__, item.name)
+    keywords = set(signature.parameters) - {"fs", "transport"}
+    assert keywords == {item.name for kind in (StdioTransport, HttpTransport) for item in fields(kind)}
+
+
+async def test_live_http_serve_with_a_transport_value_serves_only_the_tools_keyword(
+    read_fs: AsyncVirtualFileSystem,
+) -> None:
+    assert (await read_fs.grant("/", "alice", "read_write", authority=SYSTEM)).success
+    port = free_port()
+    value = HttpTransport(token_verifier=verifier(), port=port)
+    http_task = asyncio.create_task(serve(read_fs, transport=value, tools={"read"}))
+    listed: dict[str, list[str]] = {}
+    try:
+        url = f"http://127.0.0.1:{port}"
+        async with httpx2.AsyncClient() as hc:
+            await _wait_for_http_ready(hc, url)
+        for endpoint in ("/mcp", "/mcp/verbs"):
+            async with (
+                httpx2.AsyncClient(headers={"Authorization": f"Bearer {sign(lawful_claims(sub='alice'))}"}) as hc,
+                streamable_http_client(f"{url}{endpoint}", http_client=hc) as (read_s, write_s),
+                ClientSession(read_s, write_s) as sess,
+            ):
+                await sess.initialize()
+                listed[endpoint] = [tool.name for tool in (await sess.list_tools()).tools]
+    finally:
+        http_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await http_task
+    assert listed == {"/mcp": [], "/mcp/verbs": ["read"]}
 
 
 # ---------------------------------------------------------------------------
