@@ -255,12 +255,14 @@ def fit_result(
     pageable: bool = False,
     errors_text: str,
     accept: Callable[[Block], bool] | None = None,
+    clip_errors: Callable[[str, int], str] | None = None,
 ) -> FittedAnswer:
     """Fit a :class:`~vfs.results.Rows` answer for wire projection using whole blocks and incremental *accept*.
 
     Preserves original input indices across sorted/reordered arrangements,
     keeps ``more: after=`` and ``next_after`` aligned (honoring *pageable* on
-    cut listing pages), and uses pre-bounded *errors_text* verbatim.
+    cut listing pages), and uses pre-bounded *errors_text* (optionally clipped
+    by *clip_errors* when non-error output plus errors would exceed *budget*).
     """
     proj = validate_projection(projection)
     limit = checked_budget(budget)
@@ -269,6 +271,13 @@ def fit_result(
         success_block = _render_write_success(result.rows)
         if not errors_text and not success_block:
             return FittedAnswer("write: nothing to do", (), (), None, False, None)
+        if limit is not None and errors_text and clip_errors is not None:
+            overhead = (len(success_block) + 2) if success_block else 0
+            if len(errors_text) + overhead > limit:
+                if limit > overhead:
+                    errors_text = clip_errors(errors_text, limit - overhead)
+                else:
+                    return FittedAnswer(clip_errors(errors_text, limit), (), (), None, True, None)
         text = "\n\n".join(b for b in (errors_text, success_block) if b)
         kept: tuple[int, ...] = ()
         if len(files) == 1:
@@ -297,6 +306,7 @@ def fit_result(
         budget=limit,
         hint=hint,
         accept=accept,
+        clip_errors=clip_errors,
     )
 
 
@@ -306,6 +316,7 @@ def fit_graph(
     budget: int | None = None,
     errors_text: str,
     accept: Callable[[Block], bool] | None = None,
+    clip_errors: Callable[[str, int], str] | None = None,
 ) -> FittedAnswer:
     """Fit a :class:`~vfs.results.Graph` answer for wire projection using whole blocks and incremental *accept*."""
     limit = checked_budget(budget)
@@ -314,7 +325,7 @@ def fit_graph(
     if not graph.success and not held:
         return FittedAnswer(errors_text, (), (), None, False, hint)
     body = _render_walk(graph) if held else _word_body(_NO_ROWS)
-    return _fitted_wire(body, errors=errors_text, budget=limit, hint=hint, accept=accept)
+    return _fitted_wire(body, errors=errors_text, budget=limit, hint=hint, accept=accept, clip_errors=clip_errors)
 
 
 def fit_grants(
@@ -323,12 +334,20 @@ def fit_grants(
     budget: int | None = None,
     errors_text: str,
     accept: Callable[[Block], bool] | None = None,
+    clip_errors: Callable[[str, int], str] | None = None,
 ) -> FittedAnswer:
     """Fit a :class:`~vfs.results.Grants` answer for wire projection using whole blocks and incremental *accept*."""
     limit = checked_budget(budget)
     if not grants.success:
         return FittedAnswer(errors_text, (), (), None, False, None)
-    return _fitted_wire(_render_grants_table(grants), errors=errors_text, budget=limit, hint=None, accept=accept)
+    return _fitted_wire(
+        _render_grants_table(grants),
+        errors=errors_text,
+        budget=limit,
+        hint=None,
+        accept=accept,
+        clip_errors=clip_errors,
+    )
 
 
 def render_output(output: str, errors: list[ResultError], *, budget: int | None = None, hint: str | None = None) -> str:
@@ -485,6 +504,7 @@ def _fitted_wire(
     budget: int | None,
     hint: str | None,
     accept: Callable[[Block], bool] | None = None,
+    clip_errors: Callable[[str, int], str] | None = None,
 ) -> FittedAnswer:
     """Fit *body* for wire projection using whole blocks, optional *accept*, and pageable resume keys."""
     drawn = body.text
@@ -492,6 +512,16 @@ def _fitted_wire(
     whole = _joined(drawn, note, more, errors)
     can_page = next_after is not None or pageable
     paths = [path for block in body.blocks for path in block.paths]
+    if budget is not None and errors and clip_errors is not None and len(whole) > budget:
+        rows = sum(block.rows for block in body.blocks)
+        whole_head = _joined(drawn, note, more)
+        cut_head = _joined(_marker(len(drawn), rows, hint), note)
+        floor_overhead = min(len(whole_head), len(cut_head)) + 2
+        if len(errors) + floor_overhead > budget:
+            if budget <= floor_overhead:
+                return FittedAnswer(clip_errors(errors, budget), (), (), None, True, hint)
+            errors = clip_errors(errors, budget - floor_overhead)
+            whole = _joined(drawn, note, more, errors)
 
     def _reservation() -> int:
         widths = [len(part) for part in (note, errors) if part]

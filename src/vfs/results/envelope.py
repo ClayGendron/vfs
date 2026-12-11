@@ -455,13 +455,10 @@ class Outcome(BaseModel):
             changed = False
             new_errors: list[ResultError] = []
             for err in self.errors:
-                if err.data is not None:
-                    sanitized = _sanitize_bytes(err.data, include_bytes=include_bytes)
-                    if sanitized is not err.data:
-                        changed = True
-                        new_errors.append(err.model_copy(update={"data": sanitized}))
-                        continue
-                new_errors.append(err)
+                clean = _sanitize_error_bytes(err, include_bytes=include_bytes)
+                if clean is not err:
+                    changed = True
+                new_errors.append(clean)
             if changed:
                 updates["errors"] = new_errors
         if self.model_extra:
@@ -977,9 +974,28 @@ def _clip(text: str) -> str:
     return text if len(text) <= _QUARANTINE_CLIP else text[:_QUARANTINE_CLIP] + "…"
 
 
+def _sanitize_error_bytes(err: ResultError, *, include_bytes: bool) -> ResultError:
+    """Return *err* with byte buffers in ``data`` and open extras sanitized; *err* itself when none exist."""
+    updates: dict[str, Any] = {}
+    if err.data is not None:
+        sanitized = _sanitize_bytes(err.data, include_bytes=include_bytes)
+        if sanitized is not err.data:
+            updates["data"] = sanitized
+    if err.model_extra:
+        for key, value in err.model_extra.items():
+            sanitized = _sanitize_bytes(value, include_bytes=include_bytes)
+            if sanitized is not value:
+                updates[key] = sanitized
+    return err.model_copy(update=updates) if updates else err
+
+
 def _sanitize_bytes(value: Any, *, include_bytes: bool) -> Any:
     """Replace ``bytes``/``bytearray``/``memoryview`` recursively, copying containers only on change."""
-    if isinstance(value, (bytes, bytearray, memoryview)):
+    if isinstance(value, memoryview):
+        if include_bytes:
+            return base64.urlsafe_b64encode(value.tobytes()).decode("ascii")
+        return f"[bytes {value.nbytes}B]"
+    if isinstance(value, (bytes, bytearray)):
         if include_bytes:
             return base64.urlsafe_b64encode(bytes(value)).decode("ascii")
         return f"[bytes {len(value)}B]"

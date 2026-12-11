@@ -233,8 +233,12 @@ def _checked_leeway(leeway: object) -> float:
         raise ValueError(msg)
     if isinstance(leeway, timedelta):
         seconds = leeway.total_seconds()
-    elif isinstance(leeway, int | float):
+    elif isinstance(leeway, int):
+        if leeway < 0 or leeway > MAX_LEEWAY_SECONDS:
+            raise ValueError(msg)
         seconds = float(leeway)
+    elif isinstance(leeway, float):
+        seconds = leeway
     else:
         raise ValueError(msg)
     if not math.isfinite(seconds) or seconds < 0 or seconds > MAX_LEEWAY_SECONDS:
@@ -282,4 +286,8 @@ def _rsa_public_key(pem: object) -> RSAPublicKey:
 
 def _is_instant(value: object) -> bool:
     """A date claim's value is a finite number and never a boolean."""
-    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    return isinstance(value, float) and math.isfinite(value)

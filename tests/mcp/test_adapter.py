@@ -12,8 +12,10 @@ import json
 import re
 import sys
 import tomllib
+from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path as FilePath
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 import mcp_types
@@ -934,3 +936,136 @@ def test_graph_grants_maintenance_run_refit_and_extras_edge_cases() -> None:
     )
     mb_s = _structured(to_call_tool_result(mixed_blocks, revision=MODERN))
     assert mb_s["vfs.blocks"] == {"raw": "plain", "txt": {"type": "text", "text": "hi"}}
+
+
+def test_adversarial_byte_budget_error_conservation_text_caps_and_extras() -> None:
+    tight = WireBudgets(payload_bytes=MIN_PAYLOAD_BYTE_BUDGET)
+
+    def _wire_bytes(obj: dict[str, Any]) -> int:
+        return len(json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+
+    # H1: Multi-byte UTF-8 and JSON-escaped paths stay within budgets.payload_bytes on Rows and Graph.
+    emoji_path = Path("/" + "/".join(["🎉" * 49] * 4))
+    ascii_path = Path("/" + "a" * 204)
+    quote_path = Path("/" + "/".join(['"' * 240] * 4))
+    rows_h1 = [EntryRow(path=Path(f"/fill/item_{i:02d}.txt"), kind="file", content="c" * 600) for i in range(12)] + [
+        EntryRow(path=ascii_path, kind="file", content="a" * 600),
+        EntryRow(path=emoji_path, kind="file", content="e" * 600),
+        EntryRow(path=quote_path, kind="file", content="q" * 600),
+    ]
+    r_h1 = _structured(
+        to_call_tool_result(Rows[EntryRow](ops=("ls",), rows=rows_h1), revision=MODERN, pageable=True, budgets=tight)
+    )
+    assert _wire_bytes(r_h1) <= MIN_PAYLOAD_BYTE_BUDGET
+
+    g_nodes = (
+        Node(path=Path("/g/root.md"), kind="file", depth=0, content="r" * 600),
+        *[Node(path=Path(f"/g/n_{i:02d}.md"), kind="file", depth=1, content="x" * 700) for i in range(10)],
+        Node(path=ascii_path, kind="file", depth=1, content="a" * 700),
+        Node(path=emoji_path, kind="file", depth=1, content="e" * 700),
+    )
+    g_edges = tuple(EdgeRow(source=g_nodes[0].path, target=n.path, type="ref") for n in g_nodes[1:])
+    g_h1 = _structured(
+        to_call_tool_result(Graph(ops=("traverse",), nodes=g_nodes, edges=g_edges), revision=MODERN, budgets=tight)
+    )
+    assert _wire_bytes(g_h1) <= MIN_PAYLOAD_BYTE_BUDGET
+
+    # H2: Three-severity byte overflow conserves all counts and groups; hostile rollup counts never drop fatal errors.
+    distinct_300 = [
+        ResultError(
+            kind=f"vfs.kind_{i:03d}",
+            message="E" * 200,
+            severity=Severity.error if i < 100 else Severity.warning if i < 200 else Severity.info,
+        )
+        for i in range(300)
+    ]
+    s_300 = _structured(to_call_tool_result(Outcome(errors=distinct_300), revision=MODERN, budgets=tight))
+    assert _wire_bytes(s_300) <= MIN_PAYLOAD_BYTE_BUDGET
+    counted_300 = sum(
+        e["data"]["vfs.rollup"]["count"] if isinstance(e.get("data"), dict) and "vfs.rollup" in e["data"] else 1
+        for e in s_300["errors"]
+    )
+    groups_300 = sum(
+        e["data"]["vfs.rollup"].get("groups", 1) if isinstance(e.get("data"), dict) and "vfs.rollup" in e["data"] else 1
+        for e in s_300["errors"]
+    )
+    assert counted_300 == 300 and groups_300 == 300
+
+    # Hostile vfs.rollup with count=0, count=-5, count=True must not drop fatal errors or emit negative counts.
+    hostile_pad = [ResultError(kind=f"vfs.pad_{i}", message="P" * 1_100, severity=Severity.warning) for i in range(7)]
+    hostile_zero = ResultError(
+        kind="vfs.fatal_zero",
+        message="boom",
+        severity=Severity.error,
+        data={"vfs.rollup": {"count": 0, "groups": 0}, "pad": "x" * 10_000},
+    )
+    hostile_neg = ResultError(
+        kind="vfs.fatal_neg",
+        message="boom",
+        severity=Severity.error,
+        data={"vfs.rollup": {"count": -5, "groups": True}, "pad": "y" * 10_000},
+    )
+    s_hostile = _structured(
+        to_call_tool_result(Outcome(errors=[*hostile_pad, hostile_zero, hostile_neg]), revision=MODERN, budgets=tight)
+    )
+    assert s_hostile["success"] is False and len(s_hostile["errors"]) > 0
+    assert all("-5" not in e["message"] and "0 more" not in e["message"] for e in s_hostile["errors"])
+    assert any(e["severity"] == "error" for e in s_hostile["errors"])
+
+    # H3: Hard budgets.text holds on ls, Graph, Grants, write, and Run even when errors fill budgets.text.
+    big_warn = ResultError(kind=ErrorKind.unavailable, message="W" * 40_000, severity=Severity.warning)
+    near_warn = ResultError(kind=ErrorKind.unavailable, message="W" * 32_730, severity=Severity.warning)
+    ls_big = _listing(50, [big_warn])
+    assert len(_text(to_call_tool_result(ls_big, revision=MODERN))) <= RENDER_CHARACTER_BUDGET
+    assert len(_text(to_call_tool_result(ls_big, revision=MODERN, budgets=WireBudgets(text=20)))) <= 20
+
+    gr_big = Graph(ops=("traverse",), nodes=(Node(path=Path("/a.md"), kind="file", depth=0),), errors=[big_warn])
+    assert len(_text(to_call_tool_result(gr_big, revision=MODERN))) <= RENDER_CHARACTER_BUDGET
+
+    gt_big = Grants(
+        ops=("grants",),
+        grants=(Grant(principal_id="ada", path_prefix="/docs", level="read"),),
+        errors=[big_warn],
+    )
+    assert len(_text(to_call_tool_result(gt_big, revision=MODERN))) <= RENDER_CHARACTER_BUDGET
+
+    wr_big = Rows[Change](
+        ops=("write",), rows=[Change(path=Path("/a.txt"), kind="file", status="created")], errors=[near_warn]
+    )
+    assert len(_text(to_call_tool_result(wr_big, revision=MODERN))) <= RENDER_CHARACTER_BUDGET
+    assert len(_text(to_call_tool_result(wr_big, revision=MODERN, budgets=WireBudgets(text=5)))) <= 5
+
+    run_big_long = Run(ops=("cli",), stdout="a\n" * 200, exit_code=1, errors=[near_warn])
+    assert len(_text(to_call_tool_result(run_big_long, revision=MODERN))) <= RENDER_CHARACTER_BUDGET
+    run_big_short = Run(ops=("cli",), stdout="ok\n", exit_code=0, errors=[near_warn])
+    assert len(_text(to_call_tool_result(run_big_short, revision=MODERN))) <= RENDER_CHARACTER_BUDGET
+    run_esc_warn = Run(
+        ops=("cli",),
+        stdout="\n".join("\x01" * 40 for _ in range(80)) + "\n",
+        exit_code=1,
+        errors=[ResultError(kind=ErrorKind.unavailable, message="W" * 30_000, severity=Severity.warning)],
+    )
+    r_esc_warn = to_call_tool_result(run_esc_warn, revision=MODERN, budgets=tight)
+    assert len(_text(r_esc_warn)) <= RENDER_CHARACTER_BUDGET
+    assert _wire_bytes(_structured(r_esc_warn)) <= MIN_PAYLOAD_BYTE_BUDGET
+
+    # H4: Stray bytes in ResultError.model_extra serialize safely without raising.
+    err_extra_bytes = ResultError(kind="vfs.x", message="boom", extra_bin=b"\xff\xfe")
+    s_eb = _structured(to_call_tool_result(Outcome(ops=("ls",), errors=[err_extra_bytes]), revision=MODERN))
+    assert s_eb["errors"][0]["extra_bin"] == "[bytes 2B]"
+
+    # M6: Pydantic-serializable extras (datetime, set, MappingProxyType) serialize cleanly.
+    rich_extra = Outcome(
+        ops=("noop",),
+        ts=datetime(2026, 12, 10, tzinfo=UTC),
+        tags={"a", "b"},
+        proxy=MappingProxyType({"k": 1}),
+    )
+    s_re = _structured(to_call_tool_result(rich_extra, revision=MODERN))
+    assert s_re["ts"] == "2026-12-10T00:00:00Z" and sorted(s_re["tags"]) == ["a", "b"] and s_re["proxy"] == {"k": 1}
+
+    # L8: Maintenance with oversized EmbeddingReport.model clips cleanly to budgets.payload_bytes.
+    huge_maint = Maintenance(ops=("rebuild",), embedding=EmbeddingReport(model="m" * 10_000))
+    s_hm = _structured(to_call_tool_result(huge_maint, revision=MODERN, budgets=tight))
+    assert _wire_bytes(s_hm) <= MIN_PAYLOAD_BYTE_BUDGET
+    assert s_hm["embedding"]["model"].endswith("…")

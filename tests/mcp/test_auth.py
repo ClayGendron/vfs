@@ -621,6 +621,8 @@ BAD_KEY_SET_AND_LEEWAY: dict[str, dict[str, Any]] = {
     "leeway-inf": {"public_key": public_pem, "leeway": float("inf")},
     "leeway-ninf": {"public_key": public_pem, "leeway": float("-inf")},
     "leeway-over-max": {"public_key": public_pem, "leeway": MAX_LEEWAY_SECONDS + 1},
+    "leeway-huge-pos-int": {"public_key": public_pem, "leeway": 10**400},
+    "leeway-huge-neg-int": {"public_key": public_pem, "leeway": -(10**400)},
     "leeway-over-max-td": {"public_key": public_pem, "leeway": timedelta(seconds=MAX_LEEWAY_SECONDS, microseconds=1)},
     "leeway-none": {"public_key": public_pem, "leeway": None},
     "leeway-str": {"public_key": public_pem, "leeway": "30"},
@@ -634,3 +636,11 @@ def test_invalid_key_set_and_leeway_fail_at_construction(change: dict[str, Any])
     with pytest.raises(ValueError, match="verifier") as raised:
         PyJWTVerifier(**settings)
     assert raised.value.__cause__ is None and "KEY" not in str(raised.value)
+
+
+@pytest.mark.asyncio
+async def test_huge_integer_exp_claim_is_handled_without_overflow() -> None:
+    v = PyJWTVerifier(public_key=public_pem(), issuer=ISSUER, audience=AUDIENCE)
+    token = sign(lawful_claims(exp=10**400))
+    outcome = await v.verify_token(token)
+    assert isinstance(outcome, dict) and outcome["exp"] == 10**400

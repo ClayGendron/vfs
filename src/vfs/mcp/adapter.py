@@ -46,6 +46,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, TypeVar
 
+import pydantic_core
+
 try:
     import mcp_types
 except ImportError as exc:
@@ -59,6 +61,7 @@ from vfs.results.envelope import (
     Outcome,
     Rows,
     _sanitize_bytes,
+    _sanitize_error_bytes,
     bound_wire_errors,
     excess_error_summary,
     severity_tier,
@@ -99,7 +102,7 @@ _ELIDED: Final = "vfs.elided"
 """The key of the wire's single projection warning, which no other error carries."""
 
 _LISTING_OPS: Final = frozenset({"ls", "tree", "glob"})
-_EXCESS_RESERVE: Final = 600
+_EXCESS_RESERVE: Final = 850
 
 
 def _check_int_range(name: str, value: object, lo: int, hi: int) -> None:
@@ -187,14 +190,31 @@ def _project_run(
     status = "" if answer.exit_code == 0 else _STATUS_LINE.format(answer.exit_code)
     room = max(1, budgets.text - len(status) - 1) if status else budgets.text
     rendered_errors = render_errors(bounded)
-    if len(rendered_errors) <= room:
+    output = answer.stdout + answer.stderr
+    hint = LINE_HINT if answer.op == "cli" else None
+    rows_rem = _count_printed_lines(output)
+    marker_len = len(_run_marker(len(output), rows_rem, hint)) if output else 0
+    floor_overhead = (min(len(output), marker_len) + 2) if output else 0
+    needs_clip = bool(rendered_errors) and (
+        len(rendered_errors) > room
+        or (
+            bool(output)
+            and len(output) + 2 + len(rendered_errors) > room
+            and len(rendered_errors) + floor_overhead > room
+        )
+    )
+    if not needs_clip:
         run_for_fit = answer if bounded == answer.errors else answer.model_copy(update={"errors": bounded})
         fitted = fit_run(run_for_fit, budget=room, max_errors=None)
+    elif output and room > floor_overhead:
+        clipped = _clip_errors_text(rendered_errors, room - floor_overhead)
+        if len(output) + 2 + len(clipped) <= room:
+            fitted = FittedRun(f"{output}\n\n{clipped}", answer.stdout, answer.stderr, 0, 0, hint)
+        else:
+            marker = _run_marker(len(output), rows_rem, hint)
+            fitted = FittedRun(f"{marker}\n\n{clipped}", "", "", len(output), rows_rem, hint)
     else:
         clipped = _clip_errors_text(rendered_errors, room)
-        output = answer.stdout + answer.stderr
-        rows_rem = _count_printed_lines(output)
-        hint = LINE_HINT if answer.op == "cli" else None
         fitted = FittedRun(clipped, "", "", len(output), rows_rem, hint)
 
     if not structured:
@@ -282,15 +302,16 @@ def _project_rows(
             budget=budgets.text,
             pageable=pageable,
             errors_text=errors_text,
+            clip_errors=_clip_errors_text,
         )
         return _reply(fitted.text, None, failed=not answer.success)
 
     payload: dict[str, Any] = {"success": answer.success, "ops": list(answer.ops), "errors": [], "rows": []}
     is_listing = answer.op in _LISTING_OPS
-    longest_path = max((str(row.path) for row in answer.rows), key=len, default="")
+    longest_path = max((str(row.path) for row in answer.rows), key=_compact_bytes, default="")
     next_reserve = 0
     if is_listing and (answer.next_after is not None or pageable):
-        longest_key = max([answer.next_after or "", longest_path], key=len)
+        longest_key = max([answer.next_after or "", longest_path], key=_compact_bytes)
         if longest_key:
             next_reserve = 1 + _compact_bytes("next_after") + 1 + _compact_bytes(longest_key)
     warning_reserve = _warning_reserve(
@@ -335,6 +356,7 @@ def _project_rows(
         pageable=pageable,
         errors_text=errors_text,
         accept=accept,
+        clip_errors=_clip_errors_text,
     )
     payload["rows"] = [serialized[idx] for idx in fitted.kept_indices]
 
@@ -378,7 +400,7 @@ def _project_graph(
 ) -> mcp_types.CallToolResult:
     errors_text = _clip_errors_text(render_errors(bounded), budgets.text)
     if not structured:
-        fitted = fit_graph(answer, budget=budgets.text, errors_text=errors_text)
+        fitted = fit_graph(answer, budget=budgets.text, errors_text=errors_text, clip_errors=_clip_errors_text)
         return _reply(fitted.text, None, failed=not answer.success)
 
     payload: dict[str, Any] = {
@@ -388,7 +410,7 @@ def _project_graph(
         "nodes": [],
         "edges": [],
     }
-    longest_path = max((str(node.path) for node in answer.nodes), key=len, default="")
+    longest_path = max((str(node.path) for node in answer.nodes), key=_compact_bytes, default="")
     warning_reserve = _warning_reserve(
         {
             "nodes": len(answer.nodes) + 1,
@@ -432,7 +454,9 @@ def _project_graph(
         ser_edges.update(edge_batch)
         return True
 
-    fitted = fit_graph(answer, budget=budgets.text, errors_text=errors_text, accept=accept)
+    fitted = fit_graph(
+        answer, budget=budgets.text, errors_text=errors_text, accept=accept, clip_errors=_clip_errors_text
+    )
     payload["nodes"] = [ser_nodes[idx] for idx in fitted.kept_indices]
     payload["edges"] = [ser_edges[idx] for idx in fitted.kept_secondary_indices]
 
@@ -460,7 +484,7 @@ def _project_grants(
 ) -> mcp_types.CallToolResult:
     errors_text = _clip_errors_text(render_errors(bounded), budgets.text)
     if not structured:
-        fitted = fit_grants(answer, budget=budgets.text, errors_text=errors_text)
+        fitted = fit_grants(answer, budget=budgets.text, errors_text=errors_text, clip_errors=_clip_errors_text)
         return _reply(fitted.text, None, failed=not answer.success)
 
     payload: dict[str, Any] = {"success": answer.success, "ops": list(answer.ops), "errors": []}
@@ -509,7 +533,11 @@ def _project_grants(
         return True
 
     fitted = fit_grants(
-        answer, budget=budgets.text, errors_text=errors_text, accept=accept if active_key is not None else None
+        answer,
+        budget=budgets.text,
+        errors_text=errors_text,
+        accept=accept if active_key is not None else None,
+        clip_errors=_clip_errors_text,
     )
     if active_key is not None:
         payload[active_key] = [serialized[idx] for idx in fitted.kept_indices]
@@ -542,13 +570,17 @@ def _project_outcome(
         return _reply(errors_text, None, failed=not answer.success)
 
     payload: dict[str, Any] = {"success": answer.success, "ops": list(answer.ops), "errors": []}
+    warning_reserve = _warning_reserve({"extras": len(answer.model_extra or {}) + 1}, None)
     if isinstance(answer, Maintenance):
         if answer.rendering is not None:
             payload["rendering"] = _model_to_dict(answer.rendering)
         if answer.embedding is not None:
-            payload["embedding"] = _model_to_dict(answer.embedding)
+            emb = _model_to_dict(answer.embedding)
+            max_emb = budgets.payload_bytes - _compact_bytes(payload) - warning_reserve - _EXCESS_RESERVE - 16
+            if _compact_bytes(emb) > max_emb:
+                emb = _clip_string_field(emb, "model", max_emb)
+            payload["embedding"] = emb
 
-    warning_reserve = _warning_reserve({"extras": len(answer.model_extra or {}) + 1}, None)
     available = budgets.payload_bytes - _compact_bytes(payload) - warning_reserve
     available = _append_bounded_errors(payload, bounded, available)
 
@@ -620,8 +652,9 @@ def _append_bounded_errors(payload: dict[str, Any], bounded: list[ResultError], 
     for err in bounded:
         if overflowed:
             tier = severity_tier(err.severity)
-            excess[tier][0] += _error_weight(err)
-            excess[tier][1] += 1
+            weight, groups = _error_counts(err)
+            excess[tier][0] += weight
+            excess[tier][1] += groups
             continue
         raw = _error_to_dict(err)
         sep = 1 if payload["errors"] else 0
@@ -655,8 +688,9 @@ def _append_bounded_errors(payload: dict[str, Any], bounded: list[ResultError], 
         # Step 3: fold this and remaining entries into severity excess summaries.
         overflowed = True
         tier = severity_tier(err.severity)
-        excess[tier][0] += _error_weight(err)
-        excess[tier][1] += 1
+        weight, groups = _error_counts(err)
+        excess[tier][0] += weight
+        excess[tier][1] += groups
 
     if overflowed:
         for sev in (Severity.error, Severity.warning, Severity.info):
@@ -670,11 +704,32 @@ def _append_bounded_errors(payload: dict[str, Any], bounded: list[ResultError], 
     return available
 
 
-def _error_weight(err: ResultError) -> int:
+def _error_counts(err: ResultError) -> tuple[int, int]:
+    """Return ``(error_count, group_count)`` for *err*, ignoring non-positive or boolean rollup values."""
     rollup = (err.data or {}).get("vfs.rollup")
-    if isinstance(rollup, dict) and isinstance(rollup.get("count"), int):
-        return rollup["count"]
-    return 1
+    if isinstance(rollup, dict):
+        raw_count = rollup.get("count")
+        count = raw_count if type(raw_count) is int and raw_count > 0 else 1
+        raw_groups = rollup.get("groups")
+        groups = raw_groups if type(raw_groups) is int and raw_groups > 0 else 1
+        return count, groups
+    return 1, 1
+
+
+def _clip_string_field(raw: dict[str, Any], key: str, max_bytes: int) -> dict[str, Any]:
+    """Binary-search clip ``raw[key]`` with ``…`` so compact JSON fits *max_bytes*."""
+    value = raw[key]
+    lo, hi = 1, len(value)
+    best: dict[str, Any] = {**raw, key: "…"}
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        candidate = {**raw, key: value[:mid] + "…"}
+        if _compact_bytes(candidate) <= max_bytes:
+            best = candidate
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
 
 
 def _clip_error_dict(raw: dict[str, Any], max_bytes: int) -> dict[str, Any] | None:
@@ -683,21 +738,9 @@ def _clip_error_dict(raw: dict[str, Any], max_bytes: int) -> dict[str, Any] | No
     if not isinstance(msg, str) or not msg:
         return None
     skeleton = {**raw, "message": "…"}
-    base_bytes = _compact_bytes(skeleton)
-    if base_bytes + 16 > max_bytes:
+    if _compact_bytes(skeleton) + 16 > max_bytes:
         return None
-    # Binary search on character length so JSON-escaped characters are accounted for accurately.
-    lo, hi = 1, len(msg)
-    best: dict[str, Any] | None = None
-    while lo <= hi:
-        mid = (lo + hi) // 2
-        candidate = {**raw, "message": msg[:mid] + "…"}
-        if _compact_bytes(candidate) <= max_bytes:
-            best = candidate
-            lo = mid + 1
-        else:
-            hi = mid - 1
-    return best
+    return _clip_string_field(raw, "message", max_bytes)
 
 
 def _admit_extras(
@@ -753,19 +796,16 @@ def _refit_run_streams(
 ) -> FittedRun:
     """Re-cut a ``Run``'s streams when compact JSON escaping causes them to exceed *byte_limit*."""
     output = answer.stdout + answer.stderr
-    facts = _clip_errors_text(render_errors(bounded), room)
     *ended, last = output.split("\n")
     blocks = [Block(f"{line}\n", 1, ()) for line in ended]
     if last:
         blocks.append(Block(last, 1, ()))
     body = Body(blocks, "")
+    marker_len = len(_run_marker(len(output), len(blocks), hint))
+    raw_facts = render_errors(bounded)
+    facts = _clip_errors_text(raw_facts, max(1, room - marker_len - 2)) if raw_facts else ""
     tail = f"\n\n{facts}" if facts else ""
-    marker_width = (
-        2
-        + len(f"[output truncated: {len(output)} characters removed, {len(blocks)} rows remaining]")
-        + (2 + len(hint) if hint else 0)
-    )
-    text_allowance = max(0, room - marker_width - len(tail))
+    text_allowance = max(0, room - marker_len - 2 - len(tail))
     used_bytes = 0
 
     def accept_line(block: Block) -> bool:
@@ -810,26 +850,28 @@ def _warning_reserve(worst_elided: dict[str, Any], hint: str | None) -> int:
 
 
 def _error_to_dict(err: ResultError) -> dict[str, Any]:
-    if err.data is not None:
-        sanitized = _sanitize_bytes(err.data, include_bytes=False)
-        if sanitized is not err.data:
-            err = err.model_copy(update={"data": sanitized})
-    return _model_to_dict(err)
+    return _model_to_dict(_sanitize_error_bytes(err, include_bytes=False))
 
 
 def _model_to_dict(model: BaseModel) -> dict[str, Any]:
     return json.loads(model.model_dump_json(exclude_none=True))
 
 
-def _json_safe(value: Any) -> Any:
-    """Normalize non-finite floats and tuples so ``json.dumps(..., allow_nan=False)`` always succeeds."""
+def _normalize_json_value(value: Any) -> Any:
+    """Replace non-finite floats and non-dict ``Mapping`` containers so strict JSON always succeeds."""
     if isinstance(value, float):
         return value if math.isfinite(value) else None
-    if isinstance(value, dict):
-        return {str(k): _json_safe(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_safe(item) for item in value]
+    if isinstance(value, Mapping):
+        return {str(k): _normalize_json_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_normalize_json_value(item) for item in value]
     return value
+
+
+def _json_safe(value: Any) -> Any:
+    """Convert any Pydantic-serializable value into strict JSON primitives with non-finite floats as ``None``."""
+    raw = json.loads(pydantic_core.to_json(_normalize_json_value(value)))
+    return _normalize_json_value(raw)
 
 
 def _compact_bytes(obj: Any) -> int:

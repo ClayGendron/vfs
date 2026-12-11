@@ -18,7 +18,7 @@ import vfs.results.kinds
 from tests.support.vids import vid_in
 from vfs.models import Change, Entry, EntryRow, GrepHit, GrepLine, Row, SearchHit, SearchRegion
 from vfs.paths import MAX_PATH_LENGTH, Path
-from vfs.results import ErrorKind, Ranking, ResultError, Rows, Severity, refused, stale_vid, wrong_kind
+from vfs.results import ErrorKind, Outcome, Ranking, ResultError, Rows, Severity, refused, stale_vid, wrong_kind
 from vfs.storage.backends.memory import InMemoryStorage
 
 
@@ -506,6 +506,7 @@ class TestWireContract:
             kind=ErrorKind.internal,
             message="binary context",
             data={"raw": b"\xfb\xff", "buf": bytearray(b"\xfb\xff"), "view": memoryview(b"\xfb\xff")},
+            extra_bin=b"\xfb\xff",
         )
         ranking = Ranking(
             ops=("search",),
@@ -517,9 +518,23 @@ class TestWireContract:
         payload = ranking.to_payload(include_bytes=True)
         assert json.loads(ranking.to_json(include_bytes=True)) == payload
         assert payload["errors"][0]["data"] == {"raw": "-_8=", "buf": "-_8=", "view": "-_8="}
+        assert payload["errors"][0]["extra_bin"] == "-_8="
         assert payload["legs"] == {"sig": "-_8="}
         assert payload["lexical_stats"] == {"sig": ["-_8=", ["-_8="]]}
         assert payload["extra_bytes"] == "-_8="
+
+    def test_error_open_extras_and_typed_or_zero_dim_memoryviews_sanitize_safely(self) -> None:
+        typed_view = memoryview(b"\x01\x02\x03\x04\x05\x06\x07\x08").cast("I")
+        zero_dim = memoryview(b"a").cast("B", ())
+        err = ResultError(kind=ErrorKind.internal, message="boom", extra_bin=b"\xff\xfe", typed=typed_view)
+        ans = Outcome(ops=("ls",), errors=[err], scalar_view=zero_dim)
+        redacted = ans.to_payload()
+        assert redacted["errors"][0]["extra_bin"] == "[bytes 2B]"
+        assert redacted["errors"][0]["typed"] == "[bytes 8B]"
+        assert redacted["scalar_view"] == "[bytes 1B]"
+        carried = ans.to_payload(include_bytes=True)
+        assert carried["errors"][0]["extra_bin"] == "__4="
+        assert carried["scalar_view"] == "YQ=="
 
     def test_payload_survives_an_actual_json_wire(self) -> None:
         result = rich_result()
