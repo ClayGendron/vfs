@@ -1890,6 +1890,7 @@ class GrantsContract:
             open_all = [
                 await storage.set_posture(path=Path("/"), posture="read_write", authority=SYSTEM),
                 await storage.set_posture(path=Path("/eng/admit/open_x"), posture="read_write", authority=SYSTEM),
+                await storage.set_posture(path=Path("/open_admit"), posture="read_write", authority=SYSTEM),
                 await storage.set_posture(path=Path("/chain/c/sub"), posture="read_write", authority=SYSTEM),
                 await storage.write(
                     entries=[Entry(path=Path("/exp/m.txt"), content="m")], parents=True, authority=SYSTEM
@@ -1898,6 +1899,8 @@ class GrantsContract:
             ]
             for step in open_all:
                 assert step.success is True, step.errors
+            # Verify the mount posture is completely open so the test exercises destroy_plan's LIMIT 1 query.
+            assert (await storage.admits("destroy", path=Path(TRASH_ROOT), authority=ANN)).success is True
             entry = host.tables.entry
             old = datetime.now(UTC) - timedelta(days=365)
             async with host.session_factory() as session:
@@ -1911,7 +1914,9 @@ class GrantsContract:
                     update(entry).where(entry.c.path == "/exp/m.txt").values(everyone_level=LEVEL_RANK["read"])
                 )
                 await session.commit()
-            await check("destroy_head_expired_below_open", "destroy", ANN, {"path": TRASH_ROOT}, expect_success=False)
+            await check(
+                "destroy_head_expired_below_open", "destroy", ANN, {"path": Path(TRASH_ROOT)}, expect_success=False
+            )
 
     @needs(
         "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"

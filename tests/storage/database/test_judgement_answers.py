@@ -24,6 +24,7 @@ from vfs.paths import TRASH_ROOT, Path
 from vfs.results import Grants, Outcome, Rows
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.memory import InMemoryStorage
+from vfs.storage.grants import LEVEL_RANK
 from vfs.storage.replace import EditOperation
 from vfs.vid import ABSENT
 
@@ -38,9 +39,6 @@ SYSTEM = Authority.system()
 ANON = Authority.anonymous()
 ALICE = Authority.of(Principal("alice"))
 BOB = Authority.of(Principal("bob"))
-
-# Cases where a non-system caller destroys at TRASH_ROOT and pays the head's pre-purge LIMIT 1 SELECT.
-_HEAD_NON_SYSTEM_CASES = frozenset({"destroy_head_open_ok", "destroy_head_expired_below_open"})
 
 
 def _row_count(answer: Outcome) -> int:
@@ -111,7 +109,7 @@ async def _make_expired_head_world(*, below_open: bool) -> InMemoryStorage:
     entry = storage._host.tables.entry
     values: dict[str, Any] = {"deleted_at": old_time}
     if below_open:
-        values["everyone_level"] = "read"
+        values["everyone_level"] = LEVEL_RANK["read"]
     async with storage._host.session_factory() as session, session.begin():
         await session.execute(update(entry).where(entry.c.path == "/old.md").values(**values))
     return storage
@@ -123,7 +121,6 @@ async def _run_case(
 ) -> tuple[dict[str, Any], list[str]]:
     storage = await setup()
     try:
-        # Warm cached rights for alice/bob where relevant? Keep fresh per case for exact determinism.
         stmts = recorded(storage)
         answer = await call(storage)
         return _snapshot_answer(answer), stmts.verbs()
@@ -255,15 +252,6 @@ def _cases() -> list[
         )
     )
     return cases
-
-
-async def collect_baseline() -> dict[str, dict[str, Any]]:
-    """Run every case and return the serialized answer and statement-verb baseline."""
-    data: dict[str, dict[str, Any]] = {}
-    for name, setup, call in _cases():
-        answer, verbs = await _run_case(setup, call)
-        data[name] = {"answer": answer, "statements": verbs}
-    return data
 
 
 async def test_each_verbs_answers_are_unchanged() -> None:

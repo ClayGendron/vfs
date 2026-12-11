@@ -863,3 +863,34 @@ async def test_admits_for_a_write_issues_four_reads(tmp_path) -> None:
     assert answer.success is True, answer.errors
     assert statements.verbs() == ["SELECT"] * 4
     await storage.close()
+
+
+async def test_admits_bad_arguments_open_no_session_across_all_verbs(tmp_path) -> None:
+    """Unexpected or missing admits kwargs raise TypeError before ensure_ready or opening any session."""
+    db_file = tmp_path / "untouched.sqlite"
+    storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{db_file}")
+    try:
+        bad_calls: list[tuple[str, dict[str, Any]]] = [
+            ("write", {"entries": [Entry(path=Path("/a.txt"), content="x")], "request_key": "k"}),
+            ("edit", {"path": Path("/a.txt"), "edits": [], "request_key": "k"}),
+            ("chmod", {"path": Path("/a.txt"), "executable": True, "bogus": 1}),
+            ("mkdir", {}),
+            ("mkedge", {"edges": [], "request_key": "k"}),
+            ("rmedge", {"edges": [], "request_key": "k"}),
+            ("delete", {"path": Path("/a.txt"), "request_key": "k"}),
+            ("move", {"operations": [], "request_key": "k"}),
+            ("copy", {"operations": [], "request_key": "k"}),
+            ("restore", {"path": Path("/a.txt"), "request_key": "k"}),
+            ("destroy", {"path": Path("/.vfs/trash"), "trash_days": 1}),
+            ("grant", {"path": Path("/"), "principal": "bob", "level": "read", "request_key": "k"}),
+            ("revoke", {"path": Path("/"), "principal": "bob", "request_key": "k"}),
+            ("set_posture", {"path": Path("/"), "posture": "read", "bogus": 1}),
+            ("add_member", {"group": "group:g", "member": "bob", "bogus": 1}),
+            ("remove_member", {"group": "group:g"}),
+        ]
+        for op, kwargs in bad_calls:
+            with pytest.raises(TypeError):
+                await storage.admits(op, authority=BOB, **kwargs)  # ty: ignore[invalid-argument-type]
+        assert not db_file.exists()
+    finally:
+        await storage.close()

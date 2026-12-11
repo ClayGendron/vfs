@@ -16,6 +16,7 @@ them without opening a session.
 
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar
 
@@ -519,6 +520,13 @@ _PURE_JUDGES: dict[Op, Callable[..., tuple[ResultError, ...]]] = {
     "remove_member": _judge_remove_member,
 }
 
+_ARG_SIGNATURES: dict[Op, inspect.Signature] = {
+    op: inspect.Signature(
+        [p for p in inspect.signature(fn).parameters.values() if p.kind is inspect.Parameter.KEYWORD_ONLY]
+    )
+    for op, fn in _SESSION_JUDGES.items()
+}
+
 
 async def admit_op(
     op: Op,
@@ -549,6 +557,7 @@ async def admit_op(
 
         return await execute_read(op, run_destroy, Outcome)
 
+    _ARG_SIGNATURES[op].bind(**arguments)
     judge = _SESSION_JUDGES[op]
 
     async def run(session: AsyncSession) -> Outcome:
