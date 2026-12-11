@@ -488,6 +488,90 @@ async def test_a_refused_cross_mount_group_keeps_its_place_beside_one_that_lands
         await fs_guarded.close()
 
 
+_KEPT_IN_MOUNT = ("/m2/d/z.txt", "/m2/d/kept.txt")
+_REFUSED_IN_MOUNT = ("/d/a.txt", "/d/refused.txt")
+_PROVEN_ACROSS = ("/d/b.txt", "/m2/d/proven.txt")
+_REFUSED_ACROSS = ("/m2/d/y.txt", "/d/back.txt")
+
+
+async def _seed_four_part_copy(policies: list[Any]) -> AsyncVirtualFileSystem:
+    """The router of ``_seed_cross_copy`` with a second file on ``/m2``, so no two parts of a batch share a path."""
+    fs = await _seed_cross_copy(policies)
+    assert (await fs.write(path="/m2/d/y.txt", content="y", authority=SYSTEM)).success
+    return fs
+
+
+def _paths_in(*pairs: tuple[str, str]) -> tuple[Path, ...]:
+    return tuple(Path(end) for pair in pairs for end in pair)
+
+
+async def test_a_batch_with_a_cross_mount_group_shows_a_policy_only_what_passed_the_rights_proof() -> None:
+    seen: list[Step] = []
+    batch = [_KEPT_IN_MOUNT, _REFUSED_IN_MOUNT, _PROVEN_ACROSS, _REFUSED_ACROSS]
+    fs_plain = await _seed_four_part_copy([])
+    fs_guarded = await _seed_four_part_copy([_recording(seen, Decision.allow())])
+    try:
+        plain = await fs_plain.copy(copies=batch, authority=BOB)
+        guarded = await fs_guarded.copy(copies=batch, authority=BOB)
+        assert sorted(row.path for row in plain.rows) == [Path("/m2/d/kept.txt"), Path("/m2/d/proven.txt")]
+        assert sorted(e.path for e in plain.errors if e.is_fatal) == [Path("/d/back.txt"), Path("/d/refused.txt")]
+        assert _shape(guarded) == _shape(plain)
+        [step] = seen
+        assert isinstance(step, CopyStep)
+        assert step.paths == _paths_in(_KEPT_IN_MOUNT, _PROVEN_ACROSS)
+        assert step.copies is not None
+        assert [(pair.src, pair.dest) for pair in step.copies] == [_KEPT_IN_MOUNT, _PROVEN_ACROSS]
+    finally:
+        await fs_plain.close()
+        await fs_guarded.close()
+
+
+async def test_a_refused_cross_mount_group_is_not_shown_beside_a_proven_one() -> None:
+    seen: list[Step] = []
+    fs = await _seed_four_part_copy([_recording(seen, Decision.allow())])
+    try:
+        copied = await fs.copy(copies=[_REFUSED_ACROSS, _PROVEN_ACROSS], authority=BOB)
+        assert [row.path for row in copied.rows] == [Path("/m2/d/proven.txt")]
+        assert [step.paths for step in seen] == [_paths_in(_PROVEN_ACROSS)]
+    finally:
+        await fs.close()
+
+
+async def test_a_batch_with_a_cross_mount_group_nothing_refuses_is_shown_whole() -> None:
+    seen: list[Step] = []
+    fs = await _seed_four_part_copy([_recording(seen, Decision.allow())])
+    try:
+        copied = await fs.copy(copies=[_PROVEN_ACROSS, _KEPT_IN_MOUNT], authority=BOB)
+        assert copied.success is True
+        assert [step.paths for step in seen] == [_paths_in(_PROVEN_ACROSS, _KEPT_IN_MOUNT)]
+    finally:
+        await fs.close()
+
+
+async def test_a_required_vid_of_a_refused_cross_mount_pair_is_not_shown_to_a_policy() -> None:
+    seen: list[Step] = []
+    fs = await _seed_four_part_copy([_recording(seen, Decision.allow())])
+    try:
+        named = ["/d/a.txt", "/d/b.txt", "/m2/d/y.txt", "/m2/d/z.txt"]
+        stat = await fs.stat(paths=named, authority=SYSTEM)
+        vids = {str(row.path): row.vid for row in stat.rows if row.vid is not None}
+        copied = await fs.copy(
+            copies=[("/d/b.txt", "/m2/d/z.txt"), ("/m2/d/y.txt", "/d/a.txt")],
+            replace=True,
+            if_vids={"/d/b.txt": vids["/d/b.txt"], "/m2/d/y.txt": vids["/m2/d/y.txt"]},
+            if_dest_vids={"/m2/d/z.txt": vids["/m2/d/z.txt"], "/d/a.txt": vids["/d/a.txt"]},
+            authority=BOB,
+        )
+        assert [row.path for row in copied.rows] == [Path("/m2/d/z.txt")]
+        [step] = seen
+        assert isinstance(step, CopyStep)
+        assert step.paths == (Path("/d/b.txt"), Path("/m2/d/z.txt"))
+        assert step.if_vids == {"/d/b.txt": vids["/d/b.txt"]}
+        assert step.if_dest_vids == {"/m2/d/z.txt": vids["/m2/d/z.txt"]}
+    finally:
+        await fs.close()
+
+
 @pytest.mark.slow
 async def test_a_cross_mount_copy_proof_issues_the_same_statements_at_ten_and_ten_thousand_pairs(
     tmp_path: FsPath,
