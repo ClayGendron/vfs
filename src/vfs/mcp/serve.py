@@ -72,12 +72,11 @@ from vfs.base import AsyncVirtualFileSystem
 from vfs.mcp.auth import TokenVerifier
 from vfs.mcp.budgets import DEFAULT_BUDGETS, WireBudgets
 from vfs.mcp.line_tool import CLI_TOOL_NAME, call_cli, cli_tool_definition
-from vfs.mcp.reply import Revision, revision_of, to_call_tool_result
-from vfs.mcp.schemas import call_args, fetch_columns, verb_tools
-from vfs.ops import AGENT_OPS, EXEC_OPS, LISTING_OPS, WRITE_GATED_OPS, Op
+from vfs.mcp.reply import revision_of, to_call_tool_result
+from vfs.mcp.verb_tool import VerbCall, verb_tool_definitions
+from vfs.ops import AGENT_OPS, EXEC_OPS, WRITE_GATED_OPS, Op
 from vfs.result_errors import ErrorKind, ResultError, classified
 from vfs.results import Outcome
-from vfs.results.cut import RENDER_CHARACTER_BUDGET
 from vfs.storage.protocol import SupportsGrants, SupportsOpenPostures
 
 if TYPE_CHECKING:
@@ -94,9 +93,6 @@ MCP_DEFAULT_ACTOR: Final[Principal] = Principal("service:mcp", kind="service")
 
 ATTEST_MEMBERS_META_KEY: Final[str] = "dev.vfs/members"
 """MCP ``params._meta`` key carrying room member identifiers on an attested HTTP request."""
-
-WIRE_LIST_ROWS: Final[int] = RENDER_CHARACTER_BUDGET
-"""Default and maximum page ``limit`` (32,768) for cursor-capable ``ls``, ``tree``, and ``glob`` over MCP."""
 
 _SHIELDED_OPS: Final[frozenset[Op]] = WRITE_GATED_OPS | EXEC_OPS
 _LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -737,69 +733,6 @@ class _MutationTracker:
                 await asyncio.gather(*pending, return_exceptions=True)
 
 
-def _clamp_list_limit_schema(tools: list[mcp_types.Tool]) -> list[mcp_types.Tool]:
-    for tool in tools:
-        if tool.name not in LISTING_OPS:
-            continue
-        props = tool.input_schema.get("properties")
-        limit_schema = props.get("limit") if isinstance(props, dict) else None
-        if isinstance(limit_schema, dict):
-            current_max = limit_schema.get("maximum")
-            limit_schema["maximum"] = min(current_max, WIRE_LIST_ROWS) if type(current_max) is int else WIRE_LIST_ROWS
-    return tools
-
-
-async def _call_verb_tool(
-    fs: AsyncVirtualFileSystem,
-    *,
-    op: Op,
-    arguments: Mapping[str, Any] | None,
-    req_authority: Authority,
-    revision: Revision,
-    budgets: WireBudgets,
-    tracker: _MutationTracker,
-) -> mcp_types.CallToolResult:
-    parsed = call_args(op, arguments)
-    if isinstance(parsed, Outcome):
-        return to_call_tool_result(parsed, revision=revision, budgets=budgets)
-
-    raw_columns = cast("frozenset[str] | None", parsed.get("columns"))
-    projection: tuple[str, ...] | None = None
-    if raw_columns is not None:
-        arg_cols = arguments.get("columns") if isinstance(arguments, Mapping) else None
-        projection = (
-            tuple(arg_cols)
-            if isinstance(arg_cols, list) and all(isinstance(col, str) for col in arg_cols)
-            else tuple(sorted(raw_columns))
-        )
-        parsed["columns"] = fetch_columns(raw_columns)
-    parsed["authority"] = req_authority
-    if op == "mkedge":
-        parsed["provenance"] = "agent" if req_authority.actor.kind == "service" else "user"
-
-    pageable = False
-    if op in LISTING_OPS:
-        pageable = (
-            op == "tree"
-            or (op == "ls" and parsed.get("paths") is None)
-            or (op == "glob" and parsed.get("max_count") is None)
-        )
-        if pageable:
-            limit = parsed.get("limit")
-            if limit is None or limit > WIRE_LIST_ROWS:
-                parsed["limit"] = WIRE_LIST_ROWS
-
-    coro = getattr(fs, op)(**parsed)
-    answer = await (tracker.run_shielded(coro) if op in _SHIELDED_OPS else coro)
-    return to_call_tool_result(
-        answer,
-        revision=revision,
-        projection=projection,
-        pageable=pageable,
-        budgets=budgets,
-    )
-
-
 def _build_server(
     fs: AsyncVirtualFileSystem,
     *,
@@ -825,9 +758,7 @@ def _build_server(
         else:
             admitted = _admitted_verbs(fs, selection)
             listed = (
-                _clamp_list_limit_schema(
-                    verb_tools(fs.capabilities(), revision=revision_of(ctx.protocol_version), allowlist=admitted)
-                )
+                verb_tool_definitions(fs.capabilities(), revision=revision_of(ctx.protocol_version), allowlist=admitted)
                 if admitted
                 else []
             )
@@ -853,15 +784,12 @@ def _build_server(
         admitted = _admitted_verbs(fs, selection)
         if params.name not in admitted:
             raise MCPError(mcp_types.INVALID_PARAMS, f"Unknown tool: {params.name}")
-        return await _call_verb_tool(
-            fs,
-            op=params.name,
-            arguments=params.arguments,
-            req_authority=req_authority,
-            revision=revision_of(ctx.protocol_version),
-            budgets=budgets,
-            tracker=tracker,
-        )
+        revision = revision_of(ctx.protocol_version)
+        call = VerbCall.parse(params.name, params.arguments, authority=req_authority)
+        if isinstance(call, Outcome):
+            return to_call_tool_result(call, revision=revision, budgets=budgets)
+        answer = await (tracker.run_shielded(call.run(fs)) if call.op in _SHIELDED_OPS else call.run(fs))
+        return call.reply(answer, revision=revision, budgets=budgets)
 
     return Server(
         name=fs.name or "vfs",

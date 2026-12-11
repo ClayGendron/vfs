@@ -15,7 +15,7 @@ from tests.mcp.conftest import SYSTEM, mcp_http_client
 from tests.support.tokens import lawful_claims, sign, verifier
 from vfs import AsyncVirtualFileSystem, DatabaseStorage, InMemoryStorage
 from vfs.mcp import HttpTransport, http_app
-from vfs.mcp.serve import WIRE_LIST_ROWS
+from vfs.mcp.verb_tool import WIRE_LIST_ROWS
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
