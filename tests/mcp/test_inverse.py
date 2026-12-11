@@ -9,7 +9,8 @@ from typing import Any
 import mcp_types
 import pytest
 
-from vfs.mcp.adapter import WireBudgets, from_call_tool_result, to_call_tool_result
+from vfs.mcp.adapter import WireBudgets, to_call_tool_result
+from vfs.mcp.testing import from_call_tool_result
 from vfs.models import Change, EdgeChange, EdgeRow, EntryRow, GrepHit, GrepLine, Node, SearchHit, VersionRow
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.result_errors import ErrorKind, Severity

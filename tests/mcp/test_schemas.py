@@ -22,7 +22,6 @@ from vfs.mcp.adapter import (
     STRUCTURED_REVISIONS,
     TEXT_ONLY_REVISIONS,
     Revision,
-    from_call_tool_result,
     to_call_tool_result,
 )
 from vfs.mcp.schemas import (
@@ -38,6 +37,7 @@ from vfs.mcp.schemas import (
     tool_description,
     verb_tools,
 )
+from vfs.mcp.testing import from_call_tool_result
 from vfs.models import Change, Edge, EdgeChange, EdgeRow, EntryRow, GrepHit, GrepLine, Node, SearchHit
 from vfs.ops import AGENT_OPS, DESTRUCTIVE_OPS, DEVELOPER_OPS, EXEC_OPS, READ_OPS, ByteRange, Op, TwoPathOperation
 from vfs.params import PARAMS, ParamKind, ParamSpec
