@@ -227,14 +227,20 @@ class Step:
 
     ``paths`` holds every path the step acts on. A trash address on any
     mount, ``<mount>/.vfs/trash/<rest>``, adds the original path
-    ``<mount>/<rest>`` beside itself, so ``touches`` matches both names;
-    the bare trash root of a mount adds nothing. Which mount holds a
-    path is asked of ``mount_of``, a construction-only argument that
-    returns the path of the deepest mount at or above a path; the
-    kernel fills it from its mount table. A step made by hand without it
-    is read as one root mount, where only ``/.vfs/trash`` is a trash
-    head; the text ``/.vfs/trash/`` deeper in a path is a trash address
-    only where ``mount_of`` names a mount that ends just before it.
+    ``<mount>/<rest>`` beside itself, so ``touches`` matches both names.
+    The bare trash root of a mount, ``<mount>/.vfs/trash``, adds the
+    mount's root path, so a listing there is judged as the same listing
+    of the mount's root is, and a step that reaches nothing beneath its
+    paths touches the root alone. A ``destroy`` there is the retention
+    pass and adds nothing.
+
+    Which mount holds a path is asked of ``mount_of``, a
+    construction-only argument that returns the path of the deepest
+    mount at or above a path; the kernel fills it from its mount table.
+    A step made by hand without it is read as one root mount, where only
+    ``/.vfs/trash`` is a trash head; the text ``/.vfs/trash/`` deeper in
+    a path is a trash address only where ``mount_of`` names a mount that
+    ends just before it.
     """
 
     verb: ClassVar[Op]
@@ -873,26 +879,29 @@ def _root_mount(path: Path) -> Path:
     return ROOT
 
 
-def _trash_original(path: Path, mount_of: Callable[[Path], Path]) -> Path | None:
-    """The original path a trash address names, or ``None`` for any other path and for a mount's bare trash root.
+def _trash_original(path: Path, mount_of: Callable[[Path], Path], *, head_names_root: bool) -> Path | None:
+    """The original path a trash address names, or ``None`` for any other path.
 
     The trash head is read in the coordinates of the mount *mount_of*
     names, so the text of a head inside a path no mount ends before is
-    an ordinary name.
+    an ordinary name. A mount's bare trash root names the mount's root
+    path while *head_names_root* holds, and nothing otherwise.
     """
     mount = mount_of(path)
     stored = strip_trash_head(path.without_mount(mount))
-    if stored is None or stored == ROOT:
+    if stored is None or (stored == ROOT and not head_names_root):
         return None
     return Path(stored).with_mount(mount)
 
 
-def _with_trash_originals(paths: tuple[Path, ...], mount_of: Callable[[Path], Path]) -> tuple[Path, ...]:
+def _with_trash_originals(
+    paths: tuple[Path, ...], mount_of: Callable[[Path], Path], *, head_names_root: bool
+) -> tuple[Path, ...]:
     """Append the original path of every trash address in *paths*, each once, after the caller's own paths."""
     extra: list[Path] = []
     present = set(paths)
     for path in paths:
-        original = _trash_original(path, mount_of)
+        original = _trash_original(path, mount_of, head_names_root=head_names_root)
         if original is not None and original not in present:
             extra.append(original)
             present.add(original)
@@ -953,8 +962,12 @@ def _raw_paths_of(step: Step) -> tuple[Path, ...]:
 
 
 def _paths_of(step: Step, mount_of: Callable[[Path], Path]) -> tuple[Path, ...]:
-    """Every path *step* acts on, adding the original path of each trash address on the mount that holds it."""
-    return _with_trash_originals(_raw_paths_of(step), mount_of)
+    """Every path *step* acts on, adding the original path of each trash address on the mount that holds it.
+
+    A ``destroy`` of a mount's bare trash root is the retention pass over
+    what is already deleted, so it alone adds no root path there.
+    """
+    return _with_trash_originals(_raw_paths_of(step), mount_of, head_names_root=not isinstance(step, DestroyStep))
 
 
 def _subtree_of(step: Step) -> bool:

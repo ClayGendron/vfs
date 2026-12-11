@@ -1815,7 +1815,18 @@ async def test_trash_destroy_shows_policy_the_original_path() -> None:
         await fs.close()
 
 
-async def test_bare_trash_root_ls_does_not_match_original_folder_policy() -> None:
+async def _listing(fs: AsyncVirtualFileSystem, verb: str, root: str) -> Rows[Any]:
+    """What ``alice`` is answered by the listing verb *verb* scoped to *root*."""
+    if verb == "glob":
+        return await fs.glob("**/*.md", paths=[root], authority=ALICE)
+    return await getattr(fs, verb)(root, authority=ALICE)
+
+
+_LISTING_VERBS = pytest.mark.parametrize("verb", ["ls", "tree", "glob"])
+
+
+@_LISTING_VERBS
+async def test_bare_trash_root_listing_is_judged_as_the_same_listing_of_the_root(verb: str) -> None:
     @policy
     async def guard_folder(step: Step) -> Decision:
         if step.touches("/contracts"):
@@ -1824,8 +1835,26 @@ async def test_bare_trash_root_ls_does_not_match_original_folder_policy() -> Non
 
     fs = await _seed_deleted_contract([guard_folder])
     try:
-        ls_trash = await fs.ls("/.vfs/trash", authority=ALICE)
-        assert ls_trash.success is True
+        at_root = await _listing(fs, verb, "/")
+        at_trash = await _listing(fs, verb, "/.vfs/trash")
+        assert [e.kind for e in at_root.errors] == [ErrorKind.policy_denied]
+        assert [e.kind for e in at_trash.errors] == [ErrorKind.policy_denied]
+        assert at_trash.rows == ()
+    finally:
+        await fs.close()
+
+
+async def test_bare_trash_root_stat_is_judged_as_a_stat_of_the_root() -> None:
+    @policy
+    async def guard_folder(step: Step) -> Decision:
+        if step.touches("/contracts"):
+            return Decision.deny("contracts guarded")
+        return Decision.allow()
+
+    fs = await _seed_deleted_contract([guard_folder])
+    try:
+        assert (await fs.stat("/", authority=ALICE)).success is True
+        assert (await fs.stat("/.vfs/trash", authority=ALICE)).success is True
     finally:
         await fs.close()
 
@@ -1852,9 +1881,13 @@ async def _contracts_closed_on_each_mount(step: Step) -> Decision:
     return Decision.allow()
 
 
-async def _seed_deleted_contracts_on_mounts() -> AsyncVirtualFileSystem:
-    """A router with mounts at ``/work`` and ``/work/deep``, each holding a deleted ``contracts/old.md``."""
-    fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), policies=[_contracts_closed_on_each_mount])
+async def _seed_deleted_contracts_on_mounts(*, closed: bool = True) -> AsyncVirtualFileSystem:
+    """A router with mounts at ``/work`` and ``/work/deep``, each holding a deleted ``contracts/old.md``.
+
+    While *closed* holds, a policy refuses every step that touches either folder.
+    """
+    policies = [_contracts_closed_on_each_mount] if closed else []
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), policies=policies)
     for mount in ("/work", "/work/deep"):
         await fs.add_mount(InMemoryStorage(), mount, authority=SYSTEM)
         assert (await fs.set_posture(mount, "read_write", authority=SYSTEM)).success
@@ -1894,11 +1927,37 @@ async def test_restore_to_from_a_mounts_trash_shows_policy_the_original_path(mou
 
 
 @_MOUNTS_WITH_TRASH
-async def test_bare_trash_root_of_a_mount_does_not_match_original_folder_policy(mount: str) -> None:
+@_LISTING_VERBS
+async def test_bare_trash_root_of_a_mount_is_judged_as_the_mounts_root(verb: str, mount: str) -> None:
     fs = await _seed_deleted_contracts_on_mounts()
     try:
-        listed = await fs.ls(f"{mount}/.vfs/trash", authority=ALICE)
+        at_root = await _listing(fs, verb, mount)
+        at_trash = await _listing(fs, verb, f"{mount}/.vfs/trash")
+        assert [e.kind for e in at_root.errors] == [ErrorKind.policy_denied]
+        assert [e.kind for e in at_trash.errors] == [ErrorKind.policy_denied]
+        assert at_trash.rows == ()
+    finally:
+        await fs.close()
+
+
+@_MOUNTS_WITH_TRASH
+async def test_bare_trash_root_stat_on_a_mount_is_judged_as_a_stat_of_the_mounts_root(mount: str) -> None:
+    fs = await _seed_deleted_contracts_on_mounts()
+    try:
+        assert (await fs.stat(mount, authority=ALICE)).success is True
+        assert (await fs.stat(f"{mount}/.vfs/trash", authority=ALICE)).success is True
+    finally:
+        await fs.close()
+
+
+@_MOUNTS_WITH_TRASH
+@_LISTING_VERBS
+async def test_bare_trash_root_listing_with_no_policy_lists_the_deleted_file(verb: str, mount: str) -> None:
+    fs = await _seed_deleted_contracts_on_mounts(closed=False)
+    try:
+        listed = await _listing(fs, verb, f"{mount}/.vfs/trash")
         assert listed.success is True
+        assert f"{mount}/.vfs/trash/contracts/old.md" in [row.path for row in listed.rows]
     finally:
         await fs.close()
 
