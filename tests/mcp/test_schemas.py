@@ -188,6 +188,12 @@ def test_tool_annotations_refuses_unknown_revision() -> None:
         tool_annotations("ls", revision="2099-01-01")
 
 
+def test_every_structured_revision_carries_annotations() -> None:
+    """Breaks if a revision gains a structured answer while its tools lose their annotations."""
+    assert STRUCTURED_REVISIONS <= ANNOTATED_REVISIONS
+    assert ANNOTATED_REVISIONS <= STRUCTURED_REVISIONS | TEXT_ONLY_REVISIONS
+
+
 @pytest.mark.parametrize("rev", sorted(STRUCTURED_REVISIONS))
 @pytest.mark.parametrize("op", OUTPUT_SCHEMA_OPS)
 def test_output_schema_returns_independent_object_on_structured_revisions(
