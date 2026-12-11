@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, cast, get_args
 import pytest
 
 import vfs.params as params_mod
+import vfs.steps as steps_mod
 from tests.base.test_authority import ALICE, CALLS
 from tests.support.base_doubles import RecorderFS, RecorderStorage
 from vfs.base import AsyncVirtualFileSystem
@@ -67,6 +68,18 @@ def test_check_value_refuses_unknown_param_kind() -> None:
     bad_spec = ParamSpec(name="mystery", kind=cast("Any", "unknown_kind"))
     with pytest.raises(ValueError, match="unknown_kind"):
         params_mod._check_value("read", bad_spec, "anything")
+
+
+def test_step_field_conversion_refuses_unknown_param_kind() -> None:
+    bad_spec = ParamSpec(name="mystery", kind=cast("Any", "unknown_kind"))
+    with pytest.raises(AssertionError):
+        steps_mod._convert_field(bad_spec, "mystery", "anything")
+
+
+@pytest.mark.parametrize("kind", ["str", "bytes", "int", "bool", "vid", "authority", "request_key", "version_key"])
+def test_step_field_conversion_keeps_a_scalar_kinds_value(kind: ParamKind) -> None:
+    value = object()
+    assert steps_mod._convert_field(ParamSpec(name="value", kind=kind), "value", value) is value
 
 
 def test_parents_hint_ops_match_params_table() -> None:

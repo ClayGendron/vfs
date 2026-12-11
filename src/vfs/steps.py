@@ -23,7 +23,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping  # noqa: TC003
 from dataclasses import dataclass, field, fields
 from types import MappingProxyType
-from typing import Any, ClassVar, Final, Literal, NamedTuple, cast, get_args
+from typing import Any, ClassVar, Final, Literal, NamedTuple, assert_never, cast, get_args
 
 from vfs.authority import Authority  # noqa: TC001
 from vfs.models import Edge, Entry  # noqa: TC001
@@ -941,4 +941,6 @@ def _convert_field(spec: ParamSpec, row_name: str, raw: object) -> object:
         return raw if isinstance(raw, ByteRange) else ByteRange(*cast("tuple[int, int]", raw))
     if kind in ("entries", "edits", "edges"):
         return tuple(cast("Iterable[Any]", raw))
-    return raw
+    if kind in ("str", "bytes", "int", "bool", "vid", "authority", "request_key", "version_key"):
+        return raw
+    assert_never(kind)
