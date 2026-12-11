@@ -2620,6 +2620,36 @@ class AsyncVirtualFileSystem(Kernel):
             return _Admitted(answer=_combine_answers(op, answer, [refusal, *answered]))
         return _Admitted(kept=tuple(kept), settled=tuple(prior), extra_refusals=tuple(extra_refusals))
 
+    async def _admit_and_dispatch(
+        self,
+        op: Op,
+        answer: type[A],
+        call: Mapping[str, object],
+        *,
+        plan: Sequence[_PlanSlot],
+        narrow: Callable[[frozenset[_PartKey]], Mapping[str, object]] | None,
+        dispatch: Callable[[_PlanSlot], Coroutine[Any, Any, A]],
+        extra: Mapping[_MountPair, Callable[[Authority], Coroutine[Any, Any, A | None]]] | None = None,
+        after: Callable[[_Admitted[A]], Coroutine[Any, Any, A]] | None = None,
+    ) -> A:
+        """The tail every batch route shares: admit *plan*, send each kept slot to *dispatch*, merge in plan order.
+
+        A whole-call answer from :meth:`_admit` is returned as it stands. *after*, when given, is one more part
+        that runs beside the kept slots and is merged after them; it reads what admission decided.
+        """
+        admitted = await self._admit(op, answer, call, plan=plan, narrow=narrow, extra=extra)
+        if admitted.answer is not None:
+            return admitted.answer
+        dispatches = [dispatch(slot) for _, slot in admitted.kept]
+        kept_indices = [i for i, _ in admitted.kept]
+        slot_count = len(plan)
+        if after is not None:
+            dispatches.append(after(admitted))
+            kept_indices.append(slot_count)
+            slot_count += 1
+        results = await gather_settled(dispatches)
+        return _merge_slots(op, answer, slot_count, kept_indices, results, admitted.settled)
+
     @staticmethod
     async def _refused_extras(
         op: Op,
@@ -2775,20 +2805,16 @@ class AsyncVirtualFileSystem(Kernel):
             )
             for mount, group in groups.values()
         )
-        admitted = await self._admit(
+        return await self._admit_and_dispatch(
             op,
             answer,
             call,
             plan=plan,
             narrow=partial(_narrow_batch_call, call, "paths", paths, item_mounts, sites=sites, verb=op),
+            dispatch=lambda slot: self._dispatch_read(
+                slot.mount, op, answer, self._listing, authority=authority, **slot.arguments
+            ),
         )
-        if admitted.answer is not None:
-            return admitted.answer
-        results = await gather_settled(
-            self._dispatch_read(slot.mount, op, answer, self._listing, authority=authority, **slot.arguments)
-            for _, slot in admitted.kept
-        )
-        return _merge_slots(op, answer, len(plan), [i for i, _ in admitted.kept], results, admitted.settled)
 
     async def _route_grant(
         self,
@@ -3256,32 +3282,30 @@ class AsyncVirtualFileSystem(Kernel):
             )
             for group in cross_groups
         }
-        admitted = await self._admit(op, Rows[Change], call, plan=in_slots, narrow=narrow, extra=cross_proofs)
-        if admitted.answer is not None:
-            return admitted.answer
 
-        dispatches: list[Coroutine[Any, Any, Rows[Change]]] = [
-            self._dispatch_entry(slot.mount, op, Rows[Change], authority=authority, **slot.arguments)
-            for _, slot in admitted.kept
-        ]
-        kept_indices = [i for i, _ in admitted.kept]
-        slot_count = len(in_slots)
-        if cross_groups:
-            dispatches.append(
-                run_cross_groups(
-                    cross_groups,
-                    self._dispatch_entry,
-                    replace=replace,
-                    src_keyed=src_keyed,
-                    dest_keyed=dest_keyed,
-                    authority=authority,
-                    refused=dict(admitted.extra_refusals),
-                )
+        def across(admitted: _Admitted[Rows[Change]]) -> Coroutine[Any, Any, Rows[Change]]:
+            return run_cross_groups(
+                cross_groups,
+                self._dispatch_entry,
+                replace=replace,
+                src_keyed=src_keyed,
+                dest_keyed=dest_keyed,
+                authority=authority,
+                refused=dict(admitted.extra_refusals),
             )
-            kept_indices.append(slot_count)
-            slot_count += 1
-        results = await gather_settled(dispatches)
-        return _merge_slots(op, Rows[Change], slot_count, kept_indices, results, admitted.settled)
+
+        return await self._admit_and_dispatch(
+            op,
+            Rows[Change],
+            call,
+            plan=in_slots,
+            narrow=narrow,
+            dispatch=lambda slot: self._dispatch_entry(
+                slot.mount, op, Rows[Change], authority=authority, **slot.arguments
+            ),
+            extra=cross_proofs,
+            after=across if cross_groups else None,
+        )
 
     async def _route_entry_batch(
         self,
@@ -3368,7 +3392,7 @@ class AsyncVirtualFileSystem(Kernel):
             )
             for mount, group in groups.values()
         )
-        admitted = await self._admit(
+        return await self._admit_and_dispatch(
             "write",
             Rows[Change],
             call,
@@ -3378,14 +3402,10 @@ class AsyncVirtualFileSystem(Kernel):
                 if call.get("entries") is None
                 else partial(_narrow_batch_call, call, "entries", rows, item_mounts, sites=files, verb="write")
             ),
+            dispatch=lambda slot: self._dispatch_entry(
+                slot.mount, "write", Rows[Change], authority=authority, **slot.arguments
+            ),
         )
-        if admitted.answer is not None:
-            return admitted.answer
-        results = await gather_settled(
-            self._dispatch_entry(slot.mount, "write", Rows[Change], authority=authority, **slot.arguments)
-            for _, slot in admitted.kept
-        )
-        return _merge_slots("write", Rows[Change], len(plan), [i for i, _ in admitted.kept], results, admitted.settled)
 
     async def _route_edge_batch(
         self,
@@ -3469,20 +3489,16 @@ class AsyncVirtualFileSystem(Kernel):
         if request_key is not None:
             extra["request_key"] = request_key
         plan = tuple(_PlanSlot(mount, {"edges": group, **extra}) for mount, group in groups.values())
-        admitted = await self._admit(
+        return await self._admit_and_dispatch(
             op,
             Rows[EdgeChange],
             call,
             plan=plan,
             narrow=(None if listed is None else partial(_narrow_batch_call, call, "edges", listed, item_mounts)),
+            dispatch=lambda slot: self._dispatch_entry(
+                slot.mount, op, Rows[EdgeChange], authority=authority, **slot.arguments
+            ),
         )
-        if admitted.answer is not None:
-            return admitted.answer
-        results = await gather_settled(
-            self._dispatch_entry(slot.mount, op, Rows[EdgeChange], authority=authority, **slot.arguments)
-            for _, slot in admitted.kept
-        )
-        return _merge_slots(op, Rows[EdgeChange], len(plan), [i for i, _ in admitted.kept], results, admitted.settled)
 
     # -------------------------------------------------------------------
     # hop budget — loops survived, not detected
