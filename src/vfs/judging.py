@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, overload
+from typing import TYPE_CHECKING, Any, Literal, overload
 
 from vfs.deadline import Deadline
 from vfs.decisions import Decision
@@ -20,6 +20,9 @@ if TYPE_CHECKING:
     from vfs.ops import Op
     from vfs.steps import Step
 
+PolicyFailure = Literal["raised", "returned", "timeout"]
+"""How a policy failed closed: it raised, returned something other than a ``Decision``, or ran past its timeout."""
+
 # Track policy names that have already logged the event-loop-hold warning once per process.
 _HELD_LOOP_WARNED: set[str] = set()
 
@@ -30,7 +33,7 @@ class Refusal:
 
     policy: str
     reason: str | None = None
-    failed: str | None = None
+    failed: PolicyFailure | None = None
     timeout: float | None = None
 
 
@@ -60,30 +63,21 @@ async def judge(step: Step, policies: Sequence[Policy]) -> Verdict:
             async with asyncio.timeout(item.timeout) as scope:
                 result = await item(step)
         except TimeoutError:
-            if scope.expired():
-                _log.warning("policy %s timed out on %s after %s seconds", item.name, step.verb, item.timeout)
-                refusals.append(Refusal(policy=item.name, failed="timeout", timeout=item.timeout))
-            else:
-                _log.exception("policy %s raised on %s", item.name, step.verb)
-                refusals.append(Refusal(policy=item.name, failed="raised"))
+            refusals.append(_timed_out(item, step) if scope.expired() else _raised(item, step))
             continue
         except asyncio.CancelledError:
             if task is not None and task.cancelling() > 0:
                 raise
-            _log.exception("policy %s raised CancelledError on %s", item.name, step.verb)
-            refusals.append(Refusal(policy=item.name, failed="raised"))
+            refusals.append(_raised(item, step, "CancelledError"))
             continue
         except Exception:
-            _log.exception("policy %s raised on %s", item.name, step.verb)
-            refusals.append(Refusal(policy=item.name, failed="raised"))
+            refusals.append(_raised(item, step))
             continue
 
         if scope.expired():
-            _log.warning("policy %s timed out on %s after %s seconds", item.name, step.verb, item.timeout)
-            refusals.append(Refusal(policy=item.name, failed="timeout", timeout=item.timeout))
+            refusals.append(_timed_out(item, step))
             continue
         if deadline.expired():
-            _log.warning("policy %s timed out on %s after %s seconds", item.name, step.verb, item.timeout)
             if item.name not in _HELD_LOOP_WARNED:
                 _HELD_LOOP_WARNED.add(item.name)
                 _log.warning(
@@ -92,7 +86,7 @@ async def judge(step: Step, policies: Sequence[Policy]) -> Verdict:
                     item.timeout,
                     step.verb,
                 )
-            refusals.append(Refusal(policy=item.name, failed="timeout", timeout=item.timeout))
+            refusals.append(_timed_out(item, step))
             continue
         if type(result) is not Decision:
             _log.warning("policy %s returned %s instead of Decision on %s", item.name, type(result).__name__, step.verb)
@@ -101,17 +95,6 @@ async def judge(step: Step, policies: Sequence[Policy]) -> Verdict:
         if not result.allowed:
             refusals.append(Refusal(policy=item.name, reason=result.reason))
     return Verdict(refusals=tuple(refusals), asked=tuple(asked))
-
-
-def _detail_of(item: Refusal) -> str:
-    """Format the caller-facing detail text for one policy refusal or fail-closed error."""
-    if item.failed == "raised":
-        return f"the policy {item.policy} failed, so the step was refused"
-    if item.failed == "returned":
-        return f"the policy {item.policy} returned no decision, so the step was refused"
-    if item.failed == "timeout":
-        return f"the policy {item.policy} did not decide within {item.timeout} seconds, so the step was refused"
-    return f"{item.reason} (policy {item.policy})"
 
 
 @overload
@@ -137,3 +120,31 @@ def refused(op: Op, step: Step, verdict: Verdict, *, answer: type[A] | None = No
     if answer is not None:
         return results_refused(op, *errors, answer=answer)
     return results_refused(op, *errors)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _raised(item: Policy, step: Step, what: str = "") -> Refusal:
+    """Log the exception the policy raised on *step* and fail it closed."""
+    _log.exception("policy %s raised %son %s", item.name, f"{what} " if what else "", step.verb)
+    return Refusal(policy=item.name, failed="raised")
+
+
+def _timed_out(item: Policy, step: Step) -> Refusal:
+    """Log that the policy ran past its timeout on *step* and fail it closed."""
+    _log.warning("policy %s timed out on %s after %s seconds", item.name, step.verb, item.timeout)
+    return Refusal(policy=item.name, failed="timeout", timeout=item.timeout)
+
+
+def _detail_of(item: Refusal) -> str:
+    """Format the caller-facing detail text for one policy refusal or fail-closed error."""
+    if item.failed == "raised":
+        return f"the policy {item.policy} failed, so the step was refused"
+    if item.failed == "returned":
+        return f"the policy {item.policy} returned no decision, so the step was refused"
+    if item.failed == "timeout":
+        return f"the policy {item.policy} did not decide within {item.timeout} seconds, so the step was refused"
+    return f"{item.reason} (policy {item.policy})"
