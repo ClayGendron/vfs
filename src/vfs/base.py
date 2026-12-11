@@ -2601,7 +2601,7 @@ class AsyncVirtualFileSystem(Kernel):
             kept = remaining
 
         extras = extra or {}
-        extra_refusals = await self._refused_extras(op, answer, tuple(extras.values()), who)
+        extra_refusals = await self._refused_extras(tuple(extras.values()), who)
         prior = sorted([*settled, *proof_refusals], key=lambda item: item[0])
         answered = [*(r for _, r in prior), *(r for _, r in extra_refusals)]
         if (plan or extras) and not kept and len(extra_refusals) == len(extras):
@@ -2652,21 +2652,21 @@ class AsyncVirtualFileSystem(Kernel):
 
     @staticmethod
     async def _refused_extras(
-        op: Op,
-        answer: type[A],
-        extra: Sequence[Callable[[Authority], Coroutine[Any, Any, A | None]]],
-        who: Authority,
+        extra: Sequence[Callable[[Authority], Coroutine[Any, Any, A | None]]], who: Authority
     ) -> list[tuple[int, A]]:
-        """Run each extra part's proof of rights for ``who``, and return the refusals by the part's position."""
-        # Sentinel Outcome lets gather_settled keep every part's place when its proof passes (None).
-        passed = Outcome(ops=(op,))
+        """Run each extra part's proof of rights for ``who``, and return the refusals by the part's position.
 
-        async def _prove(proof: Callable[[Authority], Coroutine[Any, Any, A | None]]) -> Outcome:
+        The proofs run one after another, as the copy runs its groups. Two proofs at once that reach one
+        storage before it has resolved the caller's rights would each read them from the rows, and the
+        statements a policy adds would then differ from run to run. In turn, the first proof to reach a
+        storage resolves the rights and every later one judges with them.
+        """
+        refusals: list[tuple[int, A]] = []
+        for position, proof in enumerate(extra):
             refusal = await proof(who)
-            return passed if refusal is None else refusal
-
-        proofs = await gather_settled(_prove(proof) for proof in extra)
-        return [(position, as_answer(proof, answer)) for position, proof in enumerate(proofs) if proof is not passed]
+            if refusal is not None:
+                refusals.append((position, refusal))
+        return refusals
 
     async def _route_single(
         self,
@@ -3817,14 +3817,9 @@ def _narrow_batch_call(
     ]
     raw_vids = call.get("if_vids")
     if isinstance(raw_vids, Mapping) and sites is not None:
-        kept_vids: dict[str, object] = {}
-        for key, vid in raw_vids.items():
-            assert isinstance(key, str)
-            resolved = resolve_path(key, mutation=True, verb=verb)
-            assert resolved.path is not None
-            if sites[resolved.path].mount in admitted_mounts:
-                kept_vids[key] = vid
-        narrowed["if_vids"] = kept_vids or None
+        narrowed["if_vids"] = _kept_vids(
+            raw_vids, lambda path: sites[path].mount in admitted_mounts, mutation=True, verb=verb
+        )
     return narrowed
 
 
@@ -3861,13 +3856,25 @@ def _narrow_pairs_call(
     for param, named, mutation in (("if_vids", kept_srcs, verb == "move"), ("if_dest_vids", kept_dests, True)):
         raw_vids = call.get(param)
         if isinstance(raw_vids, Mapping):
-            kept_vids: dict[str, object] = {}
-            for key, vid in raw_vids.items():
-                assert isinstance(key, str)
-                if resolve_path(key, mutation=mutation, verb=verb).path in named:
-                    kept_vids[key] = vid
-            narrowed[param] = kept_vids or None
+            narrowed[param] = _kept_vids(raw_vids, named.__contains__, mutation=mutation, verb=verb)
     return narrowed
+
+
+def _kept_vids(
+    raw_vids: Mapping[Any, object], keeps: Callable[[Path], bool], *, mutation: bool, verb: Op | None
+) -> dict[str, object] | None:
+    """The required vids of *raw_vids* whose path *keeps* accepts, under the caller's own keys; ``None`` for none.
+
+    The one filter of a narrowed call's ``if_vids`` and ``if_dest_vids``: each key is resolved as the
+    verb's gate resolved it, and a vid stays only with a path the parts left to run still name.
+    """
+    kept: dict[str, object] = {}
+    for key, vid in raw_vids.items():
+        assert isinstance(key, str)
+        path = resolve_path(key, mutation=mutation, verb=verb).path
+        if path is not None and keeps(path):
+            kept[key] = vid
+    return kept or None
 
 
 def _combine_answers(op: Op, answer: type[A], items: Sequence[A]) -> A:

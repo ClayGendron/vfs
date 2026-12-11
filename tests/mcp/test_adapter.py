@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import importlib.util
 import inspect
+import itertools
 import json
 import re
 import sys
@@ -18,7 +19,7 @@ from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path as FilePath
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal, cast, get_args
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast, get_args
 
 import mcp_types
 import pytest
@@ -70,7 +71,7 @@ from vfs.results.maintenance import EmbeddingReport, RenderingReport
 from vfs.results.render import render_errors, render_placeholder
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Callable, Sequence
 
 REPO = FilePath(__file__).resolve().parents[2]
 MODERN = "2025-11-25"
@@ -910,6 +911,184 @@ def test_a_whole_versions_page_keeps_the_keys_the_storage_gave() -> None:
     structured = _structured(to_call_tool_result(answer, revision=MODERN))
     assert [row["version"] for row in structured["rows"]] == [5, 4, 3, 2]
     assert structured["next_versions"] == {"/log.txt": f"1.{1:020d}"}
+
+
+def test_a_cut_versions_batch_named_against_path_order_keys_each_file_by_its_own_rows() -> None:
+    stored = {Path("/a.txt"): f"1.{1:020d}", Path("/z.txt"): f"1.{1:020d}"}
+    rows = [*_history("/z.txt", 3, 2), *_history("/a.txt", 400, 2)]
+    answer = Versions(ops=("versions",), rows=rows, next_versions=stored)
+    structured = _structured(to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(text=2_000)))
+    kept = [(row["path"], row["version"]) for row in structured["rows"]]
+    path, last = kept[-1]
+    assert path == "/a.txt" and 2 < last < 400
+    assert {row_path for row_path, _ in kept} == {"/a.txt"}
+    assert structured["next_versions"] == {"/a.txt": f"{last}.{last:020d}"}
+
+
+_PAGING_HISTORIES = MappingProxyType({"/a.txt": 40, "/b.txt": 3, "/c.txt": 40, "/d.txt": 3, "/e.txt": 40})
+"""The versions each file of ``history_fs`` holds: a tight budget cuts a page of forty and none cuts one of three."""
+_PAGING_BUDGETS = MappingProxyType(
+    {
+        "default": WireBudgets(),
+        "payload_bytes": _TIGHT_PAYLOAD,
+        "text": WireBudgets(text=1_200),
+    }
+)
+
+
+@pytest.fixture
+async def history_fs() -> AsyncIterator[AsyncVirtualFileSystem]:
+    fs = AsyncVirtualFileSystem()
+    for path, total in _PAGING_HISTORIES.items():
+        for n in range(1, total + 1):
+            assert (await fs.write(path=path, content=f"{n}\n")).success
+    try:
+        yield fs
+    finally:
+        await fs.close()
+
+
+class _VersionsPage(NamedTuple):
+    """What one projected ``versions`` reply shows: each row's path and version, the keys, and whether it was cut."""
+
+    rows: list[tuple[str, int]]
+    keys: dict[str, str]
+    cut: bool
+
+
+_VERSION_LINE = re.compile(r"^\| (/\S+)\s+\|\s+(\d+) \|", re.MULTILINE)
+_MORE_LINE = re.compile(r"^more: (/\S+) after=(\S+)$", re.MULTILINE)
+
+
+def _versions_page(reply: mcp_types.CallToolResult) -> _VersionsPage:
+    """The page as a caller reads it: from the structured answer where there is one, else from the text alone."""
+    if reply.structured_content is None:
+        text = _text(reply)
+        rows = [(path, int(number)) for path, number in _VERSION_LINE.findall(text)]
+        return _VersionsPage(rows, dict(_MORE_LINE.findall(text)), _MARKER.search(text) is not None)
+    structured = _structured(reply)
+    rows = [(row["path"], row["version"]) for row in structured["rows"]]
+    return _VersionsPage(rows, dict(structured.get("next_versions", {})), bool(_elided(structured)))
+
+
+async def _paged_versions(
+    fs: AsyncVirtualFileSystem, paths: Sequence[str], *, limit: int, budgets: WireBudgets, revision: Revision
+) -> tuple[dict[str, list[int]], int]:
+    """Every version a caller is shown of each file by following the keys to the end, and the pages that were cut.
+
+    The batch page comes first. A file with a key is then read alone from that key, and a file a cut page
+    showed no row of is read alone from its start, since a batch takes no key.
+    """
+    cut_pages = 0
+
+    async def page(**call: Any) -> _VersionsPage:
+        nonlocal cut_pages
+        answer = await fs.versions(**call, limit=limit)
+        shown = _versions_page(to_call_tool_result(answer, revision=revision, budgets=budgets))
+        cut_pages += shown.cut
+        return shown
+
+    first = await page(paths=list(paths))
+    seen: dict[str, list[int]] = {path: [] for path in paths}
+    for row_path, number in first.rows:
+        seen[row_path].append(number)
+    for path in paths:
+        key = first.keys.get(path)
+        unseen = not seen[path] and first.cut
+        while key is not None or unseen:
+            shown = await page(path=path, after=key)
+            assert shown.rows, f"a page of {path} after {key} shows no row"
+            seen[path].extend(number for _, number in shown.rows)
+            key, unseen = shown.keys.get(path), False
+    return seen, cut_pages
+
+
+@pytest.mark.parametrize("budget", list(_PAGING_BUDGETS))
+@pytest.mark.parametrize("paths", [("/a.txt", "/c.txt"), ("/c.txt", "/a.txt")], ids=["in-path-order", "against-it"])
+@pytest.mark.parametrize("limit", [1, 7, 33, 1_000])
+async def test_a_versions_batch_of_two_files_pages_every_version_once_in_either_order(
+    history_fs: AsyncVirtualFileSystem, budget: str, paths: tuple[str, str], limit: int
+) -> None:
+    seen, _ = await _paged_versions(history_fs, paths, limit=limit, budgets=_PAGING_BUDGETS[budget], revision=MODERN)
+    assert seen == {path: list(range(_PAGING_HISTORIES[path], 0, -1)) for path in paths}
+
+
+@pytest.mark.parametrize("budget", ["payload_bytes", "text"])
+@pytest.mark.parametrize(
+    "files",
+    [("/a.txt", "/b.txt", "/d.txt"), ("/b.txt", "/c.txt", "/d.txt"), ("/b.txt", "/d.txt", "/e.txt")],
+    ids=["cut-in-the-first", "cut-in-the-middle", "cut-in-the-last"],
+)
+async def test_a_versions_batch_of_three_files_pages_every_version_once_wherever_the_cut_falls(
+    history_fs: AsyncVirtualFileSystem, budget: str, files: tuple[str, str, str]
+) -> None:
+    whole = {path: list(range(_PAGING_HISTORIES[path], 0, -1)) for path in files}
+    for paths in itertools.permutations(files):
+        for limit in (2, 33, 1_000):
+            seen, cut_pages = await _paged_versions(
+                history_fs, paths, limit=limit, budgets=_PAGING_BUDGETS[budget], revision=MODERN
+            )
+            assert seen == whole, f"paths={paths}, limit={limit}"
+            assert cut_pages or limit == 2, f"no page was cut at paths={paths}, limit={limit}"
+
+
+@pytest.mark.parametrize("revision", sorted(TEXT_ONLY_REVISIONS))
+@pytest.mark.parametrize("budget", ["default", "text"])
+@pytest.mark.parametrize("paths", [("/a.txt",), ("/c.txt", "/a.txt"), ("/e.txt", "/b.txt", "/c.txt")])
+@pytest.mark.parametrize("limit", [7, 33, 1_000])
+async def test_versions_page_every_version_once_by_the_keys_in_the_text_of_a_text_only_revision(
+    history_fs: AsyncVirtualFileSystem, revision: Revision, budget: str, paths: tuple[str, ...], limit: int
+) -> None:
+    seen, cut_pages = await _paged_versions(
+        history_fs, paths, limit=limit, budgets=_PAGING_BUDGETS[budget], revision=revision
+    )
+    assert seen == {path: list(range(_PAGING_HISTORIES[path], 0, -1)) for path in paths}
+    assert cut_pages or budget == "default" or limit == 7
+
+
+@pytest.mark.parametrize("revision", _ALL_REVISIONS)
+def test_a_whole_versions_page_ends_its_text_with_one_more_line_for_each_key(revision: Revision) -> None:
+    stored = {Path("/z.txt"): f"1.{1:020d}", Path("/a.txt"): f"4.{4:020d}"}
+    answer = Versions(
+        ops=("versions",), rows=[*_history("/z.txt", 3, 2), *_history("/a.txt", 6, 5)], next_versions=stored
+    )
+    text = _first_text(to_call_tool_result(answer, revision=revision))
+    body, _, more = text.partition("\n\n")
+    assert len(_VERSION_LINE.findall(body)) == 4
+    assert more == f"more: /z.txt after=1.{1:020d}\nmore: /a.txt after=4.{4:020d}"
+
+
+@pytest.mark.parametrize("revision", _ALL_REVISIONS)
+def test_a_cut_versions_page_ends_its_text_with_the_key_behind_the_last_row_it_shows(revision: Revision) -> None:
+    stored = {Path("/z.txt"): f"1.{1:020d}", Path("/a.txt"): f"1.{1:020d}"}
+    rows = [*_history("/z.txt", 3, 2), *_history("/a.txt", 400, 2)]
+    answer = Versions(ops=("versions",), rows=rows, next_versions=stored)
+    budgets = WireBudgets(text=2_000)
+    reply = to_call_tool_result(answer, revision=revision, budgets=budgets)
+    text = _first_text(reply)
+    assert len(text) <= budgets.text
+    shown = _VERSION_LINE.findall(text)
+    path, last = shown[-1]
+    assert path == "/a.txt" and 2 < int(last) < 400
+    assert _MARKER.search(text) is not None
+    assert text.endswith(f"\n\nmore: /a.txt after={last}.{int(last):020d}")
+    if revision in STRUCTURED_REVISIONS:
+        structured = _structured(reply)
+        assert [(row["path"], str(row["version"])) for row in structured["rows"]] == shown
+        assert structured["next_versions"] == dict(_MORE_LINE.findall(text))
+
+
+@pytest.mark.parametrize("revision", _ALL_REVISIONS)
+def test_a_versions_batch_of_many_files_charges_each_key_line_with_the_row_that_brings_it(revision: Revision) -> None:
+    files = [f"/batch/f{n:04d}.txt" for n in range(2_000)]
+    rows = [row for path in files for row in _history(path, 2, 2)]
+    answer = Versions(ops=("versions",), rows=rows, next_versions={Path(path): f"1.{1:020d}" for path in files})
+    text = _first_text(to_call_tool_result(answer, revision=revision))
+    assert len(text) <= RENDER_CHARACTER_BUDGET
+    shown = [path for path, _ in _VERSION_LINE.findall(text)]
+    # A reserve for every file's line would leave no room for a row; each row pays for its own line instead.
+    assert len(shown) > 100
+    assert _MORE_LINE.findall(text) == [(path, f"1.{1:020d}") for path in shown]
 
 
 def test_tree_cut_preserves_input_order_with_safe_next_after() -> None:

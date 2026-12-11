@@ -220,3 +220,97 @@ Four commits were added to the branch above `9b6c8cfe`, one per fix. Each test w
 - Nothing in H1 to H4 is left undone.
 - The three lines of probe r02 that expect the earlier rule print BROKEN until the probe is rewritten; the probes were left as they are.
 - The words of the shell's `find` at a trash root, the line count of `src/vfs/steps.py`, and the path shared by a kept pair and a refused pair are found and not changed.
+
+## What was done about V1 to V5
+
+[The review of the fixes since the merge check](2026-12-11-review-of-the-fixes-since-the-merge-check.md) left five findings, V1 to V5, and asked three more things: the cause of a statement count that varied between runs of the cross-mount copy proof, a check of one claim about the retention period, and a longer backstop on the CI test job. Seven commits were added to the branch above `d17ae85e`, one per item; V4 needed none. Each test of a changed behaviour was written before its fix and run against the source without the fix. Every claim in this section is EXECUTED unless it is labelled READ or INFERRED. The probes were run on `d17ae85e` before the first fix and again on `fb223efd`, the head that holds every fix. Nine commits had landed on the branch between the reviewed head `c27fc2c7` and `d17ae85e`; V1, V2, V3 and V5 were still open there and V4 was closed.
+
+| Item | Commit | Tests added or rewritten (functions, cases) | Cases red before the fix | Probe before | Probe after |
+|---|---|---|---|---|---|
+| V1 | `5e8c2516` | 4, 32 | 10 | v02: 2 HOLDS, 2 BROKEN; v01: 26 HOLDS, 19 BROKEN, four of them batch lines | v02: 4 HOLDS, 0 BROKEN; v01: see V2 |
+| V2 | `548e150c` | 5, 52 | 45 | v01: 15 of the 19 BROKEN lines are text-only lines | v01: 45 HOLDS, 0 BROKEN |
+| V3 | `cfdfacb9` | 2, 19, replacing 2 functions of 4 cases | 19 | v06: 37 HOLDS, 0 BROKEN, 2 NOTE; r06: 36 HOLDS, 0 BROKEN | v06: 37 HOLDS, then stops with a `ValueError` at its first NOTE line; r06: 36 HOLDS, 0 BROKEN, output identical |
+| V4 | none | none; both endpoints were already pinned | not applicable | v05: 12 HOLDS, 2 BROKEN | v05: output identical |
+| V5 | `d6be2970` | none; no behaviour changed | not applicable | v04: 139 HOLDS, 0 BROKEN | v04: output identical |
+| Proof statement count | `2d83eeb3` | 1, 1 | 1, in 6 of 6 runs | v04: as above | v04: output identical |
+| Retention period | `7bfc2077` | 1, 1 | 0; the claim holds | v03: 89 HOLDS, 0 BROKEN | v03: output identical |
+| CI backstop | `fb223efd` | none | not applicable | not applicable | not applicable |
+
+### V1, `5e8c2516`
+
+- The cause: the wire draws the rows of a `versions` answer sorted by path, and the kept rows came back as indices into the answer's own order. `_wire_next_versions` counted the kept rows that led the answer with no gap and called `next_versions_after` with that count, which reads the answer's first rows. With the paths named against path order the rows the wire keeps do not lead the answer, so the count fell short, to zero in the probe's case, and a file shown in part got no key.
+- The change: `Versions.next_versions_keeping(kept)` in `src/vfs/results/versions.py` judges each file by its own rows, wherever they were drawn: a file with a row left out after its kept rows gets the key of its last kept row; a file with no row left out keeps the key the answer already held; a file with no kept row gets none and is read again from its start. `next_versions_after(shown)` is the same rule over the first `shown` rows. `_wire_next_versions` in `src/vfs/mcp/adapter.py` passes the kept indices themselves.
+- What changes for a caller: a `versions` batch cut by the wire now carries a key for every file it shows in part, whatever the order of `paths`. One name is new on `Versions`: `next_versions_keeping`.
+- Tests in `tests/mcp/test_adapter.py`: `test_a_cut_versions_batch_named_against_path_order_keys_each_file_by_its_own_rows`; `test_a_versions_batch_of_two_files_pages_every_version_once_in_either_order` (three budgets by two orders by four row limits, 24 cases; each pages to the end through the served tool, a file alone by its key, and asserts every version of every file is listed once); `test_a_versions_batch_of_three_files_pages_every_version_once_wherever_the_cut_falls` (two budgets by three positions of the cut, each over the six orders of the paths and three row limits). In `tests/results/test_versions.py`: `test_next_versions_keeping_judges_each_file_by_its_own_rows_wherever_they_were_drawn`.
+- Ten of the 32 cases were red before the fix; the other 22 are guards.
+- Probe v02 before, the two BROKEN lines: `default, paths=['/z.txt', '/a.txt'], /a.txt: 318 rows on the wire, 450..133; key=None` and the same at `payload_bytes=8192` with 14 rows. After: both lines print HOLDS with the key of the last row shown, `133.…` and `437.…`, the keys the `['/a.txt', '/z.txt']` lines print.
+- Probe v01 before, the four BROKEN batch lines (`payload_bytes=8192`, `payload_bytes=16384`, `text=2000`, `text=6000`): `/b.txt` shown in part with `key=no`. After: each prints HOLDS, `/b.txt: 60 of 60, key=yes`.
+
+### V2, `548e150c`
+
+- The cause: the keys of a `versions` page travelled only in the structured content. A text-only revision (`2024-11-05`, `2025-03-26`) has none, and the fitted text drew no key, so a page cut by the row limit or by the budget gave such a client nothing to go on with.
+- The change: the fitted text of a `versions` page ends with one `more: <path> after=<key>` line for each file that goes on, where a listing draws its `more: after=` line. `fit_result` in `src/vfs/results/render.py` takes `file_keys`, a `FileKeys` value (the keys of the whole page, a key no shorter than any the page gives, and a function from the kept indices to the keys of the cut page); the adapter builds it from the one function V1 left, so the text and the structured content cannot disagree. `more_lines` moved from a private function of `versions.py` to `render.py`, and the answer's own text and the wire text both draw through it.
+- The charge: a file's key line is charged against the budget with the first row of that file, at the widest key, so a batch of many files is cut as blocks of row and line together. Reserving every file's line ahead of the rows was tried first and dropped: a batch of 2,000 files then drew no row at all.
+- What changes for a caller: on every revision the text of a `versions` page that goes on ends with those lines. The paragraph of the review named the text-only revisions; the lines are drawn on the structured revisions too, because the text is fitted once for all revisions and a listing's `more:` line is already drawn on all of them. The structured content is unchanged. No assertion of an existing test changed.
+- Tests in `tests/mcp/test_adapter.py`: `test_versions_page_every_version_once_by_the_keys_in_the_text_of_a_text_only_revision` (two revisions by two budgets by three path sets by three row limits, 36 cases; each pages to the end reading the keys from the text alone); `test_a_whole_versions_page_ends_its_text_with_one_more_line_for_each_key`, `test_a_cut_versions_page_ends_its_text_with_the_key_behind_the_last_row_it_shows` and `test_a_versions_batch_of_many_files_charges_each_key_line_with_the_row_that_brings_it` (five revisions each; the last over 2,000 files, asserting the text stays inside its budget and every file drawn carries its line). In `tests/results/test_render.py`: `test_fit_result_draws_file_keys_where_a_listing_draws_its_more_line`.
+- Forty-five of the 52 cases were red before the fix; the other seven are guards.
+- Two mutants of `render.py`, each run and then restored from a copy checked byte for byte: with the allowance for the key lines set to zero where no budget is given, 1 case fails; with a row's key line charged at zero, 6 fail.
+- Probe v01 before, the fifteen BROKEN text-only lines: `rev 2025-03-26`, three budgets by five row limits, each stopping short of the file's 450 versions with no key to go on with. After: 45 HOLDS, `total: 0 broken`.
+
+### V3, `cfdfacb9`
+
+- The cause: every keyword of `serve()` defaulted to the value its transport field defaults to, and `_stated_settings` read a keyword equal to that default as not passed. `serve(fs, transport=HttpTransport(port=9000), port=8000)` therefore served on 9000 with no error, and `serve(fs, transport="stdio", authority=..., port=8000)` dropped `port`.
+- The change: in `src/vfs/mcp/serve.py` every keyword defaults to one private mark, `_UNSTATED`, and a keyword is stated when the caller passed it, whatever its value. The docstring lists the real defaults in words. `_keyword_defaults` is now `_field_defaults` and `_states` is `_carries`; the one rule, `_stated_settings`, is otherwise as it was.
+- What changes for a caller: a keyword passed at its default value beside a transport that has no field for it, or beside a transport value that already sets it, now raises `ValueError` where it was dropped. The signature of `serve()` shows the mark, `<unstated>`, as each default. A call that passes no such keyword behaves as before, and `vfs serve` passes the transport value alone (READ, `src/vfs/cli.py`).
+- This reverses the reading recorded under H2 above, "a keyword equal to its default states nothing": that sentence described the rule this commit replaces.
+- Tests in `tests/mcp/test_serve.py`: `test_every_keyword_of_serve_is_a_field_of_a_transport_value_and_defaults_to_one_unstated_mark` replaces `test_serve_keywords_default_to_what_the_transport_values_default_to`; `test_serve_reads_a_keyword_passed_at_its_default_as_stated_beside_a_name_and_beside_a_value` (the nine keywords, each passed at its field's default, by two transport names: a keyword the transport has no field for is refused by name beside the name and beside a value, a keyword the value already sets is refused, and a keyword the value leaves at its default is taken and changes nothing) replaces `test_serve_with_a_named_transport_reads_a_keyword_at_its_default_as_unset` (three cases that pinned the earlier rule). All 19 cases were red before the fix.
+- Probe r06 before and after: 36 HOLDS, 0 BROKEN, the two outputs identical.
+- Probe v06 before: 37 HOLDS, 0 BROKEN and two NOTE lines, `HttpTransport(port=9000) beside port=8000 serves on port 9000; the keyword at its default is read as unset` and `'stdio' with port=8000 and host='127.0.0.1' (the defaults) resolves to StdioTransport without an error`. After: the same 37 HOLDS lines, then the probe stops at its first NOTE line with `ValueError: port is already set by the HttpTransport value: set it there or as a keyword, not both`, exit 1, and prints neither NOTE line nor its total. Both NOTE lines were written to record the earlier rule, and the error is the new rule at work. No line prints BROKEN. The probe is not edited.
+
+### V4, no commit
+
+- Nothing was missing. `tests/mcp/test_sessions.py` runs every session-owner test through the fixture `endpoint`, parametrized over `/mcp` and `/mcp/verbs` (READ), and 22 cases are collected, 11 an endpoint.
+- The tests that pin the owner on both endpoints: `test_another_callers_token_is_not_served_on_a_session`, `test_another_callers_token_cannot_end_a_session`, `test_an_anonymous_caller_cannot_end_a_named_callers_session`, `test_a_named_caller_is_not_served_on_an_anonymous_session`, `test_the_same_subjects_under_another_actor_are_not_served_on_the_session` (two tokens), `test_the_same_subjects_under_another_actor_cannot_end_the_session` (two), `test_the_same_subjects_and_actor_through_another_token_are_served_on_the_session` (two) and `test_the_same_subjects_and_actor_can_end_the_session`.
+- One mutant of a copy of `serve.py`, the owner bound on `/mcp/verbs` alone: 8 cases fail, each a `/mcp` case, and 14 pass. The file was restored from its copy.
+- Probe v05 before and after: 12 HOLDS and 2 BROKEN, the two outputs identical. Both BROKEN lines read `alice's subjects through another actor are served (documented): http=404`, one an endpoint. The probe was written before `ce341e83` bound a session to its actor as well as its subjects; the 404 is that rule, which the tests above pin, and no commit of this section touches it.
+
+### V5, `d6be2970`
+
+- The change: `_kept_vids` in `src/vfs/base.py` is the one filter of a narrowed call's required vids: it resolves each key and keeps the vid where the caller's test of the path holds. `_narrow_batch_call` passes "the path's mount was admitted" and `_narrow_pairs_call` passes "a kept pair names the path". No behaviour changed and no assertion changed; `tests/base` stayed at 1,568 passed.
+- Found and left as it is: `_narrow_pairs_call` resolves the two ends of a pair with no `verb`, where the vid filter beside it passes the verb. The difference was there before and is outside the finding.
+
+### The statement count of the cross-mount copy proof, `2d83eeb3`
+
+- The measurement: a script copied 30 pairs round three database mounts, `/` to `/m2`, `/m2` to `/m3` and `/m3` to `/`, with and without a policy, and counted the statements the policy adds. Over 40 runs before the fix: 15 in 32 runs, 19 in 6 and 23 in 2.
+- The cause: a race, and no growth with the batch. The proofs of the cross-mount groups ran at once, and each storage holds one cache of a caller's resolved rights. A storage that is the destination of one group and the source of another was reached by two proofs before either had filled the cache, so each resolved the rights from the rows. A run with the higher count shows, on each storage two proofs met on, four more statements: one read of `vfs_grants`, one of `vfs_memberships` and two of `vfs_meta.grant_revision`. Two storages met on gives 23.
+- The change: `_refused_extras` in `src/vfs/base.py` awaits the proofs one after another, as the copies themselves run. The first proof to reach a storage resolves the rights and each later one judges with them. Over the same 40 runs after the fix: 15 in every run.
+- Cost (INFERRED from the code): the proofs of a batch that crosses several mount pairs no longer overlap, so their round trips add up where they ran side by side; the statements issued are the lower count on every run. A proof writes nothing, so a fault in one leaves nothing half done.
+- The test, in `tests/base/test_policies.py`, marked `slow`: `test_the_proofs_of_three_cross_mount_groups_read_the_callers_rights_once_a_mount_at_any_size`. The middle mount's `read` waits until another call has entered that storage, so two proofs in flight at once always meet there. It asserts that on each of the three storages the reads of `vfs_grants` with a policy equal those without, and that the statements the policy adds are more than zero and equal at 10 and at 1,000 pairs a group. It counts statements and reads no clock.
+- Before the fix it failed in 6 of 6 runs, with reads of `[2, 3, 2]` against `[2, 2, 2]` in five and `[3, 3, 2]` in one; after, it passed in 3 of 3, and `tests/base` is at 1,569 passed.
+- Found and left as it is (READ): with no policy, a part inside one mount and a cross-mount group of the same batch are dispatched together in `_route`, and could meet on one cold cache in the same way. That is outside the proof and outside this item, and the measurement above does not exercise it.
+
+### The retention period, `7bfc2077`
+
+- The claim checked: after `8468adbb`, no negative retention period can reach the trash path. It holds.
+- Every door a period comes in through calls `checked_trash_days`, which refuses a negative (READ, `src/vfs/storage/backends/database/retention.py`): the constructors of `EngineHost` and `DatabaseStorage`, which `SQLiteStorage`, `PostgresStorage` and `InMemoryStorage` pass their argument to, and `set_trash_days`, which changes the held value only after the check and the stored update succeed. The first touch seeds the checked value. The stored row carries the constraint `ck_vfs_meta_trash_days_non_negative`. The trash head and the retention pass read the stored row, and where there is none the checked value on the host. No command line flag and no URL parameter sets the period (READ, `src/vfs/cli.py`, `src/vfs/url.py`).
+- The test, in `tests/storage/database/test_trash.py`: `test_a_negative_trash_period_is_refused_at_every_public_door_and_by_the_stored_row`. Each of the five constructors and `set_trash_days(-1)` refuse; an `UPDATE` of the stored row to -1 raises the engine's integrity error naming the constraint; the stored period is unchanged; and the storage then admits and runs `destroy` on its trash root. It passed when written and is a guard. No source changed.
+
+### The CI backstop, `fb223efd`
+
+- The change: `timeout-minutes` of the `test` job in `.github/workflows/test.yml` is 45, from 30, and its comment says a run takes 20 to 24 minutes and about 30 on the leg that measures coverage. Nothing else in the workflow changed.
+- The measurements, in the commit message (READ, the check runs): on `dev` at `85936954` the 3.13 leg took 29 minutes 59 seconds and passed; on this branch at `c27fc2c7` the same leg was cancelled at 30 minutes at 99%, with output still arriving five seconds before the cancel; the other legs take 20 to 24 minutes.
+
+### Checks on the final head
+
+- `tests/lint`, `tests/mcp`, `tests/base`, `tests/test_cli.py`, `tests/results`, `tests/storage/database/test_trash.py`, `tests/test_steps.py` and `tests/test_params.py`, in one run with coverage on two workers: 5,054 passed, none failed. The whole suite and the engine legs were not run here; the pull request's CI runs them.
+- Coverage in that run: `src/vfs/results/render.py`, `src/vfs/results/versions.py`, `src/vfs/mcp/adapter.py` and `src/vfs/mcp/serve.py` at 100%. `src/vfs/base.py` misses lines 1628 to 1632, the handling of an unavailable kernel store in `destroy`, written on 2026-12-05 and covered by a test outside these directories (READ, the blame of those lines); none is a line these commits wrote.
+- `ruff check src/ tests/`: all checks passed. `ruff format --check src/ tests/`: 471 files already formatted. `ty check src/ tests/`: all checks passed.
+- The docs export exits 0 with `138 names, 876 members`, one member more than before: `Versions.next_versions_keeping`. `serve` is not in the export.
+- Probes on `fb223efd`: v01 45 HOLDS, 0 BROKEN; v02 4 HOLDS, 0 BROKEN; v03 89 HOLDS, 0 BROKEN; v04 139 HOLDS, 0 BROKEN; v05 12 HOLDS, 2 BROKEN, the two lines named under V4; v06 37 HOLDS, then the `ValueError` named under V3; r06 36 HOLDS, 0 BROKEN.
+
+### What is left
+
+- Nothing in V1 to V5, the statement count, the retention check or the backstop is left undone.
+- Probe v06 stops at its first NOTE line and probe v05 prints two BROKEN lines until each is rewritten for the rule now in force; the probes were left as they are.
+- The key lines of a `versions` page are drawn in the text on the structured revisions as well as the text-only ones, which is wider than the finding's paragraph; it is one text for all revisions.
+- The pair narrower's resolve without a verb, and the dispatch of an in-mount part beside a cross-mount group with no policy, are found and not changed.

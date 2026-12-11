@@ -480,14 +480,15 @@ async def test_serve_validates_a_keyword_it_adds_to_a_transport_value(
     assert served_configs == []
 
 
-def test_serve_keywords_default_to_what_the_transport_values_default_to() -> None:
+def test_every_keyword_of_serve_is_a_field_of_a_transport_value_and_defaults_to_one_unstated_mark() -> None:
     signature = inspect.signature(serve)
-    for kind in (StdioTransport, HttpTransport):
-        for item in fields(kind):
-            expected = None if item.default is MISSING else item.default
-            assert signature.parameters[item.name].default == expected, (kind.__name__, item.name)
     keywords = set(signature.parameters) - {"fs", "transport"}
     assert keywords == {item.name for kind in (StdioTransport, HttpTransport) for item in fields(kind)}
+    marks = {id(signature.parameters[name].default) for name in keywords}
+    assert len(marks) == 1
+    # The mark reads as what it means wherever a signature is printed.
+    assert f"port: 'int' = {signature.parameters['port'].default!r}" in str(signature)
+    assert repr(signature.parameters["port"].default) == "<unstated>"
 
 
 A_SETTING_OF_EACH_KEYWORD: dict[str, Callable[[], Any]] = {
@@ -547,13 +548,52 @@ async def test_serve_refuses_a_keyword_in_the_same_words_beside_a_name_and_besid
     assert str(beside_a_name.value) == str(beside_a_value.value)
 
 
-@pytest.mark.parametrize(("keyword", "default"), [("host", "127.0.0.1"), ("port", 8000), ("allow_anonymous", False)])
-async def test_serve_with_a_named_transport_reads_a_keyword_at_its_default_as_unset(
-    read_fs: AsyncVirtualFileSystem, served_configs: list[Any], keyword: str, default: object
+def _default_of(keyword: str) -> object:
+    """What a transport value holds for *keyword* when it is not set: the field's default, ``None`` if required."""
+    [default, *_] = [
+        None if item.default is MISSING else item.default
+        for kind in (StdioTransport, HttpTransport)
+        for item in fields(kind)
+        if item.name == keyword
+    ]
+    return default
+
+
+@pytest.mark.parametrize("name", list(_NAMED_TRANSPORTS))
+@pytest.mark.parametrize("keyword", _SERVE_KEYWORDS)
+async def test_serve_reads_a_keyword_passed_at_its_default_as_stated_beside_a_name_and_beside_a_value(
+    read_fs: AsyncVirtualFileSystem, served_configs: list[Any], keyword: str, name: str
 ) -> None:
     serve_any: Any = serve
-    await serve_any(read_fs, transport="stdio", authority=ALICE, **{keyword: default})
-    assert served_configs == [StdioTransport(authority=ALICE)]
+    kind, required = _NAMED_TRANSPORTS[name]
+    first, default = A_SETTING_OF_EACH_KEYWORD[required](), _default_of(keyword)
+    already = rf"^{keyword} is already set by the {kind.__name__} value"
+    if keyword not in {item.name for item in fields(kind)}:
+        lacks = rf"^{keyword} cannot be set for {name} transport$"
+        with pytest.raises(ValueError, match=lacks):
+            await serve_any(read_fs, transport=name, **{required: first, keyword: default})
+        with pytest.raises(ValueError, match=lacks):
+            await serve_any(read_fs, transport=kind(**{required: first}), **{keyword: default})
+        assert served_configs == []
+    elif keyword == required:
+        # Beside a name the value's own check refuses a required setting stated as nothing, a wrong type.
+        with pytest.raises(TypeError, match="requires"):
+            await serve_any(read_fs, transport=name, **{keyword: default})
+        for passed in (first, default):
+            with pytest.raises(ValueError, match=already):
+                await serve_any(read_fs, transport=kind(**{required: first}), **{keyword: passed})
+        assert served_configs == []
+    else:
+        # A field the value leaves at its default takes the keyword, and the default changes nothing.
+        await serve_any(read_fs, transport=name, **{required: first, keyword: default})
+        await serve_any(read_fs, transport=kind(**{required: first}), **{keyword: default})
+        assert served_configs == [kind(**{required: first})] * 2
+        # A value that carries the field refuses the keyword, even one equal to what it carries.
+        setting = A_SETTING_OF_EACH_KEYWORD[keyword]()
+        for passed in (setting, default):
+            with pytest.raises(ValueError, match=already):
+                await serve_any(read_fs, transport=kind(**{required: first, keyword: setting}), **{keyword: passed})
+        assert len(served_configs) == 2
 
 
 async def test_serve_with_a_named_transport_names_the_keyword_before_the_setting_it_lacks(

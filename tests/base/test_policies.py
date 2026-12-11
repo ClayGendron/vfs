@@ -10,7 +10,7 @@ import pytest
 
 from tests.support.base_doubles import BindableStorage, ReadFamilyStorage, RecorderStorage, RunnerStorage, answer_of
 from tests.support.database_helpers import _url
-from tests.support.statements import recorded
+from tests.support.statements import Recorded, recorded
 from vfs import (
     AsyncVirtualFileSystem,
     Authority,
@@ -600,6 +600,91 @@ async def test_a_cross_mount_copy_proof_issues_the_same_statements_at_ten_and_te
     added_at_ten = await statements(10, [allow_all]) - await statements(10, [])
     added_at_ten_thousand = await statements(10_000, [allow_all]) - await statements(10_000, [])
     assert 0 < added_at_ten == added_at_ten_thousand
+
+
+class _MeetingStorage(DatabaseStorage):
+    """A storage whose ``read`` waits, once armed, until another call has entered it.
+
+    Two calls in flight at once then meet here before either has read the caller's rights: the
+    judgement of a copy into this mount and the sizing read of a copy out of it. Calls that come
+    one after another pass straight through, so the wait holds nothing unless two are in flight.
+    """
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.entered = asyncio.Event()
+        self.entered.set()
+
+    async def read(self, *args: Any, **kwargs: Any) -> Any:
+        await self.entered.wait()
+        return await super().read(*args, **kwargs)
+
+    async def admits(self, *args: Any, **kwargs: Any) -> Any:
+        self.entered.set()
+        return await super().admits(*args, **kwargs)
+
+    async def write(self, *args: Any, **kwargs: Any) -> Any:
+        self.entered.set()
+        return await super().write(*args, **kwargs)
+
+
+@pytest.mark.slow
+async def test_the_proofs_of_three_cross_mount_groups_read_the_callers_rights_once_a_mount_at_any_size(
+    tmp_path: FsPath,
+) -> None:
+    """The statements a policy adds to a copy round three mounts are the same on every run and at any size.
+
+    Mutant: run the proofs of the groups at once. The proof of the copy into ``/m2`` and the proof of
+    the copy out of it then both find the caller's rights unread there, and each reads them from the rows.
+    """
+
+    @policy
+    async def allow_all(step: Mutation) -> Decision:
+        return Decision.allow()
+
+    mounts = ("/", "/m2", "/m3")
+
+    async def statements(count: int, policies: list[Any]) -> list[Recorded]:
+        home = tmp_path / f"{count}-{len(policies)}"
+        for name in ("root", "second", "third"):
+            (home / name).mkdir(parents=True)
+        root = DatabaseStorage(url=_url(home / "root"))
+        second = _MeetingStorage(url=_url(home / "second"))
+        third = DatabaseStorage(url=_url(home / "third"))
+        fs = AsyncVirtualFileSystem(storage=root, policies=policies)
+        try:
+            await fs.add_mount(second, "/m2", authority=SYSTEM)
+            await fs.add_mount(third, "/m3", authority=SYSTEM)
+            for mount in mounts:
+                here = mount.rstrip("/")
+                assert (await fs.set_posture(mount, "none", authority=SYSTEM)).success
+                entries = [Entry(path=Path(f"{here}/s/f{i}.txt"), content="x") for i in range(count)]
+                assert (await fs.write(entries, parents=True, authority=SYSTEM)).success
+                assert (await fs.mkdir(f"{here}/t", authority=SYSTEM)).success
+                assert (await fs.grant(mount, "bob", "read_write", authority=SYSTEM)).success
+            logs = [recorded(storage) for storage in (root, second, third)]
+            second.entered.clear()
+            copies = [
+                (f"{src.rstrip('/')}/s/f{i}.txt", f"{dest.rstrip('/')}/t/f{i}.txt")
+                for src, dest in zip(mounts, (*mounts[1:], mounts[0]), strict=True)
+                for i in range(count)
+            ]
+            copied = await fs.copy(copies=copies, authority=BOB)
+            assert copied.success is True and len(copied.rows) == 3 * count
+            return logs
+        finally:
+            await fs.close()
+
+    def rights_reads(log: Recorded) -> int:
+        return sum("FROM vfs_grants" in sql for sql in log)
+
+    added: dict[int, int] = {}
+    for count in (10, 1_000):
+        plain, guarded = await statements(count, []), await statements(count, [allow_all])
+        # A proof judges with the rights the mount already resolved for the caller, or resolves them once.
+        assert [rights_reads(log) for log in guarded] == [rights_reads(log) for log in plain]
+        added[count] = sum(len(log.verbs()) for log in guarded) - sum(len(log.verbs()) for log in plain)
+    assert 0 < added[10] == added[1_000]
 
 
 @pytest.mark.parametrize(

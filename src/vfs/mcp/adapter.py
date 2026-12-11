@@ -27,6 +27,11 @@ duplicate paths). Non-inline or over-budget binaries keep their
 ``ImageContent`` is kept, and suppressed binaries carry ``[binary ...]``
 placeholders in ``content[0].text`` within ``budgets.text``.
 
+A ``versions`` page that goes on says so in its text on every revision:
+after the rows, one ``more: <path> after=<key>`` line for each file with
+older versions, the keys a structured answer carries as ``next_versions``,
+so a client that reads the text alone can page a history.
+
 Whenever the wire projection omits output, items, pipeline statuses, extras,
 or media blocks, one ``vfs.budget_exhausted.truncated`` warning carrying
 ``data["vfs.elided"]`` is appended last to ``structuredContent["errors"]`` with
@@ -46,6 +51,7 @@ import json
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeVar
 
 import pydantic_core
@@ -78,6 +84,7 @@ from vfs.results.maintenance import Maintenance
 from vfs.results.projection import ACTION_FUNCTIONS, resolve_projection, validate_projection
 from vfs.results.ranking import Ranking
 from vfs.results.render import (
+    FileKeys,
     _hint_of,
     fit_grants,
     fit_graph,
@@ -522,6 +529,7 @@ def _project_rows(
             accept=accept,
             clip_errors=_clip_errors_text,
             fallback_lines=fallback_lines,
+            file_keys=_file_keys(answer) if isinstance(answer, Versions) else None,
         )
 
     if not structured:
@@ -1045,18 +1053,26 @@ def _widest_version_keys(answer: Versions) -> dict[str, str]:
     return dict.fromkeys((str(row.path) for row in answer.rows), widest)
 
 
+def _file_keys(answer: Versions) -> FileKeys:
+    """The keys the text of *answer* draws, the ones its structured answer carries for the same rows."""
+    widest = max(_widest_version_keys(answer).values(), key=len, default="")
+    return FileKeys(_wire_next_versions(answer, range(len(answer.rows))), widest, partial(_wire_next_versions, answer))
+
+
 def _wire_next_versions(answer: Versions, kept_indices: Sequence[int]) -> dict[str, str]:
     """The continuation keys *answer* sends with the rows at *kept_indices*.
 
-    A whole page keeps the storage's keys. A cut page resumes behind the
-    last row that left on the wire, counted over the leading rows kept
-    with no gap, so a key never stands behind a row that was left out.
+    A whole page keeps the storage's keys. On a cut page each file is
+    keyed by its own rows, since the wire draws a batch in path order and
+    the call may name its paths in another: a file sent whole keeps the
+    storage's key, a file cut part way resumes behind its last row that
+    left on the wire, and a file with no row sent has no key and is read
+    again from its start.
     """
     if len(kept_indices) == len(answer.rows):
         keys = answer.next_versions
     else:
-        leading = next((at for at, index in enumerate(kept_indices) if index != at), len(kept_indices))
-        keys = answer.next_versions_after(leading)
+        keys = answer.next_versions_keeping(frozenset(kept_indices))
     return {str(path): token for path, token in keys.items()}
 
 
