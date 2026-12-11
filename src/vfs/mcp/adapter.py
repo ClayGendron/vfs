@@ -64,6 +64,7 @@ except ImportError as exc:
     msg = "vfs.mcp.adapter needs the 'mcp-types' package: install vfs-py[mcp]"
     raise ImportError(msg) from exc
 
+from vfs.mcp.strict_base64 import decode_strict_base64, encoded_length, strict_raw_length
 from vfs.models import Change, EntryRow, Node, Row
 from vfs.ops import LISTING_OPS
 from vfs.paths import Path, is_trash_path
@@ -336,8 +337,6 @@ _VFS_DATA_KEYS: Final[frozenset[str]] = frozenset(
     }
 )
 
-_STD_B64_RE: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z0-9+/]*={0,2}\Z")
-_URLSAFE_B64_RE: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z0-9_-]*={0,2}\Z")
 _LONE_SURROGATE_RE: Final[re.Pattern[str]] = re.compile("[\ud800-\udfff]")
 # A raw reply nested deeper is cut there: the answer's own serializer fails a little past 250 levels.
 _MAX_REPLY_DEPTH: Final[int] = 200
@@ -428,14 +427,6 @@ class _UnpackedReply(NamedTuple):
     structured: Any
     blocks: list[Any]
     warnings: list[ResultError]
-
-
-class _DecodedBase64(NamedTuple):
-    """Outcome of strict RFC 4648 base64 decoding with optional raw byte ceiling."""
-
-    data: bytes | None
-    error: str | None
-    exceeded_budget: bool
 
 
 class _DecodedMedia(NamedTuple):
@@ -1511,10 +1502,6 @@ def _select_native_class(structured: Mapping[str, Any], answer: type[Outcome] | 
     return Outcome
 
 
-def _max_b64_len(max_raw_bytes: int) -> int:
-    return ((max_raw_bytes + 2) // 3) * 4
-
-
 def _base_mime(mime: str) -> str:
     return mime.split(";", 1)[0].strip().lower()
 
@@ -1522,53 +1509,6 @@ def _base_mime(mime: str) -> str:
 def _sanitize_inline(text: str) -> str:
     collapsed = text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ").replace("|", "?")
     return "".join(ch if ch.isprintable() else "?" for ch in collapsed)
-
-
-def _strict_b64_raw_len(
-    encoded: str,
-    *,
-    alphabet: Literal["standard", "standard_or_urlsafe"] = "standard",
-) -> tuple[int, bool] | None:
-    """Return ``(raw_byte_len, is_urlsafe)`` for valid padded base64, or ``None``."""
-    if encoded == "":
-        return 0, False
-    if len(encoded) % 4 != 0 or not encoded.isascii():
-        return None
-    is_std = _STD_B64_RE.fullmatch(encoded) is not None
-    is_url = alphabet == "standard_or_urlsafe" and not is_std and _URLSAFE_B64_RE.fullmatch(encoded) is not None
-    if not (is_std or is_url):
-        return None
-    pad = 2 if encoded.endswith("==") else 1 if encoded.endswith("=") else 0
-    return (len(encoded) // 4) * 3 - pad, is_url
-
-
-def _decode_strict_base64(
-    encoded: str,
-    *,
-    alphabet: Literal["standard", "standard_or_urlsafe"] = "standard",
-    max_raw_bytes: int | None = None,
-    subject: str = "media",
-) -> _DecodedBase64:
-    """Decode strict padded RFC 4648 base64 with canonical padding bits and optional raw byte ceiling.
-
-    When ``max_raw_bytes`` is set, an O(1) encoded-length guard runs before regex or allocation.
-    """
-    if max_raw_bytes is not None and len(encoded) > _max_b64_len(max_raw_bytes):
-        return _DecodedBase64(None, f"encoded {subject} exceeds {max_raw_bytes}-byte limit", True)
-    parsed = _strict_b64_raw_len(encoded, alphabet=alphabet)
-    if parsed is None:
-        return _DecodedBase64(None, f"invalid {subject} base64 encoding", False)
-    raw_len, is_url = parsed
-    if raw_len == 0:
-        return _DecodedBase64(b"", None, False)
-    if max_raw_bytes is not None and raw_len > max_raw_bytes:
-        return _DecodedBase64(None, f"decoded {subject} ({raw_len} bytes) exceeds {max_raw_bytes}-byte limit", True)
-    pad = 2 if encoded.endswith("==") else 1 if encoded.endswith("=") else 0
-    normalized = encoded.replace("-", "+").replace("_", "/") if is_url else encoded
-    decoded = base64.b64decode(normalized.encode("ascii"), validate=True)
-    if pad and base64.b64encode(decoded[-(3 - pad) :]).decode("ascii") != normalized[-4:]:
-        return _DecodedBase64(None, "non-canonical base64 padding bits", False)
-    return _DecodedBase64(decoded, None, False)
 
 
 def _decode_budgeted_media(
@@ -1583,7 +1523,7 @@ def _decode_budgeted_media(
     if not budgets.media_enabled or media_count >= budgets.media_blocks:
         return _DecodedMedia(None, _truncated_warning(f"block {b_idx}: media block budget exceeded"), True)
     remaining = min(budgets.media_block_bytes, budgets.media_bytes - media_raw_bytes)
-    decoded = _decode_strict_base64(b64_data, max_raw_bytes=remaining)
+    decoded = decode_strict_base64(b64_data, max_raw_bytes=remaining)
     if decoded.data is None:
         assert decoded.error is not None
         if decoded.exceeded_budget:
@@ -1700,7 +1640,7 @@ def _attach_legacy_data(
             continue
         rem = min(budgets.media_block_bytes, budgets.media_bytes - media_raw_bytes)
         if isinstance(raw_val, str):
-            decoded = _decode_strict_base64(
+            decoded = decode_strict_base64(
                 raw_val, alphabet="standard_or_urlsafe", max_raw_bytes=rem, subject="row data"
             )
             if decoded.data is None:
@@ -1801,14 +1741,14 @@ def _resolve_native_media_target(
 
 def _verify_existing_row_media(row_data: bytes, b64_data: str, b_idx: int) -> ResultError | None:
     """Confirm an inline media block matches already-populated legacy bytes on the target row."""
-    if len(b64_data) != _max_b64_len(len(row_data)):
+    if len(b64_data) != encoded_length(len(row_data)):
         return _block_warning(b_idx, "media block disagrees with populated row data")
-    parsed_len = _strict_b64_raw_len(b64_data)
+    parsed_len = strict_raw_length(b64_data)
     if parsed_len is None:
         return _block_warning(b_idx, "invalid standard base64 encoding")
     if parsed_len[0] != len(row_data):
         return _block_warning(b_idx, "media block disagrees with populated row data")
-    decoded = _decode_strict_base64(b64_data, max_raw_bytes=len(row_data))
+    decoded = decode_strict_base64(b64_data, max_raw_bytes=len(row_data))
     if decoded.data is None:
         assert decoded.error is not None
         return _block_warning(b_idx, decoded.error)
@@ -1838,144 +1778,200 @@ def _from_native_reply(
     payload = dict(structured)
     if is_error or payload.get("success") is False:
         payload["success"] = False
-
-    extra_warnings: list[ResultError] = list(envelope_warnings)
     accepts_entry_rows = issubclass(cls, Rows) and issubclass(cls._row_type(), EntryRow)
-    is_graph_cls = issubclass(cls, Graph)
-
-    stripped_legacy: dict[int, str | bytes | bytearray | memoryview] = {}
-    if accepts_entry_rows and "rows" in payload:
-        payload["rows"], stripped_legacy = _strip_legacy_data(payload["rows"])
-    elif is_graph_cls and "nodes" in payload:
-        payload["nodes"], stripped_legacy = _strip_legacy_data(payload["nodes"], falsy_empty=True)
-
+    stripped_legacy = _strip_native_legacy(cls, payload, accepts_entry_rows=accepts_entry_rows)
     built, wire_to_surviving = cls._from_payload_indexed(payload)
-
-    media_count = 0
-    media_raw_bytes = 0
-    has_entry_rows = isinstance(built, Rows) and accepts_entry_rows
-    surviving_rows: list[EntryRow] = [row for row in built.rows if isinstance(row, EntryRow)] if has_entry_rows else []
-    rows_changed = False
-    surviving_nodes: list[Node] = []
-    nodes_changed = False
-
-    if has_entry_rows and stripped_legacy:
-        legacy = _attach_legacy_data(
-            surviving_rows,
-            wire_to_surviving,
-            stripped_legacy,
-            label="row",
-            budgets=budgets,
-            warnings=extra_warnings,
-        )
-        media_count, media_raw_bytes, rows_changed = legacy
-    elif isinstance(built, Graph) and stripped_legacy:
-        surviving_nodes = list(built.nodes)
-        legacy = _attach_legacy_data(
-            surviving_nodes,
-            wire_to_surviving,
-            stripped_legacy,
-            label="node",
-            budgets=budgets,
-            warnings=extra_warnings,
-        )
-        media_count, media_raw_bytes, nodes_changed = legacy
-
-    attached_surviving: set[int] = set()
-    by_path: dict[str, list[int]] | None = None
-    unknown_blocks: dict[str, Any] = {}
-    unknown_bytes_used = 0
-
+    attacher = _NativeAttacher(
+        built,
+        wire_to_surviving,
+        budgets=budgets,
+        has_entry_rows=isinstance(built, Rows) and accepts_entry_rows,
+        warnings=list(envelope_warnings),
+    )
+    attacher.attach_legacy(stripped_legacy)
     for b_idx, raw_block in enumerate(blocks):
+        attacher.accept(b_idx, raw_block)
+    return attacher.answer()
+
+
+def _strip_native_legacy(
+    cls: type[Outcome], payload: dict[str, Any], *, accepts_entry_rows: bool
+) -> dict[int, str | bytes | bytearray | memoryview]:
+    """Take legacy embedded ``data`` out of *payload*'s rows or nodes before validation, and return it by wire index."""
+    if accepts_entry_rows and "rows" in payload:
+        payload["rows"], stripped = _strip_legacy_data(payload["rows"])
+        return stripped
+    if issubclass(cls, Graph) and "nodes" in payload:
+        payload["nodes"], stripped = _strip_legacy_data(payload["nodes"], falsy_empty=True)
+        return stripped
+    return {}
+
+
+class _NativeAttacher:
+    """Reattaches a built native answer's legacy bytes and media blocks, and keeps what it changed and warned."""
+
+    __slots__ = (
+        "_attached",
+        "_budgets",
+        "_built",
+        "_by_path",
+        "_has_entry_rows",
+        "_media_count",
+        "_media_raw_bytes",
+        "_nodes",
+        "_nodes_changed",
+        "_rows",
+        "_rows_changed",
+        "_unknown",
+        "_unknown_bytes",
+        "_warnings",
+        "_wire_to_surviving",
+    )
+
+    def __init__(
+        self,
+        built: Outcome,
+        wire_to_surviving: Mapping[int, int],
+        *,
+        budgets: WireBudgets,
+        has_entry_rows: bool,
+        warnings: list[ResultError],
+    ) -> None:
+        self._built = built
+        self._wire_to_surviving = wire_to_surviving
+        self._budgets = budgets
+        self._has_entry_rows = has_entry_rows
+        self._warnings = warnings
+        rows = built.rows if has_entry_rows and isinstance(built, Rows) else ()
+        self._rows: list[EntryRow] = [row for row in rows if isinstance(row, EntryRow)]
+        self._rows_changed = False
+        self._nodes: list[Node] = []
+        self._nodes_changed = False
+        self._media_count = 0
+        self._media_raw_bytes = 0
+        self._attached: set[int] = set()
+        self._by_path: dict[str, list[int]] | None = None
+        self._unknown: dict[str, Any] = {}
+        self._unknown_bytes = 0
+
+    def attach_legacy(self, stripped: Mapping[int, str | bytes | bytearray | memoryview]) -> None:
+        """Decode the stripped legacy bytes onto the rows, or the graph's nodes, that survived validation."""
+        if not stripped:
+            return
+        if self._has_entry_rows:
+            legacy = _attach_legacy_data(
+                self._rows,
+                self._wire_to_surviving,
+                stripped,
+                label="row",
+                budgets=self._budgets,
+                warnings=self._warnings,
+            )
+            self._media_count, self._media_raw_bytes, self._rows_changed = legacy
+        elif isinstance(self._built, Graph):
+            self._nodes = list(self._built.nodes)
+            legacy = _attach_legacy_data(
+                self._nodes,
+                self._wire_to_surviving,
+                stripped,
+                label="node",
+                budgets=self._budgets,
+                warnings=self._warnings,
+            )
+            self._media_count, self._media_raw_bytes, self._nodes_changed = legacy
+
+    def accept(self, b_idx: int, raw_block: Any) -> None:
+        """Take one content block: skip text and links, warn on what is malformed, keep unknown types, attach media."""
         blk = _normalize_block(raw_block)
         if blk is None:
-            extra_warnings.append(_block_warning(b_idx, "content block is not a mapping"))
-            continue
+            self._warnings.append(_block_warning(b_idx, "content block is not a mapping"))
+            return
         btype = blk.get("type")
         if not isinstance(btype, str) or not btype.strip():
-            extra_warnings.append(_block_warning(b_idx, "content block missing string type"))
-            continue
+            self._warnings.append(_block_warning(b_idx, "content block missing string type"))
+            return
         if btype in {"text", "resource_link"}:
-            continue
+            return
         if btype == "resource":
-            extra_warnings.append(_block_warning(b_idx, "unexpected embedded resource on native VFS reply"))
-            continue
+            self._warnings.append(_block_warning(b_idx, "unexpected embedded resource on native VFS reply"))
+            return
         if btype not in {"image", "audio"}:
-            entry_cost = _compact_bytes({str(b_idx): _json_safe(blk)})
-            if unknown_bytes_used + entry_cost <= budgets.payload_bytes:
-                unknown_blocks[str(b_idx)] = blk
-                unknown_bytes_used += entry_cost
-            else:
-                extra_warnings.append(_truncated_warning(f"block {b_idx}: unknown block exceeds payload budget"))
-            continue
+            self._keep_unknown(b_idx, blk)
+            return
+        self._attach_media(b_idx, blk, btype)
 
+    def answer(self) -> Outcome:
+        """The built answer with the changed rows or nodes, the warnings and the kept unknown blocks folded in."""
+        built = self._built
+        updates: dict[str, Any] = {}
+        if self._rows_changed:
+            updates["rows"] = tuple(self._rows)
+        if self._nodes_changed:
+            updates["nodes"] = tuple(self._nodes)
+        if self._warnings:
+            updates["errors"] = list(built.errors) + self._warnings
+        if self._unknown:
+            existing_raw = (built.model_extra or {}).get("vfs.blocks")
+            merged_blocks = dict(existing_raw) if isinstance(existing_raw, Mapping) else {}
+            merged_blocks.update(self._unknown)
+            updates["vfs.blocks"] = merged_blocks
+        return built.model_copy(update=updates) if updates else built
+
+    def _keep_unknown(self, b_idx: int, blk: Mapping[str, Any]) -> None:
+        """Keep a block of a type no decoder knows under ``vfs.blocks`` while the payload budget lasts."""
+        entry_cost = _compact_bytes({str(b_idx): _json_safe(blk)})
+        if self._unknown_bytes + entry_cost <= self._budgets.payload_bytes:
+            self._unknown[str(b_idx)] = blk
+            self._unknown_bytes += entry_cost
+        else:
+            self._warnings.append(_truncated_warning(f"block {b_idx}: unknown block exceeds payload budget"))
+
+    def _attach_media(self, b_idx: int, blk: Mapping[str, Any], btype: str) -> None:
+        """Attach one image or audio block to the row its ``_meta`` names, under the media budget, or warn why not."""
         parsed = _parse_media_meta(blk, btype, b_idx)
         if isinstance(parsed, ResultError):
-            extra_warnings.append(parsed)
-            continue
-        if not has_entry_rows:
-            extra_warnings.append(
-                _block_warning(b_idx, f"unmatched attachment: {type(built).__name__} holds no entry rows")
-            )
-            continue
-
-        resolved, by_path = _resolve_native_media_target(
-            surviving_rows, wire_to_surviving, by_path, b_idx=b_idx, parsed=parsed
+            self._warnings.append(parsed)
+            return
+        if not self._has_entry_rows:
+            holder = type(self._built).__name__
+            self._warnings.append(_block_warning(b_idx, f"unmatched attachment: {holder} holds no entry rows"))
+            return
+        resolved, self._by_path = _resolve_native_media_target(
+            self._rows, self._wire_to_surviving, self._by_path, b_idx=b_idx, parsed=parsed
         )
         if isinstance(resolved, ResultError):
-            extra_warnings.append(resolved)
-            continue
-        matched_idx = resolved
-        if matched_idx in attached_surviving:
-            extra_warnings.append(_block_warning(b_idx, "duplicate media attachment for row"))
-            continue
-
-        row = surviving_rows[matched_idx]
+            self._warnings.append(resolved)
+            return
+        if resolved in self._attached:
+            self._warnings.append(_block_warning(b_idx, "duplicate media attachment for row"))
+            return
+        row = self._rows[resolved]
         if "mime_type" in row.populated and row.mime_type is not None and _base_mime(row.mime_type) != parsed.base_mime:
-            extra_warnings.append(_block_warning(b_idx, "block mimeType disagrees with row mime_type"))
-            continue
-
+            self._warnings.append(_block_warning(b_idx, "block mimeType disagrees with row mime_type"))
+            return
         if row.data is not None:
             mismatch = _verify_existing_row_media(row.data, parsed.b64_data, b_idx)
             if mismatch is not None:
-                extra_warnings.append(mismatch)
+                self._warnings.append(mismatch)
             else:
-                attached_surviving.add(matched_idx)
-            continue
-
+                self._attached.add(resolved)
+            return
         decoded = _decode_budgeted_media(
             parsed.b64_data,
             b_idx=b_idx,
-            budgets=budgets,
-            media_count=media_count,
-            media_raw_bytes=media_raw_bytes,
+            budgets=self._budgets,
+            media_count=self._media_count,
+            media_raw_bytes=self._media_raw_bytes,
         )
         if decoded.data is None:
             assert decoded.warning is not None
-            extra_warnings.append(decoded.warning)
-            continue
-
-        surviving_rows[matched_idx] = row.model_copy(
-            update={"data": decoded.data, "populated": row.populated | {"data"}}
-        )
-        attached_surviving.add(matched_idx)
-        media_count += 1
-        media_raw_bytes += len(decoded.data)
-        rows_changed = True
-
-    updates: dict[str, Any] = {}
-    if rows_changed:
-        updates["rows"] = tuple(surviving_rows)
-    if nodes_changed:
-        updates["nodes"] = tuple(surviving_nodes)
-    if extra_warnings:
-        updates["errors"] = list(built.errors) + extra_warnings
-    if unknown_blocks:
-        existing_raw = (built.model_extra or {}).get("vfs.blocks")
-        merged_blocks = dict(existing_raw) if isinstance(existing_raw, Mapping) else {}
-        merged_blocks.update(unknown_blocks)
-        updates["vfs.blocks"] = merged_blocks
-    return built.model_copy(update=updates) if updates else built
+            self._warnings.append(decoded.warning)
+            return
+        self._rows[resolved] = row.model_copy(update={"data": decoded.data, "populated": row.populated | {"data"}})
+        self._attached.add(resolved)
+        self._media_count += 1
+        self._media_raw_bytes += len(decoded.data)
+        self._rows_changed = True
 
 
 # ---------------------------------------------------------------------------

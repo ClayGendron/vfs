@@ -23,6 +23,7 @@ adding ``content`` so ranged binary reads stay valid.
 from __future__ import annotations
 
 import copy
+import functools
 import math
 from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any, Final, Literal
@@ -35,7 +36,8 @@ except ImportError as exc:
     msg = "vfs.mcp.schemas needs the 'mcp-types' package: install vfs-py[mcp]"
     raise ImportError(msg) from exc
 
-from vfs.mcp.adapter import KNOWN_REVISIONS, STRUCTURED_REVISIONS, _decode_strict_base64
+from vfs.mcp.adapter import KNOWN_REVISIONS, STRUCTURED_REVISIONS
+from vfs.mcp.strict_base64 import decode_strict_base64
 from vfs.models import Edge, Entry
 from vfs.ops import AGENT_OPS, DESTRUCTIVE_OPS, EXEC_OPS, READ_OPS, ByteRange, Op, TwoPathOperation
 from vfs.params import INT_CEILING, PARAMS, ParamKind, ParamSpec, _require_all_param_kinds
@@ -132,115 +134,6 @@ TOOL_DESCRIPTIONS: Final[dict[Op, str]] = {
 
 
 # ---------------------------------------------------------------------------
-# Derived wire output schema (from answer and row models)
-# ---------------------------------------------------------------------------
-
-
-def _strip_schema_noise(node: Any) -> Any:
-    """Drop verbose ``title``/``description`` metadata and allow peer extra fields on wire objects."""
-    if isinstance(node, list):
-        return [_strip_schema_noise(item) for item in node]
-    if not isinstance(node, dict):
-        return node
-    cleaned = {k: _strip_schema_noise(v) for k, v in node.items() if k not in ("title", "description", "default")}
-    if cleaned.get("type") == "object" and "properties" in cleaned and "additionalProperties" not in cleaned:
-        cleaned["additionalProperties"] = True
-    return cleaned
-
-
-def _nullable_schema(schema: dict[str, Any]) -> dict[str, Any]:
-    """Ensure JSON ``null`` is accepted by *schema*."""
-    if "anyOf" in schema:
-        branches = list(schema["anyOf"])
-        if {"type": "null"} not in branches:
-            branches.append({"type": "null"})
-        return {**schema, "anyOf": branches}
-    return {"anyOf": [schema, {"type": "null"}]}
-
-
-def _non_null_branches(schema: dict[str, Any]) -> list[dict[str, Any]]:
-    if "anyOf" in schema:
-        return [b for b in schema["anyOf"] if b != {"type": "null"}]
-    return [] if schema == {"type": "null"} else [schema]
-
-
-def _merge_row_property(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
-    """Merge a row property schema shared by two row models, widening enum+string to string."""
-    branches = _non_null_branches(existing)
-    for branch in _non_null_branches(incoming):
-        if branch not in branches:
-            branches.append(branch)
-    if {"type": "string"} in branches:
-        branches = [b for b in branches if not (b.get("type") == "string" and "enum" in b)]
-    merged: dict[str, Any] = branches[0] if len(branches) == 1 else {"anyOf": branches}
-    return _nullable_schema(merged)
-
-
-def _build_wire_row_schema(row_models: Sequence[type[BaseModel]], defs: dict[str, Any]) -> dict[str, Any]:
-    """Derive the unified byte-free ``WireRow`` definition from every row model's JSON schema."""
-    row_props: dict[str, Any] = {}
-    for row_cls in row_models:
-        raw = row_cls.model_json_schema(mode="serialization")
-        for def_name, def_schema in raw.get("$defs", {}).items():
-            if def_name not in defs:
-                defs[def_name] = _strip_schema_noise(def_schema)
-        for name, prop in raw.get("properties", {}).items():
-            cleaned = _strip_schema_noise(prop)
-            if name in row_props:
-                row_props[name] = _merge_row_property(row_props[name], cleaned)
-            else:
-                row_props[name] = cleaned if name == "path" else _nullable_schema(cleaned)
-    # Wire transformation: raw bytes never travel inside structuredContent rows.
-    row_props["data"] = {"type": "null"}
-    row_props["populated"] = _nullable_schema({"type": "array", "items": {"type": "string", "not": {"const": "data"}}})
-    return {
-        "type": "object",
-        "properties": row_props,
-        "required": ["path"],
-        "additionalProperties": True,
-    }
-
-
-def _build_output_schema(
-    answer_models: Sequence[type[BaseModel]],
-    row_models: Sequence[type[BaseModel]],
-) -> dict[str, Any]:
-    """Derive the unified MCP ``outputSchema`` directly from *answer_models* and *row_models*."""
-    defs: dict[str, Any] = {}
-    row_names = {cls.__name__ for cls in row_models}
-    defs["WireRow"] = _build_wire_row_schema(row_models, defs)
-    top_props: dict[str, Any] = {"success": {"type": "boolean"}}
-    for ans_cls in answer_models:
-        raw = ans_cls.model_json_schema(mode="serialization")
-        for def_name, def_schema in raw.get("$defs", {}).items():
-            if def_name not in row_names and def_name not in defs:
-                defs[def_name] = _strip_schema_noise(def_schema)
-        for name, prop in raw.get("properties", {}).items():
-            if name in top_props:
-                continue
-            cleaned = _strip_schema_noise(prop)
-            if name in ("rows", "nodes"):
-                top_props[name] = _nullable_schema({"type": "array", "items": {"$ref": "#/$defs/WireRow"}})
-            elif name in ("ops", "errors"):
-                top_props[name] = cleaned
-            else:
-                top_props[name] = _nullable_schema(cleaned)
-    return {
-        "$defs": defs,
-        "type": "object",
-        "properties": top_props,
-        "required": ["success", "ops", "errors"],
-        "additionalProperties": True,
-    }
-
-
-_CACHED_OUTPUT_SCHEMA: Final[dict[str, Any]] = _build_output_schema(
-    tuple(dict.fromkeys(ANSWERS.values())),
-    ROW_TYPES,
-)
-
-
-# ---------------------------------------------------------------------------
 # Schema projection, descriptions, annotations, and tool descriptors
 # ---------------------------------------------------------------------------
 
@@ -269,7 +162,7 @@ def output_schema(op: Op | Literal["cli"], *, revision: str) -> dict[str, Any] |
     _require_known_revision(revision)
     if revision not in STRUCTURED_REVISIONS:
         return None
-    return copy.deepcopy(_CACHED_OUTPUT_SCHEMA)
+    return copy.deepcopy(_wire_output_schema())
 
 
 def tool_description(op: Op) -> str:
@@ -369,7 +262,7 @@ def call_args(op: Op, arguments: Mapping[str, Any] | None) -> dict[str, Any] | O
 
 
 # ---------------------------------------------------------------------------
-# Internal schema builders
+# Internal helpers
 # ---------------------------------------------------------------------------
 
 
@@ -573,34 +466,108 @@ def _schema_withheld(spec: ParamSpec) -> dict[str, Any]:
     raise ValueError(msg)
 
 
-_KIND_SCHEMAS: Final[dict[ParamKind, Callable[[ParamSpec], dict[str, Any]]]] = {
-    "path": _schema_path,
-    "str": _schema_str,
-    "bytes": _schema_bytes,
-    "int": _schema_int,
-    "bool": _schema_bool,
-    "dict": _schema_dict,
-    "vid": _schema_vid,
-    "vids": _schema_vids,
-    "str_seq": _schema_str_seq,
-    "str_set": _schema_str_set,
-    "str_map": _schema_str_map,
-    "path_seq": _schema_str_seq,
-    "entries": _schema_entries,
-    "edits": _schema_edits,
-    "pairs": _schema_pairs,
-    "edges": _schema_edges,
-    "authority": _schema_withheld,
-    "range": _schema_range,
-    "request_key": _schema_request_key,
-    "version_key": _schema_version_key,
-}
-_require_all_param_kinds("vfs.mcp.schemas._KIND_SCHEMAS", _KIND_SCHEMAS)
+@functools.cache
+def _wire_output_schema() -> dict[str, Any]:
+    """The one ``outputSchema`` every tool advertises, derived once from the answer and row models."""
+    return _build_output_schema(tuple(dict.fromkeys(ANSWERS.values())), ROW_TYPES)
 
 
-# ---------------------------------------------------------------------------
-# Internal argument validators
-# ---------------------------------------------------------------------------
+def _strip_schema_noise(node: Any) -> Any:
+    """Drop verbose ``title``/``description`` metadata and allow peer extra fields on wire objects."""
+    if isinstance(node, list):
+        return [_strip_schema_noise(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    cleaned = {k: _strip_schema_noise(v) for k, v in node.items() if k not in ("title", "description", "default")}
+    if cleaned.get("type") == "object" and "properties" in cleaned and "additionalProperties" not in cleaned:
+        cleaned["additionalProperties"] = True
+    return cleaned
+
+
+def _nullable_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Ensure JSON ``null`` is accepted by *schema*."""
+    if "anyOf" in schema:
+        branches = list(schema["anyOf"])
+        if {"type": "null"} not in branches:
+            branches.append({"type": "null"})
+        return {**schema, "anyOf": branches}
+    return {"anyOf": [schema, {"type": "null"}]}
+
+
+def _non_null_branches(schema: dict[str, Any]) -> list[dict[str, Any]]:
+    if "anyOf" in schema:
+        return [b for b in schema["anyOf"] if b != {"type": "null"}]
+    return [] if schema == {"type": "null"} else [schema]
+
+
+def _merge_row_property(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+    """Merge a row property schema shared by two row models, widening enum+string to string."""
+    branches = _non_null_branches(existing)
+    for branch in _non_null_branches(incoming):
+        if branch not in branches:
+            branches.append(branch)
+    if {"type": "string"} in branches:
+        branches = [b for b in branches if not (b.get("type") == "string" and "enum" in b)]
+    merged: dict[str, Any] = branches[0] if len(branches) == 1 else {"anyOf": branches}
+    return _nullable_schema(merged)
+
+
+def _build_wire_row_schema(row_models: Sequence[type[BaseModel]], defs: dict[str, Any]) -> dict[str, Any]:
+    """Derive the unified byte-free ``WireRow`` definition from every row model's JSON schema."""
+    row_props: dict[str, Any] = {}
+    for row_cls in row_models:
+        raw = row_cls.model_json_schema(mode="serialization")
+        for def_name, def_schema in raw.get("$defs", {}).items():
+            if def_name not in defs:
+                defs[def_name] = _strip_schema_noise(def_schema)
+        for name, prop in raw.get("properties", {}).items():
+            cleaned = _strip_schema_noise(prop)
+            if name in row_props:
+                row_props[name] = _merge_row_property(row_props[name], cleaned)
+            else:
+                row_props[name] = cleaned if name == "path" else _nullable_schema(cleaned)
+    # Wire transformation: raw bytes never travel inside structuredContent rows.
+    row_props["data"] = {"type": "null"}
+    row_props["populated"] = _nullable_schema({"type": "array", "items": {"type": "string", "not": {"const": "data"}}})
+    return {
+        "type": "object",
+        "properties": row_props,
+        "required": ["path"],
+        "additionalProperties": True,
+    }
+
+
+def _build_output_schema(
+    answer_models: Sequence[type[BaseModel]],
+    row_models: Sequence[type[BaseModel]],
+) -> dict[str, Any]:
+    """Derive the unified MCP ``outputSchema`` directly from *answer_models* and *row_models*."""
+    defs: dict[str, Any] = {}
+    row_names = {cls.__name__ for cls in row_models}
+    defs["WireRow"] = _build_wire_row_schema(row_models, defs)
+    top_props: dict[str, Any] = {"success": {"type": "boolean"}}
+    for ans_cls in answer_models:
+        raw = ans_cls.model_json_schema(mode="serialization")
+        for def_name, def_schema in raw.get("$defs", {}).items():
+            if def_name not in row_names and def_name not in defs:
+                defs[def_name] = _strip_schema_noise(def_schema)
+        for name, prop in raw.get("properties", {}).items():
+            if name in top_props:
+                continue
+            cleaned = _strip_schema_noise(prop)
+            if name in ("rows", "nodes"):
+                top_props[name] = _nullable_schema({"type": "array", "items": {"$ref": "#/$defs/WireRow"}})
+            elif name in ("ops", "errors"):
+                top_props[name] = cleaned
+            else:
+                top_props[name] = _nullable_schema(cleaned)
+    return {
+        "$defs": defs,
+        "type": "object",
+        "properties": top_props,
+        "required": ["success", "ops", "errors"],
+        "additionalProperties": True,
+    }
 
 
 def _invalid(op: Op, detail: str) -> Outcome:
@@ -612,7 +579,7 @@ def _invalid(op: Op, detail: str) -> Outcome:
 def _decode_wire_base64(label: str, value: Any) -> tuple[bytes | None, str | None]:
     if not isinstance(value, str):
         return None, f"{label}: must be a base64 string"
-    decoded, err, _ = _decode_strict_base64(value, alphabet="standard", subject="standard")
+    decoded, err, _ = decode_strict_base64(value, alphabet="standard", subject="standard")
     if decoded is None:
         return None, f"{label}: {err or 'must be valid padded standard base64'}"
     return decoded, None
@@ -873,6 +840,31 @@ def _parse_edges(label: str, _spec: ParamSpec, value: Any) -> tuple[list[Edge] |
             return None, f"{item_label}: {validation_message(exc)}"
     return out, None
 
+
+# The kind tables name the helpers above, so they close the module; each is checked complete on import.
+_KIND_SCHEMAS: Final[dict[ParamKind, Callable[[ParamSpec], dict[str, Any]]]] = {
+    "path": _schema_path,
+    "str": _schema_str,
+    "bytes": _schema_bytes,
+    "int": _schema_int,
+    "bool": _schema_bool,
+    "dict": _schema_dict,
+    "vid": _schema_vid,
+    "vids": _schema_vids,
+    "str_seq": _schema_str_seq,
+    "str_set": _schema_str_set,
+    "str_map": _schema_str_map,
+    "path_seq": _schema_str_seq,
+    "entries": _schema_entries,
+    "edits": _schema_edits,
+    "pairs": _schema_pairs,
+    "edges": _schema_edges,
+    "authority": _schema_withheld,
+    "range": _schema_range,
+    "request_key": _schema_request_key,
+    "version_key": _schema_version_key,
+}
+_require_all_param_kinds("vfs.mcp.schemas._KIND_SCHEMAS", _KIND_SCHEMAS)
 
 _KIND_PARSERS: Final[dict[ParamKind, Callable[[str, ParamSpec, Any], tuple[Any, str | None]]]] = {
     "path": _parse_str,
