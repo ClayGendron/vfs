@@ -847,7 +847,7 @@ async def test_serve_stdio_verbs_flag_exposes_all_agent_verbs(
     sqlite_url: str,
     no_resource_warnings: None,
 ) -> None:
-    """``python -m vfs.mcp --tools verbs`` over real stdio serves 21 agent verbs without ``cli``."""
+    """``python -m vfs.mcp --tools verbs`` over real stdio serves 22 agent verbs without ``cli``."""
     params = StdioServerParameters(
         command=sys.executable,
         args=[
@@ -871,7 +871,7 @@ async def test_serve_stdio_verbs_flag_exposes_all_agent_verbs(
     ):
         await session.initialize()
         listed = await session.list_tools()
-        assert len(listed.tools) == 21
+        assert len(listed.tools) == 22
         assert "cli" not in {tool.name for tool in listed.tools}
 
 

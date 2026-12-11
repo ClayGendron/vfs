@@ -1118,6 +1118,11 @@ def test_versions_round_trip_and_next_versions_budget() -> None:
         at="/ignored",
     )
     assert isinstance(inferred, Versions) and inferred.next_versions == {Path("/a.txt"): key}
+    inferred_rows = from_call_tool_result(
+        {"isError": False, "structuredContent": {"ops": [], "errors": [], "success": True, "rows": []}},
+        at="/ignored",
+    )
+    assert isinstance(inferred_rows, Rows) and not isinstance(inferred_rows, Versions) and inferred_rows.rows == ()
     huge = Versions(
         ops=("versions",),
         rows=(VersionRow(path=Path("/a.txt"), version=3, vid="b" * 20, size_bytes=5),),

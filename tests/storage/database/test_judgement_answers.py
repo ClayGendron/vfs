@@ -22,7 +22,7 @@ from vfs.authority import Authority, Principal
 from vfs.models import Edge, Entry
 from vfs.paths import ROOT, TRASH_ROOT, Path
 from vfs.results import ErrorKind, Grants, Outcome, Rows
-from vfs.storage import AcceptBodyCall, CopyCall, MoveCall, ResolvedPair, RestoreCall
+from vfs.storage import AcceptBodyCall, CopyCall, DestroyCall, MoveCall, ResolvedPair, RestoreCall
 from vfs.storage.backends.database.dialects import GENERIC
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.grants import LEVEL_RANK
@@ -305,5 +305,9 @@ async def test_admits_covers_pr129_preludes(monkeypatch: Any) -> None:
         ):
             res = await storage.admits(call, authority=ALICE)
             assert not res.success and res.errors[0].kind is ErrorKind.invalid
+
+        # system head destroy admits clamps overflowing trash_days to datetime.min UTC.
+        assert (await storage.set_trash_days(10_000_000)).success
+        assert (await storage.admits(DestroyCall(path=Path(TRASH_ROOT)), authority=SYSTEM)).success is True
     finally:
         await storage.close()

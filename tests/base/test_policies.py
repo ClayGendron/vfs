@@ -1662,3 +1662,18 @@ async def test_retention_destroy_sweep_does_not_match_original_folder_policy() -
         assert sweep.success is True
     finally:
         await fs.close()
+
+
+async def test_restore_to_is_judged_and_refused_by_policy() -> None:
+    @policy
+    async def guard_dest(step: Step) -> Decision:
+        if step.touches("/archive"):
+            return Decision.deny("archive destination guarded")
+        return Decision.allow()
+
+    fs = await _seed_deleted_contract([guard_dest])
+    try:
+        denied = await fs.restore("/.vfs/trash/contracts/old.md", to="/archive/old.md", parents=True, authority=ALICE)
+        assert denied.success is False and [e.kind for e in denied.errors] == [ErrorKind.policy_denied]
+    finally:
+        await fs.close()
