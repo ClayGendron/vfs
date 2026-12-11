@@ -1585,74 +1585,9 @@ class GrantsContract:
     @needs(
         "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
     )
-    async def test_admits_agrees_with_each_verb_on_rights(self, storage: GrantsBackend) -> None:
-        """admits agrees with every one of the 16 changing verbs on rights across caller shapes and edge cases."""
-        await _world(storage)
-        # Seed dedicated fixtures for admitted named, admitted anonymous, restore, destroy, and edge cases.
-        seed_entries = [
-            Entry(path=Path("/eng/admit/e.md"), content="hello world"),
-            Entry(path=Path("/eng/admit/c.md"), content="chmod me"),
-            Entry(path=Path("/eng/admit/d.md"), content="delete me"),
-            Entry(path=Path("/eng/admit/r.md"), content="restore me"),
-            Entry(path=Path("/eng/admit/r2.md"), content="restore two"),
-            Entry(path=Path("/eng/admit/es.md"), content="edge src"),
-            Entry(path=Path("/eng/admit/et.md"), content="edge tgt"),
-            Entry(path=Path("/eng/admit/rs.md"), content="rm src"),
-            Entry(path=Path("/eng/admit/rt.md"), content="rm tgt"),
-            Entry(path=Path("/eng/admit/ms.md"), content="move src"),
-            Entry(path=Path("/eng/admit/cs.md"), content="copy src"),
-            Entry(path=Path("/eng/admit/open_x/x.md"), content="destroy me"),
-            Entry(path=Path("/open_admit/e.md"), content="hello world"),
-            Entry(path=Path("/open_admit/c.md"), content="chmod me"),
-            Entry(path=Path("/open_admit/d.md"), content="delete me"),
-            Entry(path=Path("/open_admit/r.md"), content="restore me"),
-            Entry(path=Path("/open_admit/x.md"), content="destroy me"),
-            Entry(path=Path("/open_admit/es.md"), content="edge src"),
-            Entry(path=Path("/open_admit/et.md"), content="edge tgt"),
-            Entry(path=Path("/open_admit/rs.md"), content="rm src"),
-            Entry(path=Path("/open_admit/rt.md"), content="rm tgt"),
-            Entry(path=Path("/open_admit/ms.md"), content="move src"),
-            Entry(path=Path("/open_admit/cs.md"), content="copy src"),
-            Entry(path=Path("/pub/del_vis.md"), content="visible unwritable"),
-            Entry(path=Path("/hr/del_hid.md"), content="hidden row"),
-        ]
-        setup_steps = [
-            await storage.write(entries=seed_entries, parents=True, authority=SYSTEM),
-            await storage.set_posture(path=Path("/eng/admit/open_x"), posture="read_write", authority=SYSTEM),
-            await storage.set_posture(path=Path("/open_admit"), posture="read_write", authority=SYSTEM),
-            await storage.delete(path=Path("/eng/admit/r.md"), authority=SYSTEM),
-            await storage.delete(path=Path("/eng/admit/r2.md"), authority=SYSTEM),
-            await storage.delete(path=Path("/eng/admit/open_x/x.md"), authority=SYSTEM),
-            await storage.delete(path=Path("/open_admit/r.md"), authority=SYSTEM),
-            await storage.delete(path=Path("/open_admit/x.md"), authority=SYSTEM),
-            await storage.delete(path=Path("/pub/del_vis.md"), authority=SYSTEM),
-            await storage.delete(path=Path("/hr/del_hid.md"), authority=SYSTEM),
-            await storage.mkedge(
-                edges=[
-                    Edge(source=Path("/eng/admit/rs.md"), target=Path("/eng/admit/rt.md"), edge_type="ref"),
-                    Edge(source=Path("/open_admit/rs.md"), target=Path("/open_admit/rt.md"), edge_type="ref"),
-                    Edge(source=Path("/eng/admit/es.md"), target=Path("/hr/other.md"), edge_type="ref"),
-                ],
-                authority=SYSTEM,
-            ),
-        ]
-        for step in setup_steps:
-            assert step.success is True, step.errors
-
-        async def check(label: str, op: Op, who: Authority, kwargs: dict[str, Any], *, expect_success: bool) -> Outcome:
-            proof = await storage.admits(changing_call(op, kwargs), authority=who)
-            actual = await getattr(storage, op)(**kwargs, authority=who)
-            assert type(proof) is Outcome, label
-            assert proof.ops == (op,), label
-            assert actual.success is expect_success, (label, actual.errors)
-            if actual.success:
-                assert proof.success is True and proof.errors == [], (label, proof.errors)
-            else:
-                assert proof.success is False, (label, actual.errors)
-                assert _error_shapes(proof.errors) == _error_shapes(actual.errors), label
-            return proof
-
-        # 62 base cases: 14 verbs x (named refused, named admitted, anon closed, anon open) + 2 membership x 3.
+    async def test_admits_agrees_with_each_verb_refusing_a_named_caller(self, storage: GrantsBackend) -> None:
+        """admits refuses a named caller without the right exactly as each of the 16 changing verbs does."""
+        await _admit_world(storage)
         named_refused: list[tuple[Op, dict[str, Any]]] = [
             ("write", {"entries": [Entry(path=Path("/pub/no.md"), content="x")]}),
             ("edit", {"path": Path("/pub/readme.md"), "edits": [EditOperation("readme", "nope")]}),
@@ -1672,8 +1607,16 @@ class GrantsContract:
             ("remove_member", {"group": "group:eng", "member": "ann"}),
         ]
         for op, kwargs in named_refused:
-            await check(f"named_refused:{op}", op, BOB, kwargs, expect_success=False)
+            await _admits_agrees(storage, f"named_refused:{op}", op, BOB, kwargs, expect_success=False)
 
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_agrees_with_each_verb_refusing_an_anonymous_caller_on_a_closed_folder(
+        self, storage: GrantsBackend
+    ) -> None:
+        """admits refuses an anonymous caller on a closed folder exactly as each changing verb does."""
+        await _admit_world(storage)
         anon_closed: list[tuple[Op, dict[str, Any]]] = [
             ("write", {"entries": [Entry(path=Path("/pub/a_no.md"), content="x")]}),
             ("edit", {"path": Path("/pub/readme.md"), "edits": [EditOperation("readme", "nope")]}),
@@ -1693,8 +1636,14 @@ class GrantsContract:
             ("remove_member", {"group": "group:eng", "member": "ann"}),
         ]
         for op, kwargs in anon_closed:
-            await check(f"anon_closed:{op}", op, ANON, kwargs, expect_success=False)
+            await _admits_agrees(storage, f"anon_closed:{op}", op, ANON, kwargs, expect_success=False)
 
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_agrees_with_each_verb_admitting_a_named_caller(self, storage: GrantsBackend) -> None:
+        """admits passes a named caller with the right on each verb that then succeeds."""
+        await _admit_world(storage)
         named_admitted: list[tuple[Op, dict[str, Any]]] = [
             ("write", {"entries": [Entry(path=Path("/eng/admit/w.md"), content="written")]}),
             ("edit", {"path": Path("/eng/admit/e.md"), "edits": [EditOperation("hello", "hi")]}),
@@ -1718,8 +1667,16 @@ class GrantsContract:
             ("set_posture", {"path": Path("/eng/admit/open_x"), "posture": "read"}),
         ]
         for op, kwargs in named_admitted:
-            await check(f"named_admitted:{op}", op, ANN, kwargs, expect_success=True)
+            await _admits_agrees(storage, f"named_admitted:{op}", op, ANN, kwargs, expect_success=True)
 
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_agrees_with_each_verb_for_an_anonymous_caller_on_an_open_folder(
+        self, storage: GrantsBackend
+    ) -> None:
+        """On an open folder admits passes an anonymous change the verb makes and refuses a membership change."""
+        await _admit_world(storage)
         anon_open: list[tuple[Op, dict[str, Any], bool]] = [
             ("write", {"entries": [Entry(path=Path("/open_admit/w.md"), content="written")]}, True),
             ("edit", {"path": Path("/open_admit/e.md"), "edits": [EditOperation("hello", "hi")]}, True),
@@ -1747,11 +1704,19 @@ class GrantsContract:
             ("remove_member", {"group": "group:eng", "member": "ann"}, False),
         ]
         for op, kwargs, succeeds in anon_open:
-            await check(f"anon_open:{op}", op, ANON, kwargs, expect_success=succeeds)
+            await _admits_agrees(storage, f"anon_open:{op}", op, ANON, kwargs, expect_success=succeeds)
 
-        # Added cases: two-row restore (unpermitted + stale if_vids) in both orders.
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_agrees_on_a_two_row_restore_with_a_refused_and_a_stale_row(
+        self, storage: GrantsBackend
+    ) -> None:
+        """A restore of a refused row and a stale row is refused alike by admits and the verb, in either order."""
+        await _admit_world(storage)
         stale = "0" * 20
-        await check(
+        await _admits_agrees(
+            storage,
             "restore_unpermitted_then_stale",
             "restore",
             ANN,
@@ -1761,7 +1726,8 @@ class GrantsContract:
             },
             expect_success=False,
         )
-        await check(
+        await _admits_agrees(
+            storage,
             "restore_stale_then_unpermitted",
             "restore",
             ANN,
@@ -1772,27 +1738,49 @@ class GrantsContract:
             expect_success=False,
         )
 
-        # Leak test: hidden and missing rows produce identical proofs; visible-unwritable differs.
-        restore_hidden = await check(
-            "restore_hidden", "restore", BOB, {"path": Path("/hr/del_hid.md")}, expect_success=False
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_refuses_a_hidden_and_a_missing_restore_alike(self, storage: GrantsBackend) -> None:
+        """A hidden row and a missing one give the same restore proof; a visible row the caller cannot write differs."""
+        await _admit_world(storage)
+        restore_hidden = await _admits_agrees(
+            storage, "restore_hidden", "restore", BOB, {"path": Path("/hr/del_hid.md")}, expect_success=False
         )
-        restore_missing = await check(
-            "restore_missing", "restore", BOB, {"path": Path("/hr/no_such.md")}, expect_success=False
+        restore_missing = await _admits_agrees(
+            storage, "restore_missing", "restore", BOB, {"path": Path("/hr/no_such.md")}, expect_success=False
         )
-        await check(
-            "restore_visible_unwritable", "restore", BOB, {"path": Path("/pub/del_vis.md")}, expect_success=False
+        await _admits_agrees(
+            storage,
+            "restore_visible_unwritable",
+            "restore",
+            BOB,
+            {"path": Path("/pub/del_vis.md")},
+            expect_success=False,
         )
         assert _error_shapes(restore_hidden.errors, strip_path=True) == _error_shapes(
             restore_missing.errors, strip_path=True
         )
 
-        destroy_hidden = await check(
-            "destroy_hidden", "destroy", BOB, {"path": Path("/.vfs/trash/hr/del_hid.md")}, expect_success=False
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_refuses_a_hidden_and_a_missing_destroy_alike(self, storage: GrantsBackend) -> None:
+        """A hidden trash row and a missing one give the same destroy proof; a visible unwritable one differs."""
+        await _admit_world(storage)
+        destroy_hidden = await _admits_agrees(
+            storage, "destroy_hidden", "destroy", BOB, {"path": Path("/.vfs/trash/hr/del_hid.md")}, expect_success=False
         )
-        destroy_missing = await check(
-            "destroy_missing", "destroy", BOB, {"path": Path("/.vfs/trash/hr/no_such.md")}, expect_success=False
+        destroy_missing = await _admits_agrees(
+            storage,
+            "destroy_missing",
+            "destroy",
+            BOB,
+            {"path": Path("/.vfs/trash/hr/no_such.md")},
+            expect_success=False,
         )
-        await check(
+        await _admits_agrees(
+            storage,
             "destroy_visible_unwritable",
             "destroy",
             BOB,
@@ -1803,19 +1791,35 @@ class GrantsContract:
             destroy_missing.errors, strip_path=True
         )
 
-        # destroy at TRASH_ROOT under closed posture and bad non-trash address.
-        await check("destroy_head_closed", "destroy", ANN, {"path": TRASH_ROOT}, expect_success=False)
-        await check("destroy_bad_addr", "destroy", ANN, {"path": Path("/eng/spec.md")}, expect_success=False)
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_agrees_on_destroy_at_the_closed_trash_head_and_at_a_live_path(
+        self, storage: GrantsBackend
+    ) -> None:
+        """admits and destroy both refuse the trash head under a closed posture and an address outside the trash."""
+        await _admit_world(storage)
+        await _admits_agrees(storage, "destroy_head_closed", "destroy", ANN, {"path": TRASH_ROOT}, expect_success=False)
+        await _admits_agrees(
+            storage, "destroy_bad_addr", "destroy", ANN, {"path": Path("/eng/spec.md")}, expect_success=False
+        )
 
-        # write prelude refusals: bodiless at unwritable path, append of 2, append with executable, append with ABSENT.
-        await check(
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_agrees_on_each_write_prelude_refusal(self, storage: GrantsBackend) -> None:
+        """A bodiless write, an append of two, an executable append and an append over ABSENT are refused alike."""
+        await _admit_world(storage)
+        await _admits_agrees(
+            storage,
             "write_bodiless",
             "write",
             BOB,
             {"entries": [Entry(path=Path("/pub/bodiless.bin"), source="bytes")]},
             expect_success=False,
         )
-        await check(
+        await _admits_agrees(
+            storage,
             "write_append_two",
             "write",
             ANN,
@@ -1825,14 +1829,16 @@ class GrantsContract:
             },
             expect_success=False,
         )
-        await check(
+        await _admits_agrees(
+            storage,
             "write_append_exec",
             "write",
             ANN,
             {"entries": [Entry(path=Path("/eng/ae.md"), content="1", executable=True)], "append": True},
             expect_success=False,
         )
-        await check(
+        await _admits_agrees(
+            storage,
             "write_append_absent",
             "write",
             ANN,
@@ -1844,15 +1850,26 @@ class GrantsContract:
             expect_success=False,
         )
 
-        # rmedge whose target the caller cannot name: admits passes, verb answers a warning.
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_passes_an_rmedge_whose_target_the_caller_cannot_name(self, storage: GrantsBackend) -> None:
+        """admits passes an rmedge with a hidden target, and the verb answers it with a warning."""
+        await _admit_world(storage)
         hidden_edge = [Edge(source=Path("/eng/admit/es.md"), target=Path("/hr/other.md"), edge_type="ref")]
         rmedge_proof = await storage.admits(RmedgeCall(edges=hidden_edge), authority=ANN)
         rmedge_actual = await storage.rmedge(edges=hidden_edge, authority=ANN)
         assert rmedge_proof.success is True and rmedge_proof.errors == []
         assert rmedge_actual.success is True and [e.severity for e in rmedge_actual.errors] == [Severity.warning]
 
-        # grant with unlawful principal "*".
-        await check(
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_agrees_on_a_grant_to_an_unlawful_principal(self, storage: GrantsBackend) -> None:
+        """A grant to the principal "*" is refused alike by admits and the verb."""
+        await _admit_world(storage)
+        await _admits_agrees(
+            storage,
             "grant_unlawful_principal",
             "grant",
             SYSTEM,
@@ -1860,7 +1877,12 @@ class GrantsContract:
             expect_success=False,
         )
 
-        # Documented exception: chained copy/move into closed destination posture passes admits, fails in transfer_rows.
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_passes_a_chained_transfer_into_a_closed_destination(self, storage: GrantsBackend) -> None:
+        """A chained copy or move into a closed destination passes admits and is refused by the transfer itself."""
+        await _admit_world(storage)
         chain_steps = [
             await storage.write(
                 entries=[Entry(path=Path("/chain/a/sub/f.txt"), content="x")], parents=True, authority=SYSTEM
@@ -1892,14 +1914,20 @@ class GrantsContract:
         assert [(e.kind, e.path) for e in move_actual.errors] == [(ErrorKind.permission_denied, Path("/chain/c/sub"))]
         assert (await storage.stat(path=Path("/chain/a/sub/f.txt"), authority=SYSTEM)).success is True
 
-        # destroy at TRASH_ROOT over an expired set with a member below read_write under open mount posture.
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_agrees_on_destroy_at_the_trash_head_over_an_expired_closed_member(
+        self, storage: GrantsBackend
+    ) -> None:
+        """On an open mount, a retention pass over an expired set with a closed member is refused alike."""
+        await _admit_world(storage)
         host = getattr(storage, "_host", None)
         if host is not None:
             open_all = [
                 await storage.set_posture(path=Path("/"), posture="read_write", authority=SYSTEM),
                 await storage.set_posture(path=Path("/eng/admit/open_x"), posture="read_write", authority=SYSTEM),
                 await storage.set_posture(path=Path("/open_admit"), posture="read_write", authority=SYSTEM),
-                await storage.set_posture(path=Path("/chain/c/sub"), posture="read_write", authority=SYSTEM),
                 await storage.write(
                     entries=[Entry(path=Path("/exp/m.txt"), content="m")], parents=True, authority=SYSTEM
                 ),
@@ -1922,8 +1950,13 @@ class GrantsContract:
                     update(entry).where(entry.c.path == "/exp/m.txt").values(everyone_level=LEVEL_RANK["read"])
                 )
                 await session.commit()
-            await check(
-                "destroy_head_expired_below_open", "destroy", ANN, {"path": Path(TRASH_ROOT)}, expect_success=False
+            await _admits_agrees(
+                storage,
+                "destroy_head_expired_below_open",
+                "destroy",
+                ANN,
+                {"path": Path(TRASH_ROOT)},
+                expect_success=False,
             )
 
     @needs(
@@ -2092,6 +2125,77 @@ class GrantsContract:
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+async def _admit_world(storage: GrantsBackend) -> None:
+    """The shared world, plus files, trash rows and edges for each admits case, written by the system."""
+    await _world(storage)
+    seed_entries = [
+        Entry(path=Path("/eng/admit/e.md"), content="hello world"),
+        Entry(path=Path("/eng/admit/c.md"), content="chmod me"),
+        Entry(path=Path("/eng/admit/d.md"), content="delete me"),
+        Entry(path=Path("/eng/admit/r.md"), content="restore me"),
+        Entry(path=Path("/eng/admit/r2.md"), content="restore two"),
+        Entry(path=Path("/eng/admit/es.md"), content="edge src"),
+        Entry(path=Path("/eng/admit/et.md"), content="edge tgt"),
+        Entry(path=Path("/eng/admit/rs.md"), content="rm src"),
+        Entry(path=Path("/eng/admit/rt.md"), content="rm tgt"),
+        Entry(path=Path("/eng/admit/ms.md"), content="move src"),
+        Entry(path=Path("/eng/admit/cs.md"), content="copy src"),
+        Entry(path=Path("/eng/admit/open_x/x.md"), content="destroy me"),
+        Entry(path=Path("/open_admit/e.md"), content="hello world"),
+        Entry(path=Path("/open_admit/c.md"), content="chmod me"),
+        Entry(path=Path("/open_admit/d.md"), content="delete me"),
+        Entry(path=Path("/open_admit/r.md"), content="restore me"),
+        Entry(path=Path("/open_admit/x.md"), content="destroy me"),
+        Entry(path=Path("/open_admit/es.md"), content="edge src"),
+        Entry(path=Path("/open_admit/et.md"), content="edge tgt"),
+        Entry(path=Path("/open_admit/rs.md"), content="rm src"),
+        Entry(path=Path("/open_admit/rt.md"), content="rm tgt"),
+        Entry(path=Path("/open_admit/ms.md"), content="move src"),
+        Entry(path=Path("/open_admit/cs.md"), content="copy src"),
+        Entry(path=Path("/pub/del_vis.md"), content="visible unwritable"),
+        Entry(path=Path("/hr/del_hid.md"), content="hidden row"),
+    ]
+    setup_steps = [
+        await storage.write(entries=seed_entries, parents=True, authority=SYSTEM),
+        await storage.set_posture(path=Path("/eng/admit/open_x"), posture="read_write", authority=SYSTEM),
+        await storage.set_posture(path=Path("/open_admit"), posture="read_write", authority=SYSTEM),
+        await storage.delete(path=Path("/eng/admit/r.md"), authority=SYSTEM),
+        await storage.delete(path=Path("/eng/admit/r2.md"), authority=SYSTEM),
+        await storage.delete(path=Path("/eng/admit/open_x/x.md"), authority=SYSTEM),
+        await storage.delete(path=Path("/open_admit/r.md"), authority=SYSTEM),
+        await storage.delete(path=Path("/open_admit/x.md"), authority=SYSTEM),
+        await storage.delete(path=Path("/pub/del_vis.md"), authority=SYSTEM),
+        await storage.delete(path=Path("/hr/del_hid.md"), authority=SYSTEM),
+        await storage.mkedge(
+            edges=[
+                Edge(source=Path("/eng/admit/rs.md"), target=Path("/eng/admit/rt.md"), edge_type="ref"),
+                Edge(source=Path("/open_admit/rs.md"), target=Path("/open_admit/rt.md"), edge_type="ref"),
+                Edge(source=Path("/eng/admit/es.md"), target=Path("/hr/other.md"), edge_type="ref"),
+            ],
+            authority=SYSTEM,
+        ),
+    ]
+    for step in setup_steps:
+        assert step.success is True, step.errors
+
+
+async def _admits_agrees(
+    storage: GrantsBackend, label: str, op: Op, who: Authority, kwargs: dict[str, Any], *, expect_success: bool
+) -> Outcome:
+    """Call ``admits`` and then the verb itself, and check that the proof agrees with the verb's answer."""
+    proof = await storage.admits(changing_call(op, kwargs), authority=who)
+    actual = await getattr(storage, op)(**kwargs, authority=who)
+    assert type(proof) is Outcome, label
+    assert proof.ops == (op,), label
+    assert actual.success is expect_success, (label, actual.errors)
+    if actual.success:
+        assert proof.success is True and proof.errors == [], (label, proof.errors)
+    else:
+        assert proof.success is False, (label, actual.errors)
+        assert _error_shapes(proof.errors) == _error_shapes(actual.errors), label
+    return proof
 
 
 def _error_shapes(errors: Sequence[ResultError], *, strip_path: bool = False) -> list[tuple[Any, ...]]:

@@ -180,6 +180,13 @@ async def _seed(storage: DatabaseStorage) -> None:
     assert (await storage.grant(path=Path("/d"), principal="dave", level="read")).success
 
 
+async def _team(storage: DatabaseStorage) -> None:
+    """A folder ``/team`` closed to everyone, where alice holds read_write: what each lookup case leans on."""
+    assert (await storage.mkdir(path=Path("/team"))).success
+    assert (await storage.set_posture(path=Path("/team"), posture="none")).success
+    assert (await storage.grant(path=Path("/team"), principal="alice", level="read_write")).success
+
+
 async def _trashed(storage: DatabaseStorage) -> None:
     assert (await storage.write(entries=[_file("/t.txt", "t\n")])).success
     assert (await storage.delete(path=Path("/t.txt"))).success
@@ -458,148 +465,159 @@ class ReplayContract:
         plain, [_mark] = replayed_apart(again)
         assert same_answer(first, plain)
 
-    async def test_lookup_replay_matches_verb_on_hit_miss_mismatch_and_revoke(self, storage: DatabaseStorage) -> None:
-        """Breaks if lookup_replay disagrees with verb replay, checks rights on a hit, or runs SQL on non-keyed ops."""
-        assert (await storage.mkdir(path=Path("/team"))).success
-        assert (await storage.set_posture(path=Path("/team"), posture="none")).success
-        assert (await storage.grant(path=Path("/team"), principal="alice", level="read_write")).success
-
-        # 1. Non-keyed op refused by keyed_call with 0 SQL; wrong fields raise TypeError.
+    async def test_keyed_call_refuses_a_verb_that_is_not_keyed(self, storage: DatabaseStorage) -> None:
+        """Breaks if a verb outside the keyed set can be written as a call, or refusing it runs SQL."""
         for non_keyed in ("chmod", "read"):
             statements = recorded(storage)
             with pytest.raises(ValueError, match=f"lookup_replay checks a keyed verb; {non_keyed} is not one"):
                 keyed_call(non_keyed, {})
             assert counted(statements) == []
+
+    def test_a_keyed_call_refuses_an_unknown_field_and_a_missing_one(self) -> None:
+        """Breaks if a call class accepts a keyword its verb does not take, or lacks one it requires."""
         with pytest.raises(TypeError):
             WriteCall(entries=[], **cast("Any", {"unknown_arg": 1}))
         with pytest.raises(TypeError):
             MkdirCall(**cast("Any", {}))
 
-        # 2. Write prelude refusal returns None with 0 SQL; invalid key / anonymous return refusal with 0 SQL.
+    @pytest.mark.parametrize(
+        "call",
+        [
+            WriteCall(entries=[Entry(path=Path("/team/empty.bin"), source="bytes")]),
+            WriteCall(entries=[_file("/team/a.txt", "a\n"), _file("/team/b.txt", "b\n")], append=True),
+            WriteCall(entries=[_file("/team/a.txt", "a\n")], if_vids={Path("/team/a.txt"): "absent"}, append=True),
+        ],
+        ids=["bodiless", "append-of-two", "append-over-absent"],
+    )
+    async def test_lookup_replay_misses_a_write_its_prelude_refuses_without_sql(
+        self, storage: DatabaseStorage, call: WriteCall
+    ) -> None:
+        """Breaks if a write the verb refuses before any read is looked up in the replay table."""
+        await _team(storage)
         statements = recorded(storage)
-        assert (
-            await storage.lookup_replay(
-                WriteCall(entries=[Entry(path=Path("/team/empty.bin"), source="bytes")]),
-                request_key="k-prelude",
-                authority=ALICE,
-            )
-            is None
-        )
-        assert counted(statements) == []
-        statements = recorded(storage)
-        assert (
-            await storage.lookup_replay(
-                WriteCall(entries=[_file("/team/a.txt", "a\n"), _file("/team/b.txt", "b\n")], append=True),
-                request_key="k-prelude-append",
-                authority=ALICE,
-            )
-            is None
-        )
-        assert (
-            await storage.lookup_replay(
-                WriteCall(
-                    entries=[_file("/team/a.txt", "a\n")],
-                    if_vids={Path("/team/a.txt"): "absent"},
-                    append=True,
-                ),
-                request_key="k-prelude-absent",
-                authority=ALICE,
-            )
-            is None
-        )
-        assert counted(statements) == []
-        statements = recorded(storage)
-        anon_refused = await storage.lookup_replay(
-            WriteCall(entries=[_file("/team/w.txt", "hi\n")]),
-            request_key="k-anon",
-            authority=Authority.anonymous(),
-        )
-        assert anon_refused is not None and [e.kind for e in anon_refused.errors] == [ErrorKind.invalid]
+        assert await storage.lookup_replay(call, request_key="k-prelude", authority=ALICE) is None
         assert counted(statements) == []
 
-        # 3. Keyed write: miss -> commit -> hit (omitted/explicit defaults match) -> revoke -> hit -> mismatch.
-        write_entries = [_file("/team/w.txt", "hello\n")]
-        write_call = WriteCall(entries=write_entries)
-        write_call_explicit = WriteCall(
-            entries=write_entries, if_vids=None, if_absent=False, append=False, parents=False
+    async def test_lookup_replay_refuses_an_anonymous_caller_without_sql(self, storage: DatabaseStorage) -> None:
+        """Breaks if an anonymous caller's key is looked up, or refused with anything but ``invalid``."""
+        await _team(storage)
+        statements = recorded(storage)
+        refused = await storage.lookup_replay(
+            WriteCall(entries=[_file("/team/w.txt", "hi\n")]), request_key="k-anon", authority=Authority.anonymous()
         )
-        assert write_call == write_call_explicit
+        assert refused is not None and [e.kind for e in refused.errors] == [ErrorKind.invalid]
+        assert counted(statements) == []
+
+    async def test_lookup_replay_misses_an_unused_key_in_one_select(self, storage: DatabaseStorage) -> None:
+        """Breaks if a key no call has used is found, or the lookup runs more than one statement."""
+        await _team(storage)
         statements = recorded(storage)
-        assert await storage.lookup_replay(write_call, request_key="k-write", authority=ALICE) is None
+        call = WriteCall(entries=[_file("/team/w.txt", "hello\n")])
+        assert await storage.lookup_replay(call, request_key="k-write", authority=ALICE) is None
         assert counted(statements) == ["SELECT"]
-        first_write = await storage.write(entries=write_entries, request_key="k-write", authority=ALICE)
-        assert first_write.success
+
+    async def test_lookup_replay_hits_a_keyed_write_with_its_defaults_written_out(
+        self, storage: DatabaseStorage
+    ) -> None:
+        """Breaks if a call with its defaults written out misses the answer the verb stored with them omitted."""
+        await _team(storage)
+        entries = [_file("/team/w.txt", "hello\n")]
+        first = await storage.write(entries=entries, request_key="k-write", authority=ALICE)
+        assert first.success
+        explicit = WriteCall(entries=entries, if_vids=None, if_absent=False, append=False, parents=False)
         statements = recorded(storage)
-        hit_write = await storage.lookup_replay(write_call_explicit, request_key="k-write", authority=ALICE)
+        hit = await storage.lookup_replay(explicit, request_key="k-write", authority=ALICE)
         assert counted(statements) == ["SELECT"]
-        assert hit_write is not None
-        plain_w, [_mark_w] = replayed_apart(hit_write)
-        assert same_answer(first_write, plain_w)
+        assert hit is not None
+        plain, [_mark] = replayed_apart(hit)
+        assert same_answer(first, plain)
+
+    async def test_lookup_replay_hits_a_keyed_write_after_the_right_is_revoked(self, storage: DatabaseStorage) -> None:
+        """Breaks if a hit checks the caller's rights again: the stored answer stands after a revoke."""
+        await _team(storage)
+        entries = [_file("/team/w.txt", "hello\n")]
+        first = await storage.write(entries=entries, request_key="k-write", authority=ALICE)
         assert (await storage.revoke(path=Path("/team"), principal="alice")).success
         statements = recorded(storage)
-        after_revoke = await storage.lookup_replay(write_call, request_key="k-write", authority=ALICE)
+        hit = await storage.lookup_replay(WriteCall(entries=entries), request_key="k-write", authority=ALICE)
         assert counted(statements) == ["SELECT"]
-        assert after_revoke is not None
-        plain_wr, [_mark_wr] = replayed_apart(after_revoke)
-        assert same_answer(first_write, plain_wr)
+        assert hit is not None
+        plain, [_mark] = replayed_apart(hit)
+        assert same_answer(first, plain)
+
+    async def test_lookup_replay_refuses_a_changed_body_under_a_used_key(self, storage: DatabaseStorage) -> None:
+        """Breaks if a key sent again with another body is answered with the stored answer."""
+        await _team(storage)
+        assert (
+            await storage.write(entries=[_file("/team/w.txt", "hello\n")], request_key="k-write", authority=ALICE)
+        ).success
         statements = recorded(storage)
         mismatch = await storage.lookup_replay(
-            WriteCall(entries=[_file("/team/w.txt", "changed\n")]),
-            request_key="k-write",
-            authority=ALICE,
+            WriteCall(entries=[_file("/team/w.txt", "changed\n")]), request_key="k-write", authority=ALICE
         )
         assert counted(statements) == ["SELECT"]
         assert mismatch is not None and [e.kind for e in mismatch.errors] == [ErrorKind.invalid]
-        assert await storage.lookup_replay(write_call, request_key="k-write", authority=BOB) is None
 
-        # 4. Keyed move: miss -> commit -> hit -> revoke -> hit.
-        assert (await storage.grant(path=Path("/team"), principal="alice", level="read_write")).success
+    async def test_lookup_replay_misses_another_callers_key(self, storage: DatabaseStorage) -> None:
+        """Breaks if one caller's request key finds another caller's stored answer."""
+        await _team(storage)
+        entries = [_file("/team/w.txt", "hello\n")]
+        assert (await storage.write(entries=entries, request_key="k-write", authority=ALICE)).success
+        assert await storage.lookup_replay(WriteCall(entries=entries), request_key="k-write", authority=BOB) is None
+
+    async def test_lookup_replay_hits_a_keyed_move_after_the_right_is_revoked(self, storage: DatabaseStorage) -> None:
+        """Breaks if a keyed move is found before it runs, or missed once it ran and the right was revoked."""
+        await _team(storage)
         assert (await storage.write(entries=[_file("/team/src.txt", "move me\n")], authority=ALICE)).success
         move_ops = [ResolvedPair(Path("/team/src.txt"), Path("/team/dst.txt"))]
         move_call = MoveCall(operations=move_ops)
         statements = recorded(storage)
         assert await storage.lookup_replay(move_call, request_key="k-move", authority=ALICE) is None
         assert counted(statements) == ["SELECT"]
-        first_move = await storage.move(operations=move_ops, request_key="k-move", authority=ALICE)
-        assert first_move.success
+        first = await storage.move(operations=move_ops, request_key="k-move", authority=ALICE)
+        assert first.success
         assert (await storage.revoke(path=Path("/team"), principal="alice")).success
         statements = recorded(storage)
-        hit_move = await storage.lookup_replay(move_call, request_key="k-move", authority=ALICE)
+        hit = await storage.lookup_replay(move_call, request_key="k-move", authority=ALICE)
         assert counted(statements) == ["SELECT"]
-        assert hit_move is not None
-        plain_m, [_mark_m] = replayed_apart(hit_move)
-        assert same_answer(first_move, plain_m)
+        assert hit is not None
+        plain, [_mark] = replayed_apart(hit)
+        assert same_answer(first, plain)
 
-        # 5. Keyed delete: omitted cascade=True default matches explicit cascade=True, if_vids=None.
-        assert (await storage.grant(path=Path("/team"), principal="alice", level="read_write")).success
-        first_del = await storage.delete(path=Path("/team/dst.txt"), request_key="k-del", authority=ALICE)
-        assert first_del.success
-        hit_del = await storage.lookup_replay(
-            DeleteCall(path=Path("/team/dst.txt"), cascade=True, if_vids=None),
-            request_key="k-del",
-            authority=ALICE,
+    async def test_lookup_replay_hits_a_keyed_delete_with_its_defaults_written_out(
+        self, storage: DatabaseStorage
+    ) -> None:
+        """Breaks if ``cascade=True, if_vids=None`` written out misses the delete stored with them omitted."""
+        await _team(storage)
+        assert (await storage.write(entries=[_file("/team/dst.txt", "gone\n")], authority=ALICE)).success
+        first = await storage.delete(path=Path("/team/dst.txt"), request_key="k-del", authority=ALICE)
+        assert first.success
+        hit = await storage.lookup_replay(
+            DeleteCall(path=Path("/team/dst.txt"), cascade=True, if_vids=None), request_key="k-del", authority=ALICE
         )
-        assert hit_del is not None
-        plain_d, [_mark_d] = replayed_apart(hit_del)
-        assert same_answer(first_del, plain_d)
+        assert hit is not None
+        plain, [_mark] = replayed_apart(hit)
+        assert same_answer(first, plain)
 
-        # 6. Keyed grant: miss -> commit -> hit (including plain() StrEnum normalization) -> revoke -> hit.
+    async def test_lookup_replay_hits_a_keyed_grant_given_as_string_subclasses(self, storage: DatabaseStorage) -> None:
+        """Breaks if a grant whose principal and level are ``str`` subclasses is digested apart from plain ones."""
+        await _team(storage)
         read_level: Any = Level.READ
         grant_call = GrantCall(path=Path("/team"), principal=Name("bob"), level=read_level)
         statements = recorded(storage)
         assert await storage.lookup_replay(grant_call, request_key="k-grant", authority=ALICE) is None
         assert counted(statements) == ["SELECT"]
-        first_grant = await storage.grant(
+        first = await storage.grant(
             path=Path("/team"), principal=Name("bob"), level=read_level, request_key="k-grant", authority=ALICE
         )
-        assert first_grant.success
+        assert first.success
         assert (await storage.revoke(path=Path("/team"), principal="alice")).success
         statements = recorded(storage)
-        hit_grant = await storage.lookup_replay(grant_call, request_key="k-grant", authority=ALICE)
+        hit = await storage.lookup_replay(grant_call, request_key="k-grant", authority=ALICE)
         assert counted(statements) == ["SELECT"]
-        assert hit_grant is not None
-        plain_g, [_mark_g] = replayed_apart(hit_grant)
-        assert same_answer(first_grant, plain_g)
+        assert hit is not None
+        plain, [_mark] = replayed_apart(hit)
+        assert same_answer(first, plain)
         assert await storage.lookup_replay(grant_call, request_key="k-grant", authority=BOB) is None
 
     def test_every_replay_form_has_a_conformance_driver(self) -> None:
