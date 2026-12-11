@@ -21,10 +21,7 @@ ordinary checked read and cuts it::
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final, cast
-
-from sqlalchemy import LargeBinary, func, select
-from sqlalchemy import cast as sql_cast
+from typing import TYPE_CHECKING, Any, cast
 
 from vfs.models import RENDERED_STATUSES, EntryRow
 from vfs.models.media import FAILURE_STATUSES
@@ -63,10 +60,6 @@ if TYPE_CHECKING:
     from vfs.storage.backends.database.integrity import BodyCheck
     from vfs.storage.backends.database.rights import Visibility
     from vfs.vid import VidMint
-
-_BOUNDED_META_COLUMNS: Final[frozenset[str]] = frozenset(
-    {"path", "kind", "version", "vid", "source", "mime_type", "size_bytes", "content_hash"}
-)
 
 # ---------------------------------------------------------------------------
 # Point reads — read and stat
@@ -138,94 +131,6 @@ async def stat_rows(
         session, tables, profile, membership_budget, targets, fetched, content_only=False, view=view, mint=mint
     )
     return Rows[EntryRow](ops=("stat",), rows=rows, errors=errors)
-
-
-async def read_bounded_row(
-    session: AsyncSession,
-    tables: VFSTables,
-    profile: DialectProfile,
-    membership_budget: int,
-    target: Path,
-    byte_budget: int,
-    view: Visibility | None = None,
-    *,
-    mint: VidMint,
-    check: BodyCheck | None = None,
-) -> Rows[EntryRow]:
-    """Read one target's source body only if its stored byte length fits within *byte_budget*.
-
-    Fetches metadata alone (never ancestor bodies), verifies rights and size in the read
-    snapshot, then selects only the target's own source body column guarded by an engine-native
-    byte-length predicate in SQL so oversize bodies never reach the Python driver.
-    """
-    if isinstance(byte_budget, bool) or not isinstance(byte_budget, int) or byte_budget < 0:
-        return refused(
-            "read", classified(ErrorKind.invalid, target, detail="byte_budget must be a non-negative integer")
-        )
-    found = await mappings_by_path(
-        session,
-        tables,
-        profile,
-        membership_budget,
-        [target],
-        _BOUNDED_META_COLUMNS,
-        with_entry_id=True,
-        judged=view is not None,
-        checked=False,
-    )
-    shown, road, missing = await screen(session, tables, profile, membership_budget, [target], found, view)
-    key = str(target)
-    mapping = shown.get(key)
-    if mapping is None:
-        if key in road or target == TRASH_ROOT:
-            return refused("read", wrong_kind("directory", target))
-        return refused("read", missing[target])
-    if mapping["kind"] not in CONTENT_KINDS:
-        return refused("read", wrong_kind(mapping["kind"], target))
-    if view is not None and not view.reads(mapping):
-        return refused("read", denied(target))
-    source = mapping["source"]
-    size_bytes = mapping["size_bytes"]
-    if source not in ("text", "bytes") or size_bytes is None or size_bytes < 0:
-        return refused("read", classified(ErrorKind.unavailable, target, detail="resource metadata is incomplete"))
-    if size_bytes > byte_budget:
-        return refused(
-            "read",
-            classified(
-                ErrorKind.budget_exhausted,
-                target,
-                detail=f"resource size {size_bytes} exceeds byte budget {byte_budget}",
-                data={"size_bytes": size_bytes, "budget": byte_budget},
-            ),
-        )
-    entry_id = mapping["entry_id"]
-    if source == "bytes":
-        col = tables.blobs.c.data
-        length_expr = func.length(col) if profile.body_slice == "blob_cast" else func.octet_length(col)
-        stmt = select(col.label("data")).where(tables.blobs.c.entry_id == entry_id, length_expr <= byte_budget)
-        body_field = "data"
-    else:
-        col = tables.content.c.content
-        length_expr = (
-            func.length(sql_cast(col, LargeBinary)) if profile.body_slice == "blob_cast" else func.octet_length(col)
-        )
-        selected = sql_cast(col, LargeBinary).label("content") if profile.content_bytes else col.label("content")
-        stmt = select(selected).where(tables.content.c.entry_id == entry_id, length_expr <= byte_budget)
-        body_field = "content"
-    body_row = (await session.execute(stmt)).mappings().first()
-    if body_row is None:
-        return refused(
-            "read",
-            classified(ErrorKind.unavailable, target, detail="resource body unavailable within byte budget"),
-        )
-    combined = cast("RowMapping", {**mapping, **body_row})
-    fetched = _BOUNDED_META_COLUMNS | {body_field}
-    rejected, notes, served = (frozenset(), [], {}) if check is None else await check.screen([(key, combined)], mint)
-    if key in rejected:
-        return Rows[EntryRow](ops=("read",), rows=[], errors=notes)
-    return Rows[EntryRow](
-        ops=("read",), rows=[observe_for(view, served.get(key, combined), fetched, mint)], errors=notes
-    )
 
 
 async def _point_rows(

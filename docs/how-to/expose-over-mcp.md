@@ -81,7 +81,7 @@ vfs serve \
   --leeway 30
 ```
 
-HTTP serves `/mcp` (`cli` tool) and `/mcp/verbs` (structured verb tools), plus bounded `resources/read` (`vfs:///{+path}`) on both.
+HTTP serves tools only: `/mcp` (`cli` tool) and `/mcp/verbs` (structured verb tools).
 
 ### Shell and index maintenance
 

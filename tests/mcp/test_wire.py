@@ -463,11 +463,9 @@ async def test_terminal_image_is_the_shown_file() -> None:
                 "tools/call", rev, res_over.model_dump(by_alias=True, exclude_none=True)
             )
             assert not any(isinstance(b, mcp_types.ImageContent) for b in res_over.content)
-            links = [b for b in res_over.content if isinstance(b, mcp_types.ResourceLink)]
-            if is_structured:
-                assert len(links) == 1 and str(links[0].uri) == "vfs:///notes/pixel.png"
-            else:
-                assert links == []
+            assert not any(isinstance(b, mcp_types.ResourceLink) for b in res_over.content)
+            assert isinstance(res_over.content[0], mcp_types.TextContent)
+            assert "[binary /notes/pixel.png image/png 68B v1]" in res_over.content[0].text
 
             res_zero = await call_cli(
                 fs,

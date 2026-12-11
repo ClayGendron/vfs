@@ -703,24 +703,6 @@ class SupportsOpenPostures(Protocol):
 
 
 @runtime_checkable
-class SupportsReadBounded(Protocol):
-    """Optional bounded single-target read for wire resource fetches.
-
-    Enforces ``byte_budget`` inside the storage's own read snapshot and query
-    so oversize body bytes never reach the Python driver. This is an internal
-    serving seam and is not a routed verb or capability.
-    """
-
-    async def read_bounded(
-        self,
-        *,
-        path: Path,
-        byte_budget: int,
-        authority: Authority | None = None,
-    ) -> Rows[EntryRow]: ...
-
-
-@runtime_checkable
 class StorageBackend(SupportsRead, Protocol):
     """What a mount-table entry binds: identity, declared capability, read verbs.
 

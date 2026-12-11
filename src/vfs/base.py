@@ -154,7 +154,6 @@ from vfs.storage import (
     SupportsMutation,
     SupportsPatternSearch,
     SupportsRankedSearch,
-    SupportsReadBounded,
     SupportsTraversal,
     TransportError,
 )
@@ -271,11 +270,11 @@ class _PlanSlot:
 
 @dataclass(frozen=True, slots=True)
 class _Admitted(Generic[A]):
-    """The result of ``_admit``: either a whole-call refusal, or kept slots plus proof refusals."""
+    """The result of ``_admit``: a whole-call answer (refusal or stored replay), or kept slots plus settled ones."""
 
-    refusal: A | None = None
+    answer: A | None = None
     kept: tuple[tuple[int, _PlanSlot], ...] = ()
-    proof_refusals: tuple[tuple[int, A], ...] = ()
+    settled: tuple[tuple[int, A], ...] = ()
 
 
 def _narrow_batch_call(
@@ -2117,42 +2116,6 @@ class AsyncVirtualFileSystem(Kernel):
         """Return the router's configured default authority without triggering caller_for."""
         return self._default_authority
 
-    async def _read_bounded(
-        self,
-        path: Path,
-        *,
-        byte_budget: int,
-        authority: Authority,
-    ) -> Rows[EntryRow]:
-        """Read one target's source body within *byte_budget* through a bounded storage seam."""
-        if not self._mounts:
-            return refused("read", _closed(), answer=Rows[EntryRow])
-        terminal = self._resolve_terminal(path)
-        mount = terminal.mount
-        if "read" not in mount.caps:
-            return refused(
-                "read",
-                classified(ErrorKind.unsupported, mount.path, detail="mount does not support read"),
-                answer=Rows[EntryRow],
-            )
-        storage = mount.storage
-        if not isinstance(storage, SupportsReadBounded):
-            return refused(
-                "read",
-                classified(ErrorKind.unsupported, path, detail="storage does not support bounded reads"),
-                answer=Rows[EntryRow],
-            )
-        try:
-            result = await storage.read_bounded(path=terminal.rel, byte_budget=byte_budget, authority=authority)
-        except TransportError as exc:
-            return refused(
-                "read", classified(ErrorKind.backend_unavailable, path, detail=str(exc)), answer=Rows[EntryRow]
-            )
-        checked = as_answer(result, Rows[EntryRow])
-        if not checked.success and not self._mounts:
-            return refused("read", _closed(), answer=Rows[EntryRow])
-        return checked.with_mount(str(mount.path))
-
     async def exec(
         self,
         path: str,
@@ -2386,7 +2349,7 @@ class AsyncVirtualFileSystem(Kernel):
             who = caller_for(authority, self._default_authority, op=op)
             if not who.is_system:
                 refusal = classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL)
-                return _Admitted(refusal=refused(op, refusal, answer=answer))
+                return _Admitted(answer=refused(op, refusal, answer=answer))
             return _Admitted(kept=tuple(enumerate(plan)))
         if self in ctx.inner:
             return _Admitted(kept=tuple(enumerate(plan)))
@@ -2416,7 +2379,7 @@ class AsyncVirtualFileSystem(Kernel):
                 else:
                     settled.append((idx, as_answer(found, answer)))
             if not missed:
-                return _Admitted(refusal=_combine_answers(op, answer, [r for _, r in settled]))
+                return _Admitted(answer=_combine_answers(op, answer, [r for _, r in settled]))
             remaining = missed
 
         kept: list[tuple[int, _PlanSlot]] = []
@@ -2438,7 +2401,7 @@ class AsyncVirtualFileSystem(Kernel):
 
         prior = sorted([*settled, *proof_refusals], key=lambda item: item[0])
         if plan and not kept:
-            return _Admitted(refusal=_combine_answers(op, answer, [r for _, r in prior]))
+            return _Admitted(answer=_combine_answers(op, answer, [r for _, r in prior]))
 
         effective_call = (
             narrow(frozenset(slot.mount.path for _, slot in kept)) if prior and narrow is not None else call
@@ -2449,9 +2412,9 @@ class AsyncVirtualFileSystem(Kernel):
         if verdict.refusals:
             policy_refusal = judging.refused(op, step, verdict, answer=answer)
             if not prior:
-                return _Admitted(refusal=policy_refusal)
-            return _Admitted(refusal=answer.merge([policy_refusal, *(r for _, r in prior)], op=op))
-        return _Admitted(kept=tuple(kept), proof_refusals=tuple(prior))
+                return _Admitted(answer=policy_refusal)
+            return _Admitted(answer=answer.merge([policy_refusal, *(r for _, r in prior)], op=op))
+        return _Admitted(kept=tuple(kept), settled=tuple(prior))
 
     async def _route_single(
         self,
@@ -2517,8 +2480,8 @@ class AsyncVirtualFileSystem(Kernel):
             ask = cursor.asking(self._call_storage)
         slot = _PlanSlot(terminal.mount, {"path": terminal.rel, **kwargs})
         admitted = await self._admit(op, answer, call, plan=(slot,))
-        if admitted.refusal is not None:
-            return admitted.refusal
+        if admitted.answer is not None:
+            return admitted.answer
         return await self._dispatch_read(
             terminal.mount, op, answer, None, ask, path=terminal.rel, authority=authority, **kwargs
         )
@@ -2595,13 +2558,13 @@ class AsyncVirtualFileSystem(Kernel):
             plan=plan,
             narrow=partial(_narrow_batch_call, call, "paths", paths, item_mounts, sites=sites, verb=op),
         )
-        if admitted.refusal is not None:
-            return admitted.refusal
+        if admitted.answer is not None:
+            return admitted.answer
         results = await gather_settled(
             self._dispatch_read(slot.mount, op, answer, self._listing, authority=authority, **slot.arguments)
             for _, slot in admitted.kept
         )
-        return _merge_slots(op, answer, len(plan), [i for i, _ in admitted.kept], results, admitted.proof_refusals)
+        return _merge_slots(op, answer, len(plan), [i for i, _ in admitted.kept], results, admitted.settled)
 
     async def _route_grant(
         self,
@@ -2636,8 +2599,8 @@ class AsyncVirtualFileSystem(Kernel):
             kwargs["path"] = terminal.rel
         slot = _PlanSlot(terminal.mount, dict(kwargs))
         admitted = await self._admit(op, Grants, call, plan=(slot,))
-        if admitted.refusal is not None:
-            return admitted.refusal
+        if admitted.answer is not None:
+            return admitted.answer
         return await self._dispatch_entry(terminal.mount, op, Grants, authority=authority, **kwargs)
 
     async def _route_fanout(
@@ -2690,8 +2653,8 @@ class AsyncVirtualFileSystem(Kernel):
             if plan.refusal is not None:
                 return refused(op, plan.refusal, answer=answer)
             admitted = await self._admit(op, answer, call)
-            if admitted.refusal is not None:
-                return admitted.refusal
+            if admitted.answer is not None:
+                return admitted.answer
             built = await build(plan, listing, roots)
             if built is None:
                 return refused(op, _closed(), answer=answer)
@@ -3060,15 +3023,13 @@ class AsyncVirtualFileSystem(Kernel):
                 else partial(_narrow_batch_call, call, batch_key, operations, item_mounts, sites=sources, verb=op)
             ),
         )
-        if admitted.refusal is not None:
-            return admitted.refusal
+        if admitted.answer is not None:
+            return admitted.answer
         results = await gather_settled(
             self._dispatch_entry(slot.mount, op, Rows[Change], authority=authority, **slot.arguments)
             for _, slot in admitted.kept
         )
-        return _merge_slots(
-            op, Rows[Change], len(plan), [i for i, _ in admitted.kept], results, admitted.proof_refusals
-        )
+        return _merge_slots(op, Rows[Change], len(plan), [i for i, _ in admitted.kept], results, admitted.settled)
 
     @staticmethod
     def _coerce_two_path(item: object) -> TwoPathOperation | None:
@@ -3222,15 +3183,13 @@ class AsyncVirtualFileSystem(Kernel):
                 else partial(_narrow_batch_call, call, "entries", rows, item_mounts, sites=files, verb="write")
             ),
         )
-        if admitted.refusal is not None:
-            return admitted.refusal
+        if admitted.answer is not None:
+            return admitted.answer
         results = await gather_settled(
             self._dispatch_entry(slot.mount, "write", Rows[Change], authority=authority, **slot.arguments)
             for _, slot in admitted.kept
         )
-        return _merge_slots(
-            "write", Rows[Change], len(plan), [i for i, _ in admitted.kept], results, admitted.proof_refusals
-        )
+        return _merge_slots("write", Rows[Change], len(plan), [i for i, _ in admitted.kept], results, admitted.settled)
 
     async def _route_edge_batch(
         self,
@@ -3321,15 +3280,13 @@ class AsyncVirtualFileSystem(Kernel):
             plan=plan,
             narrow=(None if listed is None else partial(_narrow_batch_call, call, "edges", listed, item_mounts)),
         )
-        if admitted.refusal is not None:
-            return admitted.refusal
+        if admitted.answer is not None:
+            return admitted.answer
         results = await gather_settled(
             self._dispatch_entry(slot.mount, op, Rows[EdgeChange], authority=authority, **slot.arguments)
             for _, slot in admitted.kept
         )
-        return _merge_slots(
-            op, Rows[EdgeChange], len(plan), [i for i, _ in admitted.kept], results, admitted.proof_refusals
-        )
+        return _merge_slots(op, Rows[EdgeChange], len(plan), [i for i, _ in admitted.kept], results, admitted.settled)
 
     # -------------------------------------------------------------------
     # hop budget — loops survived, not detected

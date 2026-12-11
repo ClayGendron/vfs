@@ -578,16 +578,8 @@ async def test_wire_rights_do_not_leak_across_tenants() -> None:
                 grep_r = await sess.call_tool("grep", {"pattern": "alpha"})
                 search_r = await sess.call_tool("search", {"query": "alpha"})
                 trav_r = await sess.call_tool("traverse", {"path": "/a/doc.md", "method": "outbound"})
-                try:
-                    await sess.read_resource("vfs:///b/secret.md")
-                    res_err = None
-                except MCPError as exc:
-                    res_err = (exc.code, exc.message, exc.data)
-                try:
-                    await sess.read_resource("vfs:///missing/nope.md")
-                    miss_err = None
-                except MCPError as exc:
-                    miss_err = (exc.code, exc.message, exc.data)
+                read_secret = await sess.call_tool("read", {"path": "/b/secret.md"})
+                read_missing = await sess.call_tool("read", {"path": "/missing/nope.md"})
             async with (
                 _http_client(app, headers={"Authorization": f"Bearer {tok_a}"}) as hc,
                 streamable_http_client("http://127.0.0.1:8000/mcp", http_client=hc) as (read_s, write_s),
@@ -601,8 +593,8 @@ async def test_wire_rights_do_not_leak_across_tenants() -> None:
                 "search": json.dumps(search_r.structured_content, sort_keys=True),
                 "traverse": json.dumps(trav_r.structured_content, sort_keys=True),
                 "cli": json.dumps(cli_r.structured_content, sort_keys=True),
-                "res_err": res_err,
-                "miss_err": miss_err,
+                "read_secret": json.dumps(read_secret.structured_content, sort_keys=True),
+                "read_missing": json.dumps(read_missing.structured_content, sort_keys=True),
             }
 
         async with app.inner.router.lifespan_context(app.inner):
@@ -624,12 +616,9 @@ async def test_wire_rights_do_not_leak_across_tenants() -> None:
             assert before["search"] == after["search"]
             assert before["traverse"] == after["traverse"]
             assert before["cli"] == after["cli"]
-            assert after["res_err"] is not None and after["miss_err"] is not None
-            assert (
-                (after["res_err"][0], after["res_err"][1])
-                == (after["miss_err"][0], after["miss_err"][1])
-                == (-32602, "resource not found")
-            )
+            assert after["read_secret"] == before["read_secret"]
+            assert json.loads(after["read_secret"])["errors"][0]["kind"] == "vfs.not_found"
+            assert json.loads(after["read_missing"])["errors"][0]["kind"] == "vfs.not_found"
 
             # Anonymous access under allow_anonymous=True follows the permission ladder.
             async with (
@@ -678,23 +667,31 @@ async def test_two_endpoints_and_tools_filtering(monkeypatch: pytest.MonkeyPatch
                 streamable_http_client("http://127.0.0.1:8000/mcp", http_client=hc) as (read_s, write_s),
                 ClientSession(read_s, write_s) as sess,
             ):
-                await sess.initialize()
+                init = await sess.initialize()
+                assert init.capabilities.resources is None
                 cli_tools = await sess.list_tools()
                 assert [t.name for t in cli_tools.tools] == ["cli"]
                 with pytest.raises(MCPError) as exc_info:
                     await sess.call_tool("read", {"path": "/hello.txt"})
                 assert exc_info.value.code == -32602
 
-                res = await sess.read_resource("vfs:///hello.txt")
-                assert len(res.contents) == 1
+                for call in (
+                    sess.list_resources(),
+                    sess.list_resource_templates(),
+                    sess.read_resource("vfs:///hello.txt"),
+                ):
+                    with pytest.raises(MCPError) as res_exc:
+                        await call
+                    assert res_exc.value.code == -32601
 
-            # /mcp/verbs lists 21 on DatabaseStorage/InMemoryStorage, rejects cli and DEVELOPER_OPS with -32602.
+            # /mcp/verbs lists 21 on DatabaseStorage/InMemoryStorage, rejects cli, DEVELOPER_OPS, and resources.
             async with (
                 _http_client(app, headers={"Authorization": f"Bearer {tok}"}) as hc,
                 streamable_http_client("http://127.0.0.1:8000/mcp/verbs", http_client=hc) as (read_s, write_s),
                 ClientSession(read_s, write_s) as sess,
             ):
-                await sess.initialize()
+                init = await sess.initialize()
+                assert init.capabilities.resources is None
                 verbs_list = await sess.list_tools()
                 names = [t.name for t in verbs_list.tools]
                 assert names == sorted(names)
@@ -706,6 +703,15 @@ async def test_two_endpoints_and_tools_filtering(monkeypatch: pytest.MonkeyPatch
                     with pytest.raises(MCPError) as exc_info:
                         await sess.call_tool(forbidden, {})
                     assert exc_info.value.code == -32602
+
+                for call in (
+                    sess.list_resources(),
+                    sess.list_resource_templates(),
+                    sess.read_resource("vfs:///hello.txt"),
+                ):
+                    with pytest.raises(MCPError) as res_exc:
+                        await call
+                    assert res_exc.value.code == -32601
 
                 # Dynamic capability update: mounting an exec-capable storage raises count to 22.
                 await fs.add_mount(_ExecStorage(), "/bin", authority=SYSTEM)
@@ -723,7 +729,7 @@ async def test_two_endpoints_and_tools_filtering(monkeypatch: pytest.MonkeyPatch
                     assert "search" not in [t.name for t in verbs_20.tools]
                 await fs.update_mount("/", refresh_caps=True, authority=SYSTEM)
 
-        # tools="cli" -> /mcp/verbs lists [] and still serves resources.
+        # tools="cli" -> /mcp/verbs lists [].
         app_cli_only = _build_http_app(
             fs,
             selection="cli",
@@ -740,12 +746,11 @@ async def test_two_endpoints_and_tools_filtering(monkeypatch: pytest.MonkeyPatch
             streamable_http_client("http://127.0.0.1:8000/mcp/verbs", http_client=hc) as (read_s, write_s),
             ClientSession(read_s, write_s) as sess,
         ):
-            await sess.initialize()
+            init = await sess.initialize()
+            assert init.capabilities.resources is None
             assert (await sess.list_tools()).tools == []
-            assert len((await sess.list_resource_templates()).resource_templates) == 1
-            assert len((await sess.read_resource("vfs:///hello.txt")).contents) == 1
 
-        # tools=frozenset() -> both endpoints list [] and serve resources.
+        # tools=frozenset() -> both endpoints list [].
         app_empty = _build_http_app(
             fs,
             selection=frozenset(),
@@ -763,9 +768,9 @@ async def test_two_endpoints_and_tools_filtering(monkeypatch: pytest.MonkeyPatch
                     streamable_http_client(f"http://127.0.0.1:8000{path}", http_client=hc) as (read_s, write_s),
                     ClientSession(read_s, write_s) as sess,
                 ):
-                    await sess.initialize()
+                    init = await sess.initialize()
+                    assert init.capabilities.resources is None
                     assert (await sess.list_tools()).tools == []
-                    assert (await sess.list_resources()).resources == []
 
         # tools=frozenset({"read", "stat"}) -> /mcp/verbs lists ["read", "stat"].
         app_subset = _build_http_app(
@@ -922,8 +927,17 @@ async def test_live_http_and_stdio_serve_and_dns_rebinding(monkeypatch: pytest.M
         monkeypatch.setattr(sys.modules["vfs.mcp.serve"], "stdio_server", fake_stdio)
         stdio_task = asyncio.create_task(serve(fs, transport="stdio", authority=ALICE, tools="cli"))
         async with ClientSession(cast("Any", s2c_recv), cast("Any", c2s_send)) as sess:
-            await sess.initialize()
+            init = await sess.initialize()
+            assert init.capabilities.resources is None
             assert [t.name for t in (await sess.list_tools()).tools] == ["cli"]
+            for call in (
+                sess.list_resources(),
+                sess.list_resource_templates(),
+                sess.read_resource("vfs:///a.txt"),
+            ):
+                with pytest.raises(MCPError) as res_exc:
+                    await call
+                assert res_exc.value.code == -32601
             out = await sess.call_tool("cli", {"line": "cat /a.txt"})
             assert out.is_error is False and out.structured_content is not None
             assert out.structured_content["stdout"] == "hello"
@@ -1065,8 +1079,8 @@ async def test_serve_edge_helpers_and_missing_extra(monkeypatch: pytest.MonkeyPa
                 streamable_http_client("http://127.0.0.1:8000/mcp", http_client=hc) as (read_s, write_s),
                 ClientSession(read_s, write_s) as sess,
             ):
-                await sess.initialize()
-                assert len((await sess.list_resource_templates()).resource_templates) == 1
+                init = await sess.initialize()
+                assert init.capabilities.resources is None
                 out = await sess.call_tool("cli", {"line": "whoami"})
                 assert out.is_error is False and out.structured_content is not None
                 assert out.structured_content["stdout"] == "raw-client-service\n"
@@ -1355,7 +1369,7 @@ async def test_attestation_is_request_local_and_never_a_tool_argument(
                 {"_meta": {ATTEST_MEMBERS_META_KEY: ["a", "b"]}},
                 headers=verbs_hdr,
             )
-            assert "result" in _extract_jsonrpc(r_res_list)
+            assert _extract_jsonrpc(r_res_list)["error"]["code"] == -32601
 
             r_res_tpl = await _post_rpc(
                 hc,
@@ -1364,7 +1378,7 @@ async def test_attestation_is_request_local_and_never_a_tool_argument(
                 {"_meta": {ATTEST_MEMBERS_META_KEY: ["a", "b"]}},
                 headers=verbs_hdr,
             )
-            assert "result" in _extract_jsonrpc(r_res_tpl)
+            assert _extract_jsonrpc(r_res_tpl)["error"]["code"] == -32601
 
             # Room 1 reads /room1.txt, Room 2 reads /room2.txt, ordinary call reads /bridge.txt (and NOT /room1.txt).
             r1 = _extract_jsonrpc(
@@ -1562,7 +1576,7 @@ async def test_room_sees_only_what_every_member_can_read() -> None:
             cli_hdrs = {**base_hdrs, "Mcp-Session-Id": cli_sid}
             room_ab = {ATTEST_MEMBERS_META_KEY: ["a", "b"]}
 
-            # Snapshot listing and missing-resource error BEFORE private files exist.
+            # Snapshot listing and missing-file read errors BEFORE private files exist.
             ls_before = _extract_jsonrpc(
                 await _post_rpc(
                     hc,
@@ -1572,22 +1586,26 @@ async def test_room_sees_only_what_every_member_can_read() -> None:
                     headers=hdrs,
                 )
             )
-            missing_res = _extract_jsonrpc(
-                await _post_rpc(
-                    hc, "/mcp/verbs", "resources/read", {"uri": "vfs:///only_a.txt", "_meta": room_ab}, headers=hdrs
-                )
-            )
-            missing_b_res = _extract_jsonrpc(
+            missing_a = _extract_jsonrpc(
                 await _post_rpc(
                     hc,
                     "/mcp/verbs",
-                    "resources/read",
-                    {"uri": "vfs:///only_bridge.txt", "_meta": room_ab},
+                    "tools/call",
+                    {"name": "read", "arguments": {"path": "/only_a.txt"}, "_meta": room_ab},
                     headers=hdrs,
                 )
             )
-            assert missing_res["error"]["code"] == -32602
-            assert missing_b_res["error"]["code"] == -32602
+            missing_b = _extract_jsonrpc(
+                await _post_rpc(
+                    hc,
+                    "/mcp/verbs",
+                    "tools/call",
+                    {"name": "read", "arguments": {"path": "/only_bridge.txt"}, "_meta": room_ab},
+                    headers=hdrs,
+                )
+            )
+            assert missing_a["result"]["structuredContent"]["errors"][0]["kind"] == "vfs.not_found"
+            assert missing_b["result"]["structuredContent"]["errors"][0]["kind"] == "vfs.not_found"
 
             # Now create private files granted to 'a' alone and 'bridge' alone.
             assert (await fs.write(path="/only_a.txt", content="a-secret", authority=SYSTEM)).success
@@ -1595,7 +1613,7 @@ async def test_room_sees_only_what_every_member_can_read() -> None:
             assert (await fs.grant("/only_a.txt", "a", "read", authority=SYSTEM)).success
             assert (await fs.grant("/only_bridge.txt", "bridge", "read", authority=SYSTEM)).success
 
-            # Listings and denied-resource error payloads remain identical (zero leakage).
+            # Listings and denied-read error payloads remain identical (zero leakage).
             ls_after = _extract_jsonrpc(
                 await _post_rpc(
                     hc,
@@ -1610,24 +1628,28 @@ async def test_room_sees_only_what_every_member_can_read() -> None:
             ]
             assert {r["path"] for r in ls_after["result"]["structuredContent"]["rows"]} == {"/public", "/shared.txt"}
 
-            denied_a_res = _extract_jsonrpc(
-                await _post_rpc(
-                    hc, "/mcp/verbs", "resources/read", {"uri": "vfs:///only_a.txt", "_meta": room_ab}, headers=hdrs
-                )
-            )
-            denied_b_res = _extract_jsonrpc(
+            denied_a = _extract_jsonrpc(
                 await _post_rpc(
                     hc,
                     "/mcp/verbs",
-                    "resources/read",
-                    {"uri": "vfs:///only_bridge.txt", "_meta": room_ab},
+                    "tools/call",
+                    {"name": "read", "arguments": {"path": "/only_a.txt"}, "_meta": room_ab},
                     headers=hdrs,
                 )
             )
-            assert denied_a_res["error"] == missing_res["error"]
-            assert denied_b_res["error"] == missing_b_res["error"]
+            denied_b = _extract_jsonrpc(
+                await _post_rpc(
+                    hc,
+                    "/mcp/verbs",
+                    "tools/call",
+                    {"name": "read", "arguments": {"path": "/only_bridge.txt"}, "_meta": room_ab},
+                    headers=hdrs,
+                )
+            )
+            assert denied_a["result"]["structuredContent"] == missing_a["result"]["structuredContent"]
+            assert denied_b["result"]["structuredContent"] == missing_b["result"]["structuredContent"]
 
-            # read, resources/read, and cli all succeed on /shared.txt and hide /only_a.txt & /only_bridge.txt.
+            # read and cli succeed on /shared.txt and hide /only_a.txt & /only_bridge.txt.
             r_shared = _extract_jsonrpc(
                 await _post_rpc(
                     hc,
@@ -1638,13 +1660,6 @@ async def test_room_sees_only_what_every_member_can_read() -> None:
                 )
             )
             assert r_shared["result"]["structuredContent"]["rows"][0]["content"] == "shared-body"
-
-            res_shared = _extract_jsonrpc(
-                await _post_rpc(
-                    hc, "/mcp/verbs", "resources/read", {"uri": "vfs:///shared.txt", "_meta": room_ab}, headers=hdrs
-                )
-            )
-            assert res_shared["result"]["contents"][0]["text"] == "shared-body"
 
             cli_shared = _extract_jsonrpc(
                 await _post_rpc(

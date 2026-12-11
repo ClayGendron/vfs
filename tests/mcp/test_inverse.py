@@ -152,7 +152,7 @@ def test_native_round_trip_across_all_seven_outcome_subclasses() -> None:
         ),
     )
     wire = to_call_tool_result(rows_ans, revision=_REV)
-    assert any(isinstance(b, mcp_types.ResourceLink) for b in wire.content)
+    assert not any(isinstance(b, mcp_types.ResourceLink) for b in wire.content)
     restored = from_call_tool_result(wire, at="/ignored")
     restored_rows = _entry_rows(restored)
     assert restored.success is True

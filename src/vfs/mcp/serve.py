@@ -11,11 +11,10 @@ token verifier and the same rights:
 - ``/mcp/verbs`` serves eligible verbs (``AGENT_OPS & fs.capabilities()``) and
   never ``cli``.
 
-Both endpoints serve ``resources/list``, ``resources/templates/list``, and
-``resources/read`` under :data:`~vfs.mcp.resources.RESOURCE_READ_BYTE_BUDGET`
-(12 MiB raw) with private zero-TTL cache hints. Layer 1 HTTP middleware rejects
-missing, malformed, duplicate, or invalid ``Authorization`` headers with HTTP
-401 (``WWW-Authenticate: Bearer`` and ``vfs.unauthenticated``) unless
+Both endpoints serve tools only and mark discovery responses with private
+zero-TTL cache hints. Layer 1 HTTP middleware rejects missing, malformed,
+duplicate, or invalid ``Authorization`` headers with HTTP 401
+(``WWW-Authenticate: Bearer`` and ``vfs.unauthenticated``) unless
 ``allow_anonymous=True`` (which admits only an absent header as
 :meth:`~vfs.authority.Authority.anonymous`). Every authenticated user call runs
 with a ``service`` actor derived from ``act``, ``client_id`` (optionally mapped
@@ -70,7 +69,6 @@ from vfs.base import AsyncVirtualFileSystem
 from vfs.mcp.adapter import DEFAULT_BUDGETS, WireBudgets, to_call_tool_result
 from vfs.mcp.auth import TokenVerifier
 from vfs.mcp.cli import CLI_TOOL_NAME, call_cli, cli_tool_definition
-from vfs.mcp.resources import list_resource_templates, list_resources, read_resource
 from vfs.mcp.schemas import call_args, fetch_columns, verb_tools
 from vfs.ops import AGENT_OPS, EXEC_OPS, WRITE_GATED_OPS, Op
 from vfs.result_errors import ErrorKind, ResultError, classified
@@ -103,9 +101,6 @@ _SCOPE_AUTH_KEY: Final[str] = "vfs.mcp.request_auth"
 
 _CACHE_HINTS: Final[dict[CacheableMethod, CacheHint]] = {
     "tools/list": CacheHint(ttl_ms=0, scope="private"),
-    "resources/list": CacheHint(ttl_ms=0, scope="private"),
-    "resources/templates/list": CacheHint(ttl_ms=0, scope="private"),
-    "resources/read": CacheHint(ttl_ms=0, scope="private"),
     "server/discover": CacheHint(ttl_ms=0, scope="private"),
 }
 
@@ -569,35 +564,11 @@ def _build_cli_server(
             )
         )
 
-    async def on_list_resources(
-        ctx: ServerRequestContext[Any],
-        _params: mcp_types.PaginatedRequestParams | None,
-    ) -> mcp_types.ListResourcesResult:
-        _effective_authority(ctx, _request_auth_for(ctx, stdio_auth=stdio_auth), transport=transport)
-        return list_resources()
-
-    async def on_list_resource_templates(
-        ctx: ServerRequestContext[Any],
-        _params: mcp_types.PaginatedRequestParams | None,
-    ) -> mcp_types.ListResourceTemplatesResult:
-        _effective_authority(ctx, _request_auth_for(ctx, stdio_auth=stdio_auth), transport=transport)
-        return list_resource_templates()
-
-    async def on_read_resource(
-        ctx: ServerRequestContext[Any],
-        params: mcp_types.ReadResourceRequestParams,
-    ) -> mcp_types.ReadResourceResult:
-        req_authority = _effective_authority(ctx, _request_auth_for(ctx, stdio_auth=stdio_auth), transport=transport)
-        return await read_resource(fs, params.uri, authority=req_authority)
-
     return Server(
         name=fs.name or "vfs",
         cache_hints=_CACHE_HINTS,
         on_list_tools=on_list_tools,
         on_call_tool=on_call_tool,
-        on_list_resources=on_list_resources,
-        on_list_resource_templates=on_list_resource_templates,
-        on_read_resource=on_read_resource,
     )
 
 
@@ -672,35 +643,11 @@ def _build_verbs_server(
             budgets=budgets,
         )
 
-    async def on_list_resources(
-        ctx: ServerRequestContext[Any],
-        _params: mcp_types.PaginatedRequestParams | None,
-    ) -> mcp_types.ListResourcesResult:
-        _effective_authority(ctx, _request_auth_for(ctx, stdio_auth=stdio_auth), transport=transport)
-        return list_resources()
-
-    async def on_list_resource_templates(
-        ctx: ServerRequestContext[Any],
-        _params: mcp_types.PaginatedRequestParams | None,
-    ) -> mcp_types.ListResourceTemplatesResult:
-        _effective_authority(ctx, _request_auth_for(ctx, stdio_auth=stdio_auth), transport=transport)
-        return list_resource_templates()
-
-    async def on_read_resource(
-        ctx: ServerRequestContext[Any],
-        params: mcp_types.ReadResourceRequestParams,
-    ) -> mcp_types.ReadResourceResult:
-        req_authority = _effective_authority(ctx, _request_auth_for(ctx, stdio_auth=stdio_auth), transport=transport)
-        return await read_resource(fs, params.uri, authority=req_authority)
-
     return Server(
         name=fs.name or "vfs",
         cache_hints=_CACHE_HINTS,
         on_list_tools=on_list_tools,
         on_call_tool=on_call_tool,
-        on_list_resources=on_list_resources,
-        on_list_resource_templates=on_list_resource_templates,
-        on_read_resource=on_read_resource,
     )
 
 
@@ -874,20 +821,20 @@ async def serve(
 
     Over HTTP, one server exposes two fixed endpoints under *token_verifier*:
     ``/mcp`` serves ``cli`` alone and ``/mcp/verbs`` serves eligible verbs
-    (``AGENT_OPS & fs.capabilities()``). Both endpoints serve canonical
-    ``vfs:///`` resources up to 12 MiB raw with private zero-TTL cache hints.
-    Layer 1 HTTP middleware returns HTTP 401 with ``WWW-Authenticate: Bearer``
-    on missing, malformed, duplicate, or rejected credentials unless
-    ``allow_anonymous=True`` (which admits only an absent ``Authorization``
-    header as :meth:`~vfs.authority.Authority.anonymous`). Authenticated user
-    calls run under a ``service`` actor derived from ``act``, ``client_id``
-    (optionally mapped through *actor_for_client*), or :data:`MCP_DEFAULT_ACTOR`.
+    (``AGENT_OPS & fs.capabilities()``), marking tool discovery responses with
+    private zero-TTL cache hints. Layer 1 HTTP middleware returns HTTP 401 with
+    ``WWW-Authenticate: Bearer`` on missing, malformed, duplicate, or rejected
+    credentials unless ``allow_anonymous=True`` (which admits only an absent
+    ``Authorization`` header as :meth:`~vfs.authority.Authority.anonymous`).
+    Authenticated user calls run under a ``service`` actor derived from ``act``,
+    ``client_id`` (optionally mapped through *actor_for_client*), or
+    :data:`MCP_DEFAULT_ACTOR`.
 
     Direct, non-delegated edge services holding
     :data:`~vfs.authority.ATTEST_MEMBERS_SCOPE` (``vfs:attest-members``) may
-    pass ``params._meta["dev.vfs/members"]`` to run a single tool or resource
-    call under the attested intersection of those room members (``everyone``
-    posture semantics). Omitting the key uses the caller's own authority;
+    pass ``params._meta["dev.vfs/members"]`` to run a single tool call under
+    the attested intersection of those room members (``everyone`` posture
+    semantics). Omitting the key uses the caller's own authority;
     explicit ``null``, malformed lists, or requests from ineligible, anonymous,
     or ``stdio`` callers fail at Layer 2 with JSON-RPC ``-32602``
     (``vfs.invalid``, ``vfs.permission_denied``, or ``vfs.unauthenticated``).

@@ -352,9 +352,10 @@ def test_paths_and_subtree_of_each_verb() -> None:
         ("delete", {"path": "/dir", "cascade": True}, (Path("/dir"),), True),
         ("delete", {"path": "/dir", "cascade": False}, (Path("/dir"),), False),
         ("delete", {"paths": ["/a", "/b"], "cascade": True}, (Path("/a"), Path("/b")), True),
-        ("restore", {"path": "/.vfs/trash/a.md"}, (Path("/.vfs/trash/a.md"),), True),
+        ("restore", {"path": "/.vfs/trash/a.md"}, (Path("/.vfs/trash/a.md"), Path("/a.md")), True),
         ("restore", {"paths": ["/a.md", "/b.md"]}, (Path("/a.md"), Path("/b.md")), True),
         ("destroy", {"path": "/.vfs/trash"}, (Path("/.vfs/trash"),), True),
+        ("destroy", {"path": "/.vfs/trash/a.md"}, (Path("/.vfs/trash/a.md"), Path("/a.md")), True),
         ("mkdir", {"path": "/dir"}, (Path("/dir"),), False),
         ("mkedge", {"source": "/a", "target": "/b", "edge_type": "ref"}, (Path("/a"), Path("/b")), False),
         (

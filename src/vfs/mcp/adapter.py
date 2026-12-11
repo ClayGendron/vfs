@@ -1,11 +1,11 @@
-"""An answer projected to the one reply of an MCP ``tools/call``, within text, byte, media, and link budgets.
+"""An answer projected to the one reply of an MCP ``tools/call``, within text, byte, and media budgets.
 
 :func:`to_call_tool_result` reads the answer it is handed and nothing else:
 it fetches no body, runs nothing, opens nothing, and changes neither the
 answer nor its rows. The reply holds one text block first, cut to
 ``budgets.text`` (default :data:`~vfs.results.cut.RENDER_CHARACTER_BUDGET`,
-32,768 characters), followed by typed ``ImageContent``, ``AudioContent``, and
-``ResourceLink`` blocks in ascending input row order, and its ``isError`` is
+32,768 characters), followed by typed ``ImageContent`` and ``AudioContent``
+blocks in ascending input row order, and its ``isError`` is
 ``not answer.success``, so a shell line that ran and exited 1 is no tool error.
 
 On :data:`STRUCTURED_REVISIONS` (``2025-06-18``, ``2025-11-25``, ``2026-07-28``),
@@ -17,18 +17,18 @@ lowerable down to :data:`MIN_PAYLOAD_BYTE_BUDGET`, 8,192 bytes). Fetched
 binaries of kept ``Rows``/``Ranking`` rows (or a ``Run``'s shown
 ``terminal_row``) are admitted first-fit within ``budgets.media_blocks`` (8),
 ``budgets.media_block_bytes`` (1 MiB raw), ``budgets.media_bytes`` (4 MiB raw),
-``budgets.links`` (64), and an independent ``budgets.payload_bytes`` metadata
-allowance, encoding inline images/audio in standard padded RFC 4648 base64 with
-reverse-DNS ``_meta`` (``dev.vfs/path``, optional ``dev.vfs/version``, and
-``dev.vfs/row`` on duplicate paths). Non-inline binaries emit ``ResourceLink``
-blocks with ``vfs:///`` URIs. On :data:`TEXT_ONLY_REVISIONS` (``2024-11-05``,
-``2025-03-26``), ``structuredContent``, ``AudioContent``, ``ResourceLink``, and
-``_meta`` are suppressed, supported ``ImageContent`` is kept, and suppressed
-audio/link rows carry ``[binary ...]`` placeholders in ``content[0].text``
-within ``budgets.text``.
+and an independent ``budgets.payload_bytes`` metadata allowance, encoding inline
+images/audio in standard padded RFC 4648 base64 with reverse-DNS ``_meta``
+(``dev.vfs/path``, optional ``dev.vfs/version``, and ``dev.vfs/row`` on
+duplicate paths). Non-inline or over-budget binaries keep their
+``[binary ...]`` text placeholder and emit no resource link. On
+:data:`TEXT_ONLY_REVISIONS` (``2024-11-05``, ``2025-03-26``),
+``structuredContent``, ``AudioContent``, and ``_meta`` are suppressed, supported
+``ImageContent`` is kept, and suppressed binaries carry ``[binary ...]``
+placeholders in ``content[0].text`` within ``budgets.text``.
 
 Whenever the wire projection omits output, items, pipeline statuses, extras,
-media blocks, or links, one ``vfs.budget_exhausted.truncated`` warning carrying
+or media blocks, one ``vfs.budget_exhausted.truncated`` warning carrying
 ``data["vfs.elided"]`` is appended last to ``structuredContent["errors"]`` with
 only nonzero keys::
 
@@ -64,7 +64,6 @@ except ImportError as exc:
     msg = "vfs.mcp.adapter needs the 'mcp-types' package: install vfs-py[mcp]"
     raise ImportError(msg) from exc
 
-from vfs.mcp.uri import vfs_uri
 from vfs.models import Change, EntryRow, Node, Row
 from vfs.paths import Path, is_trash_path
 from vfs.result_errors import ErrorKind, ResultError, Severity, classified
@@ -90,7 +89,6 @@ from vfs.results.render import (
     fit_grants,
     fit_graph,
     fit_result,
-    is_bytes_sourced,
     render_errors,
     render_placeholder,
     render_write_errors,
@@ -103,7 +101,7 @@ PAYLOAD_ERROR_BUDGET: Final = 100
 """The default ``max_errors`` ceiling on the wire: past it, errors fold identically in both channels."""
 
 PAYLOAD_BYTE_BUDGET: Final[int] = 4 << 20
-"""The default compact UTF-8 JSON byte ceiling for ``structuredContent`` and media/link metadata (4 MiB)."""
+"""The default compact UTF-8 JSON byte ceiling for ``structuredContent`` and media metadata (4 MiB)."""
 
 MIN_PAYLOAD_BYTE_BUDGET: Final[int] = 8_192
 """The smallest ``payload_bytes`` budget accepted: enough for the minimum envelope, summaries, and warning."""
@@ -116,9 +114,6 @@ MEDIA_BLOCK_BYTE_BUDGET: Final[int] = 1 << 20
 
 MEDIA_BYTE_BUDGET: Final[int] = 4 << 20
 """The default maximum total raw byte length across all inline media blocks per reply (4 MiB)."""
-
-LINK_BUDGET: Final[int] = 64
-"""The default maximum number of ``ResourceLink`` blocks per reply."""
 
 ACCEPTED_IMAGE_MIMES: Final[frozenset[str]] = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 """Raster image base MIME types admitted as inline ``ImageContent`` blocks."""
@@ -162,7 +157,6 @@ class WireBudgets:
     media_blocks: int = MEDIA_BLOCK_BUDGET
     media_block_bytes: int = MEDIA_BLOCK_BYTE_BUDGET
     media_bytes: int = MEDIA_BYTE_BUDGET
-    links: int = LINK_BUDGET
 
     def __post_init__(self) -> None:
         _check_int_range("text", self.text, 1, RENDER_CHARACTER_BUDGET)
@@ -171,11 +165,10 @@ class WireBudgets:
         _check_int_range("media_blocks", self.media_blocks, 0, MEDIA_BLOCK_BUDGET)
         _check_int_range("media_block_bytes", self.media_block_bytes, 0, MEDIA_BLOCK_BYTE_BUDGET)
         _check_int_range("media_bytes", self.media_bytes, 0, MEDIA_BYTE_BUDGET)
-        _check_int_range("links", self.links, 0, LINK_BUDGET)
 
 
 DEFAULT_BUDGETS: Final[WireBudgets] = WireBudgets()
-"""Default wire budgets: 32,768 chars, 4 MiB JSON, 100 error groups, 8 media (1 MiB/4 MiB raw), 64 links."""
+"""Default wire budgets: 32,768 chars, 4 MiB JSON, 100 error groups, 8 media (1 MiB/4 MiB raw)."""
 
 
 # ---------------------------------------------------------------------------
@@ -275,12 +268,11 @@ def _project_run(
     if not structured:
         extra_blocks: list[mcp_types.ContentBlock] = []
         if terminal_row is not None and len(fitted.stdout) == len(answer.stdout):
-            extra_blocks, _, _, _ = _build_media_and_links(
+            extra_blocks, _, _ = _build_media_blocks(
                 [terminal_row],
                 structured=False,
                 budgets=budgets,
                 include_row_pos=False,
-                allow_data_cleared_link=True,
             )
         return _reply(_with_status(fitted.text, status), None, failed=not answer.success, extra_blocks=extra_blocks)
 
@@ -302,7 +294,6 @@ def _project_run(
     }
     if terminal_row is not None:
         worst_elided["media"] = 1
-        worst_elided["links"] = 1
     warning_reserve = _warning_reserve(worst_elided, fitted.hint)
     # If escaped stream JSON alone exceeds the byte budget (e.g. control chars under small payload_bytes), re-fit.
     stream_limit = (
@@ -342,17 +333,14 @@ def _project_run(
     _admit_extras(payload, answer.model_extra, available=available, elided=elided)
     extra_blocks = []
     if terminal_row is not None and len(fitted.stdout) == len(answer.stdout):
-        extra_blocks, media_elided, links_elided, _ = _build_media_and_links(
+        extra_blocks, media_elided, _ = _build_media_blocks(
             [terminal_row],
             structured=True,
             budgets=budgets,
             include_row_pos=False,
-            allow_data_cleared_link=True,
         )
         if media_elided:
             elided["media"] = media_elided
-        if links_elided:
-            elided["links"] = links_elided
     _append_elided_warning(payload, elided, detail=fitted.hint if fitted.characters_removed else None)
     return _reply(_with_status(fitted.text, status), payload, failed=not answer.success, extra_blocks=extra_blocks)
 
@@ -384,7 +372,7 @@ def _project_rows(
                 clip_errors=_clip_errors_text,
             )
             kept_rows = [answer.rows[idx] for idx in fitted.kept_indices]
-            extra_blocks, _, _, _ = _build_media_and_links(kept_rows, structured=False, budgets=budgets)
+            extra_blocks, _, _ = _build_media_blocks(kept_rows, structured=False, budgets=budgets)
             return _reply(fitted.text, None, failed=not answer.success, extra_blocks=extra_blocks)
         suppressed = _pre_suppressed_legacy_indices(answer.rows, budgets)
 
@@ -405,7 +393,7 @@ def _project_rows(
             fallback_lines=_fallback if suppressed else None,
         )
         kept_rows = [answer.rows[idx] for idx in fitted.kept_indices]
-        extra_blocks, _, _, suppressed_pos = _build_media_and_links(kept_rows, structured=False, budgets=budgets)
+        extra_blocks, _, suppressed_pos = _build_media_blocks(kept_rows, structured=False, budgets=budgets)
         actual_suppressed = {fitted.kept_indices[pos] for pos in suppressed_pos}
         if not actual_suppressed.issubset(suppressed):
             suppressed |= actual_suppressed
@@ -420,7 +408,7 @@ def _project_rows(
             )
             kept_rows = [answer.rows[idx] for idx in fitted.kept_indices]
             forced = {pos for pos, idx in enumerate(fitted.kept_indices) if idx in suppressed}
-            extra_blocks, _, _, _ = _build_media_and_links(
+            extra_blocks, _, _ = _build_media_blocks(
                 kept_rows, structured=False, budgets=budgets, forced_suppressed=forced
             )
         return _reply(fitted.text, None, failed=not answer.success, extra_blocks=extra_blocks)
@@ -439,7 +427,6 @@ def _project_rows(
             "first": longest_path or "/x",
             "extras": len(answer.model_extra or {}) + 3,
             "media": len(answer.rows) + 1,
-            "links": len(answer.rows) + 1,
         },
         _verb_hint(answer.op),
     )
@@ -509,11 +496,9 @@ def _project_rows(
     if fitted.next_after is not None:
         payload["next_after"] = fitted.next_after
     kept_rows = [answer.rows[idx] for idx in fitted.kept_indices]
-    extra_blocks, media_elided, links_elided, _ = _build_media_and_links(kept_rows, structured=True, budgets=budgets)
+    extra_blocks, media_elided, _ = _build_media_blocks(kept_rows, structured=True, budgets=budgets)
     if media_elided:
         elided["media"] = media_elided
-    if links_elided:
-        elided["links"] = links_elided
     _append_elided_warning(payload, elided, detail=fitted.hint if fitted.truncated else None)
     return _reply(fitted.text, payload, failed=not answer.success, extra_blocks=extra_blocks)
 
@@ -1044,11 +1029,7 @@ def _is_run_path(path: Path) -> bool:
     return raw == _RUN_ROOT or raw.startswith(_RUN_ROOT + "/")
 
 
-def _classify_media_row(
-    row: Row,
-    *,
-    allow_data_cleared_link: bool = False,
-) -> Literal["none", "image", "audio", "link_only"]:
+def _classify_media_row(row: Row) -> Literal["none", "image", "audio", "non_inline"]:
     if not isinstance(row, EntryRow):
         return "none"
     if row.kind is not None and row.kind != "file":
@@ -1061,17 +1042,13 @@ def _classify_media_row(
     if not base_mime or base_mime == "image/svg+xml" or base_mime.startswith("text/"):
         return "none"
     has_data = "data" in row.populated and row.data is not None
-    if not has_data:
-        if allow_data_cleared_link and is_bytes_sourced(row) and not _is_run_path(row.path):
-            return "link_only"
-        return "none"
-    if row.source == "text":
+    if not has_data or row.source == "text":
         return "none"
     if base_mime in ACCEPTED_IMAGE_MIMES:
         return "image"
     if base_mime.startswith("audio/"):
         return "audio"
-    return "link_only"
+    return "non_inline"
 
 
 def _arrangement_prints_placeholders(answer: Rows[_R], projection: tuple[str, ...] | list[str] | None) -> bool:
@@ -1089,7 +1066,7 @@ def _pre_suppressed_legacy_indices(rows: Sequence[Row], budgets: WireBudgets) ->
         kind = _classify_media_row(row)
         if kind == "none" or _is_run_path(row.path):
             continue
-        if kind in {"audio", "link_only"} or (
+        if kind in {"audio", "non_inline"} or (
             isinstance(row, EntryRow)
             and row.data is not None
             and (not media_enabled or len(row.data) > budgets.media_block_bytes)
@@ -1109,16 +1086,15 @@ def _block_meta(row: EntryRow, *, structured: bool, kept_pos: int | None) -> dic
     return meta
 
 
-def _build_media_and_links(
+def _build_media_blocks(
     rows: Sequence[Row],
     *,
     structured: bool,
     budgets: WireBudgets,
     include_row_pos: bool = True,
-    allow_data_cleared_link: bool = False,
     forced_suppressed: set[int] | None = None,
-) -> tuple[list[mcp_types.ContentBlock], int, int, set[int]]:
-    """Build first-fit media blocks and resource links for kept *rows* in ascending input order."""
+) -> tuple[list[mcp_types.ContentBlock], int, set[int]]:
+    """Build first-fit inline media blocks for kept *rows* in ascending input order."""
     path_counts: dict[str, int] = {}
     if include_row_pos:
         for row in rows:
@@ -1129,14 +1105,12 @@ def _build_media_and_links(
     blocks: list[mcp_types.ContentBlock] = []
     media_count = 0
     media_raw_bytes = 0
-    link_count = 0
     meta_bytes_used = 0
     media_elided = 0
-    links_elided = 0
     suppressed_positions: set[int] = set()
 
     for pos, row in enumerate(rows):
-        kind = _classify_media_row(row, allow_data_cleared_link=allow_data_cleared_link)
+        kind = _classify_media_row(row)
         if kind == "none":
             continue
         assert isinstance(row, EntryRow) and row.mime_type is not None
@@ -1168,45 +1142,12 @@ def _build_media_and_links(
             if admitted:
                 continue
             media_elided += 1
-            if not structured:
-                if not is_run:
-                    suppressed_positions.add(pos)
-                continue
-        elif not structured:
-            if not is_run:
+            if not structured and not is_run:
                 suppressed_positions.add(pos)
-            continue
+        elif not structured and not is_run:
+            suppressed_positions.add(pos)
 
-        # ResourceLink admission (STRUCTURED_REVISIONS only; /.vfs/run/ omits fallback links).
-        if is_run:
-            continue
-        if link_count >= budgets.links:
-            links_elided += 1
-            continue
-        size = row.size_bytes if ("size_bytes" in row.populated and row.size_bytes is not None) else None
-        annotations = (
-            mcp_types.Annotations(last_modified=row.updated_at.isoformat())
-            if ("updated_at" in row.populated and row.updated_at is not None)
-            else None
-        )
-        link = mcp_types.ResourceLink(
-            uri=vfs_uri(row.path),
-            name=row.path.name,
-            description=render_placeholder(row),
-            mime_type=row.mime_type,
-            size=size,
-            annotations=annotations,
-            meta=meta,
-        )
-        wire_size = _compact_bytes(link.model_dump(by_alias=True, mode="json", exclude_none=True))
-        if meta_bytes_used + wire_size > budgets.payload_bytes:
-            links_elided += 1
-            continue
-        meta_bytes_used += wire_size
-        link_count += 1
-        blocks.append(link)
-
-    return blocks, media_elided, links_elided, suppressed_positions
+    return blocks, media_elided, suppressed_positions
 
 
 def _reply(
@@ -1216,7 +1157,7 @@ def _reply(
     failed: bool,
     extra_blocks: Sequence[mcp_types.ContentBlock] = (),
 ) -> mcp_types.CallToolResult:
-    """One text block, followed by any media or link blocks, the structured answer when present, and the verdict."""
+    """One text block, followed by any media blocks, the structured answer when present, and the verdict."""
     content: list[mcp_types.ContentBlock] = [mcp_types.TextContent(text=text), *extra_blocks]
     return mcp_types.CallToolResult(content=content, structured_content=payload, is_error=failed)
 

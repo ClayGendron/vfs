@@ -38,7 +38,7 @@ from vfs.ops import (
     Op,
     TwoPathOperation,
 )
-from vfs.paths import ROOT, ObjectKind, Path, resolve_path
+from vfs.paths import ROOT, ObjectKind, Path, resolve_path, strip_trash_head
 from vfs.storage.grants import GRANTABLE_LEVELS, Posture
 from vfs.storage.replace import EditOperation  # noqa: TC001
 from vfs.vid import Vid  # noqa: TC001
@@ -750,8 +750,22 @@ def _canonical_path(value: object) -> Path:
     return resolved.path
 
 
-def _paths_of(step: Step) -> tuple[Path, ...]:
-    """Every path *step* acts on, canonicalized in caller order."""
+def _with_trash_originals(paths: tuple[Path, ...]) -> tuple[Path, ...]:
+    """Append the original stored path for any address beneath ``/.vfs/trash``."""
+    extra: list[Path] = []
+    present = set(paths)
+    for p in paths:
+        orig = strip_trash_head(str(p))
+        if orig is not None and orig != "/":
+            orig_path = Path(orig)
+            if orig_path not in present:
+                extra.append(orig_path)
+                present.add(orig_path)
+    return paths if not extra else (*paths, *extra)
+
+
+def _raw_paths_of(step: Step) -> tuple[Path, ...]:
+    """Every path *step* acts on as addressed by the caller, canonicalized in caller order."""
     if isinstance(step, (ReadStep, StatStep, LsStep, ChmodStep, EditStep, DeleteStep, RestoreStep, TraverseStep)):
         if step.path is not None:
             return (_canonical_path(step.path),)
@@ -795,6 +809,11 @@ def _paths_of(step: Step) -> tuple[Path, ...]:
         ),
     )
     return (_canonical_path(step.path),)
+
+
+def _paths_of(step: Step) -> tuple[Path, ...]:
+    """Every path *step* acts on, adding the original path for any address beneath ``/.vfs/trash``."""
+    return _with_trash_originals(_raw_paths_of(step))
 
 
 def _subtree_of(step: Step) -> bool:

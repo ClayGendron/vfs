@@ -28,7 +28,6 @@ import vfs.mcp.adapter
 from vfs.base import AsyncVirtualFileSystem
 from vfs.mcp.adapter import (
     DEFAULT_BUDGETS,
-    LINK_BUDGET,
     MEDIA_BLOCK_BUDGET,
     MEDIA_BLOCK_BYTE_BUDGET,
     MEDIA_BYTE_BUDGET,
@@ -40,7 +39,6 @@ from vfs.mcp.adapter import (
     WireBudgets,
     to_call_tool_result,
 )
-from vfs.mcp.uri import vfs_uri
 from vfs.models import Change, EdgeChange, EdgeRow, EntryRow, GrepHit, GrepLine, Node, SearchHit
 from vfs.paths import Path
 from vfs.results import (
@@ -1114,14 +1112,13 @@ def _bin_row(
     )
 
 
-def test_wire_budgets_validates_media_and_link_bounds() -> None:
-    zero = WireBudgets(media_blocks=0, media_block_bytes=0, media_bytes=0, links=0)
-    assert (zero.media_blocks, zero.media_block_bytes, zero.media_bytes, zero.links) == (0, 0, 0, 0)
+def test_wire_budgets_validates_media_bounds() -> None:
+    zero = WireBudgets(media_blocks=0, media_block_bytes=0, media_bytes=0)
+    assert (zero.media_blocks, zero.media_block_bytes, zero.media_bytes) == (0, 0, 0)
     full = WireBudgets(
         media_blocks=MEDIA_BLOCK_BUDGET,
         media_block_bytes=MEDIA_BLOCK_BYTE_BUDGET,
         media_bytes=MEDIA_BYTE_BUDGET,
-        links=LINK_BUDGET,
     )
     assert full == DEFAULT_BUDGETS
 
@@ -1129,7 +1126,6 @@ def test_wire_budgets_validates_media_and_link_bounds() -> None:
         ("media_blocks", MEDIA_BLOCK_BUDGET),
         ("media_block_bytes", MEDIA_BLOCK_BYTE_BUDGET),
         ("media_bytes", MEDIA_BYTE_BUDGET),
-        ("links", LINK_BUDGET),
     ):
         for bad_type in (True, False, 1.5, None, "1"):
             bad_kwargs: dict[str, Any] = {field: bad_type}
@@ -1179,13 +1175,15 @@ def test_row_to_block_classification_and_standard_base64() -> None:
             mcp_types.ImageContent,
             mcp_types.ImageContent,
             mcp_types.AudioContent,
-            mcp_types.ResourceLink,
-            mcp_types.ResourceLink,
-            mcp_types.ResourceLink,
             mcp_types.ImageContent,
         ]
+        # Non-inline binaries keep their text placeholder and emit no ResourceLink.
+        assert render_placeholder(rows[9]) in reply.content[0].text
+        assert render_placeholder(rows[10]) in reply.content[0].text
+        assert not any(isinstance(b, mcp_types.ResourceLink) for b in reply.content)
+
         # Standard padded base64 (+/8=), never URL-safe (-_8=), and empty -> "".
-        png_b, webp_b, mp3_b, mp4_b, pdf_b, tiff_b, run_png_b = extra
+        png_b, webp_b, mp3_b, run_png_b = extra
         assert isinstance(png_b, mcp_types.ImageContent)
         assert png_b.data == "+/8=" and base64.b64decode(png_b.data, validate=True) == b"\xfb\xff"
         assert png_b.mime_type == "IMAGE/PNG; q=1"
@@ -1198,13 +1196,6 @@ def test_row_to_block_classification_and_standard_base64() -> None:
         assert mp3_b.data == "+/8=" and mp3_b.mime_type == "audio/mpeg; rate=44100"
         assert mp3_b.meta == {"dev.vfs/path": "/clip.mp3", "dev.vfs/version": 2}
 
-        assert isinstance(mp4_b, mcp_types.ResourceLink)
-        assert mp4_b.uri == vfs_uri("/movie.mp4") and mp4_b.name == "movie.mp4"
-        assert mp4_b.description == render_placeholder(rows[9])
-        assert mp4_b.mime_type == "video/mp4" and mp4_b.size == 999
-        assert mp4_b.annotations is not None and mp4_b.annotations.last_modified == ts.isoformat()
-        assert mp4_b.meta == {"dev.vfs/path": "/movie.mp4", "dev.vfs/version": 4}
-        assert isinstance(pdf_b, mcp_types.ResourceLink) and isinstance(tiff_b, mcp_types.ResourceLink)
         assert isinstance(run_png_b, mcp_types.ImageContent) and run_png_b.meta == {
             "dev.vfs/path": "/.vfs/run/1/out.png",
             "dev.vfs/version": 1,
@@ -1227,7 +1218,7 @@ def test_row_to_block_classification_and_standard_base64() -> None:
         {"dev.vfs/path": "/dup.png", "dev.vfs/version": 2, "dev.vfs/row": 1},
     ]
 
-    # EdgeChange and Graph emit zero media/links.
+    # EdgeChange and Graph emit zero media blocks.
     ec = Rows[EdgeChange](
         ops=("mkedge",),
         rows=[
@@ -1256,24 +1247,26 @@ def test_first_fit_media_budgets_and_ten_thousand_image_batch(monkeypatch: pytes
     reply = to_call_tool_result(Rows[EntryRow](ops=("read",), rows=rows), revision=MODERN)
     assert encode_calls == 5
     imgs = [b for b in reply.content[1:] if isinstance(b, mcp_types.ImageContent)]
-    links = [b for b in reply.content[1:] if isinstance(b, mcp_types.ResourceLink)]
-    assert len(imgs) == 5 and len(links) == 2
-    assert [lk.uri for lk in links] == [vfs_uri("/img/0.png"), vfs_uri("/img/5.png")]
+    assert len(imgs) == 5
+    assert not any(isinstance(b, mcp_types.ResourceLink) for b in reply.content)
+    assert isinstance(reply.content[0], mcp_types.TextContent)
+    assert render_placeholder(rows[0]) in reply.content[0].text
+    assert render_placeholder(rows[5]) in reply.content[0].text
     assert _elided(_structured(reply))[0]["data"][_ELIDED] == {"media": 2}
 
-    # 10,000-image listing: at most 8 images, 64 links, exactly 8 base64 encodes, merged vfs.elided.
+    # 10,000-image listing: at most 8 images, zero links, exactly 8 base64 encodes, merged vfs.elided.
     encode_calls = 0
     big_rows = [_bin_row(f"/b/{i:05d}.png", data=b"x", size_bytes=1, version=1) for i in range(10_000)]
     big_reply = to_call_tool_result(Rows[EntryRow](ops=("ls",), rows=big_rows), revision=MODERN)
     assert encode_calls == 8
     assert sum(isinstance(b, mcp_types.ImageContent) for b in big_reply.content[1:]) == 8
-    assert sum(isinstance(b, mcp_types.ResourceLink) for b in big_reply.content[1:]) == 64
+    assert not any(isinstance(b, mcp_types.ResourceLink) for b in big_reply.content)
     big_s = _structured(big_reply)
     elided_data = _elided(big_s)[0]["data"][_ELIDED]
-    assert set(elided_data) == {"rows", "first", "media", "links"}
+    assert set(elided_data) == {"rows", "first", "media"}
     assert len(json.dumps(big_s, ensure_ascii=False, separators=(",", ":")).encode()) <= PAYLOAD_BYTE_BUDGET
 
-    # Zero media/link budgets disable their channels (including 0-byte images under zero byte budgets).
+    # Zero media budgets disable inline media blocks (including 0-byte images) with zero ResourceLinks.
     empty_img = Rows[EntryRow](
         ops=("read",), rows=[_bin_row("/z.webp", mime_type="image/webp", data=b"", size_bytes=0)]
     )
@@ -1283,32 +1276,23 @@ def test_first_fit_media_budgets_and_ten_thousand_image_batch(monkeypatch: pytes
         WireBudgets(media_bytes=0),
     ):
         zr = to_call_tool_result(empty_img, revision=MODERN, budgets=zero_b)
-        assert [type(b) for b in zr.content[1:]] == [mcp_types.ResourceLink]
+        assert len(zr.content) == 1
         assert _elided(_structured(zr))[0]["data"][_ELIDED] == {"media": 1}
 
-    no_links = to_call_tool_result(
-        Rows[EntryRow](ops=("read",), rows=[_bin_row("/v.mp4", mime_type="video/mp4", data=b"\x01")]),
-        revision=MODERN,
-        budgets=WireBudgets(links=0),
-    )
-    assert len(no_links.content) == 1
-    assert _elided(_structured(no_links))[0]["data"][_ELIDED] == {"links": 1}
-
-    # Tight payload_bytes caps link metadata allowance independently without dropping text/rows.
-    many_vids = [
-        _bin_row(f"/v/{'d' * 180}/v{i:02d}.mp4", mime_type="video/mp4", data=b"\x01", size_bytes=1, version=1)
-        for i in range(40)
+    # Tight payload_bytes caps media metadata allowance independently without dropping text/rows.
+    long_mime = f"image/png; note={'m' * 1100}"
+    long_imgs = [
+        _bin_row(f"/i/p{i:02d}.png", mime_type=long_mime, data=b"x", size_bytes=1, version=1) for i in range(8)
     ]
     tight_meta = to_call_tool_result(
-        Rows[EntryRow](ops=("read",), rows=many_vids),
-        revision=MODERN,
+        Rows[EntryRow](ops=("read",), rows=long_imgs),
+        revision="2024-11-05",
         budgets=WireBudgets(payload_bytes=MIN_PAYLOAD_BYTE_BUDGET),
     )
-    assert len(tight_meta.content) < 41
-    assert _elided(_structured(tight_meta))[0]["data"][_ELIDED].get("links", 0) > 0
+    assert sum(isinstance(b, mcp_types.ImageContent) for b in tight_meta.content[1:]) < 8
 
 
-def test_legacy_revisions_downgrade_audio_and_links_with_fallback_placeholders() -> None:
+def test_legacy_revisions_downgrade_audio_and_non_inline_with_fallback_placeholders() -> None:
     def _first_text(reply: mcp_types.CallToolResult) -> str:
         block = reply.content[0]
         assert isinstance(block, mcp_types.TextContent)
@@ -1401,7 +1385,7 @@ def test_legacy_revisions_downgrade_audio_and_links_with_fallback_placeholders()
     assert b"2" * 200 in k3_inlined and render_placeholder(knapsack_3[2]) not in k3_text
 
 
-def test_run_terminal_row_attaches_image_or_link_only_when_shown() -> None:
+def test_run_terminal_row_attaches_image_only_when_shown() -> None:
     png_row = _bin_row("/pixel.png", mime_type="image/png", data=b"\xfb\xff", size_bytes=2, version=5)
     run_ok = Run(ops=("cli",), stdout=render_placeholder(png_row) + "\n", exit_code=0)
 
@@ -1416,11 +1400,11 @@ def test_run_terminal_row_attaches_image_or_link_only_when_shown() -> None:
     r1_leg = to_call_tool_result(run_ok, revision="2024-11-05", terminal_row=png_row)
     assert len(r1_leg.content) == 2 and r1_leg.content[1].meta is None
 
-    # 2. Data-cleared oversized/unsupported video row emits ResourceLink on structured, suppressed on legacy.
+    # 2. Data-cleared oversized/unsupported video row keeps placeholder only on all revisions (zero ResourceLinks).
     vid_cleared = _bin_row("/clip.mp4", mime_type="video/mp4", data=None, size_bytes=99_999, version=2)
     run_vid = Run(ops=("cli",), stdout=render_placeholder(vid_cleared) + "\n", exit_code=0)
     r2 = to_call_tool_result(run_vid, revision=MODERN, terminal_row=vid_cleared)
-    assert [type(b) for b in r2.content] == [mcp_types.TextContent, mcp_types.ResourceLink]
+    assert [type(b) for b in r2.content] == [mcp_types.TextContent]
     assert len(to_call_tool_result(run_vid, revision="2024-11-05", terminal_row=vid_cleared).content) == 1
 
     # 3. Cut stdout (len(fitted.stdout) < len(answer.stdout)) omits terminal_row completely.
@@ -1428,13 +1412,8 @@ def test_run_terminal_row_attaches_image_or_link_only_when_shown() -> None:
     r3 = to_call_tool_result(long_run, revision=MODERN, budgets=WireBudgets(text=200), terminal_row=png_row)
     assert len(r3.content) == 1
 
-    # 4. media_blocks=0 falls back to ResourceLink and merges vfs.elided["media"]=1; links=0 adds links=1.
+    # 4. media_blocks=0 elides inline image, keeps placeholder text, emits zero links, and merges vfs.elided["media"]=1.
     r4 = to_call_tool_result(run_ok, revision=MODERN, budgets=WireBudgets(media_blocks=0), terminal_row=png_row)
-    assert [type(b) for b in r4.content] == [mcp_types.TextContent, mcp_types.ResourceLink]
+    assert [type(b) for b in r4.content] == [mcp_types.TextContent]
+    assert isinstance(r4.content[0], mcp_types.TextContent) and render_placeholder(png_row) in r4.content[0].text
     assert _elided(_structured(r4))[0]["data"][_ELIDED] == {"media": 1}
-
-    r5 = to_call_tool_result(
-        run_ok, revision=MODERN, budgets=WireBudgets(media_blocks=0, links=0), terminal_row=png_row
-    )
-    assert len(r5.content) == 1
-    assert _elided(_structured(r5))[0]["data"][_ELIDED] == {"media": 1, "links": 1}

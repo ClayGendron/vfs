@@ -1,6 +1,6 @@
 # Expose VFS Over MCP
 
-This guide shows how to serve an `AsyncVirtualFileSystem` over the Model Context Protocol (MCP) using `vfs.mcp.serve`. It covers both transports (`stdio` and Streamable HTTP), authentication and actor derivation, the open-mount startup guard, the two tool surfaces (`/mcp` and `/mcp/verbs`), the `cli` tool, and bounded resource reads.
+This guide shows how to serve an `AsyncVirtualFileSystem` over the Model Context Protocol (MCP) using `vfs.mcp.serve`. It covers both transports (`stdio` and Streamable HTTP), authentication and actor derivation, the open-mount startup guard, the two tool surfaces (`/mcp` and `/mcp/verbs`), and the `cli` tool.
 
 ## Before You Begin
 
@@ -17,19 +17,27 @@ The core `vfs` package never imports `mcp`, Starlette, Uvicorn, or PyJWT until y
 By default, an `InMemoryStorage` or a newly created database may allow anonymous writes (`read_write`, `contribute`, or `add`). Before accepting any connection on either transport, `serve()` checks every mounted storage for anonymous write postures anywhere in its tree — including nested subdirectories — and refuses to start if any are open.
 
 ```python
-from vfs import AsyncVirtualFileSystem, Authority, SQLiteStorage
+from vfs import (
+    AsyncVirtualFileSystem,
+    Authority,
+    SQLiteStorage,
+)
 
-fs = AsyncVirtualFileSystem(storage=SQLiteStorage(path="vfs.db", posture="none"))
+store = SQLiteStorage(path="vfs.db", posture="none")
+fs = AsyncVirtualFileSystem(storage=store)
 system = Authority.system()
 
-# Grant named callers explicitly rather than leaving anonymous writes open.
-await fs.grant("/docs", "alice", "read_write", authority=system)
+# Grant named callers rather than leaving anonymous writes open.
+await fs.grant(
+    "/docs", "alice", "read_write", authority=system
+)
 ```
 
 Even when `/` is set to `"read"`, a nested anonymous write posture still blocks startup:
 
 ```python
-# Root is read-only, but /inbox allows anonymous writes — serve() refuses to start.
+# Root is read-only, but /inbox allows anonymous writes —
+# serve() refuses to start.
 await fs.set_posture("/", "read", authority=system)
 await fs.set_posture("/inbox", "add", authority=system)
 ```
@@ -50,8 +58,11 @@ verifier = PyJWTVerifier(
     public_key=public_key_pem,
 )
 
-async with AsyncVirtualFileSystem(storage=SQLiteStorage(path="vfs.db", posture="none")) as fs:
-    await serve(fs, transport="http", token_verifier=verifier)
+store = SQLiteStorage(path="vfs.db", posture="none")
+async with AsyncVirtualFileSystem(storage=store) as fs:
+    await serve(
+        fs, transport="http", token_verifier=verifier
+    )
 ```
 
 **Your application owns `fs`.** `serve()` never closes the router when the server stops or is cancelled; manage its lifetime with `async with fs:` or an explicit `await fs.close()`.
@@ -63,13 +74,13 @@ Streamable HTTP always mounts two exact paths (with no trailing-slash redirects)
 - **`/mcp`** exposes the single `cli` tool, which runs one virtual shell line per call.
 - **`/mcp/verbs`** exposes the structured verb tools supported by the router's current capabilities (`read`, `ls`, `stat`, `glob`, `grep`, `search`, `write`, `edit`, `mkdir`, `delete`, `copy`, `move`, `restore`, `tree`, `mkedge`, `edges`, `rmedge`, `traverse`, `info`, `mount`, `grants`, and `exec` when a mounted storage declares it). Developer operations such as `destroy`, `grant`, `revoke`, `set_posture`, and `rebuild` are never exposed over MCP.
 
-Both endpoints serve MCP resources (`resources/templates/list` and `resources/read`) under the same per-request rights, and mark discovery responses with private zero-TTL cache hints (`ttlMs=0`, `cacheScope="private"`) so proxies and clients never reuse one caller's tool or resource view for another.
+Both endpoints serve tools only (never MCP resources) and mark discovery responses with private zero-TTL cache hints (`ttlMs=0`, `cacheScope="private"`) so proxies and clients never reuse one caller's tool view for another.
 
 You can narrow which tools are exposed with `tools=`:
 
 - `tools=None` (default): `/mcp` exposes `cli` and `/mcp/verbs` exposes all admitted verbs.
-- `tools="cli"`: `/mcp` exposes `cli`; `/mcp/verbs` answers `tools/list` with `[]` while keeping resources available.
-- `tools="verbs"`: `/mcp/verbs` exposes all admitted verbs; `/mcp` answers `tools/list` with `[]` while keeping resources available.
+- `tools="cli"`: `/mcp` exposes `cli`; `/mcp/verbs` answers `tools/list` with `[]`.
+- `tools="verbs"`: `/mcp/verbs` exposes all admitted verbs; `/mcp` answers `tools/list` with `[]`.
 - `tools={"read", "ls", "stat"}`: exposes only the named tools (every name must be `"cli"` or an agent verb).
 
 ### Per-Request Authentication and Actor Derivation
@@ -90,13 +101,24 @@ A direct service token (`"kind": "service"`) acts as itself with `subjects == {a
 For a local desktop client or single-user agent subprocess, pass `transport="stdio"` and a fixed `authority`:
 
 ```python
-from vfs import AsyncVirtualFileSystem, Authority, Principal, SQLiteStorage
+from vfs import (
+    AsyncVirtualFileSystem,
+    Authority,
+    Principal,
+    SQLiteStorage,
+)
 from vfs.mcp import serve
 
 alice = Authority.of(Principal("alice"))
+store = SQLiteStorage(path="vfs.db", posture="none")
 
-async with AsyncVirtualFileSystem(storage=SQLiteStorage(path="vfs.db", posture="none")) as fs:
-    await serve(fs, transport="stdio", authority=alice, tools="cli")
+async with AsyncVirtualFileSystem(storage=store) as fs:
+    await serve(
+        fs,
+        transport="stdio",
+        authority=alice,
+        tools="cli",
+    )
 ```
 
 When `authority` names a person directly (`Authority.of(Principal("alice"))`), `serve()` wraps it with the `service:mcp` actor automatically. To name a custom service actor on stdio, pass `Authority.on_behalf_of({Principal("alice")}, actor=Principal("my-client", kind="service"))`.
@@ -126,14 +148,13 @@ When a line finishes with a plain single-file `cat` of a supported image (`image
 
 | Call | Output | Image block |
 | --- | --- | --- |
-| `{"line": "cat pixel.png", "cwd": "/notes"}` | `[binary /notes/pixel.png image/png 68B v1]\n` | Attached inline (`ImageContent`), or a `ResourceLink` when over the media byte budget. |
+| `{"line": "cat pixel.png", "cwd": "/notes"}` | `[binary /notes/pixel.png image/png 68B v1]\n` | Attached inline (`ImageContent`) when within the media byte budget, or placeholder only when over budget. |
 | `{"line": "cat pixel.png \| wc -c", "cwd": "/notes"}` | `68\n` | None (`cat` feeds a pipeline stage, not terminal stdout). |
 
-## Step 5: Paging, Optimistic Concurrency, Resources, and Disconnects
+## Step 5: Paging, Optimistic Concurrency, and Disconnects
 
 - **Zero server sessions and client-carried `vid`:** `serve()` keeps no per-client session state across calls. Optimistic concurrency uses client-carried version identifiers (`if_vid`, `if_vids`, or `"absent"`) on mutating verbs such as `write` and `edit`, so requests can land on any worker process.
 - **Listing page cap (`WIRE_LIST_ROWS`):** single-path `ls`, `tree`, and `glob` calls are capped at `WIRE_LIST_ROWS` (`32_768`) rows per page and advertise `limit.maximum` in their tool schema, returning a `next_after` cursor to resume.
-- **Bounded resources (`RESOURCE_READ_BYTE_BUDGET`):** `resources/templates/list` advertises `vfs:///{+path}` and `resources/list` returns `[]`. `resources/read` enforces `RESOURCE_READ_BYTE_BUDGET` (`4_194_304` raw bytes) inside the storage query itself — never pulling oversized bodies into Python memory — and does not serve ranged or partial resource responses. Missing, hidden, and unauthorized paths all return the same `-32602` `"resource not found"` error so unauthorized callers cannot probe the tree.
 - **Disconnect shielding:** if a client disconnects mid-request, read-only verbs are cancelled promptly, while admitted mutating verbs and `cli` calls are shielded to finish and drain cleanly on server shutdown without corrupting partial writes.
 
 ## Step 6: Start From One Command With `vfs serve` or `python -m vfs.mcp`
@@ -141,7 +162,7 @@ When a line finishes with a plain single-file `cat` of a supported image (`image
 For local desktop hosts or container entry points, start the server directly with `vfs serve` or `python -m vfs.mcp` (both run the same CLI, flags, and exit codes):
 
 ```bash
-# Stdio for a local read-only SQLite store with hash embeddings
+# Stdio for a local read-only SQLite store
 vfs serve \
   --url sqlite+aiosqlite:///workspace.db \
   --transport stdio \
@@ -192,7 +213,7 @@ python -m vfs.mcp \
 Pass `--issuer`, `--audience`, one or more `--public-key` files (`<path>` or `<kid>=<path>`), and optional `--leeway` (up to `300` seconds):
 
 ```bash
-export VFS_URL="postgresql+asyncpg://vfs:secret@db.internal:5432/vfs"
+export VFS_URL="postgresql+asyncpg://vfs:pw@db:5432/vfs"
 export VFS_JWT_ISSUER="https://issuer.example"
 export VFS_JWT_AUDIENCE="https://files.example/mcp"
 
@@ -211,12 +232,20 @@ Core commands run on a bare `vfs-py` install without loading the `mcp` extra:
 
 ```bash
 # Run one virtual shell line or open an interactive REPL
-vfs sh --url sqlite+aiosqlite:///workspace.db --as alice --cwd /notes -c "ls -l"
-vfs sh --url sqlite+aiosqlite:///workspace.db --as alice
+vfs sh \
+  --url sqlite+aiosqlite:///workspace.db \
+  --as alice \
+  --cwd /notes \
+  -c "ls -l"
 
-# Full index rebuild (nightly) or incremental refresh (every 15 minutes)
-vfs rebuild --url sqlite+aiosqlite:///workspace.db --embedder hash:64
-vfs rebuild --url sqlite+aiosqlite:///workspace.db --embedder hash:64 --refresh
+# Full index rebuild (nightly) or incremental refresh
+vfs rebuild \
+  --url sqlite+aiosqlite:///workspace.db \
+  --embedder hash:64
+vfs rebuild \
+  --url sqlite+aiosqlite:///workspace.db \
+  --embedder hash:64 \
+  --refresh
 ```
 
 ## Step 7: Attest Shared Room Membership Over HTTP

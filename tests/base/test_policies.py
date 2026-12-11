@@ -28,6 +28,7 @@ from vfs import (
     Principal,
     ReadStep,
     Run,
+    StatStep,
     Step,
     WriteStep,
     policy,
@@ -1370,3 +1371,66 @@ async def test_routed_keyed_grant_replay_and_reverse_order_partial_commit(tmp_pa
         assert policy_calls == 0
     finally:
         await fs_rev.close()
+
+
+async def test_trash_address_shows_policy_the_original_path_and_not_bare_trash_root() -> None:
+    """Trash addresses beneath /.vfs/trash match touches() on the original folder; bare /.vfs/trash does not."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    try:
+        assert (await fs.write(path="/contracts/old.md", content="old terms", parents=True, authority=SYSTEM)).success
+        assert (await fs.delete("/contracts/old.md", authority=SYSTEM)).success
+
+        @policy
+        async def freeze_mutations(step: Mutation) -> Decision:
+            if step.touches("/contracts"):
+                return Decision.deny("contracts frozen")
+            return Decision.allow()
+
+        @policy
+        async def block_reads(step: ReadStep) -> Decision:
+            if step.touches("/contracts"):
+                return Decision.deny("contracts read blocked")
+            return Decision.allow()
+
+        @policy
+        async def block_stats(step: StatStep) -> Decision:
+            if step.touches("/contracts"):
+                return Decision.deny("contracts stat blocked")
+            return Decision.allow()
+
+        @policy
+        async def guard_folder(step: Step) -> Decision:
+            if step.touches("/contracts"):
+                return Decision.deny("contracts guarded")
+            return Decision.allow()
+
+        # 1. Mutation policy refuses restore via trash address.
+        fs.add_policy(freeze_mutations)
+        restored = await fs.restore("/.vfs/trash/contracts/old.md", authority=ALICE)
+        assert restored.success is False
+        assert [e.kind for e in restored.errors] == [ErrorKind.policy_denied]
+
+        # 2. ReadStep and StatStep policies refuse read and stat via trash address.
+        fs.add_policy(block_reads)
+        fs.add_policy(block_stats)
+        r_read = await fs.read("/.vfs/trash/contracts/old.md", authority=ALICE)
+        assert r_read.success is False and [e.kind for e in r_read.errors] == [ErrorKind.policy_denied]
+        r_stat = await fs.stat("/.vfs/trash/contracts/old.md", authority=ALICE)
+        assert r_stat.success is False and [e.kind for e in r_stat.errors] == [ErrorKind.policy_denied]
+
+        # 3. Folder policy typed Step does not refuse ls /.vfs/trash or retention destroy().
+        fs_step = AsyncVirtualFileSystem(storage=InMemoryStorage(), policies=[guard_folder])
+        try:
+            assert (await fs_step.write(path="/contracts/a.md", content="a", parents=True, authority=SYSTEM)).success
+            assert (await fs_step.delete("/contracts/a.md", authority=SYSTEM)).success
+            ls_trash = await fs_step.ls("/.vfs/trash", authority=ALICE)
+            assert ls_trash.success is True
+            sweep = await fs_step.destroy(authority=ALICE)
+            assert sweep.success is True
+            # Explicit destroy of a deleted contract under /.vfs/trash/contracts IS refused.
+            destroyed = await fs_step.destroy("/.vfs/trash/contracts/a.md", authority=ALICE)
+            assert destroyed.success is False and [e.kind for e in destroyed.errors] == [ErrorKind.policy_denied]
+        finally:
+            await fs_step.close()
+    finally:
+        await fs.close()
