@@ -972,7 +972,6 @@ class AsyncVirtualFileSystem(Kernel):
         if (wrong := self._gate_params("read", **call)) is not None:
             return refused("read", wrong)
         byte_range = None if range is None else ByteRange(*range)
-        call["range"] = byte_range
         asked: dict[str, Any] = {"columns": columns, "authority": authority, "range": byte_range}
         if not verify:
             asked["verify"] = False
