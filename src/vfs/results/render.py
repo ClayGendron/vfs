@@ -57,7 +57,7 @@ from vfs.results.projection import (
 from vfs.results.slice_marker import slice_marker
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     from vfs.models import EdgeRow
     from vfs.results import ResultError, Rows
@@ -71,6 +71,8 @@ R = TypeVar("R", bound=Row)
 """The row of the answer being rendered, which is any row: the verb's name alone says which arrangement reads it."""
 S = TypeVar("S", bound=Row)
 """The row an arrangement reads, which :func:`_holds` finds an answer's rows to be."""
+P = TypeVar("P", bound=str)
+"""The key type of a mapping by path: ``str``, or the ``Path`` brand of it."""
 
 _EMPTY_WORDS: dict[str, str] = {
     "ls": "(no entries)",
@@ -261,6 +263,26 @@ class FittedAnswer(NamedTuple):
     """The narrowing hint for the verb, or ``None`` when the verb has none."""
 
 
+class FileKeys(NamedTuple):
+    """The continuation keys of a page that keys each file apart, as a ``versions`` page does.
+
+    A fitted text draws them where a listing draws its ``more: after=``
+    line, one :func:`more_lines` line for each file that goes on.
+    """
+
+    whole: Mapping[str, str]
+    """The key of each file that goes on, by its path, when every row of the page is drawn."""
+    widest: str
+    """A key no shorter than any the page gives, whole or cut: what a file's line is charged at before the cut."""
+    kept: Callable[[tuple[int, ...]], Mapping[str, str]]
+    """The keys of the page cut to the rows at these input indices."""
+
+
+def more_lines(keys: Mapping[P, str]) -> str:
+    """One ``more: <path> after=<key>`` line for each file of *keys*, in its order; empty for no key."""
+    return "\n".join(f"more: {path} after={key}" for path, key in keys.items())
+
+
 def fit_result(
     result: Rows[R],
     *,
@@ -271,6 +293,7 @@ def fit_result(
     accept: Callable[[Block], bool] | None = None,
     clip_errors: Callable[[str, int], str] | None = None,
     fallback_lines: Callable[[Block], Sequence[str]] | None = None,
+    file_keys: FileKeys | None = None,
 ) -> FittedAnswer:
     """Fit a :class:`~vfs.results.Rows` answer for wire projection using whole blocks and incremental *accept*.
 
@@ -280,6 +303,13 @@ def fit_result(
     against *budget* before the cut, and uses pre-bounded *errors_text*
     (optionally clipped by *clip_errors* when non-error output plus errors
     would exceed *budget*).
+
+    *file_keys* draws the keys of a page that keys each file apart in the
+    place of the listing's ``more:`` line: the whole page's keys under a
+    whole body, and under a cut body the keys of the rows kept. The line
+    a file may add is charged against *budget* with the first row of that
+    file, so a batch of many files keeps the rows whose lines fit and is
+    never emptied by a reserve for every file's line.
     """
     proj = validate_projection(projection)
     limit = checked_budget(budget)
@@ -325,6 +355,7 @@ def fit_result(
         accept=accept,
         clip_errors=clip_errors,
         fallback_lines=fallback_lines,
+        file_keys=file_keys,
     )
 
 
@@ -536,7 +567,10 @@ class _WireFitter:
         "_fallback_gate",
         "_fallback_kept_blocks",
         "_fallback_lines",
+        "_file_keys",
         "_hint",
+        "_keyed_paths",
+        "_keys_len",
         "_more",
         "_next_after",
         "_note",
@@ -559,6 +593,7 @@ class _WireFitter:
         accept: Callable[[Block], bool] | None,
         clip_errors: Callable[[str, int], str] | None,
         fallback_lines: Callable[[Block], Sequence[str]] | None,
+        file_keys: FileKeys | None,
     ) -> None:
         self._body = body
         self._note = note
@@ -569,6 +604,7 @@ class _WireFitter:
         self._accept = accept
         self._clip_errors = clip_errors
         self._fallback_lines = fallback_lines
+        self._file_keys = file_keys
 
         self._drawn = body.text
         self._all_fallback = (
@@ -576,7 +612,10 @@ class _WireFitter:
             if fallback_lines is not None
             else ""
         )
-        self._more = "" if next_after is None else f"{_MORE}{next_after}"
+        if file_keys is not None:
+            self._more = more_lines(file_keys.whole)
+        else:
+            self._more = "" if next_after is None else f"{_MORE}{next_after}"
         self._whole = _joined(self._drawn, self._all_fallback, note, self._more, errors)
         self._can_page = next_after is not None or pageable
         self._paths = [path for block in body.blocks for path in block.paths]
@@ -587,6 +626,8 @@ class _WireFitter:
         self._fallback_kept_blocks = 0
         self._fallback_extra_lines: list[str] = []
         self._fallback_extra_len = 0
+        self._keyed_paths: set[str] = set()
+        self._keys_len = 0
         self._remaining = 0
         self._rejected_by_accept = False
         self._accepted_prefix = 0
@@ -607,15 +648,24 @@ class _WireFitter:
         rows = sum(block.rows for block in self._body.blocks)
         return 1 + len(_marker(len(self._drawn), rows, self._hint)) + sum(2 + width for width in widths)
 
-    def _admit_with_fallback(self, block: Block) -> bool:
-        assert self._fallback_lines is not None
-        block_extras = tuple(self._fallback_lines(block))
+    def _key_lines_len(self, paths: Iterable[str]) -> int:
+        """The characters the key lines of *paths* take at the widest key, each line with its newline."""
+        if self._file_keys is None:
+            return 0
+        widest = self._file_keys.widest
+        return sum(len(more_lines({path: widest})) + 1 for path in paths)
+
+    def _admit_with_extras(self, block: Block) -> bool:
+        """Whether *block* fits the allowance with what it adds after the body: fallback lines and key lines."""
+        block_extras = () if self._fallback_lines is None else tuple(self._fallback_lines(block))
         sep_len = len(self._body.separator)
         new_body_len = self._fallback_body_len + (sep_len if self._fallback_kept_blocks > 0 else 0) + len(block.text)
         new_extra_len = self._fallback_extra_len
         for line in block_extras:
             new_extra_len += (1 if new_extra_len > 0 else 0) + len(line)
-        section_len = (2 + new_extra_len) if new_extra_len > 0 else 0
+        fresh = [path for path in dict.fromkeys(block.paths) if path not in self._keyed_paths]
+        new_keys_len = self._keys_len + self._key_lines_len(fresh)
+        section_len = ((2 + new_extra_len) if new_extra_len > 0 else 0) + ((2 + new_keys_len) if new_keys_len else 0)
         if new_body_len + section_len > self._fallback_allowance:
             return False
         if self._fallback_gate is not None and not self._fallback_gate(block):
@@ -624,10 +674,12 @@ class _WireFitter:
         self._fallback_kept_blocks += 1
         self._fallback_extra_lines.extend(block_extras)
         self._fallback_extra_len = new_extra_len
+        self._keyed_paths.update(fresh)
+        self._keys_len = new_keys_len
         return True
 
     def _cut_with_fallback(self, allowance: int, gate: Callable[[Block], bool] | None) -> tuple[Cut, str]:
-        if self._fallback_lines is None:
+        if self._fallback_lines is None and self._file_keys is None:
             return cut_body(self._body, allowance, whole_blocks=True, accept=gate), ""
         self._fallback_allowance = allowance
         self._fallback_gate = gate
@@ -635,7 +687,9 @@ class _WireFitter:
         self._fallback_kept_blocks = 0
         self._fallback_extra_lines = []
         self._fallback_extra_len = 0
-        cut_out = cut_body(self._body, allowance, whole_blocks=True, accept=self._admit_with_fallback)
+        self._keyed_paths = set()
+        self._keys_len = 0
+        cut_out = cut_body(self._body, allowance, whole_blocks=True, accept=self._admit_with_extras)
         return cut_out, "\n".join(self._fallback_extra_lines)
 
     def _take_prefix(self, _block: Block) -> bool:
@@ -655,7 +709,10 @@ class _WireFitter:
     def _render_cut(self, allowance: int, gate: Callable[[Block], bool] | None) -> tuple[str, Cut, str | None]:
         cut, fallback = self._cut_with_fallback(allowance, gate)
         out_next = resume_key(self._paths, cut.shown) if self._can_page else None
-        out_more = "" if out_next is None else f"{_MORE}{out_next}"
+        if self._file_keys is not None:
+            out_more = more_lines(self._file_keys.kept(cut.kept_indices))
+        else:
+            out_more = "" if out_next is None else f"{_MORE}{out_next}"
         text = _joined(_with_marker(cut, self._hint), fallback, self._note, out_more, self._errors)
         return text, cut, out_next
 
@@ -686,11 +743,11 @@ class _WireFitter:
                 accepted_count += 1
             if accepted_count == len(self._body.blocks):
                 return self._whole_answer()
-            allowance = (
-                len(self._drawn) + (2 + len(self._all_fallback) if self._all_fallback else 0)
-                if self._budget is None
-                else max(0, self._budget - self._reservation())
-            )
+            if self._budget is None:
+                every_key = self._key_lines_len(dict.fromkeys(self._paths))
+                allowance = len(self._drawn) + sum(2 + extra for extra in (len(self._all_fallback), every_key) if extra)
+            else:
+                allowance = max(0, self._budget - self._reservation())
             self._remaining = accepted_count
             text, cut, out_next = self._render_cut(allowance, self._take_prefix)
             return self._cut_answer(text, cut, out_next)
@@ -719,6 +776,7 @@ def _fitted_wire(
     accept: Callable[[Block], bool] | None = None,
     clip_errors: Callable[[str, int], str] | None = None,
     fallback_lines: Callable[[Block], Sequence[str]] | None = None,
+    file_keys: FileKeys | None = None,
 ) -> FittedAnswer:
     """Fit *body* for wire projection using whole blocks, optional *accept*, fallback lines, and pageable cursors."""
     return _WireFitter(
@@ -732,6 +790,7 @@ def _fitted_wire(
         accept=accept,
         clip_errors=clip_errors,
         fallback_lines=fallback_lines,
+        file_keys=file_keys,
     ).fit()
 
 

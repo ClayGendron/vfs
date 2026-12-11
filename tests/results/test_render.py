@@ -34,11 +34,13 @@ from vfs.results.cut import RENDER_CHARACTER_BUDGET, Body
 from vfs.results.grants import Grant, Membership
 from vfs.results.projection import KNOWN_FUNCTIONS
 from vfs.results.render import (
+    FileKeys,
     _verb_for,
     fit_grants,
     fit_graph,
     fit_result,
     is_bytes_sourced,
+    more_lines,
     render_placeholder,
 )
 from vfs.storage.backends.database import DatabaseStorage
@@ -1655,6 +1657,43 @@ def test_fit_result_emits_resume_key_on_pageable_cut_final_page() -> None:
     assert none_kept.truncated is True
     assert none_kept.next_after is None
     assert "more: after=" not in none_kept.text
+
+
+def test_fit_result_draws_file_keys_where_a_listing_draws_its_more_line() -> None:
+    files = [f"/h/f{n}.md" for n in range(4)]
+    rows = [entry(path, version=version) for path in files for version in (2, 1)]
+    ans = Rows[EntryRow](ops=("versions",), rows=rows)
+
+    def keys_of(kept: tuple[int, ...]) -> dict[str, str]:
+        """A file's key names its last row kept, so a test reads which rows the key was drawn for."""
+        return {str(rows[index].path): f"row{index}" for index in kept}
+
+    file_keys = FileKeys(dict.fromkeys(files, "whole"), "row-widest", keys_of)
+    whole = fit_result(ans, projection=("path",), errors_text="", file_keys=file_keys)
+    assert whole.truncated is False and whole.kept_indices == tuple(range(8))
+    assert whole.text.endswith("\n\n" + "\n".join(f"more: {path} after=whole" for path in files))
+
+    # With no budget the gate alone cuts: seven rows stay, and every line they bring is drawn.
+    gated = fit_result(
+        ans, projection=("path",), errors_text="", accept=lambda b: 7 not in b.indices, file_keys=file_keys
+    )
+    assert gated.truncated is True and gated.kept_indices == tuple(range(7))
+    assert [line for line in gated.text.splitlines() if line.startswith("more: ")] == [
+        "more: /h/f0.md after=row1",
+        "more: /h/f1.md after=row3",
+        "more: /h/f2.md after=row5",
+        "more: /h/f3.md after=row6",
+    ]
+
+    # Under a budget a row is kept only while the line its file may add fits too, charged at the widest key.
+    for budget in range(60, 260):
+        cut = fit_result(ans, projection=("path",), budget=budget, errors_text="", file_keys=file_keys)
+        assert len(cut.text) <= budget or not cut.truncated
+        if cut.truncated:
+            assert cut.text.endswith(more_lines(keys_of(cut.kept_indices))) or not cut.kept_indices
+    some = fit_result(ans, projection=("path",), budget=150, errors_text="", file_keys=file_keys)
+    assert some.truncated is True and 0 < len(some.kept_indices) < 8
+    assert more_lines({}) == ""
 
 
 def test_fit_result_tiny_budget_handles_accept_rejection_and_shorter_whole() -> None:

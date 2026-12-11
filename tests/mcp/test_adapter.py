@@ -919,7 +919,16 @@ class _VersionsPage(NamedTuple):
     cut: bool
 
 
+_VERSION_LINE = re.compile(r"^\| (/\S+)\s+\|\s+(\d+) \|", re.MULTILINE)
+_MORE_LINE = re.compile(r"^more: (/\S+) after=(\S+)$", re.MULTILINE)
+
+
 def _versions_page(reply: mcp_types.CallToolResult) -> _VersionsPage:
+    """The page as a caller reads it: from the structured answer where there is one, else from the text alone."""
+    if reply.structured_content is None:
+        text = _text(reply)
+        rows = [(path, int(number)) for path, number in _VERSION_LINE.findall(text)]
+        return _VersionsPage(rows, dict(_MORE_LINE.findall(text)), _MARKER.search(text) is not None)
     structured = _structured(reply)
     rows = [(row["path"], row["version"]) for row in structured["rows"]]
     return _VersionsPage(rows, dict(structured.get("next_versions", {})), bool(_elided(structured)))
@@ -984,6 +993,65 @@ async def test_a_versions_batch_of_three_files_pages_every_version_once_wherever
             )
             assert seen == whole, f"paths={paths}, limit={limit}"
             assert cut_pages or limit == 2, f"no page was cut at paths={paths}, limit={limit}"
+
+
+@pytest.mark.parametrize("revision", sorted(TEXT_ONLY_REVISIONS))
+@pytest.mark.parametrize("budget", ["default", "text"])
+@pytest.mark.parametrize("paths", [("/a.txt",), ("/c.txt", "/a.txt"), ("/e.txt", "/b.txt", "/c.txt")])
+@pytest.mark.parametrize("limit", [7, 33, 1_000])
+async def test_versions_page_every_version_once_by_the_keys_in_the_text_of_a_text_only_revision(
+    history_fs: AsyncVirtualFileSystem, revision: str, budget: str, paths: tuple[str, ...], limit: int
+) -> None:
+    seen, cut_pages = await _paged_versions(
+        history_fs, paths, limit=limit, budgets=_PAGING_BUDGETS[budget], revision=revision
+    )
+    assert seen == {path: list(range(_PAGING_HISTORIES[path], 0, -1)) for path in paths}
+    assert cut_pages or budget == "default" or limit == 7
+
+
+@pytest.mark.parametrize("revision", _ALL_REVISIONS)
+def test_a_whole_versions_page_ends_its_text_with_one_more_line_for_each_key(revision: str) -> None:
+    stored = {Path("/z.txt"): f"1.{1:020d}", Path("/a.txt"): f"4.{4:020d}"}
+    answer = Versions(
+        ops=("versions",), rows=[*_history("/z.txt", 3, 2), *_history("/a.txt", 6, 5)], next_versions=stored
+    )
+    text = _first_text(to_call_tool_result(answer, revision=revision))
+    body, _, more = text.partition("\n\n")
+    assert len(_VERSION_LINE.findall(body)) == 4
+    assert more == f"more: /z.txt after=1.{1:020d}\nmore: /a.txt after=4.{4:020d}"
+
+
+@pytest.mark.parametrize("revision", _ALL_REVISIONS)
+def test_a_cut_versions_page_ends_its_text_with_the_key_behind_the_last_row_it_shows(revision: str) -> None:
+    stored = {Path("/z.txt"): f"1.{1:020d}", Path("/a.txt"): f"1.{1:020d}"}
+    rows = [*_history("/z.txt", 3, 2), *_history("/a.txt", 400, 2)]
+    answer = Versions(ops=("versions",), rows=rows, next_versions=stored)
+    budgets = WireBudgets(text=2_000)
+    reply = to_call_tool_result(answer, revision=revision, budgets=budgets)
+    text = _first_text(reply)
+    assert len(text) <= budgets.text
+    shown = _VERSION_LINE.findall(text)
+    path, last = shown[-1]
+    assert path == "/a.txt" and 2 < int(last) < 400
+    assert _MARKER.search(text) is not None
+    assert text.endswith(f"\n\nmore: /a.txt after={last}.{int(last):020d}")
+    if revision in STRUCTURED_REVISIONS:
+        structured = _structured(reply)
+        assert [(row["path"], str(row["version"])) for row in structured["rows"]] == shown
+        assert structured["next_versions"] == dict(_MORE_LINE.findall(text))
+
+
+@pytest.mark.parametrize("revision", _ALL_REVISIONS)
+def test_a_versions_batch_of_many_files_charges_each_key_line_with_the_row_that_brings_it(revision: str) -> None:
+    files = [f"/batch/f{n:04d}.txt" for n in range(2_000)]
+    rows = [row for path in files for row in _history(path, 2, 2)]
+    answer = Versions(ops=("versions",), rows=rows, next_versions={Path(path): f"1.{1:020d}" for path in files})
+    text = _first_text(to_call_tool_result(answer, revision=revision))
+    assert len(text) <= RENDER_CHARACTER_BUDGET
+    shown = [path for path, _ in _VERSION_LINE.findall(text)]
+    # A reserve for every file's line would leave no room for a row; each row pays for its own line instead.
+    assert len(shown) > 100
+    assert _MORE_LINE.findall(text) == [(path, f"1.{1:020d}") for path in shown]
 
 
 def test_tree_cut_preserves_input_order_with_safe_next_after() -> None:

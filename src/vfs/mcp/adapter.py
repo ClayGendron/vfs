@@ -27,6 +27,11 @@ duplicate paths). Non-inline or over-budget binaries keep their
 ``ImageContent`` is kept, and suppressed binaries carry ``[binary ...]``
 placeholders in ``content[0].text`` within ``budgets.text``.
 
+A ``versions`` page that goes on says so in its text on every revision:
+after the rows, one ``more: <path> after=<key>`` line for each file with
+older versions, the keys a structured answer carries as ``next_versions``,
+so a client that reads the text alone can page a history.
+
 Whenever the wire projection omits output, items, pipeline statuses, extras,
 or media blocks, one ``vfs.budget_exhausted.truncated`` warning carrying
 ``data["vfs.elided"]`` is appended last to ``structuredContent["errors"]`` with
@@ -54,6 +59,7 @@ import math
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeVar
 
 import pydantic_core
@@ -88,6 +94,7 @@ from vfs.results.maintenance import Maintenance
 from vfs.results.projection import ACTION_FUNCTIONS, resolve_projection, validate_projection
 from vfs.results.ranking import Ranking
 from vfs.results.render import (
+    FileKeys,
     _hint_of,
     fit_grants,
     fit_graph,
@@ -644,6 +651,7 @@ def _project_rows(
             accept=accept,
             clip_errors=_clip_errors_text,
             fallback_lines=fallback_lines,
+            file_keys=_file_keys(answer) if isinstance(answer, Versions) else None,
         )
 
     if not structured:
@@ -1165,6 +1173,12 @@ def _widest_version_keys(answer: Versions) -> dict[str, str]:
     own = (format_version_key(row.version, row.vid) for row in answer.rows if row.version is not None and row.vid)
     widest = max([*answer.next_versions.values(), *own], key=_compact_bytes, default="")
     return dict.fromkeys((str(row.path) for row in answer.rows), widest)
+
+
+def _file_keys(answer: Versions) -> FileKeys:
+    """The keys the text of *answer* draws, the ones its structured answer carries for the same rows."""
+    widest = max(_widest_version_keys(answer).values(), key=len, default="")
+    return FileKeys(_wire_next_versions(answer, range(len(answer.rows))), widest, partial(_wire_next_versions, answer))
 
 
 def _wire_next_versions(answer: Versions, kept_indices: Sequence[int]) -> dict[str, str]:
