@@ -1170,15 +1170,17 @@ def _widest_version_keys(answer: Versions) -> dict[str, str]:
 def _wire_next_versions(answer: Versions, kept_indices: Sequence[int]) -> dict[str, str]:
     """The continuation keys *answer* sends with the rows at *kept_indices*.
 
-    A whole page keeps the storage's keys. A cut page resumes behind the
-    last row that left on the wire, counted over the leading rows kept
-    with no gap, so a key never stands behind a row that was left out.
+    A whole page keeps the storage's keys. On a cut page each file is
+    keyed by its own rows, since the wire draws a batch in path order and
+    the call may name its paths in another: a file sent whole keeps the
+    storage's key, a file cut part way resumes behind its last row that
+    left on the wire, and a file with no row sent has no key and is read
+    again from its start.
     """
     if len(kept_indices) == len(answer.rows):
         keys = answer.next_versions
     else:
-        leading = next((at for at, index in enumerate(kept_indices) if index != at), len(kept_indices))
-        keys = answer.next_versions_after(leading)
+        keys = answer.next_versions_keeping(frozenset(kept_indices))
     return {str(path): token for path, token in keys.items()}
 
 

@@ -26,7 +26,7 @@ from vfs.results.render import escape_table_cell, is_bytes_sourced, render_error
 from vfs.vid import format_version_key
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Callable, Container, Iterable, Sequence
 
     from vfs.results.envelope import ResultError
 
@@ -206,16 +206,36 @@ class Versions(Rows[VersionRow]):
     def next_versions_after(self, shown: int) -> dict[Path, str]:
         """The continuation keys of this page once a budget leaves only its first *shown* rows.
 
-        A file with a row cut away resumes behind its last row kept. A
-        file sent whole keeps the key the storage gave, and a file with
-        no row kept has none, since no key resumes it without a gap.
-        Every renderer that cuts a page takes its keys from here.
+        The keys are those of :meth:`next_versions_keeping` for the rows
+        before *shown*, for a renderer that draws the rows in the order
+        this answer holds them and cuts the page at its end.
         """
-        hidden_paths = {row.path for row in self.rows[shown:]}
-        last_shown = {row.path: row for row in self.rows[:shown]}
+        return self.next_versions_keeping(range(shown))
+
+    def next_versions_keeping(self, kept: Container[int]) -> dict[Path, str]:
+        """The continuation keys of this page once a budget leaves only the rows at the *kept* indices.
+
+        Each file is judged by its own rows, in the order this answer
+        holds them, wherever a renderer drew them among the rows of other
+        files. A file with every row kept keeps the key the storage gave.
+        A file with a row left out resumes behind the last row of its
+        leading run kept, and a file whose first row was left out has no
+        key, since no key resumes it without a gap. Every renderer that
+        cuts a page takes its keys from here. *kept* is asked once for
+        each row, so a set or a range keeps this linear in the page.
+        """
+        last_kept: dict[Path, VersionRow] = {}
+        cut: set[Path] = set()
+        for index, row in enumerate(self.rows):
+            if row.path in cut:
+                continue
+            if index in kept:
+                last_kept[row.path] = row
+            else:
+                cut.add(row.path)
         keys: dict[Path, str] = {}
-        for path, row in last_shown.items():
-            if path in hidden_paths:
+        for path, row in last_kept.items():
+            if path in cut:
                 if row.version is not None and row.vid is not None:
                     keys[path] = format_version_key(row.version, row.vid)
             elif path in self.next_versions:

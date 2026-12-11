@@ -246,3 +246,29 @@ def test_next_versions_after_a_cut_resume_behind_the_last_row_kept_of_each_path(
     assert ans.next_versions_after(3) == {Path("/a.md"): f"2.{'2' * 20}", Path("/b.md"): f"9.{'9' * 20}"}
     assert ans.next_versions_after(1) == {Path("/a.md"): f"3.{'3' * 20}"}
     assert ans.next_versions_after(0) == {}
+
+
+def test_next_versions_keeping_judges_each_file_by_its_own_rows_wherever_they_were_drawn() -> None:
+    rows = (
+        _row("/z.md", 3, "3" * 20),
+        _row("/z.md", 2, "2" * 20),
+        _row("/a.md", 9, "9" * 20),
+        _row("/a.md", 8, "8" * 20),
+        _row("/a.md", 7, "7" * 20),
+        _row("/m.md", 5, "5" * 20),
+    )
+    stored = {Path("/z.md"): f"2.{'2' * 20}", Path("/a.md"): f"7.{'7' * 20}", Path("/m.md"): f"5.{'5' * 20}"}
+    ans = Versions(ops=("versions",), rows=rows, next_versions=stored)
+    assert ans.next_versions_keeping(range(6)) == stored
+    # Drawn in path order and cut inside /a.md: /a.md resumes behind its last row kept, the others show no row.
+    assert ans.next_versions_keeping({2, 3}) == {Path("/a.md"): f"8.{'8' * 20}"}
+    # Cut inside /m.md's neighbour /z.md: /a.md and /m.md went whole and keep the storage's keys.
+    assert ans.next_versions_keeping({0, 2, 3, 4, 5}) == {
+        Path("/z.md"): f"3.{'3' * 20}",
+        Path("/a.md"): stored[Path("/a.md")],
+        Path("/m.md"): stored[Path("/m.md")],
+    }
+    # A row kept behind a row left out is no leading run, so the key stands behind the row before the gap.
+    assert ans.next_versions_keeping({2, 4}) == {Path("/a.md"): f"9.{'9' * 20}"}
+    assert ans.next_versions_keeping({1, 3}) == {}
+    assert ans.next_versions_keeping(set()) == {}

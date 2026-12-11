@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import importlib.util
+import itertools
 import json
 import re
 import sys
@@ -17,7 +18,7 @@ from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path as FilePath
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import mcp_types
 import pytest
@@ -65,7 +66,7 @@ from vfs.results.maintenance import EmbeddingReport, RenderingReport
 from vfs.results.render import render_errors, render_placeholder
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Callable, Sequence
 
 REPO = FilePath(__file__).resolve().parents[2]
 MODERN = "2025-11-25"
@@ -873,6 +874,116 @@ def test_a_whole_versions_page_keeps_the_keys_the_storage_gave() -> None:
     structured = _structured(to_call_tool_result(answer, revision=MODERN))
     assert [row["version"] for row in structured["rows"]] == [5, 4, 3, 2]
     assert structured["next_versions"] == {"/log.txt": f"1.{1:020d}"}
+
+
+def test_a_cut_versions_batch_named_against_path_order_keys_each_file_by_its_own_rows() -> None:
+    stored = {Path("/a.txt"): f"1.{1:020d}", Path("/z.txt"): f"1.{1:020d}"}
+    rows = [*_history("/z.txt", 3, 2), *_history("/a.txt", 400, 2)]
+    answer = Versions(ops=("versions",), rows=rows, next_versions=stored)
+    structured = _structured(to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(text=2_000)))
+    kept = [(row["path"], row["version"]) for row in structured["rows"]]
+    path, last = kept[-1]
+    assert path == "/a.txt" and 2 < last < 400
+    assert {row_path for row_path, _ in kept} == {"/a.txt"}
+    assert structured["next_versions"] == {"/a.txt": f"{last}.{last:020d}"}
+
+
+_PAGING_HISTORIES = MappingProxyType({"/a.txt": 40, "/b.txt": 3, "/c.txt": 40, "/d.txt": 3, "/e.txt": 40})
+"""The versions each file of ``history_fs`` holds: a tight budget cuts a page of forty and none cuts one of three."""
+_PAGING_BUDGETS = MappingProxyType(
+    {
+        "default": WireBudgets(),
+        "payload_bytes": _TIGHT_PAYLOAD,
+        "text": WireBudgets(text=1_200),
+    }
+)
+
+
+@pytest.fixture
+async def history_fs() -> AsyncIterator[AsyncVirtualFileSystem]:
+    fs = AsyncVirtualFileSystem()
+    for path, total in _PAGING_HISTORIES.items():
+        for n in range(1, total + 1):
+            assert (await fs.write(path=path, content=f"{n}\n")).success
+    try:
+        yield fs
+    finally:
+        await fs.close()
+
+
+class _VersionsPage(NamedTuple):
+    """What one projected ``versions`` reply shows: each row's path and version, the keys, and whether it was cut."""
+
+    rows: list[tuple[str, int]]
+    keys: dict[str, str]
+    cut: bool
+
+
+def _versions_page(reply: mcp_types.CallToolResult) -> _VersionsPage:
+    structured = _structured(reply)
+    rows = [(row["path"], row["version"]) for row in structured["rows"]]
+    return _VersionsPage(rows, dict(structured.get("next_versions", {})), bool(_elided(structured)))
+
+
+async def _paged_versions(
+    fs: AsyncVirtualFileSystem, paths: Sequence[str], *, limit: int, budgets: WireBudgets, revision: str
+) -> tuple[dict[str, list[int]], int]:
+    """Every version a caller is shown of each file by following the keys to the end, and the pages that were cut.
+
+    The batch page comes first. A file with a key is then read alone from that key, and a file a cut page
+    showed no row of is read alone from its start, since a batch takes no key.
+    """
+    cut_pages = 0
+
+    async def page(**call: Any) -> _VersionsPage:
+        nonlocal cut_pages
+        answer = await fs.versions(**call, limit=limit)
+        shown = _versions_page(to_call_tool_result(answer, revision=revision, budgets=budgets))
+        cut_pages += shown.cut
+        return shown
+
+    first = await page(paths=list(paths))
+    seen: dict[str, list[int]] = {path: [] for path in paths}
+    for row_path, number in first.rows:
+        seen[row_path].append(number)
+    for path in paths:
+        key = first.keys.get(path)
+        unseen = not seen[path] and first.cut
+        while key is not None or unseen:
+            shown = await page(path=path, after=key)
+            assert shown.rows, f"a page of {path} after {key} shows no row"
+            seen[path].extend(number for _, number in shown.rows)
+            key, unseen = shown.keys.get(path), False
+    return seen, cut_pages
+
+
+@pytest.mark.parametrize("budget", list(_PAGING_BUDGETS))
+@pytest.mark.parametrize("paths", [("/a.txt", "/c.txt"), ("/c.txt", "/a.txt")], ids=["in-path-order", "against-it"])
+@pytest.mark.parametrize("limit", [1, 7, 33, 1_000])
+async def test_a_versions_batch_of_two_files_pages_every_version_once_in_either_order(
+    history_fs: AsyncVirtualFileSystem, budget: str, paths: tuple[str, str], limit: int
+) -> None:
+    seen, _ = await _paged_versions(history_fs, paths, limit=limit, budgets=_PAGING_BUDGETS[budget], revision=MODERN)
+    assert seen == {path: list(range(_PAGING_HISTORIES[path], 0, -1)) for path in paths}
+
+
+@pytest.mark.parametrize("budget", ["payload_bytes", "text"])
+@pytest.mark.parametrize(
+    "files",
+    [("/a.txt", "/b.txt", "/d.txt"), ("/b.txt", "/c.txt", "/d.txt"), ("/b.txt", "/d.txt", "/e.txt")],
+    ids=["cut-in-the-first", "cut-in-the-middle", "cut-in-the-last"],
+)
+async def test_a_versions_batch_of_three_files_pages_every_version_once_wherever_the_cut_falls(
+    history_fs: AsyncVirtualFileSystem, budget: str, files: tuple[str, str, str]
+) -> None:
+    whole = {path: list(range(_PAGING_HISTORIES[path], 0, -1)) for path in files}
+    for paths in itertools.permutations(files):
+        for limit in (2, 33, 1_000):
+            seen, cut_pages = await _paged_versions(
+                history_fs, paths, limit=limit, budgets=_PAGING_BUDGETS[budget], revision=MODERN
+            )
+            assert seen == whole, f"paths={paths}, limit={limit}"
+            assert cut_pages or limit == 2, f"no page was cut at paths={paths}, limit={limit}"
 
 
 def test_tree_cut_preserves_input_order_with_safe_next_after() -> None:
