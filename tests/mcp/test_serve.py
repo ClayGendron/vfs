@@ -560,9 +560,11 @@ async def test_http_auth_internal_error_returns_500_without_leaks(auth_edge: _Au
 
 async def test_http_legacy_session_isolates_interleaved_authorities(auth_edge: _AuthEdgeEnv) -> None:
     async with auth_edge.app.lifespan(), mcp_http_client(auth_edge.app) as client:
-        session_id = await _init_http_session(
-            client, "/mcp/verbs", headers={"Authorization": "Bearer tok-alice-default"}
-        )
+        # A session serves only its opener's subjects, so each subject's calls interleave on a session of its own.
+        session_ids = {
+            subject: await _init_http_session(client, "/mcp/verbs", headers={"Authorization": f"Bearer {tok}"})
+            for subject, tok in (("alice", "tok-alice-default"), ("svc-bot", "tok-svc-direct"))
+        }
         tokens_and_expected = [
             ("tok-alice-default", ("alice",), MCP_DEFAULT_ACTOR, "edge"),
             ("tok-alice-client", ("alice",), Principal("service:mapped:ide-ext", kind="service"), "edge"),
@@ -581,7 +583,7 @@ async def test_http_legacy_session_isolates_interleaved_authorities(auth_edge: _
                 "/mcp/verbs",
                 "tools/call",
                 {"name": "stat", "arguments": {"path": "/open.md"}},
-                headers={"MCP-Session-Id": session_id, "Authorization": f"Bearer {tok}"},
+                headers={"MCP-Session-Id": session_ids[exp_subs[0]], "Authorization": f"Bearer {tok}"},
                 req_id=idx,
             )
             assert r_call.status_code == 200
@@ -1467,7 +1469,7 @@ async def test_attestation_ineligible_caller_returns_permission_denied(
 ) -> None:
     tok = getattr(attest_env, token_attr)
     async with attest_env.app_strict.lifespan(), mcp_http_client(attest_env.app_strict) as hc:
-        sid = await _init_http_session(hc, "/mcp/verbs", headers={"Authorization": f"Bearer {attest_env.bridge_tok}"})
+        sid = await _init_http_session(hc, "/mcp/verbs", headers={"Authorization": f"Bearer {tok}"})
         resp = await _post_rpc(
             hc,
             "/mcp/verbs",

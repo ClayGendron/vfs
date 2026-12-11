@@ -154,6 +154,7 @@ When a line finishes with a plain single-file `cat` of a supported image (`image
 ## Step 5: Paging, Optimistic Concurrency, and Disconnects
 
 - **Zero server sessions and client-carried `vid`:** `serve()` keeps no per-client session state across calls. Optimistic concurrency uses client-carried version identifiers (`if_vid`, `if_vids`, or `"absent"`) on mutating verbs such as `write` and `edit`, so requests can land on any worker process.
+- **Legacy sessions belong to their opener:** a client on an older protocol revision opens an HTTP session for revision negotiation only; it never vouches for authority, and each request is still judged under its own token. A session answers only requests whose token names the subjects of the request that opened it; any other caller, a caller with no token included, is told the session does not exist and cannot end it. Anonymous callers share one owner.
 - **Listing page cap (`WIRE_LIST_ROWS`):** single-path `ls`, `tree`, and `glob` calls are capped at `WIRE_LIST_ROWS` (`32_768`) rows per page and advertise `limit.maximum` in their tool schema, returning a `next_after` cursor to resume.
 - **Disconnect shielding:** if a client disconnects mid-request, read-only verbs are cancelled promptly, while admitted mutating verbs and `cli` calls are shielded to finish and drain cleanly on server shutdown without corrupting partial writes.
 
