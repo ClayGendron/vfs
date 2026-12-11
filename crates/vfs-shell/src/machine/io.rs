@@ -37,12 +37,21 @@ struct TransportState {
     replies: BTreeMap<RequestKey, Reply>,
 }
 
+/// In-flight terminal plain `cat` output state used to disqualify concurrent stdout interleaving.
+struct ActiveTerminal {
+    overlapped: bool,
+    writing: bool,
+}
+
 /// Buffered stdout/stderr chunks, output byte budget, and step progress flag.
 struct OutputState {
     chunks: Vec<(Stream, Vec<u8>)>,
     written: u64,
+    stdout_written: u64,
     limit: u64,
     progress: bool,
+    terminal: Option<super::TerminalSpan>,
+    active_terminal: Option<ActiveTerminal>,
 }
 
 /// Memory, execution slice, loop, verb-call budgets, cancellation, and latched fatal state.
@@ -92,8 +101,11 @@ impl Hub {
             output: OutputState {
                 chunks: Vec::new(),
                 written: 0,
+                stdout_written: 0,
                 limit: u64::MAX,
                 progress: false,
+                terminal: None,
+                active_terminal: None,
             },
             budgets: BudgetState {
                 memory_used: 0,
@@ -197,6 +209,51 @@ impl Hub {
 
     // -- output & stepping ---------------------------------------------------
 
+    pub fn stdout_written(&self) -> u64 {
+        self.output.stdout_written
+    }
+
+    pub fn clear_terminal(&mut self) {
+        self.output.terminal = None;
+        self.output.active_terminal = None;
+    }
+
+    pub fn begin_terminal(&mut self) {
+        self.output.terminal = None;
+        self.output.active_terminal = Some(ActiveTerminal {
+            overlapped: false,
+            writing: false,
+        });
+    }
+
+    pub fn set_terminal_writing(&mut self, writing: bool) {
+        if let Some(active) = &mut self.output.active_terminal {
+            active.writing = writing;
+        }
+    }
+
+    pub fn abort_terminal(&mut self) {
+        self.output.active_terminal = None;
+        self.output.terminal = None;
+    }
+
+    pub fn finish_terminal(&mut self, open: RequestKey, start: u64) {
+        let Some(active) = self.output.active_terminal.take() else {
+            return;
+        };
+        if !active.overlapped {
+            self.output.terminal = Some(super::TerminalSpan {
+                open,
+                start,
+                end: self.output.stdout_written,
+            });
+        }
+    }
+
+    pub fn take_terminal(&mut self) -> Option<super::TerminalSpan> {
+        self.output.terminal.take()
+    }
+
     pub fn emit(&mut self, stream: Stream, bytes: &[u8]) -> Result<(), Fatal> {
         if bytes.is_empty() {
             return Ok(());
@@ -209,6 +266,23 @@ impl Hub {
             ));
         }
         self.charge(bytes.len())?;
+        if stream == Stream::Stdout {
+            self.output.stdout_written = self
+                .output
+                .stdout_written
+                .saturating_add(bytes.len() as u64);
+            let is_terminal_writer = self
+                .output
+                .active_terminal
+                .as_ref()
+                .is_some_and(|active| active.writing);
+            if !is_terminal_writer {
+                self.output.terminal = None;
+                if let Some(active) = &mut self.output.active_terminal {
+                    active.overlapped = true;
+                }
+            }
+        }
         self.output.progress = true;
         if let Some((last, buffer)) = self.output.chunks.last_mut()
             && *last == stream

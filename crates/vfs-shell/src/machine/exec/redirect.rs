@@ -56,14 +56,32 @@ pub async fn sync_path(sh: &mut Shell, path: &str) -> Result<(), Fatal> {
 
 /// A whole file's bytes, or why it cannot be read.
 pub async fn read_whole(sh: &mut Shell, path: &str) -> Result<Result<Vec<u8>, HostError>, Fatal> {
+    read_whole_marked(sh, path, false)
+        .await
+        .map(|res| res.map(|(_, bytes)| bytes))
+}
+
+/// A whole file's bytes together with its open handle, marked as a terminal plain `cat` open.
+pub async fn read_whole_terminal(
+    sh: &mut Shell,
+    path: &str,
+) -> Result<Result<(RequestKey, Vec<u8>), HostError>, Fatal> {
+    read_whole_marked(sh, path, true).await
+}
+
+async fn read_whole_marked(
+    sh: &mut Shell,
+    path: &str,
+    terminal: bool,
+) -> Result<Result<(RequestKey, Vec<u8>), HostError>, Fatal> {
     let mut bytes = Vec::new();
     let mut offset = 0u64;
     let mut open = None;
     loop {
         let (handle, reply) = sh
-            .read_path(path, open.as_ref(), offset, files::CHUNK as u64)
+            .read_path_marked(path, open.as_ref(), offset, files::CHUNK as u64, terminal)
             .await?;
-        open.get_or_insert(handle);
+        let key = open.get_or_insert(handle).clone();
         match reply {
             Reply::Data { bytes: chunk, eof } => {
                 sh.hub
@@ -73,7 +91,7 @@ pub async fn read_whole(sh: &mut Shell, path: &str) -> Result<Result<Vec<u8>, Ho
                 let empty = chunk.is_empty();
                 bytes.extend_from_slice(&chunk);
                 if eof || empty {
-                    return Ok(Ok(bytes));
+                    return Ok(Ok((key, bytes)));
                 }
             }
             Reply::Error(error) => return Ok(Err(error)),

@@ -1,4 +1,4 @@
-"""MCP wire front for the ``cli`` tool: closed schema, strict validation, and deadline tightening.
+"""MCP wire front for the ``cli`` tool: closed schema, strict validation, deadline tightening, and terminal images.
 
 Every ``cli`` call at ``/mcp`` runs one Bash line in fresh shell state at ``cwd``
 (default ``"/"``) under the caller's request-local authority, with zero session
@@ -12,7 +12,9 @@ surrogates) before any router dispatch; invalid inputs return a bounded
 ``timeout_ms`` may only tighten the single shared deadline governing turn
 admission, WebAssembly execution, and verb waits, clipped as unbounded Python
 integers against both the host's configured ``deadline_ms`` ceiling and
-:data:`WIRE_DEADLINE_MS` (10,000 ms).
+:data:`WIRE_DEADLINE_MS` (10,000 ms). A final plain ``cat`` of one binary file
+captures its authorized open with zero extra reads and passes it to the wire
+adapter so supported images attach inline within the media budget.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ from vfs.paths import resolve_path
 from vfs.result_errors import ErrorKind, classified
 from vfs.results import Run
 from vfs.shell.host import refused_line
+from vfs.shell.terminal import capture_terminal_file
 
 if TYPE_CHECKING:
     from vfs.authority import Authority
@@ -52,7 +55,8 @@ CLI_DESCRIPTION: Final[str] = (
     "stderr; a completed command can return a nonzero exit_code (including 1 for a "
     "grep with no match) without failing the tool call, while a shell refusal, "
     "exhausted budget or timeout is a tool error. A re-sent line runs again. "
-    "timeout_ms may shorten the deadline (up to 10000 ms). Use head, tail or "
+    "timeout_ms may shorten the deadline (up to 10000 ms). A final plain cat of "
+    "one image can return it inline within the media budget. Use head, tail or "
     "sed -n to narrow large output."
 )
 """Fixed single-paragraph tool description for ``cli`` at ``/mcp``."""
@@ -166,5 +170,14 @@ async def call_cli(
         return to_call_tool_result(parsed, revision=revision, budgets=budgets)
     line, cwd, requested_ms = parsed
     bounded_ms = tighten_deadline_ms(requested_ms, fs._shell_deadline_ms())
-    run = await fs.cli(line, cwd=cwd, limits={"deadline_ms": bounded_ms}, authority=authority)
+    cap_bytes = (
+        min(budgets.media_block_bytes, budgets.media_bytes)
+        if budgets.media_blocks > 0 and budgets.media_block_bytes > 0 and budgets.media_bytes > 0
+        else 0
+    )
+    with capture_terminal_file(max_bytes=cap_bytes) as capture:
+        run = await fs.cli(line, cwd=cwd, limits={"deadline_ms": bounded_ms}, authority=authority)
+    if capture.row is not None and capture.wire_stdout is not None:
+        wire_run = run.model_copy(update={"stdout": capture.wire_stdout})
+        return to_call_tool_result(wire_run, revision=revision, budgets=budgets, terminal_row=capture.row)
     return to_call_tool_result(run, revision=revision, budgets=budgets)

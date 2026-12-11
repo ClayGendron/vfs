@@ -46,6 +46,7 @@ async def test_list_and_validate_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     }
     assert "Bash line" in CLI_DESCRIPTION
     assert "10000 ms" in CLI_DESCRIPTION
+    assert "A final plain cat of one image can return it inline within the media budget." in CLI_DESCRIPTION
 
     for revision in ALL_REVISIONS:
         tool = cli_tool_definition(revision=revision)

@@ -389,8 +389,11 @@ fn exec_and_or<'b>(ctx: &'b Ctx<'_>, sh: &'b mut Shell, and_or: &'b AndOr) -> Ex
 fn exec_pipeline<'b>(ctx: &'b Ctx<'_>, sh: &'b mut Shell, pipeline: &'b Pipeline) -> Exec<'b> {
     Box::pin(async move {
         let top = std::mem::take(&mut sh.exec.top_level);
+        if top {
+            sh.hub.borrow_mut().clear_terminal();
+        }
         let before = sh.published.0;
-        let result = run_pipeline(ctx, sh, pipeline).await;
+        let result = run_pipeline(ctx, sh, pipeline, top).await;
         sh.exec.top_level = top;
         if top {
             report_statuses(sh, before, &result)?;
@@ -420,7 +423,12 @@ fn report_statuses(sh: &mut Shell, before: u64, result: &Status) -> Result<(), F
     Ok(())
 }
 
-fn run_pipeline<'b>(ctx: &'b Ctx<'_>, sh: &'b mut Shell, pipeline: &'b Pipeline) -> Exec<'b> {
+fn run_pipeline<'b>(
+    ctx: &'b Ctx<'_>,
+    sh: &'b mut Shell,
+    pipeline: &'b Pipeline,
+    top: bool,
+) -> Exec<'b> {
     Box::pin(async move {
         io::checkpoint(&sh.hub).await?;
         let outer_condition = sh.in_condition;
@@ -429,7 +437,7 @@ fn run_pipeline<'b>(ctx: &'b Ctx<'_>, sh: &'b mut Shell, pipeline: &'b Pipeline)
         }
         // Only the job's own pipeline drops its `!`; nothing nested inside the job sees the flag.
         let whole_job = std::mem::take(&mut sh.in_background);
-        let result = run_stages(ctx, sh, pipeline).await;
+        let result = run_stages(ctx, sh, pipeline, top).await;
         sh.in_condition = outer_condition;
         let mut status = result?;
         if pipeline.negated && !whole_job {
@@ -472,13 +480,21 @@ fn run_pipeline<'b>(ctx: &'b Ctx<'_>, sh: &'b mut Shell, pipeline: &'b Pipeline)
     })
 }
 
-async fn run_stages(ctx: &Ctx<'_>, sh: &mut Shell, pipeline: &Pipeline) -> Status {
+async fn run_stages(
+    ctx: &Ctx<'_>,
+    sh: &mut Shell,
+    pipeline: &Pipeline,
+    top_terminal: bool,
+) -> Status {
     let stages = &pipeline.stages;
     if stages.len() == 1 {
         let Some(stage) = stages.first() else {
             return Ok(0);
         };
-        let status = exec_command(ctx, sh, &stage.command).await?;
+        sh.exec.terminal_stage = top_terminal;
+        let status = exec_command(ctx, sh, &stage.command).await;
+        sh.exec.terminal_stage = false;
+        let status = status?;
         sh.pipestatus = vec![status];
         return Ok(status);
     }
@@ -502,6 +518,9 @@ async fn run_stages(ctx: &Ctx<'_>, sh: &mut Shell, pipeline: &Pipeline) -> Statu
         }
         let mut child = sh.fork();
         child.in_condition = sh.in_condition;
+        if is_last {
+            child.exec.terminal_stage = top_terminal;
+        }
         if let Some(input) = input {
             child.fds.insert(0, Fd::PipeIn(input));
             child.exec.stage_input = true;
@@ -536,6 +555,7 @@ async fn run_stages(ctx: &Ctx<'_>, sh: &mut Shell, pipeline: &Pipeline) -> Statu
             sh.fds.insert(0, Fd::PipeIn(input));
             sh.exec.stage_input = true;
         }
+        sh.exec.terminal_stage = top_terminal;
         let mut joined = join_all(tasks);
         let mut finished: Option<Vec<Status>> = None;
         let done = {
@@ -550,6 +570,7 @@ async fn run_stages(ctx: &Ctx<'_>, sh: &mut Shell, pipeline: &Pipeline) -> Statu
             })
             .await
         };
+        sh.exec.terminal_stage = false;
         // The read end is dropped as the last stage ends, so a writer with more to write ends
         // with 141, as when the last stage is a child shell.
         match saved {
@@ -601,5 +622,6 @@ pub use command::{
     Expanded, call_function, exec_command, nest, run_host, run_library, run_program,
 };
 pub use redirect::{
-    BROKEN_PIPE, absolute, flush_all, normalize, read_whole, sync_path, write_or_die,
+    BROKEN_PIPE, absolute, flush_all, normalize, read_whole, read_whole_terminal, sync_path,
+    write_or_die,
 };

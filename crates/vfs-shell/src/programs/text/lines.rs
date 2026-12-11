@@ -39,6 +39,22 @@ pub async fn cat(prog: &mut Prog<'_>, parsed: Parsed) -> Result<i32, Flow> {
         }
     }
     let plain = !(number || nonblank || squeeze || ends || tabs || visible);
+    if prog.is_terminal_stage()
+        && plain
+        && operands.len() == 1
+        && let Some(name) = operands.first()
+        && name != "-"
+        && !name.starts_with("/dev/")
+        && !name.is_empty()
+    {
+        return match prog.cat_terminal_file(name).await? {
+            Ok(()) => Ok(0),
+            Err(error) => {
+                prog.err(&format!("{}: {}", name, describe(error))).await?;
+                Ok(1)
+            }
+        };
+    }
     let mut status = 0;
     let mut line_number = 0u64;
     let mut last_blank = false;

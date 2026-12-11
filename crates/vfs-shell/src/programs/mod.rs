@@ -24,9 +24,11 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 
-use crate::machine::exec::{BROKEN_PIPE, absolute, read_whole, sync_path, write_or_die};
+use crate::machine::exec::{
+    BROKEN_PIPE, absolute, read_whole, read_whole_terminal, sync_path, write_or_die,
+};
 use crate::machine::shell::Fd;
-use crate::machine::{Ctx, Flow, HostError, Reply, Request, Shell, io};
+use crate::machine::{Ctx, Flow, HostError, Reply, Request, RequestKey, Shell, io};
 use crate::manuals;
 
 pub use self::files::{FindHostParse, FindHostTest, parse_find_host};
@@ -248,6 +250,49 @@ pub struct Prog<'s> {
 }
 
 impl Prog<'_> {
+    /// Whether this program runs as the eligible terminal plain `cat` stage of the line.
+    pub fn is_terminal_stage(&self) -> bool {
+        self.sh.exec.terminal_stage
+    }
+
+    /// Read one plain file with `Request::Read.terminal = true`, copy it to terminal stdout,
+    /// and commit its byte span iff no competing stdout write overlapped.
+    pub async fn cat_terminal_file(&mut self, path: &str) -> Result<Result<(), HostError>, Flow> {
+        if let Some((crate::machine::EntryKind::Directory, _, _)) = self.stat(path).await? {
+            return Ok(Err(HostError::IsADirectory));
+        }
+        let absolute = self.abs(path);
+        self.sh.hub.borrow_mut().begin_terminal();
+        let read = match read_whole_terminal(self.sh, &absolute).await {
+            Ok(Ok((open, bytes))) => (open, bytes),
+            Ok(Err(error)) => {
+                self.sh.hub.borrow_mut().abort_terminal();
+                return Ok(Err(error));
+            }
+            Err(fatal) => {
+                self.sh.hub.borrow_mut().abort_terminal();
+                return Err(Flow::Fatal(fatal));
+            }
+        };
+        let (open, bytes): (RequestKey, Vec<u8>) = read;
+        let start = self.sh.hub.borrow().stdout_written();
+        if !bytes.is_empty() {
+            self.sh.hub.borrow_mut().set_terminal_writing(true);
+            let written = write_or_die(self.sh, 1, &bytes).await;
+            self.sh.hub.borrow_mut().set_terminal_writing(false);
+            if let Err(flow) = written {
+                self.sh.hub.borrow_mut().abort_terminal();
+                return Err(flow);
+            }
+            if let Err(fatal) = io::checkpoint(&self.sh.hub).await {
+                self.sh.hub.borrow_mut().abort_terminal();
+                return Err(Flow::Fatal(fatal));
+            }
+        }
+        self.sh.hub.borrow_mut().finish_terminal(open, start);
+        Ok(Ok(()))
+    }
+
     /// Write to standard output; a reader that is gone ends the program as SIGPIPE does.
     pub async fn out(&mut self, bytes: &[u8]) -> Result<(), Flow> {
         if bytes.is_empty() {

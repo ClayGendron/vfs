@@ -3,7 +3,7 @@
 
 use shell::machine::{
     BudgetKey, Config, Entry, EntryKind, Fatal, HostError, Limits, ProgramKind, Reply, Request,
-    RequestKey, StartError, Status, Step, Stream, ValueKind, WriteMode,
+    RequestKey, StartError, Status, Step, Stream, TerminalSpan, ValueKind, WriteMode,
 };
 use shell::syntax::{ParseError, Position};
 
@@ -321,7 +321,18 @@ pub fn encode_step(step: &Step, memory: usize) -> String {
         let stages: Vec<String> = entry.iter().map(i32::to_string).collect();
         out.push_str(&format!("[{}]", stages.join(",")));
     }
-    out.push_str(&format!("],\"memory\":{memory}}}"));
+    out.push_str(&format!("],\"memory\":{memory}"));
+    if matches!(step.status, Status::Done(_))
+        && let Some(span) = &step.terminal
+    {
+        out.push_str(&format!(
+            ",\"terminal\":{{\"open\":{},\"start\":{},\"end\":{}}}",
+            quote(&span.open.to_string()),
+            span.start,
+            span.end
+        ));
+    }
+    out.push('}');
     out
 }
 
@@ -333,9 +344,10 @@ pub fn encode_request(key: &RequestKey, request: &Request) -> String {
             open,
             offset,
             length,
+            terminal,
         } => {
             format!(
-                "{{\"key\":{key},\"op\":\"read\",\"path\":{},\"open\":{},\"offset\":{offset},\"length\":{length}}}",
+                "{{\"key\":{key},\"op\":\"read\",\"path\":{},\"open\":{},\"offset\":{offset},\"length\":{length},\"terminal\":{terminal}}}",
                 quote(path),
                 quote(&open.to_string())
             )
@@ -655,6 +667,8 @@ pub struct WireStep {
     pub statuses: Vec<Vec<i32>>,
     /// Bytes the machine holds, as it counts them.
     pub memory: u64,
+    /// The completed terminal plain `cat` stdout byte range, present only on `WireStatus::Done`.
+    pub terminal: Option<TerminalSpan>,
 }
 
 /// Read what `step` left in the buffer; an `error` document is returned as `Err`.
@@ -718,12 +732,33 @@ pub fn decode_step(text: &str) -> Result<WireStep, String> {
             .collect();
         statuses.push(stages.ok_or("a status the host cannot read")?);
     }
+    let terminal = if matches!(status, WireStatus::Done(_))
+        && let Some(obj @ Json::Object(_)) = doc.get("terminal")
+    {
+        let open = obj
+            .get("open")
+            .and_then(Json::text)
+            .and_then(parse_key)
+            .ok_or("a terminal span without an open key")?;
+        let start = obj
+            .get("start")
+            .and_then(Json::as_u64)
+            .ok_or("a terminal span without a start offset")?;
+        let end = obj
+            .get("end")
+            .and_then(Json::as_u64)
+            .ok_or("a terminal span without an end offset")?;
+        Some(TerminalSpan { open, start, end })
+    } else {
+        None
+    };
     Ok(WireStep {
         output,
         requests,
         status,
         statuses,
         memory: doc.u64_or("memory", 0),
+        terminal,
     })
 }
 
@@ -738,6 +773,7 @@ pub fn decode_request(item: &Json) -> Option<(RequestKey, Request)> {
             open: parse_key(item.get("open")?.text()?)?,
             offset: item.u64_or("offset", 0),
             length: item.u64_or("length", 0),
+            terminal: flag("terminal"),
         },
         "write" => Request::Write {
             path: text("path")?,

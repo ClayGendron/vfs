@@ -120,6 +120,15 @@ A command that completes with a non-zero exit code — such as `grep` finding no
 | `{"line": "grep missing /notes.txt"}` | `false` | `1` | Command ran to completion; pattern did not match. |
 | `{"line": "sleep 30", "timeout_ms": 500}` | `true` | `124` | Execution reached the call's deadline (`vfs.timeout`). |
 
+### Inline Images from a Terminal `cat`
+
+When a line finishes with a plain single-file `cat` of a supported image (`image/png`, `image/jpeg`, `image/gif`, `image/webp`) within the wire media budget, `cli` returns the authorized image inline as an MCP `ImageContent` block beside a `[binary ...]` placeholder in stdout, without performing a second read:
+
+| Call | Output | Image block |
+| --- | --- | --- |
+| `{"line": "cat pixel.png", "cwd": "/notes"}` | `[binary /notes/pixel.png image/png 68B v1]\n` | Attached inline (`ImageContent`), or a `ResourceLink` when over the media byte budget. |
+| `{"line": "cat pixel.png \| wc -c", "cwd": "/notes"}` | `68\n` | None (`cat` feeds a pipeline stage, not terminal stdout). |
+
 ## Step 5: Paging, Optimistic Concurrency, Resources, and Disconnects
 
 - **Zero server sessions and client-carried `vid`:** `serve()` keeps no per-client session state across calls. Optimistic concurrency uses client-carried version identifiers (`if_vid`, `if_vids`, or `"absent"`) on mutating verbs such as `write` and `edit`, so requests can land on any worker process.

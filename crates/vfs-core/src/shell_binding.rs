@@ -97,6 +97,7 @@ pub struct ShellMachine {
     cancelled: Arc<AtomicBool>,
     memory_used: AtomicU64,
     fuel_used: AtomicU64,
+    terminal_span: Mutex<Option<(String, u64, u64)>>,
 }
 
 #[pymethods]
@@ -202,6 +203,7 @@ impl ShellMachine {
             cancelled,
             memory_used: AtomicU64::new(0),
             fuel_used: AtomicU64::new(used),
+            terminal_span: Mutex::new(None),
         })
     }
 
@@ -225,6 +227,7 @@ impl ShellMachine {
         let outcome = py.detach(|| self.run_step(document.as_bytes()))?;
         let answer = match outcome {
             Err(ended) => {
+                self.set_terminal_span(None);
                 return Ok((
                     Vec::new(),
                     Vec::new(),
@@ -238,6 +241,7 @@ impl ShellMachine {
             Ok(step) => step,
             Err(message) => {
                 self.drop_instance();
+                self.set_terminal_span(None);
                 let ended = Ended::Internal(message);
                 return Ok((
                     Vec::new(),
@@ -265,8 +269,15 @@ impl ShellMachine {
         }
         let status = match step.status {
             WireStatus::Running => ("running", 0, None),
-            WireStatus::Done(code) => ("done", code, None),
+            WireStatus::Done(code) => {
+                self.set_terminal_span(
+                    step.terminal
+                        .map(|span| (span.open.to_string(), span.start, span.end)),
+                );
+                ("done", code, None)
+            }
             WireStatus::Ended(fatal, code) => {
+                self.set_terminal_span(None);
                 ("ended", code, Some(Ended::from_fatal(fatal).to_py(py)?))
             }
         };
@@ -291,6 +302,15 @@ impl ShellMachine {
     #[getter]
     fn fuel_used(&self) -> u64 {
         self.fuel_used.load(Ordering::Relaxed)
+    }
+
+    /// The `(open_key, start, end)` stdout span of a completed terminal plain `cat`, if any.
+    #[getter]
+    fn terminal_span(&self) -> Option<(String, u64, u64)> {
+        self.terminal_span
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
     }
 }
 
@@ -326,6 +346,12 @@ impl ShellMachine {
     fn drop_instance(&self) {
         if let Ok(mut guard) = self.instance.lock() {
             *guard = None;
+        }
+    }
+
+    fn set_terminal_span(&self, span: Option<(String, u64, u64)>) {
+        if let Ok(mut guard) = self.terminal_span.lock() {
+            *guard = span;
         }
     }
 }
@@ -848,11 +874,13 @@ fn encode_request<'py>(
             open,
             offset,
             length,
+            terminal,
         } => {
             args.set_item("path", path)?;
             args.set_item("open", open.to_string())?;
             args.set_item("offset", offset)?;
             args.set_item("length", length)?;
+            args.set_item("terminal", terminal)?;
             "read"
         }
         Request::Write { path, data, mode } => {
@@ -963,6 +991,7 @@ mod tests {
                     open: key.clone(),
                     offset: 0,
                     length: 1,
+                    terminal: false,
                 },
             ),
             (
