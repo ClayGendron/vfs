@@ -1241,16 +1241,23 @@ def test_request_auth_raises_internal_error_when_missing() -> None:
     assert exc_info.value.code == -32603
 
 
-def test_request_auth_reads_contextvar_fallback() -> None:
-    class _FakeCtx:
-        request = None
+class _ScopedCtx:
+    """A handler context whose request carries *scope*, the shape the SDK hands an HTTP handler."""
 
+    def __init__(self, scope: dict[str, object]) -> None:
+        self.request = type("_Request", (), {"scope": scope})()
+
+
+def test_request_auth_refuses_a_request_the_middleware_did_not_mark() -> None:
+    with pytest.raises(MCPError) as exc_info:
+        serve_mod._request_auth_for(cast("Any", _ScopedCtx({})), stdio_auth=None)
+    assert exc_info.value.code == -32603
+
+
+def test_request_auth_reads_the_requests_own_authority() -> None:
     req_auth = RequestAuth(authority=ALICE)
-    tok_ctx = serve_mod._REQUEST_AUTH.set(req_auth)
-    try:
-        assert serve_mod._request_auth_for(cast("Any", _FakeCtx()), stdio_auth=None) is req_auth
-    finally:
-        serve_mod._REQUEST_AUTH.reset(tok_ctx)
+    ctx = _ScopedCtx({"vfs.mcp.request_auth": req_auth})
+    assert serve_mod._request_auth_for(cast("Any", ctx), stdio_auth=None) is req_auth
 
 
 async def test_http_auth_middleware_forwards_non_http_scope(read_fs: AsyncVirtualFileSystem) -> None:

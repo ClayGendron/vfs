@@ -46,7 +46,6 @@ import contextlib
 import json
 import logging
 from collections.abc import Awaitable, Callable, Collection, Mapping
-from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar, cast
 
@@ -275,8 +274,6 @@ async def serve(
 # Internal helpers
 # ---------------------------------------------------------------------------
 
-_REQUEST_AUTH: ContextVar[RequestAuth | None] = ContextVar("vfs.mcp.request_auth", default=None)
-
 
 def _validate_fs(fs: AsyncVirtualFileSystem) -> None:
     if not isinstance(fs, AsyncVirtualFileSystem):
@@ -439,9 +436,7 @@ def _request_auth_for(ctx: ServerRequestContext[Any], *, stdio_auth: RequestAuth
     request = ctx.request
     if request is not None and _SCOPE_AUTH_KEY in request.scope:
         return cast("RequestAuth", request.scope[_SCOPE_AUTH_KEY])
-    current = _REQUEST_AUTH.get()
-    if current is not None:
-        return current
+    # Only the request's own scope vouches for an HTTP caller; a request the middleware did not mark is refused.
     raise MCPError(mcp_types.INTERNAL_ERROR, "missing request authority")
 
 
@@ -581,11 +576,9 @@ class _HTTPAuthMiddleware:
         scope[_SCOPE_AUTH_KEY] = req_auth
         if not req_auth.authority.is_anonymous:
             scope["user"] = _session_owner(req_auth.authority)
-        ctx_token = _REQUEST_AUTH.set(req_auth)
         try:
             await self._app(scope, receive, send)
         finally:
-            _REQUEST_AUTH.reset(ctx_token)
             scope.pop(_SCOPE_AUTH_KEY, None)
 
     async def _authenticate_bearer(self, token: str, send: Send) -> RequestAuth | None:
