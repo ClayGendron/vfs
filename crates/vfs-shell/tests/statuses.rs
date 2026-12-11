@@ -270,9 +270,8 @@ fn only_a_completed_terminal_cat_marks_its_open() {
         })
     );
 
-    // 2. Disqualified cases: later executed pipeline, downstream pipe, stdin, flags, multi-operand,
-    //    stdout redirect (including >&1), command substitution, compound stage, shadowing function,
-    //    and background-job interleaved stdout.
+    // 2. Disqualified: a later pipeline, downstream pipe, stdin, flags, several operands, stdout
+    //    redirect (>&1 too), substitution, compound stage, shadowing function, background job.
     for (line, expect_terminal_read) in [
         ("cat pixel.png; echo after", true),
         ("cat pixel.png; true", true),

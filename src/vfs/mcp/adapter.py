@@ -2046,6 +2046,7 @@ def _foreign_media_row(
 
 
 def _decode_foreign_text_block(blk: Mapping[str, Any], row_path: Path, b_idx: int) -> _ForeignBlockOutcome:
+    """Decode a foreign ``text`` block into a text row, or quarantine it when ``text`` is not a string."""
     txt = blk.get("text")
     if not isinstance(txt, str):
         return _ForeignBlockOutcome(quarantine_warning=_block_warning(b_idx, "text block missing string text"))
@@ -2061,6 +2062,7 @@ def _decode_foreign_media_block(
     media_count: int,
     media_raw_bytes: int,
 ) -> _ForeignBlockOutcome:
+    """Decode a foreign ``image`` or ``audio`` block within the media budgets, or quarantine it when malformed."""
     b64_data = blk.get("data")
     mime = blk.get("mimeType")
     if not isinstance(b64_data, str) or not isinstance(mime, str) or not mime.strip():
@@ -2087,6 +2089,7 @@ def _decode_foreign_resource_block(
     media_count: int,
     media_raw_bytes: int,
 ) -> _ForeignBlockOutcome:
+    """Decode a foreign embedded ``resource`` holding exactly one of ``text`` or ``blob``, keeping its uri as a link."""
     res = blk.get("resource")
     if not isinstance(res, Mapping) or not isinstance(res.get("uri"), str) or not res["uri"].strip():
         return _ForeignBlockOutcome(
@@ -2125,6 +2128,7 @@ def _decode_foreign_resource_block(
 
 
 def _decode_foreign_resource_link_block(blk: Mapping[str, Any], row_path: Path, b_idx: int) -> _ForeignBlockOutcome:
+    """Render a foreign ``resource_link`` block as a text row, keeping the link; quarantine a bad uri, name or size."""
     if not isinstance(blk.get("uri"), str) or not blk["uri"].strip() or not isinstance(blk.get("name"), str):
         return _ForeignBlockOutcome(
             quarantine_warning=_block_warning(b_idx, "resource_link missing string uri or name")
@@ -2138,6 +2142,7 @@ def _decode_foreign_resource_link_block(blk: Mapping[str, Any], row_path: Path, 
 
 
 def _decode_foreign_unknown_block(blk: Mapping[str, Any], btype: str, row_path: Path) -> _ForeignBlockOutcome:
+    """Keep a block of an unknown type raw and show it as a one-line placeholder row."""
     display = f"[unknown block {_sanitize_inline(btype)}]"
     return _ForeignBlockOutcome(row=_text_entry_row(row_path, display), raw_entry=dict(blk))
 
@@ -2152,6 +2157,7 @@ def _decode_foreign_block(
     media_count: int,
     media_raw_bytes: int,
 ) -> _ForeignBlockOutcome:
+    """Dispatch one normalized foreign content block to the decoder for its ``type``."""
     if btype == "text":
         return _decode_foreign_text_block(blk, row_path, b_idx)
     if btype in {"image", "audio"}:
