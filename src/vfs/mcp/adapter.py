@@ -1,26 +1,38 @@
-"""An answer projected to the one reply of an MCP ``tools/call``, within the character budget.
+"""An answer projected to the one reply of an MCP ``tools/call``, within text and byte budgets.
 
 :func:`to_call_tool_result` reads the answer it is handed and nothing else:
 it fetches no body, runs nothing, opens nothing, and changes neither the
-answer nor its rows. The reply holds one text block, the answer's own text
-cut to the budget, and its ``isError`` is ``not answer.success``, so a line
-that ran and exited 1 is no tool error.
+answer nor its rows. The reply holds one text block, the answer's text cut to
+``budgets.text`` (default :data:`~vfs.results.cut.RENDER_CHARACTER_BUDGET`,
+32,768 characters), and its ``isError`` is ``not answer.success``, so a shell
+line that ran and exited 1 is no tool error.
 
-A ``Run`` that did not exit 0 ends its text with ``[exit status: N]`` on a
-line of its own, inside the budget, since the text is the one block every
-client shows its model. On a revision that carries a structured answer, a
-``Run``'s is its own payload holding exactly the output its text showed.
-When the text was cut, the payload's last error is one
-``vfs.budget_exhausted.truncated`` warning whose ``data`` holds
-``vfs.elided``, the characters and rows the marker counts; a line's own
-facts may hold warnings of that kind too, and the key is what marks the
-wire's. The two older revisions get the same text and no structured
-answer. Every other answer replies with its text and its verdict alone.
+On :data:`STRUCTURED_REVISIONS` (``2025-06-18``, ``2025-11-25``, ``2026-07-28``),
+every answer (``Rows``, ``Ranking``, ``Graph``, ``Grants``, ``Maintenance``,
+``Run``, or bare ``Outcome``) carries a byte-free ``structuredContent`` JSON
+object matching the items shown whole in ``content[0].text`` 1:1 within
+``budgets.payload_bytes`` (default :data:`PAYLOAD_BYTE_BUDGET`, 4 MiB;
+lowerable down to :data:`MIN_PAYLOAD_BYTE_BUDGET`, 8,192 bytes). On
+:data:`TEXT_ONLY_REVISIONS` (``2024-11-05``, ``2025-03-26``),
+``structuredContent`` is omitted.
 
-A line keeps at most 100 distinct refusals and one rollup of the rest,
-beside its fatal fact when it failed, so a line's errors are at most 102
-and are rolled on the wire once they pass 100, the same way in the text
-and in the structured answer::
+When a listing (``ls``, ``tree``, ``glob``) is cut and either already carried
+``next_after`` or was called with ``pageable=True``, both ``more: after=`` and
+``structuredContent["next_after"]`` carry the same safe resume cursor. Errors
+past ``budgets.max_errors`` (default :data:`PAYLOAD_ERROR_BUDGET`, 100) fold
+into at most ``2 * max_errors + 3`` compact entries with no unbounded
+``sources`` list, and the wire text's errors section is hard-capped to the
+text budget. Open extra ``"vfs.blocks"`` has raw ``image``/``audio`` ``"data"``
+and ``resource`` ``"blob"`` fields stripped before byte accounting.
+
+Whenever the wire projection omits output, items, pipeline statuses, or extras,
+one ``vfs.budget_exhausted.truncated`` warning carrying ``data["vfs.elided"]``
+is appended last to ``structuredContent["errors"]`` with only nonzero keys:
+``characters``/``rows``/``statuses``/``extras`` for ``Run``;
+``rows``/``first``/``extras`` for ``Rows`` and ``Ranking``;
+``nodes``/``edges``/``first``/``extras`` for ``Graph``;
+``grants``/``members``/``extras`` for ``Grants``; and ``extras`` for
+``Maintenance`` and bare ``Outcome``::
 
     reply = to_call_tool_result(await fs.cli("false"), revision="2025-11-25")
     reply.content[0].text, reply.is_error  # ("[exit status: 1]", False)
@@ -29,7 +41,10 @@ and in the structured answer::
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any, Final
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Final, TypeVar
 
 try:
     import mcp_types
@@ -37,29 +52,82 @@ except ImportError as exc:
     msg = "vfs.mcp.adapter needs the 'mcp-types' package: install vfs-py[mcp]"
     raise ImportError(msg) from exc
 
-from vfs.result_errors import ErrorKind, Severity, classified
-from vfs.results.cut import RENDER_CHARACTER_BUDGET, checked_budget
-from vfs.results.execution import Run, fit_run
+from vfs.models import Change, EntryRow, Row
+from vfs.result_errors import ErrorKind, ResultError, Severity, classified
+from vfs.results.cut import RENDER_CHARACTER_BUDGET, Block, Body, cut_body
+from vfs.results.envelope import (
+    Outcome,
+    Rows,
+    _sanitize_bytes,
+    bound_wire_errors,
+    excess_error_summary,
+    severity_tier,
+)
+from vfs.results.execution import LINE_HINT, FittedRun, Run, fit_run
+from vfs.results.grants import Grants
+from vfs.results.graph import Graph
+from vfs.results.maintenance import Maintenance
 from vfs.results.projection import validate_projection
+from vfs.results.ranking import Ranking
+from vfs.results.render import _hint_of, fit_grants, fit_graph, fit_result, render_errors, render_write_errors
 
 if TYPE_CHECKING:
-    from vfs.results import Outcome
-    from vfs.results.execution import FittedRun
+    from pydantic import BaseModel
 
 PAYLOAD_ERROR_BUDGET: Final = 100
-"""The ``max_errors`` of both channels: past it, the text and the structured answer roll the errors alike."""
+"""The default ``max_errors`` ceiling on the wire: past it, errors fold identically in both channels."""
+
+PAYLOAD_BYTE_BUDGET: Final[int] = 4 << 20
+"""The default compact UTF-8 JSON byte ceiling for ``structuredContent`` (4 MiB)."""
+
+MIN_PAYLOAD_BYTE_BUDGET: Final[int] = 8_192
+"""The smallest ``payload_bytes`` budget accepted: enough for the minimum envelope, summaries, and warning."""
 
 STRUCTURED_REVISIONS: Final = frozenset({"2025-06-18", "2025-11-25", "2026-07-28"})
 """The protocol revisions whose reply carries a structured answer."""
+
 TEXT_ONLY_REVISIONS: Final = frozenset({"2024-11-05", "2025-03-26"})
 """The protocol revisions whose reply carries text alone. Revisions are a set, never compared as dates."""
+
 _KNOWN_REVISIONS: Final = STRUCTURED_REVISIONS | TEXT_ONLY_REVISIONS
 """Every revision the adapter places; any other is refused."""
 
 _STATUS_LINE: Final = "[exit status: {}]"
 """The last line of the text of a ``Run`` that did not exit 0."""
+
 _ELIDED: Final = "vfs.elided"
-"""The key of the wire's warning on a cut line, which no other error carries."""
+"""The key of the wire's single projection warning, which no other error carries."""
+
+_LISTING_OPS: Final = frozenset({"ls", "tree", "glob"})
+_EXCESS_RESERVE: Final = 600
+
+
+def _check_int_range(name: str, value: object, lo: int, hi: int) -> None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        msg = f"{name} must be an int, not {type(value).__name__}"
+        raise TypeError(msg)
+    if value < lo or value > hi:
+        msg = f"{name} must be between {lo} and {hi}, not {value}"
+        raise ValueError(msg)
+
+
+@dataclass(frozen=True, slots=True)
+class WireBudgets:
+    """Host-configurable bounds for one MCP ``tools/call`` projection (may only lower declared ceilings)."""
+
+    text: int = RENDER_CHARACTER_BUDGET
+    payload_bytes: int = PAYLOAD_BYTE_BUDGET
+    max_errors: int = PAYLOAD_ERROR_BUDGET
+
+    def __post_init__(self) -> None:
+        _check_int_range("text", self.text, 1, RENDER_CHARACTER_BUDGET)
+        _check_int_range("payload_bytes", self.payload_bytes, MIN_PAYLOAD_BYTE_BUDGET, PAYLOAD_BYTE_BUDGET)
+        _check_int_range("max_errors", self.max_errors, 1, PAYLOAD_ERROR_BUDGET)
+
+
+DEFAULT_BUDGETS: Final[WireBudgets] = WireBudgets()
+"""Default wire budgets: 32,768 text characters, 4 MiB compact JSON, and 100 distinct error groups."""
+
 
 # ---------------------------------------------------------------------------
 # The reply
@@ -71,37 +139,712 @@ def to_call_tool_result(
     *,
     revision: str,
     projection: tuple[str, ...] | list[str] | None = None,
-    budget: int = RENDER_CHARACTER_BUDGET,
+    pageable: bool = False,
+    budgets: WireBudgets = DEFAULT_BUDGETS,
 ) -> mcp_types.CallToolResult:
-    """The reply to send for *answer* to a client that negotiated *revision*.
+    """Project *answer* to an MCP ``CallToolResult`` for a client that negotiated *revision*.
 
-    The text is never longer than the answer's unbudgeted text with its
-    status line, and it is at most *budget* whenever the marker, the facts
-    and the status line fit inside it. The newline before a status line is
-    always reserved, so a text that ends in one and would fit exactly is
-    still cut at that one budget. A *revision* that is neither
-    structured nor text-only raises ``ValueError`` naming it. *budget* may
-    lower the declared budget and not raise it: above it, or below 1, it
-    raises ``ValueError``, and a value that is not an ``int``, ``None``
-    included, raises ``TypeError``. A bad *projection* raises, as on any
-    answer.
+    *revision* must be in :data:`STRUCTURED_REVISIONS` or
+    :data:`TEXT_ONLY_REVISIONS`; any other raises ``ValueError``.
+    *pageable* must be a ``bool`` and *budgets* a :class:`WireBudgets`;
+    wrong types raise ``TypeError`` before rendering. A bad *projection*
+    raises on every answer type.
     """
     structured = _carries_structure(revision)
-    limit = _reply_budget(budget)
-    if not isinstance(answer, Run):
-        text = answer.to_str(projection=projection, budget=limit, max_errors=PAYLOAD_ERROR_BUDGET)
-        return _reply(text, None, failed=not answer.success)
+    if not isinstance(pageable, bool):
+        msg = f"pageable must be a bool, not {type(pageable).__name__}"
+        raise TypeError(msg)
+    if not isinstance(budgets, WireBudgets):
+        msg = f"budgets must be a WireBudgets, not {type(budgets).__name__}"
+        raise TypeError(msg)
     validate_projection(projection)
+    bounded = bound_wire_errors(answer.errors, budgets.max_errors)
+    if isinstance(answer, Run):
+        return _project_run(answer, bounded, structured=structured, budgets=budgets)
+    if isinstance(answer, Rows):
+        return _project_rows(
+            answer, bounded, projection=projection, pageable=pageable, structured=structured, budgets=budgets
+        )
+    if isinstance(answer, Graph):
+        return _project_graph(answer, bounded, structured=structured, budgets=budgets)
+    if isinstance(answer, Grants):
+        return _project_grants(answer, bounded, structured=structured, budgets=budgets)
+    return _project_outcome(answer, bounded, structured=structured, budgets=budgets)
+
+
+# ---------------------------------------------------------------------------
+# Per-answer projection
+# ---------------------------------------------------------------------------
+
+
+def _project_run(
+    answer: Run,
+    bounded: list[ResultError],
+    *,
+    structured: bool,
+    budgets: WireBudgets,
+) -> mcp_types.CallToolResult:
     status = "" if answer.exit_code == 0 else _STATUS_LINE.format(answer.exit_code)
-    room = max(1, limit - len(status) - 1) if status else limit
-    fitted = fit_run(answer, budget=room, max_errors=PAYLOAD_ERROR_BUDGET)
-    payload = _shown_payload(answer, fitted) if structured else None
+    room = max(1, budgets.text - len(status) - 1) if status else budgets.text
+    rendered_errors = render_errors(bounded)
+    if len(rendered_errors) <= room:
+        run_for_fit = answer if bounded == answer.errors else answer.model_copy(update={"errors": bounded})
+        fitted = fit_run(run_for_fit, budget=room, max_errors=None)
+    else:
+        clipped = _clip_errors_text(rendered_errors, room)
+        output = answer.stdout + answer.stderr
+        rows_rem = _count_printed_lines(output)
+        hint = LINE_HINT if answer.op == "cli" else None
+        fitted = FittedRun(clipped, "", "", len(output), rows_rem, hint)
+
+    if not structured:
+        return _reply(_with_status(fitted.text, status), None, failed=not answer.success)
+
+    shell = Run(
+        ops=answer.ops,
+        stdout=fitted.stdout,
+        stderr=fitted.stderr,
+        exit_code=answer.exit_code,
+        statuses=(),
+        fuel_used=answer.fuel_used,
+    )
+    payload = shell.to_payload()
+    payload["success"] = answer.success
+    warning_reserve = _warning_reserve(
+        {
+            "characters": len(answer.stdout) + len(answer.stderr) + 1,
+            "rows": _count_printed_lines(answer.stdout + answer.stderr) + 1,
+            "statuses": len(answer.statuses) + 1,
+            "extras": len(answer.model_extra or {}) + 1,
+        },
+        fitted.hint,
+    )
+    # If escaped stream JSON alone exceeds the byte budget (e.g. control chars under small payload_bytes), re-fit.
+    stream_limit = (
+        budgets.payload_bytes
+        - _compact_bytes(payload)
+        + _compact_bytes(fitted.stdout)
+        + _compact_bytes(fitted.stderr)
+        - warning_reserve
+        - _EXCESS_RESERVE
+        - 128
+    )
+    if _compact_bytes(fitted.stdout) + _compact_bytes(fitted.stderr) > max(4, stream_limit):
+        fitted = _refit_run_streams(answer, bounded, room=room, byte_limit=max(4, stream_limit), hint=fitted.hint)
+        payload["stdout"] = fitted.stdout
+        payload["stderr"] = fitted.stderr
+
+    available = budgets.payload_bytes - _compact_bytes(payload) - warning_reserve
+    available = _append_bounded_errors(payload, bounded, available)
+
+    elided: dict[str, Any] = {}
+    if fitted.characters_removed:
+        elided["characters"] = fitted.characters_removed
+        elided["rows"] = fitted.rows_remaining
+
+    elided_statuses = 0
+    for pipeline in answer.statuses:
+        item = list(pipeline)
+        cost = _compact_bytes(item) + (1 if payload["statuses"] else 0)
+        if cost <= available:
+            payload["statuses"].append(item)
+            available -= cost
+        else:
+            elided_statuses += 1
+    if elided_statuses:
+        elided["statuses"] = elided_statuses
+
+    _admit_extras(payload, answer.model_extra, available=available, elided=elided)
+    _append_elided_warning(payload, elided, detail=fitted.hint if fitted.characters_removed else None)
     return _reply(_with_status(fitted.text, status), payload, failed=not answer.success)
 
 
+_R = TypeVar("_R", bound=Row)
+
+
+def _project_rows(
+    answer: Rows[_R],
+    bounded: list[ResultError],
+    *,
+    projection: tuple[str, ...] | list[str] | None,
+    pageable: bool,
+    structured: bool,
+    budgets: WireBudgets,
+) -> mcp_types.CallToolResult:
+    is_write = answer.op == "write" and all(isinstance(row, Change) for row in answer.rows)
+    raw_errors = render_write_errors(bounded) if is_write else render_errors(bounded)
+    errors_text = _clip_errors_text(raw_errors, budgets.text)
+
+    if not structured:
+        fitted = fit_result(
+            answer,
+            projection=projection,
+            budget=budgets.text,
+            pageable=pageable,
+            errors_text=errors_text,
+        )
+        return _reply(fitted.text, None, failed=not answer.success)
+
+    payload: dict[str, Any] = {"success": answer.success, "ops": list(answer.ops), "errors": [], "rows": []}
+    is_listing = answer.op in _LISTING_OPS
+    longest_path = max((str(row.path) for row in answer.rows), key=len, default="")
+    next_reserve = 0
+    if is_listing and (answer.next_after is not None or pageable):
+        longest_key = max([answer.next_after or "", longest_path], key=len)
+        if longest_key:
+            next_reserve = 1 + _compact_bytes("next_after") + 1 + _compact_bytes(longest_key)
+    warning_reserve = _warning_reserve(
+        {
+            "rows": len(answer.rows) + 1,
+            "first": longest_path or "/x",
+            "extras": len(answer.model_extra or {}) + 3,
+        },
+        _verb_hint(answer.op),
+    )
+
+    available = budgets.payload_bytes - _compact_bytes(payload) - next_reserve - warning_reserve
+    available = _append_bounded_errors(payload, bounded, available)
+
+    serialized: dict[int, dict[str, Any]] = {}
+
+    def accept(block: Block) -> bool:
+        nonlocal available
+        new_indices = [idx for idx in block.indices if idx not in serialized]
+        if not new_indices:
+            return True
+        batch: list[tuple[int, dict[str, Any]]] = []
+        delta = 0
+        count = len(serialized)
+        for idx in new_indices:
+            row = answer.rows[idx]
+            clean = row.without_bytes() if isinstance(row, EntryRow) else row
+            raw = _model_to_dict(clean)
+            delta += _compact_bytes(raw) + (1 if count > 0 else 0)
+            count += 1
+            batch.append((idx, raw))
+        if delta > available:
+            return False
+        available -= delta
+        serialized.update(batch)
+        return True
+
+    fitted = fit_result(
+        answer,
+        projection=projection,
+        budget=budgets.text,
+        pageable=pageable,
+        errors_text=errors_text,
+        accept=accept,
+    )
+    payload["rows"] = [serialized[idx] for idx in fitted.kept_indices]
+
+    elided: dict[str, Any] = {}
+    if len(fitted.kept_indices) < len(answer.rows):
+        kept_set = set(fitted.kept_indices)
+        first_omitted = next(i for i in range(len(answer.rows)) if i not in kept_set)
+        elided["rows"] = len(answer.rows) - len(fitted.kept_indices)
+        elided["first"] = str(answer.rows[first_omitted].path)
+
+    actual_next = 0
+    if fitted.next_after is not None:
+        actual_next = 1 + _compact_bytes("next_after") + 1 + _compact_bytes(fitted.next_after)
+    available = budgets.payload_bytes - _compact_bytes(payload) - actual_next - warning_reserve
+
+    if isinstance(answer, Ranking):
+        for field_name in ("legs", "lexical_stats"):
+            val = getattr(answer, field_name)
+            if val is not None:
+                clean_val = _json_safe(_sanitize_bytes(val, include_bytes=False))
+                cost = 1 + _compact_bytes(field_name) + 1 + _compact_bytes(clean_val)
+                if cost <= available:
+                    payload[field_name] = clean_val
+                    available -= cost
+                else:
+                    elided["extras"] = elided.get("extras", 0) + 1
+
+    _admit_extras(payload, answer.model_extra, available=available, elided=elided)
+    if fitted.next_after is not None:
+        payload["next_after"] = fitted.next_after
+    _append_elided_warning(payload, elided, detail=fitted.hint if fitted.truncated else None)
+    return _reply(fitted.text, payload, failed=not answer.success)
+
+
+def _project_graph(
+    answer: Graph,
+    bounded: list[ResultError],
+    *,
+    structured: bool,
+    budgets: WireBudgets,
+) -> mcp_types.CallToolResult:
+    errors_text = _clip_errors_text(render_errors(bounded), budgets.text)
+    if not structured:
+        fitted = fit_graph(answer, budget=budgets.text, errors_text=errors_text)
+        return _reply(fitted.text, None, failed=not answer.success)
+
+    payload: dict[str, Any] = {
+        "success": answer.success,
+        "ops": list(answer.ops),
+        "errors": [],
+        "nodes": [],
+        "edges": [],
+    }
+    longest_path = max((str(node.path) for node in answer.nodes), key=len, default="")
+    warning_reserve = _warning_reserve(
+        {
+            "nodes": len(answer.nodes) + 1,
+            "edges": len(answer.edges) + 1,
+            "first": longest_path or "/x",
+            "extras": len(answer.model_extra or {}) + 1,
+        },
+        _verb_hint(answer.op),
+    )
+    available = budgets.payload_bytes - _compact_bytes(payload) - warning_reserve
+    available = _append_bounded_errors(payload, bounded, available)
+
+    ser_nodes: dict[int, dict[str, Any]] = {}
+    ser_edges: dict[int, dict[str, Any]] = {}
+
+    def accept(block: Block) -> bool:
+        nonlocal available
+        new_nodes = [idx for idx in block.indices if idx not in ser_nodes]
+        new_edges = [idx for idx in block.secondary_indices if idx not in ser_edges]
+        if not new_nodes and not new_edges:
+            return True
+        delta = 0
+        node_batch: list[tuple[int, dict[str, Any]]] = []
+        edge_batch: list[tuple[int, dict[str, Any]]] = []
+        ncount = len(ser_nodes)
+        for idx in new_nodes:
+            raw = _model_to_dict(answer.nodes[idx].without_bytes())
+            delta += _compact_bytes(raw) + (1 if ncount > 0 else 0)
+            ncount += 1
+            node_batch.append((idx, raw))
+        ecount = len(ser_edges)
+        for idx in new_edges:
+            raw = _model_to_dict(answer.edges[idx])
+            delta += _compact_bytes(raw) + (1 if ecount > 0 else 0)
+            ecount += 1
+            edge_batch.append((idx, raw))
+        if delta > available:
+            return False
+        available -= delta
+        ser_nodes.update(node_batch)
+        ser_edges.update(edge_batch)
+        return True
+
+    fitted = fit_graph(answer, budget=budgets.text, errors_text=errors_text, accept=accept)
+    payload["nodes"] = [ser_nodes[idx] for idx in fitted.kept_indices]
+    payload["edges"] = [ser_edges[idx] for idx in fitted.kept_secondary_indices]
+
+    elided: dict[str, Any] = {}
+    if len(fitted.kept_indices) < len(answer.nodes):
+        kept_nodes = set(fitted.kept_indices)
+        first_omitted = next(i for i in range(len(answer.nodes)) if i not in kept_nodes)
+        elided["nodes"] = len(answer.nodes) - len(fitted.kept_indices)
+        elided["first"] = str(answer.nodes[first_omitted].path)
+    if len(fitted.kept_secondary_indices) < len(answer.edges):
+        elided["edges"] = len(answer.edges) - len(fitted.kept_secondary_indices)
+
+    available = budgets.payload_bytes - _compact_bytes(payload) - warning_reserve
+    _admit_extras(payload, answer.model_extra, available=available, elided=elided)
+    _append_elided_warning(payload, elided, detail=fitted.hint if fitted.truncated else None)
+    return _reply(fitted.text, payload, failed=not answer.success)
+
+
+def _project_grants(
+    answer: Grants,
+    bounded: list[ResultError],
+    *,
+    structured: bool,
+    budgets: WireBudgets,
+) -> mcp_types.CallToolResult:
+    errors_text = _clip_errors_text(render_errors(bounded), budgets.text)
+    if not structured:
+        fitted = fit_grants(answer, budget=budgets.text, errors_text=errors_text)
+        return _reply(fitted.text, None, failed=not answer.success)
+
+    payload: dict[str, Any] = {"success": answer.success, "ops": list(answer.ops), "errors": []}
+    if answer.grants is not None:
+        payload["grants"] = []
+    if answer.members is not None:
+        payload["members"] = []
+    if answer.relabel is not None:
+        payload["relabel"] = _model_to_dict(answer.relabel)
+
+    warning_reserve = _warning_reserve(
+        {
+            "grants": len(answer.grants or ()) + 1,
+            "members": len(answer.members or ()) + 1,
+            "extras": len(answer.model_extra or {}) + 1,
+        },
+        None,
+    )
+    available = budgets.payload_bytes - _compact_bytes(payload) - warning_reserve
+    available = _append_bounded_errors(payload, bounded, available)
+
+    # Active collection rendered by _render_grants_table is grants when non-None, else members.
+    active_key = "grants" if answer.grants is not None else "members" if answer.members is not None else None
+    active_items: Sequence[BaseModel] = (
+        answer.grants if active_key == "grants" and answer.grants is not None else answer.members or ()
+    )
+    serialized: dict[int, dict[str, Any]] = {}
+
+    def accept(block: Block) -> bool:
+        nonlocal available
+        new_indices = [idx for idx in block.indices if idx not in serialized]
+        if not new_indices:
+            return True
+        delta = 0
+        batch: list[tuple[int, dict[str, Any]]] = []
+        count = len(serialized)
+        for idx in new_indices:
+            raw = _model_to_dict(active_items[idx])
+            delta += _compact_bytes(raw) + (1 if count > 0 else 0)
+            count += 1
+            batch.append((idx, raw))
+        if delta > available:
+            return False
+        available -= delta
+        serialized.update(batch)
+        return True
+
+    fitted = fit_grants(
+        answer, budget=budgets.text, errors_text=errors_text, accept=accept if active_key is not None else None
+    )
+    if active_key is not None:
+        payload[active_key] = [serialized[idx] for idx in fitted.kept_indices]
+
+    elided: dict[str, Any] = {}
+    if answer.grants is not None:
+        kept_g = len(payload["grants"])
+        if kept_g < len(answer.grants):
+            elided["grants"] = len(answer.grants) - kept_g
+    if answer.members is not None:
+        kept_m = len(payload["members"])
+        if kept_m < len(answer.members):
+            elided["members"] = len(answer.members) - kept_m
+
+    available = budgets.payload_bytes - _compact_bytes(payload) - warning_reserve
+    _admit_extras(payload, answer.model_extra, available=available, elided=elided)
+    _append_elided_warning(payload, elided, detail=None)
+    return _reply(fitted.text, payload, failed=not answer.success)
+
+
+def _project_outcome(
+    answer: Outcome,
+    bounded: list[ResultError],
+    *,
+    structured: bool,
+    budgets: WireBudgets,
+) -> mcp_types.CallToolResult:
+    errors_text = _clip_errors_text(render_errors(bounded), budgets.text)
+    if not structured:
+        return _reply(errors_text, None, failed=not answer.success)
+
+    payload: dict[str, Any] = {"success": answer.success, "ops": list(answer.ops), "errors": []}
+    if isinstance(answer, Maintenance):
+        if answer.rendering is not None:
+            payload["rendering"] = _model_to_dict(answer.rendering)
+        if answer.embedding is not None:
+            payload["embedding"] = _model_to_dict(answer.embedding)
+
+    warning_reserve = _warning_reserve({"extras": len(answer.model_extra or {}) + 1}, None)
+    available = budgets.payload_bytes - _compact_bytes(payload) - warning_reserve
+    available = _append_bounded_errors(payload, bounded, available)
+
+    elided: dict[str, Any] = {}
+    _admit_extras(payload, answer.model_extra, available=available, elided=elided)
+    _append_elided_warning(payload, elided, detail=None)
+    return _reply(errors_text, payload, failed=not answer.success)
+
+
 # ---------------------------------------------------------------------------
-# Internal helpers
+# Wire error fold, text clipping, and byte-budget helpers
 # ---------------------------------------------------------------------------
+
+
+def _clip_errors_text(rendered: str, allowance: int) -> str:
+    """Hard-cap *rendered* error text to *allowance* characters, preserving complete lines where possible."""
+    if not rendered or len(rendered) <= allowance:
+        return rendered
+    lines = rendered.split("\n")
+    best = 0
+    prefix_len = 0
+    for idx in range(len(lines) - 1):
+        prefix_len += len(lines[idx]) + (1 if idx > 0 else 0)
+        footer = _omitted_footer(lines[idx + 1 :])
+        if prefix_len + 1 + len(footer) <= allowance:
+            best = idx + 1
+        else:
+            break
+    if best > 0:
+        return "\n".join(lines[:best]) + "\n" + _omitted_footer(lines[best:])
+    if len(lines) > 1:
+        footer = _omitted_footer(lines[1:])
+        if len(footer) + 3 <= allowance:
+            return f"{lines[0][: allowance - len(footer) - 2]}…\n{footer}"
+        if len(footer) <= allowance:
+            return footer
+        return f"{footer[: allowance - 1]}…" if allowance > 1 else "…"
+    return f"{lines[0][: allowance - 1]}…" if allowance > 1 else "…"
+
+
+def _omitted_footer(omitted: Sequence[str]) -> str:
+    errors = warnings = infos = 0
+    for line in omitted:
+        stripped = line.lstrip()
+        if stripped.startswith("WARNING"):
+            warnings += 1
+        elif stripped.startswith("INFO"):
+            infos += 1
+        else:
+            errors += 1
+    parts: list[str] = []
+    if errors:
+        parts.append(f"{errors} {'error' if errors == 1 else 'errors'}")
+    if warnings:
+        parts.append(f"{warnings} {'warning' if warnings == 1 else 'warnings'}")
+    if infos:
+        parts.append(f"{infos} info")
+    return f"[errors truncated: {', '.join(parts)} omitted]"
+
+
+def _append_bounded_errors(payload: dict[str, Any], bounded: list[ResultError], available: int) -> int:
+    """Serialize *bounded* errors into ``payload['errors']`` within *available* bytes, returning remaining bytes."""
+    excess: dict[Severity, list[int]] = {
+        Severity.error: [0, 0],
+        Severity.warning: [0, 0],
+        Severity.info: [0, 0],
+    }
+    overflowed = False
+    for err in bounded:
+        if overflowed:
+            tier = severity_tier(err.severity)
+            excess[tier][0] += _error_weight(err)
+            excess[tier][1] += 1
+            continue
+        raw = _error_to_dict(err)
+        sep = 1 if payload["errors"] else 0
+        cost = _compact_bytes(raw) + sep
+        limit = available - _EXCESS_RESERVE
+        if cost <= limit:
+            payload["errors"].append(raw)
+            available -= cost
+            continue
+        # Step 1: strip oversized data while preserving vfs.rollup if present.
+        if "data" in raw:
+            rollup = raw["data"].get("vfs.rollup") if isinstance(raw["data"], dict) else None
+            trimmed = dict(raw)
+            if rollup is not None:
+                trimmed["data"] = {"vfs.rollup": rollup}
+            else:
+                trimmed.pop("data", None)
+            raw = trimmed
+            cost = _compact_bytes(raw) + sep
+            if cost <= limit:
+                payload["errors"].append(raw)
+                available -= cost
+                continue
+        # Step 2: clip oversized message with ellipsis.
+        clipped = _clip_error_dict(raw, limit - sep)
+        if clipped is not None:
+            cost = _compact_bytes(clipped) + sep
+            payload["errors"].append(clipped)
+            available -= cost
+            continue
+        # Step 3: fold this and remaining entries into severity excess summaries.
+        overflowed = True
+        tier = severity_tier(err.severity)
+        excess[tier][0] += _error_weight(err)
+        excess[tier][1] += 1
+
+    if overflowed:
+        for sev in (Severity.error, Severity.warning, Severity.info):
+            count, groups = excess[sev]
+            if count:
+                summary = _error_to_dict(excess_error_summary(sev, count, groups))
+                cost = _compact_bytes(summary) + (1 if payload["errors"] else 0)
+                if cost <= available:
+                    payload["errors"].append(summary)
+                    available -= cost
+    return available
+
+
+def _error_weight(err: ResultError) -> int:
+    rollup = (err.data or {}).get("vfs.rollup")
+    if isinstance(rollup, dict) and isinstance(rollup.get("count"), int):
+        return rollup["count"]
+    return 1
+
+
+def _clip_error_dict(raw: dict[str, Any], max_bytes: int) -> dict[str, Any] | None:
+    """Clip ``raw['message']`` with ``…`` to fit *max_bytes*, or ``None`` if even a tiny message cannot fit."""
+    msg = raw.get("message")
+    if not isinstance(msg, str) or not msg:
+        return None
+    skeleton = {**raw, "message": "…"}
+    base_bytes = _compact_bytes(skeleton)
+    if base_bytes + 16 > max_bytes:
+        return None
+    # Binary search on character length so JSON-escaped characters are accounted for accurately.
+    lo, hi = 1, len(msg)
+    best: dict[str, Any] | None = None
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        candidate = {**raw, "message": msg[:mid] + "…"}
+        if _compact_bytes(candidate) <= max_bytes:
+            best = candidate
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
+def _admit_extras(
+    payload: dict[str, Any],
+    extras: Mapping[str, Any] | None,
+    *,
+    available: int,
+    elided: dict[str, Any],
+) -> int:
+    if not extras:
+        return available
+    for key in sorted(extras):
+        sanitized = _sanitize_bytes(extras[key], include_bytes=False)
+        if key == "vfs.blocks":
+            sanitized = _strip_raw_media_blocks(sanitized)
+        clean = _json_safe(sanitized)
+        cost = 1 + _compact_bytes(key) + 1 + _compact_bytes(clean)
+        if cost <= available:
+            payload[key] = clean
+            available -= cost
+        else:
+            elided["extras"] = elided.get("extras", 0) + 1
+    return available
+
+
+def _strip_raw_media_blocks(value: Any) -> Any:
+    """Strip raw media-carrier fields from open extra ``"vfs.blocks"`` while keeping metadata intact."""
+    if not isinstance(value, Mapping):
+        return value
+    out: dict[Any, Any] = {}
+    for key, entry in value.items():
+        if not isinstance(entry, Mapping):
+            out[key] = entry
+            continue
+        block_type = entry.get("type")
+        if block_type in {"image", "audio"}:
+            out[key] = {k: v for k, v in entry.items() if k != "data"}
+        elif block_type == "resource" and isinstance(entry.get("resource"), Mapping):
+            resource = {k: v for k, v in entry["resource"].items() if k != "blob"}
+            out[key] = {**entry, "resource": resource}
+        else:
+            out[key] = dict(entry)
+    return out
+
+
+def _refit_run_streams(
+    answer: Run,
+    bounded: list[ResultError],
+    *,
+    room: int,
+    byte_limit: int,
+    hint: str | None,
+) -> FittedRun:
+    """Re-cut a ``Run``'s streams when compact JSON escaping causes them to exceed *byte_limit*."""
+    output = answer.stdout + answer.stderr
+    facts = _clip_errors_text(render_errors(bounded), room)
+    *ended, last = output.split("\n")
+    blocks = [Block(f"{line}\n", 1, ()) for line in ended]
+    if last:
+        blocks.append(Block(last, 1, ()))
+    body = Body(blocks, "")
+    tail = f"\n\n{facts}" if facts else ""
+    marker_width = (
+        2
+        + len(f"[output truncated: {len(output)} characters removed, {len(blocks)} rows remaining]")
+        + (2 + len(hint) if hint else 0)
+    )
+    text_allowance = max(0, room - marker_width - len(tail))
+    used_bytes = 0
+
+    def accept_line(block: Block) -> bool:
+        nonlocal used_bytes
+        cost = _compact_bytes(block.text) - 2
+        if used_bytes + cost > byte_limit:
+            return False
+        used_bytes += cost
+        return True
+
+    cut = cut_body(body, text_allowance, whole_blocks=True, accept=accept_line)
+    marker = _run_marker(cut.characters_removed, cut.rows_remaining, hint)
+    body_text = f"{cut.text}\n{marker}" if cut.open_line else f"{cut.text}{marker}"
+    text = f"{body_text}{tail}"
+    shown = len(cut.text)
+    return FittedRun(
+        text,
+        answer.stdout[:shown],
+        answer.stderr[: max(0, shown - len(answer.stdout))],
+        len(output) - shown,
+        cut.rows_remaining,
+        hint,
+    )
+
+
+def _run_marker(removed: int, remaining: int, hint: str | None) -> str:
+    chars = f"{removed} {'character' if removed == 1 else 'characters'} removed"
+    rows = f"{remaining} {'row' if remaining == 1 else 'rows'} remaining"
+    return f"[output truncated: {chars}, {rows}]" if hint is None else f"[output truncated: {chars}, {rows}; {hint}]"
+
+
+def _append_elided_warning(payload: dict[str, Any], elided: dict[str, Any], *, detail: str | None) -> None:
+    if not elided:
+        return
+    warning = classified(ErrorKind.truncated, severity=Severity.warning, detail=detail, data={_ELIDED: elided})
+    payload["errors"].append(_model_to_dict(warning))
+
+
+def _warning_reserve(worst_elided: dict[str, Any], hint: str | None) -> int:
+    warning = classified(ErrorKind.truncated, severity=Severity.warning, detail=hint, data={_ELIDED: worst_elided})
+    return 1 + _compact_bytes(_model_to_dict(warning))
+
+
+def _error_to_dict(err: ResultError) -> dict[str, Any]:
+    if err.data is not None:
+        sanitized = _sanitize_bytes(err.data, include_bytes=False)
+        if sanitized is not err.data:
+            err = err.model_copy(update={"data": sanitized})
+    return _model_to_dict(err)
+
+
+def _model_to_dict(model: BaseModel) -> dict[str, Any]:
+    return json.loads(model.model_dump_json(exclude_none=True))
+
+
+def _json_safe(value: Any) -> Any:
+    """Normalize non-finite floats and tuples so ``json.dumps(..., allow_nan=False)`` always succeeds."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    return value
+
+
+def _compact_bytes(obj: Any) -> int:
+    return len(json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+
+
+def _count_printed_lines(output: str) -> int:
+    if not output:
+        return 0
+    *ended, last = output.split("\n")
+    return len(ended) + (1 if last else 0)
+
+
+def _verb_hint(op: str | None) -> str | None:
+    return LINE_HINT if op == "cli" else _hint_of(op)
 
 
 def _carries_structure(revision: str) -> bool:
@@ -114,35 +857,12 @@ def _carries_structure(revision: str) -> bool:
     raise ValueError(msg)
 
 
-def _reply_budget(budget: object) -> int:
-    """*budget* when it is a positive ``int`` no larger than the declared budget; a reply is always budgeted."""
-    limit = checked_budget(budget)
-    if limit is None:
-        msg = "budget must be a positive int: a reply is always budgeted, so None is refused"
-        raise TypeError(msg)
-    if limit > RENDER_CHARACTER_BUDGET:
-        msg = f"budget must be at most {RENDER_CHARACTER_BUDGET}, not {limit}"
-        raise ValueError(msg)
-    return limit
-
-
 def _with_status(text: str, status: str) -> str:
     """*text*, then *status* on a line of its own when there is one."""
     if not status:
         return text
     newline = "" if not text or text.endswith("\n") else "\n"
     return f"{text}{newline}{status}"
-
-
-def _shown_payload(run: Run, fitted: FittedRun) -> dict[str, Any]:
-    """*run*'s payload with the streams its text showed, and the warning that counts the rest when it was cut."""
-    shown = run.model_copy(update={"stdout": fitted.stdout, "stderr": fitted.stderr})
-    payload = shown.to_payload(max_errors=PAYLOAD_ERROR_BUDGET)
-    if fitted.characters_removed:
-        elided = {_ELIDED: {"characters": fitted.characters_removed, "rows": fitted.rows_remaining}}
-        warning = classified(ErrorKind.truncated, severity=Severity.warning, detail=fitted.hint, data=elided)
-        payload["errors"].append(json.loads(warning.model_dump_json(exclude_none=True)))
-    return payload
 
 
 def _reply(text: str, payload: dict[str, Any] | None, *, failed: bool) -> mcp_types.CallToolResult:

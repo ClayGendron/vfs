@@ -119,7 +119,7 @@ assert delegated.provenance == "edge"
 assert authority_from_token({**verified, "sub": "system"}).kind == ErrorKind.invalid
 ```
 
-The verifier that produces the claims is optional and lives in `vfs.mcp`, behind the `vfs-py[mcp]` extra: `PyJWTVerifier(issuer=..., audience=..., public_key=...)` checks an RS256 signature with one configured RSA key and returns the claims or one `vfs.unauthenticated` refusal.
+The verifier that produces the claims is optional and lives in `vfs.mcp`, behind the `vfs-py[mcp]` extra: `PyJWTVerifier(issuer=..., audience=..., public_key=...)` (or `public_keys=[...]` / `public_keys={"kid": ...}`, with optional `leeway=`) checks an RS256 signature with up to 8 configured RSA keys and returns the claims or one `vfs.unauthenticated` refusal.
 
 ### Rules
 

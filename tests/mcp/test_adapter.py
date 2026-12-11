@@ -8,6 +8,7 @@ wire models, and the performance pin counts calls and lengths, never time.
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import sys
 import tomllib
@@ -23,12 +24,16 @@ from packaging.requirements import Requirement
 import vfs.mcp.adapter
 from vfs.base import AsyncVirtualFileSystem
 from vfs.mcp.adapter import (
+    DEFAULT_BUDGETS,
+    MIN_PAYLOAD_BYTE_BUDGET,
+    PAYLOAD_BYTE_BUDGET,
     PAYLOAD_ERROR_BUDGET,
     STRUCTURED_REVISIONS,
     TEXT_ONLY_REVISIONS,
+    WireBudgets,
     to_call_tool_result,
 )
-from vfs.models import EntryRow, Node
+from vfs.models import Change, EdgeChange, EdgeRow, EntryRow, GrepHit, GrepLine, Node, SearchHit
 from vfs.paths import Path
 from vfs.results import (
     ErrorKind,
@@ -36,7 +41,10 @@ from vfs.results import (
     Grants,
     Graph,
     Maintenance,
+    Membership,
     Outcome,
+    Ranking,
+    RelabelReport,
     ResultError,
     Rows,
     Run,
@@ -46,6 +54,7 @@ from vfs.results import (
 )
 from vfs.results.cut import RENDER_CHARACTER_BUDGET
 from vfs.results.execution import LINE_HINT
+from vfs.results.maintenance import EmbeddingReport, RenderingReport
 from vfs.results.render import render_errors
 
 if TYPE_CHECKING:
@@ -222,10 +231,12 @@ def test_the_text_bound_holds_at_every_budget() -> None:
     answer = _medium_line()
     output = answer.stdout + answer.stderr
     unbudgeted = len(_text(to_call_tool_result(answer, revision=MODERN)))
-    floor = len(_text(to_call_tool_result(answer, revision=MODERN, budget=1)))
+    floor = len(_text(to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(text=200))))
+    tiny = _text(to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(text=1)))
+    assert tiny.endswith("[exit status: 1]")
     over = []
     for budget in range(200, unbudgeted + 30):
-        reply = to_call_tool_result(answer, revision=MODERN, budget=budget)
+        reply = to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(text=budget))
         text = _text(reply)
         structured = _structured(reply)
         shown = structured["stdout"] + structured["stderr"]
@@ -290,7 +301,7 @@ def test_every_reply_passes_its_revisions_check() -> None:
             reply = to_call_tool_result(answer, revision=revision)
             wire = reply.model_dump(by_alias=True, mode="json", exclude_none=True)
             served = methods.serialize_server_result("tools/call", revision, wire)
-            expected = isinstance(answer, Run) and revision in STRUCTURED_REVISIONS
+            expected = revision in STRUCTURED_REVISIONS
             assert ("structuredContent" in served) == expected, (revision, type(answer).__name__)
 
 
@@ -304,7 +315,9 @@ def test_an_answer_of_rows_is_its_budgeted_text_and_its_verdict() -> None:
     reply = to_call_tool_result(answer, revision=MODERN)
     assert _text(reply) == answer.to_str(budget=32_768, max_errors=100)
     assert len(_text(reply)) <= RENDER_CHARACTER_BUDGET
-    assert reply.structured_content is None
+    structured = _structured(reply)
+    assert structured["success"] is True
+    assert len(structured["rows"]) < 10_000
     assert reply.is_error is False
     failed = _listing(10_000, [classified(ErrorKind.unavailable, Path("/big"))])
     assert to_call_tool_result(failed, revision=MODERN).is_error is True
@@ -338,7 +351,7 @@ def test_a_bad_projection_raises_on_every_answer() -> None:
 def test_a_line_whose_cut_would_be_longer_is_sent_whole_with_no_warning() -> None:
     """Breaks if the shown head is read off a cut that was not taken, where the text is the whole output."""
     answer = Run(ops=("cli",), stdout="a\nbb\n", exit_code=1)
-    reply = to_call_tool_result(answer, revision=MODERN, budget=1)
+    reply = to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(text=1))
     structured = _structured(reply)
     assert _text(reply) == "a\nbb\n[exit status: 1]"
     assert (structured["stdout"], structured["stderr"]) == ("a\nbb\n", "")
@@ -350,8 +363,8 @@ def test_the_newline_before_the_status_line_is_always_reserved() -> None:
     answer = Run(ops=("cli",), stdout="a\n" * 100, exit_code=1)
     whole = _text(to_call_tool_result(answer, revision=MODERN))
     assert len(whole) == 216
-    assert _text(to_call_tool_result(answer, revision=MODERN, budget=217)) == whole
-    exact = _text(to_call_tool_result(answer, revision=MODERN, budget=216))
+    assert _text(to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(text=217))) == whole
+    exact = _text(to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(text=216)))
     assert len(exact) == 213
     assert "[output truncated: " in exact
 
@@ -370,19 +383,19 @@ def test_ten_thousand_errors_of_one_kind_roll_alike_in_both_channels() -> None:
 def test_the_projection_changes_nothing_of_the_answer() -> None:
     for answer in (_long_line(), _listing(3)):
         before = answer.model_dump()
-        to_call_tool_result(answer, revision=MODERN, budget=500)
+        to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(text=500))
         assert answer.model_dump() == before
 
 
 def test_a_budget_is_a_positive_int_no_larger_than_the_declared_one() -> None:
     answer = Run(ops=("cli",), stdout=_numbered(200))
     for budget in (0, RENDER_CHARACTER_BUDGET + 1):
-        with pytest.raises(ValueError, match="budget"):
-            to_call_tool_result(answer, revision=MODERN, budget=budget)
+        with pytest.raises(ValueError, match="text"):
+            WireBudgets(text=budget)
     for wrong in (True, None):
-        with pytest.raises(TypeError, match="budget"):
-            to_call_tool_result(answer, revision=MODERN, budget=wrong)  # ty: ignore[invalid-argument-type]
-    assert len(_text(to_call_tool_result(answer, revision=MODERN, budget=500))) <= 500
+        with pytest.raises(TypeError, match="text"):
+            WireBudgets(text=wrong)  # ty: ignore[invalid-argument-type]
+    assert len(_text(to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(text=500)))) <= 500
 
 
 def test_the_structured_answer_serializes_only_the_shown_streams(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -423,3 +436,501 @@ def test_the_adapter_names_its_extra_when_mcp_types_is_missing(monkeypatch: pyte
     assert isinstance(raised.value.__cause__, ModuleNotFoundError)
     assert "vfs_mcp_adapter_without_extra" not in sys.modules
     assert sys.modules["vfs.mcp.adapter"] is vfs.mcp.adapter
+
+
+# ---------------------------------------------------------------------------
+# Landing 2: structured verb projection, byte budget, and wire error ceiling
+# ---------------------------------------------------------------------------
+
+
+def _compact_size(obj: Any) -> int:
+    return len(json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+
+
+def test_wire_budgets_validates_types_and_bounds() -> None:
+    assert WireBudgets(RENDER_CHARACTER_BUDGET, PAYLOAD_BYTE_BUDGET, PAYLOAD_ERROR_BUDGET) == DEFAULT_BUDGETS
+    for bad in (True, False, None, 1.5, "100"):
+        with pytest.raises(TypeError, match="text"):
+            WireBudgets(text=bad)  # ty: ignore[invalid-argument-type]
+        with pytest.raises(TypeError, match="payload_bytes"):
+            WireBudgets(payload_bytes=bad)  # ty: ignore[invalid-argument-type]
+        with pytest.raises(TypeError, match="max_errors"):
+            WireBudgets(max_errors=bad)  # ty: ignore[invalid-argument-type]
+    for bad_text in (0, -1, RENDER_CHARACTER_BUDGET + 1):
+        with pytest.raises(ValueError, match="text"):
+            WireBudgets(text=bad_text)
+    for bad_bytes in (MIN_PAYLOAD_BYTE_BUDGET - 1, PAYLOAD_BYTE_BUDGET + 1):
+        with pytest.raises(ValueError, match="payload_bytes"):
+            WireBudgets(payload_bytes=bad_bytes)
+    for bad_err in (0, PAYLOAD_ERROR_BUDGET + 1):
+        with pytest.raises(ValueError, match="max_errors"):
+            WireBudgets(max_errors=bad_err)
+    with pytest.raises(TypeError, match="budgets"):
+        to_call_tool_result(Outcome(), revision=MODERN, budgets=100)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError, match="pageable"):
+        to_call_tool_result(Outcome(), revision=MODERN, pageable="yes")  # ty: ignore[invalid-argument-type]
+
+
+def test_ten_thousand_row_listing_keeps_text_and_structured_rows_in_lockstep(monkeypatch: pytest.MonkeyPatch) -> None:
+    answer = _listing(10_000)
+    dump_calls = 0
+    real_dump = EntryRow.model_dump_json
+
+    def spy_dump(self: EntryRow, *args: Any, **kwargs: Any) -> str:
+        nonlocal dump_calls
+        dump_calls += 1
+        return real_dump(self, *args, **kwargs)
+
+    monkeypatch.setattr(EntryRow, "model_dump_json", spy_dump)
+
+    for pageable in (False, True):
+        dump_calls = 0
+        reply = to_call_tool_result(answer, revision=MODERN, pageable=pageable)
+        text = _text(reply)
+        structured = _structured(reply)
+        assert len(text) <= RENDER_CHARACTER_BUDGET
+        assert _compact_size(structured) <= PAYLOAD_BYTE_BUDGET
+        shown_lines = [line for line in text.split("\n") if line.startswith("/big/")]
+        structured_paths = [row["path"] for row in structured["rows"]]
+        assert structured_paths == shown_lines
+        assert dump_calls <= len(structured_paths) + 1
+        [warning] = _elided(structured)
+        assert warning["data"][_ELIDED] == {
+            "rows": 10_000 - len(structured_paths),
+            "first": f"/big/f{len(structured_paths):05d}.md",
+        }
+        if pageable:
+            assert structured["next_after"] == structured_paths[-1]
+            assert f"more: after={structured_paths[-1]}" in text
+        else:
+            assert "next_after" not in structured
+            assert "more: after=" not in text
+
+
+def test_every_answer_subclass_projects_structured_content_on_all_five_revisions() -> None:
+    answers: list[Outcome] = [
+        _listing(2),
+        Rows[Change](ops=("write",), rows=[Change(path=Path("/a.txt"), kind="file", status="created")]),
+        Rows[Change](
+            ops=("write",),
+            rows=[Change(path=Path("/a.txt"), kind="file"), Change(path=Path("/b.txt"), kind="file")],
+        ),
+        Rows[EdgeChange](
+            ops=("mkedge",),
+            rows=[
+                EdgeChange(
+                    path=Path("/a.txt"), source=Path("/a.txt"), target=Path("/b.txt"), type="ref", status="created"
+                )
+            ],
+        ),
+        Rows[GrepHit](
+            ops=("grep",),
+            rows=[GrepHit(path=Path("/a.txt"), lines=(GrepLine(number=1, start=1, end=1, content="hit"),))],
+        ),
+        Ranking(
+            ops=("search",),
+            rows=[SearchHit(path=Path("/a.md"), score=0.9)],
+            legs={"lexical": {"count": 1}},
+            lexical_stats={"n_docs": 1},
+        ),
+        Graph(
+            ops=("traverse",),
+            nodes=(Node(path=Path("/a.md"), kind="file", depth=0), Node(path=Path("/b.md"), kind="file", depth=1)),
+            edges=(EdgeRow(source=Path("/a.md"), target=Path("/b.md"), type="ref"),),
+        ),
+        Grants(
+            ops=("set_posture",),
+            grants=(Grant(principal_id="*", path_prefix="/", level="read"),),
+            relabel=RelabelReport(rows=3, statements=1, transactions=1),
+        ),
+        Grants(ops=("add_member",), members=(Membership(group_id="group:a", principal_id="alice"),)),
+        Maintenance(ops=("rebuild",)),
+        Run(ops=("cli",), stdout="ok\n", exit_code=0, statuses=((0,),)),
+        Outcome(errors=[_cat_warning()]),
+    ]
+    for revision in sorted(STRUCTURED_REVISIONS | TEXT_ONLY_REVISIONS):
+        for answer in answers:
+            reply = to_call_tool_result(answer, revision=revision)
+            wire = reply.model_dump(by_alias=True, mode="json", exclude_none=True)
+            served = methods.serialize_server_result("tools/call", revision, wire)
+            assert ("structuredContent" in served) == (revision in STRUCTURED_REVISIONS)
+
+
+def test_only_whole_displayed_items_cross_the_wire() -> None:
+    # 1. Multiline read cut at boundary: second file omitted completely from both channels.
+    r_ans = Rows[EntryRow](
+        ops=("read",),
+        rows=[
+            EntryRow(path=Path("/a.txt"), kind="file", content="one\ntwo"),
+            EntryRow(
+                path=Path("/b.txt"),
+                kind="file",
+                content="\n".join(f"line{i} {'x' * 25}" for i in range(1, 8)),
+            ),
+        ],
+    )
+    r_reply = to_call_tool_result(r_ans, revision=MODERN, budgets=WireBudgets(text=140))
+    assert "line1" not in _text(r_reply)
+    assert [r["path"] for r in _structured(r_reply)["rows"]] == ["/a.txt"]
+    assert _elided(_structured(r_reply))[0]["data"][_ELIDED] == {"rows": 1, "first": "/b.txt"}
+
+    # 2. Duplicate paths at different versions keep both rows.
+    dup = Rows[EntryRow](
+        ops=("ls",),
+        rows=[
+            EntryRow(path=Path("/x.txt"), kind="file", version=1),
+            EntryRow(path=Path("/x.txt"), kind="file", version=2),
+        ],
+    )
+    dup_s = _structured(to_call_tool_result(dup, revision=MODERN))
+    assert [r["version"] for r in dup_s["rows"]] == [1, 2]
+    assert _elided(dup_s) == []
+
+    # 3. Tree with ancestors and non-path drawing order keeps input order + safe next_after.
+    t_ans = Rows[EntryRow](
+        ops=("tree",),
+        rows=[
+            EntryRow(path=Path("/t/a-c.md"), kind="file"),
+            EntryRow(path=Path("/t/a"), kind="directory"),
+            EntryRow(path=Path("/t/a/b.md"), kind="file"),
+        ],
+    )
+    t_reply = to_call_tool_result(t_ans, revision=MODERN, pageable=True, budgets=WireBudgets(text=125))
+    t_s = _structured(t_reply)
+    if len(t_s["rows"]) == 2:
+        assert [r["path"] for r in t_s["rows"]] == ["/t/a", "/t/a/b.md"]
+        assert t_s["next_after"] == "/t/a"
+
+    # 4. Grep with unrendered hit omits it with vfs.elided.
+    g_ans = Rows[GrepHit](
+        ops=("grep",),
+        rows=[
+            GrepHit(path=Path("/empty.txt"), lines=()),
+            GrepHit(path=Path("/hit.txt"), lines=(GrepLine(number=1, start=1, end=1, content="ok"),)),
+        ],
+    )
+    g_s = _structured(to_call_tool_result(g_ans, revision=MODERN, projection=("content",)))
+    assert [r["path"] for r in g_s["rows"]] == ["/hit.txt"]
+    assert _elided(g_s)[0]["data"][_ELIDED] == {"rows": 1, "first": "/empty.txt"}
+
+    # 5. Graph child line finishes node+edge; orphan edge omitted with vfs.elided["edges"].
+    graph = Graph(
+        ops=("traverse",),
+        nodes=(Node(path=Path("/a.md"), kind="file", depth=0), Node(path=Path("/b.md"), kind="file", depth=1)),
+        edges=(
+            EdgeRow(source=Path("/a.md"), target=Path("/b.md"), type="ref"),
+            EdgeRow(source=Path("/ghost.md"), target=Path("/a.md"), type="ghost"),
+        ),
+    )
+    gr_s = _structured(to_call_tool_result(graph, revision=MODERN))
+    assert len(gr_s["nodes"]) == 2 and len(gr_s["edges"]) == 1
+    assert _elided(gr_s)[0]["data"][_ELIDED] == {"edges": 1}
+
+    # 6. Cut Grants table keeps relabel and reports vfs.elided["grants"].
+    many_grants = Grants(
+        ops=("set_posture",),
+        grants=tuple(Grant(principal_id=f"u{i:03d}", path_prefix=f"/p/{i:03d}", level="read") for i in range(40)),
+        relabel=RelabelReport(rows=10, statements=2, transactions=1),
+    )
+    gt_s = _structured(to_call_tool_result(many_grants, revision=MODERN, budgets=WireBudgets(text=300)))
+    assert gt_s["relabel"] == {"rows": 10, "statements": 2, "transactions": 1}
+    assert len(gt_s["grants"]) < 40
+    assert _elided(gt_s)[0]["data"][_ELIDED]["grants"] == 40 - len(gt_s["grants"])
+
+    # 7. Batch write and batch delete summaries report vfs.elided["rows"] and "first".
+    bw = Rows[Change](
+        ops=("write",),
+        rows=[Change(path=Path("/a.txt"), kind="file"), Change(path=Path("/b.txt"), kind="file")],
+    )
+    bw_s = _structured(to_call_tool_result(bw, revision=MODERN))
+    assert bw_s["rows"] == []
+    assert _elided(bw_s)[0]["data"][_ELIDED] == {"rows": 2, "first": "/a.txt"}
+
+    bd = Rows[Change](
+        ops=("delete",),
+        rows=[Change(path=Path("/x.txt"), kind="file"), Change(path=Path("/y.txt"), kind="file")],
+    )
+    bd_s = _structured(to_call_tool_result(bd, revision=MODERN))
+    assert bd_s["rows"] == []
+    assert _elided(bd_s)[0]["data"][_ELIDED] == {"rows": 2, "first": "/x.txt"}
+
+
+def test_payload_byte_budget_bounds_large_unprojected_rows_escaped_json_and_extras() -> None:
+    # 1. Four ls rows with 1.5 MiB content each (43 text chars, 6 MiB JSON) -> byte budget cuts to 2 rows.
+    big_rows = [EntryRow(path=Path(f"/f{i}.txt"), kind="file", content="x" * 1_500_000) for i in range(4)]
+    big_ans = Rows[EntryRow](ops=("ls",), rows=big_rows)
+    big_reply = to_call_tool_result(big_ans, revision=MODERN)
+    big_s = _structured(big_reply)
+    assert _compact_size(big_s) <= PAYLOAD_BYTE_BUDGET
+    assert len(big_s["rows"]) == 2
+    assert [line for line in _text(big_reply).split("\n") if line.startswith("/f")] == ["/f0.txt", "/f1.txt"]
+    assert _elided(big_s)[0]["data"][_ELIDED] == {"rows": 2, "first": "/f2.txt"}
+
+    # 2. Escape-heavy \x01 content (6x JSON expansion) bounded under tight payload_bytes.
+    esc_rows = [EntryRow(path=Path(f"/e{i}.txt"), kind="file", content="\x01" * 1_000) for i in range(4)]
+    esc_reply = to_call_tool_result(
+        Rows[EntryRow](ops=("ls",), rows=esc_rows),
+        revision=MODERN,
+        budgets=WireBudgets(payload_bytes=MIN_PAYLOAD_BYTE_BUDGET),
+    )
+    assert _compact_size(_structured(esc_reply)) <= MIN_PAYLOAD_BYTE_BUDGET
+    assert len(_structured(esc_reply)["rows"]) < 4
+
+    # 3. Oversized open extras dropped in sorted-key order with vfs.elided["extras"].
+    ex_ans = Outcome(ops=("holds",), a_small="ok", b_huge="x" * 20_000, c_small="ok2")
+    ex_s = _structured(
+        to_call_tool_result(ex_ans, revision=MODERN, budgets=WireBudgets(payload_bytes=MIN_PAYLOAD_BYTE_BUDGET))
+    )
+    assert _compact_size(ex_s) <= MIN_PAYLOAD_BYTE_BUDGET
+    assert ex_s["a_small"] == "ok" and ex_s["c_small"] == "ok2" and "b_huge" not in ex_s
+    assert _elided(ex_s)[0]["data"][_ELIDED] == {"extras": 1}
+
+    # 4. Run with oversized statuses counted in vfs.elided["statuses"].
+    many_statuses = tuple((0,) * 200 for _ in range(100))
+    run_s = _structured(
+        to_call_tool_result(
+            Run(ops=("cli",), stdout="hi\n", statuses=many_statuses),
+            revision=MODERN,
+            budgets=WireBudgets(payload_bytes=MIN_PAYLOAD_BYTE_BUDGET),
+        )
+    )
+    assert _compact_size(run_s) <= MIN_PAYLOAD_BYTE_BUDGET
+    assert _elided(run_s)[0]["data"][_ELIDED]["statuses"] == 100 - len(run_s["statuses"])
+
+    # 5. Ranking with oversized lexical_stats elides it into vfs.elided["extras"].
+    ranked = Ranking(
+        ops=("search",),
+        rows=[SearchHit(path=Path("/a.md"), score=0.9)],
+        legs={"lexical": {"hits": 1}},
+        lexical_stats={"terms": {f"t{i}": i for i in range(2_000)}},
+    )
+    rk_s = _structured(
+        to_call_tool_result(ranked, revision=MODERN, budgets=WireBudgets(payload_bytes=MIN_PAYLOAD_BYTE_BUDGET))
+    )
+    assert _compact_size(rk_s) <= MIN_PAYLOAD_BYTE_BUDGET
+    assert "legs" in rk_s and "lexical_stats" not in rk_s
+    assert _elided(rk_s)[0]["data"][_ELIDED] == {"extras": 1}
+
+
+def test_structured_answer_is_byte_free_including_errors_extras_and_raw_blocks() -> None:
+    row = EntryRow(path=Path("/img.png"), kind="file", source="bytes", data=b"\xfb\xff", size_bytes=2)
+    err = ResultError(kind=ErrorKind.internal, message="bad", severity=Severity.warning, data={"raw": b"\xff\xfe"})
+    answer = Rows[EntryRow](
+        ops=("ls",),
+        rows=[row],
+        errors=[err],
+        extra_buf=bytearray(b"\x80"),
+        **{
+            "vfs.blocks": {
+                "1": {"type": "image", "mimeType": "image/png", "data": "AAAA"},
+                "2": {"type": "audio", "mimeType": "audio/wav", "data": "BBBB"},
+                "3": {"type": "resource", "resource": {"uri": "vfs:///a", "mimeType": "text/plain", "blob": "CCCC"}},
+                "4": {"type": "text", "text": "keep"},
+            }
+        },
+    )
+    structured = _structured(to_call_tool_result(answer, revision=MODERN))
+    assert "data" not in structured["rows"][0]
+    assert "data" not in structured["rows"][0].get("populated", [])
+    assert structured["errors"][0]["data"] == {"raw": "[bytes 2B]"}
+    assert structured["extra_buf"] == "[bytes 1B]"
+    blocks = structured["vfs.blocks"]
+    assert blocks["1"] == {"type": "image", "mimeType": "image/png"}
+    assert blocks["2"] == {"type": "audio", "mimeType": "audio/wav"}
+    assert blocks["3"] == {"type": "resource", "resource": {"uri": "vfs:///a", "mimeType": "text/plain"}}
+    assert blocks["4"] == {"type": "text", "text": "keep"}
+
+
+def test_wire_error_fold_and_text_ceiling_conserve_counts_and_verdict() -> None:
+    # 1. 10,000 identical warnings with 10,000 distinct mount sources -> 2 entries, no sources list.
+    same_kind = [
+        classified(ErrorKind.not_found, source=Path(f"/m{i:05d}"), severity=Severity.warning) for i in range(10_000)
+    ]
+    ans1 = _listing(2, same_kind)
+    r1 = to_call_tool_result(ans1, revision=MODERN)
+    s1 = _structured(r1)
+    assert len(s1["errors"]) == 2
+    assert s1["errors"][1]["data"] == {"vfs.rollup": {"count": 9_999}}
+    assert _text(r1) == ans1.to_str(budget=32_768, max_errors=100)
+
+    # 2. 150 errors of 50 kinds -> text matches to_str(max_errors=100).
+    fifty = [ResultError(kind=f"vfs.custom_{i % 50}", message=f"m{i}", severity=Severity.warning) for i in range(150)]
+    ans2 = _listing(2, fifty)
+    assert _text(to_call_tool_result(ans2, revision=MODERN)) == ans2.to_str(budget=32_768, max_errors=100)
+
+    # 3. 10,000 distinct peer error kinds -> at most 103 entries, all 10,000 counted, text <= budget.
+    ten_k = [
+        ResultError(
+            kind=f"vfs.k{i:05d}",
+            message=f"err {i}",
+            severity=Severity.error if i % 3 == 0 else Severity.warning if i % 3 == 1 else Severity.info,
+        )
+        for i in range(10_000)
+    ]
+    r3 = to_call_tool_result(Outcome(errors=ten_k), revision=MODERN)
+    s3 = _structured(r3)
+    assert len(s3["errors"]) <= 103
+    assert len(_text(r3)) <= RENDER_CHARACTER_BUDGET
+    assert r3.is_error is True and s3["success"] is False
+    counted = sum(
+        e["data"]["vfs.rollup"]["count"] if isinstance(e.get("data"), dict) and "vfs.rollup" in e["data"] else 1
+        for e in s3["errors"]
+    )
+    assert counted == 10_000
+
+    # 4. 40,000-char fatal message clipped to budgets.text with ellipsis; tight text=500 clips with footer.
+    huge_err = ResultError(kind=ErrorKind.internal, message="Z" * 40_000, severity=Severity.error)
+    r4 = to_call_tool_result(Outcome(errors=[huge_err]), revision=MODERN)
+    assert len(_text(r4)) == RENDER_CHARACTER_BUDGET and _text(r4).endswith("…")
+    assert r4.is_error is True and _structured(r4)["success"] is False
+
+    many_distinct = [
+        ResultError(kind=f"vfs.d{i}", message=f"detail message number {i}", severity=Severity.error) for i in range(20)
+    ]
+    r5 = to_call_tool_result(Outcome(errors=many_distinct), revision=MODERN, budgets=WireBudgets(text=500))
+    t5 = _text(r5)
+    assert len(t5) <= 500
+    assert "[errors truncated:" in t5 and "omitted]" in t5
+    assert len(_structured(r5)["errors"]) == 20
+    assert r5.is_error == (not _structured(r5)["success"])
+
+
+def test_error_byte_degradation_and_text_clipping_cover_all_tiers() -> None:
+    tight = WireBudgets(payload_bytes=MIN_PAYLOAD_BYTE_BUDGET)
+
+    # Step 1: oversized data stripped (both preserving vfs.rollup and dropping plain data).
+    with_rollup = ResultError(
+        kind="vfs.e1",
+        message="short",
+        severity=Severity.warning,
+        data={"vfs.rollup": {"count": 5}, "blob": "x" * 9_000},
+    )
+    without_rollup = ResultError(
+        kind="vfs.e2",
+        message="short",
+        severity=Severity.info,
+        data={"blob": "y" * 9_000},
+    )
+    s_strip = _structured(
+        to_call_tool_result(Outcome(errors=[with_rollup, without_rollup]), revision=MODERN, budgets=tight)
+    )
+    assert s_strip["errors"][0]["data"] == {"vfs.rollup": {"count": 5}}
+    assert "data" not in s_strip["errors"][1]
+    assert len(json.dumps(s_strip, ensure_ascii=False, separators=(",", ":")).encode()) <= MIN_PAYLOAD_BYTE_BUDGET
+
+    # Step 2: oversized message clipped with ellipsis.
+    huge_msg = ResultError(kind="vfs.e3", message="M" * 9_500, severity=Severity.error)
+    s_clip = _structured(to_call_tool_result(Outcome(errors=[huge_msg]), revision=MODERN, budgets=tight))
+    assert s_clip["errors"][0]["message"].endswith("…")
+    assert len(json.dumps(s_clip, ensure_ascii=False, separators=(",", ":")).encode()) <= MIN_PAYLOAD_BYTE_BUDGET
+
+    # Step 3: byte overflow after filling the budget folds remaining errors (incl. rollup weights) into summaries.
+    many_big = [
+        ResultError(
+            kind=f"vfs.k{i}",
+            message="B" * 1_100,
+            severity=Severity.error if i % 3 == 0 else Severity.warning if i % 3 == 1 else Severity.info,
+            data={"vfs.rollup": {"count": 4}} if i == 10 else None,
+        )
+        for i in range(15)
+    ]
+    s_fold = _structured(to_call_tool_result(Outcome(errors=many_big), revision=MODERN, budgets=tight))
+    assert any(
+        e["kind"] == ErrorKind.truncated and "groups" in (e.get("data") or {}).get("vfs.rollup", {})
+        for e in s_fold["errors"]
+    )
+    assert len(json.dumps(s_fold, ensure_ascii=False, separators=(",", ":")).encode()) <= MIN_PAYLOAD_BYTE_BUDGET
+
+    # Empty message on an error that cannot fit skips clipping and folds cleanly.
+    filler = [ResultError(kind=f"vfs.f{i}", message="F" * 1_200, severity=Severity.warning) for i in range(6)]
+    long_path = Path("/" + "/".join(["p" * 100] * 8))
+    empty_msg = ResultError(kind="vfs.empty", message="", severity=Severity.info, path=long_path)
+    s_empty = _structured(to_call_tool_result(Outcome(errors=[*filler, empty_msg]), revision=MODERN, budgets=tight))
+    assert len(json.dumps(s_empty, ensure_ascii=False, separators=(",", ":")).encode()) <= MIN_PAYLOAD_BYTE_BUDGET
+
+    # Multi-line error text clipping exercises warning/info footer and tight allowance branches.
+    mixed = [
+        ResultError(kind="vfs.a", message="A" * 120, severity=Severity.error),
+        ResultError(kind="vfs.b", message="B" * 40, severity=Severity.warning),
+        ResultError(kind="vfs.c", message="C" * 40, severity=Severity.info),
+    ]
+    ans_mixed = Outcome(errors=mixed)
+    # Fits clipped line 0 + footer.
+    t_line0 = _text(to_call_tool_result(ans_mixed, revision=MODERN, budgets=WireBudgets(text=70)))
+    assert len(t_line0) <= 70 and "warning" in t_line0 and "info" in t_line0
+    # Fits footer alone, not line 0 + footer.
+    t_footer = _text(to_call_tool_result(ans_mixed, revision=MODERN, budgets=WireBudgets(text=47)))
+    assert len(t_footer) <= 47 and t_footer.startswith("[errors truncated:")
+    # Smaller than footer: clips footer with ellipsis; text=1 yields "…".
+    t_tiny = _text(to_call_tool_result(ans_mixed, revision=MODERN, budgets=WireBudgets(text=10)))
+    assert len(t_tiny) == 10 and t_tiny.endswith("…")
+    t_one = _text(to_call_tool_result(ans_mixed, revision=MODERN, budgets=WireBudgets(text=1)))
+    assert t_one == "…"
+
+
+def test_graph_grants_maintenance_run_refit_and_extras_edge_cases() -> None:
+    tight = WireBudgets(payload_bytes=MIN_PAYLOAD_BYTE_BUDGET)
+
+    # Escape-heavy Run (\x00 -> \u0000 = 6 JSON bytes per char) triggers _refit_run_streams.
+    esc_lines = "\n".join("\x00" * 40 for _ in range(100)) + "\n"
+    esc_run = Run(ops=("cli",), stdout=esc_lines, stderr="err", exit_code=0)
+    esc_reply = to_call_tool_result(esc_run, revision=MODERN, budgets=tight)
+    esc_s = _structured(esc_reply)
+    assert len(json.dumps(esc_s, ensure_ascii=False, separators=(",", ":")).encode()) <= MIN_PAYLOAD_BYTE_BUDGET
+    assert _elided(esc_s)[0]["data"][_ELIDED]["characters"] > 0
+    assert esc_run.stdout.startswith(esc_s["stdout"])
+
+    # Graph byte-budget cut elides nodes and edges with exact first omitted node path.
+    nodes = tuple(
+        Node(
+            path=Path(f"/g/{'n' * 180}/node_{i:02d}.md"),
+            kind="file",
+            depth=0 if i == 0 else 1,
+            content="v" * 800,
+        )
+        for i in range(15)
+    )
+    edges = tuple(EdgeRow(source=nodes[0].path, target=nodes[i].path, type="ref") for i in range(1, 15))
+    gr_s = _structured(
+        to_call_tool_result(Graph(ops=("traverse",), nodes=nodes, edges=edges), revision=MODERN, budgets=tight)
+    )
+    assert len(gr_s["nodes"]) < 15
+    assert _elided(gr_s)[0]["data"][_ELIDED]["nodes"] == 15 - len(gr_s["nodes"])
+    assert _elided(gr_s)[0]["data"][_ELIDED]["edges"] == 14 - len(gr_s["edges"])
+
+    # Grants byte-budget cut on grants and on members.
+    grants = tuple(Grant(principal_id=f"u{i:03d}", path_prefix=f"/{'p' * 300}/{i}", level="read") for i in range(40))
+    gs = _structured(to_call_tool_result(Grants(ops=("grants",), grants=grants), revision=MODERN, budgets=tight))
+    assert len(gs["grants"]) < 40 and _elided(gs)[0]["data"][_ELIDED]["grants"] == 40 - len(gs["grants"])
+
+    members = tuple(Membership(group_id=f"group:{'g' * 300}", principal_id=f"u{i:03d}") for i in range(40))
+    ms = _structured(to_call_tool_result(Grants(ops=("members",), members=members), revision=MODERN, budgets=tight))
+    assert len(ms["members"]) < 40 and _elided(ms)[0]["data"][_ELIDED]["members"] == 40 - len(ms["members"])
+
+    # Maintenance carries rendering and embedding dicts when populated.
+    maint = Maintenance(
+        ops=("rebuild",),
+        rendering=RenderingReport(rendered=2, failed=0, cached=1),
+        embedding=EmbeddingReport(model="test-embed", embedded=3, cached=0),
+    )
+    maint_s = _structured(to_call_tool_result(maint, revision=MODERN))
+    assert maint_s["rendering"]["rendered"] == 2 and maint_s["embedding"]["embedded"] == 3
+
+    # Non-finite floats, tuples, non-mapping vfs.blocks, and non-mapping block entries are safely serialized.
+    odd_extra = Outcome.model_validate(
+        {
+            "ops": ["noop"],
+            "errors": [],
+            "x_floats": [1.5, float("nan"), float("inf")],
+            "vfs.blocks": "not-a-mapping",
+        }
+    )
+    odd_s = _structured(to_call_tool_result(odd_extra, revision=MODERN))
+    assert odd_s["x_floats"] == [1.5, None, None]
+    assert odd_s["vfs.blocks"] == "not-a-mapping"
+
+    mixed_blocks = Outcome.model_validate(
+        {"ops": ["noop"], "errors": [], "vfs.blocks": {"raw": "plain", "txt": {"type": "text", "text": "hi"}}}
+    )
+    mb_s = _structured(to_call_tool_result(mixed_blocks, revision=MODERN))
+    assert mb_s["vfs.blocks"] == {"raw": "plain", "txt": {"type": "text", "text": "hi"}}

@@ -41,6 +41,7 @@ travels; text is rendered once, at the final human/agent boundary, via
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Final, Generic, Self, TypeVar, cast, get_args, overload
@@ -342,8 +343,17 @@ class Outcome(BaseModel):
         ``data["vfs.rollup"] = {count, sources}``. Severity is preserved
         per group, so the derived verdict is invariant under rollup.
         In-process, nothing is ever dropped.
+
+        Any ``bytes``, ``bytearray``, or ``memoryview`` outside ``EntryRow.data``
+        (in an error's ``data``, an open extra, or a ``Ranking``'s ``legs`` or
+        ``lexical_stats``) crosses as ``"[bytes <n>B]"`` by default and as
+        URL-safe base64 under ``include_bytes=True``, and never raises.
         """
-        target = (self if include_bytes else self._without_bytes())._errors_rolled_beyond(max_errors)
+        target = (
+            (self if include_bytes else self._without_bytes())
+            ._errors_rolled_beyond(max_errors)
+            ._sanitized_for_payload(include_bytes=include_bytes)
+        )
         payload = json.loads(target.model_dump_json(exclude_none=exclude_none))
         payload.pop("success", None)
         return {"success": self.success} | payload
@@ -396,7 +406,12 @@ class Outcome(BaseModel):
             return cls._hopeless(payload, str(exc))
 
     def to_json(self, *, include_bytes: bool = False, exclude_none: bool = True) -> str:
-        """JSON string — ``to_payload`` serialized, with no bytes unless *include_bytes*."""
+        """JSON string — ``to_payload`` serialized, never raising on stray byte buffers.
+
+        Any ``bytes``, ``bytearray``, or ``memoryview`` outside ``EntryRow.data``
+        crosses as ``"[bytes <n>B]"`` by default and as URL-safe base64 under
+        *include_bytes*.
+        """
         return json.dumps(self.to_payload(include_bytes=include_bytes, exclude_none=exclude_none))
 
     def to_str(
@@ -432,6 +447,29 @@ class Outcome(BaseModel):
     def _without_bytes(self) -> Self:
         """A copy that carries no bytes; the bare envelope carries none."""
         return self
+
+    def _sanitized_for_payload(self, *, include_bytes: bool) -> Self:
+        """A copy with byte buffers in error ``data`` and open extras sanitized; ``self`` when none exist."""
+        updates: dict[str, Any] = {}
+        if self.errors:
+            changed = False
+            new_errors: list[ResultError] = []
+            for err in self.errors:
+                if err.data is not None:
+                    sanitized = _sanitize_bytes(err.data, include_bytes=include_bytes)
+                    if sanitized is not err.data:
+                        changed = True
+                        new_errors.append(err.model_copy(update={"data": sanitized}))
+                        continue
+                new_errors.append(err)
+            if changed:
+                updates["errors"] = new_errors
+        if self.model_extra:
+            for key, value in self.model_extra.items():
+                sanitized = _sanitize_bytes(value, include_bytes=include_bytes)
+                if sanitized is not value:
+                    updates[key] = sanitized
+        return self.model_copy(update=updates) if updates else self
 
     def _errors_rolled_beyond(self, max_errors: int | None) -> Self:
         """``self`` when *max_errors* is ``None`` or not exceeded; else a shallow copy whose errors are rolled up."""
@@ -937,3 +975,103 @@ def _quarantine(item: Any, exc: Exception, severity: Severity, what: str) -> Res
 def _clip(text: str) -> str:
     """Bound a string for a quarantine record."""
     return text if len(text) <= _QUARANTINE_CLIP else text[:_QUARANTINE_CLIP] + "…"
+
+
+def _sanitize_bytes(value: Any, *, include_bytes: bool) -> Any:
+    """Replace ``bytes``/``bytearray``/``memoryview`` recursively, copying containers only on change."""
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        if include_bytes:
+            return base64.urlsafe_b64encode(bytes(value)).decode("ascii")
+        return f"[bytes {len(value)}B]"
+    if isinstance(value, dict):
+        changed = False
+        out: dict[Any, Any] = {}
+        for key, item in value.items():
+            sanitized = _sanitize_bytes(item, include_bytes=include_bytes)
+            if sanitized is not item:
+                changed = True
+            out[key] = sanitized
+        return out if changed else value
+    if isinstance(value, list):
+        changed = False
+        out_list: list[Any] = []
+        for item in value:
+            sanitized = _sanitize_bytes(item, include_bytes=include_bytes)
+            if sanitized is not item:
+                changed = True
+            out_list.append(sanitized)
+        return out_list if changed else value
+    if isinstance(value, tuple):
+        changed = False
+        out_items: list[Any] = []
+        for item in value:
+            sanitized = _sanitize_bytes(item, include_bytes=include_bytes)
+            if sanitized is not item:
+                changed = True
+            out_items.append(sanitized)
+        return tuple(out_items) if changed else value
+    return value
+
+
+_WIRE_SEVERITY_RANK: Final[dict[str, int]] = {Severity.warning: 1, Severity.info: 2}
+
+
+def severity_tier(severity: object) -> Severity:
+    """Collapse any severity value to one of the three wire tiers (unknown reads as error)."""
+    if severity == Severity.warning:
+        return Severity.warning
+    if severity == Severity.info:
+        return Severity.info
+    return Severity.error
+
+
+def excess_error_summary(sev: Severity, count: int, groups: int) -> ResultError:
+    """Compact wire summary folding *count* errors across *groups* distinct kinds of severity *sev*."""
+    return ResultError(
+        kind=ErrorKind.truncated,
+        message=f"{count} more {sev.value}(s) across {groups} additional kind(s) rolled up at the wire boundary",
+        severity=sev,
+        retryable=False,
+        data={"vfs.rollup": {"count": count, "groups": groups}},
+    )
+
+
+def bound_wire_errors(errors: list[ResultError], max_errors: int) -> list[ResultError]:
+    """Fold *errors* past *max_errors* into at most ``2 * max_errors + 3`` compact wire entries."""
+    if len(errors) <= max_errors:
+        return list(errors)
+    ordered = sorted(errors, key=lambda e: _WIRE_SEVERITY_RANK.get(e.severity, 0))
+    groups: dict[tuple[str, str, bool], list[ResultError]] = {}
+    for err in ordered:
+        groups.setdefault((str(err.kind), str(err.severity), err.retryable), []).append(err)
+
+    bounded: list[ResultError] = []
+    excess: dict[Severity, list[int]] = {
+        Severity.error: [0, 0],
+        Severity.warning: [0, 0],
+        Severity.info: [0, 0],
+    }
+    for index, members in enumerate(groups.values()):
+        head, *tail = members
+        if index < max_errors:
+            bounded.append(head)
+            if tail:
+                bounded.append(
+                    ResultError(
+                        kind=head.kind,
+                        message=f"{len(tail)} more {head.kind} error(s) rolled up at the wire boundary",
+                        severity=head.severity,
+                        retryable=head.retryable,
+                        data={"vfs.rollup": {"count": len(tail)}},
+                    )
+                )
+        else:
+            tier = severity_tier(head.severity)
+            excess[tier][0] += len(members)
+            excess[tier][1] += 1
+
+    for sev in (Severity.error, Severity.warning, Severity.info):
+        count, group_count = excess[sev]
+        if count:
+            bounded.append(excess_error_summary(sev, count, group_count))
+    return bounded

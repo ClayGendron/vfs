@@ -13,6 +13,7 @@ import json
 import logging
 import socket
 import sys
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 import jwt
@@ -35,10 +36,12 @@ from tests.support.tokens import (
     public_pem,
     sign,
     sign_raw,
+    third_private_key,
     verifier,
 )
 from vfs.authority import MAX_TOKEN_BYTES, Authority, Principal, authority_from_token
 from vfs.mcp import PyJWTVerifier, TokenVerifier
+from vfs.mcp.auth import MAX_LEEWAY_SECONDS, MAX_PUBLIC_KEYS
 from vfs.models import Entry, EntryRow
 from vfs.paths import Path
 from vfs.results import ErrorKind, ResultError, Rows, classified
@@ -374,3 +377,260 @@ def test_a_missing_extra_is_named_on_import(missing: str, monkeypatch: pytest.Mo
     assert isinstance(raised.value.__cause__, ImportError)
     assert "vfs_mcp_auth_without_extra" not in sys.modules
     assert sys.modules["vfs.mcp.auth"] is vfs.mcp.auth
+
+
+# ---------------------------------------------------------------------------
+# Key sets (sequence and kid mapping) and configured leeway
+# ---------------------------------------------------------------------------
+
+
+def _pkcs1_pem(key: rsa.RSAPrivateKey) -> bytes:
+    return key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.PKCS1)
+
+
+async def test_a_sequence_key_set_admits_rotated_keys_and_refuses_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    parses: list[bytes] = []
+    checks: list[str] = []
+    reached: list[object] = []
+    load = vfs.mcp.auth.load_pem_public_key
+    verify = RSAAlgorithm.verify
+
+    def counted_load(data: bytes, *args: Any, **kwargs: Any) -> Any:
+        parses.append(data)
+        return load(data, *args, **kwargs)
+
+    def counted_verify(self: Any, msg: bytes, key: Any, sig: bytes) -> bool:
+        checks.append("rsa")
+        return verify(self, msg, key, sig)
+
+    def no_network(*args: object, **kwargs: object) -> None:
+        reached.append(args)
+        raise OSError("no network in this test")
+
+    monkeypatch.setattr(vfs.mcp.auth, "load_pem_public_key", counted_load)
+    monkeypatch.setattr(RSAAlgorithm, "verify", counted_verify)
+    monkeypatch.setattr(socket.socket, "connect", no_network)
+    monkeypatch.setattr(socket, "getaddrinfo", no_network)
+
+    new_key, old_key, third_key = private_key(), other_private_key(), third_private_key()
+    key_list = [public_pem(new_key), public_pem(old_key)]
+    edge = PyJWTVerifier(issuer=ISSUER, audience=AUDIENCE, public_keys=key_list)
+    assert len(parses) == 2
+
+    # Mutating caller's list after construction has no effect.
+    key_list.clear()
+
+    hints = {"kid": "unknown", "jku": "https://keys.test/jwks.json", "x5u": "https://keys.test/cert.pem"}
+    assert not isinstance(await edge.verify_token(sign(lawful_claims(), key=new_key, headers=hints)), ResultError)
+    assert len(checks) == 1
+
+    assert not isinstance(await edge.verify_token(sign(lawful_claims(), key=old_key, headers=hints)), ResultError)
+    assert len(checks) == 3  # +2 (tried new_key then old_key)
+
+    # Third untrusted key tries both keys and refuses.
+    assert await edge.verify_token(sign(lawful_claims(), key=third_key)) == UNAUTHENTICATED
+    assert len(checks) == 5
+
+    # Expired and wrong-issuer tokens signed by new_key stop after 1 RSA check (never try old_key).
+    assert await edge.verify_token(sign(lawful_claims(exp=PAST), key=new_key)) == UNAUTHENTICATED
+    assert len(checks) == 6
+    assert await edge.verify_token(sign(lawful_claims(iss="https://other.test"), key=new_key)) == UNAUTHENTICATED
+    assert len(checks) == 7
+
+    # Wrong algorithm and malformed tokens run 0 RSA checks.
+    assert await edge.verify_token(jwt.encode(lawful_claims(), new_key, algorithm="PS256")) == UNAUTHENTICATED
+    assert await edge.verify_token("not.a.jwt") == UNAUTHENTICATED
+    assert len(checks) == 7
+    assert reached == []
+
+    # Duplicate PEMs (SPKI + PKCS1 of same key) deduplicate so a forged token runs 1 RSA check.
+    dedup = PyJWTVerifier(issuer=ISSUER, audience=AUDIENCE, public_keys=[public_pem(new_key), _pkcs1_pem(new_key)])
+    checks.clear()
+    assert await dedup.verify_token(sign(lawful_claims(), key=third_key)) == UNAUTHENTICATED
+    assert len(checks) == 1
+
+
+async def test_a_kid_mapping_selects_one_key_and_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    checks: list[str] = []
+    decode_calls: list[str] = []
+    header_calls: list[str] = []
+    reached: list[object] = []
+    verify = RSAAlgorithm.verify
+    real_decode = jwt.decode
+    real_header = jwt.get_unverified_header
+
+    def counted_verify(self: Any, msg: bytes, key: Any, sig: bytes) -> bool:
+        checks.append("rsa")
+        return verify(self, msg, key, sig)
+
+    def counted_decode(token: str, *args: Any, **kwargs: Any) -> Any:
+        decode_calls.append(token)
+        return real_decode(token, *args, **kwargs)
+
+    def counted_header(token: str, *args: Any, **kwargs: Any) -> Any:
+        header_calls.append(token)
+        return real_header(token, *args, **kwargs)
+
+    def no_network(*args: object, **kwargs: object) -> None:
+        reached.append(args)
+        raise OSError("no network in this test")
+
+    monkeypatch.setattr(RSAAlgorithm, "verify", counted_verify)
+    monkeypatch.setattr(jwt, "decode", counted_decode)
+    monkeypatch.setattr(jwt, "get_unverified_header", counted_header)
+    monkeypatch.setattr(socket.socket, "connect", no_network)
+    monkeypatch.setattr(socket, "getaddrinfo", no_network)
+
+    new_key, old_key = private_key(), other_private_key()
+    key_map = {"k2": public_pem(new_key), "k1": public_pem(old_key)}
+    edge = PyJWTVerifier(issuer=ISSUER, audience=AUDIENCE, public_keys=key_map)
+    key_map.clear()
+
+    extra_headers = {"jku": "https://keys.test/jwks.json", "x5u": "https://keys.test/cert.pem"}
+    assert not isinstance(
+        await edge.verify_token(sign(lawful_claims(), key=new_key, headers={"kid": "k2", **extra_headers})),
+        ResultError,
+    )
+    assert not isinstance(
+        await edge.verify_token(sign(lawful_claims(), key=old_key, headers={"kid": "k1", **extra_headers})),
+        ResultError,
+    )
+    assert (len(checks), len(decode_calls), reached) == (2, 2, [])
+
+    def _with_raw_header(header: dict[str, Any]) -> str:
+        head = base64.urlsafe_b64encode(json.dumps(header).encode()).rstrip(b"=").decode()
+        body = base64.urlsafe_b64encode(json.dumps(lawful_claims()).encode()).rstrip(b"=").decode()
+        return f"{head}.{body}.sig"
+
+    # Absent, unknown, empty, non-string kid, and malformed header fail closed with 0 RSA & 0 jwt.decode calls.
+    checks.clear()
+    decode_calls.clear()
+    bad_tokens = [
+        sign(lawful_claims(), key=new_key),
+        sign(lawful_claims(), key=new_key, headers={"kid": "unknown"}),
+        sign(lawful_claims(), key=new_key, headers={"kid": "' OR 1=1 --"}),
+        sign(lawful_claims(), key=new_key, headers={"kid": "../../etc/passwd"}),
+        sign(lawful_claims(), key=new_key, headers={"kid": ""}),
+        _with_raw_header({"alg": "RS256", "kid": 123}),
+        _with_raw_header({"alg": "RS256", "kid": None}),
+        _with_raw_header({"alg": "RS256", "kid": ["k1"]}),
+        "not.a.jwt",
+    ]
+    for bearer in bad_tokens:
+        assert await edge.verify_token(bearer) == UNAUTHENTICATED
+    assert (checks, decode_calls) == ([], [])
+
+    # Byte-budget / empty / non-ASCII gate runs BEFORE get_unverified_header.
+    header_calls.clear()
+    assert await edge.verify_token("x" * (MAX_TOKEN_BYTES + 1)) == UNAUTHENTICATED
+    assert await edge.verify_token("") == UNAUTHENTICATED
+    assert await edge.verify_token("é" * 8) == UNAUTHENTICATED
+    assert header_calls == []
+
+    # Wrong key for named kid="k1" runs exactly 1 RSA check (never falls back to "k2").
+    checks.clear()
+    assert await edge.verify_token(sign(lawful_claims(), key=new_key, headers={"kid": "k1"})) == UNAUTHENTICATED
+    assert len(checks) == 1
+
+    # Every exception in _DECODE_FAILURES raised by get_unverified_header becomes UNAUTHENTICATED.
+    for failure in (jwt.InvalidTokenError, ValueError, TypeError, OverflowError, RecursionError):
+
+        def broken_header(*args: object, _exc: type[Exception] = failure, **kwargs: object) -> Any:
+            raise _exc("header error")
+
+        monkeypatch.setattr(jwt, "get_unverified_header", broken_header)
+        assert await edge.verify_token(sign(lawful_claims(), key=new_key, headers={"kid": "k2"})) == UNAUTHENTICATED
+
+
+async def test_configured_leeway_is_forwarded_to_the_decoder(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[object] = []
+    real_decode = jwt.decode
+
+    def spied(token: str, *args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("leeway"))
+        return real_decode(token, *args, **kwargs)
+
+    monkeypatch.setattr(jwt, "decode", spied)
+    pem = public_pem()
+    cases: list[tuple[Any, float]] = [
+        (0, 0.0),
+        (30, 30.0),
+        (1.5, 1.5),
+        (timedelta(seconds=45), 45.0),
+        (MAX_LEEWAY_SECONDS, float(MAX_LEEWAY_SECONDS)),
+    ]
+    seq_token = sign(lawful_claims())
+    kid_token = sign(lawful_claims(), headers={"kid": "k1"})
+    for configured, expected in cases:
+        seen.clear()
+        seq_v = PyJWTVerifier(issuer=ISSUER, audience=AUDIENCE, public_keys=[pem], leeway=configured)
+        assert not isinstance(await seq_v.verify_token(seq_token), ResultError)
+        assert seen == [expected] and isinstance(seen[0], float)
+
+        seen.clear()
+        kid_v = PyJWTVerifier(issuer=ISSUER, audience=AUDIENCE, public_keys={"k1": pem}, leeway=configured)
+        assert not isinstance(await kid_v.verify_token(kid_token), ResultError)
+        assert seen == [expected] and isinstance(seen[0], float)
+
+    # Non-finite and boolean date claims are still refused when leeway > 0.
+    relaxed = PyJWTVerifier(issuer=ISSUER, audience=AUDIENCE, public_key=pem, leeway=60)
+    for bad_date in (
+        f'{{"iss":"{ISSUER}","aud":"{AUDIENCE}","exp":{LIVE},"nbf":true,"sub":"m"}}',
+        f'{{"iss":"{ISSUER}","aud":"{AUDIENCE}","exp":{LIVE},"iat":false,"sub":"m"}}',
+        f'{{"iss":"{ISSUER}","aud":"{AUDIENCE}","exp":Infinity,"sub":"m"}}',
+    ):
+        assert await relaxed.verify_token(sign_raw(bad_date)) == UNAUTHENTICATED
+
+
+BAD_KEY_SET_AND_LEEWAY: dict[str, dict[str, Any]] = {
+    "neither-key-nor-keys": {},
+    "both-key-and-keys": {"public_key": public_pem, "public_keys": lambda: [public_pem()]},
+    "empty-seq": {"public_keys": []},
+    "empty-map": {"public_keys": {}},
+    "bytes-seq": {"public_keys": public_pem},
+    "bytearray-seq": {"public_keys": lambda: bytearray(public_pem())},
+    "str-seq": {"public_keys": "-----BEGIN PUBLIC KEY-----"},
+    "set-seq": {"public_keys": lambda: {public_pem()}},
+    "generator-seq": {"public_keys": lambda: (pem for pem in (public_pem(),))},
+    "too-many-distinct-seq": {"public_keys": lambda: [public_pem()] * (MAX_PUBLIC_KEYS + 1)},
+    "too-many-distinct-keys-seq": {
+        "public_keys": lambda: [
+            public_pem(private_key()),
+            public_pem(other_private_key()),
+            public_pem(third_private_key()),
+            *[public_pem() for _ in range(MAX_PUBLIC_KEYS - 2)],
+        ]
+    },
+    "too-many-map": {"public_keys": lambda: {f"k{i}": public_pem() for i in range(MAX_PUBLIC_KEYS + 1)}},
+    "seq-private-pem": {"public_keys": lambda: [_private_pem()]},
+    "seq-small-rsa": {"public_keys": lambda: [_pem_of(rsa.generate_private_key(public_exponent=65537, key_size=1024))]},
+    "seq-ec-pem": {"public_keys": lambda: [_pem_of(ec.generate_private_key(ec.SECP256R1()))]},
+    "seq-corrupt": {"public_keys": [b"not a key"]},
+    "seq-str": {"public_keys": ["-----BEGIN PUBLIC KEY-----"]},
+    "map-empty-kid": {"public_keys": lambda: {"": public_pem()}},
+    "map-space-kid": {"public_keys": lambda: {"   ": public_pem()}},
+    "map-none-kid": {"public_keys": lambda: {None: public_pem()}},
+    "map-int-kid": {"public_keys": lambda: {123: public_pem()}},
+    "map-bad-pem": {"public_keys": {"k1": b"not a key"}},
+    "leeway-true": {"public_key": public_pem, "leeway": True},
+    "leeway-false": {"public_key": public_pem, "leeway": False},
+    "leeway-neg-int": {"public_key": public_pem, "leeway": -1},
+    "leeway-neg-float": {"public_key": public_pem, "leeway": -0.001},
+    "leeway-neg-td": {"public_key": public_pem, "leeway": timedelta(seconds=-1)},
+    "leeway-nan": {"public_key": public_pem, "leeway": float("nan")},
+    "leeway-inf": {"public_key": public_pem, "leeway": float("inf")},
+    "leeway-ninf": {"public_key": public_pem, "leeway": float("-inf")},
+    "leeway-over-max": {"public_key": public_pem, "leeway": MAX_LEEWAY_SECONDS + 1},
+    "leeway-over-max-td": {"public_key": public_pem, "leeway": timedelta(seconds=MAX_LEEWAY_SECONDS, microseconds=1)},
+    "leeway-none": {"public_key": public_pem, "leeway": None},
+    "leeway-str": {"public_key": public_pem, "leeway": "30"},
+}
+
+
+@pytest.mark.parametrize("change", BAD_KEY_SET_AND_LEEWAY.values(), ids=BAD_KEY_SET_AND_LEEWAY.keys())
+def test_invalid_key_set_and_leeway_fail_at_construction(change: dict[str, Any]) -> None:
+    settings: dict[str, Any] = {"issuer": ISSUER, "audience": AUDIENCE}
+    settings |= {name: value() if callable(value) else value for name, value in change.items()}
+    with pytest.raises(ValueError, match="verifier") as raised:
+        PyJWTVerifier(**settings)
+    assert raised.value.__cause__ is None and "KEY" not in str(raised.value)

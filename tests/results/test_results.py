@@ -468,6 +468,59 @@ class TestWireContract:
             assert math.isnan(restored.rows[1].regions[0].score)
             assert all("score" in row.populated for row in restored.rows)
 
+    def test_bytes_in_an_error_or_an_extra_never_raise(self) -> None:
+        raw_err = ResultError(
+            kind=ErrorKind.internal,
+            message="binary context",
+            data={
+                "bad": b"\xff\xfe",
+                "ascii": b"abc",
+                "buf": bytearray(b"\x80"),
+                "view": memoryview(b"\x01\x02"),
+                "nested": [{"list": [b"\x00\x01", (bytearray(b"\xaa"), memoryview(b"\xbb\xcc\xdd"))]}],
+            },
+        )
+        ranking = Ranking(
+            ops=("search",),
+            errors=[raw_err],
+            legs={"raw": b"\xff\xfe", "nest": [bytearray(b"\x80"), (memoryview(b"\x01\x02"),)]},
+            lexical_stats={"digest": b"abc", "ok": 42},
+            extra_blob=b"\xff\xfe",
+            extra_nested={"arr": [bytearray(b"\x80"), (memoryview(b"\x01\x02"),)]},
+        )
+        payload = ranking.to_payload()
+        assert json.loads(ranking.to_json()) == payload
+        err_data = payload["errors"][0]["data"]
+        assert err_data["bad"] == "[bytes 2B]"
+        assert err_data["ascii"] == "[bytes 3B]"
+        assert err_data["buf"] == "[bytes 1B]"
+        assert err_data["view"] == "[bytes 2B]"
+        assert err_data["nested"] == [{"list": ["[bytes 2B]", ["[bytes 1B]", "[bytes 3B]"]]}]
+        assert payload["legs"] == {"raw": "[bytes 2B]", "nest": ["[bytes 1B]", ["[bytes 2B]"]]}
+        assert payload["lexical_stats"] == {"digest": "[bytes 3B]", "ok": 42}
+        assert payload["extra_blob"] == "[bytes 2B]"
+        assert payload["extra_nested"] == {"arr": ["[bytes 1B]", ["[bytes 2B]"]]}
+
+    def test_include_bytes_carries_bytes_outside_a_row_as_urlsafe_base64(self) -> None:
+        raw_err = ResultError(
+            kind=ErrorKind.internal,
+            message="binary context",
+            data={"raw": b"\xfb\xff", "buf": bytearray(b"\xfb\xff"), "view": memoryview(b"\xfb\xff")},
+        )
+        ranking = Ranking(
+            ops=("search",),
+            errors=[raw_err],
+            legs={"sig": b"\xfb\xff"},
+            lexical_stats={"sig": [bytearray(b"\xfb\xff"), (memoryview(b"\xfb\xff"),)]},
+            extra_bytes=b"\xfb\xff",
+        )
+        payload = ranking.to_payload(include_bytes=True)
+        assert json.loads(ranking.to_json(include_bytes=True)) == payload
+        assert payload["errors"][0]["data"] == {"raw": "-_8=", "buf": "-_8=", "view": "-_8="}
+        assert payload["legs"] == {"sig": "-_8="}
+        assert payload["lexical_stats"] == {"sig": ["-_8=", ["-_8="]]}
+        assert payload["extra_bytes"] == "-_8="
+
     def test_payload_survives_an_actual_json_wire(self) -> None:
         result = rich_result()
         wire = json.loads(json.dumps(result.to_payload(), allow_nan=False))

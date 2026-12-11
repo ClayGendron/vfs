@@ -40,7 +40,7 @@ verifier = PyJWTVerifier(
 )
 ```
 
-It accepts RS256 alone, with one RSA public key of at least 2048 bits given as PEM and parsed once. It requires `iss`, `exp` and `aud`, compares the issuer exactly, and allows no clock leeway. One issuer serves one principal space, because the signed `sub` is stored unchanged. A token longer than 16 KiB is refused before it is parsed. It makes no network request.
+It accepts RS256 alone, with either one RSA public key (`public_key`) or up to 8 rotating keys (`public_keys` as an ordered sequence of PEM keys or a fail-closed `kid`-keyed mapping), each at least 2048 bits and parsed once. It requires `iss`, `exp` and `aud`, compares the issuer exactly, and admits an optional clock-skew `leeway` (default `0`, up to `300` seconds as an `int`, `float`, or `timedelta`). One issuer serves one principal space, because the signed `sub` is stored unchanged. A token longer than 16 KiB is refused before it is parsed. It makes no network request.
 
 ::: vfs.authority_from_token
 

@@ -21,7 +21,10 @@ parts of a text that are never cut belong to the renderer.
 
 from __future__ import annotations
 
-from typing import Final, NamedTuple
+from typing import TYPE_CHECKING, Final, NamedTuple
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 RENDER_CHARACTER_BUDGET: Final[int] = 32_768
 """The declared budget of an answer's text in characters, for a caller that opts in with ``to_str(budget=...)``."""
@@ -32,7 +35,7 @@ RENDER_CHARACTER_BUDGET: Final[int] = 32_768
 
 
 class Block(NamedTuple):
-    """A run of whole lines of a body, with the rows it finishes and the paths of those rows."""
+    """A run of whole lines of a body, with the rows, paths, and input indices it finishes."""
 
     text: str
     """The lines exactly as the arrangement draws them. They end in ``"\\n"`` only where the drawn text does."""
@@ -40,6 +43,10 @@ class Block(NamedTuple):
     """The rows this block finishes. A heading finishes none, and a row cut part way is not finished."""
     paths: tuple[str, ...]
     """The path of each row the block finishes, as the row reports it. Only a listing fills it."""
+    indices: tuple[int, ...] = ()
+    """Original input indices of primary items (rows, nodes, grants, members) this block finishes."""
+    secondary_indices: tuple[int, ...] = ()
+    """Original input indices of secondary items (graph edges) this block finishes."""
 
 
 class Body(NamedTuple):
@@ -67,6 +74,10 @@ class Cut(NamedTuple):
     """The paths of the blocks kept whole."""
     open_line: bool = False
     """Whether the kept text's last line is kept without its ``"\\n"``, so the next line needs one first."""
+    kept_indices: tuple[int, ...] = ()
+    """Primary input indices finished by blocks kept whole, deduplicated in ascending order."""
+    kept_secondary_indices: tuple[int, ...] = ()
+    """Secondary input indices finished by blocks kept whole, deduplicated in ascending order."""
 
 
 # ---------------------------------------------------------------------------
@@ -91,38 +102,58 @@ def checked_budget(budget: object) -> int | None:
     return budget
 
 
-def cut_body(body: Body, allowance: int) -> Cut:
-    """Return the longest head of *body* that fits in *allowance* characters and ends at the end of a line.
+def cut_body(
+    body: Body,
+    allowance: int,
+    *,
+    whole_blocks: bool = False,
+    accept: Callable[[Block], bool] | None = None,
+) -> Cut:
+    """Return the longest head of *body* that fits in *allowance* characters and passes *accept*.
 
-    Blocks are kept whole while they fit. Of the first block that does
-    not fit, the longest proper run of its first lines that fits is kept,
-    without the ``"\\n"`` after the last of them. Nothing after it is kept.
-    An allowance of the body's length or more keeps the body whole and
-    removes nothing.
+    Blocks are kept whole while they fit *allowance* and *accept* (when
+    given) returns ``True``. When *whole_blocks* is ``False`` and a block
+    overflows *allowance*, the longest proper run of its first lines that
+    fits is kept without its trailing ``"\\n"`` and without finishing that
+    block's indices. When *whole_blocks* is ``True`` or *accept* returns
+    ``False``, the cut stops cleanly before the overflowing block.
     """
     kept: list[str] = []
     used = 0
     rows = 0
     shown: set[str] = set()
+    kept_indices: set[int] = set()
+    kept_secondary: set[int] = set()
     open_line = False
     for block in body.blocks:
         start = used + (len(body.separator) if kept else 0)
-        if start + len(block.text) <= allowance:
+        if start + len(block.text) <= allowance and (accept is None or accept(block)):
             kept.append(block.text)
             used = start + len(block.text)
             rows += block.rows
             shown.update(block.paths)
+            kept_indices.update(block.indices)
+            kept_secondary.update(block.secondary_indices)
             open_line = not block.text.endswith("\n")
             continue
-        head = _lines_that_fit(block.text, allowance - start)
-        if head is not None:
-            kept.append(head)
-            open_line = True
+        if not whole_blocks and start + len(block.text) > allowance:
+            head = _lines_that_fit(block.text, allowance - start)
+            if head is not None:
+                kept.append(head)
+                open_line = True
         break
     text = body.separator.join(kept)
     total = sum(block.rows for block in body.blocks)
     length = sum(len(block.text) for block in body.blocks) + len(body.separator) * max(0, len(body.blocks) - 1)
-    return Cut(text, length - len(text), total - rows, frozenset(shown), open_line)
+    return Cut(
+        text,
+        length - len(text),
+        total - rows,
+        frozenset(shown),
+        open_line,
+        tuple(sorted(kept_indices)),
+        tuple(sorted(kept_secondary)),
+    )
 
 
 # ---------------------------------------------------------------------------
