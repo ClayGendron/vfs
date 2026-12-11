@@ -96,6 +96,22 @@ Every HTTP request is authenticated independently before it reaches the MCP serv
 
 A direct service token (`"kind": "service"`) acts as itself with `subjects == {actor}`.
 
+### Host the App in Your Own ASGI Server
+
+`HttpTransport` holds the HTTP settings as one validated value: `token_verifier`, `host`, `port`, `tools`, `allow_open`, `allow_anonymous`, `actor_for_client`, and `budgets`. A bad setting raises `ValueError` when the value is built, before any storage is touched. `StdioTransport` is its `stdio` counterpart, holding `authority`, `tools`, `allow_open`, and `budgets`. Either value can be passed to `serve()` as `transport=`.
+
+To run the endpoints under an ASGI server you already operate, build the application with `http_app()` instead of calling `serve()`:
+
+```python
+from vfs.mcp import HttpTransport, http_app
+
+app = await http_app(fs, HttpTransport(token_verifier=verifier))
+async with app.lifespan():
+    ...  # hand `app` to your ASGI server here
+```
+
+`http_app()` runs the same open-mount check as `serve()`, so hosting the application yourself cannot skip it. Run the application's lifespan, as above or through your server's lifespan support: it starts both MCP session managers and lets in-flight writes finish on shutdown. `host` and `port` are ignored here; your server binds the socket.
+
 ## Step 3: Serve Over stdio
 
 For a local desktop client or single-user agent subprocess, pass `transport="stdio"` and a fixed `authority`:

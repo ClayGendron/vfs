@@ -10,8 +10,10 @@ Adding a parameter means adding one :func:`param` field on its step class and
 updating ``tests/fixtures/params/table.json``. Adding a verb means adding its
 name to :data:`~vfs.ops.Op`, declaring its step class here (subclassing
 :class:`Mutation` when the verb belongs to :data:`~vfs.ops.WRITE_GATED_OPS`,
-else :class:`Step`), registering it in :data:`STEPS` in ``Op`` order, and
-recording its rows in ``tests/fixtures/params/table.json``.
+else :class:`Step`), registering it in :data:`STEPS` in ``Op`` order,
+recording its rows in ``tests/fixtures/params/table.json``, naming the
+paths it acts on in ``_raw_paths_of``, and listing it in ``_SUBTREE_VERBS``
+when it reaches everything beneath those paths.
 
 ``param()`` and its shared row factories return ``dataclasses.field(...)``
 descriptors whose runtime defaults are immutable scalars or empty tuples,
@@ -20,13 +22,13 @@ never mutable instances; ``RUF009`` is disabled at file scope for that reason.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping  # noqa: TC003
+from collections.abc import Iterable, Mapping  # noqa: TC003 — get_type_hints resolves step annotations at runtime
 from dataclasses import dataclass, field, fields
 from types import MappingProxyType
 from typing import Any, ClassVar, Final, Literal, NamedTuple, assert_never, cast, get_args
 
-from vfs.authority import Authority  # noqa: TC001
-from vfs.models import Edge, Entry  # noqa: TC001
+from vfs.authority import Authority  # noqa: TC001 — get_type_hints resolves step annotations at runtime
+from vfs.models import Edge, Entry  # noqa: TC001 — get_type_hints resolves step annotations at runtime
 from vfs.ops import (
     KEYED_OPS,
     TRAVERSE_DEPTH_DEFAULT,
@@ -40,8 +42,8 @@ from vfs.ops import (
 )
 from vfs.paths import ROOT, ObjectKind, Path, resolve_path, strip_trash_head
 from vfs.storage.grants import GRANTABLE_LEVELS, Posture
-from vfs.storage.replace import EditOperation  # noqa: TC001
-from vfs.vid import Vid  # noqa: TC001
+from vfs.storage.replace import EditOperation  # noqa: TC001 — get_type_hints resolves step annotations at runtime
+from vfs.vid import Vid  # noqa: TC001 — get_type_hints resolves step annotations at runtime
 
 # ---------------------------------------------------------------------------
 # Parameter row types, constants, and descriptor
