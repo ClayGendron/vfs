@@ -1,7 +1,15 @@
 from importlib.metadata import version
 
 from vfs import embedding, permissions, rendering, rerank
-from vfs.authority import Authority, Narrowing, Principal, PrincipalKind, Provenance, authority_from_token
+from vfs.authority import (
+    Authority,
+    Narrowing,
+    Principal,
+    PrincipalKind,
+    Provenance,
+    authority_from_attestation,
+    authority_from_token,
+)
 from vfs.base import AsyncVirtualFileSystem
 from vfs.decisions import Decision, Policy, policy
 from vfs.exceptions import (
@@ -205,6 +213,7 @@ __all__ = [
     "VirtualFileSystem",
     "WriteConflictError",
     "WriteStep",
+    "authority_from_attestation",
     "authority_from_token",
     "embedding",
     "permissions",

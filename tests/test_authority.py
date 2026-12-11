@@ -16,10 +16,12 @@ from unittest import mock
 
 import pytest
 
+import vfs.authority as authority_mod
 from vfs.authority import (
     _DOOR,
     _DOORS,
     ANONYMOUS_NAME,
+    ATTEST_MEMBERS_SCOPE,
     MAX_PRINCIPAL_ID_LENGTH,
     MAX_SUBJECTS,
     MAX_TOKEN_BYTES,
@@ -27,6 +29,7 @@ from vfs.authority import (
     Authority,
     Narrowing,
     Principal,
+    authority_from_attestation,
     authority_from_token,
     caller_for,
     owner_for,
@@ -620,3 +623,132 @@ def test_authority_from_token_default_actor_preserves_edge_and_service_self() ->
     for bad in bad_actors:
         with pytest.raises(ValueError, match="service"):
             authority_from_token(_claims(), default_actor=bad)
+
+
+def test_only_a_direct_scoped_service_can_attest_members() -> None:
+    """Only an edge-verified direct service bearer holding ``vfs:attest-members`` may attest room members."""
+    mcp_actor = Principal("service:mcp", kind="service")
+    denied = classified(ErrorKind.permission_denied)
+
+    for default_actor in (None, mcp_actor):
+        svc = authority_from_token(
+            _claims(sub="room-bridge", kind="service", scope=f"rooms:read {ATTEST_MEMBERS_SCOPE}"),
+            default_actor=default_actor,
+        )
+        assert isinstance(svc, Authority)
+        attested = authority_from_attestation(svc, ["alice", "bob"])
+        assert isinstance(attested, Authority)
+        assert attested.provenance == "attested"
+        assert attested.actor == svc.actor
+        assert attested.actor.scopes == frozenset({"rooms:read", ATTEST_MEMBERS_SCOPE})
+        assert attested.source_identity == "room-bridge"
+        assert attested.narrowing == svc.narrowing
+        assert attested.subjects == frozenset({Principal("alice"), Principal("bob")})
+        assert all(s.kind == "user" and s.scopes == frozenset() for s in attested.subjects)
+
+    # Every ineligible caller receives permission_denied even when members is None, bad, or > MAX_SUBJECTS.
+    user_with_scope = authority_from_token(_claims(sub="u1", scope=ATTEST_MEMBERS_SCOPE))
+    user_with_default = authority_from_token(_claims(sub="u1", scope=ATTEST_MEMBERS_SCOPE), default_actor=mcp_actor)
+    svc_no_scope = authority_from_token(_claims(sub="s1", kind="service"))
+    svc_case = authority_from_token(_claims(sub="s1", kind="service", scope="vfs:Attest-Members"))
+    svc_suffix = authority_from_token(_claims(sub="s1", kind="service", scope="vfs:attest-members:all"))
+    delegated_other = authority_from_token(
+        _claims(sub="s1", kind="service", scope=ATTEST_MEMBERS_SCOPE, act={"sub": "proxy", "kind": "service"})
+    )
+    delegated_self = authority_from_token(
+        _claims(sub="s1", kind="service", scope=ATTEST_MEMBERS_SCOPE, act={"sub": "s1", "kind": "service"})
+    )
+    valid_svc = authority_from_token(_claims(sub="room-bridge", kind="service", scope=ATTEST_MEMBERS_SCOPE))
+    assert isinstance(valid_svc, Authority)
+    already_attested = authority_from_attestation(valid_svc, ["alice"])
+    assert isinstance(already_attested, Authority)
+
+    ineligible: tuple[Any, ...] = (
+        "not-an-authority",
+        user_with_scope,
+        user_with_default,
+        svc_no_scope,
+        svc_case,
+        svc_suffix,
+        delegated_other,
+        delegated_self,
+        Authority.anonymous(),
+        Authority.system(),
+        Authority.of(Principal("room-bridge", kind="service", scopes=frozenset({ATTEST_MEMBERS_SCOPE}))),
+        already_attested,
+    )
+    for caller in ineligible:
+        for payload in (["alice"], None, ["system"], ["a"] * (MAX_SUBJECTS + 1)):
+            assert authority_from_attestation(caller, payload) == denied
+
+
+def test_attested_members_are_bounded_before_deduplication(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Member list validation bounds raw length before scanning, preserves Unicode, and rejects bad items atomically."""
+    svc = authority_from_token(_claims(sub="room-bridge", kind="service", scope=ATTEST_MEMBERS_SCOPE))
+    assert isinstance(svc, Authority)
+    invalid = classified(ErrorKind.invalid, detail="invalid attested members")
+
+    # Non-list, empty, non-string elements, reserved ids, self id, blank, NUL, surrogate, overlong.
+    bad_lists: list[object] = [
+        None,
+        [],
+        "alice",
+        b"alice",
+        ("alice",),
+        {"alice": True},
+        42,
+        ["alice", 1],
+        [{"sub": "alice"}],
+        ["system"],
+        ["anon"],
+        ["*"],
+        ["group:"],
+        ["group:eng"],
+        ["room-bridge"],
+        [""],
+        ["   "],
+        ["a\x00b"],
+        ["a\ud800b"],
+        ["x" * (MAX_PRINCIPAL_ID_LENGTH + 1)],
+    ]
+    for bad in bad_lists:
+        assert authority_from_attestation(svc, bad) == invalid, bad
+
+    # Distinct bad member strings produce byte-identical refusal payloads (zero reflection).
+    assert authority_from_attestation(svc, ["secret-1\x00"]) == authority_from_attestation(svc, ["secret-2\x00"])
+
+    # Valid boundary cases: MAX_PRINCIPAL_ID_LENGTH, NFC vs NFD spelling preserved, dedup & order-insensitivity.
+    at_limit = "x" * MAX_PRINCIPAL_ID_LENGTH
+    nfc = "caf\u00e9"
+    nfd = "cafe\u0301"
+    built = authority_from_attestation(svc, [at_limit, nfc, nfd, nfc])
+    assert isinstance(built, Authority)
+    assert built.subject_names == tuple(sorted({at_limit, nfc, nfd}))
+
+    # Permutation and duplicates produce equal Authorities.
+    a1 = authority_from_attestation(svc, ["bob", "alice", "alice"])
+    a2 = authority_from_attestation(svc, ["alice", "bob"])
+    assert a1 == a2
+
+    # Single member keeps provenance="attested" and owns created rows.
+    solo = authority_from_attestation(svc, ["alice"])
+    assert isinstance(solo, Authority)
+    assert solo.provenance == "attested" and solo.owner_subject == "alice"
+
+    # Exact MAX_SUBJECTS duplicates admitted as 1 subject.
+    at_cap = authority_from_attestation(svc, ["alice"] * MAX_SUBJECTS)
+    assert isinstance(at_cap, Authority) and at_cap.subject_names == ("alice",)
+
+    # MAX_SUBJECTS + 1 duplicates refused with authority_budget and ZERO _principal_id calls.
+    calls = 0
+    real_pid = authority_mod._principal_id
+
+    def spy_pid(raw: object) -> str | None:
+        nonlocal calls
+        calls += 1
+        return real_pid(raw)
+
+    monkeypatch.setattr(authority_mod, "_principal_id", spy_pid)
+    overflow = authority_from_attestation(svc, ["alice"] * (MAX_SUBJECTS + 1))
+    assert overflow == classified(ErrorKind.authority_budget)
+    assert calls == 0

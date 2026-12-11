@@ -27,5 +27,6 @@ mapping, plus an optional clock-skew ``leeway``::
 
 from vfs.mcp.auth import PyJWTVerifier, TokenVerifier
 from vfs.mcp.serve import serve
+from vfs.url import router_from_url
 
-__all__ = ["PyJWTVerifier", "TokenVerifier", "serve"]
+__all__ = ["PyJWTVerifier", "TokenVerifier", "router_from_url", "serve"]

@@ -44,7 +44,7 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, Final, Generic, Self, TypeVar, cast, get_args, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Generic, Self, TypeVar, cast, get_args, overload
 
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
@@ -169,6 +169,8 @@ class Outcome(BaseModel):
     """
 
     model_config = ConfigDict(extra="allow")
+
+    _envelope_quarantine_severity: ClassVar[Severity] = Severity.warning
 
     ops: tuple[str, ...] = ()
     errors: list[ResultError] = []
@@ -381,14 +383,30 @@ class Outcome(BaseModel):
         """
         if strict:
             return cls.model_validate(payload)
+        return cls._from_payload_indexed(payload)[0]
+
+    @classmethod
+    def _after_from_payload(cls, result: Any) -> Self:
+        """Subclass hook applied to every answer built by lenient :meth:`from_payload`."""
+        return result
+
+    @classmethod
+    def _validated_items_indexed(cls, data: dict[str, Any]) -> tuple[dict[str, Any], list[ResultError], dict[int, int]]:
+        """Validate item collections and return a wire-to-surviving row index map (empty for non-``Rows``)."""
+        items, errors = cls._validated_items(data)
+        return items, errors, {}
+
+    @classmethod
+    def _from_payload_indexed(cls, payload: Any) -> tuple[Self, dict[int, int]]:
+        """Single-pass lenient payload reconstruction returning ``(answer, wire_to_surviving_row_index)``."""
         try:
             if not isinstance(payload, Mapping):
                 msg = f"payload is {type(payload).__name__}, not a mapping"
-                return cls._hopeless(payload, msg)
+                return cls._after_from_payload(cls._hopeless(payload, msg)), {}
             if "observations" in payload:
-                return cls._hopeless(payload, OLD_SHAPE)
+                return cls._after_from_payload(cls._hopeless(payload, OLD_SHAPE)), {}
             data = dict(payload)
-            items, errors = cls._validated_items(data)
+            items, errors, index_map = cls._validated_items_indexed(data)
             if data.get("success") is False and not any(e.is_fatal for e in errors):
                 errors.append(
                     ResultError(
@@ -398,12 +416,13 @@ class Outcome(BaseModel):
                     )
                 )
             try:
-                return cls.model_validate(data | items | {"errors": errors})
+                built = cls.model_validate(data | items | {"errors": errors})
             except ValidationError as exc:
-                errors.append(_quarantine(dict(data), exc, Severity.warning, "envelope fields"))
-                return cls(**items, errors=errors)
+                errors.append(_quarantine(dict(data), exc, cls._envelope_quarantine_severity, "envelope fields"))
+                built = cls(**items, errors=errors)
+            return cls._after_from_payload(built), index_map
         except Exception as exc:  # the lenient boundary never raises
-            return cls._hopeless(payload, str(exc))
+            return cls._after_from_payload(cls._hopeless(payload, str(exc))), {}
 
     def to_json(self, *, include_bytes: bool = False, exclude_none: bool = True) -> str:
         """JSON string — ``to_payload`` serialized, never raising on stray byte buffers.
@@ -877,11 +896,11 @@ class Rows(Outcome, Generic[R]):
         return self.model_copy(update={"rows": rows})
 
     @classmethod
-    def _validated_items(cls, data: dict[str, Any]) -> tuple[dict[str, Any], list[ResultError]]:
-        """The rows of *data* one at a time, a bad one quarantined as a warning, then the envelope's errors."""
-        rows, quarantined = _validated_each(data.pop("rows", None) or [], cls._row_type(), "row")
+    def _validated_items_indexed(cls, data: dict[str, Any]) -> tuple[dict[str, Any], list[ResultError], dict[int, int]]:
+        """Single-pass row validation returning ``(items, errors, wire_to_surviving)``."""
+        rows, quarantined, index_map = _validated_indexed(data.pop("rows", None) or [], cls._row_type(), "row")
         _, errors = super()._validated_items(data)
-        return {"rows": rows}, quarantined + errors
+        return {"rows": rows}, quarantined + errors, index_map
 
 
 # ---------------------------------------------------------------------------
@@ -924,6 +943,23 @@ def _unaddressable(mount: Path, overflow: dict[str, str]) -> ResultError:
 _M = TypeVar("_M", bound=BaseModel)
 
 
+def _validated_indexed(
+    raw: Any, model: type[_M], what: str
+) -> tuple[tuple[_M, ...], list[ResultError], dict[int, int]]:
+    """Validate *raw* items one at a time, returning ``(valid, quarantined, wire_idx -> surviving_idx)``."""
+    items = raw if isinstance(raw, list | tuple) else [] if raw is None else [raw]
+    valid: list[_M] = []
+    quarantined: list[ResultError] = []
+    index_map: dict[int, int] = {}
+    for wire_idx, item in enumerate(items):
+        try:
+            valid.append(model.model_validate(item))
+            index_map[wire_idx] = len(valid) - 1
+        except Exception as exc:  # quarantine, never poison siblings
+            quarantined.append(_quarantine(item, exc, Severity.warning, what))
+    return tuple(valid), quarantined, index_map
+
+
 def _validated_each(raw: Any, model: type[_M], what: str) -> tuple[tuple[_M, ...], list[ResultError]]:
     """The items of *raw* that validate as *model*, and one warning for each that does not.
 
@@ -931,15 +967,8 @@ def _validated_each(raw: Any, model: type[_M], what: str) -> tuple[tuple[_M, ...
     A bad item is quarantined under the name *what* and never costs the
     answer its siblings.
     """
-    items = raw if isinstance(raw, list | tuple) else [] if raw is None else [raw]
-    valid: list[_M] = []
-    quarantined: list[ResultError] = []
-    for item in items:
-        try:
-            valid.append(model.model_validate(item))
-        except Exception as exc:  # quarantine, never poison siblings
-            quarantined.append(_quarantine(item, exc, Severity.warning, what))
-    return tuple(valid), quarantined
+    valid, quarantined, _ = _validated_indexed(raw, model, what)
+    return valid, quarantined
 
 
 def _quarantine(item: Any, exc: Exception, severity: Severity, what: str) -> ResultError:

@@ -167,3 +167,26 @@ def test_core_import_does_not_load_the_mcp_stack() -> None:
         "print(sorted(n for n in names if n in sys.modules))\n"
     )
     assert _fresh_interpreter_prints(probe) == "[]"
+
+
+def test_cli_core_commands_do_not_load_mcp_stack(tmp_path: Path) -> None:
+    """Core CLI commands run with the MCP/JWT/ASGI stack poisoned; vfs serve exits 78 naming vfs-py[mcp]."""
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'cli.db'}"
+    probe = (
+        "import io, sys\n"
+        "poison = ('mcp', 'mcp_types', 'jwt', 'starlette', 'uvicorn', 'vfs.mcp')\n"
+        "for name in poison:\n"
+        "    sys.modules[name] = None\n"
+        "from vfs.cli import _run\n"
+        "out1, err1 = io.StringIO(), io.StringIO()\n"
+        "rc_help = _run(['--help'], stdout=out1, stderr=err1)\n"
+        "out2, err2 = io.StringIO(), io.StringIO()\n"
+        f"rc_sh = _run(['sh', '--url', {db_url!r}, '-c', 'echo ok'], stdout=out2, stderr=err2)\n"
+        "out3, err3 = io.StringIO(), io.StringIO()\n"
+        f"rc_reb = _run(['rebuild', '--url', {db_url!r}], stdout=out3, stderr=err3)\n"
+        "loaded = sorted(n for n in poison if sys.modules.get(n) is not None)\n"
+        "out4, err4 = io.StringIO(), io.StringIO()\n"
+        f"rc_srv = _run(['serve', '--url', {db_url!r}, '--as', 'alice'], stdout=out4, stderr=err4)\n"
+        "print(rc_help, rc_sh, out2.getvalue().strip(), rc_reb, loaded, rc_srv, 'vfs-py[mcp]' in err4.getvalue())\n"
+    )
+    assert _fresh_interpreter_prints(probe) == "0 0 ok 0 [] 78 True"

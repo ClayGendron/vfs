@@ -92,7 +92,10 @@ LAYERS: Ladder = (
     ("vfs.session", "vfs.skills"),
     ("vfs.sync_session",),
     ("vfs.sync",),
+    ("vfs.url",),
     ("vfs.mcp",),
+    ("vfs.cli",),
+    ("vfs.mcp.__main__",),
     ("vfs",),
 )
 # The package root: the prefix of every module, so a module it alone places has no rung of its own.

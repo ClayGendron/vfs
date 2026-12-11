@@ -135,3 +135,111 @@ When a line finishes with a plain single-file `cat` of a supported image (`image
 - **Listing page cap (`WIRE_LIST_ROWS`):** single-path `ls`, `tree`, and `glob` calls are capped at `WIRE_LIST_ROWS` (`32_768`) rows per page and advertise `limit.maximum` in their tool schema, returning a `next_after` cursor to resume.
 - **Bounded resources (`RESOURCE_READ_BYTE_BUDGET`):** `resources/templates/list` advertises `vfs:///{+path}` and `resources/list` returns `[]`. `resources/read` enforces `RESOURCE_READ_BYTE_BUDGET` (`4_194_304` raw bytes) inside the storage query itself — never pulling oversized bodies into Python memory — and does not serve ranged or partial resource responses. Missing, hidden, and unauthorized paths all return the same `-32602` `"resource not found"` error so unauthorized callers cannot probe the tree.
 - **Disconnect shielding:** if a client disconnects mid-request, read-only verbs are cancelled promptly, while admitted mutating verbs and `cli` calls are shielded to finish and drain cleanly on server shutdown without corrupting partial writes.
+
+## Step 6: Start From One Command With `vfs serve` or `python -m vfs.mcp`
+
+For local desktop hosts or container entry points, start the server directly with `vfs serve` or `python -m vfs.mcp` (both run the same CLI, flags, and exit codes):
+
+```bash
+# Stdio for a local read-only SQLite store with hash embeddings
+vfs serve \
+  --url sqlite+aiosqlite:///workspace.db \
+  --transport stdio \
+  --as alice \
+  --posture read \
+  --embedder hash:64
+
+# Identical invocation pinned to a virtualenv interpreter
+python -m vfs.mcp \
+  --url sqlite+aiosqlite:///workspace.db \
+  --transport stdio \
+  --as alice \
+  --posture read
+```
+
+### Exit Codes and Password Hygiene
+
+- Pass database URLs containing credentials through the `VFS_URL` environment variable rather than `--url` on the command line so passwords stay out of process listings; `router_from_url` and `vfs` never echo passwords in error text.
+- Set `--embedder openai:text-embedding-3-small@1024` alongside `OPENAI_API_KEY` in the environment (never in the spec string).
+- `--as system` exits `64` (`EX_USAGE`) on `stderr` before touching storage or any transport.
+- Serving an anonymously writable mount without `--allow-open` exits `78` (`EX_CONFIG`) on `stderr`, listing every open mount and prefix and writing zero bytes to `stdout`. Use `--posture read` (or `none`) for new databases, or pass `--allow-open` explicitly for a local demo.
+
+### Claude Desktop Configuration
+
+```json
+{
+  "mcpServers": {
+    "vfs": {
+      "command": "vfs",
+      "args": [
+        "serve",
+        "--url",
+        "sqlite+aiosqlite:////path/to/workspace.db",
+        "--transport",
+        "stdio",
+        "--as",
+        "alice",
+        "--posture",
+        "read"
+      ]
+    }
+  }
+}
+```
+
+### Streamable HTTP Key Rotation and Clock Skew
+
+Pass `--issuer`, `--audience`, one or more `--public-key` files (`<path>` or `<kid>=<path>`), and optional `--leeway` (up to `300` seconds):
+
+```bash
+export VFS_URL="postgresql+asyncpg://vfs:secret@db.internal:5432/vfs"
+export VFS_JWT_ISSUER="https://issuer.example"
+export VFS_JWT_AUDIENCE="https://files.example/mcp"
+
+vfs serve \
+  --transport http \
+  --host 127.0.0.1 \
+  --port 8000 \
+  --public-key k2=/etc/vfs/keys/k2.pem \
+  --public-key k1=/etc/vfs/keys/k1.pem \
+  --leeway 30
+```
+
+### Shell and Index Maintenance (`vfs sh` and `vfs rebuild`)
+
+Core commands run on a bare `vfs-py` install without loading the `mcp` extra:
+
+```bash
+# Run one virtual shell line or open an interactive REPL
+vfs sh --url sqlite+aiosqlite:///workspace.db --as alice --cwd /notes -c "ls -l"
+vfs sh --url sqlite+aiosqlite:///workspace.db --as alice
+
+# Full index rebuild (nightly) or incremental refresh (every 15 minutes)
+vfs rebuild --url sqlite+aiosqlite:///workspace.db --embedder hash:64
+vfs rebuild --url sqlite+aiosqlite:///workspace.db --embedder hash:64 --refresh
+```
+
+## Step 7: Attest Shared Room Membership Over HTTP
+
+A trusted room service holding a direct HTTP bearer token (`"kind": "service"`, no `act` claim) with the exact OAuth scope `vfs:attest-members` can vouch for the current members of a shared room on one request by attaching `params._meta["dev.vfs/members"]`:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "read",
+    "arguments": { "path": "/shared/notes.md" },
+    "_meta": {
+      "dev.vfs/members": ["alice", "bob"]
+    }
+  }
+}
+```
+
+- **Omitted vs explicit `null` or `[]`:** omitting `dev.vfs/members` runs the request under the service's own `edge` authority. Sending `dev.vfs/members: null` or `[]` enters attestation and is refused with JSON-RPC `-32602` (`data.kind = "vfs.invalid"`), never falling back to the service's own rights.
+- **Layer 1 vs Layer 2 refusals:** missing, malformed, or rejected `Authorization` headers (when `allow_anonymous=False`) return HTTP `401`, and invalid token identities return HTTP `400` before JSON-RPC parsing. Once parsed, any `dev.vfs/members` refusal — including absent bearer under `allow_anonymous=True` (`vfs.unauthenticated`), ineligible caller (`vfs.permission_denied`), more than `64` raw entries (`vfs.budget_exhausted.authority`), invalid member identifiers (`vfs.invalid`), or stdio (`vfs.invalid`) — returns a JSON-RPC `-32602` error carrying `data.kind`, never a `CallToolResult(isError=true)`.
+- **Intersection and audit sinks:** the call runs under the meet of every named member's rights plus mount-wide `everyone` postures (an unseen member hides private files immediately while keeping `everyone` read postures visible). Body-changing overwrites write `provenance="attested"`, `actor=service`, `source_identity=service`, and one `vfs_version_subjects` row per distinct member, and saved jobs retain the `attested` caller across resume.
+- **Rollout rule:** upgrade all serving replicas and proof readers before issuing `vfs:attest-members` tokens at your identity provider, because older replicas ignore `params._meta["dev.vfs/members"]`.
+

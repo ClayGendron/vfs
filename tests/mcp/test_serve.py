@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import anyio
 import httpx2
+import mcp_types
 import pytest
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
@@ -21,10 +22,11 @@ from mcp.shared.message import SessionMessage
 
 from tests.support.tokens import lawful_claims, sign, verifier
 from vfs import AsyncVirtualFileSystem, InMemoryStorage
-from vfs.authority import Authority, Principal
+from vfs.authority import ATTEST_MEMBERS_SCOPE, MAX_SUBJECTS, Authority, Principal
 from vfs.mcp import serve
 from vfs.mcp.adapter import DEFAULT_BUDGETS
 from vfs.mcp.serve import (
+    ATTEST_MEMBERS_META_KEY,
     MCP_DEFAULT_ACTOR,
     RequestAuth,
     _build_cli_server,
@@ -1116,3 +1118,583 @@ async def test_serve_edge_helpers_and_missing_extra(monkeypatch: pytest.MonkeyPa
     monkeypatch.delitem(sys.modules, "vfs.mcp.serve", raising=False)
     with pytest.raises(ImportError, match=r"vfs-py\[mcp\]"):
         importlib.import_module("vfs.mcp.serve")
+
+
+def _extract_jsonrpc(resp: Any) -> dict[str, Any]:
+    """Decode JSON-RPC payload from either ``application/json`` or SSE ``text/event-stream``."""
+    ctype = resp.headers.get("content-type", "")
+    if "text/event-stream" in ctype:
+        for line in resp.text.splitlines():
+            if line.startswith("data:"):
+                raw = line.removeprefix("data:").strip()
+                if raw:
+                    return json.loads(raw)
+        raise AssertionError(f"no SSE data frame in {resp.text!r}")
+    return resp.json()
+
+
+async def _post_rpc(
+    client: Any,
+    endpoint: str,
+    method: str,
+    params: dict[str, Any] | None = None,
+    *,
+    headers: dict[str, str] | None = None,
+    req_id: int = 1,
+) -> Any:
+    hdrs = {
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+        "MCP-Protocol-Version": "2025-11-25",
+        **(headers or {}),
+    }
+    body: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
+    if params is not None:
+        body["params"] = params
+    return await client.post(endpoint, json=body, headers=hdrs)
+
+
+async def _init_http_session(client: Any, endpoint: str, *, headers: dict[str, str] | None = None) -> str:
+    resp = await _post_rpc(
+        client,
+        endpoint,
+        "initialize",
+        {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "0"},
+        },
+        headers=headers,
+        req_id=0,
+    )
+    assert resp.status_code == 200, resp.text
+    sid = resp.headers["mcp-session-id"]
+    notif_hdrs = {
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+        "MCP-Protocol-Version": "2025-11-25",
+        "Mcp-Session-Id": sid,
+        **(headers or {}),
+    }
+    notif = await client.post(
+        endpoint,
+        json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+        headers=notif_hdrs,
+    )
+    assert notif.status_code in {200, 202}, notif.text
+    return sid
+
+
+async def test_attestation_is_request_local_and_never_a_tool_argument(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Room membership is strictly request-local via ``params._meta['dev.vfs/members']`` on HTTP."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    try:
+        assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        assert (await fs.write(path="/room1.txt", content="r1", authority=SYSTEM)).success
+        assert (await fs.write(path="/room2.txt", content="r2", authority=SYSTEM)).success
+        assert (await fs.write(path="/bridge.txt", content="br", authority=SYSTEM)).success
+        for user in ("a", "b"):
+            assert (await fs.grant("/room1.txt", user, "read", authority=SYSTEM)).success
+        for user in ("c", "d"):
+            assert (await fs.grant("/room2.txt", user, "read", authority=SYSTEM)).success
+        assert (await fs.grant("/bridge.txt", "bridge", "read", authority=SYSTEM)).success
+
+        real_verifier = verifier()
+        verify_calls: list[str] = []
+
+        async def _spy_verify(tok: str) -> Any:
+            verify_calls.append(tok)
+            return await real_verifier.verify_token(tok)
+
+        spy_verifier = _CallbackVerifier(_spy_verify)
+
+        bridge_tok = sign(lawful_claims(sub="bridge", kind="service", scope=ATTEST_MEMBERS_SCOPE, members=["ignored"]))
+        unscoped_svc_tok = sign(lawful_claims(sub="other-svc", kind="service"))
+        user_tok = sign(lawful_claims(sub="a", scope=ATTEST_MEMBERS_SCOPE))
+        bad_id_tok = sign(lawful_claims(sub="system", kind="service", scope=ATTEST_MEMBERS_SCOPE))
+
+        app_strict = _build_http_app(
+            fs,
+            selection=None,
+            token_verifier=spy_verifier,
+            host="127.0.0.1",
+            allow_anonymous=False,
+            actor_for_client=None,
+            budgets=DEFAULT_BUDGETS,
+            tracker=_MutationTracker(),
+        )
+        app_anon = _build_http_app(
+            fs,
+            selection=None,
+            token_verifier=spy_verifier,
+            host="127.0.0.1",
+            allow_anonymous=True,
+            actor_for_client=None,
+            budgets=DEFAULT_BUDGETS,
+            tracker=_MutationTracker(),
+        )
+
+        # Spy on fs.read to prove zero storage calls happen on Layer 1/2 refusals.
+        read_calls = 0
+        orig_read = fs.read
+
+        async def _spy_read(*args: Any, **kwargs: Any) -> Any:
+            nonlocal read_calls
+            read_calls += 1
+            return await orig_read(*args, **kwargs)
+
+        monkeypatch.setattr(fs, "read", _spy_read)
+        caplog.set_level(logging.DEBUG, logger="vfs")
+
+        async with (
+            app_strict.inner.router.lifespan_context(app_strict.inner),
+            _http_client(app_strict) as hc,
+        ):
+            verbs_sid = await _init_http_session(hc, "/mcp/verbs", headers={"Authorization": f"Bearer {bridge_tok}"})
+            cli_sid = await _init_http_session(hc, "/mcp", headers={"Authorization": f"Bearer {bridge_tok}"})
+
+            # Row 1: absent bearer with allow_anonymous=False -> HTTP 401 before body parse.
+            r401 = await _post_rpc(
+                hc,
+                "/mcp/verbs",
+                "tools/call",
+                {"name": "read", "arguments": {"path": "/room1.txt"}, "_meta": {ATTEST_MEMBERS_META_KEY: ["a", "b"]}},
+                headers={"Mcp-Session-Id": verbs_sid},
+            )
+            assert r401.status_code == 401 and r401.headers.get("www-authenticate") == "Bearer"
+
+            # Row 2: valid signature with invalid identity -> HTTP 400 before body parse.
+            r400 = await _post_rpc(
+                hc,
+                "/mcp/verbs",
+                "tools/call",
+                {"name": "read", "arguments": {"path": "/room1.txt"}, "_meta": {ATTEST_MEMBERS_META_KEY: ["a", "b"]}},
+                headers={"Authorization": f"Bearer {bad_id_tok}", "Mcp-Session-Id": verbs_sid},
+            )
+            assert r400.status_code == 400 and r400.json()["error"]["kind"] == "vfs.invalid"
+
+            # Row 4: ineligible callers (unscoped service, user with scope) -> JSON-RPC -32602 permission_denied.
+            for tok in (unscoped_svc_tok, user_tok):
+                r_denied = await _post_rpc(
+                    hc,
+                    "/mcp/verbs",
+                    "tools/call",
+                    {
+                        "name": "read",
+                        "arguments": {"path": "/room1.txt"},
+                        "_meta": {ATTEST_MEMBERS_META_KEY: ["secret-u"]},
+                    },
+                    headers={"Authorization": f"Bearer {tok}", "Mcp-Session-Id": verbs_sid},
+                )
+                body = _extract_jsonrpc(r_denied)
+                assert body["error"]["code"] == -32602
+                assert body["error"]["data"] == {"kind": "vfs.permission_denied"}
+                assert "secret-u" not in json.dumps(body) and tok not in json.dumps(body)
+
+            # Row 5: raw list > MAX_SUBJECTS -> JSON-RPC -32602 vfs.budget_exhausted.authority.
+            r_over = await _post_rpc(
+                hc,
+                "/mcp/verbs",
+                "tools/call",
+                {
+                    "name": "read",
+                    "arguments": {"path": "/room1.txt"},
+                    "_meta": {ATTEST_MEMBERS_META_KEY: ["a"] * (MAX_SUBJECTS + 1)},
+                },
+                headers={"Authorization": f"Bearer {bridge_tok}", "Mcp-Session-Id": verbs_sid},
+            )
+            body_over = _extract_jsonrpc(r_over)
+            assert body_over["error"]["code"] == -32602
+            assert body_over["error"]["data"] == {"kind": "vfs.budget_exhausted.authority"}
+
+            # Row 6: explicit null, empty list, self-id, invalid entry -> JSON-RPC -32602 vfs.invalid.
+            for bad_members in (None, [], ["bridge"], ["secret-bad\x00"]):
+                r_bad = await _post_rpc(
+                    hc,
+                    "/mcp/verbs",
+                    "tools/call",
+                    {
+                        "name": "read",
+                        "arguments": {"path": "/room1.txt"},
+                        "_meta": {ATTEST_MEMBERS_META_KEY: bad_members},
+                    },
+                    headers={"Authorization": f"Bearer {bridge_tok}", "Mcp-Session-Id": verbs_sid},
+                )
+                body_bad = _extract_jsonrpc(r_bad)
+                assert body_bad["error"]["code"] == -32602
+                assert body_bad["error"]["data"] == {"kind": "vfs.invalid"}
+                assert "secret-bad" not in json.dumps(body_bad)
+
+            assert read_calls == 0  # zero storage calls on every refusal
+
+            # Interleave room 1, room 2, and ordinary call (no _meta) on reused sessions across /mcp and /mcp/verbs.
+            verbs_hdr = {"Authorization": f"Bearer {bridge_tok}", "Mcp-Session-Id": verbs_sid}
+            cli_hdr = {"Authorization": f"Bearer {bridge_tok}", "Mcp-Session-Id": cli_sid}
+            verify_calls.clear()
+
+            # Check schemas carry zero identity/member fields and tools/list + resources/list + templates accept _meta.
+            r_tools = await _post_rpc(
+                hc,
+                "/mcp/verbs",
+                "tools/list",
+                {"_meta": {ATTEST_MEMBERS_META_KEY: ["a", "b"]}},
+                headers=verbs_hdr,
+            )
+            tools_list = _extract_jsonrpc(r_tools)["result"]["tools"]
+            for tool in tools_list:
+                props = tool["inputSchema"].get("properties", {})
+                assert "members" not in props and "dev.vfs/members" not in props and "authority" not in props
+
+            r_res_list = await _post_rpc(
+                hc,
+                "/mcp/verbs",
+                "resources/list",
+                {"_meta": {ATTEST_MEMBERS_META_KEY: ["a", "b"]}},
+                headers=verbs_hdr,
+            )
+            assert "result" in _extract_jsonrpc(r_res_list)
+
+            r_res_tpl = await _post_rpc(
+                hc,
+                "/mcp/verbs",
+                "resources/templates/list",
+                {"_meta": {ATTEST_MEMBERS_META_KEY: ["a", "b"]}},
+                headers=verbs_hdr,
+            )
+            assert "result" in _extract_jsonrpc(r_res_tpl)
+
+            # Room 1 reads /room1.txt, Room 2 reads /room2.txt, ordinary call reads /bridge.txt (and NOT /room1.txt).
+            r1 = _extract_jsonrpc(
+                await _post_rpc(
+                    hc,
+                    "/mcp/verbs",
+                    "tools/call",
+                    {
+                        "name": "read",
+                        "arguments": {"path": "/room1.txt"},
+                        "_meta": {ATTEST_MEMBERS_META_KEY: ["a", "b"]},
+                    },
+                    headers=verbs_hdr,
+                )
+            )
+            assert r1["result"]["isError"] is False and r1["result"]["structuredContent"]["rows"][0]["content"] == "r1"
+
+            r2 = _extract_jsonrpc(
+                await _post_rpc(
+                    hc,
+                    "/mcp/verbs",
+                    "tools/call",
+                    {
+                        "name": "read",
+                        "arguments": {"path": "/room2.txt"},
+                        "_meta": {ATTEST_MEMBERS_META_KEY: ["c", "d"]},
+                    },
+                    headers=verbs_hdr,
+                )
+            )
+            assert r2["result"]["isError"] is False and r2["result"]["structuredContent"]["rows"][0]["content"] == "r2"
+
+            # Next call WITHOUT _meta reverts immediately to bridge's own authority (JWT members ignored).
+            r_ord = _extract_jsonrpc(
+                await _post_rpc(
+                    hc,
+                    "/mcp/verbs",
+                    "tools/call",
+                    {"name": "read", "arguments": {"path": "/bridge.txt"}},
+                    headers=verbs_hdr,
+                )
+            )
+            assert (
+                r_ord["result"]["isError"] is False
+                and r_ord["result"]["structuredContent"]["rows"][0]["content"] == "br"
+            )
+
+            r_no_inherit = _extract_jsonrpc(
+                await _post_rpc(
+                    hc,
+                    "/mcp/verbs",
+                    "tools/call",
+                    {"name": "read", "arguments": {"path": "/room1.txt"}},
+                    headers=verbs_hdr,
+                )
+            )
+            assert r_no_inherit["result"]["isError"] is True
+
+            # /mcp cli endpoint also honors _meta per request.
+            r_cli = _extract_jsonrpc(
+                await _post_rpc(
+                    hc,
+                    "/mcp",
+                    "tools/call",
+                    {
+                        "name": "cli",
+                        "arguments": {"line": "cat /room1.txt"},
+                        "_meta": {ATTEST_MEMBERS_META_KEY: ["a", "b"]},
+                    },
+                    headers=cli_hdr,
+                )
+            )
+            assert r_cli["result"]["isError"] is False and r_cli["result"]["structuredContent"]["stdout"] == "r1"
+
+            # Passing members as a misplaced tool argument is refused as vfs.invalid, not accepted as attestation.
+            r_misplaced = _extract_jsonrpc(
+                await _post_rpc(
+                    hc,
+                    "/mcp/verbs",
+                    "tools/call",
+                    {"name": "read", "arguments": {"path": "/room1.txt", "members": ["a", "b"]}},
+                    headers=verbs_hdr,
+                )
+            )
+            assert r_misplaced["result"]["isError"] is True
+            assert r_misplaced["result"]["structuredContent"]["errors"][0]["kind"] == "vfs.invalid"
+
+            # Exactly 1 verify_token call per HTTP request above (9 requests).
+            assert len(verify_calls) == 9
+
+        # Row 3: allow_anonymous=True + absent bearer + dev.vfs/members -> JSON-RPC -32602 vfs.unauthenticated.
+        async with (
+            app_anon.inner.router.lifespan_context(app_anon.inner),
+            _http_client(app_anon) as hc_anon,
+        ):
+            anon_sid = await _init_http_session(hc_anon, "/mcp/verbs")
+            r_anon = _extract_jsonrpc(
+                await _post_rpc(
+                    hc_anon,
+                    "/mcp/verbs",
+                    "tools/call",
+                    {"name": "read", "arguments": {"path": "/room1.txt"}, "_meta": {ATTEST_MEMBERS_META_KEY: ["a"]}},
+                    headers={"Mcp-Session-Id": anon_sid},
+                )
+            )
+            assert r_anon["error"]["code"] == -32602
+            assert r_anon["error"]["data"] == {"kind": "vfs.unauthenticated"}
+
+        # Row 7: stdio supplying dev.vfs/members -> JSON-RPC -32602 vfs.invalid.
+        stdio_srv = _build_cli_server(
+            fs,
+            selection="cli",
+            transport="stdio",
+            stdio_auth=RequestAuth(authority=Authority.of(Principal("bridge", kind="service")), verified_claims=None),
+            budgets=DEFAULT_BUDGETS,
+            tracker=_MutationTracker(),
+        )
+        c2s_send, c2s_recv = anyio.create_memory_object_stream[SessionMessage | Exception](4)
+        s2c_send, s2c_recv = anyio.create_memory_object_stream[SessionMessage](4)
+        srv_task = asyncio.create_task(stdio_srv.run(c2s_recv, s2c_send, stdio_srv.create_initialization_options()))
+        try:
+            init_req = mcp_types.JSONRPCRequest(
+                jsonrpc="2.0",
+                id=1,
+                method="initialize",
+                params={
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "t", "version": "0"},
+                },
+            )
+            await c2s_send.send(SessionMessage(init_req))
+            await s2c_recv.receive()
+            await c2s_send.send(
+                SessionMessage(mcp_types.JSONRPCNotification(jsonrpc="2.0", method="notifications/initialized"))
+            )
+            call_req = mcp_types.JSONRPCRequest(
+                jsonrpc="2.0",
+                id=2,
+                method="tools/call",
+                params={"name": "cli", "arguments": {"line": "ls"}, "_meta": {ATTEST_MEMBERS_META_KEY: ["a"]}},
+            )
+            await c2s_send.send(SessionMessage(call_req))
+            reply_msg = await s2c_recv.receive()
+            assert isinstance(reply_msg.message, mcp_types.JSONRPCError)
+            assert reply_msg.message.error.code == -32602
+            assert reply_msg.message.error.data == {"kind": "vfs.invalid"}
+        finally:
+            await c2s_send.aclose()
+            await s2c_send.aclose()
+            await srv_task
+            await c2s_recv.aclose()
+            await s2c_recv.aclose()
+
+        # Zero bearer token leaks in logs.
+        all_logs = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert bridge_tok not in all_logs
+    finally:
+        await fs.close()
+
+
+async def test_room_sees_only_what_every_member_can_read() -> None:
+    """Attested room access equals the meet of all members' rights and never leaks hidden files."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    try:
+        assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+        assert (await fs.set_posture("/public", "read", authority=SYSTEM)).success
+        assert (await fs.write(path="/shared.txt", content="shared-body", authority=SYSTEM)).success
+        assert (
+            await fs.write(path="/public/readme.txt", content="public-body", parents=True, authority=SYSTEM)
+        ).success
+        assert (await fs.grant("/shared.txt", "a", "read", authority=SYSTEM)).success
+        assert (await fs.grant("/shared.txt", "b", "read", authority=SYSTEM)).success
+
+        tok = sign(lawful_claims(sub="bridge", kind="service", scope=ATTEST_MEMBERS_SCOPE))
+        app = _build_http_app(
+            fs,
+            selection=None,
+            token_verifier=verifier(),
+            host="127.0.0.1",
+            allow_anonymous=False,
+            actor_for_client=None,
+            budgets=DEFAULT_BUDGETS,
+            tracker=_MutationTracker(),
+        )
+
+        async with (
+            app.inner.router.lifespan_context(app.inner),
+            _http_client(app) as hc,
+        ):
+            base_hdrs = {"Authorization": f"Bearer {tok}"}
+            verbs_sid = await _init_http_session(hc, "/mcp/verbs", headers=base_hdrs)
+            cli_sid = await _init_http_session(hc, "/mcp", headers=base_hdrs)
+            hdrs = {**base_hdrs, "Mcp-Session-Id": verbs_sid}
+            cli_hdrs = {**base_hdrs, "Mcp-Session-Id": cli_sid}
+            room_ab = {ATTEST_MEMBERS_META_KEY: ["a", "b"]}
+
+            # Snapshot listing and missing-resource error BEFORE private files exist.
+            ls_before = _extract_jsonrpc(
+                await _post_rpc(
+                    hc,
+                    "/mcp/verbs",
+                    "tools/call",
+                    {"name": "ls", "arguments": {"path": "/"}, "_meta": room_ab},
+                    headers=hdrs,
+                )
+            )
+            missing_res = _extract_jsonrpc(
+                await _post_rpc(
+                    hc, "/mcp/verbs", "resources/read", {"uri": "vfs:///only_a.txt", "_meta": room_ab}, headers=hdrs
+                )
+            )
+            missing_b_res = _extract_jsonrpc(
+                await _post_rpc(
+                    hc,
+                    "/mcp/verbs",
+                    "resources/read",
+                    {"uri": "vfs:///only_bridge.txt", "_meta": room_ab},
+                    headers=hdrs,
+                )
+            )
+            assert missing_res["error"]["code"] == -32602
+            assert missing_b_res["error"]["code"] == -32602
+
+            # Now create private files granted to 'a' alone and 'bridge' alone.
+            assert (await fs.write(path="/only_a.txt", content="a-secret", authority=SYSTEM)).success
+            assert (await fs.write(path="/only_bridge.txt", content="bridge-secret", authority=SYSTEM)).success
+            assert (await fs.grant("/only_a.txt", "a", "read", authority=SYSTEM)).success
+            assert (await fs.grant("/only_bridge.txt", "bridge", "read", authority=SYSTEM)).success
+
+            # Listings and denied-resource error payloads remain identical (zero leakage).
+            ls_after = _extract_jsonrpc(
+                await _post_rpc(
+                    hc,
+                    "/mcp/verbs",
+                    "tools/call",
+                    {"name": "ls", "arguments": {"path": "/"}, "_meta": room_ab},
+                    headers=hdrs,
+                )
+            )
+            assert [r["path"] for r in ls_after["result"]["structuredContent"]["rows"]] == [
+                r["path"] for r in ls_before["result"]["structuredContent"]["rows"]
+            ]
+            assert {r["path"] for r in ls_after["result"]["structuredContent"]["rows"]} == {"/public", "/shared.txt"}
+
+            denied_a_res = _extract_jsonrpc(
+                await _post_rpc(
+                    hc, "/mcp/verbs", "resources/read", {"uri": "vfs:///only_a.txt", "_meta": room_ab}, headers=hdrs
+                )
+            )
+            denied_b_res = _extract_jsonrpc(
+                await _post_rpc(
+                    hc,
+                    "/mcp/verbs",
+                    "resources/read",
+                    {"uri": "vfs:///only_bridge.txt", "_meta": room_ab},
+                    headers=hdrs,
+                )
+            )
+            assert denied_a_res["error"] == missing_res["error"]
+            assert denied_b_res["error"] == missing_b_res["error"]
+
+            # read, resources/read, and cli all succeed on /shared.txt and hide /only_a.txt & /only_bridge.txt.
+            r_shared = _extract_jsonrpc(
+                await _post_rpc(
+                    hc,
+                    "/mcp/verbs",
+                    "tools/call",
+                    {"name": "read", "arguments": {"path": "/shared.txt"}, "_meta": room_ab},
+                    headers=hdrs,
+                )
+            )
+            assert r_shared["result"]["structuredContent"]["rows"][0]["content"] == "shared-body"
+
+            res_shared = _extract_jsonrpc(
+                await _post_rpc(
+                    hc, "/mcp/verbs", "resources/read", {"uri": "vfs:///shared.txt", "_meta": room_ab}, headers=hdrs
+                )
+            )
+            assert res_shared["result"]["contents"][0]["text"] == "shared-body"
+
+            cli_shared = _extract_jsonrpc(
+                await _post_rpc(
+                    hc,
+                    "/mcp",
+                    "tools/call",
+                    {"name": "cli", "arguments": {"line": "cat /shared.txt"}, "_meta": room_ab},
+                    headers=cli_hdrs,
+                )
+            )
+            assert cli_shared["result"]["structuredContent"]["stdout"] == "shared-body"
+
+            # Adding an unseen third member immediately hides /shared.txt while keeping /public/readme.txt readable.
+            room_abc = {ATTEST_MEMBERS_META_KEY: ["a", "b", "unseen-c"]}
+            r_hidden = _extract_jsonrpc(
+                await _post_rpc(
+                    hc,
+                    "/mcp/verbs",
+                    "tools/call",
+                    {"name": "read", "arguments": {"path": "/shared.txt"}, "_meta": room_abc},
+                    headers=hdrs,
+                )
+            )
+            assert r_hidden["result"]["isError"] is True
+            assert r_hidden["result"]["structuredContent"]["errors"][0]["kind"] == "vfs.not_found"
+
+            r_pub = _extract_jsonrpc(
+                await _post_rpc(
+                    hc,
+                    "/mcp/verbs",
+                    "tools/call",
+                    {"name": "read", "arguments": {"path": "/public/readme.txt"}, "_meta": room_abc},
+                    headers=hdrs,
+                )
+            )
+            assert r_pub["result"]["isError"] is False
+            assert r_pub["result"]["structuredContent"]["rows"][0]["content"] == "public-body"
+
+            # Revoking b's grant immediately hides /shared.txt for ["a", "b"].
+            assert (await fs.revoke("/shared.txt", "b", authority=SYSTEM)).success
+            r_revoked = _extract_jsonrpc(
+                await _post_rpc(
+                    hc,
+                    "/mcp/verbs",
+                    "tools/call",
+                    {"name": "read", "arguments": {"path": "/shared.txt"}, "_meta": room_ab},
+                    headers=hdrs,
+                )
+            )
+            assert r_revoked["result"]["isError"] is True
+            assert r_revoked["result"]["structuredContent"]["errors"][0]["kind"] == "vfs.not_found"
+    finally:
+        await fs.close()

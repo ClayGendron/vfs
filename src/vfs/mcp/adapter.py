@@ -41,6 +41,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar
@@ -57,6 +58,7 @@ from vfs.mcp.uri import vfs_uri
 from vfs.models import Change, EntryRow, Row
 from vfs.paths import Path, is_trash_path
 from vfs.result_errors import ErrorKind, ResultError, Severity, classified
+from vfs.results import ANSWERS
 from vfs.results.cut import RENDER_CHARACTER_BUDGET, Block, Body, cut_body
 from vfs.results.envelope import (
     Outcome,
@@ -1207,3 +1209,865 @@ def _reply(
     """One text block, followed by any media or link blocks, the structured answer when present, and the verdict."""
     content: list[mcp_types.ContentBlock] = [mcp_types.TextContent(text=text), *extra_blocks]
     return mcp_types.CallToolResult(content=content, structured_content=payload, is_error=failed)
+
+
+# ---------------------------------------------------------------------------
+# The inverse: MCP tools/call reply back into a typed Outcome
+# ---------------------------------------------------------------------------
+
+_META_PATH: Final[str] = "dev.vfs/path"
+_META_VERSION: Final[str] = "dev.vfs/version"
+_META_ROW: Final[str] = "dev.vfs/row"
+
+_VFS_DATA_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "rows",
+        "nodes",
+        "edges",
+        "grants",
+        "members",
+        "relabel",
+        "rendering",
+        "embedding",
+        "stdout",
+        "stderr",
+        "exit_code",
+        "statuses",
+        "fuel_used",
+        "observations",
+    }
+)
+
+_STD_B64_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9+/]*={0,2}$")
+_URLSAFE_B64_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]*={0,2}$")
+
+
+def from_call_tool_result(
+    result: mcp_types.CallToolResult | Mapping[str, Any],
+    *,
+    at: Path | str,
+    budgets: WireBudgets = DEFAULT_BUDGETS,
+    answer: type[Outcome] | None = None,
+) -> Outcome:
+    """Read an MCP ``tools/call`` reply back into a typed :class:`~vfs.results.Outcome`.
+
+    Accepts either a decoded ``mcp_types.CallToolResult`` or a raw JSON mapping
+    (preserving unknown future content block types under ``vfs.blocks``). Never
+    mutates *result* or any nested container, opens no storage, and fetches no
+    URI.
+
+    Native VFS replies (carrying ``ops`` and ``errors`` beside a boolean
+    ``success`` or a VFS data key in ``structuredContent``) reconstruct the
+    exact :class:`~vfs.results.Outcome` subclass, reconcile ``isError``
+    fail-closed, bound legacy embedded ``row["data"]`` before decoding, and
+    reattach ``ImageContent``/``AudioContent`` bytes strictly by ``_meta``
+    (tracking original wire row positions across quarantines). Foreign MCP
+    replies become indexed ``Rows[EntryRow]`` under *at* (``at/0``, ``at/1``,
+    …) on ``isError=False``, or ``Run(exit_code=1, stderr=...)`` with zero
+    minted fatal error kinds on ``isError=True``.
+    """
+    if not isinstance(result, (mcp_types.CallToolResult, Mapping)):
+        msg = f"result must be a CallToolResult or Mapping, not {type(result).__name__}"
+        raise TypeError(msg)
+    if not isinstance(at, str):
+        msg = f"at must be a Path or str, not {type(at).__name__}"
+        raise TypeError(msg)
+    base = Path(at)
+    if not isinstance(budgets, WireBudgets):
+        msg = f"budgets must be a WireBudgets, not {type(budgets).__name__}"
+        raise TypeError(msg)
+    if answer is not None and not (isinstance(answer, type) and issubclass(answer, Outcome)):
+        msg = f"answer must be an Outcome subclass or None, not {answer!r}"
+        raise TypeError(msg)
+
+    is_error, structured, blocks, envelope_warnings = _unpack_wire_reply(result)
+    if _is_native_payload(structured):
+        assert isinstance(structured, Mapping)
+        return _from_native_reply(
+            structured,
+            blocks,
+            is_error=is_error,
+            budgets=budgets,
+            answer=answer,
+            envelope_warnings=envelope_warnings,
+        )
+    return _from_foreign_reply(
+        structured,
+        blocks,
+        base=base,
+        is_error=is_error,
+        budgets=budgets,
+        envelope_warnings=envelope_warnings,
+    )
+
+
+def _unpack_wire_reply(
+    result: mcp_types.CallToolResult | Mapping[str, Any],
+) -> tuple[bool, Any, list[Any], list[ResultError]]:
+    warnings: list[ResultError] = []
+    if isinstance(result, mcp_types.CallToolResult):
+        is_error = bool(result.is_error)
+        structured: Any = result.structured_content
+        raw_content: Any = result.content
+    else:
+        raw_is_error = result.get("isError", False)
+        if raw_is_error is None:
+            is_error = False
+        elif isinstance(raw_is_error, bool):
+            is_error = raw_is_error
+        else:
+            is_error = True
+            warnings.append(
+                classified(
+                    ErrorKind.internal,
+                    detail="non-boolean isError field treated as error",
+                    severity=Severity.warning,
+                )
+            )
+        structured = result.get("structuredContent")
+        raw_content = result.get("content", [])
+
+    if raw_content is None:
+        blocks: list[Any] = []
+    elif isinstance(raw_content, list):
+        blocks = list(raw_content)
+    else:
+        blocks = []
+        warnings.append(
+            classified(
+                ErrorKind.internal,
+                detail="non-list content field ignored",
+                severity=Severity.warning,
+            )
+        )
+    return is_error, structured, blocks, warnings
+
+
+def _is_native_payload(structured: Any) -> bool:
+    if not isinstance(structured, Mapping):
+        return False
+    if "ops" not in structured or "errors" not in structured:
+        return False
+    return isinstance(structured.get("success"), bool) or bool(_VFS_DATA_KEYS & structured.keys())
+
+
+def _select_native_class(structured: Mapping[str, Any], answer: type[Outcome] | None) -> type[Outcome]:
+    if answer is not None:
+        return answer
+    raw_ops = structured.get("ops")
+    if isinstance(raw_ops, (list, tuple)) and raw_ops and all(isinstance(o, str) and o in ANSWERS for o in raw_ops):
+        classes = {ANSWERS[o] for o in raw_ops}
+        if len(classes) == 1:
+            return next(iter(classes))
+    if "observations" in structured:
+        return Outcome
+    if {"stdout", "stderr", "exit_code", "statuses", "fuel_used"} & structured.keys():
+        return Run
+    if "nodes" in structured or "edges" in structured:
+        return Graph
+    if {"grants", "members", "relabel"} & structured.keys():
+        return Grants
+    if "rendering" in structured or "embedding" in structured:
+        return Maintenance
+    if "legs" in structured or "lexical_stats" in structured:
+        return Ranking
+    if "rows" in structured:
+        return Rows[EntryRow]
+    return Outcome
+
+
+def _max_b64_len(max_raw_bytes: int) -> int:
+    return ((max_raw_bytes + 2) // 3) * 4
+
+
+def _base_mime(mime: str) -> str:
+    return mime.split(";", 1)[0].strip().lower()
+
+
+def _sanitize_inline(text: str) -> str:
+    collapsed = text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ").replace("|", "?")
+    return "".join(ch if ch.isprintable() else "?" for ch in collapsed)
+
+
+def _strict_b64_raw_len(encoded: str) -> int | None:
+    if encoded == "":
+        return 0
+    if len(encoded) % 4 != 0 or not encoded.isascii() or _STD_B64_RE.fullmatch(encoded) is None:
+        return None
+    pad = 2 if encoded.endswith("==") else 1 if encoded.endswith("=") else 0
+    return (len(encoded) // 4) * 3 - pad
+
+
+def _decode_strict_standard_b64(encoded: str, *, max_raw_bytes: int) -> tuple[bytes | None, str | None, bool]:
+    """Decode strict standard padded RFC 4648 base64 with an O(1) pre-decode length guard."""
+    if len(encoded) > _max_b64_len(max_raw_bytes):
+        return None, f"encoded media exceeds {max_raw_bytes}-byte limit", True
+    raw_len = _strict_b64_raw_len(encoded)
+    if raw_len is None:
+        return None, "invalid standard base64 encoding", False
+    if raw_len == 0:
+        return b"", None, False
+    if raw_len > max_raw_bytes:
+        return None, f"decoded media ({raw_len} bytes) exceeds {max_raw_bytes}-byte limit", True
+    decoded = base64.b64decode(encoded.encode("ascii"), validate=True)
+    pad = 2 if encoded.endswith("==") else 1 if encoded.endswith("=") else 0
+    if pad and base64.b64encode(decoded[-(3 - pad) :]).decode("ascii") != encoded[-4:]:
+        return None, "non-canonical base64 padding bits", False
+    return decoded, None, False
+
+
+def _decode_legacy_urlsafe_b64(encoded: str, *, max_raw_bytes: int) -> tuple[bytes | None, str | None, bool]:
+    """Decode legacy embedded ``row['data']`` (URL-safe or standard padded base64) with a pre-decode size guard."""
+    if len(encoded) > _max_b64_len(max_raw_bytes):
+        return None, f"encoded row data exceeds {max_raw_bytes}-byte limit", True
+    if encoded == "":
+        return b"", None, False
+    if len(encoded) % 4 != 0 or not encoded.isascii():
+        return None, "invalid legacy base64 encoding", False
+    is_std = _STD_B64_RE.fullmatch(encoded) is not None
+    is_url = not is_std and _URLSAFE_B64_RE.fullmatch(encoded) is not None
+    if not (is_std or is_url):
+        return None, "invalid legacy base64 encoding", False
+    pad = 2 if encoded.endswith("==") else 1 if encoded.endswith("=") else 0
+    raw_len = (len(encoded) // 4) * 3 - pad
+    if raw_len > max_raw_bytes:
+        return None, f"decoded row data ({raw_len} bytes) exceeds {max_raw_bytes}-byte limit", True
+    normalized = encoded.replace("-", "+").replace("_", "/") if is_url else encoded
+    decoded = base64.b64decode(normalized.encode("ascii"), validate=True)
+    if pad and base64.b64encode(decoded[-(3 - pad) :]).decode("ascii") != normalized[-4:]:
+        return None, "non-canonical base64 padding bits", False
+    return decoded, None, False
+
+
+def _normalize_block(block: Any) -> dict[str, Any] | None:
+    if isinstance(block, Mapping):
+        return dict(block)
+    if isinstance(
+        block,
+        (
+            mcp_types.TextContent,
+            mcp_types.ImageContent,
+            mcp_types.AudioContent,
+            mcp_types.ResourceLink,
+            mcp_types.EmbeddedResource,
+        ),
+    ):
+        return block.model_dump(by_alias=True, mode="json", exclude_none=True)
+    return None
+
+
+def _block_warning(block_idx: int, reason: str) -> ResultError:
+    return classified(
+        ErrorKind.internal,
+        detail=f"block {block_idx}: {reason}",
+        severity=Severity.warning,
+        data={"vfs.quarantine": {"block": block_idx, "reason": reason}},
+    )
+
+
+def _format_resource_link(block: Mapping[str, Any]) -> str:
+    uri = _sanitize_inline(str(block["uri"]))
+    parts = [f"link {uri}"]
+    mime = block.get("mimeType")
+    if isinstance(mime, str) and mime.strip():
+        parts.append(_sanitize_inline(mime.strip()))
+    size = block.get("size")
+    if type(size) is int and size >= 0:
+        parts.append(f"{size}B")
+    name = _sanitize_inline(str(block.get("name", ""))).strip()
+    head = " ".join(parts)
+    return f"[{head} -- {name}]" if name else f"[{head}]"
+
+
+def _strip_legacy_row_data(
+    raw_rows: list[Any],
+    *,
+    budgets: WireBudgets,
+    media_enabled: bool,
+    warnings: list[ResultError],
+) -> tuple[list[Any], dict[int, bytes]]:
+    """Strip and pre-decode bounded legacy ``row['data']`` strings before ``EntryRow`` validation."""
+    sanitized_rows: list[Any] = []
+    pre_decoded: dict[int, bytes] = {}
+    tentative_count = 0
+    tentative_bytes = 0
+    for idx, item in enumerate(raw_rows):
+        if not (isinstance(item, Mapping) and isinstance(item.get("data"), str)):
+            sanitized_rows.append(item)
+            continue
+        row_copy = dict(item)
+        b64_val = row_copy.pop("data")
+        if isinstance(row_copy.get("populated"), (list, tuple)):
+            row_copy["populated"] = [f for f in row_copy["populated"] if f != "data"]
+        if not media_enabled or tentative_count >= budgets.media_blocks:
+            warnings.append(
+                classified(
+                    ErrorKind.truncated,
+                    detail=f"row {idx}: embedded bytes exceed media budget",
+                    severity=Severity.warning,
+                )
+            )
+        else:
+            rem = min(budgets.media_block_bytes, budgets.media_bytes - tentative_bytes)
+            dec, err, over = _decode_legacy_urlsafe_b64(b64_val, max_raw_bytes=rem)
+            if dec is None:
+                warnings.append(
+                    classified(
+                        ErrorKind.truncated if over else ErrorKind.internal,
+                        detail=f"row {idx}: {err}",
+                        severity=Severity.warning,
+                    )
+                )
+            else:
+                pre_decoded[idx] = dec
+                tentative_count += 1
+                tentative_bytes += len(dec)
+        sanitized_rows.append(row_copy)
+    return sanitized_rows, pre_decoded
+
+
+def _parse_media_meta(
+    blk: Mapping[str, Any], btype: str, b_idx: int
+) -> tuple[str, str, Path, int | None, int | None] | ResultError:
+    b64_data = blk.get("data")
+    mime = blk.get("mimeType")
+    meta = blk.get("_meta")
+    if not isinstance(b64_data, str) or not isinstance(mime, str) or not mime.strip():
+        return _block_warning(b_idx, "media block missing string data or mimeType")
+    block_base_mime = _base_mime(mime)
+    if (btype == "image" and not block_base_mime.startswith("image/")) or (
+        btype == "audio" and not block_base_mime.startswith("audio/")
+    ):
+        return _block_warning(b_idx, f"mimeType {mime!r} incompatible with {btype} block")
+    if not isinstance(meta, Mapping) or not isinstance(meta.get(_META_PATH), str):
+        return _block_warning(b_idx, f"missing {_META_PATH!r} in _meta")
+    try:
+        target_path = Path(meta[_META_PATH])
+    except ValueError as exc:
+        return _block_warning(b_idx, f"invalid {_META_PATH!r}: {exc}")
+
+    target_version: int | None = None
+    if _META_VERSION in meta and meta[_META_VERSION] is not None:
+        raw_ver = meta[_META_VERSION]
+        if type(raw_ver) is not int:
+            return _block_warning(b_idx, f"non-integer {_META_VERSION!r}")
+        target_version = raw_ver
+
+    target_wire_row: int | None = None
+    if _META_ROW in meta and meta[_META_ROW] is not None:
+        raw_row = meta[_META_ROW]
+        if type(raw_row) is not int or raw_row < 0:
+            return _block_warning(b_idx, f"invalid {_META_ROW!r}")
+        target_wire_row = raw_row
+
+    return b64_data, block_base_mime, target_path, target_version, target_wire_row
+
+
+def _resolve_native_media_target(
+    surviving_rows: Sequence[EntryRow],
+    wire_to_surviving: Mapping[int, int],
+    by_path: dict[str, list[int]] | None,
+    *,
+    b_idx: int,
+    target_path: Path,
+    target_version: int | None,
+    target_wire_row: int | None,
+) -> tuple[int | ResultError, dict[str, list[int]] | None]:
+    if target_wire_row is not None:
+        s_idx = wire_to_surviving.get(target_wire_row)
+        if s_idx is None:
+            return _block_warning(b_idx, f"row index {target_wire_row} missing or quarantined"), by_path
+        cand = surviving_rows[s_idx]
+        if cand.path != target_path:
+            return _block_warning(b_idx, "path in _meta disagrees with row"), by_path
+        if target_version is not None and ("version" not in cand.populated or cand.version != target_version):
+            return _block_warning(b_idx, "version in _meta disagrees with row"), by_path
+        return s_idx, by_path
+
+    if by_path is None:
+        by_path = {}
+        for idx, row in enumerate(surviving_rows):
+            by_path.setdefault(str(row.path), []).append(idx)
+    candidates = by_path.get(str(target_path), ())
+    matches = [
+        idx
+        for idx in candidates
+        if target_version is None
+        or ("version" in surviving_rows[idx].populated and surviving_rows[idx].version == target_version)
+    ]
+    if not matches:
+        return _block_warning(b_idx, "unmatched media attachment"), by_path
+    if len(matches) > 1:
+        return _block_warning(b_idx, f"ambiguous media attachment ({len(matches)} rows match)"), by_path
+    return matches[0], by_path
+
+
+def _from_native_reply(
+    structured: Mapping[str, Any],
+    blocks: Sequence[Any],
+    *,
+    is_error: bool,
+    budgets: WireBudgets,
+    answer: type[Outcome] | None,
+    envelope_warnings: Sequence[ResultError],
+) -> Outcome:
+    cls = _select_native_class(structured, answer)
+    payload = dict(structured)
+    if is_error or payload.get("success") is False:
+        payload["success"] = False
+
+    media_enabled = budgets.media_blocks > 0 and budgets.media_block_bytes > 0 and budgets.media_bytes > 0
+    extra_warnings: list[ResultError] = list(envelope_warnings)
+    accepts_entry_rows = issubclass(cls, Rows) and issubclass(cls._row_type(), EntryRow)
+
+    pre_decoded_legacy: dict[int, bytes] = {}
+    if accepts_entry_rows and isinstance(payload.get("rows"), list):
+        payload["rows"], pre_decoded_legacy = _strip_legacy_row_data(
+            payload["rows"], budgets=budgets, media_enabled=media_enabled, warnings=extra_warnings
+        )
+
+    built, wire_to_surviving = cls._from_payload_indexed(payload)
+
+    media_count = 0
+    media_raw_bytes = 0
+    has_entry_rows = isinstance(built, Rows) and accepts_entry_rows
+    surviving_rows: list[EntryRow] = [row for row in built.rows if isinstance(row, EntryRow)] if has_entry_rows else []
+    rows_changed = False
+
+    if has_entry_rows and pre_decoded_legacy:
+        for w_idx, raw_bytes in pre_decoded_legacy.items():
+            s_idx = wire_to_surviving.get(w_idx)
+            if s_idx is not None:
+                row = surviving_rows[s_idx]
+                surviving_rows[s_idx] = row.model_copy(
+                    update={"data": raw_bytes, "populated": row.populated | {"data"}}
+                )
+                media_count += 1
+                media_raw_bytes += len(raw_bytes)
+                rows_changed = True
+
+    attached_surviving: set[int] = set()
+    by_path: dict[str, list[int]] | None = None
+    unknown_blocks: dict[str, Any] = {}
+    unknown_bytes_used = 0
+
+    for b_idx, raw_block in enumerate(blocks):
+        blk = _normalize_block(raw_block)
+        if blk is None:
+            extra_warnings.append(_block_warning(b_idx, "content block is not a mapping"))
+            continue
+        btype = blk.get("type")
+        if not isinstance(btype, str) or not btype.strip():
+            extra_warnings.append(_block_warning(b_idx, "content block missing string type"))
+            continue
+        if btype in {"text", "resource_link"}:
+            continue
+        if btype == "resource":
+            extra_warnings.append(_block_warning(b_idx, "unexpected embedded resource on native VFS reply"))
+            continue
+        if btype not in {"image", "audio"}:
+            entry_cost = _compact_bytes({str(b_idx): _json_safe(blk)})
+            if unknown_bytes_used + entry_cost <= budgets.payload_bytes:
+                unknown_blocks[str(b_idx)] = blk
+                unknown_bytes_used += entry_cost
+            else:
+                extra_warnings.append(
+                    classified(
+                        ErrorKind.truncated,
+                        detail=f"block {b_idx}: unknown block exceeds payload budget",
+                        severity=Severity.warning,
+                    )
+                )
+            continue
+
+        parsed = _parse_media_meta(blk, btype, b_idx)
+        if isinstance(parsed, ResultError):
+            extra_warnings.append(parsed)
+            continue
+        b64_data, block_base_mime, target_path, target_version, target_wire_row = parsed
+
+        if not has_entry_rows:
+            extra_warnings.append(
+                _block_warning(b_idx, f"unmatched attachment: {type(built).__name__} holds no entry rows")
+            )
+            continue
+
+        resolved, by_path = _resolve_native_media_target(
+            surviving_rows,
+            wire_to_surviving,
+            by_path,
+            b_idx=b_idx,
+            target_path=target_path,
+            target_version=target_version,
+            target_wire_row=target_wire_row,
+        )
+        if isinstance(resolved, ResultError):
+            extra_warnings.append(resolved)
+            continue
+        matched_idx = resolved
+
+        if matched_idx in attached_surviving:
+            extra_warnings.append(_block_warning(b_idx, "duplicate media attachment for row"))
+            continue
+
+        row = surviving_rows[matched_idx]
+        if "mime_type" in row.populated and row.mime_type is not None and _base_mime(row.mime_type) != block_base_mime:
+            extra_warnings.append(_block_warning(b_idx, "block mimeType disagrees with row mime_type"))
+            continue
+
+        if row.data is not None:
+            if len(b64_data) != _max_b64_len(len(row.data)):
+                extra_warnings.append(_block_warning(b_idx, "media block disagrees with populated row data"))
+                continue
+            raw_len = _strict_b64_raw_len(b64_data)
+            if raw_len is None:
+                extra_warnings.append(_block_warning(b_idx, "invalid standard base64 encoding"))
+                continue
+            if raw_len != len(row.data):
+                extra_warnings.append(_block_warning(b_idx, "media block disagrees with populated row data"))
+                continue
+            dec, err, _ = _decode_strict_standard_b64(b64_data, max_raw_bytes=len(row.data))
+            if dec is None:
+                extra_warnings.append(_block_warning(b_idx, err or "invalid standard base64 encoding"))
+                continue
+            if dec != row.data:
+                extra_warnings.append(_block_warning(b_idx, "media block bytes disagree with populated row data"))
+                continue
+            attached_surviving.add(matched_idx)
+            continue
+
+        if not media_enabled or media_count >= budgets.media_blocks:
+            extra_warnings.append(
+                classified(
+                    ErrorKind.truncated, detail=f"block {b_idx}: media block budget exceeded", severity=Severity.warning
+                )
+            )
+            continue
+        rem_bytes = min(budgets.media_block_bytes, budgets.media_bytes - media_raw_bytes)
+        dec, err, over = _decode_strict_standard_b64(b64_data, max_raw_bytes=rem_bytes)
+        if dec is None:
+            if over:
+                extra_warnings.append(
+                    classified(ErrorKind.truncated, detail=f"block {b_idx}: {err}", severity=Severity.warning)
+                )
+            else:
+                extra_warnings.append(_block_warning(b_idx, err or "invalid standard base64 encoding"))
+            continue
+
+        surviving_rows[matched_idx] = row.model_copy(update={"data": dec, "populated": row.populated | {"data"}})
+        attached_surviving.add(matched_idx)
+        media_count += 1
+        media_raw_bytes += len(dec)
+        rows_changed = True
+
+    updates: dict[str, Any] = {}
+    if rows_changed:
+        updates["rows"] = tuple(surviving_rows)
+    if extra_warnings:
+        updates["errors"] = list(built.errors) + extra_warnings
+    if unknown_blocks:
+        existing_raw = (built.model_extra or {}).get("vfs.blocks")
+        merged_blocks = dict(existing_raw) if isinstance(existing_raw, Mapping) else {}
+        merged_blocks.update(unknown_blocks)
+        updates["vfs.blocks"] = merged_blocks
+    return built.model_copy(update=updates) if updates else built
+
+
+def _decode_foreign_media(
+    b64_data: str,
+    *,
+    b_idx: int,
+    budgets: WireBudgets,
+    media_enabled: bool,
+    media_count: int,
+    media_raw_bytes: int,
+) -> tuple[bytes | None, ResultError | None, bool]:
+    """Decode a foreign inline media/blob payload under first-fit media budgets.
+
+    Returns ``(decoded_bytes, warning_or_none, keep_metadata_only)``.
+    """
+    if not media_enabled or media_count >= budgets.media_blocks:
+        return (
+            None,
+            classified(
+                ErrorKind.truncated, detail=f"block {b_idx}: media block budget exceeded", severity=Severity.warning
+            ),
+            True,
+        )
+    rem = min(budgets.media_block_bytes, budgets.media_bytes - media_raw_bytes)
+    dec, err, over = _decode_strict_standard_b64(b64_data, max_raw_bytes=rem)
+    if dec is None:
+        if over:
+            return (
+                None,
+                classified(ErrorKind.truncated, detail=f"block {b_idx}: {err}", severity=Severity.warning),
+                True,
+            )
+        return None, _block_warning(b_idx, err or "invalid standard base64 encoding"), False
+    return dec, None, False
+
+
+def _from_foreign_reply(
+    structured: Any,
+    blocks: Sequence[Any],
+    *,
+    base: Path,
+    is_error: bool,
+    budgets: WireBudgets,
+    envelope_warnings: Sequence[ResultError],
+) -> Outcome:
+    warnings = list(envelope_warnings)
+    extras: dict[str, Any] = {}
+    struct_bytes_used = 0
+    if structured is not None:
+        s_cost = _compact_bytes({"structured": _json_safe(structured)})
+        if s_cost <= budgets.payload_bytes:
+            extras["structured"] = structured
+            struct_bytes_used += s_cost
+        else:
+            warnings.append(
+                classified(
+                    ErrorKind.truncated,
+                    detail="foreign structuredContent exceeds payload budget",
+                    severity=Severity.warning,
+                )
+            )
+
+    if is_error:
+        stderr_parts: list[str] = []
+        for b_idx, raw_block in enumerate(blocks):
+            blk = _normalize_block(raw_block)
+            if blk is None:
+                warnings.append(_block_warning(b_idx, "content block is not a mapping"))
+                continue
+            if blk.get("type") == "text":
+                txt = blk.get("text")
+                if isinstance(txt, str):
+                    stderr_parts.append(txt)
+                else:
+                    warnings.append(_block_warning(b_idx, "text block missing string text"))
+        return Run(ops=(), stdout="", stderr="\n".join(stderr_parts), exit_code=1, errors=warnings, **extras)
+
+    foreign_rows: list[EntryRow] = []
+    if not blocks and structured is not None:
+        try:
+            row_path = base.joinpath("0")
+        except ValueError as exc:
+            warnings.append(_block_warning(0, f"synthetic path overflow: {exc}"))
+        else:
+            body = json.dumps(_json_safe(structured), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            row = EntryRow(
+                path=row_path,
+                kind="file",
+                content=body,
+                source="text",
+                mime_type="application/json",
+                size_bytes=len(body.encode("utf-8")),
+            )
+            cost = _compact_bytes(_model_to_dict(row.without_bytes()))
+            if struct_bytes_used + cost <= budgets.payload_bytes:
+                foreign_rows.append(row)
+            else:
+                warnings.append(
+                    classified(
+                        ErrorKind.truncated,
+                        detail="structuredContent text row exceeds payload budget",
+                        severity=Severity.warning,
+                        data={_ELIDED: {"blocks": 1}},
+                    )
+                )
+        return Rows[EntryRow](ops=(), rows=tuple(foreign_rows), errors=warnings, **extras)
+
+    links_extra: dict[str, Any] = {}
+    vfs_blocks_extra: dict[str, Any] = {}
+    media_count = 0
+    media_raw_bytes = 0
+    media_enabled = budgets.media_blocks > 0 and budgets.media_block_bytes > 0 and budgets.media_bytes > 0
+
+    for b_idx, raw_block in enumerate(blocks):
+        blk = _normalize_block(raw_block)
+        if blk is None:
+            warnings.append(_block_warning(b_idx, "content block is not a mapping"))
+            continue
+        btype = blk.get("type")
+        if not isinstance(btype, str) or not btype.strip():
+            warnings.append(_block_warning(b_idx, "content block missing string type"))
+            continue
+        try:
+            row_path = base.joinpath(str(b_idx))
+        except ValueError as exc:
+            warnings.append(_block_warning(b_idx, f"synthetic path overflow: {exc}"))
+            continue
+
+        row_cand: EntryRow | None = None
+        link_entry: Any = None
+        raw_entry: Any = None
+        block_warning: ResultError | None = None
+
+        if btype == "text":
+            txt = blk.get("text")
+            if not isinstance(txt, str):
+                warnings.append(_block_warning(b_idx, "text block missing string text"))
+                continue
+            row_cand = EntryRow(
+                path=row_path,
+                kind="file",
+                content=txt,
+                source="text",
+                mime_type="text/plain",
+                size_bytes=len(txt.encode("utf-8")),
+            )
+        elif btype in {"image", "audio"}:
+            b64_data = blk.get("data")
+            mime = blk.get("mimeType")
+            if not isinstance(b64_data, str) or not isinstance(mime, str) or not mime.strip():
+                warnings.append(_block_warning(b_idx, "media block missing string data or mimeType"))
+                continue
+            dec, block_warning, keep_meta = _decode_foreign_media(
+                b64_data,
+                b_idx=b_idx,
+                budgets=budgets,
+                media_enabled=media_enabled,
+                media_count=media_count,
+                media_raw_bytes=media_raw_bytes,
+            )
+            if dec is None:
+                if not keep_meta:
+                    assert block_warning is not None
+                    warnings.append(block_warning)
+                    continue
+                row_cand = EntryRow(path=row_path, kind="file", source="bytes", mime_type=mime)
+            else:
+                row_cand = EntryRow(
+                    path=row_path,
+                    kind="file",
+                    data=dec,
+                    source="bytes",
+                    mime_type=mime,
+                    size_bytes=len(dec),
+                )
+        elif btype == "resource":
+            res = blk.get("resource")
+            if not isinstance(res, Mapping) or not isinstance(res.get("uri"), str) or not res["uri"].strip():
+                warnings.append(_block_warning(b_idx, "embedded resource missing valid resource.uri"))
+                continue
+            has_text = "text" in res and res["text"] is not None
+            has_blob = "blob" in res and res["blob"] is not None
+            if has_text == has_blob:
+                warnings.append(_block_warning(b_idx, "embedded resource must carry exactly one of text or blob"))
+                continue
+            mime = res.get("mimeType")
+            if mime is not None and (not isinstance(mime, str) or not mime.strip()):
+                warnings.append(_block_warning(b_idx, "embedded resource has invalid mimeType"))
+                continue
+            link_entry = {"uri": res["uri"]}
+            if mime is not None:
+                link_entry["mimeType"] = mime
+            if has_text:
+                if not isinstance(res["text"], str):
+                    warnings.append(_block_warning(b_idx, "embedded resource text is not a string"))
+                    continue
+                txt = res["text"]
+                kwargs: dict[str, Any] = {
+                    "path": row_path,
+                    "kind": "file",
+                    "content": txt,
+                    "source": "text",
+                    "size_bytes": len(txt.encode("utf-8")),
+                }
+                if mime is not None:
+                    kwargs["mime_type"] = mime
+                row_cand = EntryRow(**kwargs)
+            else:
+                if not isinstance(res["blob"], str):
+                    warnings.append(_block_warning(b_idx, "embedded resource blob is not a string"))
+                    continue
+                dec, block_warning, keep_meta = _decode_foreign_media(
+                    res["blob"],
+                    b_idx=b_idx,
+                    budgets=budgets,
+                    media_enabled=media_enabled,
+                    media_count=media_count,
+                    media_raw_bytes=media_raw_bytes,
+                )
+                if dec is None:
+                    if not keep_meta:
+                        assert block_warning is not None
+                        warnings.append(block_warning)
+                        continue
+                    row_cand = EntryRow(path=row_path, kind="file", source="bytes", mime_type=mime)
+                else:
+                    row_cand = EntryRow(
+                        path=row_path,
+                        kind="file",
+                        source="bytes",
+                        mime_type=mime,
+                        data=dec,
+                        size_bytes=len(dec),
+                    )
+        elif btype == "resource_link":
+            if not isinstance(blk.get("uri"), str) or not blk["uri"].strip() or not isinstance(blk.get("name"), str):
+                warnings.append(_block_warning(b_idx, "resource_link missing string uri or name"))
+                continue
+            size = blk.get("size")
+            if size is not None and (type(size) is not int or size < 0):
+                warnings.append(_block_warning(b_idx, "resource_link size must be a non-negative int"))
+                continue
+            display = _format_resource_link(blk)
+            row_cand = EntryRow(
+                path=row_path,
+                kind="file",
+                content=display,
+                source="text",
+                mime_type="text/plain",
+                size_bytes=len(display.encode("utf-8")),
+            )
+            link_entry = dict(blk)
+        else:
+            safe_type = _sanitize_inline(btype)
+            display = f"[unknown block {safe_type}]"
+            row_cand = EntryRow(
+                path=row_path,
+                kind="file",
+                content=display,
+                source="text",
+                mime_type="text/plain",
+                size_bytes=len(display.encode("utf-8")),
+            )
+            raw_entry = dict(blk)
+
+        row_cost = _compact_bytes(_model_to_dict(row_cand.without_bytes()))
+        extra_cost = 0
+        if link_entry is not None:
+            extra_cost += _compact_bytes({str(b_idx): _json_safe(link_entry)})
+        if raw_entry is not None:
+            extra_cost += _compact_bytes({str(b_idx): _json_safe(raw_entry)})
+        if struct_bytes_used + row_cost + extra_cost > budgets.payload_bytes:
+            omitted = len(blocks) - b_idx
+            warnings.append(
+                classified(
+                    ErrorKind.truncated,
+                    detail=f"omitted {omitted} foreign block(s) at payload byte budget",
+                    severity=Severity.warning,
+                    data={_ELIDED: {"blocks": omitted}},
+                )
+            )
+            break
+
+        struct_bytes_used += row_cost + extra_cost
+        foreign_rows.append(row_cand)
+        if block_warning is not None:
+            warnings.append(block_warning)
+        if row_cand.data is not None:
+            media_count += 1
+            media_raw_bytes += len(row_cand.data)
+        if link_entry is not None:
+            links_extra[str(b_idx)] = link_entry
+        if raw_entry is not None:
+            vfs_blocks_extra[str(b_idx)] = raw_entry
+
+    if links_extra:
+        extras["links"] = links_extra
+    if vfs_blocks_extra:
+        extras["vfs.blocks"] = vfs_blocks_extra
+    return Rows[EntryRow](ops=(), rows=tuple(foreign_rows), errors=warnings, **extras)

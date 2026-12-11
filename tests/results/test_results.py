@@ -675,3 +675,14 @@ def test_reexported_error_objects_keep_their_identity() -> None:
         assert getattr(vfs.results, name) is getattr(vfs.result_errors, name), name
     for name in ("ErrorKind", "ResultError", "RetryClass", "Severity"):
         assert getattr(vfs, name) is getattr(vfs.result_errors, name), name
+
+
+def test_an_item_answer_with_a_bad_envelope_field_still_salvages_its_rows_with_a_warning() -> None:
+    """Item-bearing subclasses keep warning-severity envelope quarantine so valid rows survive."""
+    ans = Rows[EntryRow].from_payload({"ops": ["ls"], "rows": [{"path": "/a.txt"}], "next_after": "/\x00bad"})
+    assert ans.success is True
+    assert [str(r.path) for r in ans.rows] == ["/a.txt"]
+    assert len(ans.errors) == 1
+    assert ans.errors[0].kind == ErrorKind.internal
+    assert ans.errors[0].severity == Severity.warning
+    assert "vfs.quarantine" in (ans.errors[0].data or {})

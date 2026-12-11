@@ -49,7 +49,7 @@ except ImportError as exc:
     msg = "vfs.mcp.serve needs the 'mcp' extra: install vfs-py[mcp]"
     raise ImportError(msg) from exc
 
-from vfs.authority import Authority, Principal, _principal_id, authority_from_token
+from vfs.authority import Authority, Principal, _principal_id, authority_from_attestation, authority_from_token
 from vfs.base import AsyncVirtualFileSystem
 from vfs.mcp.adapter import DEFAULT_BUDGETS, WireBudgets, to_call_tool_result
 from vfs.mcp.auth import TokenVerifier
@@ -73,6 +73,9 @@ T = TypeVar("T")
 
 MCP_DEFAULT_ACTOR: Final[Principal] = Principal("service:mcp", kind="service")
 """Fallback ``service`` actor stamped on user calls carrying neither ``act`` nor ``client_id``."""
+
+ATTEST_MEMBERS_META_KEY: Final[str] = "dev.vfs/members"
+"""MCP ``params._meta`` key carrying room member identifiers on an attested HTTP request."""
 
 WIRE_LIST_ROWS: Final[int] = RENDER_CHARACTER_BUDGET
 """Default and maximum page ``limit`` (32,768) for cursor-capable ``ls``, ``tree``, and ``glob`` over MCP."""
@@ -294,9 +297,30 @@ def _effective_authority(
     *,
     transport: Literal["stdio", "http"],
 ) -> Authority:
-    """Resolve the effective request authority for one MCP handler invocation."""
-    _ = (ctx, transport)
-    return req_auth.authority
+    """Resolve the effective request authority for one MCP handler invocation.
+
+    When ``params._meta["dev.vfs/members"]`` is absent, returns the ordinary
+    request authority unchanged. When present (including explicit ``None``),
+    admits attested room membership only over HTTP with an eligible direct
+    service bearer holding ``vfs:attest-members``; any refusal raises a
+    JSON-RPC ``MCPError`` (``-32602``) carrying ``data={"kind": ...}``.
+    """
+    meta = ctx.meta
+    if meta is None or ATTEST_MEMBERS_META_KEY not in meta:
+        return req_auth.authority
+    if transport == "stdio":
+        raise MCPError(
+            -32602,
+            "attested members require HTTP bearer authentication",
+            data={"kind": ErrorKind.invalid.value},
+        )
+    if req_auth.authority.is_anonymous:
+        err = classified(ErrorKind.unauthenticated)
+        raise MCPError(-32602, err.message, data={"kind": str(err.kind)})
+    derived = authority_from_attestation(req_auth.authority, meta[ATTEST_MEMBERS_META_KEY])
+    if isinstance(derived, ResultError):
+        raise MCPError(-32602, derived.message, data={"kind": str(derived.kind)})
+    return derived
 
 
 async def _send_json_error(

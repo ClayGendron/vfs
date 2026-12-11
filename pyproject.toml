@@ -41,6 +41,9 @@ dependencies = [
     "sqlite-vec>=0.1.6",
 ]
 
+[project.scripts]
+vfs = "vfs.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/ClayGendron/vfs"
 Repository = "https://github.com/ClayGendron/vfs"

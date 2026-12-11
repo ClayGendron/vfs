@@ -11,11 +11,11 @@ included, so a caller reads ``exit_code`` without asking what came back:
 from __future__ import annotations
 
 import unicodedata
-from typing import TYPE_CHECKING, Any, Final, NamedTuple, NoReturn
+from typing import TYPE_CHECKING, Any, ClassVar, Final, NamedTuple, NoReturn, Self, cast
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
-from vfs.result_errors import ErrorKind, kind_family
+from vfs.result_errors import ErrorKind, Severity, kind_family
 from vfs.results.envelope import Outcome
 from vfs.results.projection import validate_projection
 from vfs.results.render import fit_output
@@ -74,6 +74,8 @@ class Run(Outcome):
     shell's ``$?`` is; one outside that range raises ``ValidationError``.
     """
 
+    _envelope_quarantine_severity: ClassVar[Severity] = Severity.error
+
     stdout: str = ""
     """What was written to standard output."""
     stderr: str = ""
@@ -89,6 +91,28 @@ class Run(Outcome):
     fuel_used: int = 0
     """The instructions a line executed inside the machine's module, a function of the line and its replies.
     0 for ``exec``."""
+
+    @field_validator("exit_code", "fuel_used", mode="before")
+    @classmethod
+    def _reject_bool_int(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            msg = "boolean is not a valid integer"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("statuses", mode="before")
+    @classmethod
+    def _reject_bool_statuses(cls, value: Any) -> Any:
+        if isinstance(value, (list, tuple)):
+            for pipeline in value:
+                if isinstance(pipeline, (list, tuple)) and any(isinstance(code, bool) for code in pipeline):
+                    msg = "boolean is not a valid integer"
+                    raise ValueError(msg)
+        return value
+
+    @classmethod
+    def _after_from_payload(cls, result: Any) -> Self:
+        return cast("Self", run_of(result))
 
     @classmethod
     def merge(cls, results: Iterable[Outcome], *, op: str | None = None) -> NoReturn:

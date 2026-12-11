@@ -32,7 +32,7 @@ from tests.support.statements import is_statistics_statement, recorded
 from tests.support.tokens import lawful_claims, sign, verifier
 from tests.support.vids import vid_in, vids_in
 from vfs import AsyncVirtualFileSystem
-from vfs.authority import Authority, Principal, authority_from_token
+from vfs.authority import ATTEST_MEMBERS_SCOPE, Authority, Principal, authority_from_attestation, authority_from_token
 from vfs.models import Change, Edge, Entry
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import TRASH_ROOT, Path
@@ -2028,4 +2028,35 @@ class TestDestroyAndRestoreJudgements:
         assert proof_ten_count == 45
         assert proof_ten_count - proof_one_count == 36
         assert proof_one_count == verb_one_count - 2
+        await storage.close()
+
+
+async def test_room_overwrite_records_attested_proof_and_only_its_members(tmp_path: Any) -> None:
+    """Overwriting once as the edge service and once as an attested room records exact provenance and subjects."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        assert (await storage.write(entries=[Entry(path=Path("/shared.txt"), content="v1")])).success is True
+        edge_svc = authority_from_token(lawful_claims(sub="bridge", kind="service", scope=ATTEST_MEMBERS_SCOPE))
+        assert isinstance(edge_svc, Authority)
+        room = authority_from_attestation(edge_svc, ["b", "a", "a"])
+        assert isinstance(room, Authority)
+
+        assert (
+            await storage.write(entries=[Entry(path=Path("/shared.txt"), content="v2")], authority=edge_svc)
+        ).success
+        assert (await storage.write(entries=[Entry(path=Path("/shared.txt"), content="v3")], authority=room)).success
+        # Identical rewrite mints zero additional version rows.
+        assert (await storage.write(entries=[Entry(path=Path("/shared.txt"), content="v3")], authority=room)).success
+
+        rows = await _versions(storage, "/shared.txt")
+        assert len(rows) == 2
+        assert rows[0]["provenance"] == "edge"
+        assert rows[0]["actor"] == "bridge"
+        assert rows[0]["source_identity"] == "bridge"
+        assert rows[0]["subjects"] == ["bridge"]
+        assert rows[1]["provenance"] == "attested"
+        assert rows[1]["actor"] == "bridge"
+        assert rows[1]["source_identity"] == "bridge"
+        assert rows[1]["subjects"] == ["a", "b"]
+    finally:
         await storage.close()

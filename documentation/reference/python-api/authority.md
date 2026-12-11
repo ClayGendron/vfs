@@ -44,6 +44,31 @@ It accepts RS256 alone, with either one RSA public key (`public_key`) or up to 8
 
 ::: vfs.authority_from_token
 
+## From Room Attestation
+
+A directly authenticated HTTP service carrying the exact OAuth scope `vfs:attest-members` can vouch for the current members of a shared room on one request. `authority_from_attestation(service, members)` verifies all six service eligibility checks before inspecting `members`, bounds raw length against `MAX_SUBJECTS` (`64`) before deduplicating, refuses reserved identifiers and the service's own `sub`, and returns an `Authority` with `provenance="attested"`, `actor=service.actor`, `source_identity=service.source_identity`, and distinct `kind="user"` subjects.
+
+```python
+from vfs import authority_from_attestation, authority_from_token
+
+service = authority_from_token(
+    {
+        "iss": "https://issuer.example",
+        "aud": "https://files.example/mcp",
+        "exp": 4000000000,
+        "sub": "room-bridge",
+        "kind": "service",
+        "scope": "vfs:attest-members",
+    }
+)
+room = authority_from_attestation(service, ["alice", "bob"])
+assert room.provenance == "attested"
+assert room.subject_names == ("alice", "bob")
+assert room.actor.sub == "room-bridge"
+```
+
+::: vfs.authority_from_attestation
+
 ## Field Types
 
 These are the types of some of the fields above.
