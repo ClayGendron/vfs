@@ -240,3 +240,11 @@ def test_router_from_url_invalid_url_redacts_credentials(bad_url: object) -> Non
         router_from_url(bad_url)  # ty: ignore[invalid-argument-type]
     assert "TOPSECRET_PW" not in str(exc.value)
     assert exc.value.__cause__ is None
+
+
+def test_router_from_url_sqlite_url_the_engine_refuses_raises_value_error() -> None:
+    """A SQLite URL that parses but the engine refuses raises ``ValueError`` and never echoes its password."""
+    with pytest.raises(ValueError, match="invalid database URL") as exc:
+        router_from_url("sqlite+aiosqlite://user:TOPSECRET_PW@/tmp/x.db")
+    assert "TOPSECRET_PW" not in str(exc.value)
+    assert exc.value.__cause__ is None

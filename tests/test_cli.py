@@ -1035,6 +1035,17 @@ def test_rebuild_sync_driver_exits_config() -> None:
     assert _run(["rebuild", "--url", "sqlite:///sync.db"], stdout=out, stderr=err) == EX_CONFIG
 
 
+@pytest.mark.parametrize("command", [["sh", "-c", "ls"], ["rebuild"], ["serve", "--as", "alice"]])
+def test_a_url_the_engine_refuses_exits_config(command: list[str]) -> None:
+    """A SQLite URL with a user and password exits ``EX_CONFIG`` with no traceback and no password."""
+    out, err = io.StringIO(), io.StringIO()
+    url = "sqlite+aiosqlite://user:TOPSECRET_PW@/tmp/x.db"
+    argv = [command[0], "--url", url, *command[1:]]
+    assert _run(argv, stdout=out, stderr=err) == EX_CONFIG
+    assert "invalid database URL" in err.getvalue()
+    assert "TOPSECRET_PW" not in err.getvalue()
+
+
 def test_rebuild_unsupported_backend_exits_config(
     sqlite_url: str,
     monkeypatch: pytest.MonkeyPatch,

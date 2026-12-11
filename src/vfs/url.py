@@ -23,6 +23,9 @@ if TYPE_CHECKING:
 
     from vfs.storage.protocol import StorageBackend
 
+_INVALID_URL = "invalid database URL"
+"""The one message for a URL that cannot name a database; it never quotes the URL, which may hold a password."""
+
 
 def router_from_url(
     url: str | URL,
@@ -63,75 +66,17 @@ def router_from_url(
         msg = f"embedder must be a spec str, EmbeddingProvider, or None, not {type(embedder).__name__}"
         raise TypeError(msg)
 
-    backend = parsed.get_backend_name()
-    driver = parsed.get_driver_name()
-
-    storage: StorageBackend
-    if backend == "sqlite":
-        if driver != "aiosqlite":
-            msg = "SQLite URLs require the async driver 'sqlite+aiosqlite://...'"
-            raise ValueError(msg)
-        if (
-            not parsed.query
-            and not parsed.host
-            and not parsed.username
-            and parsed.database
-            and parsed.database != ":memory:"
-        ):
-            storage = SQLiteStorage(
-                path=parsed.database,
-                schema=schema,
-                embedder=resolved_embedder,
-                posture=posture,
-                engine_arguments=engine_arguments,
-            )
-        else:
-            storage = DatabaseStorage(
-                url=parsed,
-                schema=schema,
-                embedder=resolved_embedder,
-                posture=posture,
-                engine_arguments=engine_arguments,
-            )
-    elif backend == "postgresql":
-        if driver not in {"asyncpg", "psycopg"}:
-            msg = "PostgreSQL URLs require an async driver: 'postgresql+asyncpg://...' or 'postgresql+psycopg://...'"
-            raise ValueError(msg)
-        try:
-            storage = PostgresStorage(
-                url=parsed,
-                schema=schema,
-                embedder=resolved_embedder,
-                posture=posture,
-                engine_arguments=engine_arguments,
-            )
-        except ModuleNotFoundError as exc:
-            mod = (exc.name or "").split(".", 1)[0]
-            if mod in {"asyncpg", "pgvector"}:
-                msg = "PostgreSQL URLs need the 'postgres' extra: install vfs-py[postgres]"
-                raise ImportError(msg) from None
-            if mod == "psycopg":
-                msg = "postgresql+psycopg URLs need 'psycopg[binary]' and vfs-py[postgres]"
-                raise ImportError(msg) from None
-            msg = f"PostgreSQL URL driver {driver!r} is missing dependency {mod!r}"
-            raise ImportError(msg) from None
-    else:
-        try:
-            storage = DatabaseStorage(
-                url=parsed,
-                schema=schema,
-                embedder=resolved_embedder,
-                posture=posture,
-                engine_arguments=engine_arguments,
-            )
-        except ModuleNotFoundError as exc:
-            mod = (exc.name or "").split(".", 1)[0]
-            msg = f"database dialect {backend!r} (driver {driver!r}) is missing dependency {mod!r}"
-            raise ImportError(msg) from None
-        except (InvalidRequestError, NoSuchModuleError):
-            msg = f"unsupported or non-async database dialect {backend!r} (driver {driver!r})"
-            raise ValueError(msg) from None
-
+    options: dict[str, Any] = {
+        "schema": schema,
+        "embedder": resolved_embedder,
+        "posture": posture,
+        "engine_arguments": engine_arguments,
+    }
+    try:
+        storage = _storage_for(parsed, options)
+    except ArgumentError:
+        # The URL parsed, but the engine refuses its shape (a SQLite URL with a user, for one).
+        raise ValueError(_INVALID_URL) from None
     return AsyncVirtualFileSystem(storage=storage, default_authority=authority)
 
 
@@ -140,14 +85,55 @@ def router_from_url(
 # ---------------------------------------------------------------------------
 
 
+def _storage_for(parsed: URL, options: Mapping[str, Any]) -> StorageBackend:
+    """The storage for *parsed*, chosen by its backend and driver, built with *options*."""
+    backend = parsed.get_backend_name()
+    driver = parsed.get_driver_name()
+    if backend == "sqlite":
+        if driver != "aiosqlite":
+            msg = "SQLite URLs require the async driver 'sqlite+aiosqlite://...'"
+            raise ValueError(msg)
+        database = parsed.database
+        if not parsed.query and not parsed.host and not parsed.username and database and database != ":memory:":
+            return SQLiteStorage(path=database, **options)
+        return DatabaseStorage(url=parsed, **options)
+    if backend == "postgresql":
+        if driver not in {"asyncpg", "psycopg"}:
+            msg = "PostgreSQL URLs require an async driver: 'postgresql+asyncpg://...' or 'postgresql+psycopg://...'"
+            raise ValueError(msg)
+        try:
+            return PostgresStorage(url=parsed, **options)
+        except ModuleNotFoundError as exc:
+            mod = _top_module(exc)
+            if mod in {"asyncpg", "pgvector"}:
+                msg = "PostgreSQL URLs need the 'postgres' extra: install vfs-py[postgres]"
+                raise ImportError(msg) from None
+            if mod == "psycopg":
+                msg = "postgresql+psycopg URLs need 'psycopg[binary]' and vfs-py[postgres]"
+                raise ImportError(msg) from None
+            msg = f"PostgreSQL URL driver {driver!r} is missing dependency {mod!r}"
+            raise ImportError(msg) from None
+    try:
+        return DatabaseStorage(url=parsed, **options)
+    except ModuleNotFoundError as exc:
+        msg = f"database dialect {backend!r} (driver {driver!r}) is missing dependency {_top_module(exc)!r}"
+        raise ImportError(msg) from None
+    except (InvalidRequestError, NoSuchModuleError):
+        msg = f"unsupported or non-async database dialect {backend!r} (driver {driver!r})"
+        raise ValueError(msg) from None
+
+
+def _top_module(exc: ModuleNotFoundError) -> str:
+    """The top-level package a failed import named, or an empty string when it named none."""
+    return (exc.name or "").split(".", 1)[0]
+
+
 def _parse_url(url: str | URL) -> URL:
     if isinstance(url, URL):
         return url
     if not isinstance(url, str) or not url.strip():
-        msg = "invalid database URL"
-        raise ValueError(msg)
+        raise ValueError(_INVALID_URL)
     try:
         return make_url(url)
     except (ArgumentError, TypeError, ValueError):
-        msg = "invalid database URL"
-        raise ValueError(msg) from None
+        raise ValueError(_INVALID_URL) from None
