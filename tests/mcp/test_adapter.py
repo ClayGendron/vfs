@@ -39,7 +39,7 @@ from vfs.mcp.adapter import (
     WireBudgets,
     to_call_tool_result,
 )
-from vfs.models import Change, EdgeChange, EdgeRow, EntryRow, GrepHit, GrepLine, Node, SearchHit
+from vfs.models import Change, EdgeChange, EdgeRow, EntryRow, GrepHit, GrepLine, Node, SearchHit, VersionRow
 from vfs.paths import Path
 from vfs.results import (
     ErrorKind,
@@ -55,6 +55,7 @@ from vfs.results import (
     Rows,
     Run,
     Severity,
+    Versions,
     classified,
     refused,
 )
@@ -828,6 +829,50 @@ def test_duplicate_paths_at_different_versions_both_cross_the_wire() -> None:
     structured = _structured(to_call_tool_result(dup, revision=MODERN))
     assert [r["version"] for r in structured["rows"]] == [1, 2]
     assert _elided(structured) == []
+
+
+def _history(path: str, newest: int, oldest: int) -> list[VersionRow]:
+    """The version rows of one file from *newest* down to *oldest*, each with a vid that spells its number."""
+    return [
+        VersionRow(path=Path(path), version=n, vid=f"{n:020d}", size_bytes=n) for n in range(newest, oldest - 1, -1)
+    ]
+
+
+@pytest.mark.parametrize(
+    "budgets",
+    [WireBudgets(), WireBudgets(payload_bytes=8_192), WireBudgets(text=600)],
+    ids=["default", "payload_bytes", "text"],
+)
+def test_a_cut_versions_page_resumes_behind_the_last_version_on_the_wire(budgets: WireBudgets) -> None:
+    stored_key = f"50.{50:020d}"
+    answer = Versions(
+        ops=("versions",), rows=_history("/log.txt", 450, 51), next_versions={Path("/log.txt"): stored_key}
+    )
+    structured = _structured(to_call_tool_result(answer, revision=MODERN, budgets=budgets))
+    last = structured["rows"][-1]["version"]
+    assert 51 < last < 450
+    assert structured["next_versions"] == {"/log.txt": f"{last}.{last:020d}"}
+    assert _elided(structured)[0]["data"][_ELIDED]["rows"] == last - 51
+
+
+def test_a_cut_versions_batch_keeps_the_key_of_a_path_sent_whole() -> None:
+    stored = {Path("/a.txt"): f"1.{1:020d}", Path("/b.txt"): f"1.{1:020d}", Path("/c.txt"): f"1.{1:020d}"}
+    rows = [*_history("/a.txt", 3, 2), *_history("/b.txt", 400, 2), *_history("/c.txt", 3, 2)]
+    answer = Versions(ops=("versions",), rows=rows, next_versions=stored)
+    structured = _structured(to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(text=2_000)))
+    kept = [(row["path"], row["version"]) for row in structured["rows"]]
+    assert kept[:2] == [("/a.txt", 3), ("/a.txt", 2)]
+    path, last = kept[-1]
+    assert path == "/b.txt" and 2 < last < 400
+    assert structured["next_versions"] == {"/a.txt": f"1.{1:020d}", "/b.txt": f"{last}.{last:020d}"}
+
+
+def test_a_whole_versions_page_keeps_the_keys_the_storage_gave() -> None:
+    stored = {Path("/log.txt"): f"1.{1:020d}"}
+    answer = Versions(ops=("versions",), rows=_history("/log.txt", 5, 2), next_versions=stored)
+    structured = _structured(to_call_tool_result(answer, revision=MODERN))
+    assert [row["version"] for row in structured["rows"]] == [5, 4, 3, 2]
+    assert structured["next_versions"] == {"/log.txt": f"1.{1:020d}"}
 
 
 def test_tree_cut_preserves_input_order_with_safe_next_after() -> None:

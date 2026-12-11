@@ -263,3 +263,25 @@ async def test_write_with_absent_if_vid_rejects_existing_file(shared_workers: tu
     assert duplicate.is_error is True
     assert duplicate.structured_content is not None
     assert duplicate.structured_content["errors"][0]["kind"] == "vfs.exists"
+
+
+async def test_versions_tool_pages_a_long_history_with_every_version_once(
+    verbs_fs: AsyncVirtualFileSystem, verbs_app: Any
+) -> None:
+    for n in range(1, 451):
+        assert (await verbs_fs.write(path="/log.txt", content=f"entry {n}\n", authority=SYSTEM)).success
+    seen: list[int] = []
+    cut_pages = 0
+    arguments: dict[str, Any] = {"path": "/log.txt", "limit": 420}
+    async with verbs_app.lifespan(), _verbs_session(verbs_app, _service_token()) as session:
+        for _ in range(10):  # pragma: no branch
+            page = (await session.call_tool("versions", arguments)).structured_content
+            assert page is not None
+            seen.extend(row["version"] for row in page["rows"])
+            cut_pages += any(error["kind"] == "vfs.budget_exhausted.truncated" for error in page["errors"])
+            key = page.get("next_versions", {}).get("/log.txt")
+            if key is None:
+                break
+            arguments = {"path": "/log.txt", "limit": 420, "after": key}
+    assert cut_pages >= 1
+    assert seen == list(range(450, 0, -1))

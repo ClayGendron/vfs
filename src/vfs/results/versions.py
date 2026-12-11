@@ -203,6 +203,25 @@ class Versions(Rows[VersionRow]):
     # Text rendering with budget-safe continuation keys
     # -------------------------------------------------------------------
 
+    def next_versions_after(self, shown: int) -> dict[Path, str]:
+        """The continuation keys of this page once a budget leaves only its first *shown* rows.
+
+        A file with a row cut away resumes behind its last row kept. A
+        file sent whole keeps the key the storage gave, and a file with
+        no row kept has none, since no key resumes it without a gap.
+        Every renderer that cuts a page takes its keys from here.
+        """
+        hidden_paths = {row.path for row in self.rows[shown:]}
+        last_shown = {row.path: row for row in self.rows[:shown]}
+        keys: dict[Path, str] = {}
+        for path, row in last_shown.items():
+            if path in hidden_paths:
+                if row.version is not None and row.vid is not None:
+                    keys[path] = format_version_key(row.version, row.vid)
+            elif path in self.next_versions:
+                keys[path] = self.next_versions[path]
+        return keys
+
     def to_str(
         self,
         *,
@@ -232,7 +251,7 @@ class Versions(Rows[VersionRow]):
         whole = "\n\n".join(p for p in (body.text, more_full, err_text) if p)
         if limit is None or len(whole) <= limit:
             return whole
-        return _cut_versions_body(body, self.rows, self.next_versions, err_text, limit, whole)
+        return _cut_versions_body(body, self, err_text, limit, whole)
 
 
 # ---------------------------------------------------------------------------
@@ -245,15 +264,9 @@ def _version_key(row: VersionRow) -> tuple[str, str | None]:
     return (str(row.path), row.vid)
 
 
-def _cut_versions_body(
-    body: Body,
-    rows: Sequence[VersionRow],
-    existing_keys: dict[Path, str],
-    err_text: str,
-    limit: int,
-    whole: str,
-) -> str:
+def _cut_versions_body(body: Body, answer: Versions, err_text: str, limit: int, whole: str) -> str:
     """Fit the table body, marker and recomputed continuation keys inside *limit* without lengthening *whole*."""
+    rows = answer.rows
     upper = min(len(rows) - 1, max(0, len(rows) - cut_body(body, max(0, limit - len(err_text))).rows_remaining))
     for k in range(upper, -1, -1):
         if k == 0:
@@ -261,7 +274,7 @@ def _cut_versions_body(
         else:
             shown_text = "\n".join(block.text for block in body.blocks[: k + 1])
             removed = len(body.text) - len(shown_text)
-            more = _more_lines(_continuation_after_cut(rows, k, existing_keys))
+            more = _more_lines(answer.next_versions_after(k))
         marker = _truncation_marker(removed, len(rows) - k)
         text = f"{shown_text}\n{marker}" if shown_text else marker
         candidate = "\n\n".join(p for p in (text, more, err_text) if p)
@@ -314,25 +327,3 @@ def _more_lines(next_versions: dict[Path, str]) -> str:
     if not next_versions:
         return ""
     return "\n".join(f"more: {path} after={token}" for path, token in next_versions.items())
-
-
-def _continuation_after_cut(
-    rows: Sequence[VersionRow],
-    shown_count: int,
-    existing: dict[Path, str],
-) -> dict[Path, str]:
-    """Build per-path continuation keys after a budget cut leaves only the first *shown_count* rows."""
-    shown = rows[:shown_count]
-    hidden = rows[shown_count:]
-    hidden_paths = {row.path for row in hidden}
-    last_shown: dict[Path, VersionRow] = {}
-    for row in shown:
-        last_shown[row.path] = row
-    out: dict[Path, str] = {}
-    for path, row in last_shown.items():
-        if path in hidden_paths:
-            if row.version is not None and row.vid is not None:
-                out[path] = format_version_key(row.version, row.vid)
-        elif path in existing:
-            out[path] = existing[path]
-    return out
