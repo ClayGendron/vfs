@@ -21,7 +21,7 @@ import vfs.mcp
 from tests.support.tokens import other_private_key, private_key, public_pem
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
-from vfs.cli import EX_CONFIG, EX_OK, EX_USAGE, MAX_KEY_FILE_BYTES, _main_serve, _run, main
+from vfs.cli import EX_CONFIG, EX_OK, EX_USAGE, MAX_KEY_FILE_BYTES, _main_serve, _parse_principal_authority, _run, main
 from vfs.mcp import HttpTransport, PyJWTVerifier, StdioTransport
 from vfs.models import EntryRow
 from vfs.result_errors import ErrorKind, Severity, classified
@@ -577,6 +577,7 @@ _SERVE_USAGE_CASES: dict[str, Callable[[str, _KeyFiles], list[str]]] = {
     "missing-as-on-stdio": lambda u, _k: ["serve", "--url", u],
     "http-flag-on-stdio": lambda u, _k: ["serve", "--url", u, "--as", "alice", "--host", "127.0.0.1"],
     "actor-with-anon": lambda u, _k: ["serve", "--url", u, "--as", "anon", "--actor", "svc"],
+    "actor-with-padded-anon": lambda u, _k: ["serve", "--url", u, "--as", " anon\t", "--actor", "svc"],
     "invalid-principal": lambda u, _k: ["serve", "--url", u, "--as", "group:eng"],
     "invalid-actor": lambda u, _k: ["serve", "--url", u, "--as", "alice", "--actor", "system"],
     "blank-tools": lambda u, _k: ["serve", "--url", u, "--as", "alice", "--tools", ""],
@@ -940,6 +941,17 @@ def test_sh_positional_line_runs_single_command(seeded_sh_url: str) -> None:
     out, err = io.StringIO(), io.StringIO()
     rc = _run(["sh", "--url", seeded_sh_url, "--cwd", "/notes", "cat hello.md"], stdout=out, stderr=err)
     assert rc == EX_OK and out.getvalue() == "hello from vfs\n"
+
+
+@pytest.mark.parametrize("padded", [" anon ", "anon\n", "\tanon"])
+def test_a_name_is_stripped_before_it_is_compared_with_the_anonymous_name(padded: str) -> None:
+    """A padded anonymous name is the anonymous caller, as a padded system name is the system one."""
+    assert _parse_principal_authority(padded).actor.kind == "anonymous"
+    with pytest.raises(ValueError, match="--actor requires a named non-anonymous"):
+        _parse_principal_authority(padded, actor="svc")
+    with pytest.raises(ValueError, match="never run as system"):
+        _parse_principal_authority(padded.replace("anon", "system"))
+    assert {subject.sub for subject in _parse_principal_authority(" alice ").subjects} == {" alice "}
 
 
 _SH_USAGE_CASES: dict[str, Callable[[str], list[str]]] = {

@@ -50,7 +50,7 @@ async def test_every_policy_is_asked_in_the_order_added() -> None:
         ("p2", "second says no", None),
         ("p3", "third says no", None),
     ]
-    refusal = judging_module.refused("edit", step, verdict)
+    refusal = judging_module.policy_refusal("edit", step, verdict)
     assert len(refusal.errors) == 2
     assert all(e.kind is ErrorKind.policy_denied for e in refusal.errors)
 
@@ -65,7 +65,7 @@ async def test_a_policy_that_raises_refuses(caplog: pytest.LogCaptureFixture) ->
         verdict = await judging_module.judge(step, [explodes])
     assert len(verdict.refusals) == 1
     assert verdict.refusals[0].failed == "raised"
-    ans = judging_module.refused("edit", step, verdict)
+    ans = judging_module.policy_refusal("edit", step, verdict)
     assert "secret stack detail" not in ans.errors[0].message
     assert "the policy explodes failed, so the step was refused" in ans.errors[0].message
     assert ans.errors[0].data == {"policy": "explodes", "failed": "raised"}
@@ -128,7 +128,7 @@ async def test_a_policy_that_returns_no_decision_refuses(caplog: pytest.LogCaptu
             verdict = await judging_module.judge(step, [guard])
         assert len(verdict.refusals) == 1
         assert verdict.refusals[0].failed == "returned"
-        ans = judging_module.refused("edit", step, verdict)
+        ans = judging_module.policy_refusal("edit", step, verdict)
         assert ans.errors[0].data == {"policy": f"bad_return_{idx}", "failed": "returned"}
         assert f"the policy bad_return_{idx} returned no decision, so the step was refused" in ans.errors[0].message
         assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
@@ -145,7 +145,7 @@ async def test_a_policy_past_its_timeout_refuses(caplog: pytest.LogCaptureFixtur
         verdict = await judging_module.judge(step, [hangs])
     assert len(verdict.refusals) == 1
     assert verdict.refusals[0].failed == "timeout"
-    ans = judging_module.refused("edit", step, verdict)
+    ans = judging_module.policy_refusal("edit", step, verdict)
     assert ans.errors[0].data == {"policy": "hangs", "failed": "timeout"}
     assert "the policy hangs did not decide within 0.02 seconds, so the step was refused" in ans.errors[0].message
     assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1

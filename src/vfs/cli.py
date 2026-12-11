@@ -244,10 +244,11 @@ def _parse_tools_spec(raw: str | None, *, transport: str) -> str | frozenset[str
 
 
 def _parse_principal_authority(as_principal: str, *, actor: str | None = None) -> Authority:
-    if as_principal.strip() == SYSTEM_NAME:
+    name = as_principal.strip()
+    if name == SYSTEM_NAME:
         msg = f"--as {SYSTEM_NAME!r} is refused: CLI commands never run as system"
         raise ValueError(msg)
-    if as_principal == ANONYMOUS_NAME:
+    if name == ANONYMOUS_NAME:
         if actor is not None:
             msg = "--actor requires a named non-anonymous --as principal"
             raise ValueError(msg)

@@ -25,7 +25,8 @@ if TYPE_CHECKING:
 
     from vfs.ops import Op
 
-log = logging.getLogger(__name__)
+# Each policy's failure is logged here, by the judging that runs it.
+_log: Final = logging.getLogger(__name__)
 
 POLICY_TIMEOUT_SECONDS: Final[float] = 10.0
 """Default per-policy invocation timeout in seconds."""

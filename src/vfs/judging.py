@@ -7,11 +7,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from vfs.deadline import Deadline
-from vfs.decisions import Decision
-from vfs.decisions import log as _log
+from vfs.decisions import Decision, _log
 from vfs.result_errors import ErrorKind
-from vfs.results import A, Outcome, ResultError, classified
-from vfs.results import refused as results_refused
+from vfs.results import A, Outcome, ResultError, classified, refused
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -94,14 +92,14 @@ async def judge(step: Step, policies: Sequence[Policy]) -> Verdict:
 
 
 @overload
-def refused(op: Op, step: Step, verdict: Verdict, *, answer: type[A]) -> A: ...
+def policy_refusal(op: Op, step: Step, verdict: Verdict, *, answer: type[A]) -> A: ...
 
 
 @overload
-def refused(op: Op, step: Step, verdict: Verdict, *, answer: None = None) -> Outcome: ...
+def policy_refusal(op: Op, step: Step, verdict: Verdict, *, answer: None = None) -> Outcome: ...
 
 
-def refused(op: Op, step: Step, verdict: Verdict, *, answer: type[A] | None = None) -> Any:
+def policy_refusal(op: Op, step: Step, verdict: Verdict, *, answer: type[A] | None = None) -> Any:
     """Build *op*'s typed refusal carrying one ``ErrorKind.policy_denied`` error per refusal in *verdict*."""
     count = len(step.reach)
     path = step.reach[0] if count == 1 else None
@@ -114,8 +112,8 @@ def refused(op: Op, step: Step, verdict: Verdict, *, answer: type[A] | None = No
             data["paths"] = count
         errors.append(classified(ErrorKind.policy_denied, path, detail=_detail_of(item), data=data))
     if answer is not None:
-        return results_refused(op, *errors, answer=answer)
-    return results_refused(op, *errors)
+        return refused(op, *errors, answer=answer)
+    return refused(op, *errors)
 
 
 # ---------------------------------------------------------------------------

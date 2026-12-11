@@ -2616,8 +2616,8 @@ class AsyncVirtualFileSystem(Kernel):
         with decisions.consulting(self):
             verdict = await judging.judge(step, matched)
         if verdict.refusals:
-            policy_refusal = judging.refused(op, step, verdict, answer=answer)
-            return _Admitted(answer=_combine_answers(op, answer, [policy_refusal, *answered]))
+            refusal = judging.policy_refusal(op, step, verdict, answer=answer)
+            return _Admitted(answer=_combine_answers(op, answer, [refusal, *answered]))
         return _Admitted(kept=tuple(kept), settled=tuple(prior), extra_refusals=tuple(extra_refusals))
 
     @staticmethod
