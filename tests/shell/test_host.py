@@ -1576,6 +1576,45 @@ async def test_a_trash_address_on_a_mount_is_denied_as_its_original_path(mount: 
     assert any(e.kind is ErrorKind.policy_denied for e in result.errors)
 
 
+@pytest.mark.parametrize("mount", ["", "/vault"])
+@pytest.mark.parametrize("line", ["ls {root}", "find {root}"])
+async def test_a_listing_of_a_bare_trash_root_is_denied_as_the_same_listing_of_the_mounts_root(
+    mount: str, line: str
+) -> None:
+    @policy
+    async def block_contracts(step: Step) -> Decision:
+        if step.touches(f"{mount}/contracts"):
+            return Decision.deny("no peeking")
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(policies=[block_contracts])
+    await fs.add_mount(InMemoryStorage(), "/vault", authority=SYSTEM)
+    ok(await fs.set_posture("/vault", "read_write", authority=SYSTEM))
+    ok(await fs.write(path=f"{mount}/contracts/old.md", content="SECRET\n", parents=True, authority=SYSTEM))
+    ok(await fs.delete(f"{mount}/contracts/old.md", authority=SYSTEM))
+
+    at_root = await fs.cli(line.format(root=mount or "/"), authority=ADA)
+    at_trash = await fs.cli(line.format(root=f"{mount}/.vfs/trash"), authority=ADA)
+    for result in (at_root, at_trash):
+        assert result.exit_code != 0 and result.stdout == ""
+        assert [e.kind for e in result.errors] == [ErrorKind.policy_denied]
+    assert at_trash.exit_code == at_root.exit_code
+
+
+@pytest.mark.parametrize("mount", ["", "/vault"])
+@pytest.mark.parametrize("line", ["ls {root}", "find {root}"])
+async def test_a_listing_of_a_bare_trash_root_with_no_policy_names_the_deleted_file(mount: str, line: str) -> None:
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mount(InMemoryStorage(), "/vault", authority=SYSTEM)
+    ok(await fs.set_posture("/vault", "read_write", authority=SYSTEM))
+    ok(await fs.write(path=f"{mount}/contracts/old.md", content="SECRET\n", parents=True, authority=SYSTEM))
+    ok(await fs.delete(f"{mount}/contracts/old.md", authority=SYSTEM))
+
+    result = await fs.cli(line.format(root=f"{mount}/.vfs/trash"), authority=ADA)
+    assert result.exit_code == 0
+    assert "old.md" in result.stdout
+
+
 _PIXEL_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 )

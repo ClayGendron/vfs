@@ -613,6 +613,43 @@ def test_serve_usage_errors_exit_usage(
     assert err.getvalue()
 
 
+@pytest.mark.parametrize(
+    "stated",
+    [
+        ["--host", "127.0.0.1"],
+        ["--port", "8000"],
+        ["--allow-anonymous"],
+        ["--issuer", "i"],
+        ["--audience", "a"],
+        ["--public-key", "key.pem"],
+        ["--leeway", "0"],
+    ],
+    ids=lambda stated: stated[0],
+)
+def test_serve_stdio_refuses_each_http_flag_by_name(
+    stated: list[str], sqlite_url: str, captured_serve: list[dict[str, Any]]
+) -> None:
+    out, err = io.StringIO(), io.StringIO()
+    argv = ["serve", "--url", sqlite_url, "--transport", "stdio", "--as", "alice", *stated]
+    assert _run(argv, stdout=out, stderr=err) == EX_USAGE
+    assert f"{stated[0]} may only be used with --transport http" in err.getvalue()
+    assert captured_serve == []
+
+
+@pytest.mark.parametrize("transport", ["stdio", "http"])
+def test_serve_hands_every_setting_to_serve_inside_the_transport_value(
+    transport: str, sqlite_url: str, key_files: _KeyFiles, captured_serve: list[dict[str, Any]]
+) -> None:
+    out, err = io.StringIO(), io.StringIO()
+    argv = (
+        ["serve", "--url", sqlite_url, "--transport", "stdio", "--as", "alice", "--allow-open"]
+        if transport == "stdio"
+        else _http_argv(sqlite_url, "--public-key", str(key_files.k1), "--host", "127.0.0.1", "--port", "8123")
+    )
+    assert _run(argv, stdout=out, stderr=err) == EX_OK
+    assert [set(call) for call in captured_serve] == [{"transport"}]
+
+
 _HTTP_CONFIG_CASES: dict[str, Callable[[_KeyFiles], list[str]]] = {
     "negative-leeway": lambda k: ["--public-key", str(k.k1), "--leeway", "-1"],
     "leeway-over-max": lambda k: ["--public-key", str(k.k1), "--leeway", "301"],

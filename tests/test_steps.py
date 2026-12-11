@@ -425,6 +425,13 @@ def _deepest_of(*mounts: str) -> Callable[[Path], Path]:
     return mount_of
 
 
+def _listing_call(op: Op, root: str) -> dict[str, object]:
+    """The arguments of the listing verb *op* scoped to *root*."""
+    if op in ("ls", "tree"):
+        return {"path": root}
+    return {"query" if op == "search" else "pattern": "x", "paths": [root]}
+
+
 @pytest.mark.parametrize("op", ["read", "stat", "ls", "restore", "destroy"])
 def test_a_trash_address_on_a_second_mount_shows_the_original_path(op: Op) -> None:
     alice = Authority.of(Principal("alice"))
@@ -456,11 +463,38 @@ def test_a_trash_address_is_read_in_the_deepest_mount_that_holds_it() -> None:
     assert outer.paths == (Path("/work/.vfs/trash/deep/a.md"), Path("/work/deep/a.md"))
 
 
-def test_the_bare_trash_root_of_a_mount_shows_no_original_path() -> None:
+@pytest.mark.parametrize(("mount", "prefix"), [("/", ""), ("/work", "/work")])
+@pytest.mark.parametrize("op", ["ls", "tree", "glob", "grep", "search"])
+def test_the_bare_trash_root_of_a_mount_shows_the_mounts_root(op: Op, mount: str, prefix: str) -> None:
     alice = Authority.of(Principal("alice"))
-    step = steps_module.build("ls", {"path": "/work/.vfs/trash"}, authority=alice, mount_of=_deepest_of("/work"))
-    assert step.paths == (Path("/work/.vfs/trash"),)
+    trash = f"{prefix}/.vfs/trash"
+    step = steps_module.build(op, _listing_call(op, trash), authority=alice, mount_of=_deepest_of("/work"))
+    assert step.paths == (Path(trash), Path(mount))
+    assert step.touches(f"{prefix}/contracts") is True
+
+
+@pytest.mark.parametrize("op", ["stat", "read", "versions", "grants"])
+def test_a_step_that_is_no_subtree_step_touches_the_mounts_root_alone_at_the_bare_trash_root(op: Op) -> None:
+    alice = Authority.of(Principal("alice"))
+    step = steps_module.build(op, {"path": "/work/.vfs/trash"}, authority=alice, mount_of=_deepest_of("/work"))
+    assert step.paths == (Path("/work/.vfs/trash"), Path("/work"))
+    assert step.touches("/work") is True
     assert step.touches("/work/contracts") is False
+
+
+@pytest.mark.parametrize("trash", ["/.vfs/trash", "/work/.vfs/trash"])
+def test_a_destroy_of_the_bare_trash_root_shows_no_other_path(trash: str) -> None:
+    alice = Authority.of(Principal("alice"))
+    step = steps_module.build("destroy", {"path": trash}, authority=alice, mount_of=_deepest_of("/work"))
+    assert step.paths == (Path(trash),)
+    assert step.touches("/contracts") is False and step.touches("/work/contracts") is False
+
+
+def test_a_batch_naming_the_mounts_root_and_its_trash_root_shows_the_root_once() -> None:
+    alice = Authority.of(Principal("alice"))
+    call = {"paths": ["/work", "/work/.vfs/trash"]}
+    step = steps_module.build("stat", call, authority=alice, mount_of=_deepest_of("/work"))
+    assert step.paths == (Path("/work"), Path("/work/.vfs/trash"))
 
 
 def test_trash_text_in_a_path_no_mount_heads_shows_no_original_path() -> None:

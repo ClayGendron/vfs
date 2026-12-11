@@ -261,6 +261,17 @@ class _PlanSlot:
     arguments: Mapping[str, Any]
 
 
+class _MountPair(NamedTuple):
+    """The two mounts of a copy across mounts: the part of a call that no one mount's slot holds."""
+
+    src: Path
+    dest: Path
+
+
+# What names one part of a call: the path of the mount whose slot holds it, or the two mounts of a copy across them.
+_PartKey = Path | _MountPair
+
+
 @dataclass(frozen=True, slots=True)
 class _Admitted(Generic[A]):
     """The result of ``_admit``: a whole-call answer (refusal or stored replay), or kept slots plus settled ones.
@@ -1871,6 +1882,14 @@ class AsyncVirtualFileSystem(Kernel):
         mount, returning one ``INFO`` ``cross_mount`` record per mount pair; directory copies and keyed copies across
         mounts stay ``cross_mount``. ``request_key`` makes an in-mount call safe to resend where the storage keeps
         answers.
+
+        A copy across two mounts is proven and run page by page, a page holding the files whose bodies fit 8 MiB
+        together, or one larger file alone. Rights are checked on every page: the source mount judges the page's read
+        and the destination mount judges the page's write, as that page runs. Before a policy is asked, only the first
+        page is proven, with the sizing read of the sources and the destination's judgement of that page's write. A
+        later page the destination refuses is therefore found after the policy was asked and after the earlier pages
+        landed; those files stay, as they do with no policy, and the answer holds the refusal beside the rows that
+        landed.
         """
         call: dict[str, object] = {
             "src": src,
@@ -2509,15 +2528,17 @@ class AsyncVirtualFileSystem(Kernel):
         call: Mapping[str, object],
         *,
         plan: Sequence[_PlanSlot] = (),
-        narrow: Callable[[frozenset[Path]], Mapping[str, object]] | None = None,
-        extra: Sequence[Callable[[Authority], Coroutine[Any, Any, A | None]]] = (),
+        narrow: Callable[[frozenset[_PartKey]], Mapping[str, object]] | None = None,
+        extra: Mapping[_MountPair, Callable[[Authority], Coroutine[Any, Any, A | None]]] | None = None,
     ) -> _Admitted[A]:
         """Prove rights (for mutations) and ask matching host policies before storage dispatch.
 
         ``plan`` holds the parts of the call that are one verb on one mount, each proven by that mount's own
-        judgement. ``extra`` holds a proof for each part that is not, a group of a copy across mounts: given the
-        caller, it returns that part's refusal, or ``None`` when the part may run. A policy is asked only while
-        some part is left to run.
+        judgement. ``extra`` holds a proof for each part that is not, a group of a copy across mounts, under the
+        two mounts it crosses: given the caller, it returns that part's refusal, or ``None`` when the part may run.
+        A policy is asked only while some part is left to run, and where a part was refused or already answered,
+        ``narrow`` gives the call the policy is shown: the batch cut down to the parts left, each named by its
+        mount's path or by its two mounts.
         """
         ctx = decisions.current_context()
         authority = call.get("authority")
@@ -2578,15 +2599,18 @@ class AsyncVirtualFileSystem(Kernel):
         else:
             kept = remaining
 
-        extra_refusals = await self._refused_extras(op, answer, extra, who)
+        extras = extra or {}
+        extra_refusals = await self._refused_extras(op, answer, tuple(extras.values()), who)
         prior = sorted([*settled, *proof_refusals], key=lambda item: item[0])
         answered = [*(r for _, r in prior), *(r for _, r in extra_refusals)]
-        if (plan or extra) and not kept and len(extra_refusals) == len(extra):
+        if (plan or extras) and not kept and len(extra_refusals) == len(extras):
             return _Admitted(answer=_combine_answers(op, answer, answered))
 
-        effective_call = (
-            narrow(frozenset(slot.mount.path for _, slot in kept)) if prior and narrow is not None else call
-        )
+        effective_call = call
+        if answered and narrow is not None:
+            refused_extras = {position for position, _ in extra_refusals}
+            proven = (pair for position, pair in enumerate(extras) if position not in refused_extras)
+            effective_call = narrow(frozenset([*(slot.mount.path for _, slot in kept), *proven]))
         step = steps.build(op, effective_call, authority=who, via=ctx.via, mount_of=self._mount_path_of)
         with decisions.consulting(self):
             verdict = await judging.judge(step, matched)
@@ -3215,26 +3239,12 @@ class AsyncVirtualFileSystem(Kernel):
                 )
             )
         in_slots = tuple(in_slots_list)
-        narrow: Callable[[frozenset[Path]], Mapping[str, object]] | None = None
-        if batch is not None and not plan.cross_groups:
-            item_mounts: list[Path] = []
-            for pair in operations:
-                src_resolved = resolve_path(pair.src, mutation=op == "move")
-                assert src_resolved.path is not None
-                item_mounts.append(sources[src_resolved.path].mount)
-            narrow = partial(
-                _narrow_batch_call,
-                call,
-                batch_name,
-                operations,
-                item_mounts,
-                sites=sources,
-                dest_sites=dests,
-                verb=op,
-            )
+        narrow: Callable[[frozenset[_PartKey]], Mapping[str, object]] | None = None
+        if batch is not None:
+            narrow = partial(_narrow_pairs_call, call, batch_name, operations, sources=sources, dests=dests, verb=op)
         cross_groups = list(plan.cross_groups.values())
-        cross_proofs = [
-            partial(
+        cross_proofs = {
+            _MountPair(group.src_mount.path, group.dest_mount.path): partial(
                 cross_copy_refusal,
                 group,
                 self._dispatch_entry,
@@ -3244,7 +3254,7 @@ class AsyncVirtualFileSystem(Kernel):
                 authority=authority,
             )
             for group in cross_groups
-        ]
+        }
         admitted = await self._admit(op, Rows[Change], call, plan=in_slots, narrow=narrow, extra=cross_proofs)
         if admitted.answer is not None:
             return admitted.answer
@@ -3778,10 +3788,9 @@ def _narrow_batch_call(
     batch_key: str,
     items: Sequence[Any],
     item_mounts: Sequence[Path],
-    admitted_mounts: frozenset[Path],
+    admitted_mounts: frozenset[_PartKey],
     *,
     sites: Mapping[Path, Site] | None = None,
-    dest_sites: Mapping[Path, Site] | None = None,
     verb: Op | None = None,
 ) -> dict[str, object]:
     """Filter a multi-mount batch *call* down to *admitted_mounts*, preserving caller order."""
@@ -3789,15 +3798,56 @@ def _narrow_batch_call(
     narrowed[batch_key] = [
         item for item, mount_path in zip(items, item_mounts, strict=True) if mount_path in admitted_mounts
     ]
-    for param, table, mutation in (("if_vids", sites, verb != "copy"), ("if_dest_vids", dest_sites, True)):
+    raw_vids = call.get("if_vids")
+    if isinstance(raw_vids, Mapping) and sites is not None:
+        kept_vids: dict[str, object] = {}
+        for key, vid in raw_vids.items():
+            assert isinstance(key, str)
+            resolved = resolve_path(key, mutation=True, verb=verb)
+            assert resolved.path is not None
+            if sites[resolved.path].mount in admitted_mounts:
+                kept_vids[key] = vid
+        narrowed["if_vids"] = kept_vids or None
+    return narrowed
+
+
+def _narrow_pairs_call(
+    call: Mapping[str, object],
+    batch_key: str,
+    operations: Sequence[TwoPathOperation],
+    left: frozenset[_PartKey],
+    *,
+    sources: Mapping[Path, Site],
+    dests: Mapping[Path, Site],
+    verb: Literal["move", "copy"],
+) -> dict[str, object]:
+    """Filter a ``move`` or ``copy`` batch *call* down to the pairs of the parts *left* to run, in caller order.
+
+    A pair inside one mount belongs to that mount's part, and a pair across two mounts to the part of those two
+    mounts. A required vid stays only with a kept pair that names its path. Nothing is resolved until a part
+    was refused, so a batch that runs whole pays for none of this.
+    """
+    kept: list[TwoPathOperation] = []
+    kept_srcs: set[Path] = set()
+    kept_dests: set[Path] = set()
+    for pair in operations:
+        src, dest = resolve_path(pair.src, mutation=verb == "move").path, resolve_path(pair.dest, mutation=True).path
+        assert src is not None and dest is not None
+        src_mount, dest_mount = sources[src].mount, dests[dest].mount
+        part: _PartKey = src_mount if src_mount == dest_mount else _MountPair(src_mount, dest_mount)
+        if part in left:
+            kept.append(pair)
+            kept_srcs.add(src)
+            kept_dests.add(dest)
+    narrowed = dict(call)
+    narrowed[batch_key] = kept
+    for param, named, mutation in (("if_vids", kept_srcs, verb == "move"), ("if_dest_vids", kept_dests, True)):
         raw_vids = call.get(param)
-        if isinstance(raw_vids, Mapping) and table is not None:
+        if isinstance(raw_vids, Mapping):
             kept_vids: dict[str, object] = {}
             for key, vid in raw_vids.items():
                 assert isinstance(key, str)
-                resolved = resolve_path(key, mutation=mutation, verb=verb)
-                assert resolved.path is not None
-                if table[resolved.path].mount in admitted_mounts:
+                if resolve_path(key, mutation=mutation, verb=verb).path in named:
                     kept_vids[key] = vid
             narrowed[param] = kept_vids or None
     return narrowed

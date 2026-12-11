@@ -478,6 +478,81 @@ def test_serve_keywords_default_to_what_the_transport_values_default_to() -> Non
     assert keywords == {item.name for kind in (StdioTransport, HttpTransport) for item in fields(kind)}
 
 
+A_SETTING_OF_EACH_KEYWORD: dict[str, Callable[[], Any]] = {
+    "authority": lambda: ALICE,
+    "token_verifier": verifier,
+    "host": lambda: "127.0.0.2",
+    "port": lambda: 8123,
+    "tools": lambda: {"read"},
+    "allow_open": lambda: True,
+    "allow_anonymous": lambda: True,
+    "actor_for_client": lambda: _map_client,
+    "budgets": lambda: _SMALL_BUDGETS,
+}
+_SERVE_KEYWORDS = [name for name in inspect.signature(serve).parameters if name not in ("fs", "transport")]
+_NAMED_TRANSPORTS: dict[str, tuple[type[StdioTransport] | type[HttpTransport], str]] = {
+    "stdio": (StdioTransport, "authority"),
+    "http": (HttpTransport, "token_verifier"),
+}
+
+
+@pytest.mark.parametrize("name", list(_NAMED_TRANSPORTS))
+@pytest.mark.parametrize("keyword", _SERVE_KEYWORDS)
+async def test_serve_with_a_named_transport_honours_or_refuses_every_keyword(
+    read_fs: AsyncVirtualFileSystem, served_configs: list[Any], keyword: str, name: str
+) -> None:
+    serve_any: Any = serve
+    kind, required = _NAMED_TRANSPORTS[name]
+    stated = {required: A_SETTING_OF_EACH_KEYWORD[required](), keyword: A_SETTING_OF_EACH_KEYWORD[keyword]()}
+    if keyword in {item.name for item in fields(kind)}:
+        await serve_any(read_fs, transport=name, **stated)
+        assert served_configs == [kind(**stated)]
+    else:
+        with pytest.raises(ValueError, match=rf"^{keyword} cannot be set for {name} transport$"):
+            await serve_any(read_fs, transport=name, **stated)
+        assert served_configs == []
+
+
+_KEYWORDS_A_TRANSPORT_LACKS = [
+    (name, keyword)
+    for name, (kind, _) in _NAMED_TRANSPORTS.items()
+    for keyword in _SERVE_KEYWORDS
+    if keyword not in {item.name for item in fields(kind)}
+]
+
+
+@pytest.mark.parametrize(("name", "keyword"), _KEYWORDS_A_TRANSPORT_LACKS)
+async def test_serve_refuses_a_keyword_in_the_same_words_beside_a_name_and_beside_a_value(
+    read_fs: AsyncVirtualFileSystem, served_configs: list[Any], name: str, keyword: str
+) -> None:
+    serve_any: Any = serve
+    kind, required = _NAMED_TRANSPORTS[name]
+    first, setting = A_SETTING_OF_EACH_KEYWORD[required](), A_SETTING_OF_EACH_KEYWORD[keyword]()
+    with pytest.raises(ValueError) as beside_a_name:
+        await serve_any(read_fs, transport=name, **{required: first, keyword: setting})
+    with pytest.raises(ValueError) as beside_a_value:
+        await serve_any(read_fs, transport=kind(**{required: first}), **{keyword: setting})
+    assert str(beside_a_name.value) == str(beside_a_value.value)
+
+
+@pytest.mark.parametrize(("keyword", "default"), [("host", "127.0.0.1"), ("port", 8000), ("allow_anonymous", False)])
+async def test_serve_with_a_named_transport_reads_a_keyword_at_its_default_as_unset(
+    read_fs: AsyncVirtualFileSystem, served_configs: list[Any], keyword: str, default: object
+) -> None:
+    serve_any: Any = serve
+    await serve_any(read_fs, transport="stdio", authority=ALICE, **{keyword: default})
+    assert served_configs == [StdioTransport(authority=ALICE)]
+
+
+async def test_serve_with_a_named_transport_names_the_keyword_before_the_setting_it_lacks(
+    read_fs: AsyncVirtualFileSystem, served_configs: list[Any]
+) -> None:
+    serve_any: Any = serve
+    with pytest.raises(ValueError, match=r"^host cannot be set for stdio transport$"):
+        await serve_any(read_fs, transport="stdio", host="0.0.0.0")
+    assert served_configs == []
+
+
 async def test_live_http_serve_with_a_transport_value_serves_only_the_tools_keyword(
     read_fs: AsyncVirtualFileSystem,
 ) -> None:

@@ -488,6 +488,90 @@ async def test_a_refused_cross_mount_group_keeps_its_place_beside_one_that_lands
         await fs_guarded.close()
 
 
+_KEPT_IN_MOUNT = ("/m2/d/z.txt", "/m2/d/kept.txt")
+_REFUSED_IN_MOUNT = ("/d/a.txt", "/d/refused.txt")
+_PROVEN_ACROSS = ("/d/b.txt", "/m2/d/proven.txt")
+_REFUSED_ACROSS = ("/m2/d/y.txt", "/d/back.txt")
+
+
+async def _seed_four_part_copy(policies: list[Any]) -> AsyncVirtualFileSystem:
+    """The router of ``_seed_cross_copy`` with a second file on ``/m2``, so no two parts of a batch share a path."""
+    fs = await _seed_cross_copy(policies)
+    assert (await fs.write(path="/m2/d/y.txt", content="y", authority=SYSTEM)).success
+    return fs
+
+
+def _paths_in(*pairs: tuple[str, str]) -> tuple[Path, ...]:
+    return tuple(Path(end) for pair in pairs for end in pair)
+
+
+async def test_a_batch_with_a_cross_mount_group_shows_a_policy_only_what_passed_the_rights_proof() -> None:
+    seen: list[Step] = []
+    batch = [_KEPT_IN_MOUNT, _REFUSED_IN_MOUNT, _PROVEN_ACROSS, _REFUSED_ACROSS]
+    fs_plain = await _seed_four_part_copy([])
+    fs_guarded = await _seed_four_part_copy([_recording(seen, Decision.allow())])
+    try:
+        plain = await fs_plain.copy(copies=batch, authority=BOB)
+        guarded = await fs_guarded.copy(copies=batch, authority=BOB)
+        assert sorted(row.path for row in plain.rows) == [Path("/m2/d/kept.txt"), Path("/m2/d/proven.txt")]
+        assert sorted(e.path for e in plain.errors if e.is_fatal) == [Path("/d/back.txt"), Path("/d/refused.txt")]
+        assert _shape(guarded) == _shape(plain)
+        [step] = seen
+        assert isinstance(step, CopyStep)
+        assert step.paths == _paths_in(_KEPT_IN_MOUNT, _PROVEN_ACROSS)
+        assert step.copies is not None
+        assert [(pair.src, pair.dest) for pair in step.copies] == [_KEPT_IN_MOUNT, _PROVEN_ACROSS]
+    finally:
+        await fs_plain.close()
+        await fs_guarded.close()
+
+
+async def test_a_refused_cross_mount_group_is_not_shown_beside_a_proven_one() -> None:
+    seen: list[Step] = []
+    fs = await _seed_four_part_copy([_recording(seen, Decision.allow())])
+    try:
+        copied = await fs.copy(copies=[_REFUSED_ACROSS, _PROVEN_ACROSS], authority=BOB)
+        assert [row.path for row in copied.rows] == [Path("/m2/d/proven.txt")]
+        assert [step.paths for step in seen] == [_paths_in(_PROVEN_ACROSS)]
+    finally:
+        await fs.close()
+
+
+async def test_a_batch_with_a_cross_mount_group_nothing_refuses_is_shown_whole() -> None:
+    seen: list[Step] = []
+    fs = await _seed_four_part_copy([_recording(seen, Decision.allow())])
+    try:
+        copied = await fs.copy(copies=[_PROVEN_ACROSS, _KEPT_IN_MOUNT], authority=BOB)
+        assert copied.success is True
+        assert [step.paths for step in seen] == [_paths_in(_PROVEN_ACROSS, _KEPT_IN_MOUNT)]
+    finally:
+        await fs.close()
+
+
+async def test_a_required_vid_of_a_refused_cross_mount_pair_is_not_shown_to_a_policy() -> None:
+    seen: list[Step] = []
+    fs = await _seed_four_part_copy([_recording(seen, Decision.allow())])
+    try:
+        named = ["/d/a.txt", "/d/b.txt", "/m2/d/y.txt", "/m2/d/z.txt"]
+        stat = await fs.stat(paths=named, authority=SYSTEM)
+        vids = {str(row.path): row.vid for row in stat.rows if row.vid is not None}
+        copied = await fs.copy(
+            copies=[("/d/b.txt", "/m2/d/z.txt"), ("/m2/d/y.txt", "/d/a.txt")],
+            replace=True,
+            if_vids={"/d/b.txt": vids["/d/b.txt"], "/m2/d/y.txt": vids["/m2/d/y.txt"]},
+            if_dest_vids={"/m2/d/z.txt": vids["/m2/d/z.txt"], "/d/a.txt": vids["/d/a.txt"]},
+            authority=BOB,
+        )
+        assert [row.path for row in copied.rows] == [Path("/m2/d/z.txt")]
+        [step] = seen
+        assert isinstance(step, CopyStep)
+        assert step.paths == (Path("/d/b.txt"), Path("/m2/d/z.txt"))
+        assert step.if_vids == {"/d/b.txt": vids["/d/b.txt"]}
+        assert step.if_dest_vids == {"/m2/d/z.txt": vids["/m2/d/z.txt"]}
+    finally:
+        await fs.close()
+
+
 @pytest.mark.slow
 async def test_a_cross_mount_copy_proof_issues_the_same_statements_at_ten_and_ten_thousand_pairs(
     tmp_path: FsPath,
@@ -1815,7 +1899,18 @@ async def test_trash_destroy_shows_policy_the_original_path() -> None:
         await fs.close()
 
 
-async def test_bare_trash_root_ls_does_not_match_original_folder_policy() -> None:
+async def _listing(fs: AsyncVirtualFileSystem, verb: str, root: str) -> Rows[Any]:
+    """What ``alice`` is answered by the listing verb *verb* scoped to *root*."""
+    if verb == "glob":
+        return await fs.glob("**/*.md", paths=[root], authority=ALICE)
+    return await getattr(fs, verb)(root, authority=ALICE)
+
+
+_LISTING_VERBS = pytest.mark.parametrize("verb", ["ls", "tree", "glob"])
+
+
+@_LISTING_VERBS
+async def test_bare_trash_root_listing_is_judged_as_the_same_listing_of_the_root(verb: str) -> None:
     @policy
     async def guard_folder(step: Step) -> Decision:
         if step.touches("/contracts"):
@@ -1824,8 +1919,26 @@ async def test_bare_trash_root_ls_does_not_match_original_folder_policy() -> Non
 
     fs = await _seed_deleted_contract([guard_folder])
     try:
-        ls_trash = await fs.ls("/.vfs/trash", authority=ALICE)
-        assert ls_trash.success is True
+        at_root = await _listing(fs, verb, "/")
+        at_trash = await _listing(fs, verb, "/.vfs/trash")
+        assert [e.kind for e in at_root.errors] == [ErrorKind.policy_denied]
+        assert [e.kind for e in at_trash.errors] == [ErrorKind.policy_denied]
+        assert at_trash.rows == ()
+    finally:
+        await fs.close()
+
+
+async def test_bare_trash_root_stat_is_judged_as_a_stat_of_the_root() -> None:
+    @policy
+    async def guard_folder(step: Step) -> Decision:
+        if step.touches("/contracts"):
+            return Decision.deny("contracts guarded")
+        return Decision.allow()
+
+    fs = await _seed_deleted_contract([guard_folder])
+    try:
+        assert (await fs.stat("/", authority=ALICE)).success is True
+        assert (await fs.stat("/.vfs/trash", authority=ALICE)).success is True
     finally:
         await fs.close()
 
@@ -1852,9 +1965,13 @@ async def _contracts_closed_on_each_mount(step: Step) -> Decision:
     return Decision.allow()
 
 
-async def _seed_deleted_contracts_on_mounts() -> AsyncVirtualFileSystem:
-    """A router with mounts at ``/work`` and ``/work/deep``, each holding a deleted ``contracts/old.md``."""
-    fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), policies=[_contracts_closed_on_each_mount])
+async def _seed_deleted_contracts_on_mounts(*, closed: bool = True) -> AsyncVirtualFileSystem:
+    """A router with mounts at ``/work`` and ``/work/deep``, each holding a deleted ``contracts/old.md``.
+
+    While *closed* holds, a policy refuses every step that touches either folder.
+    """
+    policies = [_contracts_closed_on_each_mount] if closed else []
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), policies=policies)
     for mount in ("/work", "/work/deep"):
         await fs.add_mount(InMemoryStorage(), mount, authority=SYSTEM)
         assert (await fs.set_posture(mount, "read_write", authority=SYSTEM)).success
@@ -1894,11 +2011,37 @@ async def test_restore_to_from_a_mounts_trash_shows_policy_the_original_path(mou
 
 
 @_MOUNTS_WITH_TRASH
-async def test_bare_trash_root_of_a_mount_does_not_match_original_folder_policy(mount: str) -> None:
+@_LISTING_VERBS
+async def test_bare_trash_root_of_a_mount_is_judged_as_the_mounts_root(verb: str, mount: str) -> None:
     fs = await _seed_deleted_contracts_on_mounts()
     try:
-        listed = await fs.ls(f"{mount}/.vfs/trash", authority=ALICE)
+        at_root = await _listing(fs, verb, mount)
+        at_trash = await _listing(fs, verb, f"{mount}/.vfs/trash")
+        assert [e.kind for e in at_root.errors] == [ErrorKind.policy_denied]
+        assert [e.kind for e in at_trash.errors] == [ErrorKind.policy_denied]
+        assert at_trash.rows == ()
+    finally:
+        await fs.close()
+
+
+@_MOUNTS_WITH_TRASH
+async def test_bare_trash_root_stat_on_a_mount_is_judged_as_a_stat_of_the_mounts_root(mount: str) -> None:
+    fs = await _seed_deleted_contracts_on_mounts()
+    try:
+        assert (await fs.stat(mount, authority=ALICE)).success is True
+        assert (await fs.stat(f"{mount}/.vfs/trash", authority=ALICE)).success is True
+    finally:
+        await fs.close()
+
+
+@_MOUNTS_WITH_TRASH
+@_LISTING_VERBS
+async def test_bare_trash_root_listing_with_no_policy_lists_the_deleted_file(verb: str, mount: str) -> None:
+    fs = await _seed_deleted_contracts_on_mounts(closed=False)
+    try:
+        listed = await _listing(fs, verb, f"{mount}/.vfs/trash")
         assert listed.success is True
+        assert f"{mount}/.vfs/trash/contracts/old.md" in [row.path for row in listed.rows]
     finally:
         await fs.close()
 
