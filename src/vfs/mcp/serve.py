@@ -69,7 +69,7 @@ except ImportError as exc:
 
 from vfs.authority import Authority, Principal, _principal_id, authority_from_attestation, authority_from_token
 from vfs.base import AsyncVirtualFileSystem
-from vfs.mcp.adapter import DEFAULT_BUDGETS, WireBudgets, to_call_tool_result
+from vfs.mcp.adapter import DEFAULT_BUDGETS, Revision, WireBudgets, revision_of, to_call_tool_result
 from vfs.mcp.auth import TokenVerifier
 from vfs.mcp.cli import CLI_TOOL_NAME, call_cli, cli_tool_definition
 from vfs.mcp.schemas import call_args, fetch_columns, verb_tools
@@ -720,7 +720,7 @@ async def _call_verb_tool(
     op: Op,
     arguments: Mapping[str, Any] | None,
     req_authority: Authority,
-    revision: str,
+    revision: Revision,
     budgets: WireBudgets,
     tracker: _MutationTracker,
 ) -> mcp_types.CallToolResult:
@@ -786,12 +786,12 @@ def _build_server(
     ) -> mcp_types.ListToolsResult:
         resolve_authority(ctx)
         if surface == "cli":
-            listed = [cli_tool_definition(revision=ctx.protocol_version)] if _admits_cli(selection) else []
+            listed = [cli_tool_definition(revision=revision_of(ctx.protocol_version))] if _admits_cli(selection) else []
         else:
             admitted = _admitted_verbs(fs, selection)
             listed = (
                 _clamp_list_limit_schema(
-                    verb_tools(fs.capabilities(), revision=ctx.protocol_version, allowlist=admitted)
+                    verb_tools(fs.capabilities(), revision=revision_of(ctx.protocol_version), allowlist=admitted)
                 )
                 if admitted
                 else []
@@ -811,7 +811,7 @@ def _build_server(
                     fs,
                     params.arguments,
                     authority=req_authority,
-                    revision=ctx.protocol_version,
+                    revision=revision_of(ctx.protocol_version),
                     budgets=budgets,
                 )
             )
@@ -823,7 +823,7 @@ def _build_server(
             op=params.name,
             arguments=params.arguments,
             req_authority=req_authority,
-            revision=ctx.protocol_version,
+            revision=revision_of(ctx.protocol_version),
             budgets=budgets,
             tracker=tracker,
         )

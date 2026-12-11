@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import importlib.util
+import inspect
 import json
 import re
 import sys
@@ -17,7 +18,7 @@ from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path as FilePath
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
 import mcp_types
 import pytest
@@ -25,6 +26,8 @@ from mcp_types import methods
 from packaging.requirements import Requirement
 
 import vfs.mcp.adapter
+import vfs.mcp.cli
+import vfs.mcp.schemas
 from vfs.base import AsyncVirtualFileSystem
 from vfs.mcp.adapter import (
     DEFAULT_BUDGETS,
@@ -36,7 +39,9 @@ from vfs.mcp.adapter import (
     PAYLOAD_ERROR_BUDGET,
     STRUCTURED_REVISIONS,
     TEXT_ONLY_REVISIONS,
+    Revision,
     WireBudgets,
+    revision_of,
     to_call_tool_result,
 )
 from vfs.models import Change, EdgeChange, EdgeRow, EntryRow, GrepHit, GrepLine, Node, SearchHit, VersionRow
@@ -483,7 +488,7 @@ def test_the_text_bound_holds_at_every_budget() -> None:
 
 @pytest.mark.parametrize("revision", sorted(TEXT_ONLY_REVISIONS))
 @pytest.mark.parametrize("answer_factory", [_long_line, _medium_line, _empty_exiting_one_line])
-def test_older_revision_matches_modern_text(revision: str, answer_factory: Callable[[], Run]) -> None:
+def test_older_revision_matches_modern_text(revision: Revision, answer_factory: Callable[[], Run]) -> None:
     answer = answer_factory()
     modern = _text(to_call_tool_result(answer, revision=MODERN))
     reply = to_call_tool_result(answer, revision=revision)
@@ -492,7 +497,7 @@ def test_older_revision_matches_modern_text(revision: str, answer_factory: Calla
 
 @pytest.mark.parametrize("revision", sorted(TEXT_ONLY_REVISIONS))
 @pytest.mark.parametrize("answer_factory", [_long_line, _medium_line, _empty_exiting_one_line])
-def test_older_revision_omits_structured_content(revision: str, answer_factory: Callable[[], Run]) -> None:
+def test_older_revision_omits_structured_content(revision: Revision, answer_factory: Callable[[], Run]) -> None:
     reply = to_call_tool_result(answer_factory(), revision=revision)
     assert reply.structured_content is None
 
@@ -520,13 +525,37 @@ def test_every_known_revision_is_placed_in_one_set() -> None:
     assert {"2024-11-05", "2025-03-26"} == TEXT_ONLY_REVISIONS
 
 
+def test_a_revision_is_one_of_the_placed_revisions() -> None:
+    """Breaks if the type and the sets name different revisions, or a negotiated one is read loosely."""
+    assert set(get_args(Revision)) == STRUCTURED_REVISIONS | TEXT_ONLY_REVISIONS
+    for revision in get_args(Revision):
+        assert revision_of(revision) == revision
+    for unplaced in ("2099-01-01", "", "2025-11-25 ", "2025-11-25\n"):
+        with pytest.raises(ValueError, match="unknown MCP protocol revision"):
+            revision_of(unplaced)
+
+
+def test_every_function_that_takes_a_revision_takes_a_revision_type() -> None:
+    """Breaks if a public function goes back to a bare string revision."""
+    takers = (
+        vfs.mcp.adapter.to_call_tool_result,
+        vfs.mcp.schemas.output_schema,
+        vfs.mcp.schemas.tool_annotations,
+        vfs.mcp.schemas.tool_descriptor,
+        vfs.mcp.schemas.verb_tools,
+        vfs.mcp.cli.cli_tool_definition,
+        vfs.mcp.cli.call_cli,
+    )
+    assert [inspect.signature(taker).parameters["revision"].annotation for taker in takers] == ["Revision"] * 7
+
+
 def test_unknown_revision_raises_value_error() -> None:
     with pytest.raises(ValueError, match="2099-01-01"):
-        to_call_tool_result(Run(ops=("cli",)), revision="2099-01-01")
+        to_call_tool_result(Run(ops=("cli",)), revision=cast("Revision", "2099-01-01"))
 
 
 @pytest.mark.parametrize("revision", _ALL_REVISIONS)
-def test_every_reply_passes_its_revisions_check(revision: str) -> None:
+def test_every_reply_passes_its_revisions_check(revision: Revision) -> None:
     expected = revision in STRUCTURED_REVISIONS
     for answer in _answers_of_every_type():
         reply = to_call_tool_result(answer, revision=revision)
@@ -536,7 +565,7 @@ def test_every_reply_passes_its_revisions_check(revision: str) -> None:
 
 
 @pytest.mark.parametrize("revision", _ALL_REVISIONS)
-def test_every_answer_subclass_projects_structured_content_for_revision(revision: str) -> None:
+def test_every_answer_subclass_projects_structured_content_for_revision(revision: Revision) -> None:
     expected = revision in STRUCTURED_REVISIONS
     for answer in _all_subclass_answers():
         reply = to_call_tool_result(answer, revision=revision)
@@ -1407,7 +1436,7 @@ def test_maintenance_oversized_embedding_model_clips_to_payload_byte_budget() ->
 
 
 @pytest.mark.parametrize("revision", sorted(STRUCTURED_REVISIONS))
-def test_inline_media_block_classification_on_structured_revision(revision: str) -> None:
+def test_inline_media_block_classification_on_structured_revision(revision: Revision) -> None:
     rows = _mixed_media_rows()
     reply = to_call_tool_result(Rows[EntryRow](ops=("read",), rows=rows), revision=revision)
     wire = reply.model_dump(by_alias=True, mode="json", exclude_none=True)
@@ -1552,7 +1581,7 @@ def test_tight_payload_bytes_caps_media_metadata_allowance() -> None:
 @pytest.mark.parametrize("revision", sorted(TEXT_ONLY_REVISIONS))
 @pytest.mark.parametrize(("op", "projection"), [("read", None), ("ls", ("path", "data"))])
 def test_legacy_placeholder_arrangements_match_modern_text(
-    revision: str,
+    revision: Revision,
     op: str,
     projection: tuple[str, ...] | None,
 ) -> None:
@@ -1568,7 +1597,7 @@ def test_legacy_placeholder_arrangements_match_modern_text(
 
 
 @pytest.mark.parametrize("revision", sorted(TEXT_ONLY_REVISIONS))
-def test_legacy_table_listing_adds_fallback_placeholders_for_non_inlined_media(revision: str) -> None:
+def test_legacy_table_listing_adds_fallback_placeholders_for_non_inlined_media(revision: Revision) -> None:
     rows = _legacy_media_rows()
     reply = to_call_tool_result(
         Rows[EntryRow](ops=("ls",), rows=rows),
@@ -1661,7 +1690,7 @@ def test_run_terminal_row_omits_meta_on_legacy_revision() -> None:
 
 
 @pytest.mark.parametrize("revision", [MODERN, "2024-11-05"])
-def test_run_terminal_row_data_cleared_video_keeps_placeholder_only(revision: str) -> None:
+def test_run_terminal_row_data_cleared_video_keeps_placeholder_only(revision: Revision) -> None:
     vid_cleared = _bin_row("/clip.mp4", mime_type="video/mp4", data=None, size_bytes=99_999, version=2)
     run_vid = Run(ops=("cli",), stdout=render_placeholder(vid_cleared) + "\n", exit_code=0)
     reply = to_call_tool_result(run_vid, revision=revision, terminal_row=vid_cleared)

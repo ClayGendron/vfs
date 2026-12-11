@@ -18,7 +18,13 @@ from pydantic import create_model
 import vfs.mcp.schemas as schemas_mod
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
-from vfs.mcp.adapter import STRUCTURED_REVISIONS, TEXT_ONLY_REVISIONS, from_call_tool_result, to_call_tool_result
+from vfs.mcp.adapter import (
+    STRUCTURED_REVISIONS,
+    TEXT_ONLY_REVISIONS,
+    Revision,
+    from_call_tool_result,
+    to_call_tool_result,
+)
 from vfs.mcp.schemas import (
     ANNOTATED_REVISIONS,
     MEDIA_METADATA_COLUMNS,
@@ -171,7 +177,7 @@ def test_tool_annotations_omitted_on_unannotated_revision(op: Op) -> None:
 
 @pytest.mark.parametrize("rev", sorted(ANNOTATED_REVISIONS))
 @pytest.mark.parametrize("op", sorted(AGENT_OPS))
-def test_tool_annotations_hints_match_op_kind(op: Op, rev: str) -> None:
+def test_tool_annotations_hints_match_op_kind(op: Op, rev: Revision) -> None:
     ann = tool_annotations(op, revision=rev)
     assert ann is not None
     assert ann.idempotent_hint is None
@@ -185,7 +191,7 @@ def test_tool_annotations_hints_match_op_kind(op: Op, rev: str) -> None:
 
 def test_tool_annotations_refuses_unknown_revision() -> None:
     with pytest.raises(ValueError, match="2099-01-01"):
-        tool_annotations("ls", revision="2099-01-01")
+        tool_annotations("ls", revision=cast("Revision", "2099-01-01"))
 
 
 def test_every_structured_revision_carries_annotations() -> None:
@@ -198,7 +204,7 @@ def test_every_structured_revision_carries_annotations() -> None:
 @pytest.mark.parametrize("op", OUTPUT_SCHEMA_OPS)
 def test_output_schema_returns_independent_object_on_structured_revisions(
     op: Op | Literal["cli"],
-    rev: str,
+    rev: Revision,
 ) -> None:
     out = output_schema(op, revision=rev)
     assert out is not None and out["type"] == "object"
@@ -208,13 +214,13 @@ def test_output_schema_returns_independent_object_on_structured_revisions(
 
 @pytest.mark.parametrize("rev", sorted(TEXT_ONLY_REVISIONS))
 @pytest.mark.parametrize("op", OUTPUT_SCHEMA_OPS)
-def test_output_schema_omitted_on_text_only_revisions(op: Op | Literal["cli"], rev: str) -> None:
+def test_output_schema_omitted_on_text_only_revisions(op: Op | Literal["cli"], rev: Revision) -> None:
     assert output_schema(op, revision=rev) is None
 
 
 def test_output_schema_refuses_unknown_revision() -> None:
     with pytest.raises(ValueError, match="2099-01-01"):
-        output_schema("cli", revision="2099-01-01")
+        output_schema("cli", revision=cast("Revision", "2099-01-01"))
 
 
 def test_output_schema_refuses_developer_op() -> None:
@@ -250,7 +256,7 @@ def test_verb_tools_filters_by_allowlist() -> None:
 
 
 @pytest.mark.parametrize("rev", sorted(mcp_types.version.KNOWN_PROTOCOL_VERSIONS))
-def test_verb_tools_serializes_for_protocol_revision(rev: str) -> None:
+def test_verb_tools_serializes_for_protocol_revision(rev: Revision) -> None:
     db_caps = DatabaseStorage(url="sqlite+aiosqlite:///:memory:").capabilities()
     tools = verb_tools(db_caps | {"exec"}, revision=rev)
     payload = mcp_types.ListToolsResult(tools=tools).model_dump(by_alias=True, mode="json", exclude_none=True)

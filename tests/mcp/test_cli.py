@@ -15,7 +15,7 @@ import pytest
 from vfs import AsyncVirtualFileSystem
 from vfs.authority import Authority, Principal
 from vfs.deadline import Deadline
-from vfs.mcp.adapter import STRUCTURED_REVISIONS, TEXT_ONLY_REVISIONS
+from vfs.mcp.adapter import STRUCTURED_REVISIONS, TEXT_ONLY_REVISIONS, Revision
 from vfs.mcp.cli import (
     CLI_DESCRIPTION,
     CLI_INPUT_SCHEMA,
@@ -97,7 +97,7 @@ def test_cli_tool_metadata_constants() -> None:
 
 
 @pytest.mark.parametrize("revision", ALL_REVISIONS)
-def test_cli_tool_definition_matches_revision(revision: str) -> None:
+def test_cli_tool_definition_matches_revision(revision: Revision) -> None:
     tool = cli_tool_definition(revision=revision)
     assert tool.name == "cli"
     assert tool.description == CLI_DESCRIPTION

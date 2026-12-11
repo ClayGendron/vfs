@@ -127,13 +127,16 @@ MEDIA_BYTE_BUDGET: Final[int] = 4 << 20
 ACCEPTED_IMAGE_MIMES: Final[frozenset[str]] = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 """Raster image base MIME types admitted as inline ``ImageContent`` blocks."""
 
-STRUCTURED_REVISIONS: Final = frozenset({"2025-06-18", "2025-11-25", "2026-07-28"})
+Revision = Literal["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"]
+"""An MCP protocol revision the adapter places; :func:`revision_of` reads one a client negotiated."""
+
+STRUCTURED_REVISIONS: Final[frozenset[Revision]] = frozenset({"2025-06-18", "2025-11-25", "2026-07-28"})
 """The protocol revisions whose reply carries a structured answer."""
 
-TEXT_ONLY_REVISIONS: Final = frozenset({"2024-11-05", "2025-03-26"})
+TEXT_ONLY_REVISIONS: Final[frozenset[Revision]] = frozenset({"2024-11-05", "2025-03-26"})
 """The protocol revisions whose reply carries text alone. Revisions are a set, never compared as dates."""
 
-KNOWN_REVISIONS: Final[frozenset[str]] = STRUCTURED_REVISIONS | TEXT_ONLY_REVISIONS
+KNOWN_REVISIONS: Final[frozenset[Revision]] = STRUCTURED_REVISIONS | TEXT_ONLY_REVISIONS
 """Every MCP protocol revision the adapter places; any other is refused."""
 
 
@@ -175,6 +178,14 @@ DEFAULT_BUDGETS: Final[WireBudgets] = WireBudgets()
 """Default wire budgets: 32,768 chars, 4 MiB JSON, 100 error groups, 8 media (1 MiB/4 MiB raw)."""
 
 
+def revision_of(text: str) -> Revision:
+    """*text*, the protocol version a client negotiated, as a :data:`Revision`; any other text raises ``ValueError``."""
+    if text not in KNOWN_REVISIONS:
+        msg = f"unknown MCP protocol revision {text!r}: expected one of {sorted(KNOWN_REVISIONS)}"
+        raise ValueError(msg)
+    return text
+
+
 # ---------------------------------------------------------------------------
 # Public wire projection and inverse
 # ---------------------------------------------------------------------------
@@ -183,7 +194,7 @@ DEFAULT_BUDGETS: Final[WireBudgets] = WireBudgets()
 def to_call_tool_result(
     answer: Outcome,
     *,
-    revision: str,
+    revision: Revision,
     projection: tuple[str, ...] | list[str] | None = None,
     pageable: bool = False,
     budgets: WireBudgets = DEFAULT_BUDGETS,
@@ -1222,14 +1233,9 @@ def _verb_hint(op: str | None) -> str | None:
     return LINE_HINT if op == "cli" else _hint_of(op)
 
 
-def _carries_structure(revision: str) -> bool:
+def _carries_structure(revision: Revision) -> bool:
     """Whether a reply on *revision* carries a structured answer; an unplaced revision raises ``ValueError``."""
-    if revision in STRUCTURED_REVISIONS:
-        return True
-    if revision in TEXT_ONLY_REVISIONS:
-        return False
-    msg = f"unknown MCP protocol revision {revision!r}: the adapter places only {sorted(KNOWN_REVISIONS)}"
-    raise ValueError(msg)
+    return revision_of(revision) in STRUCTURED_REVISIONS
 
 
 def _with_status(text: str, status: str) -> str:

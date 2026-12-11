@@ -29,7 +29,7 @@ except ImportError as exc:
     raise ImportError(msg) from exc
 
 from vfs.deadline import WALL_TIME_BUDGET
-from vfs.mcp.adapter import DEFAULT_BUDGETS, WireBudgets, to_call_tool_result
+from vfs.mcp.adapter import DEFAULT_BUDGETS, Revision, WireBudgets, to_call_tool_result
 from vfs.mcp.schemas import output_schema
 from vfs.paths import resolve_path
 from vfs.result_errors import ErrorKind, classified
@@ -136,7 +136,7 @@ def tighten_deadline_ms(
     return ceiling if requested_ms is None else min(requested_ms, ceiling)
 
 
-def cli_tool_definition(*, revision: str) -> mcp_types.Tool:
+def cli_tool_definition(*, revision: Revision) -> mcp_types.Tool:
     """Build the ``mcp_types.Tool`` descriptor for ``cli`` at protocol *revision*."""
     return mcp_types.Tool(
         name=CLI_TOOL_NAME,
@@ -151,7 +151,7 @@ async def call_cli(
     arguments: object,
     *,
     authority: Authority,
-    revision: str,
+    revision: Revision,
     budgets: WireBudgets = DEFAULT_BUDGETS,
 ) -> mcp_types.CallToolResult:
     """Validate *arguments*, run one ``cli`` line under *authority*, and project to MCP."""

@@ -36,7 +36,7 @@ except ImportError as exc:
     msg = "vfs.mcp.schemas needs the 'mcp-types' package: install vfs-py[mcp]"
     raise ImportError(msg) from exc
 
-from vfs.mcp.adapter import KNOWN_REVISIONS, STRUCTURED_REVISIONS
+from vfs.mcp.adapter import STRUCTURED_REVISIONS, Revision, revision_of
 from vfs.mcp.strict_base64 import decode_strict_base64
 from vfs.models import Edge, Entry
 from vfs.ops import AGENT_OPS, DESTRUCTIVE_OPS, EXEC_OPS, READ_OPS, ByteRange, Op, TwoPathOperation
@@ -50,7 +50,7 @@ from vfs.storage.replace import EditOperation
 from vfs.storage.request_keys import MAX_REQUEST_KEY_LENGTH, request_key_violation
 from vfs.vid import ABSENT, VID_LENGTH, is_vid, version_key_violation
 
-ANNOTATED_REVISIONS: Final[frozenset[str]] = frozenset({"2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"})
+ANNOTATED_REVISIONS: Final[frozenset[Revision]] = frozenset({"2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"})
 """MCP protocol revisions whose ``Tool`` definition carries ``annotations`` (``2024-11-05`` has none)."""
 
 WITHHELD: Final[frozenset[str]] = frozenset({"authority", "provenance"})
@@ -155,11 +155,11 @@ def input_schema(op: Op) -> dict[str, Any]:
     return schema
 
 
-def output_schema(op: Op | Literal["cli"], *, revision: str) -> dict[str, Any] | None:
+def output_schema(op: Op | Literal["cli"], *, revision: Revision) -> dict[str, Any] | None:
     """Return a fresh ``outputSchema`` for *op* on structured revisions, or ``None`` on text-only revisions."""
     if op != "cli":
         _require_agent_op(op)
-    _require_known_revision(revision)
+    revision_of(revision)
     if revision not in STRUCTURED_REVISIONS:
         return None
     return copy.deepcopy(_wire_output_schema())
@@ -171,10 +171,10 @@ def tool_description(op: Op) -> str:
     return TOOL_DESCRIPTIONS[op]
 
 
-def tool_annotations(op: Op, *, revision: str) -> mcp_types.ToolAnnotations | None:
+def tool_annotations(op: Op, *, revision: Revision) -> mcp_types.ToolAnnotations | None:
     """Return revision-gated MCP ``ToolAnnotations`` for *op*, or ``None`` on ``2024-11-05``."""
     _require_agent_op(op)
-    _require_known_revision(revision)
+    revision_of(revision)
     if revision not in ANNOTATED_REVISIONS:
         return None
     if op in EXEC_OPS:
@@ -186,10 +186,10 @@ def tool_annotations(op: Op, *, revision: str) -> mcp_types.ToolAnnotations | No
     )
 
 
-def tool_descriptor(op: Op, *, revision: str) -> mcp_types.Tool:
+def tool_descriptor(op: Op, *, revision: Revision) -> mcp_types.Tool:
     """Build the complete :class:`mcp_types.Tool` descriptor for eligible verb *op* at *revision*."""
     _require_agent_op(op)
-    _require_known_revision(revision)
+    revision_of(revision)
     return mcp_types.Tool(
         name=op,
         description=tool_description(op),
@@ -202,11 +202,11 @@ def tool_descriptor(op: Op, *, revision: str) -> mcp_types.Tool:
 def verb_tools(
     capabilities: Collection[str],
     *,
-    revision: str,
+    revision: Revision,
     allowlist: Collection[str] | None = None,
 ) -> list[mcp_types.Tool]:
     """Return lexically ordered MCP tools for ``AGENT_OPS & capabilities`` (and optional *allowlist*) at *revision*."""
-    _require_known_revision(revision)
+    revision_of(revision)
     eligible = AGENT_OPS & set(capabilities)
     if allowlist is not None:
         eligible &= set(allowlist)
@@ -269,12 +269,6 @@ def call_args(op: Op, arguments: Mapping[str, Any] | None) -> dict[str, Any] | O
 def _require_agent_op(op: str) -> None:
     if op not in AGENT_OPS:
         msg = f"op {op!r} is not an eligible MCP agent verb"
-        raise ValueError(msg)
-
-
-def _require_known_revision(revision: str) -> None:
-    if revision not in KNOWN_REVISIONS:
-        msg = f"unknown MCP protocol revision {revision!r}: expected one of {sorted(KNOWN_REVISIONS)}"
         raise ValueError(msg)
 
 

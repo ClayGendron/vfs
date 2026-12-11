@@ -18,7 +18,7 @@ from tests.support.tokens import lawful_claims, sign, verifier
 from vfs import AsyncVirtualFileSystem, InMemoryStorage
 from vfs.authority import Authority, Principal
 from vfs.mcp import HttpTransport, http_app
-from vfs.mcp.adapter import STRUCTURED_REVISIONS, TEXT_ONLY_REVISIONS, WireBudgets
+from vfs.mcp.adapter import STRUCTURED_REVISIONS, TEXT_ONLY_REVISIONS, Revision, WireBudgets
 from vfs.mcp.cli import call_cli
 from vfs.models import Entry
 from vfs.paths import Path
@@ -444,7 +444,7 @@ async def test_cli_hidden_image_matches_missing_path_response(media_app: Any) ->
 @pytest.mark.parametrize("rev", ALL_REVISIONS)
 async def test_cli_image_inline_at_exact_budget_across_revisions(
     media_fs: AsyncVirtualFileSystem,
-    rev: str,
+    rev: Revision,
 ) -> None:
     res = await call_cli(
         media_fs,
@@ -467,7 +467,7 @@ async def test_cli_image_inline_at_exact_budget_across_revisions(
 @pytest.mark.parametrize("rev", ALL_REVISIONS)
 async def test_cli_image_over_budget_falls_back_to_placeholder(
     media_fs: AsyncVirtualFileSystem,
-    rev: str,
+    rev: Revision,
 ) -> None:
     res = await call_cli(
         media_fs,
@@ -484,7 +484,7 @@ async def test_cli_image_over_budget_falls_back_to_placeholder(
 
 
 @pytest.mark.parametrize("rev", ALL_REVISIONS)
-async def test_cli_zero_media_blocks_omits_image(media_fs: AsyncVirtualFileSystem, rev: str) -> None:
+async def test_cli_zero_media_blocks_omits_image(media_fs: AsyncVirtualFileSystem, rev: Revision) -> None:
     res = await call_cli(
         media_fs,
         {"line": "cat pixel.png", "cwd": "/notes"},
@@ -498,7 +498,7 @@ async def test_cli_zero_media_blocks_omits_image(media_fs: AsyncVirtualFileSyste
 @pytest.mark.parametrize("rev", ALL_REVISIONS)
 async def test_cli_truncated_text_before_placeholder_omits_image(
     media_fs: AsyncVirtualFileSystem,
-    rev: str,
+    rev: Revision,
 ) -> None:
     res = await call_cli(
         media_fs,
@@ -513,7 +513,7 @@ async def test_cli_truncated_text_before_placeholder_omits_image(
 @pytest.mark.parametrize("rev", ALL_REVISIONS)
 async def test_cli_unauthorized_image_emits_no_image_block_across_revisions(
     media_fs: AsyncVirtualFileSystem,
-    rev: str,
+    rev: Revision,
 ) -> None:
     res = await call_cli(media_fs, {"line": "cat /secret/hidden.png"}, authority=BOB_AUTH, revision=rev)
     assert len(res.content) == 1 and isinstance(res.content[0], mcp_types.TextContent)
