@@ -22,12 +22,15 @@ from vfs.authority import ANONYMOUS_NAME, SYSTEM_NAME, Authority, Principal, _pr
 from vfs.ops import RUNGS
 from vfs.paths import resolve_path
 from vfs.results.render import render_errors
+from vfs.storage.backends import DatabaseStorage
 from vfs.storage.grants import GRANT_LEVELS, Posture
 from vfs.storage.protocol import SupportsRebuild
 from vfs.url import router_from_url
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    from vfs.base import AsyncVirtualFileSystem
 
 EX_OK: Final[int] = 0
 """Successful termination."""
@@ -423,6 +426,8 @@ async def _run_serve_async(vfs_mcp: Any, fs: Any, transport_config: Any) -> None
         except (NotImplementedError, RuntimeError, ValueError):
             sigterm_installed = False
     try:
+        if (refused := await _open_database(fs)) is not None:
+            raise ValueError(refused)
         await vfs_mcp.serve(fs, transport=transport_config)
     except asyncio.CancelledError:
         return
@@ -505,6 +510,7 @@ def _write_run_output(run: Any, *, stdout: TextIO, stderr: TextIO) -> None:
 async def _run_sh_async(
     fs: Any,
     *,
+    prog: str,
     line: str | None,
     cwd: str,
     authority: Authority,
@@ -513,6 +519,8 @@ async def _run_sh_async(
     stderr: TextIO,
 ) -> int:
     try:
+        if (refused := await _open_database(fs)) is not None:
+            return _err(stderr, prog, refused, EX_CONFIG)
         if line is not None:
             run = await fs.cli(line, cwd=cwd, authority=authority)
             _write_run_output(run, stdout=stdout, stderr=stderr)
@@ -581,6 +589,7 @@ def _handle_sh(args: argparse.Namespace, *, prog: str, stdin: TextIO, stdout: Te
         return asyncio.run(
             _run_sh_async(
                 fs,
+                prog=prog,
                 line=line,
                 cwd=str(resolved.path),
                 authority=authority,
@@ -595,6 +604,8 @@ def _handle_sh(args: argparse.Namespace, *, prog: str, stdin: TextIO, stdout: Te
 
 async def _run_rebuild_async(fs: Any, *, refresh: bool, prog: str, stdout: TextIO, stderr: TextIO) -> int:
     try:
+        if (refused := await _open_database(fs)) is not None:
+            return _err(stderr, prog, refused, EX_CONFIG)
         root_storage = fs.mounts()[0].storage
         if not isinstance(root_storage, SupportsRebuild):
             return _err(stderr, prog, "root storage backend does not support rebuild", EX_CONFIG)
@@ -625,6 +636,35 @@ def _handle_rebuild(args: argparse.Namespace, *, prog: str, stdout: TextIO, stde
     except (ImportError, TypeError, ValueError) as exc:
         return _err(stderr, prog, str(exc), EX_CONFIG)
     return asyncio.run(_run_rebuild_async(fs, refresh=bool(args.refresh), prog=prog, stdout=stdout, stderr=stderr))
+
+
+async def _open_database(fs: AsyncVirtualFileSystem) -> str | None:
+    """Open each database mount once, as a command starts, and say why one refuses; ``None`` when all serve.
+
+    The work is the first touch the first verb would do, so no later call pays for it again, and the
+    connection goes back to the engine's pool. The reason is one line, with the URL's password masked.
+    """
+    for mount in fs.mounts():
+        storage = mount.storage
+        if not isinstance(storage, DatabaseStorage):
+            continue
+        try:
+            outcome = await storage.first_touch()
+        except (TypeError, ValueError) as exc:
+            # A driver refuses an option it does not know, or a value of the wrong shape, by raising.
+            detail = str(exc)
+        else:
+            if outcome.success:
+                continue
+            detail = "; ".join(error.message for error in outcome.errors)
+        return f"cannot open the database: {_masked(detail, storage.engine.url.password)}"
+    return None
+
+
+def _masked(text: str, secret: str | None) -> str:
+    """*text* on one line, with every occurrence of *secret* replaced by ``***``."""
+    line = " ".join(text.split())
+    return line.replace(secret, "***") if secret else line
 
 
 def _exit_code(exc: SystemExit) -> int:

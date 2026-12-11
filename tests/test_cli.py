@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import pytest
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
+from sqlalchemy import event
 
 import vfs.cli
 import vfs.mcp
@@ -454,6 +455,12 @@ def test_serve_http_env_fallbacks_configure_transport(
     monkeypatch.setenv("VFS_JWT_AUDIENCE", "https://aud.env")
     monkeypatch.setenv("VFS_JWT_PUBLIC_KEY_FILE", str(key_files.k1))
     monkeypatch.setenv("VFS_JWT_LEEWAY", "30")
+
+    async def _opens(_fs: AsyncVirtualFileSystem) -> None:
+        return None
+
+    # SQLite has no schema named app; this test reads the settings, not the database.
+    monkeypatch.setattr(vfs.cli, "_open_database", _opens)
     out, err = io.StringIO(), io.StringIO()
     assert _run(["serve", "--transport", "http"], stdout=out, stderr=err) == EX_OK
     cfg = captured_serve[-1]["transport"]
@@ -1044,6 +1051,85 @@ def test_a_url_the_engine_refuses_exits_config(command: list[str]) -> None:
     assert _run(argv, stdout=out, stderr=err) == EX_CONFIG
     assert "invalid database URL" in err.getvalue()
     assert "TOPSECRET_PW" not in err.getvalue()
+
+
+_DOWN = "user:TOPSECRET_PW@127.0.0.1:1/db"
+_REFUSED_AT_FIRST_CONNECT: dict[str, str] = {
+    "postgres-down": f"postgresql+asyncpg://{_DOWN}",
+    "asyncpg-unknown-option": f"postgresql+asyncpg://{_DOWN}?bogus_option=1",
+    "asyncpg-bad-ssl": f"postgresql+asyncpg://{_DOWN}?ssl=bogus",
+    "asyncpg-bad-timeout": f"postgresql+asyncpg://{_DOWN}?command_timeout=abc",
+    "asyncpg-bad-cache-size": f"postgresql+asyncpg://{_DOWN}?statement_cache_size=x",
+    "psycopg-unknown-option": f"postgresql+psycopg://{_DOWN}?bogus_option=1",
+    "sqlite-not-a-database": "sqlite+aiosqlite:///{tmp}/not-a-database.db",
+}
+
+
+@pytest.mark.parametrize("url_id", sorted(_REFUSED_AT_FIRST_CONNECT))
+@pytest.mark.parametrize(
+    "command", [["sh", "-c", "ls /"], ["rebuild"], ["serve", "--transport", "stdio", "--as", "alice"]]
+)
+def test_a_database_refused_at_first_connect_exits_config_in_one_line(
+    command: list[str], url_id: str, tmp_path: FsPath, tracked_closes: list[bool]
+) -> None:
+    """A database that is down, or whose options the driver refuses, exits ``EX_CONFIG`` with one line and closes."""
+    (tmp_path / "not-a-database.db").write_bytes(b"plain text, not a SQLite file" * 64)
+    out, err = io.StringIO(), io.StringIO()
+    url = _REFUSED_AT_FIRST_CONNECT[url_id].format(tmp=tmp_path)
+    argv = [command[0], "--url", url, *command[1:]]
+    assert _run(argv, stdout=out, stderr=err) == EX_CONFIG
+    lines = err.getvalue().splitlines()
+    assert len(lines) == 1, err.getvalue()
+    assert lines[0].startswith(f"vfs {command[0]}: cannot open the database: ")
+    assert "TOPSECRET_PW" not in err.getvalue()
+    assert out.getvalue() == ""
+    assert tracked_closes == [True]
+
+
+async def _statements_of_a_first_verb(url: str, *, opened: bool) -> list[str]:
+    """The statements a fresh SQLite database sees for one ``ls``, with or without the start-up check before it."""
+    fs = vfs.cli.router_from_url(url)
+    storage = fs.mounts()[0].storage
+    assert isinstance(storage, SQLiteStorage)
+    engine = storage.engine
+    statements: list[str] = []
+    held: list[int] = []
+    event.listen(engine.sync_engine, "before_cursor_execute", lambda *a, **_kw: statements.append(a[2]))
+    event.listen(engine.sync_engine, "checkout", lambda *_a: held.append(1))
+    event.listen(engine.sync_engine, "checkin", lambda *_a: held.append(-1))
+    try:
+        if opened:
+            assert await vfs.cli._open_database(fs) is None
+            assert held and sum(held) == 0
+        assert (await fs.cli("ls /", authority=Authority.of(Principal("alice")))).success
+    finally:
+        await fs.close()
+    return statements
+
+
+async def test_opening_the_database_adds_no_statement_to_a_command(tmp_path: FsPath) -> None:
+    """The start-up check is the first verb's own first touch, done earlier: the total of statements is unchanged."""
+    checked = await _statements_of_a_first_verb(f"sqlite+aiosqlite:///{tmp_path / 'a.db'}", opened=True)
+    unchecked = await _statements_of_a_first_verb(f"sqlite+aiosqlite:///{tmp_path / 'b.db'}", opened=False)
+    assert checked == unchecked
+
+
+async def test_opening_the_database_names_a_raised_driver_error_without_the_password(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A driver error that quotes the password is reported on one line with the password masked."""
+    fs = vfs.cli.router_from_url("postgresql+asyncpg://user:TOPSECRET_PW@127.0.0.1:1/db")
+    root = fs.mounts()[0].storage
+
+    async def _refuses() -> Any:
+        msg = "bad option for user:TOPSECRET_PW\nsecond line"
+        raise ValueError(msg)
+
+    monkeypatch.setattr(root, "first_touch", _refuses)
+    try:
+        assert await vfs.cli._open_database(fs) == "cannot open the database: bad option for user:*** second line"
+    finally:
+        await fs.close()
 
 
 def test_rebuild_unsupported_backend_exits_config(
