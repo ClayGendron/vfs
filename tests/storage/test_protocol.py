@@ -36,6 +36,7 @@ from vfs.storage import (
     SupportsPatternSearch,
     SupportsRankedSearch,
     SupportsRebuild,
+    SupportsReplayLookup,
     SupportsTraits,
     SupportsTraversal,
     TransportError,
@@ -459,6 +460,24 @@ async def test_the_database_storages_answer_admits(tmp_path: FilePath) -> None:
             assert isinstance(storage, SupportsAdmits)
             assert ADMITS not in storage_ops(storage)
             assert ADMITS not in storage.capabilities()
+    finally:
+        await sqlite.close()
+        await postgres.close()
+        await memory.close()
+
+
+async def test_the_database_storages_answer_lookup_replay(tmp_path: FilePath) -> None:
+    """SQLite, Postgres, and in-memory storages satisfy SupportsReplayLookup without exposing it as a verb."""
+    sqlite = SQLiteStorage(path=str(tmp_path / "replay_lookup.sqlite"))
+    postgres = PostgresStorage(url="postgresql+asyncpg://user:pass@localhost/vfs")
+    memory = InMemoryStorage()
+    try:
+        for storage in (sqlite, postgres, memory):
+            assert isinstance(storage, SupportsReplayLookup)
+            assert "lookup_replay" not in storage_ops(storage)
+            assert "lookup_replay" not in storage.capabilities()
+        assert "SupportsReplayLookup" in vfs.storage.__all__
+        assert "SupportsReplayLookup" not in vfs.__all__
     finally:
         await sqlite.close()
         await postgres.close()

@@ -18,6 +18,7 @@ fs = AsyncVirtualFileSystem(policies=[contracts_are_frozen])
 - **Policies only narrow.** For mutations, VFS proves rights first using the verb's own judgement (`admits`), narrowing multi-mount batches to admitted mounts; unauthorized calls never reach a policy and answer identically to no-policy execution.
 - **Strictest wins, fail closed.** Every matching policy runs sequentially in insertion order; one denial refuses the step and reports every reason. Any raised exception, non-`Decision` return, or timeout (default 10 seconds, `@policy(timeout=...)`) fails closed under `vfs.permission_denied.policy`.
 - **System authority is exempt.** Calls made as `Authority.system()` are shown to no policy. A policy reading its own file system must pass `authority=Authority.system()`. `step.authority` distinguishes `Authority.of` from `Authority.on_behalf_of`.
+- **Committed keyed resends bypass policies.** A resend of an already-committed keyed call (`request_key=`) returns its stored receipt (`vfs.replayed`) before rights proofs and policies run, without asking policies again.
 
 ::: vfs.policy
 

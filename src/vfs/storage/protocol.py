@@ -668,6 +668,28 @@ class SupportsAdmits(Protocol):
 
 
 @runtime_checkable
+class SupportsReplayLookup(Protocol):
+    """Read-only, lock-free lookup of a kept answer for one of ``KEYED_OPS``.
+
+    ``lookup_replay`` inspects stored answers without opening a writer
+    transaction, taking a lock, or claiming the key. It returns the kept
+    answer (carrying ``vfs.replayed``) on a hit, a replay refusal
+    (``vfs.invalid`` on changed arguments, ``vfs.internal`` on damaged pages,
+    or ``vfs.unsupported`` / ``vfs.invalid`` when the storage keeps no answers
+    or rejects the key), or ``None`` on a miss.
+    """
+
+    async def lookup_replay(
+        self,
+        op: Op,
+        *,
+        request_key: str,
+        authority: Authority | None = None,
+        **arguments: Any,
+    ) -> Outcome | None: ...
+
+
+@runtime_checkable
 class StorageBackend(SupportsRead, Protocol):
     """What a mount-table entry binds: identity, declared capability, read verbs.
 

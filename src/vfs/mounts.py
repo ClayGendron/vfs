@@ -36,6 +36,7 @@ from vfs.storage import (
     SupportsGrants,
     SupportsHolds,
     SupportsRead,
+    SupportsReplayLookup,
     TransportError,
 )
 from vfs.storage.request_keys import keeps_answers
@@ -430,6 +431,30 @@ async def admits_refusal(mount: Mount, op: Op, who: Authority, arguments: Mappin
     if mount.declared_caps & GRANT_OPS:
         detail = "the storage here keeps grants and cannot judge a step before a policy is asked"
         return refused(ADMITS, classified(ErrorKind.unsupported, mount.path, detail=detail))
+    return None
+
+
+async def replay_lookup(
+    mount: Mount, op: Op, who: Authority, request_key: str, arguments: Mapping[str, Any]
+) -> Outcome | None:
+    """Return a kept answer or replay refusal from *mount* for keyed *op*, or ``None`` on a miss.
+
+    A storage implementing :class:`~vfs.storage.SupportsReplayLookup` runs a
+    read-only, lock-free lookup with ``request_key`` passed explicitly and
+    stripped from *arguments*. A :class:`~vfs.storage.TransportError` becomes
+    ``backend_unavailable`` rebased to *mount*'s path. A storage that does not
+    implement ``SupportsReplayLookup`` returns ``None`` so the kernel falls
+    through to rights proofs, policies, and dispatch.
+    """
+    storage = mount.storage
+    if isinstance(storage, SupportsReplayLookup):
+        args = {key: value for key, value in arguments.items() if key != "request_key"}
+        try:
+            answer = await storage.lookup_replay(op, request_key=request_key, authority=who, **args)
+        except TransportError as exc:
+            fact = classified(ErrorKind.backend_unavailable, ROOT, detail=f"the transport failed: {exc}")
+            answer = refused(op, fact)
+        return None if answer is None else answer.with_mount(mount.path)
     return None
 
 

@@ -76,6 +76,7 @@ from vfs.mounts import (
     admits_refusal,
     mount_table_refusal,
     normalize_mount_path,
+    replay_lookup,
     replay_refusal,
     require_gate_allows,
     require_judgement_stands,
@@ -304,6 +305,11 @@ def _narrow_batch_call(
     return narrowed
 
 
+def _combine_answers(op: Op, answer: type[A], items: Sequence[A]) -> A:
+    """Return the lone answer directly, or merge several in order (safe for unmergeable answers like ``Grants``)."""
+    return items[0] if len(items) == 1 else answer.merge(items, op=op)
+
+
 def _merge_slots(
     op: Op,
     answer: type[A],
@@ -364,6 +370,9 @@ class AsyncVirtualFileSystem(Kernel):
     ``~``, passed as ``request_key``. A mount whose storage declares the ``replay`` trait keeps the answer to a
     keyed call that committed, and the same call sent again with the same key, by the same caller, to the same
     storage, within the time that storage keeps answers, gets the first answer back instead of running again. A
+    keyed resend whose storage already holds the committed answer returns that kept answer before rights proofs
+    and policies run, so a policy added or a grant revoked after commit does not withdraw the receipt of a change
+    that already landed, while a router permission map (``read_only``) still runs first. A
     call that was refused keeps no answer, so sent again it runs again and is judged afresh. A mount whose storage
     does not declare it refuses a keyed call with ``unsupported`` at the mount's path before any storage is called,
     and the call without the key runs as usual. The anonymous caller cannot send a key. A call over several mounts
@@ -2343,6 +2352,28 @@ class AsyncVirtualFileSystem(Kernel):
         if who.is_system:
             return _Admitted(kept=tuple(enumerate(plan)))
 
+        request_key = call.get("request_key")
+        settled: list[tuple[int, A]] = []
+        remaining: list[tuple[int, _PlanSlot]] = list(enumerate(plan))
+        if isinstance(request_key, str):
+            # Sentinel Outcome lets gather_settled preserve slot order on misses (None).
+            sentinel = Outcome(ops=(op,))
+
+            async def _lookup(slot: _PlanSlot) -> Outcome:
+                found = await replay_lookup(slot.mount, op, who, request_key, slot.arguments)
+                return sentinel if found is None else found
+
+            lookups = await gather_settled(_lookup(slot) for _, slot in remaining)
+            missed: list[tuple[int, _PlanSlot]] = []
+            for (idx, slot), found in zip(remaining, lookups, strict=True):
+                if found is sentinel:
+                    missed.append((idx, slot))
+                else:
+                    settled.append((idx, as_answer(found, answer)))
+            if not missed:
+                return _Admitted(refusal=_combine_answers(op, answer, [r for _, r in settled]))
+            remaining = missed
+
         kept: list[tuple[int, _PlanSlot]] = []
         proof_refusals: list[tuple[int, A]] = []
         if issubclass(STEPS[op], Mutation):
@@ -2351,37 +2382,31 @@ class AsyncVirtualFileSystem(Kernel):
                 refusal = await admits_refusal(slot.mount, op, who, slot.arguments)
                 return Outcome(ops=(op,)) if refusal is None else refusal
 
-            proofs = await gather_settled(_probe(slot) for slot in plan)
-            for idx, (slot, proof) in enumerate(zip(plan, proofs, strict=True)):
+            proofs = await gather_settled(_probe(slot) for _, slot in remaining)
+            for (idx, slot), proof in zip(remaining, proofs, strict=True):
                 if proof.success:
                     kept.append((idx, slot))
                 else:
                     proof_refusals.append((idx, refused(op, *proof.errors, answer=answer)))
-            if not kept:
-                refusal = (
-                    proof_refusals[0][1]
-                    if len(proof_refusals) == 1
-                    else answer.merge([r for _, r in proof_refusals], op=op)
-                )
-                return _Admitted(refusal=refusal)
         else:
-            kept = list(enumerate(plan))
+            kept = remaining
+
+        prior = sorted([*settled, *proof_refusals], key=lambda item: item[0])
+        if plan and not kept:
+            return _Admitted(refusal=_combine_answers(op, answer, [r for _, r in prior]))
 
         effective_call = (
-            narrow(frozenset(slot.mount.path for _, slot in kept)) if proof_refusals and narrow is not None else call
+            narrow(frozenset(slot.mount.path for _, slot in kept)) if prior and narrow is not None else call
         )
         step = steps.build(op, effective_call, authority=who, via=ctx.via)
         with decisions.consulting(self):
             verdict = await judging.judge(step, matched)
         if verdict.refusals:
             policy_refusal = judging.refused(op, step, verdict, answer=answer)
-            refusal = (
-                policy_refusal
-                if not proof_refusals
-                else answer.merge([policy_refusal, *(r for _, r in proof_refusals)], op=op)
-            )
-            return _Admitted(refusal=refusal)
-        return _Admitted(kept=tuple(kept), proof_refusals=tuple(proof_refusals))
+            if not prior:
+                return _Admitted(refusal=policy_refusal)
+            return _Admitted(refusal=answer.merge([policy_refusal, *(r for _, r in prior)], op=op))
+        return _Admitted(kept=tuple(kept), proof_refusals=tuple(prior))
 
     async def _route_single(
         self,

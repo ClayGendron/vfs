@@ -32,12 +32,25 @@ from vfs.deadline import WALL_TIME_BUDGET
 from vfs.models import Change, EdgeChange, EntryRow, GrepHit
 from vfs.models.rows import PGVECTOR_INDEX_MAX_DIMENSION
 from vfs.offload import offload_pool
-from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, VERB_RUNGS
+from vfs.ops import KEYED_OPS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, VERB_RUNGS
 from vfs.paths import TRASH_ROOT, Path, address_of
 from vfs.pattern_matching import PatternError, ScopeChannel, folds
 from vfs.rendering.registry import RendererRegistry
 from vfs.rendering.seam import RenderLimits
-from vfs.results import A, ErrorKind, Grants, Graph, Outcome, Ranking, ResultError, Rows, Severity, classified, refused
+from vfs.results import (
+    ANSWERS,
+    A,
+    ErrorKind,
+    Grants,
+    Graph,
+    Outcome,
+    Ranking,
+    ResultError,
+    Rows,
+    Severity,
+    classified,
+    refused,
+)
 from vfs.results.grants import RelabelReport
 from vfs.storage.backends.database.addressing import addressed_by
 from vfs.storage.backends.database.authorized import fenced, opening, remember
@@ -82,7 +95,7 @@ from vfs.storage.backends.database.maintenance import MaintenanceContext, rebuil
 from vfs.storage.backends.database.modes import chmod_rows
 from vfs.storage.backends.database.point_reads import read_rows, stat_rows
 from vfs.storage.backends.database.reads import admit_scope, effective_columns, glob_rows
-from vfs.storage.backends.database.replays import ReplayStore, checked_replay_hours
+from vfs.storage.backends.database.replays import KeyedCall, ReplayStore, checked_replay_hours
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.rights import (
     RightsCache,
@@ -120,7 +133,6 @@ if TYPE_CHECKING:
     from vfs.paths import ObjectKind
     from vfs.results import Maintenance
     from vfs.storage import RecordPlace, ResolvedPair
-    from vfs.storage.backends.database.replays import KeyedCall
     from vfs.storage.backends.database.rights import Resolution
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
@@ -135,6 +147,91 @@ _SYSTEM = Authority.system()
 
 QUERY_VECTOR_CACHE = 256
 """Embedded queries remembered per mount — a re-asked question costs no provider call."""
+
+
+def _keyed_write(
+    *,
+    entries: list[Entry],
+    if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
+    if_absent: bool = False,
+    append: bool = False,
+    parents: bool = False,
+) -> dict[str, object]:
+    return {"entries": entries, "if_vids": if_vids, "if_absent": if_absent, "append": append, "parents": parents}
+
+
+def _keyed_edit(
+    *,
+    edits: list[EditOperation],
+    path: Path | None = None,
+    paths: Sequence[Path] | None = None,
+    if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
+) -> dict[str, object]:
+    return {"targets": targets_of(path, paths), "edits": edits, "if_vids": if_vids}
+
+
+def _keyed_delete(
+    *,
+    path: Path | None = None,
+    paths: Sequence[Path] | None = None,
+    cascade: bool = True,
+    if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
+) -> dict[str, object]:
+    return {"targets": targets_of(path, paths), "cascade": cascade, "if_vids": if_vids}
+
+
+def _keyed_restore(
+    *,
+    path: Path | None = None,
+    paths: Sequence[Path] | None = None,
+    if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
+) -> dict[str, object]:
+    return {"targets": targets_of(path, paths), "if_vids": if_vids}
+
+
+def _keyed_mkdir(*, path: Path, parents: bool = False, exist_ok: bool = False) -> dict[str, object]:
+    return {"path": path, "parents": parents, "exist_ok": exist_ok}
+
+
+def _keyed_move(
+    *, operations: list[ResolvedPair], if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None
+) -> dict[str, object]:
+    return {"operations": operations, "if_vids": if_vids}
+
+
+def _keyed_copy(*, operations: list[ResolvedPair]) -> dict[str, object]:
+    return {"operations": operations}
+
+
+def _keyed_mkedge(*, edges: list[Edge], provenance: str = "system") -> dict[str, object]:
+    return {"edges": edges, "provenance": provenance}
+
+
+def _keyed_rmedge(*, edges: list[Edge]) -> dict[str, object]:
+    return {"edges": edges}
+
+
+def _keyed_grant(*, path: Path, principal: str, level: GrantLevel) -> dict[str, object]:
+    return {"path": path, "principal": plain(principal), "level": cast("GrantLevel", plain(level))}
+
+
+def _keyed_revoke(*, path: Path, principal: str) -> dict[str, object]:
+    return {"path": path, "principal": plain(principal)}
+
+
+_KEYED_CALLS: dict[Op, Callable[..., dict[str, object]]] = {
+    "write": _keyed_write,
+    "edit": _keyed_edit,
+    "delete": _keyed_delete,
+    "restore": _keyed_restore,
+    "mkdir": _keyed_mkdir,
+    "move": _keyed_move,
+    "copy": _keyed_copy,
+    "mkedge": _keyed_mkedge,
+    "rmedge": _keyed_rmedge,
+    "grant": _keyed_grant,
+    "revoke": _keyed_revoke,
+}
 
 
 class DatabaseStorage:
@@ -778,8 +875,17 @@ class DatabaseStorage:
             return refused("write", *prelude_refusals)
         required = if_vids or {}
         who = self._named(authority)
-        call = {"entries": entries, "if_vids": if_vids, "if_absent": if_absent, "append": append, "parents": parents}
-        keyed = await self._keyed("write", request_key, authority, call, Rows[Change])
+        keyed = await self._prepare_keyed(
+            "write",
+            request_key,
+            authority,
+            Rows[Change],
+            entries=entries,
+            if_vids=if_vids,
+            if_absent=if_absent,
+            append=append,
+            parents=parents,
+        )
         assert not isinstance(keyed, Rows), "a write's key was refused before its entries were measured"
 
         async def run(session: AsyncSession) -> Rows[Change]:
@@ -874,8 +980,10 @@ class DatabaseStorage:
         targets = targets_of(path, paths)
         host = self._host
         who = self._named(authority)
-        call = {"targets": targets, "edits": edits, "if_vids": if_vids}
-        if isinstance(keyed := await self._keyed("edit", request_key, authority, call, Rows[Change]), Rows):
+        keyed = await self._prepare_keyed(
+            "edit", request_key, authority, Rows[Change], edits=edits, path=path, paths=paths, if_vids=if_vids
+        )
+        if isinstance(keyed, Rows):
             return keyed
 
         async def run(session: AsyncSession) -> Rows[Change]:
@@ -912,8 +1020,17 @@ class DatabaseStorage:
     ) -> Rows[Change]:
         targets = targets_of(path, paths)
         who = self._named(authority)
-        call = {"targets": targets, "cascade": cascade, "if_vids": if_vids}
-        if isinstance(keyed := await self._keyed("delete", request_key, authority, call, Rows[Change]), Rows):
+        keyed = await self._prepare_keyed(
+            "delete",
+            request_key,
+            authority,
+            Rows[Change],
+            path=path,
+            paths=paths,
+            cascade=cascade,
+            if_vids=if_vids,
+        )
+        if isinstance(keyed, Rows):
             return keyed
 
         async def gate(session: AsyncSession) -> list[ResultError]:
@@ -951,8 +1068,10 @@ class DatabaseStorage:
     ) -> Rows[Change]:
         targets = targets_of(path, paths)
         who = self._named(authority)
-        call = {"targets": targets, "if_vids": if_vids}
-        if isinstance(keyed := await self._keyed("restore", request_key, authority, call, Rows[Change]), Rows):
+        keyed = await self._prepare_keyed(
+            "restore", request_key, authority, Rows[Change], path=path, paths=paths, if_vids=if_vids
+        )
+        if isinstance(keyed, Rows):
             return keyed
 
         async def judge(session: AsyncSession) -> tuple[tuple[ResultError, ...], RestorePlan | None]:
@@ -1022,8 +1141,10 @@ class DatabaseStorage:
     ) -> Rows[Change]:
         host = self._host
         who = self._named(authority)
-        call = {"path": path, "parents": parents, "exist_ok": exist_ok}
-        if isinstance(keyed := await self._keyed("mkdir", request_key, authority, call, Rows[Change]), Rows):
+        keyed = await self._prepare_keyed(
+            "mkdir", request_key, authority, Rows[Change], path=path, parents=parents, exist_ok=exist_ok
+        )
+        if isinstance(keyed, Rows):
             return keyed
 
         async def run(session: AsyncSession) -> Rows[Change]:
@@ -1053,8 +1174,10 @@ class DatabaseStorage:
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
-        call = {"operations": operations, "if_vids": if_vids}
-        if isinstance(keyed := await self._keyed("move", request_key, authority, call, Rows[Change]), Rows):
+        keyed = await self._prepare_keyed(
+            "move", request_key, authority, Rows[Change], operations=operations, if_vids=if_vids
+        )
+        if isinstance(keyed, Rows):
             return keyed
         return await self._execute_transfer("move", operations, if_vids=if_vids, authority=authority, keyed=keyed)
 
@@ -1065,8 +1188,8 @@ class DatabaseStorage:
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
-        call = {"operations": operations}
-        if isinstance(keyed := await self._keyed("copy", request_key, authority, call, Rows[Change]), Rows):
+        keyed = await self._prepare_keyed("copy", request_key, authority, Rows[Change], operations=operations)
+        if isinstance(keyed, Rows):
             return keyed
         return await self._execute_transfer("copy", operations, authority=authority, keyed=keyed)
 
@@ -1080,8 +1203,10 @@ class DatabaseStorage:
     ) -> Rows[EdgeChange]:
         host = self._host
         who = self._named(authority)
-        call = {"edges": edges, "provenance": provenance}
-        if isinstance(keyed := await self._keyed("mkedge", request_key, authority, call, Rows[EdgeChange]), Rows):
+        keyed = await self._prepare_keyed(
+            "mkedge", request_key, authority, Rows[EdgeChange], edges=edges, provenance=provenance
+        )
+        if isinstance(keyed, Rows):
             return keyed
 
         async def run(session: AsyncSession) -> Rows[EdgeChange]:
@@ -1110,8 +1235,8 @@ class DatabaseStorage:
     ) -> Rows[EdgeChange]:
         host = self._host
         who = self._named(authority)
-        call = {"edges": edges}
-        if isinstance(keyed := await self._keyed("rmedge", request_key, authority, call, Rows[EdgeChange]), Rows):
+        keyed = await self._prepare_keyed("rmedge", request_key, authority, Rows[EdgeChange], edges=edges)
+        if isinstance(keyed, Rows):
             return keyed
 
         async def run(session: AsyncSession) -> Rows[EdgeChange]:
@@ -1149,8 +1274,10 @@ class DatabaseStorage:
     ) -> Grants:
         """Give *principal* (a ``sub`` or a ``group:`` id) *level* on *path* and below."""
         principal, level = plain(principal), cast("GrantLevel", plain(level))
-        call = {"path": path, "principal": principal, "level": level}
-        if isinstance(keyed := await self._keyed("grant", request_key, authority, call, Grants), Grants):
+        keyed = await self._prepare_keyed(
+            "grant", request_key, authority, Grants, path=path, principal=principal, level=level
+        )
+        if isinstance(keyed, Grants):
             return keyed
         return await self._grant_write(
             "grant",
@@ -1175,8 +1302,8 @@ class DatabaseStorage:
     ) -> Grants:
         """Remove *principal*'s row on *path*; a missing row is a warning."""
         principal = plain(principal)
-        call = {"path": path, "principal": principal}
-        if isinstance(keyed := await self._keyed("revoke", request_key, authority, call, Grants), Grants):
+        keyed = await self._prepare_keyed("revoke", request_key, authority, Grants, path=path, principal=principal)
+        if isinstance(keyed, Grants):
             return keyed
         return await self._grant_write(
             "revoke",
@@ -1259,6 +1386,42 @@ class DatabaseStorage:
         return await admit_op(
             op, self._host, self._gate, self._named(authority), self._trash_days, self._execute_as, arguments
         )
+
+    async def lookup_replay(
+        self, op: Op, *, request_key: str, authority: Authority | None = None, **arguments: Any
+    ) -> Outcome | None:
+        """Read-only, lock-free lookup of a kept answer for keyed *op*, or ``None`` on a miss.
+
+        Inspects stored answers for one of ``KEYED_OPS`` without opening a
+        writer transaction, taking a lock, or claiming the key. Returns the
+        kept answer (carrying ``vfs.replayed``) on a hit, a replay refusal
+        (``vfs.invalid`` on changed arguments, ``vfs.internal`` on damaged
+        pages, or ``vfs.unsupported`` / ``vfs.invalid`` when the storage keeps
+        no answers or rejects the key), or ``None`` on a miss. Never writes or
+        claims.
+        """
+        if op not in KEYED_OPS:
+            detail = f"lookup_replay checks a keyed verb; {op} is not one"
+            return Outcome(ops=(op,), errors=[classified(ErrorKind.invalid, detail=detail)])
+        answer = ANSWERS[op]
+        call = _KEYED_CALLS[op](**arguments)
+        if (unkeyed := self._replays.refusal(op, request_key, authority, answer)) is not None:
+            return unkeyed
+        if op == "write":
+            prelude_refusals, _ = write_prelude(**arguments)
+            if prelude_refusals:
+                return None
+            measured, _ = await measured_entries(cast("list[Entry]", call["entries"]), offload_pool())
+            call = {**call, "entries": measured}
+        if (ready := await self._host.ensure_ready()) is not None:
+            return refused(op, ready, answer=answer)
+        prepared = await self._replays.prepare(op, request_key, authority, call, answer)
+        assert isinstance(prepared, KeyedCall), "lookup_replay checked refusal before prepare"
+        try:
+            found = await self._host.with_retry(lambda: self._replays.lookup(prepared))
+        except (StaleSnapshot, SQLAlchemyError, OSError) as exc:
+            return refused(op, self._host.classify_failure(exc, context=op), answer=answer)
+        return found if isinstance(found, Outcome) else None
 
     async def add_member(self, *, group: str, member: str, authority: Authority | None = None) -> Grants:
         """Make *member* a direct member of *group* — the system actor only."""
@@ -1513,11 +1676,14 @@ class DatabaseStorage:
 
         return await self._host.with_retry(attempt)
 
-    async def _keyed(
-        self, op: str, request_key: str | None, authority: Authority | None, call: Mapping[str, object], answer: type[A]
+    async def _prepare_keyed(
+        self, op: Op, request_key: str | None, authority: Authority | None, answer: type[A], **arguments: Any
     ) -> KeyedCall[A] | A | None:
-        """A keyed call's refusal as *answer*, or its digests from *call*, its effective arguments; ``None`` keyless."""
-        return None if request_key is None else await self._replays.prepare(op, request_key, authority, call, answer)
+        """A keyed call's refusal as *answer*, or its digests from canonicalized *arguments*; ``None`` keyless."""
+        if request_key is None:
+            return None
+        call = _KEYED_CALLS[op](**arguments)
+        return await self._replays.prepare(op, request_key, authority, call, answer)
 
     async def _execute_write(self, op: str, fn: Body[Grants], keyed: KeyedCall[Grants] | None = None) -> Grants:
         """A rights verb's write = one writer transaction, committed iff the plan succeeded.

@@ -133,6 +133,7 @@ class RecorderStorage:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.authorities: list[Authority | None] = []  # one per recorded call, in order
         self.trait_reads = 0
+        self.replay_answer: Outcome | None = None
 
     def capabilities(self) -> frozenset[Op]:
         return self._caps if self._caps is not None else storage_ops(self)
@@ -226,6 +227,13 @@ class RecorderStorage:
     async def admits(self, op: Op, *, authority: Authority | None = None, **kwargs: Any) -> Outcome:
         self._answer("admits", {"op": op, **kwargs}, authority)
         return Outcome(ops=(op,))
+
+    async def lookup_replay(
+        self, op: Op, *, request_key: str, authority: Authority | None = None, **kwargs: Any
+    ) -> Outcome | None:
+        self.calls.append(("lookup_replay", {"op": op, "request_key": request_key, **kwargs}))
+        self.authorities.append(authority)
+        return self.replay_answer
 
     async def add_member(self, *, authority: Authority | None = None, **kwargs: Any) -> Grants:
         return self._answer("add_member", kwargs, authority)
