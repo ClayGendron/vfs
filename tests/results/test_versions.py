@@ -229,3 +229,20 @@ def test_versions_edge_algebra_merge_demote_mounts_and_empty_renders() -> None:
     assert len(lines) == 3, rendered_crafted
     assert not any(line.startswith("more:") for line in lines)
     assert r"forged\|pipe" in lines[2] and r"f\\\|g\|h" in lines[2]
+
+
+def test_next_versions_after_a_cut_resume_behind_the_last_row_kept_of_each_path() -> None:
+    rows = (
+        _row("/a.md", 3, "3" * 20),
+        _row("/a.md", 2, "2" * 20),
+        _row("/b.md", 9, "9" * 20),
+        _row("/b.md", 8, "8" * 20),
+        _row("/c.md", 5, "5" * 20),
+    )
+    stored = {Path("/a.md"): f"2.{'2' * 20}", Path("/b.md"): f"8.{'8' * 20}", Path("/c.md"): f"5.{'5' * 20}"}
+    ans = Versions(ops=("versions",), rows=rows, next_versions=stored)
+    assert ans.next_versions_after(5) == stored
+    # /a.md left whole keeps the storage's key, /b.md resumes behind its last kept row, /c.md has no row to stand on.
+    assert ans.next_versions_after(3) == {Path("/a.md"): f"2.{'2' * 20}", Path("/b.md"): f"9.{'9' * 20}"}
+    assert ans.next_versions_after(1) == {Path("/a.md"): f"3.{'3' * 20}"}
+    assert ans.next_versions_after(0) == {}

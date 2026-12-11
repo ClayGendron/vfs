@@ -96,6 +96,7 @@ from vfs.results.render import (
     render_write_errors,
 )
 from vfs.results.versions import Versions
+from vfs.vid import format_version_key
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -689,6 +690,8 @@ def _project_rows(
         longest_key = max([answer.next_after or "", longest_path], key=_compact_bytes)
         if longest_key:
             next_reserve = _kv_cost("next_after", longest_key)
+    if isinstance(answer, Versions):
+        next_reserve = _kv_cost("next_versions", _widest_version_keys(answer))
     warning_reserve = _warning_reserve(
         {
             "rows": len(answer.rows) + 1,
@@ -725,8 +728,7 @@ def _project_rows(
                     payload[field_name] = clean_val
                 else:
                     elided["extras"] = elided.get("extras", 0) + 1
-    if isinstance(answer, Versions) and answer.next_versions:
-        clean_next = {str(path): token for path, token in answer.next_versions.items()}
+    if isinstance(answer, Versions) and (clean_next := _wire_next_versions(answer, fitted.kept_indices)):
         if post_ledger.admit(_kv_cost("next_versions", clean_next)):
             payload["next_versions"] = clean_next
         else:
@@ -1165,6 +1167,28 @@ def _warning_reserve(worst_elided: dict[str, Any], hint: str | None) -> int:
 
 def _kv_cost(key: str, value: Any) -> int:
     return _JSON_KV_OVERHEAD + _compact_bytes(key) + _compact_bytes(value)
+
+
+def _widest_version_keys(answer: Versions) -> dict[str, str]:
+    """A ``next_versions`` mapping no smaller than any a cut of *answer* carries: each file of its rows, widest key."""
+    own = (format_version_key(row.version, row.vid) for row in answer.rows if row.version is not None and row.vid)
+    widest = max([*answer.next_versions.values(), *own], key=_compact_bytes, default="")
+    return dict.fromkeys((str(row.path) for row in answer.rows), widest)
+
+
+def _wire_next_versions(answer: Versions, kept_indices: Sequence[int]) -> dict[str, str]:
+    """The continuation keys *answer* sends with the rows at *kept_indices*.
+
+    A whole page keeps the storage's keys. A cut page resumes behind the
+    last row that left on the wire, counted over the leading rows kept
+    with no gap, so a key never stands behind a row that was left out.
+    """
+    if len(kept_indices) == len(answer.rows):
+        keys = answer.next_versions
+    else:
+        leading = next((at for at, index in enumerate(kept_indices) if index != at), len(kept_indices))
+        keys = answer.next_versions_after(leading)
+    return {str(path): token for path, token in keys.items()}
 
 
 def _error_to_dict(err: ResultError) -> dict[str, Any]:

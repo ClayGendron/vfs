@@ -6,6 +6,11 @@ A file ``copy`` across two mounts runs as a bounded, byte-paged verified
 dest_mount)`` pair that landed at least one file. ``move`` across mounts and
 ``copy`` of a directory across mounts stay refused with ``cross_mount``.
 
+Before a policy is asked about such a copy, :func:`cross_copy_refusal`
+proves the caller's rights on each group with the two judgements the
+copy itself meets first, so a caller with no right is answered as the
+copy would answer and never reaches the policy.
+
 This module is private to ``vfs.base``.
 """
 
@@ -18,7 +23,7 @@ from pydantic import ValidationError
 
 from vfs.batching import byte_chunked
 from vfs.models import MEASURED_BODY, BodyMetrics, Change, Entry, EntryRow, measure_body
-from vfs.mounts import invalid_path_error
+from vfs.mounts import admits_refusal, invalid_path_error
 from vfs.offload import offload_pool, offloaded_per_call
 from vfs.ops import Op, TwoPathOperation
 from vfs.paths import Path, check_target_path, resolve_path
@@ -28,7 +33,7 @@ from vfs.storage import ResolvedPair
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from vfs.authority import Authority
     from vfs.mounts import Mount
@@ -247,6 +252,52 @@ def plan_two_path(
     return TwoPathPlan(in_groups, cross_groups, sources, dests)
 
 
+async def cross_copy_refusal(
+    group: CrossMountGroup,
+    dispatch: DispatchEntry,
+    who: Authority,
+    *,
+    replace: bool,
+    src_vids: Mapping[Path, VidOrAbsent],
+    dest_vids: Mapping[Path, VidOrAbsent],
+    authority: Authority | None,
+) -> Rows[Change] | None:
+    """Return what *who*'s rights refuse of *group* before a file of it lands, or ``None`` when its first page may land.
+
+    The proof is the two judgements the copy itself meets first: its
+    sizing read of the source mount, and the destination mount's own
+    judgement of the first page's ``write``, with the ``invalid`` of a
+    destination in that page that can hold no file. A refusal is the answer
+    :func:`copy_across_mounts` would give, so the caller reads the same
+    words with a policy registered as without one: where a source's vid
+    is not the one the call requires, that refusal is the source's
+    ``conflict``, which the copy finds before it asks the destination. A
+    later page the destination would refuse is left to the copy, which
+    lands the pages before it as it does with no policy.
+
+    Nothing is written. The cost is one sizing read and one judgement
+    for the group, whatever its size; the copy sizes the group again.
+    """
+    sized, errors = await _size_group(group, dispatch, authority)
+    if sized is None:
+        return Rows[Change](ops=("copy",), errors=errors)
+    stale = _stale_sources(group, sized, src_vids)
+    page = next(_pages(group, sized))
+    # The judgement reads an entry's path and kind, never its body, so an empty body stands for each file.
+    empty = measure_body("")
+    blanks: list[Entry] = []
+    for pair in page:
+        blank = _dest_entry(pair, {"content": ""}, empty)
+        if isinstance(blank, ResultError):
+            return Rows[Change](ops=("copy",), errors=[*errors, *(stale or [blank])])
+        blanks.append(blank)
+    write = _page_write(blanks, _page_vids(page, dest_vids), replace=replace)
+    refusal = await admits_refusal(group.dest_mount, "write", who, write)
+    if refusal is None:
+        return None
+    return Rows[Change](ops=("copy",), errors=[*errors, *(stale or refusal.errors)])
+
+
 async def copy_across_mounts(
     group: CrossMountGroup,
     dispatch: DispatchEntry,
@@ -261,28 +312,14 @@ async def copy_across_mounts(
     if sized is None:
         return Rows[Change](ops=("copy",), errors=errors)
 
-    if src_vids:
-        stale: list[ResultError] = []
-        checked_srcs: set[Path] = set()
-        for pair in group.pairs:
-            if pair.src_full in checked_srcs or pair.src_rel not in src_vids:
-                continue
-            checked_srcs.add(pair.src_full)
-            row = sized[pair.src_full]
-            if src_vids[pair.src_rel] != row.vid:
-                stale.append(stale_vid(pair.src_full, row.version, row.vid))
-        if stale:
-            return Rows[Change](ops=("copy",), errors=[*errors, *stale])
-
-    def _size_of(pair: CrossPair) -> int:
-        size = sized[pair.src_full].size_bytes
-        return TRANSFER_PAGE_BYTES + 1 if size is None else size
+    if stale := _stale_sources(group, sized, src_vids):
+        return Rows[Change](ops=("copy",), errors=[*errors, *stale])
 
     landed: list[Change] = []
     can_chmod = "chmod" in group.dest_mount.caps
     can_stat = "stat" in group.dest_mount.caps
 
-    for page in byte_chunked(group.pairs, _size_of, TRANSFER_PAGE_BYTES):
+    for page in _pages(group, sized):
         bodies, read_errors = await _read_page_bodies(
             group.src_mount, page, sized, dispatch, authority, src_vids=src_vids
         )
@@ -290,7 +327,7 @@ async def copy_across_mounts(
         if bodies is None:
             break
 
-        page_vids = {p.dest_rel: dest_vids[p.dest_rel] for p in page if p.dest_rel in dest_vids}
+        page_vids = _page_vids(page, dest_vids)
         absent_dests: set[Path] = set()
         if can_chmod and replace and can_stat:
             to_probe = [p for p in page if sized[p.src_full].executable is True and page_vids.get(p.dest_rel) != ABSENT]
@@ -321,16 +358,8 @@ async def copy_across_mounts(
         if entries is None:
             break
 
-        write_res = await dispatch(
-            group.dest_mount,
-            "write",
-            Rows[Change],
-            entries=entries,
-            if_absent=not replace,
-            parents=False,
-            authority=authority,
-            **({"if_vids": page_vids} if replace and page_vids else {}),
-        )
+        write = _page_write(entries, page_vids, replace=replace)
+        write_res = await dispatch(group.dest_mount, "write", Rows[Change], authority=authority, **write)
         landed.extend(write_res.rows)
         errors.extend(write_res.errors)
         if not write_res.success:
@@ -361,10 +390,17 @@ async def run_cross_groups(
     src_keyed: Mapping[Path, Mapping[Path, VidOrAbsent]],
     dest_keyed: Mapping[Path, Mapping[Path, VidOrAbsent]],
     authority: Authority | None,
+    refused: Mapping[int, Rows[Change]],
 ) -> Rows[Change]:
-    """Run all cross-mount copy groups sequentially so peak body residency stays at one page."""
+    """Run all cross-mount copy groups sequentially so peak body residency stays at one page.
+
+    *refused* holds, by a group's position, the answer its proof of rights
+    already gave; that group is not run and its answer keeps its place.
+    """
     results = [
-        await copy_across_mounts(
+        refused[position]
+        if position in refused
+        else await copy_across_mounts(
             group,
             dispatch,
             replace=replace,
@@ -372,7 +408,7 @@ async def run_cross_groups(
             dest_vids=dest_keyed.get(group.dest_mount.path, {}),
             authority=authority,
         )
-        for group in groups
+        for position, group in enumerate(groups)
     ]
     return Rows[Change].merge(results, op="copy")
 
@@ -392,6 +428,47 @@ def _dir_cross_mount(pair: CrossPair) -> ResultError:
 
 def _is_dir_wrong_kind(error: ResultError) -> bool:
     return error.kind == ErrorKind.wrong_kind and (error.data or {}).get("kind") == "directory"
+
+
+def _stale_sources(
+    group: CrossMountGroup, sized: Mapping[Path, EntryRow], src_vids: Mapping[Path, VidOrAbsent]
+) -> list[ResultError]:
+    """The ``conflict`` of each source of *group* whose vid is not the one the call requires, once a source."""
+    stale: list[ResultError] = []
+    checked: set[Path] = set()
+    for pair in group.pairs:
+        if pair.src_full in checked or pair.src_rel not in src_vids:
+            continue
+        checked.add(pair.src_full)
+        row = sized[pair.src_full]
+        if src_vids[pair.src_rel] != row.vid:
+            stale.append(stale_vid(pair.src_full, row.version, row.vid))
+    return stale
+
+
+def _pages(group: CrossMountGroup, sized: Mapping[Path, EntryRow]) -> Iterator[Sequence[CrossPair]]:
+    """The pages a group is copied in: its pairs in order, cut where the sized bodies pass the page budget."""
+
+    def size_of(pair: CrossPair) -> int:
+        size = sized[pair.src_full].size_bytes
+        return TRANSFER_PAGE_BYTES + 1 if size is None else size
+
+    return iter(byte_chunked(group.pairs, size_of, TRANSFER_PAGE_BYTES))
+
+
+def _page_vids(page: Sequence[CrossPair], dest_vids: Mapping[Path, VidOrAbsent]) -> dict[Path, VidOrAbsent]:
+    """The destination vids the caller required of one page's pairs, by mount-local destination."""
+    return {pair.dest_rel: dest_vids[pair.dest_rel] for pair in page if pair.dest_rel in dest_vids}
+
+
+def _page_write(entries: list[Entry], page_vids: Mapping[Path, VidOrAbsent], *, replace: bool) -> dict[str, Any]:
+    """The arguments of one page's destination ``write``, as the copy sends them and as its proof judges them."""
+    return {
+        "entries": entries,
+        "if_absent": not replace,
+        "parents": False,
+        **({"if_vids": page_vids} if replace and page_vids else {}),
+    }
 
 
 def _executable_for(
@@ -436,16 +513,24 @@ def _build_page_entries(
             dest_vid=page_vids.get(pair.dest_rel),
             absent_dests=absent_dests,
         )
-        fields: dict[str, Any] = {"path": str(pair.dest_rel), "executable": exe}
+        fields: dict[str, Any] = {"executable": exe}
         fields["data" if isinstance(fetched.body, bytes) else "content"] = fetched.body
         if fetched.mime_type is not None:
             fields["mime_type"] = fetched.mime_type
-        try:
-            entries.append(Entry.model_validate(fields, context={MEASURED_BODY: metric}))
-        except ValidationError as exc:
-            errors.append(classified(ErrorKind.invalid, pair.dest_full, detail=validation_message(exc)))
+        entry = _dest_entry(pair, fields, metric)
+        if isinstance(entry, ResultError):
+            errors.append(entry)
             return None
+        entries.append(entry)
     return entries
+
+
+def _dest_entry(pair: CrossPair, fields: Mapping[str, Any], measured: BodyMetrics) -> Entry | ResultError:
+    """The destination entry of *pair* holding *fields*, or the ``invalid`` of a path or body no entry takes."""
+    try:
+        return Entry.model_validate({"path": str(pair.dest_rel), **fields}, context={MEASURED_BODY: measured})
+    except ValidationError as exc:
+        return classified(ErrorKind.invalid, pair.dest_full, detail=validation_message(exc))
 
 
 async def _probe_absent(

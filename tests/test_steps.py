@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import MISSING, FrozenInstanceError, dataclass, field, fields
 from pathlib import Path as FilePath
 from types import MappingProxyType
@@ -29,6 +29,7 @@ from vfs.steps import (
     MkedgeStep,
     MoveStep,
     Mutation,
+    ReadStep,
     Step,
     WriteStep,
     rows_of,
@@ -412,6 +413,81 @@ def test_paths_and_subtree_of_each_verb() -> None:
     assert covered_ops == ALL_OPS
     ls_step = steps_module.build("ls", {"path": "/dir", "after": "/dir/a.md"}, authority=alice)
     assert ls_step.paths == (Path("/dir"),)
+
+
+def _deepest_of(*mounts: str) -> Callable[[Path], Path]:
+    """A mount route over *mounts* beside the root: the deepest mount at or above a path."""
+
+    def mount_of(path: Path) -> Path:
+        held = [mount for mount in mounts if path == mount or path.startswith(f"{mount}/")]
+        return Path(max(held, key=len)) if held else Path("/")
+
+    return mount_of
+
+
+@pytest.mark.parametrize("op", ["read", "stat", "ls", "restore", "destroy"])
+def test_a_trash_address_on_a_second_mount_shows_the_original_path(op: Op) -> None:
+    alice = Authority.of(Principal("alice"))
+    call = {"path": "/work/.vfs/trash/contracts/old.md"}
+    step = steps_module.build(op, call, authority=alice, mount_of=_deepest_of("/work"))
+    assert step.paths == (Path("/work/.vfs/trash/contracts/old.md"), Path("/work/contracts/old.md"))
+    assert step.touches("/work/contracts") is True
+
+
+def test_a_batch_of_trash_addresses_shows_each_mounts_original_path() -> None:
+    alice = Authority.of(Principal("alice"))
+    call = {"paths": ["/.vfs/trash/a.md", "/work/.vfs/trash/b.md", "/work/c.md"]}
+    step = steps_module.build("read", call, authority=alice, mount_of=_deepest_of("/work"))
+    assert step.paths == (
+        Path("/.vfs/trash/a.md"),
+        Path("/work/.vfs/trash/b.md"),
+        Path("/work/c.md"),
+        Path("/a.md"),
+        Path("/work/b.md"),
+    )
+
+
+def test_a_trash_address_is_read_in_the_deepest_mount_that_holds_it() -> None:
+    alice = Authority.of(Principal("alice"))
+    mount_of = _deepest_of("/work", "/work/deep")
+    nested = steps_module.build("read", {"path": "/work/deep/.vfs/trash/a.md"}, authority=alice, mount_of=mount_of)
+    assert nested.paths == (Path("/work/deep/.vfs/trash/a.md"), Path("/work/deep/a.md"))
+    outer = steps_module.build("read", {"path": "/work/.vfs/trash/deep/a.md"}, authority=alice, mount_of=mount_of)
+    assert outer.paths == (Path("/work/.vfs/trash/deep/a.md"), Path("/work/deep/a.md"))
+
+
+def test_the_bare_trash_root_of_a_mount_shows_no_original_path() -> None:
+    alice = Authority.of(Principal("alice"))
+    step = steps_module.build("ls", {"path": "/work/.vfs/trash"}, authority=alice, mount_of=_deepest_of("/work"))
+    assert step.paths == (Path("/work/.vfs/trash"),)
+    assert step.touches("/work/contracts") is False
+
+
+def test_trash_text_in_a_path_no_mount_heads_shows_no_original_path() -> None:
+    alice = Authority.of(Principal("alice"))
+    call = {"path": "/work/.vfs/trash/contracts/old.md"}
+    rooted = steps_module.build("read", call, authority=alice)
+    elsewhere = steps_module.build("read", call, authority=alice, mount_of=_deepest_of("/other"))
+    assert rooted.paths == elsewhere.paths == (Path("/work/.vfs/trash/contracts/old.md"),)
+
+
+def test_a_restore_to_on_a_second_mount_shows_the_sources_original_and_the_destination() -> None:
+    alice = Authority.of(Principal("alice"))
+    call = {"path": "/work/.vfs/trash/contracts/old.md", "to": "/work/open/out.md"}
+    step = steps_module.build("restore", call, authority=alice, mount_of=_deepest_of("/work"))
+    assert step.paths == (
+        Path("/work/.vfs/trash/contracts/old.md"),
+        Path("/work/open/out.md"),
+        Path("/work/contracts/old.md"),
+    )
+
+
+def test_a_step_made_by_hand_takes_the_mount_route() -> None:
+    alice = Authority.of(Principal("alice"))
+    path = Path("/work/.vfs/trash/contracts/old.md")
+    step = ReadStep(path=path, authority=alice, mount_of=_deepest_of("/work"))
+    assert step.paths == (path, Path("/work/contracts/old.md"))
+    assert ReadStep(path=path, authority=alice).paths == (path,)
 
 
 def test_a_single_form_keeps_its_form() -> None:

@@ -22,8 +22,12 @@ never mutable instances; ``RUF009`` is disabled at file scope for that reason.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping  # noqa: TC003 — get_type_hints resolves step annotations at runtime
-from dataclasses import dataclass, field, fields
+from collections.abc import (  # noqa: TC003 — get_type_hints resolves step annotations at runtime
+    Callable,
+    Iterable,
+    Mapping,
+)
+from dataclasses import InitVar, dataclass, field, fields
 from types import MappingProxyType
 from typing import Any, ClassVar, Final, Literal, NamedTuple, assert_never, cast, get_args
 
@@ -219,16 +223,29 @@ class Line:
 
 @dataclass(frozen=True, slots=True, kw_only=True, repr=False)
 class Step:
-    """Base class of every verb step."""
+    """Base class of every verb step.
+
+    ``paths`` holds every path the step acts on. A trash address on any
+    mount, ``<mount>/.vfs/trash/<rest>``, adds the original path
+    ``<mount>/<rest>`` beside itself, so ``touches`` matches both names;
+    the bare trash root of a mount adds nothing. Which mount holds a
+    path is asked of ``mount_of``, a construction-only argument that
+    returns the path of the deepest mount at or above a path; the
+    kernel fills it from its mount table. A step made by hand without it
+    is read as one root mount, where only ``/.vfs/trash`` is a trash
+    head; the text ``/.vfs/trash/`` deeper in a path is a trash address
+    only where ``mount_of`` names a mount that ends just before it.
+    """
 
     verb: ClassVar[Op]
     authority: Authority
     via: Line | None = None
     paths: tuple[Path, ...] = field(init=False)
     subtree: bool = field(init=False)
+    mount_of: InitVar[Callable[[Path], Path] | None] = None
 
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "paths", _paths_of(self))
+    def __post_init__(self, mount_of: Callable[[Path], Path] | None) -> None:
+        object.__setattr__(self, "paths", _paths_of(self, _root_mount if mount_of is None else mount_of))
         object.__setattr__(self, "subtree", _subtree_of(self))
 
     def touches(self, path: str | Path) -> bool:
@@ -800,8 +817,19 @@ def build_params() -> dict[Op, tuple[ParamSpec, ...]]:
     return table
 
 
-def build(op: Op, call: Mapping[str, object], *, authority: Authority, via: Line | None = None) -> Step:
-    """Construct the frozen :class:`Step` for *op* from the kernel's gated *call* arguments."""
+def build(
+    op: Op,
+    call: Mapping[str, object],
+    *,
+    authority: Authority,
+    via: Line | None = None,
+    mount_of: Callable[[Path], Path] | None = None,
+) -> Step:
+    """Construct the frozen :class:`Step` for *op* from the kernel's gated *call* arguments.
+
+    *mount_of* is the kernel's mount route; the step reads each trash
+    address in the coordinates of the mount it names, as :class:`Step` says.
+    """
     step_type = STEPS[op]
     kwargs: dict[str, Any] = {}
     for item in fields(step_type):
@@ -812,7 +840,7 @@ def build(op: Op, call: Mapping[str, object], *, authority: Authority, via: Line
         if row_name not in call:
             continue
         kwargs[item.name] = _convert_field(spec, row_name, call[row_name])
-    return step_type(authority=authority, via=via, **kwargs)
+    return step_type(authority=authority, via=via, mount_of=mount_of, **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -840,17 +868,34 @@ def _canonical_path(value: object) -> Path:
     return resolved.path
 
 
-def _with_trash_originals(paths: tuple[Path, ...]) -> tuple[Path, ...]:
-    """Append the original stored path for any address beneath ``/.vfs/trash``."""
+def _root_mount(path: Path) -> Path:
+    """The mount route of a namespace with one mount: the root holds every path."""
+    return ROOT
+
+
+def _trash_original(path: Path, mount_of: Callable[[Path], Path]) -> Path | None:
+    """The original path a trash address names, or ``None`` for any other path and for a mount's bare trash root.
+
+    The trash head is read in the coordinates of the mount *mount_of*
+    names, so the text of a head inside a path no mount ends before is
+    an ordinary name.
+    """
+    mount = mount_of(path)
+    stored = strip_trash_head(path.without_mount(mount))
+    if stored is None or stored == ROOT:
+        return None
+    return Path(stored).with_mount(mount)
+
+
+def _with_trash_originals(paths: tuple[Path, ...], mount_of: Callable[[Path], Path]) -> tuple[Path, ...]:
+    """Append the original path of every trash address in *paths*, each once, after the caller's own paths."""
     extra: list[Path] = []
     present = set(paths)
-    for p in paths:
-        orig = strip_trash_head(str(p))
-        if orig is not None and orig != "/":
-            orig_path = Path(orig)
-            if orig_path not in present:
-                extra.append(orig_path)
-                present.add(orig_path)
+    for path in paths:
+        original = _trash_original(path, mount_of)
+        if original is not None and original not in present:
+            extra.append(original)
+            present.add(original)
     return paths if not extra else (*paths, *extra)
 
 
@@ -907,9 +952,9 @@ def _raw_paths_of(step: Step) -> tuple[Path, ...]:
     return (_canonical_path(step.path),)
 
 
-def _paths_of(step: Step) -> tuple[Path, ...]:
-    """Every path *step* acts on, adding the original path for any address beneath ``/.vfs/trash``."""
-    return _with_trash_originals(_raw_paths_of(step))
+def _paths_of(step: Step, mount_of: Callable[[Path], Path]) -> tuple[Path, ...]:
+    """Every path *step* acts on, adding the original path of each trash address on the mount that holds it."""
+    return _with_trash_originals(_raw_paths_of(step), mount_of)
 
 
 def _subtree_of(step: Step) -> bool:

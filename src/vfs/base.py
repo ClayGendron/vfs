@@ -106,7 +106,7 @@ from vfs.ops import (
     GrepOutputMode,
     TwoPathOperation,
 )
-from vfs.pairs import coerce_pairs, plan_two_path, run_cross_groups
+from vfs.pairs import coerce_pairs, cross_copy_refusal, plan_two_path, run_cross_groups
 from vfs.params import param_violation
 from vfs.paths import (
     ROOT,
@@ -263,11 +263,15 @@ class _PlanSlot:
 
 @dataclass(frozen=True, slots=True)
 class _Admitted(Generic[A]):
-    """The result of ``_admit``: a whole-call answer (refusal or stored replay), or kept slots plus settled ones."""
+    """The result of ``_admit``: a whole-call answer (refusal or stored replay), or kept slots plus settled ones.
+
+    ``extra_refusals`` holds, by position, the answer of each extra part of the call its proof of rights refused.
+    """
 
     answer: A | None = None
     kept: tuple[tuple[int, _PlanSlot], ...] = ()
     settled: tuple[tuple[int, A], ...] = ()
+    extra_refusals: tuple[tuple[int, A], ...] = ()
 
 
 class AsyncVirtualFileSystem(Kernel):
@@ -2506,9 +2510,15 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         plan: Sequence[_PlanSlot] = (),
         narrow: Callable[[frozenset[Path]], Mapping[str, object]] | None = None,
-        has_extra: bool = False,
+        extra: Sequence[Callable[[Authority], Coroutine[Any, Any, A | None]]] = (),
     ) -> _Admitted[A]:
-        """Prove rights (for mutations) and ask matching host policies before storage dispatch."""
+        """Prove rights (for mutations) and ask matching host policies before storage dispatch.
+
+        ``plan`` holds the parts of the call that are one verb on one mount, each proven by that mount's own
+        judgement. ``extra`` holds a proof for each part that is not, a group of a copy across mounts: given the
+        caller, it returns that part's refusal, or ``None`` when the part may run. A policy is asked only while
+        some part is left to run.
+        """
         ctx = decisions.current_context()
         authority = call.get("authority")
         assert authority is None or isinstance(authority, Authority)
@@ -2568,22 +2578,40 @@ class AsyncVirtualFileSystem(Kernel):
         else:
             kept = remaining
 
+        extra_refusals = await self._refused_extras(op, answer, extra, who)
         prior = sorted([*settled, *proof_refusals], key=lambda item: item[0])
-        if plan and not kept and not has_extra:
-            return _Admitted(answer=_combine_answers(op, answer, [r for _, r in prior]))
+        answered = [*(r for _, r in prior), *(r for _, r in extra_refusals)]
+        if (plan or extra) and not kept and len(extra_refusals) == len(extra):
+            return _Admitted(answer=_combine_answers(op, answer, answered))
 
         effective_call = (
             narrow(frozenset(slot.mount.path for _, slot in kept)) if prior and narrow is not None else call
         )
-        step = steps.build(op, effective_call, authority=who, via=ctx.via)
+        step = steps.build(op, effective_call, authority=who, via=ctx.via, mount_of=self._mount_path_of)
         with decisions.consulting(self):
             verdict = await judging.judge(step, matched)
         if verdict.refusals:
             policy_refusal = judging.refused(op, step, verdict, answer=answer)
-            if not prior:
-                return _Admitted(answer=policy_refusal)
-            return _Admitted(answer=answer.merge([policy_refusal, *(r for _, r in prior)], op=op))
-        return _Admitted(kept=tuple(kept), settled=tuple(prior))
+            return _Admitted(answer=_combine_answers(op, answer, [policy_refusal, *answered]))
+        return _Admitted(kept=tuple(kept), settled=tuple(prior), extra_refusals=tuple(extra_refusals))
+
+    @staticmethod
+    async def _refused_extras(
+        op: Op,
+        answer: type[A],
+        extra: Sequence[Callable[[Authority], Coroutine[Any, Any, A | None]]],
+        who: Authority,
+    ) -> list[tuple[int, A]]:
+        """Run each extra part's proof of rights for ``who``, and return the refusals by the part's position."""
+        # Sentinel Outcome lets gather_settled keep every part's place when its proof passes (None).
+        passed = Outcome(ops=(op,))
+
+        async def _prove(proof: Callable[[Authority], Coroutine[Any, Any, A | None]]) -> Outcome:
+            refusal = await proof(who)
+            return passed if refusal is None else refusal
+
+        proofs = await gather_settled(_prove(proof) for proof in extra)
+        return [(position, as_answer(proof, answer)) for position, proof in enumerate(proofs) if proof is not passed]
 
     async def _route_single(
         self,
@@ -3204,9 +3232,20 @@ class AsyncVirtualFileSystem(Kernel):
                 dest_sites=dests,
                 verb=op,
             )
-        admitted = await self._admit(
-            op, Rows[Change], call, plan=in_slots, narrow=narrow, has_extra=bool(plan.cross_groups)
-        )
+        cross_groups = list(plan.cross_groups.values())
+        cross_proofs = [
+            partial(
+                cross_copy_refusal,
+                group,
+                self._dispatch_entry,
+                replace=replace,
+                src_vids=src_keyed.get(group.src_mount.path, {}),
+                dest_vids=dest_keyed.get(group.dest_mount.path, {}),
+                authority=authority,
+            )
+            for group in cross_groups
+        ]
+        admitted = await self._admit(op, Rows[Change], call, plan=in_slots, narrow=narrow, extra=cross_proofs)
         if admitted.answer is not None:
             return admitted.answer
 
@@ -3216,15 +3255,16 @@ class AsyncVirtualFileSystem(Kernel):
         ]
         kept_indices = [i for i, _ in admitted.kept]
         slot_count = len(in_slots)
-        if plan.cross_groups:
+        if cross_groups:
             dispatches.append(
                 run_cross_groups(
-                    list(plan.cross_groups.values()),
+                    cross_groups,
                     self._dispatch_entry,
                     replace=replace,
                     src_keyed=src_keyed,
                     dest_keyed=dest_keyed,
                     authority=authority,
+                    refused=dict(admitted.extra_refusals),
                 )
             )
             kept_indices.append(slot_count)
@@ -3485,6 +3525,14 @@ class AsyncVirtualFileSystem(Kernel):
         mount = self._match_mount(path, listing)
         assert mount is not None, "resolve on a closed filesystem"
         return ResolvedTerminal(mount=mount, rel=path.without_mount(mount.path))
+
+    def _mount_path_of(self, path: Path) -> Path:
+        """Return the path of the :term:`mount` that holds ``path``, the route a step reads a trash address by.
+
+        A kernel closed since the call's route holds no mount, and the root's path answers for it.
+        """
+        mount = self._match_mount(path)
+        return ROOT if mount is None else mount.path
 
     async def _probe_location(self, terminal: ResolvedTerminal, row: Location, authority: Authority) -> Location:
         """Return ``row`` with what :meth:`MountListing.located <vfs.listing.MountListing.located>` finds."""

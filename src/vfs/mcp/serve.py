@@ -46,7 +46,7 @@ import contextlib
 import json
 import logging
 from collections.abc import Awaitable, Callable, Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import MISSING, dataclass, fields, replace
 from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar, cast
 
 try:
@@ -227,6 +227,18 @@ async def serve(
     for anonymously writable postures before binding a socket or reading stdin.
     Never closes the host-owned *fs*.
 
+    Each keyword is a setting of one or both transports, the fields of the
+    two values: ``stdio`` takes *authority*, *tools*, *allow_open* and
+    *budgets*; HTTP takes *token_verifier*, *host*, *port*, *tools*,
+    *allow_open*, *allow_anonymous*, *actor_for_client* and *budgets*.
+    Beside a transport value no keyword is ignored. A keyword the value
+    leaves at its default completes the value, and the completed value is
+    validated as one built whole: ``serve(fs, transport=HttpTransport(...),
+    tools={"read"})`` serves ``read`` alone. A keyword the value already
+    states, which includes its required *authority* or *token_verifier*,
+    and a keyword its transport has no setting for raise ``ValueError``
+    naming the keyword. A keyword equal to its default states nothing.
+
     Over HTTP, one server exposes two fixed endpoints under *token_verifier*:
     ``/mcp`` serves ``cli`` alone and ``/mcp/verbs`` serves eligible verbs
     (``AGENT_OPS & fs.capabilities()``), marking tool discovery responses with
@@ -335,7 +347,18 @@ def _resolve_transport(
     budgets: WireBudgets,
 ) -> StdioTransport | HttpTransport:
     if isinstance(transport, (StdioTransport, HttpTransport)):
-        return transport
+        return _completed(
+            transport,
+            authority=authority,
+            token_verifier=token_verifier,
+            host=host,
+            port=port,
+            tools=tools,
+            allow_open=allow_open,
+            allow_anonymous=allow_anonymous,
+            actor_for_client=actor_for_client,
+            budgets=budgets,
+        )
     if transport == "stdio":
         if token_verifier is not None:
             msg = "token_verifier cannot be set for stdio transport"
@@ -368,6 +391,37 @@ def _resolve_transport(
         )
     msg = f"transport must be 'stdio', 'http', StdioTransport, or HttpTransport, got {transport!r}"
     raise ValueError(msg)
+
+
+def _keyword_defaults() -> dict[str, object]:
+    """What each keyword of :func:`serve` holds when unset: its field's default, or ``None`` for a required field."""
+    kinds = (StdioTransport, HttpTransport)
+    return {item.name: None if item.default is MISSING else item.default for kind in kinds for item in fields(kind)}
+
+
+def _states(setting: object, default: object) -> bool:
+    """Whether *setting* says something its *default* does not; another type never passes for the default."""
+    return type(setting) is not type(default) or setting != default
+
+
+def _completed(value: StdioTransport | HttpTransport, **keywords: object) -> StdioTransport | HttpTransport:
+    """Return *value* with each stated keyword it leaves at its default, validated again as one value.
+
+    Raises ``ValueError`` naming a stated keyword that *value* already
+    states, or that its transport has no setting for.
+    """
+    defaults = _keyword_defaults()
+    stated = {name: setting for name, setting in keywords.items() if _states(setting, defaults[name])}
+    own = {item.name for item in fields(value)}
+    kind = "stdio" if isinstance(value, StdioTransport) else "http"
+    for name in stated:
+        if name not in own:
+            msg = f"{name} cannot be set for {kind} transport"
+            raise ValueError(msg)
+        if _states(getattr(value, name), defaults[name]):
+            msg = f"{name} is already set by the {type(value).__name__} value: set it there or as a keyword, not both"
+            raise ValueError(msg)
+    return replace(value, **stated) if stated else value
 
 
 async def _check_open_postures(fs: AsyncVirtualFileSystem, *, allow_open: bool) -> None:

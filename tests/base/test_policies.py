@@ -14,6 +14,7 @@ from tests.support.statements import recorded
 from vfs import (
     AsyncVirtualFileSystem,
     Authority,
+    CopyStep,
     Decision,
     DeleteStep,
     Edge,
@@ -27,9 +28,11 @@ from vfs import (
     PermissionMap,
     Principal,
     ReadStep,
+    RestoreStep,
     Run,
     StatStep,
     Step,
+    VersionsStep,
     WriteStep,
     policy,
 )
@@ -335,6 +338,184 @@ async def test_a_change_the_caller_may_not_make_reaches_no_policy() -> None:
     assert all(not r.success for r in calls)
     assert all(all(e.kind is not ErrorKind.policy_denied for e in r.errors) for r in calls)
     assert policy_calls == 0
+
+
+async def _seed_cross_copy(policies: list[Any], storages: tuple[Any, Any] | None = None) -> AsyncVirtualFileSystem:
+    """A router with mounts ``/`` and ``/m2`` closed to everyone; BOB reads ``/`` whole and writes ``/m2`` whole."""
+    root, second = storages or (InMemoryStorage(), InMemoryStorage())
+    fs = AsyncVirtualFileSystem(storage=root, policies=policies)
+    await fs.add_mount(second, "/m2", authority=SYSTEM)
+    for mount in ("/", "/m2"):
+        assert (await fs.set_posture(mount, "none", authority=SYSTEM)).success
+    for name in ("a", "b"):
+        assert (await fs.write(path=f"/d/{name}.txt", content=name, parents=True, authority=SYSTEM)).success
+    assert (await fs.write(path="/m2/d/z.txt", content="z", parents=True, authority=SYSTEM)).success
+    assert (await fs.grant("/", "bob", "read", authority=SYSTEM)).success
+    assert (await fs.grant("/m2", "bob", "read_write", authority=SYSTEM)).success
+    return fs
+
+
+async def _cross_copy_parity(
+    call: Callable[[AsyncVirtualFileSystem], Any],
+) -> tuple[Outcome, Outcome, list[Step]]:
+    """Run *call* on a plain router and on one whose policy records each step and denies it."""
+    seen: list[Step] = []
+
+    @policy
+    async def deny_and_record(step: Mutation) -> Decision:
+        seen.append(step)
+        return Decision.deny("closed to everyone")
+
+    fs_plain = await _seed_cross_copy([])
+    fs_guarded = await _seed_cross_copy([deny_and_record])
+    try:
+        return await call(fs_plain), await call(fs_guarded), seen
+    finally:
+        await fs_plain.close()
+        await fs_guarded.close()
+
+
+_CROSS_COPIES: dict[str, Callable[[AsyncVirtualFileSystem, Authority], Any]] = {
+    "single": lambda fs, who: fs.copy("/d/a.txt", "/m2/d/new.txt", authority=who),
+    "replace": lambda fs, who: fs.copy("/d/a.txt", "/m2/d/z.txt", replace=True, authority=who),
+    "onto_taken": lambda fs, who: fs.copy("/d/a.txt", "/m2/d/z.txt", authority=who),
+    "batch_both_ways_with_one_in_mount": lambda fs, who: fs.copy(
+        copies=[("/d/a.txt", "/d/new.txt"), ("/d/b.txt", "/m2/d/new.txt"), ("/m2/d/z.txt", "/d/back.txt")],
+        authority=who,
+    ),
+}
+
+
+@pytest.mark.parametrize("form", list(_CROSS_COPIES))
+@pytest.mark.parametrize(
+    ("who", "kind"),
+    [(ANON, ErrorKind.unauthenticated), (ALICE, ErrorKind.not_found)],
+    ids=["anonymous", "named_with_no_right"],
+)
+async def test_a_cross_mount_copy_by_a_caller_with_no_right_reaches_no_policy(
+    form: str, who: Authority, kind: ErrorKind
+) -> None:
+    plain, guarded, seen = await _cross_copy_parity(lambda fs: _CROSS_COPIES[form](fs, who))
+    assert plain.success is False and {e.kind for e in plain.errors} == {kind}
+    assert _shape(guarded) == _shape(plain)
+    assert seen == []
+
+
+async def test_a_cross_mount_copy_the_destination_refuses_reaches_no_policy() -> None:
+    plain, guarded, seen = await _cross_copy_parity(lambda fs: fs.copy("/m2/d/z.txt", "/d/new.txt", authority=BOB))
+    assert plain.success is False and [e.path for e in plain.errors] == [Path("/d/new.txt")]
+    assert _shape(guarded) == _shape(plain)
+    assert seen == []
+
+
+async def test_a_cross_mount_copy_onto_a_path_no_file_takes_reaches_no_policy() -> None:
+    plain, guarded, seen = await _cross_copy_parity(lambda fs: fs.copy("/d/a.txt", "/m2/.agents", authority=BOB))
+    assert plain.success is False and [(e.kind, e.path) for e in plain.errors] == [
+        (ErrorKind.invalid, Path("/m2/.agents"))
+    ]
+    assert guarded.errors == plain.errors
+    assert seen == []
+
+
+_STALE = "0" * 20
+_REFUSED_WITH_A_STALE_SOURCE: dict[str, tuple[Callable[[AsyncVirtualFileSystem], Any], Path]] = {
+    "the_destination_refuses": (
+        lambda fs: fs.copy("/m2/d/z.txt", "/d/new.txt", if_vid=_STALE, authority=BOB),
+        Path("/m2/d/z.txt"),
+    ),
+    "the_destination_takes_no_file": (
+        lambda fs: fs.copy("/d/a.txt", "/m2/.agents", if_vid=_STALE, authority=BOB),
+        Path("/d/a.txt"),
+    ),
+    "a_batch_the_destination_refuses": (
+        lambda fs: fs.copy(
+            copies=[("/m2/d/z.txt", "/d/n1.txt"), ("/m2/d/z.txt", "/d/n2.txt")],
+            if_vids={"/m2/d/z.txt": _STALE},
+            authority=BOB,
+        ),
+        Path("/m2/d/z.txt"),
+    ),
+}
+
+
+@pytest.mark.parametrize("form", list(_REFUSED_WITH_A_STALE_SOURCE))
+async def test_a_refused_cross_mount_copy_of_a_stale_source_answers_the_conflict_and_reaches_no_policy(
+    form: str,
+) -> None:
+    call, source = _REFUSED_WITH_A_STALE_SOURCE[form]
+    plain, guarded, seen = await _cross_copy_parity(call)
+    assert [(e.kind, e.path) for e in plain.errors] == [(ErrorKind.conflict, source)]
+    assert _shape(guarded) == _shape(plain)
+    assert seen == []
+
+
+async def test_a_cross_mount_copy_of_a_stale_source_the_caller_may_make_is_shown_to_the_policy() -> None:
+    plain, guarded, seen = await _cross_copy_parity(
+        lambda fs: fs.copy("/d/a.txt", "/m2/d/new.txt", if_vid=_STALE, authority=BOB)
+    )
+    assert [(e.kind, e.path) for e in plain.errors] == [(ErrorKind.conflict, Path("/d/a.txt"))]
+    assert [e.kind for e in guarded.errors] == [ErrorKind.policy_denied]
+    assert [step.paths for step in seen] == [(Path("/d/a.txt"), Path("/m2/d/new.txt"))]
+
+
+async def test_a_cross_mount_copy_the_caller_may_make_is_shown_to_the_policy_once() -> None:
+    plain, guarded, seen = await _cross_copy_parity(lambda fs: fs.copy("/d/a.txt", "/m2/d/new.txt", authority=BOB))
+    assert plain.success is True
+    assert guarded.success is False and [e.kind for e in guarded.errors] == [ErrorKind.policy_denied]
+    assert [step.paths for step in seen] == [(Path("/d/a.txt"), Path("/m2/d/new.txt"))]
+
+
+async def test_a_refused_cross_mount_group_keeps_its_place_beside_one_that_lands() -> None:
+    @policy
+    async def allow_all(step: Mutation) -> Decision:
+        return Decision.allow()
+
+    def both_ways(fs: AsyncVirtualFileSystem) -> Any:
+        return fs.copy(copies=[("/m2/d/z.txt", "/d/back.txt"), ("/d/a.txt", "/m2/d/new.txt")], authority=BOB)
+
+    fs_plain = await _seed_cross_copy([])
+    fs_guarded = await _seed_cross_copy([allow_all])
+    try:
+        plain, guarded = await both_ways(fs_plain), await both_ways(fs_guarded)
+        assert [row.path for row in plain.rows] == [Path("/m2/d/new.txt")]
+        assert [e.kind for e in plain.errors if e.is_fatal] == [ErrorKind.permission_denied]
+        assert _shape(guarded) == _shape(plain)
+        assert [(e.kind, e.path, e.severity) for e in guarded.errors] == [
+            (e.kind, e.path, e.severity) for e in plain.errors
+        ]
+    finally:
+        await fs_plain.close()
+        await fs_guarded.close()
+
+
+@pytest.mark.slow
+async def test_a_cross_mount_copy_proof_issues_the_same_statements_at_ten_and_ten_thousand_pairs(
+    tmp_path: FsPath,
+) -> None:
+    @policy
+    async def allow_all(step: Mutation) -> Decision:
+        return Decision.allow()
+
+    async def statements(count: int, policies: list[Any]) -> int:
+        home = tmp_path / f"{count}-{len(policies)}"
+        (home / "root").mkdir(parents=True)
+        (home / "second").mkdir()
+        storages = DatabaseStorage(url=_url(home / "root")), DatabaseStorage(url=_url(home / "second"))
+        fs = await _seed_cross_copy(policies, storages)
+        try:
+            entries = [Entry(path=Path(f"/d/f{i}.txt"), content="x") for i in range(count)]
+            assert (await fs.write(entries, authority=SYSTEM)).success
+            logs = [recorded(storage) for storage in storages]
+            copies = [(f"/d/f{i}.txt", f"/m2/d/f{i}.txt") for i in range(count)]
+            copied = await fs.copy(copies=copies, authority=BOB)
+            assert copied.success is True and len(copied.rows) == count
+            return sum(len(log.verbs()) for log in logs)
+        finally:
+            await fs.close()
+
+    added_at_ten = await statements(10, [allow_all]) - await statements(10, [])
+    added_at_ten_thousand = await statements(10_000, [allow_all]) - await statements(10_000, [])
+    assert 0 < added_at_ten == added_at_ten_thousand
 
 
 @pytest.mark.parametrize(
@@ -1664,6 +1845,90 @@ async def test_retention_destroy_sweep_does_not_match_original_folder_policy() -
         await fs.close()
 
 
+@policy
+async def _contracts_closed_on_each_mount(step: Step) -> Decision:
+    if step.touches("/work/contracts") or step.touches("/work/deep/contracts"):
+        return Decision.deny("contracts closed")
+    return Decision.allow()
+
+
+async def _seed_deleted_contracts_on_mounts() -> AsyncVirtualFileSystem:
+    """A router with mounts at ``/work`` and ``/work/deep``, each holding a deleted ``contracts/old.md``."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), policies=[_contracts_closed_on_each_mount])
+    for mount in ("/work", "/work/deep"):
+        await fs.add_mount(InMemoryStorage(), mount, authority=SYSTEM)
+        assert (await fs.set_posture(mount, "read_write", authority=SYSTEM)).success
+        assert (await fs.mkdir(f"{mount}/open", authority=SYSTEM)).success
+        written = await fs.write(path=f"{mount}/contracts/old.md", content="SECRET", parents=True, authority=SYSTEM)
+        assert written.success
+        assert (await fs.delete(f"{mount}/contracts/old.md", authority=SYSTEM)).success
+    return fs
+
+
+_MOUNTS_WITH_TRASH = pytest.mark.parametrize("mount", ["/work", "/work/deep"])
+
+
+@_MOUNTS_WITH_TRASH
+@pytest.mark.parametrize("verb", ["read", "stat", "restore", "destroy"])
+async def test_trash_address_on_a_mount_shows_policy_the_original_path(mount: str, verb: str) -> None:
+    fs = await _seed_deleted_contracts_on_mounts()
+    try:
+        answer = await getattr(fs, verb)(f"{mount}/.vfs/trash/contracts/old.md", authority=ALICE)
+        assert answer.success is False and [e.kind for e in answer.errors] == [ErrorKind.policy_denied]
+        assert answer.rows == ()
+    finally:
+        await fs.close()
+
+
+@_MOUNTS_WITH_TRASH
+async def test_restore_to_from_a_mounts_trash_shows_policy_the_original_path(mount: str) -> None:
+    fs = await _seed_deleted_contracts_on_mounts()
+    try:
+        source = f"{mount}/.vfs/trash/contracts/old.md"
+        moved = await fs.restore(source, to=f"{mount}/open/out.md", authority=ALICE)
+        assert moved.success is False and [e.kind for e in moved.errors] == [ErrorKind.policy_denied]
+        assert (await fs.stat(f"{mount}/open/out.md", authority=SYSTEM)).success is False
+        assert (await fs.read(source, authority=SYSTEM)).success is True
+    finally:
+        await fs.close()
+
+
+@_MOUNTS_WITH_TRASH
+async def test_bare_trash_root_of_a_mount_does_not_match_original_folder_policy(mount: str) -> None:
+    fs = await _seed_deleted_contracts_on_mounts()
+    try:
+        listed = await fs.ls(f"{mount}/.vfs/trash", authority=ALICE)
+        assert listed.success is True
+    finally:
+        await fs.close()
+
+
+async def test_trash_text_in_a_live_path_no_mount_heads_is_not_a_trash_address() -> None:
+    @policy
+    async def guard_folder(step: Step) -> Decision:
+        if step.touches("/a/contracts"):
+            return Decision.deny("contracts guarded")
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), policies=[guard_folder])
+    try:
+        assert (await fs.set_posture("/", "read_write", authority=SYSTEM)).success
+        live = "/a/.vfs/trash/contracts/x.md"
+        assert (await fs.write(path=live, content="plain", parents=True, authority=SYSTEM)).success
+        got = await fs.read(live, authority=ALICE)
+        assert got.success is True and got.rows[0].content == "plain"
+    finally:
+        await fs.close()
+
+
+async def test_a_step_built_after_a_close_reads_trash_addresses_in_the_root_mount() -> None:
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    await fs.add_mount(InMemoryStorage(), "/work", authority=SYSTEM)
+    assert fs._mount_path_of(Path("/work/.vfs/trash/a.md")) == "/work"
+    await fs.close()
+    assert fs._mount_path_of(Path("/work/.vfs/trash/a.md")) == "/"
+
+
 async def test_restore_to_is_judged_and_refused_by_policy() -> None:
     @policy
     async def guard_dest(step: Step) -> Decision:
@@ -1675,5 +1940,282 @@ async def test_restore_to_is_judged_and_refused_by_policy() -> None:
     try:
         denied = await fs.restore("/.vfs/trash/contracts/old.md", to="/archive/old.md", parents=True, authority=ALICE)
         assert denied.success is False and [e.kind for e in denied.errors] == [ErrorKind.policy_denied]
+    finally:
+        await fs.close()
+
+
+# ---------------------------------------------------------------------------
+# The later forms of a verb reach a policy as the caller's own step
+# ---------------------------------------------------------------------------
+
+
+def _recording(seen: list[Step], decision: Decision) -> Any:
+    """A policy that records every step it is shown and answers each with *decision*."""
+
+    @policy
+    async def record(step: Step) -> Decision:
+        seen.append(step)
+        return decision
+
+    return record
+
+
+async def test_a_denied_restore_to_shows_the_callers_step_and_lands_nothing() -> None:
+    seen: list[Step] = []
+    fs = await _seed_deleted_contract([_recording(seen, Decision.deny("closed"))])
+    try:
+        denied = await fs.restore("/.vfs/trash/contracts/old.md", to="/archive/old.md", parents=True, authority=ALICE)
+        assert denied.success is False and [e.kind for e in denied.errors] == [ErrorKind.policy_denied]
+        assert list(denied.rows) == []
+        assert [(type(step), step.authority) for step in seen] == [(RestoreStep, ALICE)]
+        assert [(step.to, step.parents) for step in seen if isinstance(step, RestoreStep)] == [
+            (Path("/archive/old.md"), True)
+        ]
+        assert set(seen[0].paths) == {
+            Path("/.vfs/trash/contracts/old.md"),
+            Path("/contracts/old.md"),
+            Path("/archive/old.md"),
+        }
+        assert (await fs.stat("/archive/old.md", authority=SYSTEM)).success is False
+        assert (await fs.stat("/archive", authority=SYSTEM)).success is False
+        assert (await fs.stat("/.vfs/trash/contracts/old.md", authority=SYSTEM)).success is True
+    finally:
+        await fs.close()
+
+
+async def test_an_allowed_restore_to_lands_as_it_does_with_no_policy() -> None:
+    seen: list[Step] = []
+    fs_plain = await _seed_deleted_contract([])
+    fs_guarded = await _seed_deleted_contract([_recording(seen, Decision.allow())])
+    try:
+        plain, guarded = [
+            await fs.restore("/.vfs/trash/contracts/old.md", to="/archive/old.md", parents=True, authority=ALICE)
+            for fs in (fs_plain, fs_guarded)
+        ]
+        assert plain.success is True and [row.path for row in plain.rows] == [Path("/archive/old.md")]
+        assert _shape(guarded) == _shape(plain)
+        assert [type(step) for step in seen] == [RestoreStep]
+        assert [row.content for row in (await fs_guarded.read("/archive/old.md", authority=SYSTEM)).rows] == [
+            "old terms"
+        ]
+    finally:
+        await fs_plain.close()
+        await fs_guarded.close()
+
+
+async def _seed_occupied_destination(policies: list[Any]) -> AsyncVirtualFileSystem:
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), policies=policies)
+    assert (await fs.write(path="/d/a.txt", content="a", parents=True, authority=SYSTEM)).success
+    assert (await fs.write(path="/d/z.txt", content="z", authority=SYSTEM)).success
+    return fs
+
+
+_REPLACING: dict[str, tuple[type[MoveStep | CopyStep], Callable[[AsyncVirtualFileSystem], Any]]] = {
+    "move_single": (MoveStep, lambda fs: fs.move("/d/a.txt", "/d/z.txt", replace=True, authority=ALICE)),
+    "move_batch": (MoveStep, lambda fs: fs.move(moves=[("/d/a.txt", "/d/z.txt")], replace=True, authority=ALICE)),
+    "copy_single": (CopyStep, lambda fs: fs.copy("/d/a.txt", "/d/z.txt", replace=True, authority=ALICE)),
+    "copy_batch": (CopyStep, lambda fs: fs.copy(copies=[("/d/a.txt", "/d/z.txt")], replace=True, authority=ALICE)),
+}
+
+
+@pytest.mark.parametrize("form", list(_REPLACING))
+async def test_a_denied_replace_shows_the_callers_step_and_leaves_both_files(form: str) -> None:
+    step_type, call = _REPLACING[form]
+    seen: list[Step] = []
+    fs = await _seed_occupied_destination([_recording(seen, Decision.deny("closed"))])
+    try:
+        denied = await call(fs)
+        assert denied.success is False and [e.kind for e in denied.errors] == [ErrorKind.policy_denied]
+        assert [(type(step), step.authority, step.paths) for step in seen] == [
+            (step_type, ALICE, (Path("/d/a.txt"), Path("/d/z.txt")))
+        ]
+        assert [step.replace for step in seen if isinstance(step, MoveStep | CopyStep)] == [True]
+        kept = await fs.read(paths=["/d/a.txt", "/d/z.txt"], authority=SYSTEM)
+        assert [row.content for row in kept.rows] == ["a", "z"]
+    finally:
+        await fs.close()
+
+
+@pytest.mark.parametrize("form", list(_REPLACING))
+async def test_an_allowed_replace_lands_as_it_does_with_no_policy(form: str) -> None:
+    step_type, call = _REPLACING[form]
+    seen: list[Step] = []
+    fs_plain = await _seed_occupied_destination([])
+    fs_guarded = await _seed_occupied_destination([_recording(seen, Decision.allow())])
+    try:
+        plain, guarded = await call(fs_plain), await call(fs_guarded)
+        assert plain.success is True
+        assert _shape(guarded) == _shape(plain)
+        assert [type(step) for step in seen] == [step_type]
+        assert [row.content for row in (await fs_guarded.read("/d/z.txt", authority=SYSTEM)).rows] == ["a"]
+    finally:
+        await fs_plain.close()
+        await fs_guarded.close()
+
+
+async def _seed_history(home: FsPath, policies: list[Any]) -> AsyncVirtualFileSystem:
+    """A router on one SQLite storage holding ``/d/a.txt`` at three versions and ``/d/b.txt`` at one."""
+    home.mkdir()
+    fs = AsyncVirtualFileSystem(storage=DatabaseStorage(url=_url(home)), policies=policies)
+    for body in ("one", "two", "three"):
+        assert (await fs.write(path="/d/a.txt", content=body, parents=True, authority=SYSTEM)).success
+    assert (await fs.write(path="/d/b.txt", content="b", authority=SYSTEM)).success
+    return fs
+
+
+async def test_a_denied_read_of_a_version_shows_the_callers_step_and_serves_no_body(tmp_path: FsPath) -> None:
+    seen: list[Step] = []
+    fs = await _seed_history(tmp_path / "guarded", [_recording(seen, Decision.deny("closed"))])
+    try:
+        denied = await fs.read("/d/a.txt", version=1, authority=ALICE)
+        assert denied.success is False and [e.kind for e in denied.errors] == [ErrorKind.policy_denied]
+        assert list(denied.rows) == []
+        assert [(type(step), step.authority, step.paths) for step in seen] == [(ReadStep, ALICE, (Path("/d/a.txt"),))]
+        assert [step.version for step in seen if isinstance(step, ReadStep)] == [1]
+    finally:
+        await fs.close()
+
+
+async def test_an_allowed_read_of_a_version_serves_that_version(tmp_path: FsPath) -> None:
+    seen: list[Step] = []
+    fs = await _seed_history(tmp_path / "guarded", [_recording(seen, Decision.allow())])
+    try:
+        served = await fs.read("/d/a.txt", version=1, authority=ALICE)
+        assert served.success is True and [row.content for row in served.rows] == ["one"]
+        assert [step.version for step in seen if isinstance(step, ReadStep)] == [1]
+    finally:
+        await fs.close()
+
+
+async def test_a_policy_can_close_old_versions_and_leave_the_newest_open(tmp_path: FsPath) -> None:
+    @policy
+    async def newest_only(step: ReadStep) -> Decision:
+        if step.version is not None:
+            return Decision.deny("old versions are closed")
+        return Decision.allow()
+
+    fs = await _seed_history(tmp_path / "guarded", [newest_only])
+    try:
+        newest = await fs.read("/d/a.txt", authority=ALICE)
+        old = await fs.read("/d/a.txt", version=2, authority=ALICE)
+        assert [row.content for row in newest.rows] == ["three"]
+        assert list(old.rows) == [] and [e.kind for e in old.errors] == [ErrorKind.policy_denied]
+    finally:
+        await fs.close()
+
+
+_VERSION_LISTINGS: dict[str, tuple[Callable[[AsyncVirtualFileSystem], Any], tuple[Any, ...]]] = {
+    "single": (
+        lambda fs: fs.versions("/d/a.txt", limit=2, authority=ALICE),
+        (Path("/d/a.txt"), None, 2, (Path("/d/a.txt"),)),
+    ),
+    "batch": (
+        lambda fs: fs.versions(paths=["/d/a.txt", "/d/b.txt"], authority=ALICE),
+        (None, (Path("/d/a.txt"), Path("/d/b.txt")), None, (Path("/d/a.txt"), Path("/d/b.txt"))),
+    ),
+}
+
+
+@pytest.mark.parametrize("form", list(_VERSION_LISTINGS))
+async def test_a_denied_versions_shows_the_callers_step_and_lists_nothing(form: str, tmp_path: FsPath) -> None:
+    call, shown = _VERSION_LISTINGS[form]
+    seen: list[Step] = []
+    fs = await _seed_history(tmp_path / "guarded", [_recording(seen, Decision.deny("closed"))])
+    try:
+        denied = await call(fs)
+        assert denied.success is False and [e.kind for e in denied.errors] == [ErrorKind.policy_denied]
+        assert list(denied.rows) == [] and denied.next_versions == {}
+        assert [(type(step), step.authority) for step in seen] == [(VersionsStep, ALICE)]
+        assert [
+            (step.path, step.targets, step.limit, step.paths) for step in seen if isinstance(step, VersionsStep)
+        ] == [shown]
+    finally:
+        await fs.close()
+
+
+@pytest.mark.parametrize("form", list(_VERSION_LISTINGS))
+async def test_an_allowed_versions_lists_as_it_does_with_no_policy(form: str, tmp_path: FsPath) -> None:
+    call, _ = _VERSION_LISTINGS[form]
+    seen: list[Step] = []
+    fs_plain = await _seed_history(tmp_path / "plain", [])
+    fs_guarded = await _seed_history(tmp_path / "guarded", [_recording(seen, Decision.allow())])
+    try:
+        plain, guarded = await call(fs_plain), await call(fs_guarded)
+        assert plain.success is True and plain.rows
+        assert [(row.path, row.version) for row in guarded.rows] == [(row.path, row.version) for row in plain.rows]
+        assert set(guarded.next_versions) == set(plain.next_versions)
+        assert [(type(step), step.authority) for step in seen] == [(VersionsStep, ALICE)]
+    finally:
+        await fs_plain.close()
+        await fs_guarded.close()
+
+
+async def test_a_versions_page_resumed_by_its_key_shows_the_policy_the_key(tmp_path: FsPath) -> None:
+    seen: list[Step] = []
+    fs = await _seed_history(tmp_path / "guarded", [_recording(seen, Decision.allow())])
+    try:
+        first = await fs.versions("/d/a.txt", limit=2, authority=ALICE)
+        key = first.next_versions[Path("/d/a.txt")]
+        rest = await fs.versions("/d/a.txt", after=key, authority=ALICE)
+        assert [row.version for row in first.rows] == [3, 2] and [row.version for row in rest.rows] == [1]
+        assert [step.after for step in seen if isinstance(step, VersionsStep)] == [None, key]
+    finally:
+        await fs.close()
+
+
+async def test_a_policy_typed_for_versions_is_asked_by_a_listing_and_by_no_read(tmp_path: FsPath) -> None:
+    asked: list[Authority] = []
+
+    @policy
+    async def history_closed(step: VersionsStep) -> Decision:
+        asked.append(step.authority)
+        return Decision.deny("history is closed")
+
+    fs = await _seed_history(tmp_path / "guarded", [history_closed])
+    try:
+        read = await fs.read("/d/a.txt", authority=ALICE)
+        by_caller = await fs.versions("/d/a.txt", authority=ALICE)
+        by_system = await fs.versions("/d/a.txt", authority=SYSTEM)
+        assert read.success is True
+        assert [e.kind for e in by_caller.errors] == [ErrorKind.policy_denied]
+        assert [row.version for row in by_system.rows] == [3, 2, 1]
+        assert asked == [ALICE]
+    finally:
+        await fs.close()
+
+
+def _in_mount_refused_beside_cross_mount(fs: AsyncVirtualFileSystem) -> Any:
+    return fs.copy(copies=[("/d/a.txt", "/d/new.txt"), ("/d/b.txt", "/m2/d/new.txt")], authority=BOB)
+
+
+async def test_a_cross_mount_copy_lands_when_the_in_mount_part_of_its_batch_is_refused() -> None:
+    seen: list[Step] = []
+    fs_plain = await _seed_cross_copy([])
+    fs_guarded = await _seed_cross_copy([_recording(seen, Decision.allow())])
+    try:
+        plain = await _in_mount_refused_beside_cross_mount(fs_plain)
+        guarded = await _in_mount_refused_beside_cross_mount(fs_guarded)
+        assert [row.path for row in plain.rows] == [Path("/m2/d/new.txt")]
+        assert [e.path for e in plain.errors if e.is_fatal] == [Path("/d/new.txt")]
+        assert _shape(guarded) == _shape(plain)
+        assert [(type(step), step.authority) for step in seen] == [(CopyStep, BOB)]
+        assert {Path("/d/b.txt"), Path("/m2/d/new.txt")} <= set(seen[0].paths)
+        assert [row.content for row in (await fs_guarded.read("/m2/d/new.txt", authority=SYSTEM)).rows] == ["b"]
+    finally:
+        await fs_plain.close()
+        await fs_guarded.close()
+
+
+async def test_a_denied_cross_mount_copy_lands_nothing_and_keeps_the_in_mount_refusal() -> None:
+    seen: list[Step] = []
+    fs = await _seed_cross_copy([_recording(seen, Decision.deny("closed"))])
+    try:
+        denied = await _in_mount_refused_beside_cross_mount(fs)
+        assert denied.success is False and list(denied.rows) == []
+        assert sorted(e.kind for e in denied.errors if e.is_fatal) == sorted(
+            [ErrorKind.policy_denied, ErrorKind.permission_denied]
+        )
+        assert [type(step) for step in seen] == [CopyStep]
+        assert (await fs.stat("/m2/d/new.txt", authority=SYSTEM)).success is False
     finally:
         await fs.close()
