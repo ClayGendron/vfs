@@ -2600,7 +2600,7 @@ class AsyncVirtualFileSystem(Kernel):
             kept = remaining
 
         extras = extra or {}
-        extra_refusals = await self._refused_extras(op, answer, tuple(extras.values()), who)
+        extra_refusals = await self._refused_extras(tuple(extras.values()), who)
         prior = sorted([*settled, *proof_refusals], key=lambda item: item[0])
         answered = [*(r for _, r in prior), *(r for _, r in extra_refusals)]
         if (plan or extras) and not kept and len(extra_refusals) == len(extras):
@@ -2621,21 +2621,21 @@ class AsyncVirtualFileSystem(Kernel):
 
     @staticmethod
     async def _refused_extras(
-        op: Op,
-        answer: type[A],
-        extra: Sequence[Callable[[Authority], Coroutine[Any, Any, A | None]]],
-        who: Authority,
+        extra: Sequence[Callable[[Authority], Coroutine[Any, Any, A | None]]], who: Authority
     ) -> list[tuple[int, A]]:
-        """Run each extra part's proof of rights for ``who``, and return the refusals by the part's position."""
-        # Sentinel Outcome lets gather_settled keep every part's place when its proof passes (None).
-        passed = Outcome(ops=(op,))
+        """Run each extra part's proof of rights for ``who``, and return the refusals by the part's position.
 
-        async def _prove(proof: Callable[[Authority], Coroutine[Any, Any, A | None]]) -> Outcome:
+        The proofs run one after another, as the copy runs its groups. Two proofs at once that reach one
+        storage before it has resolved the caller's rights would each read them from the rows, and the
+        statements a policy adds would then differ from run to run. In turn, the first proof to reach a
+        storage resolves the rights and every later one judges with them.
+        """
+        refusals: list[tuple[int, A]] = []
+        for position, proof in enumerate(extra):
             refusal = await proof(who)
-            return passed if refusal is None else refusal
-
-        proofs = await gather_settled(_prove(proof) for proof in extra)
-        return [(position, as_answer(proof, answer)) for position, proof in enumerate(proofs) if proof is not passed]
+            if refusal is not None:
+                refusals.append((position, refusal))
+        return refusals
 
     async def _route_single(
         self,
