@@ -252,7 +252,8 @@ async def serve(
     Over HTTP, one server exposes two fixed endpoints under *token_verifier*:
     ``/mcp`` serves ``cli`` alone and ``/mcp/verbs`` serves eligible verbs
     (``AGENT_OPS & fs.capabilities()``), marking tool discovery responses with
-    private zero-TTL cache hints. Layer 1 HTTP middleware returns HTTP 401 with
+    private zero-TTL cache hints. The transport's bearer check, which runs
+    before any JSON-RPC is read, returns HTTP 401 with
     ``WWW-Authenticate: Bearer`` on missing, malformed, duplicate, or rejected
     credentials unless ``allow_anonymous=True`` (which admits only an absent
     ``Authorization`` header as :meth:`~vfs.authority.Authority.anonymous`).
@@ -266,7 +267,7 @@ async def serve(
     the attested intersection of those room members (``everyone`` posture
     semantics). Omitting the key uses the caller's own authority;
     explicit ``null``, malformed lists, or requests from ineligible, anonymous,
-    or ``stdio`` callers fail at Layer 2 with JSON-RPC ``-32602``
+    or ``stdio`` callers fail the tool call's own check with JSON-RPC ``-32602``
     (``vfs.invalid``, ``vfs.permission_denied``, or ``vfs.unauthenticated``).
     Writes and jobs record ``provenance="attested"`` with the service actor
     and member subjects in ``vfs_versions`` and ``vfs_jobs``. Upgrade all
