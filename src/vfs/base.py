@@ -3800,14 +3800,9 @@ def _narrow_batch_call(
     ]
     raw_vids = call.get("if_vids")
     if isinstance(raw_vids, Mapping) and sites is not None:
-        kept_vids: dict[str, object] = {}
-        for key, vid in raw_vids.items():
-            assert isinstance(key, str)
-            resolved = resolve_path(key, mutation=True, verb=verb)
-            assert resolved.path is not None
-            if sites[resolved.path].mount in admitted_mounts:
-                kept_vids[key] = vid
-        narrowed["if_vids"] = kept_vids or None
+        narrowed["if_vids"] = _kept_vids(
+            raw_vids, lambda path: sites[path].mount in admitted_mounts, mutation=True, verb=verb
+        )
     return narrowed
 
 
@@ -3844,13 +3839,25 @@ def _narrow_pairs_call(
     for param, named, mutation in (("if_vids", kept_srcs, verb == "move"), ("if_dest_vids", kept_dests, True)):
         raw_vids = call.get(param)
         if isinstance(raw_vids, Mapping):
-            kept_vids: dict[str, object] = {}
-            for key, vid in raw_vids.items():
-                assert isinstance(key, str)
-                if resolve_path(key, mutation=mutation, verb=verb).path in named:
-                    kept_vids[key] = vid
-            narrowed[param] = kept_vids or None
+            narrowed[param] = _kept_vids(raw_vids, named.__contains__, mutation=mutation, verb=verb)
     return narrowed
+
+
+def _kept_vids(
+    raw_vids: Mapping[Any, object], keeps: Callable[[Path], bool], *, mutation: bool, verb: Op | None
+) -> dict[str, object] | None:
+    """The required vids of *raw_vids* whose path *keeps* accepts, under the caller's own keys; ``None`` for none.
+
+    The one filter of a narrowed call's ``if_vids`` and ``if_dest_vids``: each key is resolved as the
+    verb's gate resolved it, and a vid stays only with a path the parts left to run still name.
+    """
+    kept: dict[str, object] = {}
+    for key, vid in raw_vids.items():
+        assert isinstance(key, str)
+        path = resolve_path(key, mutation=mutation, verb=verb).path
+        if path is not None and keeps(path):
+            kept[key] = vid
+    return kept or None
 
 
 def _combine_answers(op: Op, answer: type[A], items: Sequence[A]) -> A:
