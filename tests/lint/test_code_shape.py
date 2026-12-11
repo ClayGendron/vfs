@@ -71,6 +71,7 @@ LAYERS: Ladder = (
     ("vfs.pattern_matching",),
     ("vfs.offload",),
     ("vfs.storage", "vfs.embedding", "vfs.rendering"),
+    ("vfs.steps",),
     (
         "vfs.storage.backends",
         "vfs.params",

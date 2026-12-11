@@ -1,13 +1,10 @@
 """Per-op parameter table — the router's ingress contract, declared once.
 
-One :class:`ParamSpec` row per public-verb parameter and one
-:class:`ShapeRule` set per op. Three consumers read the table: the router's
-ingress gate (``AsyncVirtualFileSystem._gate_params``), the signature drift test,
-and the wire dialect's schema projection. The module is a leaf — stdlib plus
-the ``vfs.ops``, ``vfs.authority``, ``vfs.paths``, ``vfs.storage.grants``,
-``vfs.storage.request_keys`` and ``vfs.storage.slicing`` value modules, and the one
-refusal text ``vfs.results.paging`` shares with the storage — so schema consumers
-never import the router.
+:data:`PARAMS` is built at import time from the typed step classes in
+:mod:`vfs.steps`, with one :class:`ParamSpec` row per public-verb parameter
+and one :class:`ShapeRule` set per op here. Three consumers read the table:
+the router's ingress gate (``AsyncVirtualFileSystem._gate_params``), the
+signature drift test, and the wire dialect's schema projection.
 
     param_violation("tree", {"max_depth": "2"})
     # → "tree max_depth must be an integer >= 1 and <= 2147483647, got '2'"
@@ -16,14 +13,35 @@ never import the router.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Final, Literal, NamedTuple, cast, get_args
+from typing import TYPE_CHECKING, Final, NamedTuple, cast
 
 from vfs.authority import Authority
 from vfs.models.entry import APPEND_STATES_NO_BIT
-from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, TRAVERSE_METHODS, CaseMode, GrepOutputMode
-from vfs.paths import ObjectKind, validate_segment
+from vfs.paths import validate_segment
 from vfs.results.paging import PAGE_BESIDE_MAX_COUNT
-from vfs.storage.grants import GRANTABLE_LEVELS, Posture
+from vfs.steps import (
+    CASE_MODES as CASE_MODES,
+)
+from vfs.steps import (
+    GRANTABLE as GRANTABLE,
+)
+from vfs.steps import (
+    INT_CEILING,
+    ParamSpec,
+    build_params,
+)
+from vfs.steps import (
+    OBJECT_KINDS as OBJECT_KINDS,
+)
+from vfs.steps import (
+    OUTPUT_MODES as OUTPUT_MODES,
+)
+from vfs.steps import (
+    POSTURES as POSTURES,
+)
+from vfs.steps import (
+    ParamKind as ParamKind,
+)
 from vfs.storage.request_keys import request_key_violation
 from vfs.storage.slicing import one_body_violation, range_violation
 from vfs.vid import ABSENT, is_vid
@@ -34,67 +52,16 @@ if TYPE_CHECKING:
     from vfs.ops import Op
 
 # ---------------------------------------------------------------------------
-# Module constants and shared types
+# Module constants and rule types
 # ---------------------------------------------------------------------------
 
-ParamKind = Literal[
-    "path",  # gated downstream by resolve_path — presence checked here only
-    "str",
-    "bytes",
-    "int",
-    "bool",
-    "dict",
-    "vid",  # a vid, the 20 characters a result carries, or the mark ABSENT
-    "vids",  # mapping of a path to the vid required there, or to the mark ABSENT
-    "str_seq",  # tuple or list of str; str/bytes/iterables rejected
-    "str_set",  # frozenset/set/tuple/list of str
-    "str_map",  # mapping of str to str
-    "path_seq",  # tuple or list of str naming a batch's entries; an empty one is an empty batch
-    "entries",  # model kinds: declared for drift/schema, validated
-    "edits",  # downstream where their classes live
-    "pairs",
-    "edges",
-    "authority",  # the verified Authority value; never on the wire
-    "range",  # a pair of integers (offset, length), each inside the int domain
-    "request_key",  # 1 to 255 characters from ! to ~, never shown in a refusal
-]
-
 _MODEL_KINDS: Final[frozenset[str]] = frozenset({"entries", "edits", "pairs", "edges"})
-
-CASE_MODES: Final[frozenset[str]] = frozenset(get_args(CaseMode))
-OUTPUT_MODES: Final[frozenset[str]] = frozenset(get_args(GrepOutputMode))
-OBJECT_KINDS: Final[frozenset[str]] = frozenset(get_args(ObjectKind))
-GRANTABLE: Final[frozenset[str]] = frozenset(GRANTABLE_LEVELS)
-POSTURES: Final[frozenset[str]] = frozenset(get_args(Posture))
 
 # What a vid is, as a refusal describes it, and how much of a refused text a refusal shows.
 _VID_SHAPE: Final = "the 20 characters a result carries"
 _SHOWN_CHARACTERS: Final = 32
 # The one character no word and no environment entry of a process may hold.
 _NUL: Final = "\x00"
-
-# The shared ceiling on every int channel: the tightest integer all of
-# vfs's seams carry alike — 32-bit FFI paths, SQL INT columns, JSON.
-INT_CEILING: Final = 2**31 - 1
-
-
-class ParamSpec(NamedTuple):
-    """One parameter's ingress contract — type kind, domain, and schema facts.
-
-    ``nullable`` mirrors the signature: ``None`` passes only where the
-    annotation says ``| None`` — a JSON ``null`` against anything else
-    classifies through the kind's own type message.
-    """
-
-    name: str
-    kind: ParamKind
-    required: bool = False
-    nullable: bool = True
-    minimum: int | None = None
-    maximum: int | None = None
-    choices: frozenset[str] | None = None
-    default: object = None
-    doc: str = ""
 
 
 class ShapeRule(NamedTuple):
@@ -179,338 +146,7 @@ class Environment(NamedTuple):
 ValueRule = OnlyWith | NotWith | NotBoth | Disjoint | Segments | OneBody | Words | Environment
 
 
-_AUTHORITY: Final = ParamSpec("authority", "authority", doc="the verified authority behind the call; never on the wire")
-_REQUEST_KEY: Final = ParamSpec(
-    "request_key",
-    "request_key",
-    doc="a name for this call, so that the same call sent again after it committed gets its first answer back",
-)
-_EDGES: Final = ParamSpec("edges", "edges", doc="batch form: validated Edge models")
-_EDGE_SOURCE: Final = ParamSpec("source", "path", doc="sugar form: edge tail endpoint")
-_EDGE_TARGET: Final = ParamSpec("target", "path", doc="sugar form: edge head endpoint")
-_EDGE_TYPE: Final = ParamSpec("edge_type", "str", doc="sugar form: edge label, one path segment")
-_COLUMNS: Final = ParamSpec("columns", "str_set", doc="row fields to fetch and render")
-_PATHS: Final = ParamSpec("paths", "path_seq", doc="batch form: the entries addressed, each by its path")
-_SCOPE_PATHS: Final = ParamSpec(
-    "paths", "str_seq", doc="the roots to look beneath; None reaches every mount, and an empty sequence finds nothing"
-)
-_AFTER: Final = ParamSpec("after", "path", doc="resume after this row's path: the previous page's next_after")
-_LIMIT: Final = ParamSpec(
-    "limit", "int", minimum=1, maximum=INT_CEILING, doc="most rows on one page; None lists every row"
-)
-_PRINCIPAL: Final = ParamSpec("principal", "str", required=True, doc="a user's sub or a group:<name> id")
-_GROUP: Final = ParamSpec("group", "str", required=True, doc="the group id, group:<name>")
-_MEMBER: Final = ParamSpec("member", "str", required=True, doc="a user's sub or a nested group:<name> id")
-_MOUNT_PATH: Final = ParamSpec(
-    "path", "path", nullable=False, default="/", doc="any path on the mount whose memberships change"
-)
-
-PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = {
-    "read": (
-        ParamSpec("path", "path", doc="the entry to read"),
-        _PATHS,
-        _COLUMNS,
-        ParamSpec("range", "range", minimum=0, maximum=INT_CEILING, doc="(offset, length) in bytes of each body"),
-        _AUTHORITY,
-    ),
-    "stat": (
-        ParamSpec("path", "path", doc="the entry to stat"),
-        _PATHS,
-        _COLUMNS,
-        _AUTHORITY,
-    ),
-    "ls": (
-        ParamSpec("path", "path", doc="the directory to list"),
-        _PATHS,
-        _AFTER,
-        _LIMIT,
-        _COLUMNS,
-        _AUTHORITY,
-    ),
-    "tree": (
-        ParamSpec("path", "path", required=True, doc="the region root"),
-        ParamSpec("max_depth", "int", minimum=1, maximum=INT_CEILING, doc="depth budget; None is unbounded"),
-        _AFTER,
-        _LIMIT,
-        _COLUMNS,
-        _AUTHORITY,
-    ),
-    "write": (
-        ParamSpec("entries", "entries", doc="batch form: entries route by their own paths"),
-        ParamSpec("path", "path", doc="single form: the file to write"),
-        ParamSpec("content", "str", doc="single form: the file's text body"),
-        ParamSpec("data", "bytes", doc="single form: the file's bytes body; its text is a rendering"),
-        ParamSpec("if_vid", "vid", doc="single form: the vid of the file the write replaces, or ABSENT"),
-        ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named file's path, or ABSENT"),
-        ParamSpec("if_absent", "bool", nullable=False, default=False, doc="create only: refuse a path that is held"),
-        ParamSpec("append", "bool", nullable=False, default=False, doc="single form: add the body to the file's end"),
-        ParamSpec("parents", "bool", nullable=False, default=False, doc="mint missing ancestors, mkdir -p style"),
-        ParamSpec("executable", "bool", doc="single form: set or clear the file's executable bit; None keeps it"),
-        _REQUEST_KEY,
-        _AUTHORITY,
-    ),
-    "chmod": (
-        ParamSpec("path", "path", doc="the file whose executable bit is set or cleared"),
-        _PATHS,
-        ParamSpec(
-            "executable",
-            "bool",
-            required=True,
-            nullable=False,
-            doc="True sets the file's executable bit, False clears it",
-        ),
-        _AUTHORITY,
-    ),
-    "edit": (
-        ParamSpec("path", "path", doc="the file to edit"),
-        ParamSpec("old", "str", doc="sugar form: text to find"),
-        ParamSpec("new", "str", doc="sugar form: replacement text"),
-        ParamSpec("edits", "edits", doc="native form: sequential, atomic EditOperation list"),
-        _PATHS,
-        ParamSpec("replace_all", "bool", nullable=False, default=False, doc="replace every match of old"),
-        ParamSpec("if_vid", "vid", doc="single form: the vid of the file the edit changes, or ABSENT"),
-        ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named row's path, or ABSENT"),
-        _REQUEST_KEY,
-        _AUTHORITY,
-    ),
-    "delete": (
-        ParamSpec("path", "path", doc="the entry to delete"),
-        _PATHS,
-        ParamSpec("cascade", "bool", nullable=False, default=True, doc="delete the subtree beneath a directory"),
-        ParamSpec("if_vid", "vid", doc="single form: the vid of the entry the delete changes, or ABSENT"),
-        ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named row's path, or ABSENT"),
-        _REQUEST_KEY,
-        _AUTHORITY,
-    ),
-    "restore": (
-        ParamSpec("path", "path", doc="the original path — or the exact trash-side path — of the row to restore"),
-        _PATHS,
-        ParamSpec("if_vid", "vid", doc="single form: the vid of the tombstone the restore changes, or ABSENT"),
-        ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named row's path, or ABSENT"),
-        _REQUEST_KEY,
-        _AUTHORITY,
-    ),
-    "destroy": (
-        ParamSpec(
-            "path",
-            "path",
-            nullable=False,
-            default="/.vfs/trash",
-            doc="the trash view's head runs retention; a trash path beneath it destroys the newest deleted root there",
-        ),
-        _AUTHORITY,
-    ),
-    "mkdir": (
-        ParamSpec("path", "path", required=True, doc="the directory to create"),
-        ParamSpec("parents", "bool", nullable=False, default=False, doc="mint missing ancestors"),
-        ParamSpec("exist_ok", "bool", nullable=False, default=False, doc="forgive an existing directory"),
-        _REQUEST_KEY,
-        _AUTHORITY,
-    ),
-    "mkedge": (
-        _EDGES,
-        _EDGE_SOURCE,
-        _EDGE_TARGET,
-        _EDGE_TYPE,
-        ParamSpec(
-            "provenance",
-            "str",
-            nullable=False,
-            default="system",
-            choices=frozenset({"user", "agent", "system"}),
-            doc="author class stamped on every edge in the call; 'extracted' is reserved to rebuild",
-        ),
-        _REQUEST_KEY,
-        _AUTHORITY,
-    ),
-    "rmedge": (
-        _EDGES,
-        _EDGE_SOURCE,
-        _EDGE_TARGET,
-        _EDGE_TYPE,
-        _REQUEST_KEY,
-        _AUTHORITY,
-    ),
-    "move": (
-        ParamSpec("src", "path", doc="single form: source path"),
-        ParamSpec("dest", "path", doc="single form: destination path"),
-        ParamSpec("moves", "pairs", doc="batch form: (src, dest) pairs"),
-        ParamSpec("if_vid", "vid", doc="single form: the vid of the source the move changes, or ABSENT"),
-        ParamSpec("if_vids", "vids", doc="batch form: the vid required at each named source's path, or ABSENT"),
-        _REQUEST_KEY,
-        _AUTHORITY,
-    ),
-    "copy": (
-        ParamSpec("src", "path", doc="single form: source path"),
-        ParamSpec("dest", "path", doc="single form: destination path"),
-        ParamSpec("copies", "pairs", doc="batch form: (src, dest) pairs"),
-        _REQUEST_KEY,
-        _AUTHORITY,
-    ),
-    "glob": (
-        ParamSpec(
-            "pattern", "str", required=True, doc="glob: * within a segment, ** across; a / anchors at each scope root"
-        ),
-        _SCOPE_PATHS,
-        ParamSpec("ext", "str_seq", nullable=False, default=(), doc="keep only these extensions"),
-        ParamSpec("ext_not", "str_seq", nullable=False, default=(), doc="drop these extensions"),
-        ParamSpec("globs_not", "str_seq", nullable=False, default=(), doc="drop paths matching these globs"),
-        ParamSpec("case_mode", "str", nullable=False, choices=CASE_MODES, default="sensitive", doc="case sensitivity"),
-        ParamSpec("kind", "str", choices=OBJECT_KINDS, doc="keep only rows of this kind; None keeps both"),
-        ParamSpec("max_count", "int", minimum=1, maximum=INT_CEILING, doc="bound per entry and on the merged result"),
-        _AFTER,
-        _LIMIT,
-        _COLUMNS,
-        _AUTHORITY,
-    ),
-    "grep": (
-        ParamSpec("pattern", "str", required=True, doc="regex (or literal with fixed_strings)"),
-        _SCOPE_PATHS,
-        ParamSpec("ext", "str_seq", nullable=False, default=(), doc="keep only these extensions"),
-        ParamSpec("ext_not", "str_seq", nullable=False, default=(), doc="drop these extensions"),
-        ParamSpec("globs", "str_seq", nullable=False, default=(), doc="keep only paths matching these globs"),
-        ParamSpec("globs_not", "str_seq", nullable=False, default=(), doc="drop paths matching these globs"),
-        ParamSpec("case_mode", "str", nullable=False, choices=CASE_MODES, default="sensitive", doc="case sensitivity"),
-        ParamSpec("fixed_strings", "bool", nullable=False, default=False, doc="treat pattern as a literal"),
-        ParamSpec("word_regexp", "bool", nullable=False, default=False, doc="match whole words only"),
-        ParamSpec("invert_match", "bool", nullable=False, default=False, doc="report non-matching lines"),
-        ParamSpec(
-            "before_context",
-            "int",
-            nullable=False,
-            minimum=0,
-            maximum=INT_CEILING,
-            default=0,
-            doc="context lines before a match",
-        ),
-        ParamSpec(
-            "after_context",
-            "int",
-            nullable=False,
-            minimum=0,
-            maximum=INT_CEILING,
-            default=0,
-            doc="context lines after a match",
-        ),
-        ParamSpec("output_mode", "str", nullable=False, choices=OUTPUT_MODES, default="lines", doc="row shape"),
-        ParamSpec("max_count", "int", minimum=1, maximum=INT_CEILING, doc="matches per file, ripgrep's -m"),
-        ParamSpec("allow_scan", "bool", nullable=False, default=False, doc="opt into an unindexed scan tier"),
-        _COLUMNS,
-        _AUTHORITY,
-    ),
-    "search": (
-        ParamSpec("query", "str", required=True, doc="ranked-search text"),
-        ParamSpec(
-            "limit",
-            "int",
-            nullable=False,
-            minimum=1,
-            maximum=INT_CEILING,
-            default=10,
-            doc="bound per entry and on the merged result",
-        ),
-        _SCOPE_PATHS,
-        ParamSpec("ext", "str_seq", nullable=False, default=(), doc="keep only these extensions"),
-        ParamSpec("ext_not", "str_seq", nullable=False, default=(), doc="drop these extensions"),
-        ParamSpec("globs", "str_seq", nullable=False, default=(), doc="keep only paths matching these globs"),
-        ParamSpec("globs_not", "str_seq", nullable=False, default=(), doc="drop paths matching these globs"),
-        _COLUMNS,
-        _AUTHORITY,
-    ),
-    "traverse": (
-        ParamSpec(
-            "method",
-            "str",
-            required=True,
-            choices=TRAVERSE_METHODS,
-            doc="inbound, outbound or neighborhood from the seeds; meet joins them",
-        ),
-        ParamSpec("path", "path", doc="the seed node"),
-        _PATHS,
-        ParamSpec(
-            "depth",
-            "int",
-            minimum=1,
-            maximum=INT_CEILING,
-            default=TRAVERSE_DEPTH_DEFAULT,
-            doc="hops from the nearest seed; None walks until nothing new is reached",
-        ),
-        ParamSpec(
-            "edge_types",
-            "str_seq",
-            nullable=False,
-            default=(),
-            doc="follow only these edge types; empty follows every authored type; name fs to follow the tree",
-        ),
-        ParamSpec("edge_types_not", "str_seq", nullable=False, default=(), doc="never follow these edge types"),
-        ParamSpec(
-            "minimal",
-            "bool",
-            nullable=False,
-            default=False,
-            doc="meet only: prune to the nodes needed to keep the seeds connected",
-        ),
-        ParamSpec(
-            "limit",
-            "int",
-            minimum=1,
-            maximum=INT_CEILING,
-            default=TRAVERSE_LIMIT_DEFAULT,
-            doc="nodes to return, nearest first; None returns every node",
-        ),
-        _COLUMNS,
-        _AUTHORITY,
-    ),
-    "exec": (
-        ParamSpec("path", "path", required=True, doc="the thing to run, a full path that is never searched for"),
-        ParamSpec("args", "str_seq", nullable=False, default=(), doc="the words handed to it, without its own name"),
-        ParamSpec(
-            "arguments",
-            "dict",
-            doc="an object for a thing with a schema; the same call as the words --json and the object as JSON",
-        ),
-        ParamSpec("stdin", "bytes", doc="the input; None leaves it unconnected and b'' connects it empty"),
-        ParamSpec(
-            "cwd", "path", nullable=False, default="/", doc="the directory it runs in, a path of the whole file system"
-        ),
-        ParamSpec("env", "str_map", doc="its environment, names to values; None hands none"),
-        _AUTHORITY,
-    ),
-    "grant": (
-        ParamSpec("path", "path", required=True, doc="the prefix the grant covers, itself and below"),
-        _PRINCIPAL,
-        ParamSpec("level", "str", required=True, choices=GRANTABLE, doc="what the principal may do there"),
-        _REQUEST_KEY,
-        _AUTHORITY,
-    ),
-    "revoke": (
-        ParamSpec("path", "path", required=True, doc="the prefix whose grant is removed"),
-        _PRINCIPAL,
-        _REQUEST_KEY,
-        _AUTHORITY,
-    ),
-    "grants": (
-        ParamSpec("path", "path", required=True, doc="list the grants on this path and its ancestors"),
-        _AUTHORITY,
-    ),
-    "set_posture": (
-        ParamSpec("path", "path", required=True, doc="the prefix whose everyone row is set"),
-        ParamSpec("posture", "str", required=True, choices=POSTURES, doc="what everyone holds there and below"),
-        _AUTHORITY,
-    ),
-    "add_member": (
-        _GROUP,
-        _MEMBER,
-        _MOUNT_PATH,
-        _AUTHORITY,
-    ),
-    "remove_member": (
-        _GROUP,
-        _MEMBER,
-        _MOUNT_PATH,
-        _AUTHORITY,
-    ),
-}
+PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = build_params()
 
 _ONE_TARGET: Final = ShapeRule(
     (("path",), ("paths",)),
