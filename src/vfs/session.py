@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, TwoPathOperation
     from vfs.paths import ObjectKind
-    from vfs.results import Grants, Graph, Ranking, Rows, Run
+    from vfs.results import Grants, Graph, Ranking, Rows, Run, Versions
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
 
@@ -98,9 +98,13 @@ class AsyncSession:
         paths: Sequence[str] | None = None,
         *,
         columns: frozenset[str] | None = None,
+        verify: bool = True,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
+        version: int | None = None,
     ) -> Rows[EntryRow]:
-        return await self._fs.read(path, paths, columns=columns, authority=self._authority, range=range)
+        return await self._fs.read(
+            path, paths, columns=columns, authority=self._authority, verify=verify, range=range, version=version
+        )
 
     async def stat(
         self,
@@ -110,6 +114,16 @@ class AsyncSession:
         columns: frozenset[str] | None = None,
     ) -> Rows[EntryRow]:
         return await self._fs.stat(path, paths, columns=columns, authority=self._authority)
+
+    async def versions(
+        self,
+        path: str | None = None,
+        paths: Sequence[str] | None = None,
+        *,
+        after: str | None = None,
+        limit: int | None = None,
+    ) -> Versions:
+        return await self._fs.versions(path, paths, after=after, limit=limit, authority=self._authority)
 
     async def ls(
         self,
@@ -195,12 +209,19 @@ class AsyncSession:
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
+        to: str | None = None,
+        parents: bool = False,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        return await self._fs.restore(path, paths, request_key=request_key, authority=self._authority)
+        return await self._fs.restore(
+            path, paths, to=to, parents=parents, request_key=request_key, authority=self._authority
+        )
 
     async def destroy(self, path: str = "/.vfs/trash") -> Rows[Change]:
         return await self._fs.destroy(path, authority=self._authority)
+
+    async def accept_body(self, path: str) -> Rows[Change]:
+        return await self._fs.accept_body(path, authority=self._authority)
 
     async def mkdir(
         self, path: str, *, parents: bool = False, exist_ok: bool = False, request_key: str | None = None
@@ -253,9 +274,12 @@ class AsyncSession:
         dest: str | None = None,
         moves: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
+        replace: bool = False,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        return await self._fs.move(src, dest, moves, request_key=request_key, authority=self._authority)
+        return await self._fs.move(
+            src, dest, moves, replace=replace, request_key=request_key, authority=self._authority
+        )
 
     async def copy(
         self,
@@ -263,9 +287,12 @@ class AsyncSession:
         dest: str | None = None,
         copies: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
+        replace: bool = False,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        return await self._fs.copy(src, dest, copies, request_key=request_key, authority=self._authority)
+        return await self._fs.copy(
+            src, dest, copies, replace=replace, request_key=request_key, authority=self._authority
+        )
 
     async def chmod(
         self,

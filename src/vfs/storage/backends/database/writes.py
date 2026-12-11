@@ -42,7 +42,19 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
-from sqlalchemy import Boolean, DateTime, Integer, bindparam, column, delete, func, insert, select, update, values
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Integer,
+    bindparam,
+    column,
+    delete,
+    func,
+    insert,
+    select,
+    update,
+    values,
+)
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.exc import IntegrityError
 
@@ -54,13 +66,12 @@ from vfs.models import (
     Change,
     Entry,
     encoded_at_creation,
-    measure_bytes,
-    measure_text,
+    measure_body,
 )
 from vfs.models.rows import ULIDKey, vid_at
-from vfs.offload import call_offloaded, offloaded_per_call
-from vfs.results import ErrorKind, ResultError, Rows, already_exists, classified, refused, stale_vid, wrong_kind
-from vfs.storage.backends.database.authorized import admit_landed, admit_staged, admit_targets
+from vfs.offload import offloaded_per_call
+from vfs.results import ErrorKind, ResultError, Rows, classified, refused, stale_vid, wrong_kind
+from vfs.storage.backends.database.authorized import admit, admit_staged, admit_targets, judging
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.descent import (
     hinted,
@@ -73,6 +84,7 @@ from vfs.storage.backends.database.dialects import (
     BLOB_PAGE_BYTES,
     StaleSnapshot,
     chunked,
+    raw_content,
     rows_per_statement,
     statement_budget,
     supports_values_update,
@@ -84,9 +96,24 @@ from vfs.storage.backends.database.membership import locked_lookup, membership
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.segments import insert_postings
 from vfs.storage.backends.database.serialized import observe_settled, observe_staged
-from vfs.storage.backends.database.staging import StagedEntry, WritePlan, occupant_exists, required_refusal
+from vfs.storage.backends.database.staging import (
+    RIVAL_COLUMNS,
+    StagedEntry,
+    WritePlan,
+    occupant_exists,
+    required_refusal,
+)
 from vfs.storage.backends.database.versions import mint_versions
-from vfs.storage.editing import appended, edited_entry
+from vfs.storage.backends.database.write_checks import (
+    VerifiedBase,
+    append_base_healthy,
+    append_source_change_refusal,
+    prove_unchanged,
+    stage_edits,
+    verify_append_base,
+)
+from vfs.storage.editing import appended
+from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -101,6 +128,7 @@ if TYPE_CHECKING:
     from vfs.ops import Rung
     from vfs.paths import Path
     from vfs.storage.backends.database.dialects import DialectProfile
+    from vfs.storage.backends.database.integrity import BodyCheck
     from vfs.storage.replace import EditOperation
     from vfs.vid import Vid, VidMint, VidOrAbsent
 
@@ -157,7 +185,7 @@ async def measured_entries(entries: list[Entry], executor: Executor) -> tuple[li
     if refusals:
         return [], refusals
     bodies = [(index, body) for index, entry in enumerate(snapshots) if (body := _body(entry)) is not None]
-    metrics = await offloaded_per_call(executor, [body for _, body in bodies], _measure, size=len)
+    metrics = await offloaded_per_call(executor, [body for _, body in bodies], measure_body, size=len)
     measured = list(snapshots)
     for (index, _), found in zip(bodies, metrics, strict=True):
         measured[index] = snapshots[index].model_copy(update=found._asdict())
@@ -201,7 +229,9 @@ async def write_rows(
     replaces it.
     """
     committed = await _fetch_committed(session, tables, profile, membership_budget, {entry.path for entry in entries})
-    plan = WritePlan(committed, authority=authority, budget=profile.key_byte_budget, mint=mint)
+    plan = WritePlan(
+        committed, authority=authority, budget=profile.key_byte_budget, mint=mint, read_rights=judging(session, "read")
+    )
     expected = if_vids or {}
     for entry in entries:
         if entry.kind == "directory":
@@ -254,7 +284,9 @@ async def mkdir_rows(
     free: the directory is made beside them.
     """
     committed = await _fetch_committed(session, tables, profile, membership_budget, {path})
-    plan = WritePlan(committed, authority=authority, budget=profile.key_byte_budget, mint=mint)
+    plan = WritePlan(
+        committed, authority=authority, budget=profile.key_byte_budget, mint=mint, read_rights=judging(session, "read")
+    )
     if not plan.within_namespace(path):
         return refused("mkdir", *plan.errors)
     occupant = plan.kind_of(path)
@@ -264,7 +296,7 @@ async def mkdir_rows(
             return await _finish(
                 session, tables, profile, parameter_budget, membership_budget, plan, op="mkdir", overwrite=False
             )
-        return refused("mkdir", already_exists(path))
+        return refused("mkdir", plan.occupied(path))
     if not plan.within_budget(path) or not plan.parent_gate(path, parents=parents, target=path):
         errors = await hinted(session, tables.entry, plan.errors, profile, membership_budget)
         return refused("mkdir", *errors)
@@ -289,31 +321,28 @@ async def edit_rows(
     executor: Executor,
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
     mint: VidMint,
+    check: BodyCheck,
 ) -> Rows[Change]:
-    """Apply the same edit sequence to every target's content.
+    """Apply the same edit sequence to every target's content after verifying each pre-image.
 
-    The snapshot read joins content; each target reads its current state
-    through the staged overlay — a repeated target edits its own staged
-    output — and runs the shared edit semantics (``edited_entry``): the
-    editable gate, sequential replacement, ``Entry`` revalidation.
-    Misses are classified by a descent probe (``not_found`` vs
-    ``wrong_kind``); a failed or invalid edit fails the whole batch.
-    Every update is version-guarded — edits never create and never
-    clobber, so a concurrent rival surfaces as ``conflict``. The
-    per-target matching awaits nothing, so it runs whole in one hop on
-    *executor* and the event loop stays free while it matches.
-
-    *if_vids* maps a target to the vid its caller requires, or to the
-    mark ``ABSENT``. A live row whose vid is not the one required, or
-    any live row under the mark, is ``conflict`` before its body is
-    looked at; a target with no live row answers as it would without one.
+    A single-target edit locks its live row before reading its body so concurrent edits
+    of one file serialize; a multi-target edit takes no lock first.
     """
-    live = await _fetch_committed(session, tables, profile, membership_budget, set(targets), with_content=True)
+    if len(targets) == 1:
+        await seam("write:before-snapshot")
+        await _lock_live_path(session, tables.entry, targets[0], profile)
+        live = await _fetch_committed(
+            session, tables, profile, membership_budget, set(targets), with_content=True, before_snapshot=False
+        )
+    else:
+        live = await _fetch_committed(session, tables, profile, membership_budget, set(targets), with_content=True)
     admit_targets(session, "edit", live, targets)
     missing = await miss_errors(session, tables.entry, targets, live, profile, membership_budget)
-    plan = WritePlan(live, authority=authority, budget=profile.key_byte_budget, mint=mint)
+    plan = WritePlan(
+        live, authority=authority, budget=profile.key_byte_budget, mint=mint, read_rights=judging(session, "read")
+    )
     required = if_vids or {}
-    await call_offloaded(executor, lambda: _stage_edits(plan, live, missing, targets, edits, required))
+    await stage_edits(plan, live, missing, targets, edits, required, executor, check)
     return await _finish(session, tables, profile, parameter_budget, membership_budget, plan, op="edit", overwrite=True)
 
 
@@ -331,48 +360,53 @@ async def append_rows(
     executor: Executor,
     primary: Rung,
     mint: VidMint,
+    check: BodyCheck,
 ) -> Rows[Change]:
-    """Add *entry*'s body to the end of the file at its path, in the caller's transaction.
+    """Add *entry*'s body to the end of the file at its path, verifying the locked base first.
 
-    The row is locked first, so a rival appender waits for this
-    transaction to end, and the body is read by a later statement,
-    which at the append's isolation sees what that rival committed.
-    One statement cannot do both: a locking read that waited checks the
-    locked row again, and never the body row joined to it.
-
-    No live file at the path leaves the tail as the whole body: the
-    path is created, beside any deleted row there, as a write does. The
-    rest is a write's plan and a write's statements, the guard included,
-    with *expected* judged as a write judges it.
-
-    A rival can still win where the lock cannot reach: two appends that
-    both create an absent path. The loser raises :class:`StaleSnapshot`,
-    so its call runs again and appends to the row the winner made. It
-    never answers ``exists``, and it never replaces the winner's row.
-    A staged update of another's row is judged at *primary*, the rung
-    the caller's gate was judged at.
-
-    The cost grows with the file, not the tail: each append reads the
-    whole stored body, writes the whole joined body, and the version
-    mint keeps the whole body it replaced. N appends to one file keep
-    N full copies in its history, which go when the file is deleted and swept.
-    The direction is a version that keeps only what an append added.
+    An append that would flip another owner's text file into a bytes file requires ``contribute``
+    and is refused before verifying or joining the stored body.
     """
-    target, rows = entry.path, tables.entry
-    lock = locked_lookup(rows.c.path, [str(target)], [rows.c.entry_id], profile)
-    await session.execute(lock.where(tombstone_side(rows, trashed=False)))
-    committed = await _fetch_committed(session, tables, profile, membership_budget, {target}, with_data=True)
-    plan = WritePlan(committed, authority=authority, budget=profile.key_byte_budget, mint=mint)
+    target = entry.path
     body = _body(entry)
     assert body is not None  # measured_entries refused a file with no body
+    locked = await _lock_live_path(session, tables.entry, target, profile)
+    if locked is not None and locked["kind"] in CONTENT_KINDS and expected != ABSENT:
+        admit(judging(session, primary), [locked])
+        if (source_refusal := append_source_change_refusal(session, target, locked, body)) is not None:
+            return refused("write", source_refusal)
+    committed = await _fetch_committed(session, tables, profile, membership_budget, {target}, with_data=True)
+    plan = WritePlan(
+        committed, authority=authority, budget=profile.key_byte_budget, mint=mint, read_rights=judging(session, "read")
+    )
     kind, mime_type = entry.kind, entry.mime_type
     metrics = BodyMetrics(entry.content_hash or "", entry.size_bytes, entry.lines)
     row = committed.get(str(target))
-    if row is not None and row["kind"] in CONTENT_KINDS:
-        stored = (row["data"] or b"") if row["source"] == "bytes" else (row["content"] or "")
-        body = appended(stored, body)
+    if locked is None and row is not None:
+        raise StaleSnapshot(f"a rival created {target} before append read")
+    verified_base: VerifiedBase | None = None
+    if row is not None and row["kind"] in CONTENT_KINDS and expected != ABSENT:
+        stale = required_refusal(mint, target, row, expected)
+        if stale is not None:
+            if len(body) > 0 or not await append_base_healthy(row, target, mint, check):
+                return refused("write", stale)
+            verified_base = VerifiedBase(
+                body=(
+                    row["data"]
+                    if row["source"] == "bytes"
+                    else (row["content"].decode() if isinstance(row["content"], bytes) else row["content"])
+                ),
+                size_bytes=int(row["size_bytes"] or 0),
+                lines=0,
+            )
+        else:
+            checked_base = await verify_append_base(row, target, mint, check)
+            if isinstance(checked_base, list):
+                return refused("write", *checked_base)
+            verified_base = checked_base
+        body = appended(verified_base.body, body)
         kind, mime_type = row["kind"], row["mime_type"]
-        (metrics,) = await offloaded_per_call(executor, [body], _measure, size=len)
+        (metrics,) = await offloaded_per_call(executor, [body], measure_body, size=len)
     text = isinstance(body, str)
     status = plan.put_file(
         target,
@@ -390,8 +424,15 @@ async def append_rows(
         expected=expected,
     )
     if status is not None:
+        if verified_base is not None and target in plan.staged:
+            plan.verify_base(
+                target,
+                body=verified_base.body,
+                size_bytes=verified_base.size_bytes,
+                lines=verified_base.lines,
+                is_append=True,
+            )
         plan.pending.append((target, status))
-    # A create that loses its name never lands on the winner's row, and the row is judged at the rung of an append.
     result = await _finish(
         session,
         tables,
@@ -416,6 +457,22 @@ async def append_rows(
 # ---------------------------------------------------------------------------
 
 
+async def _lock_live_path(
+    session: AsyncSession, entry: Table, target: Path, profile: DialectProfile
+) -> RowMapping | None:
+    """Lock the live entry row at *target* before reading its body and return its metadata."""
+    cols = (
+        entry.c.entry_id,
+        entry.c.path,
+        entry.c.kind,
+        entry.c.source,
+        entry.c.owner_id,
+        entry.c.everyone_level,
+    )
+    lock = locked_lookup(entry.c.path, [str(target)], cols, profile)
+    return (await session.execute(lock.where(tombstone_side(entry, trashed=False)))).mappings().one_or_none()
+
+
 async def _fetch_committed(
     session: AsyncSession,
     tables: VFSTables,
@@ -425,18 +482,21 @@ async def _fetch_committed(
     *,
     with_content: bool = False,
     with_data: bool = False,
+    before_snapshot: bool = True,
 ) -> dict[str, RowMapping]:
     """One bounded fetch of the live rows seeds the plan: targets, ancestors, the root.
 
     *with_content* joins each row's text, and *with_data* its bytes body beside the text.
     """
-    await seam("write:before-snapshot")
+    if before_snapshot:
+        await seam("write:before-snapshot")
     entry = tables.entry
-    columns: list[Column[object]] = [
+    columns: list[ColumnElement[Any]] = [
         entry.c.entry_id,
         entry.c.path,
         entry.c.kind,
         entry.c.version,
+        entry.c.body_version,
         entry.c.ext,
         entry.c.mime_type,
         entry.c.owner_id,
@@ -447,11 +507,12 @@ async def _fetch_committed(
         entry.c.executable,
     ]
     source: FromClause | None = None
+    content_col = raw_content(tables.content.c.content, profile)
     if with_data:
-        columns += [tables.content.c.content, tables.blobs.c.data]
+        columns += [content_col, tables.blobs.c.data]
         source = tables.bodies_joined(content=True, data=True)
     elif with_content:
-        columns.append(tables.content.c.content)
+        columns.append(content_col)
         source = tables.content_joined()
     paths = targets_with_ancestors(targets)
     return await rows_by_path(session, entry, paths, columns, profile, membership_budget, side="live", source=source)
@@ -476,30 +537,30 @@ async def _finish(
     admit_staged(session, op, plan, primary)
     # After the rights check on purpose: "unchanged" tells a caller its body
     # equals the stored one, so only a caller who may change the row hears it.
-    plan.settle()
+    proven = await prove_unchanged(session, tables, profile, membership_budget, plan)
+    plan.settle(proven=proven)
     if plan.errors:
         return refused(op, *await hinted(session, tables.entry, plan.errors, profile, membership_budget))
     # The guard's window: snapshot read and staging behind us, no
     # mutation statement run yet. Tests stage rival commits here.
     await seam("write:before-apply")
-    late = await _apply(session, tables, profile, parameter_budget, membership_budget, plan, overwrite=overwrite)
+    late, warnings = await _apply(
+        session, tables, profile, parameter_budget, membership_budget, plan, overwrite=overwrite
+    )
     if late:
         return refused(op, *late)
     rows: list[Change] = []
     for path, status in plan.pending:
         staged = plan.staged.get(path)
         if staged is not None:
-            # An adopted row's create resolved to a standing equivalent.
             if staged.persistence == "adopt":
                 status = "unchanged"
             rows.append(observe_staged(path, status, staged, plan.mint))
         else:
-            # A later entry may have bumped this unchanged row; the
-            # observation must equal a post-commit stat of its path.
             row = plan.committed[str(path)]
             version = plan.bump_versions.get(str(path), row["version"])
             rows.append(observe_settled(path, status, row, version, plan.mint))
-    return Rows[Change](ops=(op,), rows=rows)
+    return Rows[Change](ops=(op,), rows=rows, errors=warnings)
 
 
 async def _apply(
@@ -511,13 +572,11 @@ async def _apply(
     plan: WritePlan,
     *,
     overwrite: bool,
-) -> list[ResultError]:
-    """Run the pinned statement sequence; a non-empty return fails the batch."""
+) -> tuple[list[ResultError], list[ResultError]]:
+    """Run the pinned statement sequence; returns ``(fatal_errors, integrity_warnings)``."""
     if not plan.staged:
-        return []
+        return [], []
     now = datetime.now(UTC)
-    # Every pass walks the rows in path order, so two batches that touch
-    # the same rows take their locks in the same order and cannot deadlock.
     ordered = sorted(plan.staged.values(), key=lambda s: str(s.path))
     creates = [s for s in ordered if s.persistence == "insert"]
     minted = frozenset(staged.entry_id for staged in creates)
@@ -525,33 +584,38 @@ async def _apply(
     if errors := await _insert_creates(
         session, tables.entry, profile, parameter_budget, creates, plan, labels, overwrite=overwrite, now=now
     ):
-        return errors
-    # Segment postings and fs mirror rows ride beside fresh inserts only: a
-    # create that adopted or clobbered a rival's row found both already true.
+        return errors, []
     fresh = [staged for staged in creates if staged.entry_id in minted]
     await insert_postings(session, tables.segments, [(staged.entry_id, str(staged.path)) for staged in fresh])
     await insert_fs_rows(session, tables.edges, [(plan.parent_id_of(staged), staged.entry_id) for staged in fresh])
-    # After the insert pass on purpose: arbitration may re-route a losing
-    # create to "absorb", which must be picked up by this pass. "adopt"
-    # rows stood down entirely — nothing left to write.
-    updates = [s for s in ordered if s.persistence in ("update", "absorb")]
+    updates = [s for s in ordered if s.persistence == "update"]
     if errors := await _update_materials(
         session, tables.entry, profile, parameter_budget, membership_budget, updates, now=now, mint=plan.mint
     ):
-        return errors
-    await admit_landed(session, tables.entry, profile, membership_budget, creates, minted)
-    # Every row whose body this batch replaces — a guarded update, an
-    # absorb, or a create that clobbered a rival — keeps that body as a version.
-    replaced = [
-        s
-        for s in ordered
-        if s.kind in CONTENT_KINDS and (s.persistence in ("update", "absorb") or s.entry_id not in minted)
-    ]
-    await mint_versions(session, tables, profile, membership_budget, replaced, authority=plan.authority, now=now)
-    page = _BlobPage(BLOB_PAGE_BYTES, _blob_row_size)
+        return errors, []
     fresh_ids = frozenset(staged.entry_id for staged in fresh)
+    minted_ids, warnings = await mint_versions(
+        session,
+        tables,
+        profile,
+        membership_budget,
+        ordered,
+        fresh_ids=fresh_ids,
+        authority=plan.authority,
+        now=now,
+        mint=plan.mint,
+    )
+    repair_ids = [s.entry_id for s in updates if _same_body_candidate(s) and s.entry_id in minted_ids]
+    for chunk in chunked(repair_ids, membership_budget):
+        await session.execute(
+            update(tables.entry)
+            .where(membership(tables.entry.c.entry_id, chunk, profile))
+            .values(body_version=tables.entry.c.version)
+        )
+    page = _BlobPage(BLOB_PAGE_BYTES, _blob_row_size)
     await _replace_bodies(session, tables, profile, membership_budget, ordered, now, page, fresh_ids=fresh_ids)
-    return await _bump_parents(session, tables.entry, profile, parameter_budget, membership_budget, plan)
+    bump_errors = await _bump_parents(session, tables.entry, profile, parameter_budget, membership_budget, plan)
+    return bump_errors, ([] if bump_errors else warnings)
 
 
 async def _insert_creates(
@@ -607,78 +671,44 @@ async def _upsert_layer(
     overwrite: bool,
     mint: VidMint,
 ) -> list[ResultError]:
-    """``ON CONFLICT`` arbitration on the ``(parent_id, name_generation, name)`` key, a new row at generation 0.
+    """``ON CONFLICT DO NOTHING`` arbitration on ``(parent_id, name_generation, name)``.
 
-    Directory creates never clobber (``DO NOTHING``), and neither does a
-    file that only creates, under ``if_absent`` or the mark ``ABSENT``.
-    A clobbering file that states its executable bit lands it on the
-    rival; one that states none keeps the rival's, so the two go in
-    statements of their own. Every other file create clobbers a
-    non-directory rival under ``overwrite`` — and only a rival whose
-    stored path equals the requested path: an incoherent row (a legacy
-    torn ghost squatting the address) is never adopted. RETURNING
-    carries the surviving identity and final version: a clobber lands on
-    the rival's row, which keeps its ``entry_id``, so the staged entry
-    adopts it — its content rows must wire to the row that exists. A row
-    missing from RETURNING lost arbitration; a live probe of the
-    occupant classifies it. A unique violation escaping ``ON CONFLICT``
-    (the path key — arbitration declares only the name key)
-    rolls back to the chunk's savepoint and re-drives row-by-row for
-    exact, classified blame.
+    A row missing from RETURNING lost arbitration to an existing occupant:
+    directories adopt a directory rival, exclusive creates report ``exists``,
+    file-over-directory reports ``wrong_kind``, and file-over-file redrives
+    via :class:`StaleSnapshot` so the next attempt sees the rival's true
+    rights, version, and recorded hash before replacing it.
     """
     constructor = upsert_constructor(profile)
     pairs = list(zip(layer, rows, strict=True))
-    directories = [(s, r) for s, r in pairs if s.kind == "directory"]
-    files = [(s, r) for s, r in pairs if s.kind != "directory"]
-    exclusive = [(s, r) for s, r in files if s.exclusive]
-    # The SET is shared by a statement's rows, so a file that states its bit and one that keeps the rival's go apart.
-    stating = [(s, r) for s, r in files if not s.exclusive and s.executable is not None]
-    keeping = [(s, r) for s, r in files if not s.exclusive and s.executable is None]
     errors: list[ResultError] = []
-    groups: tuple[tuple[list[tuple[StagedEntry, dict[str, object]]], bool, tuple[str, ...]], ...] = (
-        (directories, False, ()),
-        (exclusive, False, ()),
-        (stating, overwrite, ("executable",)),
-        (keeping, overwrite, ()),
-    )
-    for group, clobber, extra in groups:
-        for chunk in chunked(group, per_statement):
-            stmt = constructor(entry).values([r for _, r in chunk])
-            if clobber:
-                # A clobbered rival's version increments off the target row,
-                # not the excluded value, keeping its history monotone.
-                columns = (*_CLOBBER_COLUMNS, *extra)
-                set_: dict[str, ColumnElement[Any]] = {column: stmt.excluded[column] for column in columns}
-                set_["version"] = entry.c.version + 1
-                stmt = stmt.on_conflict_do_update(
-                    index_elements=["parent_id", "name_generation", "name"],
-                    set_=set_,
-                    where=(entry.c.kind != "directory") & (entry.c.path == stmt.excluded["path"]),
+    for chunk in chunked(pairs, per_statement):
+        stmt = (
+            constructor(entry)
+            .values([r for _, r in chunk])
+            .on_conflict_do_nothing(index_elements=["parent_id", "name_generation", "name"])
+        )
+        try:
+            async with session.begin_nested():
+                result = await session.execute(stmt.returning(entry.c.entry_id, entry.c.path, entry.c.version))
+                returned = {mapping["path"]: mapping for mapping in result.mappings()}
+        except IntegrityError:
+            errors.extend(
+                await _resolve_rows(
+                    session, entry, [s for s, _ in chunk], [r for _, r in chunk], overwrite=overwrite, mint=mint
                 )
+            )
+            continue
+        for staged, row_values in chunk:
+            won = returned.get(str(staged.path))
+            if won is not None:
+                staged.entry_id = won["entry_id"]
+                staged.version = won["version"]
             else:
-                stmt = stmt.on_conflict_do_nothing(index_elements=["parent_id", "name_generation", "name"])
-            try:
-                async with session.begin_nested():
-                    result = await session.execute(stmt.returning(entry.c.entry_id, entry.c.path, entry.c.version))
-                    returned = {mapping["path"]: mapping for mapping in result.mappings()}
-            except IntegrityError:
-                errors.extend(
-                    await _resolve_rows(
-                        session, entry, [s for s, _ in chunk], [r for _, r in chunk], overwrite=overwrite, mint=mint
-                    )
-                )
-                continue
-            for staged, row_values in chunk:
-                won = returned.get(str(staged.path))
-                if won is not None:
-                    staged.entry_id = won["entry_id"]
-                    staged.version = won["version"]
-                else:
-                    loss = await _classify_arbitration_loss(
-                        session, entry, staged, row_values, clobber=clobber, mint=mint
-                    )
-                    if loss is not None:
-                        errors.append(loss)
+                clobber = staged.kind != "directory" and overwrite and not staged.exclusive
+                loss = await _classify_arbitration_loss(session, entry, staged, row_values, clobber=clobber, mint=mint)
+                if loss is not None:
+                    errors.append(loss)
     return errors
 
 
@@ -691,14 +721,7 @@ async def _classify_arbitration_loss(
     clobber: bool,
     mint: VidMint,
 ) -> ResultError | None:
-    """Probe the occupant that beat *staged*; classify, adopt, or redrive.
-
-    A vanished occupant raises :class:`StaleSnapshot`: a winner rolled
-    back since, or one a snapshot hides, and a fresh attempt resolves
-    either. A directory losing to a directory at the matching address
-    adopts it — the mkdir-p forgiveness the sequential gates grant — and
-    returns no error.
-    """
+    """Probe the occupant that beat *staged*; classify, adopt, or redrive."""
     occupant = (await session.execute(_occupant_query(entry, row_values))).one_or_none()
     if occupant is None:
         raise StaleSnapshot(f"the rival that beat {staged.path} is not observable from this snapshot")
@@ -708,10 +731,10 @@ async def _classify_arbitration_loss(
         staged.adopt(occupant.entry_id, occupant.version)
         return None
     if clobber:
-        return wrong_kind("directory", staged.path, target=staged.path)
-    return occupant_exists(
-        staged.path, occupant.version, occupant.content_hash, vid_at(mint, occupant.entry_id, occupant.version)
-    )
+        if occupant.kind == "directory":
+            return wrong_kind("directory", staged.path, target=staged.path)
+        raise StaleSnapshot(f"a rival created {staged.path} before this write")
+    return occupant_exists(staged.path, occupant._mapping, mint, judging(session, "read"))
 
 
 def _occupant_query(entry: Table, row_values: Mapping[str, object]) -> Select[Any]:
@@ -719,7 +742,7 @@ def _occupant_query(entry: Table, row_values: Mapping[str, object]) -> Select[An
 
     Only a live row holds a name, so the live term keeps the deleted rows at the name out of the probe.
     """
-    columns = (entry.c.entry_id, entry.c.kind, entry.c.path, entry.c.version, entry.c.content_hash)
+    columns = tuple(entry.c[name] for name in RIVAL_COLUMNS)
     return select(*columns).where(
         entry.c.parent_id == row_values["parent_id"],
         entry.c.name == row_values["name"],
@@ -805,14 +828,11 @@ async def _resolve_rows(
         elif staged.kind == "directory" and occupant.kind == "directory":
             staged.adopt(occupant.entry_id, occupant.version)
         elif staged.kind != "directory" and overwrite and not staged.exclusive and occupant.kind != "directory":
-            # The rival's row absorbs our write: a clobbering update that
-            # still proves its address (relocations must miss it).
-            staged.absorb(occupant.entry_id)
+            raise StaleSnapshot(f"a rival created {staged.path} before this write")
         elif staged.kind != "directory" and overwrite and not staged.exclusive:
             errors.append(wrong_kind("directory", staged.path, target=staged.path))
         else:
-            vid = vid_at(mint, occupant.entry_id, occupant.version)
-            errors.append(occupant_exists(staged.path, occupant.version, occupant.content_hash, vid))
+            errors.append(occupant_exists(staged.path, occupant._mapping, mint, judging(session, "read")))
     return errors
 
 
@@ -847,88 +867,26 @@ async def _update_materials(
     unverifiable guarded write never proceeds. A guard miss classifies
     per the dialect's declared ``guard_miss`` mode: an honest re-probe
     (``not_found`` vs ``conflict``), or a whole-method redrive, on Postgres
-    and wherever the probe would lie. The absorb arm (arbitration clobbers) increments
-    SQL-side, last-writer-wins between writers the landing admits — but
-    it still proves its address: the update carries the path at probe time (a
-    topology relocation always rewrites the path, so a row moved
-    mid-window misses), and application is verified from
-    RETURNING or a read-back comparing the stored path; a miss raises
-    :class:`StaleSnapshot` and the whole method redrives.
+    and wherever the probe would lie.
 
     Every arm also proves the row is live. A delete rewrites no path and
     bumps no descendant, so a child's row deleted with its parent inside
-    the window would pass a version-and-path guard alone. An update and
-    an absorb require ``deleted_at IS NULL``, a term that binds nothing.
+    the window would pass a version-and-path guard alone.
     """
     if not updates:
         return []
-    unguarded = [s for s in updates if s.persistence == "absorb"]
     dialect = session.get_bind().dialect
     set_based = supports_values_update(profile, dialect)
-    errors: list[ResultError] = []
-    guarded = [s for s in updates if s.persistence == "update"]
-    if guarded and set_based:
-        matched = await _values_update(
-            session, entry, parameter_budget, membership_budget, guarded, now=now, guard=True
-        )
-        missed = [s for s in guarded if s.entry_id not in matched]
-        errors.extend(await _classify_guard_misses(session, entry, profile, membership_budget, missed, mint))
-    elif guarded and dialect.supports_sane_multi_rowcount:
-        errors.extend(
-            await _guarded_by_aggregate(session, entry, profile, membership_budget, guarded, now=now, mint=mint)
-        )
-    elif guarded and dialect.supports_sane_rowcount:
-        errors.extend(
-            await _guarded_by_rowcount(session, entry, profile, membership_budget, guarded, now=now, mint=mint)
-        )
-    elif guarded:
-        detail = f"guarded updates cannot be verified on {profile.name}: no UPDATE RETURNING, no sane rowcount"
-        return [classified(ErrorKind.unsupported, detail=detail)]
-    if unguarded:
-        if set_based:
-            learned = await _values_update(
-                session,
-                entry,
-                parameter_budget,
-                membership_budget,
-                unguarded,
-                now=now,
-                guard=False,
-            )
-            for staged in unguarded:
-                version = learned.get(staged.entry_id)
-                if version is None:
-                    raise StaleSnapshot(f"the occupant absorbing {staged.path} moved past this write's snapshot")
-                staged.version = version
-        else:
-            material = {name: bindparam(f"b_{name}") for name in _CLOBBER_COLUMNS}
-            stmt = (
-                update(entry)
-                .where(
-                    entry.c.entry_id == bindparam("b_id"),
-                    entry.c.path == bindparam("b_path"),
-                    tombstone_side(entry, trashed=False),
-                )
-                .values(**material, executable=_stated_bit(entry), version=entry.c.version + 1)
-            )
-            params = [_update_params(s, now) | {"b_path": str(s.path)} for s in unguarded]
-            await session.execute(stmt, params)
-            # The read-back proves application: the updated row holds its
-            # X-lock, so a stored path disagreeing means the guard missed.
-            found_rows: dict[str, Any] = {}
-            for chunk in chunked([s.entry_id for s in unguarded], membership_budget):
-                found = await session.execute(
-                    select(entry.c.entry_id, entry.c.version, entry.c.path).where(
-                        membership(entry.c.entry_id, chunk, profile)
-                    )
-                )
-                found_rows.update({row.entry_id: row for row in found})
-            for staged in unguarded:
-                row = found_rows.get(staged.entry_id)
-                if row is None or row.path != str(staged.path):
-                    raise StaleSnapshot(f"the occupant absorbing {staged.path} moved past this write's snapshot")
-                staged.version = row.version
-    return errors
+    if set_based:
+        matched = await _values_update(session, entry, parameter_budget, membership_budget, updates, now=now)
+        missed = [s for s in updates if s.entry_id not in matched]
+        return await _classify_guard_misses(session, entry, profile, membership_budget, missed, mint)
+    if dialect.supports_sane_multi_rowcount:
+        return await _guarded_by_aggregate(session, entry, profile, membership_budget, updates, now=now, mint=mint)
+    if dialect.supports_sane_rowcount:
+        return await _guarded_by_rowcount(session, entry, profile, membership_budget, updates, now=now, mint=mint)
+    detail = f"guarded updates cannot be verified on {profile.name}: no UPDATE RETURNING, no sane rowcount"
+    return [classified(ErrorKind.unsupported, detail=detail)]
 
 
 async def _values_update(
@@ -939,25 +897,30 @@ async def _values_update(
     staged: list[StagedEntry],
     *,
     now: datetime,
-    guard: bool,
 ) -> dict[str, int]:
-    """Set-based material update over a VALUES join, RETURNING what it matched.
+    """Set-based guarded material update over a VALUES join, RETURNING what it matched.
 
-    One tuple per staged row joins the entry table on ``entry_id`` and
-    ``path`` at snapshot, on the live side (and, guarded, on ``version =
-    base``); the returned ``entry_id`` set is exactly the
-    rows this statement touched. Chunked by the tighter of the
-    membership budget and the per-tuple bind cost, so a 10,000-entry
-    batch stays batch-native and bounded on every engine.
+    One tuple per staged row joins the entry table on ``entry_id``,
+    ``path``, and ``version = base`` on the live side; the returned
+    ``entry_id`` set is exactly the rows this statement touched. Chunked
+    by the tighter of the membership budget and the per-tuple bind cost,
+    so a 10,000-entry batch stays batch-native and bounded on every
+    engine.
     """
     rows = []
     for entry_row in staged:
         material = _material_values(entry_row, now)
         ordered = tuple(material[name] for name in _CLOBBER_COLUMNS)
-        address = (entry_row.entry_id, entry_row.base_version, entry_row.version, str(entry_row.path))
+        address = (
+            entry_row.entry_id,
+            entry_row.base.version if entry_row.base is not None else None,
+            entry_row.version,
+            _target_body_version(entry_row),
+            str(entry_row.path),
+        )
         rows.append((*address, entry_row.executable, *ordered))
     per_statement = statement_budget(
-        lambda probe: _values_update_stmt(entry, probe, guard=guard),
+        lambda probe: _values_update_stmt(entry, probe),
         rows[0],
         session.get_bind().dialect,
         parameter_budget=parameter_budget,
@@ -966,22 +929,18 @@ async def _values_update(
     )
     matched: dict[str, int] = {}
     for chunk in chunked(rows, per_statement):
-        result = await session.execute(_values_update_stmt(entry, chunk, guard=guard))
+        result = await session.execute(_values_update_stmt(entry, chunk))
         matched.update({mapping["entry_id"]: mapping["version"] for mapping in result.mappings()})
     return matched
 
 
-def _values_update_stmt(entry: Table, rows: Sequence[tuple[object, ...]], *, guard: bool) -> Update:
-    """One material-update VALUES join over staged *rows*.
-
-    Both arms prove the address and that the row is live;
-    only the guarded arm pins the version — the unguarded arm increments
-    SQL-side, a fixed bind the budget helper measures off this construction.
-    """
+def _values_update_stmt(entry: Table, rows: Sequence[tuple[object, ...]]) -> Update:
+    """One guarded material-update VALUES join over staged *rows*."""
     incoming = values(
         column("v_id", entry.c.entry_id.type),
         column("v_base", entry.c.version.type),
         column("v_ver", entry.c.version.type),
+        column("v_body_ver", entry.c.body_version.type),
         column("v_path", entry.c.path.type),
         column("v_executable", entry.c.executable.type),
         *(column(f"v_{name}", entry.c[name].type) for name in _CLOBBER_COLUMNS),
@@ -990,16 +949,14 @@ def _values_update_stmt(entry: Table, rows: Sequence[tuple[object, ...]], *, gua
     set_: dict[str, Any] = {name: _typed_cell(incoming.c[f"v_{name}"], entry.c[name]) for name in _CLOBBER_COLUMNS}
     # A row that states no bit carries NULL here and keeps the stored one; the NOT NULL column is never offered NULL.
     set_["executable"] = func.coalesce(_typed_cell(incoming.c.v_executable, entry.c.executable), entry.c.executable)
+    set_["version"] = incoming.c.v_ver
+    set_["body_version"] = _typed_cell(incoming.c.v_body_ver, entry.c.body_version)
     where = [
         entry.c.entry_id == incoming.c.v_id,
         entry.c.path == incoming.c.v_path,
         tombstone_side(entry, trashed=False),
+        entry.c.version == incoming.c.v_base,
     ]
-    if guard:
-        set_["version"] = incoming.c.v_ver
-        where.append(entry.c.version == incoming.c.v_base)
-    else:
-        set_["version"] = entry.c.version + 1
     return update(entry).where(*where).values(**set_).returning(entry.c.entry_id, entry.c.version)
 
 
@@ -1117,7 +1074,9 @@ def _guarded_stmt(entry: Table) -> Update:
             entry.c.path == bindparam("b_path"),
             tombstone_side(entry, trashed=False),
         )
-        .values(**material, executable=_stated_bit(entry), version=bindparam("b_ver"))
+        .values(
+            **material, executable=_stated_bit(entry), version=bindparam("b_ver"), body_version=bindparam("b_body_ver")
+        )
     )
 
 
@@ -1127,7 +1086,12 @@ def _stated_bit(entry: Table) -> ColumnElement[Any]:
 
 
 def _guarded_params(staged: StagedEntry, now: datetime) -> dict[str, object]:
-    guard = {"b_base": staged.base_version, "b_ver": staged.version, "b_path": str(staged.path)}
+    guard = {
+        "b_base": staged.base.version if staged.base is not None else None,
+        "b_ver": staged.version,
+        "b_body_ver": _target_body_version(staged),
+        "b_path": str(staged.path),
+    }
     return _update_params(staged, now) | guard
 
 
@@ -1194,11 +1158,6 @@ def _blob_row_size(row: Mapping[str, object]) -> int:
     data = row["data"]
     assert isinstance(data, bytes)
     return len(data)
-
-
-def _binary_target(target: Path) -> ResultError:
-    """A bytes-sourced row has no editable text: its content is a rendering."""
-    return classified(ErrorKind.wrong_kind, target, detail="binary body; replace the bytes through write")
 
 
 async def _bump_parents(
@@ -1361,6 +1320,26 @@ def _material_values(staged: StagedEntry, now: datetime) -> dict[str, object]:
     }
 
 
+def _same_body_candidate(staged: StagedEntry) -> bool:
+    """Whether *staged* appears to be a metadata-only overwrite with an unchanged body."""
+    base = staged.base
+    return (
+        staged.persistence == "update"
+        and base is not None
+        and staged.source == base.source
+        and staged.content_hash is not None
+        and staged.content_hash == base.content_hash
+        and base.body_version is not None
+    )
+
+
+def _target_body_version(staged: StagedEntry) -> int:
+    """The ``body_version`` stamped during an update: preserve ``base.body_version`` for same-body metadata writes."""
+    if _same_body_candidate(staged) and staged.base is not None and staged.base.body_version is not None:
+        return staged.base.body_version
+    return staged.version
+
+
 def _entry_values(
     staged: StagedEntry, parent_id: str, authority: Authority | None, now: datetime, everyone_level: int
 ) -> dict[str, object]:
@@ -1370,6 +1349,7 @@ def _entry_values(
         "path": str(staged.path),
         "name": staged.path.name,
         "version": staged.version,
+        "body_version": staged.version if staged.kind != "directory" else None,
         "everyone_level": everyone_level,
         "created_at": now,
         "owner_id": owner_for(authority, staged.owner_id),
@@ -1390,46 +1370,3 @@ def _body(entry: Entry) -> str | bytes | None:
     if entry.source == "bytes":
         return None
     return entry.content
-
-
-def _measure(body: str | bytes) -> BodyMetrics:
-    return measure_text(body) if isinstance(body, str) else measure_bytes(body)
-
-
-def _stage_edits(
-    plan: WritePlan,
-    live: Mapping[str, RowMapping],
-    missing: Mapping[Path, ResultError],
-    targets: Sequence[Path],
-    edits: list[EditOperation],
-    required: Mapping[Path, VidOrAbsent],
-) -> None:
-    """Match and stage every target's edit on *plan*: the CPU of an edit, with no statement."""
-    for target in targets:
-        row = live.get(str(target))
-        if row is None:
-            plan.errors.append(missing[target])
-            continue
-        # A required vid is judged against the row before the call, and before anything else about it.
-        if (refusal := required_refusal(plan.mint, target, row, required.get(target))) is not None:
-            plan.errors.append(refusal)
-            continue
-        if row["source"] == "bytes":
-            plan.errors.append(_binary_target(target))
-            continue
-        kind, current = plan.material_of(target)
-        edited = edited_entry(target, kind=kind, content=current, edits=edits)
-        if isinstance(edited, ResultError):
-            plan.errors.append(edited)
-            continue
-        plan.stage_update(
-            target,
-            kind=edited.kind,
-            content=edited.content,
-            content_hash=edited.content_hash,
-            size_bytes=edited.size_bytes,
-            lines=edited.lines,
-            mime_type=row["mime_type"],
-            owner_id=row["owner_id"],
-        )
-        plan.pending.append((target, "updated"))

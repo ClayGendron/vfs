@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from vfs.models import Change, EdgeChange, EntryRow, GrepHit
     from vfs.ops import CaseMode, GrepOutputMode, Rung
     from vfs.paths import ObjectKind
-    from vfs.results import Grants, Graph, Outcome, Ranking, ResultError, Rows
+    from vfs.results import Grants, Graph, Outcome, Ranking, ResultError, Rows, Versions
 
 FILES_FROM: Final = "files-from"
 """The long option that names a list of paths; it has no letter."""
@@ -62,7 +62,9 @@ _HOST_ERROR_TABLE: Final[dict[str, tuple[str, str]]] = {
     ErrorKind.read_only: ("permission_denied", "Permission denied"),
     ErrorKind.unsupported: ("unsupported", "Operation not supported"),
     ErrorKind.busy: ("busy", "Device or resource busy"),
+    ErrorKind.integrity: ("io", "Input/output error"),
     ErrorKind.unavailable: ("io", "Input/output error"),
+    ErrorKind.cross_mount: ("cross_device", "Invalid cross-device link"),
 }
 """Single dotted-family mapping from router error kind to ``(wire_error_code, strerror_text)``."""
 
@@ -110,6 +112,16 @@ class Router(Protocol):
         columns: frozenset[str] | None = ...,
         authority: Authority | None,
     ) -> Rows[EntryRow]: ...
+
+    async def versions(
+        self,
+        path: str | None = ...,
+        paths: Sequence[str] | None = ...,
+        *,
+        after: str | None = ...,
+        limit: int | None = ...,
+        authority: Authority | None,
+    ) -> Versions: ...
 
     async def ls(
         self,
@@ -194,9 +206,13 @@ class Router(Protocol):
 
     async def delete(self, path: str, /, *, cascade: bool, authority: Authority | None) -> Rows[Change]: ...
 
-    async def copy(self, src: str, dest: str, /, *, authority: Authority | None) -> Rows[Change]: ...
+    async def copy(
+        self, src: str, dest: str, /, *, replace: bool = False, authority: Authority | None
+    ) -> Rows[Change]: ...
 
-    async def move(self, src: str, dest: str, /, *, authority: Authority | None) -> Rows[Change]: ...
+    async def move(
+        self, src: str, dest: str, /, *, replace: bool = False, authority: Authority | None
+    ) -> Rows[Change]: ...
 
     async def chmod(self, path: str, /, *, executable: bool, authority: Authority | None) -> Rows[Change]: ...
 

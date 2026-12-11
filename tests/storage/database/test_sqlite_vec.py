@@ -183,7 +183,10 @@ class TestInstallExtensions:
         # The IF NOT EXISTS race: the install statement's integrity violation is swallowed and the probe decides.
         # The single-row check on vfs_meta refuses id 2 whatever the template already holds.
         url = _url(tmp_path)
-        clash = "INSERT INTO vfs_meta (id, schema_format_version, mount_identity, grant_revision) VALUES (2, 0, 'x', 0)"
+        clash = (
+            "INSERT INTO vfs_meta (id, schema_format_version, mount_identity, grant_revision, trash_days) "
+            "VALUES (2, 0, 'x', 0, 90)"
+        )
         rival = VectorFunction(SQLITE_VEC_PROBE, "ask a DBA", install=clash)
         declared = replace(SQLITE, vector_function=rival)
         monkeypatch.setattr(core_module, "profile_for", lambda name: declared)

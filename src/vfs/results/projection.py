@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from vfs.models import Change, EdgeChange, EntryRow, GrepHit, Node, Row, SearchHit
+from vfs.models import Change, EdgeChange, EntryRow, GrepHit, Node, Row, SearchHit, VersionRow
 from vfs.ops import GRANT_OPS, MUTATING_OPS
 
 if TYPE_CHECKING:
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 # Field and function vocabularies
 # ---------------------------------------------------------------------------
 
-ROW_TYPES: tuple[type[Row], ...] = (EntryRow, Change, GrepHit, SearchHit, Node, EdgeChange)
+ROW_TYPES: tuple[type[Row], ...] = (EntryRow, Change, GrepHit, SearchHit, Node, EdgeChange, VersionRow)
 """Every row an answer holds, a walk's nodes and edges with them.
 
 A projection names a field of any of them, and a row without it reads
@@ -70,6 +70,7 @@ _DEFAULT_PROJECTION: dict[str, tuple[str, ...]] = {
     "tree": ("path",),
     "read": ("content",),
     "stat": ("path", "kind", "size_bytes", "executable", "updated_at"),
+    "versions": ("path", "version", "created_at", "actor", "lines_added", "lines_removed", "size_bytes"),
     "exec": ("path",),
     "traverse": ("path", "kind", "depth"),
 }

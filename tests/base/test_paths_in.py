@@ -16,7 +16,7 @@ from vfs.storage import protocol
 
 _FACES = (AsyncVirtualFileSystem, VirtualFileSystem, AsyncSession, Session)
 # The verbs that take more than one entry by ``paths``, beside the one they take by ``path``.
-_BATCHED = frozenset({"read", "stat", "ls", "edit", "delete", "restore", "chmod", "traverse"})
+_BATCHED = frozenset({"read", "stat", "versions", "ls", "edit", "delete", "restore", "chmod", "traverse"})
 # The verbs whose ``paths`` are roots to look beneath.
 _ROOTED: frozenset[Op] = frozenset({"glob", "grep", "search"})
 

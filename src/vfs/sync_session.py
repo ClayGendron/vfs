@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
 from vfs.models import Change, EdgeChange, EntryRow, GrepHit
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
-from vfs.results import Grants, Graph, Ranking, Rows
+from vfs.results import Grants, Graph, Ranking, Rows, Versions
 from vfs.session import AsyncSession
 
 if TYPE_CHECKING:
@@ -71,9 +71,21 @@ class Session:
         paths: Sequence[str] | None = None,
         *,
         columns: frozenset[str] | None = None,
+        verify: bool = True,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
+        version: int | None = None,
     ) -> Rows[EntryRow]:
-        return self._result("read", Rows[EntryRow], self._session.read, path, paths, columns=columns, range=range)
+        return self._result(
+            "read",
+            Rows[EntryRow],
+            self._session.read,
+            path,
+            paths,
+            columns=columns,
+            verify=verify,
+            range=range,
+            version=version,
+        )
 
     def stat(
         self,
@@ -83,6 +95,16 @@ class Session:
         columns: frozenset[str] | None = None,
     ) -> Rows[EntryRow]:
         return self._result("stat", Rows[EntryRow], self._session.stat, path, paths, columns=columns)
+
+    def versions(
+        self,
+        path: str | None = None,
+        paths: Sequence[str] | None = None,
+        *,
+        after: str | None = None,
+        limit: int | None = None,
+    ) -> Versions:
+        return self._result("versions", Versions, self._session.versions, path, paths, after=after, limit=limit)
 
     def ls(
         self,
@@ -174,12 +196,26 @@ class Session:
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
+        to: str | None = None,
+        parents: bool = False,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        return self._result("restore", Rows[Change], self._session.restore, path, paths, request_key=request_key)
+        return self._result(
+            "restore",
+            Rows[Change],
+            self._session.restore,
+            path,
+            paths,
+            to=to,
+            parents=parents,
+            request_key=request_key,
+        )
 
     def destroy(self, path: str = "/.vfs/trash") -> Rows[Change]:
         return self._result("destroy", Rows[Change], self._session.destroy, path)
+
+    def accept_body(self, path: str) -> Rows[Change]:
+        return self._result("accept_body", Rows[Change], self._session.accept_body, path)
 
     def mkdir(
         self, path: str, *, parents: bool = False, exist_ok: bool = False, request_key: str | None = None
@@ -242,9 +278,12 @@ class Session:
         dest: str | None = None,
         moves: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
+        replace: bool = False,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        return self._result("move", Rows[Change], self._session.move, src, dest, moves, request_key=request_key)
+        return self._result(
+            "move", Rows[Change], self._session.move, src, dest, moves, replace=replace, request_key=request_key
+        )
 
     def copy(
         self,
@@ -252,9 +291,12 @@ class Session:
         dest: str | None = None,
         copies: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
+        replace: bool = False,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        return self._result("copy", Rows[Change], self._session.copy, src, dest, copies, request_key=request_key)
+        return self._result(
+            "copy", Rows[Change], self._session.copy, src, dest, copies, replace=replace, request_key=request_key
+        )
 
     def chmod(
         self,

@@ -660,3 +660,58 @@ impl MemoryHost {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_and_move_reject_existing_target_when_replace_is_false() {
+        let mut host = MemoryHost::new();
+        host.add_file("/a.txt", b"alpha");
+        host.add_file("/b.txt", b"beta");
+        host.add_dir("/d1");
+        host.add_file("/d1/f.txt", b"one");
+        host.add_dir("/d2");
+        host.add_dir("/d2/f.txt");
+
+        let copy_file = host.answer(&Request::Copy {
+            from: "/a.txt".into(),
+            to: "/b.txt".into(),
+            recursive: false,
+            replace: false,
+        });
+        assert_eq!(copy_file, Reply::Error(HostError::Exists));
+
+        let copy_dir_clash = host.answer(&Request::Copy {
+            from: "/d1".into(),
+            to: "/d2".into(),
+            recursive: true,
+            replace: false,
+        });
+        assert_eq!(copy_dir_clash, Reply::Error(HostError::Exists));
+        assert!(host.exists("/d2/f.txt"));
+        assert_eq!(host.file("/d2/f.txt"), None);
+
+        let move_file = host.answer(&Request::Move {
+            from: "/a.txt".into(),
+            to: "/b.txt".into(),
+            replace: false,
+        });
+        assert_eq!(move_file, Reply::Error(HostError::Exists));
+
+        assert_eq!(host.file("/b.txt"), Some(b"beta".as_slice()));
+        assert_eq!(host.file("/a.txt"), Some(b"alpha".as_slice()));
+
+        assert_eq!(
+            host.answer(&Request::Copy {
+                from: "/a.txt".into(),
+                to: "/b.txt".into(),
+                recursive: false,
+                replace: true,
+            }),
+            Reply::Done
+        );
+        assert_eq!(host.file("/b.txt"), Some(b"alpha".as_slice()));
+    }
+}

@@ -5,6 +5,7 @@ run explains itself."""
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -236,6 +237,7 @@ REPORTING = [
     ("grants", "grants", "grants /g/a.md"),
     ("grant", "grant", "grant /g bob read"),
     ("revoke", "revoke", "revoke /g ada"),
+    ("versions", "versions", "versions /g/a.md"),
     ("edit", "edit", "edit /g/a.md alpha ALPHA"),
     ("mkedge", "mkedge", "mkedge -t links /g/b.md /g/a.md"),
     ("rmedge", "rmedge", "rmedge -t links /g/a.md /g/b.md"),
@@ -253,6 +255,9 @@ async def _graph() -> AsyncVirtualFileSystem:
     return fs
 
 
+_ISO_SECOND = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+
+
 @pytest.mark.parametrize(("program", "verb", "line"), REPORTING, ids=[row[0] for row in REPORTING])
 async def test_each_reporting_program_prints_its_verbs_warning_and_exits_as_before(
     monkeypatch: pytest.MonkeyPatch, program: str, verb: str, line: str
@@ -268,7 +273,7 @@ async def test_each_reporting_program_prints_its_verbs_warning_and_exits_as_befo
 
     monkeypatch.setattr(fs, verb, warned)
     result = await fs.cli(line + "; echo status=$?", authority=ADA)
-    assert result.stdout == plain.stdout
+    assert _ISO_SECOND.sub("<ts>", result.stdout) == _ISO_SECOND.sub("<ts>", plain.stdout)
     assert result.stderr == plain.stderr + f"{program}: warning: {NOTICE}\n"
     assert ErrorKind.unavailable in [e.kind for e in result.errors]
 

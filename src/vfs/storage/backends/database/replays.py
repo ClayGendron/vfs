@@ -31,6 +31,7 @@ import hashlib
 import json
 import math
 import zlib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from types import UnionType
@@ -72,7 +73,7 @@ from vfs.storage.replace import EditOperation
 from vfs.storage.request_keys import request_key_violation
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Sequence
 
     from sqlalchemy.engine import CursorResult
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -427,6 +428,8 @@ class ReplayStore:
         self,
         outcome: Rows[Change],
         execute: Callable[[str, Callable[[AsyncSession], Awaitable[Rows[Change]]]], Awaitable[Rows[Change]]],
+        *,
+        op: str = "destroy",
     ) -> Rows[Change]:
         """*outcome*, a successful retention pass, once the expired answers' rows are removed: heads, then pages.
 
@@ -444,9 +447,9 @@ class ReplayStore:
                     nonlocal removed
                     await seam("replay:reclaim-chunk")
                     removed = cast("CursorResult[Any]", await session.execute(statement)).rowcount
-                    return Rows[Change](ops=("destroy",))
+                    return Rows[Change](ops=(op,))
 
-                done = await execute("destroy", chunk)
+                done = await execute(op, chunk)
                 if not done.success:
                     detail = _RECLAIM_FAILED + done.errors[0].message
                     warning = classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail)
@@ -562,7 +565,7 @@ def _canonical(value: object) -> object:
         return [plain(value.src), plain(value.dest)]
     if isinstance(value, (list, tuple)):
         return [_canonical(item) for item in value]
-    if isinstance(value, dict):
+    if isinstance(value, Mapping):
         return {plain(str(key)): _canonical(item) for key, item in value.items()} or None
     msg = f"a keyed call's argument has no canonical form: {type(value).__name__}"
     raise TypeError(msg)
@@ -623,6 +626,8 @@ def _rule_of(annotation: Any) -> tuple[str, type[BaseModel] | None]:
         raise _NoRuleError
     if origin is dict and args == (str, Any):
         return "free-form", None
+    if origin is dict and len(args) == 2 and isinstance(args[0], type) and issubclass(args[0], str) and args[1] is str:
+        return "text map", None
     if annotation is bool:
         return "boolean", None
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):

@@ -51,7 +51,7 @@ from sqlalchemy import and_, bindparam, column, or_, select, true, values
 
 from vfs.paths import METADATA_ROOT, ROOT, TRASH_ROOT, Path, address_of, trash_path_of
 from vfs.results import ErrorKind, ResultError, classified, wrong_kind
-from vfs.results.kinds import DELETED_AT_KEY, TRASHED_KEY
+from vfs.results.kinds import DELETED_AT_KEY, TRASH_PATH_KEY, TRASHED_KEY
 from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.membership import membership
 
@@ -133,9 +133,12 @@ def classify_miss(target: Path, kinds: Mapping[str, str]) -> ResultError:
     return classified(ErrorKind.not_found, target)
 
 
-def trashed_hint(deleted_at: datetime) -> dict[str, object]:
-    """The fields a refusal at a tombstoned row carries: the flag and the time of the delete."""
-    return {TRASHED_KEY: True, DELETED_AT_KEY: deleted_at.isoformat()}
+def trashed_hint(deleted_at: datetime, *, path: str | None = None) -> dict[str, object]:
+    """The fields a refusal at a tombstoned row carries: the flag, the time of the delete, and its trash path."""
+    hint: dict[str, object] = {TRASHED_KEY: True, DELETED_AT_KEY: deleted_at.isoformat()}
+    if path is not None:
+        hint[TRASH_PATH_KEY] = trash_path_of(path)
+    return hint
 
 
 async def hinted(
@@ -490,7 +493,8 @@ def _with_hint(error: ResultError, found: Mapping[str, datetime]) -> ResultError
     deleted_at = found.get(str(error.path)) if error.kind == ErrorKind.not_found and not _hinted(error) else None
     if deleted_at is None:
         return error
-    return error.model_copy(update={"data": {**(error.data or {}), **trashed_hint(deleted_at)}})
+    path = str(error.path) if error.path is not None else None
+    return error.model_copy(update={"data": {**(error.data or {}), **trashed_hint(deleted_at, path=path)}})
 
 
 def _newest_id(entry: Table, path: ColumnElement[Any], owner: str | None = None) -> ColumnElement[Any]:

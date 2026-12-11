@@ -67,12 +67,41 @@ Every node speaks the same small vocabulary. Verbs take paths in, return one ans
 
 | Family | Verbs | What they answer |
 |---|---|---|
-| Read | `read` · `stat` · `ls` · `tree` | point reads and listings |
+| Read | `read` · `stat` · `ls` · `tree` | point reads (whole or byte `range`) and listings |
 | Find | `glob` · `grep` · `search` · `traverse` | *where it sits · what it says · what it means · how it connects* |
 | Mutate | `write` · `edit` · `delete` · `mkdir` · `move` · `copy` · `chmod` · `mkedge` | changes; `delete` is reversible through the trash and `restore` |
 | Execute | `exec` | run the thing at a path with words and input |
 
 Every family follows the same contract — paths in, one answer out.
+
+## Sending a call twice
+
+When a connection drops after a mutating verb runs, a caller can safely resend the same call under a `request_key`: the storage keeps the committed answer for that caller and key, so resending returns the first answer marked with `ErrorKind.replayed` instead of applying the change a second time.
+
+```python
+from vfs import Authority, ErrorKind, Principal
+
+alice = Authority.of(Principal("alice"))
+await kernel.grant("/enterprise", "alice", "read_write")
+
+first = await kernel.write(
+    path="/enterprise/audit.log",
+    content="deploy v1\n",
+    append=True,
+    request_key="deploy-log-1",
+    authority=alice,
+)
+again = await kernel.write(
+    path="/enterprise/audit.log",
+    content="deploy v1\n",
+    append=True,
+    request_key="deploy-log-1",
+    authority=alice,
+)
+assert first.success and again.success
+assert (await kernel.read("/enterprise/audit.log", authority=alice)).one().content == "deploy v1\n"
+assert [e.kind for e in again.errors] == [ErrorKind.replayed]
+```
 
 ## Find anything from every angle: glob, grep, search, traverse
 
@@ -134,7 +163,7 @@ What the tree does not do yet, and where each decision lives.
 
 - **Permissions are enforced at the node.** The mount-level and per-prefix map is checked before dispatch; row-level grants are landed ([spec 058](context/specifications/archive/058-row-level-permission-grants/spec.md)).
 - **A fresh storage's posture is `read_write`.** Until its posture changes, an anonymous caller may read and write on it. `add_mount(storage, path, posture="none")` mounts a storage closed, with the posture in force before the mount can be reached. Row grants and postures take the rungs of one ladder — `none`, `list`, `read`, `add`, `contribute`, `read_write` — and every verb's rung is one entry in a table.
-- **`copy` and `move` do not cross a mount boundary.** They come back `cross_mount`; copy a file across mounts with `read` and `write` ([spec 160](context/specifications/active/160-cross-mount-copy-as-read-plus-write/spec.md) lifts this for files).
+- **`move` and directory `copy` do not cross a mount boundary.** They come back `cross_mount`. A file `copy` crosses mounts as a bounded, verified `read` on the source mount and `write` on the destination mount, carrying one `INFO` `cross_mount` record per mount pair.
 - **`edit` does not touch a binary body.** It refuses `wrong_kind`; replace the bytes with `write(data=...)` ([spec 154](context/specifications/archive/154-errors-are-facts/spec.md)).
 - **Neither face is a storage and neither can be mounted.** `add_mount` and `storage=` take a storage backend, and either face handed to them raises a `TypeError`; mount the storages a kernel holds instead.
 

@@ -815,6 +815,7 @@ class TestUnlandedVerbStubs:
         assert storage.capabilities() == {
             "read",
             "stat",
+            "versions",
             "ls",
             "tree",
             "glob",
@@ -832,6 +833,7 @@ class TestUnlandedVerbStubs:
             "move",
             "copy",
             "chmod",
+            "accept_body",
             "grant",
             "revoke",
             "grants",

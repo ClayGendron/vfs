@@ -758,6 +758,7 @@ async def test_each_program_resolved_by_the_host_is_listed_for_the_machine() -> 
         "edit",
         "mkedge",
         "rmedge",
+        "versions",
     }
     assert not set(programs_module.PROGRAMS) & set(host_module.library_programs())
 

@@ -71,7 +71,11 @@ def extract_link_work(rows: Sequence[Any], generation: str) -> list[LinkWork]:
         for row in rows
         if row.ext in MARKDOWN_EXTENSIONS
         and row.content is not None
-        and not (row.content_hash == row.link_source_hash and row.link_generation == generation)
+        and not (
+            row.content_hash is not None
+            and row.content_hash == row.link_source_hash
+            and row.link_generation == generation
+        )
     ]
     parsed = extract_links([row.content for row in targets])
     return [LinkWork(row.entry_id, Path(row.path), refs) for row, refs in zip(targets, parsed, strict=True)]

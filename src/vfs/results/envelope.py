@@ -419,7 +419,7 @@ class Outcome(BaseModel):
         """
         validate_projection(projection)
         checked_budget(budget)
-        return render_errors(self._errors_rolled_beyond(max_errors).errors)
+        return render_errors(self._errors_rolled_beyond(max_errors).errors, ops=self.ops)
 
     def __str__(self) -> str:
         """Delegate to ``to_str()`` for default text rendering."""

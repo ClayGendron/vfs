@@ -6,9 +6,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from contextlib import AsyncExitStack
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from sqlalchemy import update
 from sqlalchemy.exc import DBAPIError
 
 from tests.base.test_authority import ALICE
@@ -28,6 +31,10 @@ from tests.support.base_doubles import (
     TransportFailStorage,
     _fan,
 )
+from tests.support.database_helpers import _url
+from tests.support.replay_contract import counted, heads
+from tests.support.server_schemas import ENGINE_LEGS, server_storage
+from tests.support.statements import recorded
 from tests.support.vids import vid_in
 from vfs import offload as offload_module
 from vfs.authority import Authority
@@ -39,8 +46,8 @@ from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.pattern_matching import ScopeChannel
 from vfs.permissions import read_write
 from vfs.results import ANSWERS, ErrorKind, Outcome, ResultError, RetryClass, Rows, Severity, refused
-from vfs.storage import ResolvedPair
-from vfs.storage.backends.database import seams
+from vfs.storage import ResolvedPair, slicing
+from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.replace import EditOperation
 from vfs.sync import VirtualFileSystem
@@ -214,14 +221,12 @@ async def test_move_same_terminal_dispatches_localized_pair() -> None:
     ]
 
 
-@pytest.mark.parametrize("op", ["move", "copy"])
-async def test_two_path_cross_mount_rejected(op: str) -> None:
+async def test_two_path_cross_mount_move_rejected() -> None:
     root = AsyncVirtualFileSystem()
     a, b = RecorderStorage(), RecorderStorage()
     await root.add_mount(a, "/a")
     await root.add_mount(b, "/b")
-    method = getattr(root, op)
-    result = await method(src="/a/x.txt", dest="/b/y.txt")
+    result = await root.move(src="/a/x.txt", dest="/b/y.txt")
     assert result.success is False
     assert result.errors[0].kind is ErrorKind.cross_mount
     assert a.calls == [] and b.calls == []
@@ -278,7 +283,132 @@ async def test_two_path_capability_gate_blocks() -> None:
     await root.add_mount(child, "/m")
     result = await root.move(src="/m/a.txt", dest="/m/b.txt")
     assert result.errors[0].kind is ErrorKind.unsupported
+
+
+@pytest.mark.parametrize("op", ["move", "copy"])
+async def test_replace_reaches_the_storage_only_when_true(op: str) -> None:
+    root = AsyncVirtualFileSystem()
+    child = RecorderStorage(transfer_replace="undoable")
+    await root.add_mount(child, "/m")
+    method = getattr(root, op)
+    plain = await method(src="/m/a.txt", dest="/m/b.txt")
+    assert plain.success is True
+    assert "replace" not in child.calls[-1][1]
+    explicit_false = await method(src="/m/a.txt", dest="/m/b.txt", replace=False)
+    assert explicit_false.success is True
+    assert "replace" not in child.calls[-1][1]
+    replacing = await method(src="/m/a.txt", dest="/m/b.txt", replace=True)
+    assert replacing.success is True
+    assert child.calls[-1][1].get("replace") is True
+
+
+@pytest.mark.parametrize("op", ["move", "copy"])
+@pytest.mark.parametrize("trait_value", [None, "destructive"], ids=["missing", "wrong-value"])
+async def test_a_storage_without_the_replace_trait_is_unsupported_and_never_called(
+    op: str, trait_value: str | None
+) -> None:
+    root = AsyncVirtualFileSystem()
+    child = RecorderStorage(transfer_replace=trait_value)
+    await root.add_mount(child, "/m")
+    method = getattr(root, op)
+    refused = await method(src="/m/a.txt", dest="/m/b.txt", replace=True)
+    assert refused.success is False
+    assert [(error.kind, error.path) for error in refused.errors] == [(ErrorKind.unsupported, "/m")]
+    assert "replace a file at a transfer's destination" in refused.errors[0].message
     assert child.calls == []
+
+
+async def test_a_replacing_move_across_mounts_is_cross_mount() -> None:
+    root = AsyncVirtualFileSystem()
+    a = RecorderStorage(transfer_replace="undoable")
+    b = RecorderStorage(transfer_replace="undoable")
+    await root.add_mount(a, "/a")
+    await root.add_mount(b, "/b")
+    result = await root.move(src="/a/x.txt", dest="/b/y.txt", replace=True)
+    assert result.success is False
+    assert result.errors[0].kind is ErrorKind.cross_mount
+    assert a.calls == [] and b.calls == []
+
+
+async def test_move_and_copy_destination_if_vids_routing_and_refusals() -> None:
+    root = AsyncVirtualFileSystem()
+    child = RecorderStorage(transfer_replace="undoable")
+    no_vid = RecorderStorage(vid=False, transfer_replace="undoable")
+    await root.add_mount(child, "/m")
+    await root.add_mount(no_vid, "/p")
+    # 1. Replacing move and copy route if_vids (sources) and if_dest_vids (destinations) separately localized to /m.
+    mv_ok = await root.move(
+        moves=[("/m/a.txt", "/m/b.txt")],
+        replace=True,
+        if_vids={"/m/a.txt": VID},
+        if_dest_vids={"/m/b.txt": OTHER_VID},
+    )
+    assert mv_ok.success is True
+    assert child.calls[-1][1]["if_vids"] == {Path("/a.txt"): VID}
+    assert child.calls[-1][1]["if_dest_vids"] == {Path("/b.txt"): OTHER_VID}
+    cp_ok = await root.copy(
+        copies=[("/m/a.txt", "/m/b.txt")],
+        replace=True,
+        if_vids={"/m/a.txt": VID},
+        if_dest_vids={"/m/b.txt": OTHER_VID},
+    )
+    assert cp_ok.success is True
+    assert child.calls[-1][1]["if_vids"] == {Path("/a.txt"): VID}
+    assert child.calls[-1][1]["if_dest_vids"] == {Path("/b.txt"): OTHER_VID}
+    # Single forms also accept both if_vid and if_dest_vid and omit empty kwargs.
+    cp_single = await root.copy("/m/a.txt", "/m/b.txt", replace=True, if_vid=VID, if_dest_vid=OTHER_VID)
+    assert cp_single.success is True
+    assert child.calls[-1][1]["if_vids"] == {Path("/a.txt"): VID}
+    assert child.calls[-1][1]["if_dest_vids"] == {Path("/b.txt"): OTHER_VID}
+    cp_none = await root.copy(copies=[("/m/a.txt", "/m/b.txt")], replace=True)
+    assert cp_none.success is True and "if_vids" not in child.calls[-1][1] and "if_dest_vids" not in child.calls[-1][1]
+    # 2. Overlapping source/destination paths (self-pairs and chains) are unambiguous with role-named maps.
+    for ok_call in (
+        root.move("/m/a.txt", "/m/a.txt", replace=True, if_vid=VID, if_dest_vid=OTHER_VID),
+        root.move(
+            moves=[("/m/a.txt", "/m/b.txt"), ("/m/b.txt", "/m/c.txt")],
+            replace=True,
+            if_vids={"/m/b.txt": VID},
+            if_dest_vids={"/m/b.txt": OTHER_VID},
+        ),
+        root.copy(
+            copies=[("/m/a.txt", "/m/b.txt"), ("/m/b.txt", "/m/c.txt")],
+            replace=True,
+            if_vids={"/m/b.txt": VID},
+            if_dest_vids={"/m/b.txt": OTHER_VID},
+        ),
+    ):
+        assert (await ok_call).success is True
+    child.calls.clear()
+    # 3. Unknown source/destination keys name the exact parameter and noun, 0 calls.
+    bad_src_mv = await root.move(moves=[("/m/a.txt", "/m/b.txt")], replace=True, if_vids={"/m/b.txt": VID})
+    assert bad_src_mv.errors[0].kind is ErrorKind.invalid
+    assert bad_src_mv.errors[0].message.endswith("each key of if_vids must be the path of a source in moves")
+    bad_dst_mv = await root.move(moves=[("/m/a.txt", "/m/b.txt")], replace=True, if_dest_vids={"/m/a.txt": VID})
+    assert bad_dst_mv.errors[0].message.endswith("each key of if_dest_vids must be the path of a destination in moves")
+    bad_src_cp = await root.copy(copies=[("/m/a.txt", "/m/b.txt")], replace=True, if_vids={"/m/b.txt": VID})
+    assert bad_src_cp.errors[0].message.endswith("each key of if_vids must be the path of a source in copies")
+    bad_dst_cp = await root.copy(copies=[("/m/a.txt", "/m/b.txt")], replace=True, if_dest_vids={"/m/a.txt": VID})
+    assert bad_dst_cp.errors[0].message.endswith("each key of if_dest_vids must be the path of a destination in copies")
+    # 4. Duplicate normalized key -> invalid naming the exact parameter.
+    dup = await root.copy(
+        copies=[("/m/a.txt", "/m/b.txt")], replace=True, if_dest_vids={"/m/b.txt": VID, "/m//b.txt": OTHER_VID}
+    )
+    assert dup.success is False and dup.errors[0].message.endswith("if_dest_vids names one path twice")
+    # 5. Empty batch with non-empty if_vids or if_dest_vids -> invalid.
+    empty_cp = await root.copy(copies=[], replace=True, if_dest_vids={"/m/b.txt": VID})
+    assert empty_cp.success is False and empty_cp.errors[0].kind is ErrorKind.invalid
+    assert child.calls == []
+    # 6. Mount without vid trait -> unsupported at mount path, 0 calls; partial keying of vid mount only succeeds.
+    no_vid_res = await root.copy(copies=[("/p/a.txt", "/p/b.txt")], replace=True, if_dest_vids={"/p/b.txt": VID})
+    assert [(e.kind, e.path) for e in no_vid_res.errors] == [(ErrorKind.unsupported, "/p")]
+    assert no_vid.calls == []
+    partial = await root.copy(
+        copies=[("/m/a.txt", "/m/b.txt"), ("/p/a.txt", "/p/b.txt")], replace=True, if_dest_vids={"/m/b.txt": VID}
+    )
+    assert partial.success is True
+    assert child.calls[-1][1]["if_dest_vids"] == {Path("/b.txt"): VID}
+    assert "if_dest_vids" not in no_vid.calls[-1][1]
 
 
 # ----------------------------------------------------------------------
@@ -1391,6 +1521,7 @@ SINGLE: dict[str, Callable[..., Awaitable[Rows[Change]]]] = {
     "edit": lambda root, path, **kw: root.edit(path, old="a", new="b", **kw),
     "delete": lambda root, path, **kw: root.delete(path, **kw),
     "move": lambda root, path, **kw: root.move(path, path + ".moved", **kw),
+    "copy": lambda root, path, **kw: root.copy(path, path + ".copied", **kw),
     "restore": lambda root, path, **kw: root.restore(path, **kw),
 }
 BATCH: dict[str, Callable[..., Awaitable[Rows[Change]]]] = {
@@ -1398,6 +1529,7 @@ BATCH: dict[str, Callable[..., Awaitable[Rows[Change]]]] = {
     "edit": lambda root, paths, **kw: root.edit(paths=paths, edits=[EditOperation("a", "b")], **kw),
     "delete": lambda root, paths, **kw: root.delete(paths=paths, **kw),
     "move": lambda root, paths, **kw: root.move(moves=[(p, p + ".moved") for p in paths], **kw),
+    "copy": lambda root, paths, **kw: root.copy(copies=[(p, p + ".copied") for p in paths], **kw),
     "restore": lambda root, paths, **kw: root.restore(paths=paths, **kw),
 }
 NOUNS = {
@@ -1405,6 +1537,7 @@ NOUNS = {
     "edit": "one of paths",
     "delete": "one of paths",
     "move": "a source in moves",
+    "copy": "a source in copies",
     "restore": "one of paths",
 }
 
@@ -2367,3 +2500,394 @@ async def test_a_vid_guards_a_restore_named_by_its_trash_path() -> None:
         vid = vid_in(await root.stat(trash))
         assert (await root.restore(paths=listed, if_vids={trash: vid})).success is True, mount
         assert await alive() == 1
+
+
+async def test_non_finite_edge_values_are_refused_before_dispatch() -> None:
+    """Bypassed non-finite Edge instances are refused at the router before touching storage."""
+    fs = RecorderFS()
+    valid = Edge(source=Path("/a.md"), target=Path("/b.md"), edge_type="ref", weight=1.0, distance=1.0)
+    for bad in (float("inf"), float("-inf"), float("nan")):
+        bad_edges = (
+            Edge.model_construct(source=Path("/a.md"), target=Path("/b.md"), edge_type="ref", weight=bad),
+            Edge.model_construct(source=Path("/a.md"), target=Path("/b.md"), edge_type="ref", distance=bad),
+            valid.model_copy(update={"weight": bad}),
+            valid.model_copy(update={"distance": bad}),
+        )
+        for edge in bad_edges:
+            for verb in (fs.mkedge, fs.rmedge):
+                res_plain = await verb(edges=[edge], authority=ALICE)
+                res_keyed = await verb(edges=[edge], request_key="edge-key-1", authority=ALICE)
+                assert res_plain.success is False and res_plain.errors[0].kind is ErrorKind.invalid
+                assert res_keyed.success is False and res_keyed.errors[0].kind is ErrorKind.invalid
+    assert fs.calls == []
+
+
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+async def test_a_keyed_batch_replays_only_its_committed_mounts(
+    env_var: str | None, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A keyed two-mount write rolled back on mount 2 replays mount 1 and commits mount 2 once on resend."""
+    async with AsyncExitStack() as stack:
+        if env_var is None:
+            dir_a, dir_b = tmp_path / "a", tmp_path / "b"
+            dir_a.mkdir()
+            dir_b.mkdir()
+            mount_a = DatabaseStorage(url=_url(dir_a))
+            mount_b = DatabaseStorage(url=_url(dir_b))
+            stack.push_async_callback(mount_a.close)
+            stack.push_async_callback(mount_b.close)
+        else:
+            mount_a = await stack.enter_async_context(server_storage(env_var))
+            mount_b = await stack.enter_async_context(server_storage(env_var))
+
+        root = AsyncVirtualFileSystem(storage=InMemoryStorage())
+        stack.push_async_callback(root.close)
+        await root.add_mount(mount_a, "/a")
+        await root.add_mount(mount_b, "/b")
+        assert (await root.grant("/a", "alice", "read_write", authority=Authority.system())).success is True
+        assert (await root.grant("/b", "alice", "read_write", authority=Authority.system())).success is True
+
+        real_kept = mount_b._replays.kept
+        failed_once = False
+
+        def fail_once(fn: Any, keyed: Any) -> Any:
+            wrapped = real_kept(fn, keyed)
+
+            async def run(session: Any) -> Any:
+                nonlocal failed_once
+                out = await wrapped(session)
+                if not failed_once:
+                    failed_once = True
+                    raise OSError("injected rollback on mount 2")
+                return out
+
+            return run
+
+        monkeypatch.setattr(mount_b._replays, "kept", fail_once)
+
+        batch = [Entry(path=Path("/a/f.txt"), content="one"), Entry(path=Path("/b/g.txt"), content="two")]
+        first = await root.write(batch, request_key="batch-key-1", authority=ALICE)
+        assert first.success is False
+        assert [row.path for row in first.rows] == [Path("/a/f.txt")]
+        assert [(e.kind, e.source) for e in first.errors] == [(ErrorKind.unavailable, Path("/b"))]
+        assert (await root.stat("/a/f.txt")).success is True
+        assert (await root.stat("/b/g.txt")).success is False
+        assert len(await heads(mount_a)) == 1
+        assert await heads(mount_b) == []
+
+        stmts_a_second = recorded(mount_a)
+        second = await root.write(batch, request_key="batch-key-1", authority=ALICE)
+        assert second.success is True
+        assert stmts_a_second.mutations() == []
+        by_path_second = {row.path: row for row in second.rows}
+        assert sorted(by_path_second) == [Path("/a/f.txt"), Path("/b/g.txt")]
+        assert by_path_second[Path("/a/f.txt")] == first.rows[0]
+        assert by_path_second[Path("/a/f.txt")].version == 1
+        assert by_path_second[Path("/b/g.txt")].version == 1
+        replayed_second = [e for e in second.errors if e.kind is ErrorKind.replayed]
+        assert len(replayed_second) == 1 and replayed_second[0].source == Path("/a")
+        assert (await root.read("/a/f.txt")).one().content == "one"
+        assert (await root.read("/b/g.txt")).one().content == "two"
+
+        stmts_a = recorded(mount_a)
+        stmts_b = recorded(mount_b)
+        third = await root.write(batch, request_key="batch-key-1", authority=ALICE)
+        assert third.success is True
+        assert third.rows == second.rows
+        replayed_third = [e for e in third.errors if e.kind is ErrorKind.replayed]
+        assert {e.source for e in replayed_third} == {Path("/a"), Path("/b")}
+        assert stmts_a.mutations() == [] and counted(stmts_a) == ["SELECT"]
+        assert stmts_b.mutations() == [] and counted(stmts_b) == ["SELECT"]
+
+        # Keyed grant at a child mount preserves rebased path_prefix and original granted_at on replay.
+        g1 = await root.grant("/a", "bob", "read", request_key="grant-key-1", authority=Authority.system())
+        g2 = await root.grant("/a", "bob", "read", request_key="grant-key-1", authority=Authority.system())
+        assert g1.success is True and g2.success is True
+        assert g1.grants is not None and g2.grants is not None
+        assert len(g1.grants) == 1 and g2.grants == g1.grants
+        assert g2.grants[0].path_prefix == Path("/a")
+        assert g2.grants[0].granted_at == g1.grants[0].granted_at
+        assert [e.kind for e in g2.errors] == [ErrorKind.replayed]
+
+
+async def test_mixed_mount_ranged_read_accounts_window_bytes_on_both_mounts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """slicing.served_window records pre-cut bytes on both native database mounts and derived mounts."""
+    root = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    canned = CannedStorage(
+        answers={
+            "read": Rows[EntryRow](ops=("read",), rows=[EntryRow(path=Path("/c.txt"), content="0123456789abcdef")])
+        }
+    )
+    await root.add_mount(canned, "/canned")
+    assert (await root.write(path="/native.txt", content="abcdefghijklmnopqrstuvwxyz")).success
+
+    recorded_windows: list[bytes] = []
+    real = slicing.served_window
+
+    def spy(body: bytes) -> bytes:
+        recorded_windows.append(body)
+        return real(body)
+
+    monkeypatch.setattr(slicing, "served_window", spy)
+    res = await root.read(paths=["/native.txt", "/canned/c.txt"], range=(2, 4))
+    assert res.success and len(res.rows) == 2
+    by_path = {str(r.path): r for r in res.rows}
+    assert by_path["/native.txt"].content == "cdef"
+    assert by_path["/canned/c.txt"].content == "2345"
+    # Native mount moved [0, 9) = 9 window bytes; derived mount moved its whole 16-byte body before cutting.
+    assert sorted(len(w) for w in recorded_windows) == [9, 16]
+    await root.close()
+
+
+async def test_ranged_verification_follows_the_mount_that_supplied_the_bytes() -> None:
+    """Native, checked/unchecked derived, unchecked engine-range, and generic floor set range_verified."""
+
+    class _CheckedDerived(RecorderStorage):
+        def __init__(self, row: EntryRow, errors: list[ResultError] | None = None) -> None:
+            super().__init__()
+            self._row = row
+            self._errors = errors or []
+
+        def traits(self) -> dict[str, Any]:
+            return {"read_check": "content_hash"}
+
+        async def read(self, **kwargs: Any) -> Rows[EntryRow]:
+            self.calls.append(("read", kwargs))
+            return Rows[EntryRow](ops=("read",), rows=[self._row], errors=list(self._errors))
+
+    class _UncheckedEngineRange(RecorderStorage):
+        def __init__(self, row: EntryRow) -> None:
+            super().__init__()
+            self._row = row
+
+        def traits(self) -> dict[str, Any]:
+            return {"read_range": "engine"}
+
+        async def read(self, **kwargs: Any) -> Rows[EntryRow]:
+            self.calls.append(("read", kwargs))
+            return Rows[EntryRow](ops=("read",), rows=[self._row])
+
+    class _CheckedEngineRange(_UncheckedEngineRange):
+        def traits(self) -> dict[str, Any]:
+            return {"read_range": "engine", "read_check": "content_hash"}
+
+    class _WrappedCheckedDerived(RecorderStorage):
+        """Forwards ordinary reads to a DatabaseStorage without exposing read_range='engine'."""
+
+        def __init__(self, inner: DatabaseStorage) -> None:
+            super().__init__()
+            self._inner = inner
+
+        def traits(self) -> dict[str, Any]:
+            return {"read_check": "content_hash"}
+
+        async def read(self, **kwargs: Any) -> Rows[EntryRow]:
+            self.calls.append(("read", kwargs))
+            return await self._inner.read(**kwargs)
+
+    root = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    # 1. Native mount (InMemoryStorage): complete range -> True, proper partial -> False.
+    assert (await root.write(path="/native.txt", content="0123456789abcdef")).success
+    full_nat = (await root.read("/native.txt", range=(0, 20))).one()
+    part_nat = (await root.read("/native.txt", range=(0, 4))).one()
+    assert full_nat.range_verified is True
+    assert part_nat.range_verified is False
+
+    # 2. Checked derived mount (declares read_check, no read_range):
+    #    - healthy source text with narrow projection privately fetches source, stamps True, strips source back off.
+    ok_derived = _CheckedDerived(EntryRow(path=Path("/ok.txt"), content="0123456789", source="text"))
+    await root.add_mount(ok_derived, "/cd_ok")
+    res_ok = await root.read("/cd_ok/ok.txt", columns=frozenset({"content"}), range=(0, 4))
+    assert res_ok.success and len(ok_derived.calls) == 1
+    assert "source" in ok_derived.calls[0][1]["columns"]
+    row_ok = res_ok.one()
+    assert (row_ok.content, row_ok.range_verified) == ("0123", True)
+    assert "source" not in row_ok.populated and row_ok.source is None
+
+    #    - salvaged integrity warning -> range_verified=False.
+    warn_err = ResultError(
+        kind=ErrorKind.integrity,
+        message="mismatch",
+        severity=Severity.warning,
+        path=Path("/bad.txt"),
+        retryable=False,
+    )
+    salv_derived = _CheckedDerived(EntryRow(path=Path("/bad.txt"), content="0123456789", source="text"), [warn_err])
+    await root.add_mount(salv_derived, "/cd_salv")
+    res_salv = await root.read("/cd_salv/bad.txt", range=(0, 4), verify=False)
+    assert res_salv.success and res_salv.one().range_verified is False
+
+    #    - bytes rendering on checked derived -> range_verified=False; pending rendering strips private source.
+    rend_derived = _CheckedDerived(EntryRow(path=Path("/r.pdf"), content="Page 1", source="bytes"))
+    await root.add_mount(rend_derived, "/cd_rend")
+    res_rend = await root.read("/cd_rend/r.pdf", columns=frozenset({"content"}), range=(0, 4))
+    assert res_rend.one().range_verified is False and "source" not in res_rend.one().populated
+
+    pend_derived = _CheckedDerived(
+        EntryRow.model_validate(
+            {
+                "path": "/p.pdf",
+                "content": None,
+                "source": "bytes",
+                "populated": frozenset({"path", "content", "source"}),
+            }
+        )
+    )
+    await root.add_mount(pend_derived, "/cd_pend")
+    res_pend = await root.read("/cd_pend/p.pdf", columns=frozenset({"content"}), range=(0, 4))
+    assert "source" not in res_pend.one().populated and "range_verified" not in res_pend.one().populated
+
+    # 3. Unchecked derived mount -> range_verified=False.
+    canned = CannedStorage(
+        answers={"read": Rows[EntryRow](ops=("read",), rows=[EntryRow(path=Path("/u.txt"), content="0123456789")])}
+    )
+    await root.add_mount(canned, "/unchecked")
+    res_unc = await root.read("/unchecked/u.txt", range=(0, 4))
+    assert res_unc.one().range_verified is False
+
+    # 4. Unchecked engine-range mount: spoofed range_verified=True forced to False; stray on bodiless row stripped.
+    spoof = _UncheckedEngineRange(
+        EntryRow(path=Path("/e.txt"), content="0123", range_start=0, range_length=4, range_verified=True)
+    )
+    await root.add_mount(spoof, "/eng_unc")
+    res_spoof = await root.read("/eng_unc/e.txt", range=(0, 4))
+    assert res_spoof.one().range_verified is False
+
+    stray_bodiless = _UncheckedEngineRange(
+        EntryRow.model_validate(
+            {
+                "path": "/b.pdf",
+                "content": None,
+                "range_verified": True,
+                "populated": frozenset({"path", "content", "range_verified"}),
+            }
+        )
+    )
+    await root.add_mount(stray_bodiless, "/eng_stray")
+    res_stray = await root.read("/eng_stray/b.pdf", range=(0, 4))
+    assert res_stray.one().range_verified is None and "range_verified" not in res_stray.one().populated
+
+    # 5. Checked engine-range mount returning range_verified=None (even in populated) is normalized to False.
+    null_rv = _CheckedEngineRange(
+        EntryRow.model_validate(
+            {
+                "path": "/n.txt",
+                "content": "0123",
+                "range_start": 0,
+                "range_length": 4,
+                "range_verified": None,
+                "populated": frozenset({"path", "content", "range_start", "range_length", "range_verified"}),
+            }
+        )
+    )
+    await root.add_mount(null_rv, "/eng_null")
+    res_null = await root.read("/eng_null/n.txt", range=(0, 4))
+    assert res_null.one().range_verified is False and "range_verified" in res_null.one().populated
+
+    # 6. Direct generic database floor & checked derived wrapper: damaged suffix refuses/salvages;
+    #    columns={"content", "render_status"} without "source" matches whole and native reads on every render_status.
+    gen_storage = InMemoryStorage()
+    await root.add_mount(gen_storage, "/gen")
+    wrapper = _WrappedCheckedDerived(gen_storage)
+    await root.add_mount(wrapper, "/wrap")
+    assert (await root.write(path="/gen/good.txt", content="0123456789abcdef")).success
+    assert (await root.write(path="/gen/dmg.txt", content="0123456789abcdef")).success
+    assert (await root.write(path="/gen/r.bin", data=b"\x01\x02")).success
+    # Damage suffix of /gen/dmg.txt directly in storage.
+    async with gen_storage._host.session_factory() as session:
+        tables = gen_storage._host.tables
+        dmg_id = await session.execute(
+            update(tables.content)
+            .where(
+                tables.content.c.entry_id.in_(
+                    tables.entry.select()
+                    .with_only_columns(tables.entry.c.entry_id)
+                    .where(tables.entry.c.path == "/dmg.txt")
+                )
+            )
+            .values(content="0123456789abcdeX")
+        )
+        del dmg_id
+        await session.commit()
+
+    # Check whole vs native vs generic floor vs checked derived wrapper on narrow {"content", "render_status"}.
+    narrow = frozenset({"content", "render_status"})
+    orig_profile = gen_storage._host.profile
+    for status in ("empty", "pending", "truncated", "unsupported"):
+        async with gen_storage._host.session_factory() as session:
+            tables = gen_storage._host.tables
+            await session.execute(
+                update(tables.entry).where(tables.entry.c.path == "/r.bin").values(render_status=status)
+            )
+            await session.commit()
+        whole_r = await root.read("/gen/r.bin", columns=narrow)
+        native_r = await root.read("/gen/r.bin", columns=narrow, range=(0, 4))
+        derived_r = await root.read("/wrap/r.bin", columns=narrow, range=(0, 4))
+        gen_storage._host._profile = replace(orig_profile, body_slice=None)
+        try:
+            generic_r = await root.read("/gen/r.bin", columns=narrow, range=(0, 4))
+        finally:
+            gen_storage._host._profile = orig_profile
+        assert [(e.kind, e.severity) for e in native_r.errors] == [(e.kind, e.severity) for e in whole_r.errors]
+        assert [(e.kind, e.severity) for e in generic_r.errors] == [(e.kind, e.severity) for e in native_r.errors]
+        assert [(e.kind, e.severity) for e in derived_r.errors] == [(e.kind, e.severity) for e in native_r.errors]
+        assert native_r.one().content == generic_r.one().content == derived_r.one().content == whole_r.one().content
+        for r in (native_r, generic_r, derived_r):
+            assert "source" not in r.one().populated and r.one().source is None
+            assert ("range_verified" in r.one().populated) == (status == "empty")
+
+    # Generic floor damaged suffix: verify=True refuses integrity, verify=False salvages with range_verified=False.
+    gen_storage._host._profile = replace(orig_profile, body_slice=None)
+    try:
+        g_good = await root.read("/gen/good.txt", columns=frozenset({"content"}), range=(0, 4))
+        assert g_good.success and (g_good.one().content, g_good.one().range_verified) == ("0123", True)
+        assert "source" not in g_good.one().populated
+        g_ref = await root.read("/gen/dmg.txt", range=(0, 4))
+        assert g_ref.rows == () and [e.kind for e in g_ref.errors] == [ErrorKind.integrity]
+        g_salv = await root.read("/gen/dmg.txt", range=(0, 4), verify=False)
+        assert g_salv.success and (g_salv.one().content, g_salv.one().range_verified) == ("0123", False)
+        assert [(e.kind, e.severity) for e in g_salv.errors] == [(ErrorKind.integrity, Severity.warning)]
+    finally:
+        gen_storage._host._profile = orig_profile
+
+    await root.close()
+
+
+async def test_route_restore_to_guards_every_router_refusal() -> None:
+    """Every router-side refusal in _route_restore_to fires before storage dispatch."""
+    root = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    sub = RecorderStorage(vid=False, replay=False)
+    ro = RecorderStorage()
+    await root.add_mount(sub, "/sub/m", parents=True)
+    await root.add_mount(ro, "/ro", parents=True, permissions="read")
+
+    # Invalid source / destination paths under mutation rules.
+    assert (await root.restore("/.vfs/meta", to="/x.txt")).errors[0].kind == ErrorKind.invalid
+    assert (await root.restore("/a.txt", to="/")).errors[0].kind == ErrorKind.invalid
+
+    # Busy mount guards on source and destination.
+    assert (await root.restore("/sub", to="/out")).errors[0].kind == ErrorKind.busy
+    assert (await root.restore("/a.txt", to="/sub")).errors[0].kind == ErrorKind.busy
+
+    # Invalid destination path on read-only sub-mount fires invalid before read_only (matches root mount).
+    assert (await root.restore("/ro/a.txt", to="/ro/.vfs/trash/x")).errors[0].kind == ErrorKind.invalid
+
+    # Read-only mount gate refusal.
+    assert (await root.restore("/ro/a.txt", to="/ro/b.txt")).errors[0].kind == ErrorKind.read_only
+
+    # Sub-mount root destination refused as busy (mount point).
+    assert (await root.restore("/sub/m/a.txt", to="/sub/m")).errors[0].kind == ErrorKind.busy
+
+    # Storage without vid support refuses if_vid; storage without replay refuses request_key.
+    assert (await root.restore("/sub/m/a.txt", to="/sub/m/b.txt", if_vid=VID)).errors[0].kind == ErrorKind.unsupported
+    assert (
+        await root.restore(
+            "/sub/m/a.txt", to="/sub/m/b.txt", request_key="restore-key-router-1", authority=Authority.system()
+        )
+    ).errors[0].kind == ErrorKind.unsupported
+
+    # Closed VFS refuses restore(to=...).
+    await root.close()
+    assert (await root.restore("/a.txt", to="/b.txt")).errors[0].kind == ErrorKind.backend_unavailable

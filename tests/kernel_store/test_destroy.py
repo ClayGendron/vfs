@@ -572,6 +572,37 @@ async def test_a_closed_store_destroys_nothing(stores: Callable[..., KernelStore
         await store.destroy_expired()
 
 
+async def test_a_retention_pass_that_fails_a_slice_runs_no_store_pass(tmp_path: pathlib.Path, monkeypatch) -> None:
+    """Guards a retention pass whose slice fails mid-way from still triggering the kernel store destroy pass."""
+    path = tmp_path / "knowledge.db"
+    storage = SQLiteStorage(path=str(path), trash_days=0)
+    fs = AsyncVirtualFileSystem(storage=storage)
+    assert (await fs.write(path="/a.txt", content="alpha")).success is True
+    assert (await fs.write(path="/b.txt", content="beta")).success is True
+    assert (await fs.delete("/a.txt")).success is True
+    assert (await fs.delete("/b.txt")).success is True
+    store = fs._kernel_store
+    store.clock = SteppedClock(LATER)
+    table = await _expiring(store, expired=3)
+    store.register_destroyer("probe", _probe_destroyer(table))
+    passes = _counted_passes(store)
+    monkeypatch.setattr(type(storage._host), "membership_budget", property(lambda _self: 1))
+
+    async def fail_second_slice() -> None:
+        seams.clear("retention:after-slice")
+        # Close the mount below open posture so the second slice refuses before purging.
+        assert (await fs.set_posture("/", "read", authority=Authority.system())).success is True
+
+    with seams.installed("retention:after-slice", fail_second_slice):
+        destroyed = await fs.destroy(authority=Authority.of(Principal("alice")))
+    assert destroyed.success is False
+    assert [error.kind for error in destroyed.errors] == [ErrorKind.permission_denied]
+    assert len(destroyed.rows) == 1
+    assert passes == []
+    assert await count_rows(store, table) == 3
+    await fs.close()
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------

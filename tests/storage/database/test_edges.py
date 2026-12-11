@@ -659,3 +659,36 @@ async def test_an_edge_made_at_a_path_with_deleted_rows_reads_one_row(tmp_path) 
         found = await _endpoint_rows(session, host.tables, host.profile, host.membership_budget, [edge])
     assert (list(found), returned) == (["/a.txt"], [1])
     await storage.close()
+
+
+async def test_finite_edge_values_round_trip_across_sqlite_and_json(storage: DatabaseStorage) -> None:
+    """Finite weight/distance values round-trip identically across mkedge, SQLite traverse, and JSON."""
+    assert (
+        await storage.write(entries=[Entry(path=Path("/a.txt"), content="a"), Entry(path=Path("/b.txt"), content="b")])
+    ).success
+    cases = [
+        ("zero", 0.0, -0.0),
+        ("normal", 0.5, -2.5),
+        ("extremes", 1.7976931348623157e308, 5e-324),
+        ("none", None, None),
+    ]
+    edges = [
+        Edge(source=Path("/a.txt"), target=Path("/b.txt"), edge_type=name, weight=weight, distance=dist)
+        for name, weight, dist in cases
+    ]
+    created = await storage.mkedge(edges=edges)
+    assert created.success is True
+    by_type_answer = {row.type: (row.weight, row.distance) for row in created.rows}
+
+    walked = await storage.traverse(method="outbound", path=Path("/a.txt"), depth=1)
+    assert walked.success is True
+    by_type_stored = {row.type: (row.weight, row.distance) for row in walked.edges if row.type != "fs"}
+
+    restored = type(created).model_validate_json(created.model_dump_json())
+    by_type_json = {row.type: (row.weight, row.distance) for row in restored.rows}
+
+    for name, weight, dist in cases:
+        expected = (weight, dist)
+        assert by_type_answer[name] == expected
+        assert by_type_stored[name] == expected
+        assert by_type_json[name] == expected

@@ -1,16 +1,18 @@
-"""What ``rebuild`` and ``refresh`` answer with: what the index pass rendered and embedded.
+"""What ``rebuild`` and ``refresh`` answer with: what the index pass rendered, embedded, and reclaimed.
 
 A storage's two index passes answer a :class:`Maintenance`. It holds no
-rows; what the pass did is in two reports, each ``None`` when the pass
-did not touch that step:
+rows; what the pass did is in three reports, each ``None`` when the pass
+did not run or touch that step:
 
     done = await storage.rebuild()
     done.rendering      # the binaries the pass rendered to text, by outcome
     done.embedding      # the chunks the pass embedded, and with which model
+    done.retention      # the expired trash and orphans a rebuild reclaimed
 """
 
 from __future__ import annotations
 
+from datetime import datetime  # noqa: TC003 — Pydantic needs datetime at runtime for RetentionReport
 from typing import TYPE_CHECKING, Any, Final, NoReturn
 
 from pydantic import BaseModel, ConfigDict
@@ -70,23 +72,42 @@ class EmbeddingReport(BaseModel):
     refused: int = 0
 
 
+class RetentionReport(BaseModel):
+    """What the sliced trash retention pass of a ``rebuild`` removed, and when it ran.
+
+    ``destroyed`` counts expired deleted roots removed with their sets,
+    ``orphans_reclaimed`` counts orphaned body and version entry keys
+    reclaimed past the age fence, and ``ran_at`` is the UTC instant the
+    pass read once for its cutoff and fence.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    destroyed: int = 0
+    orphans_reclaimed: int = 0
+    ran_at: datetime
+
+
 # ---------------------------------------------------------------------------
 # The answer of an index pass
 # ---------------------------------------------------------------------------
 
 
 class Maintenance(Outcome):
-    """The answer of ``rebuild`` and ``refresh``: what the pass rendered and what it embedded.
+    """The answer of ``rebuild`` and ``refresh``: what the pass rendered, embedded, and reclaimed.
 
     ``rendering`` is ``None`` when the pass rendered nothing and nothing
-    is waiting, and ``embedding`` is ``None`` when no embedder is
-    configured or the pass did not reach the step. The pass's warnings,
-    and its failure if it had one, are the envelope's ``errors``. The
-    answer has no rows and no length.
+    is waiting, ``embedding`` is ``None`` when no embedder is configured
+    or the pass did not reach the step, and ``retention`` is populated by
+    a completed ``rebuild`` (``None`` on ``refresh`` or when ``rebuild``
+    did not complete retention). The pass's warnings, and its failure if
+    it had one, are the envelope's ``errors``. The answer has no rows and
+    no length.
     """
 
     rendering: RenderingReport | None = None
     embedding: EmbeddingReport | None = None
+    retention: RetentionReport | None = None
 
     @classmethod
     def merge(cls, results: Iterable[Outcome], *, op: str | None = None) -> NoReturn:
@@ -100,10 +121,14 @@ class Maintenance(Outcome):
 
     @classmethod
     def _validated_items(cls, data: dict[str, Any]) -> tuple[dict[str, Any], list[ResultError]]:
-        """The two reports of *data*, each validated alone and a bad one quarantined, then the errors."""
+        """The three reports of *data*, each validated alone and a bad one quarantined, then the errors."""
         kept: dict[str, Any] = {}
         bad: list[ResultError] = []
-        for name, model in (("rendering", RenderingReport), ("embedding", EmbeddingReport)):
+        for name, model in (
+            ("rendering", RenderingReport),
+            ("embedding", EmbeddingReport),
+            ("retention", RetentionReport),
+        ):
             raw = data.pop(name, None)
             if raw is not None:
                 reports, quarantined = _validated_each([raw], model, f"{name} report")

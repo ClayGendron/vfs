@@ -21,6 +21,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from vfs.ops import ByteRange
+from vfs.results.kinds import ErrorKind
 from vfs.storage.protocol import SupportsTraits
 
 if TYPE_CHECKING:
@@ -31,8 +32,8 @@ if TYPE_CHECKING:
     from vfs.results import Rows
     from vfs.storage.protocol import SupportsRead
 
-RANGE_FIELDS: Final[frozenset[str]] = frozenset({"range_start", "range_length"})
-"""The two row fields that say which bytes of the body a ranged read served."""
+RANGE_FIELDS: Final[frozenset[str]] = frozenset({"range_start", "range_length", "range_verified"})
+"""The three row fields a ranged read stamps: the served byte interval and whether a whole-source hash matched."""
 
 # A UTF-8 character's edge moves past at most three continuation bytes.
 _LOOKAROUND: Final = 3
@@ -100,40 +101,104 @@ def snap_text(window: bytes, base: int, offset: int, length: int) -> Snapped:
 
 
 async def read_through(storage: SupportsRead, authority: Authority, kwargs: Mapping[str, Any]) -> Rows[EntryRow]:
-    """Read from *storage*: a declared engine cut gets the range, any other storage one ordinary read, then the cut."""
+    """Read from *storage*: strip ``verify`` when default or unchecked, and cut ranges when ``read_range`` is absent."""
     asked = dict(kwargs)
+    checked = isinstance(storage, SupportsTraits) and "read_check" in storage.traits()
+    if "verify" in asked and (asked["verify"] is True or not checked):
+        asked.pop("verify")
     span = asked.pop("range", None)
     if span is None:
         return await storage.read(authority=authority, **asked)
     if isinstance(storage, SupportsTraits) and storage.traits().get("read_range") == "engine":
-        return await storage.read(authority=authority, range=span, **asked)
-    return slice_rows(await storage.read(authority=authority, **asked), ByteRange(*span))
+        result = await storage.read(authority=authority, range=span, **asked)
+        return _normalize_engine_range(result, checked=checked)
+    columns = asked.get("columns")
+    added_source = checked and columns is not None and "source" not in columns
+    if added_source:
+        asked["columns"] = frozenset(columns) | {"source"}
+    whole = await storage.read(authority=authority, **asked)
+    return slice_rows(whole, ByteRange(*span), checked=checked, strip_source=added_source)
 
 
-def slice_rows(result: Rows[EntryRow], span: ByteRange) -> Rows[EntryRow]:
+def served_window(body: bytes) -> bytes:
+    """Accounting seam for the pre-cut body bytes moved by a ranged read; returns *body* unchanged."""
+    return body
+
+
+def slice_rows(
+    result: Rows[EntryRow], span: ByteRange, *, checked: bool = False, strip_source: bool = False
+) -> Rows[EntryRow]:
     """*result* with each served body cut to *span*; errors, masks, paths and order stay as they were."""
-    return result.model_copy(update={"rows": tuple(cut_row(row, span) for row in result.rows)})
+    unverified_paths = {
+        str(error.path)
+        for error in result.errors
+        if error.path is not None
+        and (error.kind == ErrorKind.integrity or (error.kind == ErrorKind.unavailable and not error.retryable))
+    }
+    seen: set[Any] = set()
+    cut: list[EntryRow] = []
+    for row in result.rows:
+        first = row.path not in seen
+        seen.add(row.path)
+        is_checked_source = checked and (row.data is not None or (row.content is not None and row.source == "text"))
+        verified = is_checked_source and str(row.path) not in unverified_paths
+        sliced = cut_row(row, span, account=first, verified=verified)
+        if strip_source and (sliced.source is not None or "source" in sliced.populated):
+            sliced = sliced.model_copy(update={"source": None, "populated": sliced.populated - {"source"}})
+        cut.append(sliced)
+    return result.model_copy(update={"rows": tuple(cut)})
 
 
-def cut_row(row: EntryRow, span: ByteRange) -> EntryRow:
-    """One row's served body cut to *span* with its two range fields; a row with no body passes untouched."""
+def cut_row(row: EntryRow, span: ByteRange, *, account: bool = True, verified: bool = False) -> EntryRow:
+    """One row's served body cut to *span* with its three range fields; a row with no body passes untouched."""
     offset, length = span
     if row.data is not None:
-        body, start, served = row.data[offset : offset + length], offset, "data"
+        raw = served_window(row.data) if account else row.data
+        body, start, served = raw[offset : offset + length], offset, "data"
         value: object = body
     elif row.content is not None:
-        snapped = snap_text(row.content.encode(), 0, offset, length)
+        encoded = row.content.encode()
+        synthesized_empty = row.source != "text" and row.render_status == "empty" and row.content == ""
+        raw = served_window(encoded) if (account and not synthesized_empty) else encoded
+        snapped = snap_text(raw, 0, offset, length)
         body, start, served = snapped.body, snapped.start, "content"
         value = body.decode()
     else:
         return row
-    update = {served: value, "range_start": start, "range_length": len(body), "populated": row.populated | RANGE_FIELDS}
+    update = {
+        served: value,
+        "range_start": start,
+        "range_length": len(body),
+        "range_verified": verified,
+        "populated": row.populated | RANGE_FIELDS,
+    }
     return row.model_copy(update=update)
 
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _normalize_engine_range(result: Rows[EntryRow], *, checked: bool) -> Rows[EntryRow]:
+    """Ensure delivered engine slices carry boolean ``range_verified`` and bodiless rows carry none."""
+    changed = False
+    rows: list[EntryRow] = []
+    for row in result.rows:
+        if "range_start" not in row.populated or row.range_start is None:
+            if row.range_verified is not None or "range_verified" in row.populated:
+                row = row.model_copy(update={"range_verified": None, "populated": row.populated - {"range_verified"}})
+                changed = True
+            rows.append(row)
+            continue
+        needs_false = (not checked and (row.range_verified is not False or "range_verified" not in row.populated)) or (
+            checked and ("range_verified" not in row.populated or row.range_verified is None)
+        )
+        if needs_false:
+            row = row.model_copy(update={"range_verified": False, "populated": row.populated | {"range_verified"}})
+            changed = True
+        rows.append(row)
+    return result.model_copy(update={"rows": tuple(rows)}) if changed else result
 
 
 def _continues(byte: int) -> bool:

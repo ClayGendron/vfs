@@ -97,7 +97,9 @@ def test_expected_vocabulary() -> None:
                 "delete",
                 "restore",
                 "destroy",
+                "accept_body",
                 "stat",
+                "versions",
                 "mkdir",
                 "mkedge",
                 "rmedge",
@@ -181,7 +183,13 @@ def test_creating_is_never_harder_than_modifying() -> None:
 
 def test_the_listing_verbs_name_at_list_and_the_find_verbs_read() -> None:
     assert {op for op in READ_OPS if VERB_RUNGS[op].primary == "list"} == {"stat", "ls", "tree", "glob"}
-    assert {op for op in READ_OPS if VERB_RUNGS[op].primary == "read"} == {"read", "grep", "search", "traverse"}
+    assert {op for op in READ_OPS if VERB_RUNGS[op].primary == "read"} == {
+        "read",
+        "versions",
+        "grep",
+        "search",
+        "traverse",
+    }
     assert VERB_RUNGS["traverse"].passing == "list"
     assert VERB_RUNGS["mkedge"].passing == VERB_RUNGS["rmedge"].passing == "list"
     assert VERB_RUNGS["copy"].passing == "read"
@@ -194,7 +202,7 @@ def test_the_passing_rung_is_set_where_a_verb_reads_a_row_it_does_not_change() -
     assert VERB_RUNGS["copy"].passing == "read"
     others = ALL_OPS - {"traverse", "mkedge", "rmedge", "copy"}
     assert all(VERB_RUNGS[op].passing is None for op in others)
-    assert Needs._fields == ("primary", "create", "passing")
+    assert Needs._fields == ("primary", "create", "passing", "replaced")
 
 
 # ---------------------------------------------------------------------------
@@ -274,9 +282,10 @@ def test_pruned_vocabularies_are_gone() -> None:
 
 
 def test_destroy_and_mount_policy_are_developer_plane_ops() -> None:
-    assert {"destroy", "set_posture", "add_member", "remove_member"} == DEVELOPER_OPS
+    assert {"destroy", "accept_body", "set_posture", "add_member", "remove_member"} == DEVELOPER_OPS
     assert DEVELOPER_OPS <= WRITE_GATED_OPS
     assert not DEVELOPER_OPS & READ_OPS
+    assert "accept_body" not in library_programs()
 
 
 def test_destroy_is_a_developer_plane_op_and_sweep_is_gone() -> None:
@@ -296,6 +305,7 @@ async def test_no_agent_surface_op_ever_dispatches_destroy() -> None:
     calls = {
         "read": lambda: fs.read("/f.txt"),
         "stat": lambda: fs.stat("/f.txt"),
+        "versions": lambda: fs.versions("/f.txt"),
         "ls": lambda: fs.ls("/d"),
         "tree": lambda: fs.tree("/"),
         "glob": lambda: fs.glob("*.py"),
@@ -359,3 +369,44 @@ def test_the_shell_is_a_front_and_no_op() -> None:
 def test_a_mount_cannot_mask_the_shell() -> None:
     with pytest.raises(ValueError, match="cli"):
         mounts.validate_deny_ops(frozenset({"cli"}))  # ty: ignore[invalid-argument-type]
+
+
+def test_the_replaced_rung_is_the_rung_of_the_verb_the_replacement_performs() -> None:
+    assert VERB_RUNGS["move"].replaced == VERB_RUNGS["delete"].primary
+    assert VERB_RUNGS["copy"].replaced == VERB_RUNGS["write"].primary
+    for op, needs in VERB_RUNGS.items():
+        if op not in ("move", "copy"):
+            assert needs.replaced is None, op
+
+
+# ---------------------------------------------------------------------------
+# Keyless replay table
+# ---------------------------------------------------------------------------
+
+
+def test_every_write_gated_op_has_a_replay_row_and_non_idempotent_ops_are_keyed() -> None:
+    assert frozenset(ops.REPLAY) == WRITE_GATED_OPS
+    assert frozenset(op for op, row in ops.REPLAY.items() if row.shape == "idempotent") == ops.IDEMPOTENT_OPS
+    expected_idempotent = frozenset(
+        {
+            "destroy",
+            "accept_body",
+            "chmod",
+            "mkedge",
+            "rmedge",
+            "grant",
+            "revoke",
+            "set_posture",
+            "add_member",
+            "remove_member",
+        }
+    )
+    assert expected_idempotent == ops.IDEMPOTENT_OPS
+    assert WRITE_GATED_OPS - ops.IDEMPOTENT_OPS <= ops.KEYED_OPS
+    assert "REPLAY" not in vfs.__all__
+    for op, row in ops.REPLAY.items():
+        assert row.answers, op
+        forms = [ans.form for ans in row.answers]
+        assert len(forms) == len(set(forms)), (op, forms)
+        assert row.shape in ("idempotent", "recognisable", "applies_twice"), op
+        assert (row.shape == "applies_twice") == any(ans.applies_twice for ans in row.answers), op

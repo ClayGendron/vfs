@@ -19,7 +19,7 @@ import pytest
 
 import vfs.storage
 from tests.support.base_doubles import answer_of
-from vfs.ops import ALL_OPS, GRANT_OPS, MODE_OPS, MUTATING_OPS, WRITE_GATED_OPS
+from vfs.ops import ACCEPT_BODY_OPS, ALL_OPS, GRANT_OPS, MODE_OPS, MUTATING_OPS, WRITE_GATED_OPS
 from vfs.paths import Path
 from vfs.results import Outcome
 from vfs.storage import (
@@ -27,6 +27,7 @@ from vfs.storage import (
     TRAIT_VALUES,
     ResolvedPair,
     StorageBackend,
+    SupportsAcceptBody,
     SupportsClose,
     SupportsInstallExtensions,
     SupportsModes,
@@ -136,6 +137,12 @@ class Everything(PatternSearcher):
     async def remove_member(self, **kwargs: Any) -> Grants:
         return answer_of("remove_member")
 
+    async def versions(self, **kwargs: Any) -> Any:
+        return answer_of("versions")
+
+    async def accept_body(self, **kwargs: Any) -> Rows[Change]:
+        return answer_of("accept_body")
+
 
 # ----------------------------------------------------------------------
 # storage_ops — capability self-derivation
@@ -203,8 +210,22 @@ def test_mutation_family_is_exactly_the_write_gated_ops() -> None:
         async def rmedge(self, **kwargs: Any) -> Rows[EdgeChange]:
             return answer_of("rmedge")
 
-    # A storage that writes files and keeps no executable bit is a whole mutating storage and declares no chmod.
-    assert storage_ops(Mutating()) == storage_ops(ReadOnly()) | (MUTATING_OPS - MODE_OPS)
+    # A storage that writes files and keeps no executable bit or repair verb is a whole mutating storage.
+    assert storage_ops(Mutating()) == storage_ops(ReadOnly()) | (MUTATING_OPS - MODE_OPS - ACCEPT_BODY_OPS)
+
+
+def test_accept_body_family_is_independent_of_mutation() -> None:
+    class Accepter(ReadOnly):
+        async def accept_body(self, **kwargs: Any) -> Rows[Change]:
+            return answer_of("accept_body")
+
+    assert isinstance(Accepter(), SupportsAcceptBody)
+    assert not isinstance(Accepter(), SupportsMutation)
+    assert (
+        storage_ops(Accepter())
+        == storage_ops(ReadOnly()) | ACCEPT_BODY_OPS
+        == storage_ops(ReadOnly()) | {"accept_body"}
+    )
 
 
 def test_mode_family_is_chmod_alone() -> None:
@@ -422,9 +443,9 @@ def test_method_atomicity_names_every_mutating_seam_method_and_nothing_else() ->
     assert set(METHOD_ATOMICITY.values()) <= set(get_args(Atomicity))
 
 
-def test_the_resumable_methods_are_posture_and_the_two_index_passes() -> None:
+def test_the_resumable_methods_are_posture_the_two_index_passes_and_destroy() -> None:
     resumable = {name for name, model in METHOD_ATOMICITY.items() if model == "resumable"}
-    assert resumable == {"set_posture", "rebuild", "refresh"}
+    assert resumable == {"set_posture", "rebuild", "refresh", "destroy"}
 
 
 def test_the_atomicity_table_is_not_exported() -> None:

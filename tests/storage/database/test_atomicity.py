@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, update
 
 from tests.support.server_schemas import server_storage
 from tests.support.statements import recorded
@@ -49,6 +49,7 @@ class Scenario(NamedTuple):
 
     prepare: Callable[[DatabaseStorage], Awaitable[object]]
     call: Callable[[DatabaseStorage], Awaitable[Outcome]]
+    read_sessions: int = 0
 
 
 async def _nothing(_storage: DatabaseStorage) -> None:
@@ -58,6 +59,18 @@ async def _nothing(_storage: DatabaseStorage) -> None:
 async def _rebuilt_then_written(storage: DatabaseStorage) -> None:
     assert (await storage.rebuild()).success is True
     assert (await storage.write(entries=[Entry(path=Path("/d/c.txt"), content="gamma")])).success is True
+
+
+async def _delete_expired(storage: DatabaseStorage) -> None:
+    assert (await storage.set_trash_days(0)).success is True
+    assert (await storage.delete(path=A)).success is True
+
+
+async def _tamper_a(storage: DatabaseStorage) -> None:
+    entry = storage._host.tables.entry
+    async with storage._host.session_factory() as session:
+        await session.execute(update(entry).where(entry.c.path == str(A)).values(content_hash="0" * 64))
+        await session.commit()
 
 
 SCENARIOS: dict[str, Scenario] = {
@@ -71,7 +84,8 @@ SCENARIOS: dict[str, Scenario] = {
     "rmedge": Scenario(lambda s: s.mkedge(edges=[EDGE]), lambda s: s.rmedge(edges=[EDGE])),
     "delete": Scenario(_nothing, lambda s: s.delete(path=A)),
     "restore": Scenario(lambda s: s.delete(path=A), lambda s: s.restore(path=A)),
-    "destroy": Scenario(lambda s: s.delete(path=A), lambda s: s.destroy(path=Path("/.vfs/trash/d/a.txt"))),
+    "destroy": Scenario(_delete_expired, lambda s: s.destroy(path=Path("/.vfs/trash"))),
+    "accept_body": Scenario(_tamper_a, lambda s: s.accept_body(path=A, authority=SYSTEM), read_sessions=1),
     "grant": Scenario(_nothing, lambda s: s.grant(path=Path("/d"), principal="ann", level="read", authority=SYSTEM)),
     "revoke": Scenario(
         lambda s: s.grant(path=Path("/d"), principal="ann", level="read", authority=SYSTEM),
@@ -153,7 +167,7 @@ async def _assert_commits_as_declared(storage: DatabaseStorage, key: str, monkey
     result = await scenario.call(storage)
     assert result.success is True, result.errors
     if METHOD_ATOMICITY[key] == "whole_batch":
-        assert (counted.begun, counted.committed) == (1, 1)
+        assert (counted.begun, counted.committed) == (1 + scenario.read_sessions, 1)
     else:
         assert counted.committed > 1
 

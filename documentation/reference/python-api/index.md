@@ -57,6 +57,7 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 - [`Maintenance`](results.md#vfs.Maintenance): the answer of a storage backend's index pass.
 - [`RenderingReport`](results.md#vfs.RenderingReport): what an index pass rendered to text.
 - [`EmbeddingReport`](results.md#vfs.EmbeddingReport): what an index pass embedded, and with which model.
+- [`RetentionReport`](results.md#vfs.RetentionReport): what a rebuild's trash retention pass removed, and when it ran.
 - [`ResultError`](results.md#vfs.ResultError): one failure carried on an answer.
 - [`Run`](results.md#vfs.Run): what a line of the shell, or the thing at a path, printed and exited with.
 - [`ErrorKind`](results.md#vfs.ErrorKind): what went wrong.
