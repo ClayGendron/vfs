@@ -821,3 +821,9 @@ def test_sh_one_shot_repl_and_rebuild(tmp_path: FsPath, monkeypatch: pytest.Monk
     imp_out, imp_err = io.StringIO(), io.StringIO()
     assert _run(["serve", "--url", db_url, "--as", "alice"], stdout=imp_out, stderr=imp_err) == EX_CONFIG
     assert imp_out.getvalue() == "" and "vfs-py[mcp]" in imp_err.getvalue()
+
+
+def test_mcp_main_module_imports_main_serve() -> None:
+    """Importing ``vfs.mcp.__main__`` wires its entry point directly to ``vfs.cli._main_serve``."""
+    main_mod = importlib.import_module("vfs.mcp.__main__")
+    assert main_mod._main_serve is _main_serve

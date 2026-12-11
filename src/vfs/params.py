@@ -13,7 +13,7 @@ signature drift test, and the wire dialect's schema projection.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Final, NamedTuple, cast, get_args
 
 from vfs.authority import Authority
 from vfs.models.entry import APPEND_STATES_NO_BIT
@@ -47,15 +47,13 @@ from vfs.storage.slicing import one_body_violation, range_violation
 from vfs.vid import ABSENT, is_vid
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
     from vfs.ops import Op
 
 # ---------------------------------------------------------------------------
 # Module constants and rule types
 # ---------------------------------------------------------------------------
-
-_MODEL_KINDS: Final[frozenset[str]] = frozenset({"entries", "edits", "pairs", "edges"})
 
 # What a vid is, as a refusal describes it, and how much of a refused text a refusal shows.
 _VID_SHAPE: Final = "the 20 characters a result carries"
@@ -325,6 +323,17 @@ def param_violation(op: Op, params: Mapping[str, object]) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+def _require_all_param_kinds(name: str, table: Iterable[str]) -> None:
+    """Verify *table* has one entry for every member of :data:`ParamKind` and nothing else."""
+    expected = frozenset(get_args(ParamKind))
+    actual = frozenset(table)
+    if actual != expected:
+        missing = sorted(expected - actual)
+        extra = sorted(actual - expected)
+        msg = f"{name} must match ParamKind exactly (missing={missing}, extra={extra})"
+        raise ValueError(msg)
+
+
 def _check_value(op: Op, spec: ParamSpec, value: object) -> str | None:
     """Type and domain check for one supplied value.
 
@@ -336,52 +345,77 @@ def _check_value(op: Op, spec: ParamSpec, value: object) -> str | None:
             return f"{op} {spec.name} is required"
         if spec.nullable:
             return None
-    kind = spec.kind
-    if kind == "path" or kind in _MODEL_KINDS:
-        return None
-    if kind == "authority":
-        if not isinstance(value, Authority):
-            return f"{op} {spec.name} must be an Authority, got {type(value).__name__}"
-        return None
-    if kind == "str":
-        if not isinstance(value, str):
-            return f"{op} {spec.name} must be a string, got {type(value).__name__}"
-        if spec.choices is not None and value not in spec.choices:
-            return f"{op} {spec.name} must be one of {sorted(spec.choices)}, got {value!r}"
-        return None
-    if kind == "bytes":
-        if not isinstance(value, bytes):
-            return f"{op} {spec.name} must be bytes, got {type(value).__name__}"
-        return None
-    if kind == "int":
-        if not _in_int_domain(spec, value):
-            return f"{op} {spec.name} must be an integer{_int_bounds(spec)}, got {value!r}"
-        return None
-    if kind == "range":
-        problem = range_violation(value, INT_CEILING)
-        return None if problem is None else f"{op} {spec.name} {problem}"
-    if kind == "request_key":
-        problem = request_key_violation(value)
-        return None if problem is None else f"{op} {spec.name} {problem}"
-    if kind == "bool":
-        if not isinstance(value, bool):
-            return f"{op} {spec.name} must be a boolean, got {type(value).__name__}"
-        return None
-    if kind == "dict":
-        if not isinstance(value, dict):
-            return f"{op} {spec.name} must be a dict, got {type(value).__name__}"
-        return None
-    if kind == "vid":
-        return None if _vid_or_mark(value) else f"{op} {spec.name} must be a vid, {_VID_SHAPE}, got {_shown(value)}"
-    if kind == "vids":
-        return _check_vids(op, spec, value)
-    if kind in ("str_seq", "path_seq"):
-        if not isinstance(value, (tuple, list)):
-            return f"{op} {spec.name} must be a tuple of strings, got {type(value).__name__}"
-        return _check_items(op, spec, value)
-    if kind == "str_map":
-        return _check_str_map(op, spec, value)
-    if not isinstance(value, (frozenset, set, tuple, list)):  # str_set
+    checker = _VALUE_CHECKERS.get(spec.kind)
+    if checker is None:
+        msg = f"unsupported parameter kind {spec.kind!r}"
+        raise ValueError(msg)
+    return checker(op, spec, value)
+
+
+def _check_passthrough(_op: Op, _spec: ParamSpec, _value: object) -> str | None:
+    return None
+
+
+def _check_authority(op: Op, spec: ParamSpec, value: object) -> str | None:
+    if not isinstance(value, Authority):
+        return f"{op} {spec.name} must be an Authority, got {type(value).__name__}"
+    return None
+
+
+def _check_str(op: Op, spec: ParamSpec, value: object) -> str | None:
+    if not isinstance(value, str):
+        return f"{op} {spec.name} must be a string, got {type(value).__name__}"
+    if spec.choices is not None and value not in spec.choices:
+        return f"{op} {spec.name} must be one of {sorted(spec.choices)}, got {value!r}"
+    return None
+
+
+def _check_bytes(op: Op, spec: ParamSpec, value: object) -> str | None:
+    if not isinstance(value, bytes):
+        return f"{op} {spec.name} must be bytes, got {type(value).__name__}"
+    return None
+
+
+def _check_int(op: Op, spec: ParamSpec, value: object) -> str | None:
+    if not _in_int_domain(spec, value):
+        return f"{op} {spec.name} must be an integer{_int_bounds(spec)}, got {value!r}"
+    return None
+
+
+def _check_range(op: Op, spec: ParamSpec, value: object) -> str | None:
+    problem = range_violation(value, INT_CEILING)
+    return None if problem is None else f"{op} {spec.name} {problem}"
+
+
+def _check_request_key(op: Op, spec: ParamSpec, value: object) -> str | None:
+    problem = request_key_violation(value)
+    return None if problem is None else f"{op} {spec.name} {problem}"
+
+
+def _check_bool(op: Op, spec: ParamSpec, value: object) -> str | None:
+    if not isinstance(value, bool):
+        return f"{op} {spec.name} must be a boolean, got {type(value).__name__}"
+    return None
+
+
+def _check_dict(op: Op, spec: ParamSpec, value: object) -> str | None:
+    if not isinstance(value, dict):
+        return f"{op} {spec.name} must be a dict, got {type(value).__name__}"
+    return None
+
+
+def _check_vid(op: Op, spec: ParamSpec, value: object) -> str | None:
+    return None if _vid_or_mark(value) else f"{op} {spec.name} must be a vid, {_VID_SHAPE}, got {_shown(value)}"
+
+
+def _check_str_seq(op: Op, spec: ParamSpec, value: object) -> str | None:
+    if not isinstance(value, (tuple, list)):
+        return f"{op} {spec.name} must be a tuple of strings, got {type(value).__name__}"
+    return _check_items(op, spec, value)
+
+
+def _check_str_set(op: Op, spec: ParamSpec, value: object) -> str | None:
+    if not isinstance(value, (frozenset, set, tuple, list)):
         return f"{op} {spec.name} must be a set of strings, got {type(value).__name__}"
     return _check_items(op, spec, value)
 
@@ -408,6 +442,30 @@ def _check_str_map(op: Op, spec: ParamSpec, value: object) -> str | None:
             if not isinstance(part, str):
                 return f"{shape} {type(part).__name__}"
     return None
+
+
+_VALUE_CHECKERS: Final[dict[ParamKind, Callable[[Op, ParamSpec, object], str | None]]] = {
+    "path": _check_passthrough,
+    "str": _check_str,
+    "bytes": _check_bytes,
+    "int": _check_int,
+    "bool": _check_bool,
+    "dict": _check_dict,
+    "vid": _check_vid,
+    "vids": _check_vids,
+    "str_seq": _check_str_seq,
+    "str_set": _check_str_set,
+    "str_map": _check_str_map,
+    "path_seq": _check_str_seq,
+    "entries": _check_passthrough,
+    "edits": _check_passthrough,
+    "pairs": _check_passthrough,
+    "edges": _check_passthrough,
+    "authority": _check_authority,
+    "range": _check_range,
+    "request_key": _check_request_key,
+}
+_require_all_param_kinds("vfs.params._VALUE_CHECKERS", _VALUE_CHECKERS)
 
 
 def _vid_or_mark(value: object) -> bool:

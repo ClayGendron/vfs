@@ -4,10 +4,11 @@ matrix (invalid, parameter named, zero dispatch), and the precedence pins."""
 from __future__ import annotations
 
 import inspect
-from typing import TYPE_CHECKING, get_args
+from typing import TYPE_CHECKING, Any, cast, get_args
 
 import pytest
 
+import vfs.params as params_mod
 from tests.base.test_authority import ALICE, CALLS
 from tests.support.base_doubles import RecorderFS, RecorderStorage
 from vfs.base import AsyncVirtualFileSystem
@@ -21,7 +22,7 @@ from vfs.ops import (
     TRAVERSE_LIMIT_DEFAULT,
     WRITE_GATED_OPS,
 )
-from vfs.params import GRANTABLE, INT_CEILING, PARAMS, POSTURES, RULES, param_violation
+from vfs.params import GRANTABLE, INT_CEILING, PARAMS, POSTURES, RULES, ParamKind, ParamSpec, param_violation
 from vfs.results import ErrorKind, Run
 from vfs.session import AsyncSession
 from vfs.storage.grants import GRANTABLE_LEVELS, Posture
@@ -49,6 +50,16 @@ def test_every_verb_signature_matches_the_table() -> None:
         sig_names = {name for name in inspect.signature(verb).parameters if name != "self"}
         table_names = {spec.name for spec in specs}
         assert sig_names == table_names, f"{op}: drift on {sig_names ^ table_names}"
+
+
+def test_value_checkers_table_covers_every_param_kind_and_refuses_unknown() -> None:
+    expected = frozenset(get_args(ParamKind))
+    assert frozenset(params_mod._VALUE_CHECKERS) == expected
+    with pytest.raises(ValueError, match="ParamKind"):
+        params_mod._require_all_param_kinds("test", {k: v for k, v in params_mod._VALUE_CHECKERS.items() if k != "str"})
+    bad_spec = ParamSpec(name="mystery", kind=cast("Any", "unknown_kind"))
+    with pytest.raises(ValueError, match="unknown_kind"):
+        params_mod._check_value("read", bad_spec, "anything")
 
 
 def test_the_version_preconditions_are_gone_from_every_face_and_the_table() -> None:

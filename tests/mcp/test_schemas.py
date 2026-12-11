@@ -7,16 +7,17 @@ import json
 import re
 import sys
 from pathlib import Path as FilePath
-from typing import Any
+from typing import Any, cast, get_args
 
 import mcp_types
 import pytest
 from mcp_types import methods
 from pydantic import ValidationError
 
+import vfs.mcp.schemas as schemas_mod
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
-from vfs.mcp.adapter import STRUCTURED_REVISIONS, TEXT_ONLY_REVISIONS, to_call_tool_result
+from vfs.mcp.adapter import STRUCTURED_REVISIONS, TEXT_ONLY_REVISIONS, from_call_tool_result, to_call_tool_result
 from vfs.mcp.schemas import (
     ANNOTATED_REVISIONS,
     MEDIA_METADATA_COLUMNS,
@@ -34,7 +35,7 @@ from vfs.mcp.schemas import (
 )
 from vfs.models import Change, Edge, EdgeChange, EdgeRow, EntryRow, GrepHit, GrepLine, Node, SearchHit
 from vfs.ops import AGENT_OPS, DESTRUCTIVE_OPS, DEVELOPER_OPS, EXEC_OPS, READ_OPS, ByteRange, Op, TwoPathOperation
-from vfs.params import PARAMS
+from vfs.params import PARAMS, ParamKind, ParamSpec
 from vfs.paths import Path
 from vfs.results import (
     ErrorKind,
@@ -461,3 +462,53 @@ def test_schemas_names_its_extra_when_mcp_types_is_missing(monkeypatch: pytest.M
     module = importlib.util.module_from_spec(spec)
     with pytest.raises(ImportError, match=r"vfs-py\[mcp\]"):
         spec.loader.exec_module(module)
+
+
+def test_schema_and_parser_tables_cover_every_param_kind_and_refuse_non_wire_or_unknown() -> None:
+    expected = frozenset(get_args(ParamKind))
+    assert frozenset(schemas_mod._KIND_SCHEMAS) == expected
+    assert frozenset(schemas_mod._KIND_PARSERS) == expected
+
+    auth_spec = ParamSpec(name="authority", kind="authority")
+    with pytest.raises(ValueError, match="authority"):
+        schemas_mod._kind_schema(auth_spec)
+    with pytest.raises(ValueError, match="authority"):
+        schemas_mod._parse_param("read", auth_spec, [])
+
+    bogus_spec = ParamSpec(name="mystery", kind=cast("Any", "unknown_kind"))
+    with pytest.raises(ValueError, match="unknown_kind"):
+        schemas_mod._kind_schema(bogus_spec)
+    with pytest.raises(ValueError, match="unknown_kind"):
+        schemas_mod._parse_param("read", bogus_spec, [])
+
+
+def test_non_canonical_base64_padding_is_refused_on_tool_args_and_inbound_media() -> None:
+    # "QR==" decodes to b"A" with non-zero trailing pad bits; canonical form is "QQ==".
+    bad_single = call_args("write", {"path": "/a.bin", "data": "QR=="})
+    assert isinstance(bad_single, Outcome)
+    assert bad_single.success is False
+    assert bad_single.errors[0].kind == ErrorKind.invalid
+
+    bad_batch = call_args("write", {"entries": [{"path": "/a.bin", "data": "QR=="}]})
+    assert isinstance(bad_batch, Outcome)
+    assert bad_batch.success is False
+    assert bad_batch.errors[0].kind == ErrorKind.invalid
+
+    good_single = call_args("write", {"path": "/a.bin", "data": "QQ=="})
+    assert isinstance(good_single, dict) and good_single["data"] == b"A"
+
+    bad_reply = from_call_tool_result(
+        {"content": [{"type": "image", "data": "QR==", "mimeType": "image/png"}], "isError": False},
+        at="/x",
+    )
+    assert isinstance(bad_reply, Rows)
+    assert bad_reply.rows == ()
+    assert any("non-canonical" in (e.message or "") for e in bad_reply.errors)
+
+    good_reply = from_call_tool_result(
+        {"content": [{"type": "image", "data": "QQ==", "mimeType": "image/png"}], "isError": False},
+        at="/x",
+    )
+    assert isinstance(good_reply, Rows)
+    assert len(good_reply.rows) == 1
+    assert isinstance(good_reply.rows[0], EntryRow) and good_reply.rows[0].data == b"A"

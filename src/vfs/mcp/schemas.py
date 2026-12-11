@@ -21,11 +21,9 @@ adding ``content`` so ranged binary reads stay valid.
 
 from __future__ import annotations
 
-import base64
 import copy
 import math
-import re
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, WithJsonSchema, field_validator
@@ -36,10 +34,10 @@ except ImportError as exc:
     msg = "vfs.mcp.schemas needs the 'mcp-types' package: install vfs-py[mcp]"
     raise ImportError(msg) from exc
 
-from vfs.mcp.adapter import STRUCTURED_REVISIONS, TEXT_ONLY_REVISIONS
+from vfs.mcp.adapter import STRUCTURED_REVISIONS, TEXT_ONLY_REVISIONS, _decode_strict_base64
 from vfs.models import Edge, Entry
 from vfs.ops import AGENT_OPS, DESTRUCTIVE_OPS, EXEC_OPS, READ_OPS, ByteRange, Op, TwoPathOperation
-from vfs.params import INT_CEILING, PARAMS, ParamSpec
+from vfs.params import INT_CEILING, PARAMS, ParamKind, ParamSpec, _require_all_param_kinds
 from vfs.result_errors import ErrorKind, classified
 from vfs.results import Outcome, refused
 from vfs.results.envelope import validation_message
@@ -64,7 +62,6 @@ MEDIA_METADATA_COLUMNS: Final[frozenset[str]] = frozenset(
 
 _VID_PATTERN: Final[str] = rf"^(?:[0-9a-f]{{{VID_LENGTH}}}|{ABSENT})$"
 _REQUEST_KEY_PATTERN: Final[str] = r"^[!-~]+$"
-_STRICT_B64_RE: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z0-9+/=]+\Z")
 _MAX_DETAIL_CHARS: Final[int] = 256
 
 _ENTRY_WIRE_KEYS: Final[frozenset[str]] = frozenset({"path", "content", "data", "executable"})
@@ -502,111 +499,149 @@ def _param_schema(spec: ParamSpec) -> dict[str, Any]:
 
 
 def _kind_schema(spec: ParamSpec) -> dict[str, Any]:
-    kind = spec.kind
-    if kind == "path":
-        return {"type": "string"}
-    if kind == "str":
-        out: dict[str, Any] = {"type": "string"}
-        if spec.choices is not None:
-            out["enum"] = sorted(spec.choices)
-        return out
-    if kind == "bytes":
-        return {"type": "string", "contentEncoding": "base64"}
-    if kind == "int":
-        out = {"type": "integer"}
-        if spec.minimum is not None:
-            out["minimum"] = spec.minimum
-        if spec.maximum is not None:
-            out["maximum"] = spec.maximum
-        return out
-    if kind == "bool":
-        return {"type": "boolean"}
-    if kind == "dict":
-        return {"type": "object"}
-    if kind == "vid":
-        return {"type": "string", "pattern": _VID_PATTERN}
-    if kind == "vids":
-        return {"type": "object", "additionalProperties": {"type": "string", "pattern": _VID_PATTERN}}
-    if kind in {"str_seq", "path_seq"}:
-        return {"type": "array", "items": {"type": "string"}}
-    if kind == "str_set":
-        items: dict[str, Any] = {"type": "string", **({"enum": sorted(ROW_FIELDS)} if spec.name == "columns" else {})}
-        return {"type": "array", "uniqueItems": True, "items": items}
-    if kind == "str_map":
-        return {"type": "object", "additionalProperties": {"type": "string"}}
-    if kind == "range":
-        lo = 0 if spec.minimum is None else spec.minimum
-        hi = INT_CEILING if spec.maximum is None else spec.maximum
-        return {
-            "type": "array",
-            "items": {"type": "integer", "minimum": lo, "maximum": hi},
-            "minItems": 2,
-            "maxItems": 2,
-        }
-    if kind == "request_key":
-        return {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": MAX_REQUEST_KEY_LENGTH,
-            "pattern": _REQUEST_KEY_PATTERN,
-        }
-    if kind == "entries":
-        return {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Canonical target file path."},
-                    "content": {
-                        "type": ["string", "null"],
-                        "description": "UTF-8 text body (mutually exclusive with data).",
-                    },
-                    "data": {
-                        "type": ["string", "null"],
-                        "contentEncoding": "base64",
-                        "description": "Standard padded base64 binary body (mutually exclusive with content).",
-                    },
-                    "executable": {
-                        "type": ["boolean", "null"],
-                        "description": "Optional executable bit for this entry.",
-                    },
+    builder = _KIND_SCHEMAS.get(spec.kind)
+    if builder is None:
+        msg = f"unsupported parameter kind {spec.kind!r}"
+        raise ValueError(msg)
+    return builder(spec)
+
+
+def _schema_path(_spec: ParamSpec) -> dict[str, Any]:
+    return {"type": "string"}
+
+
+def _schema_str(spec: ParamSpec) -> dict[str, Any]:
+    out: dict[str, Any] = {"type": "string"}
+    if spec.choices is not None:
+        out["enum"] = sorted(spec.choices)
+    return out
+
+
+def _schema_bytes(_spec: ParamSpec) -> dict[str, Any]:
+    return {"type": "string", "contentEncoding": "base64"}
+
+
+def _schema_int(spec: ParamSpec) -> dict[str, Any]:
+    out: dict[str, Any] = {"type": "integer"}
+    if spec.minimum is not None:
+        out["minimum"] = spec.minimum
+    if spec.maximum is not None:
+        out["maximum"] = spec.maximum
+    return out
+
+
+def _schema_bool(_spec: ParamSpec) -> dict[str, Any]:
+    return {"type": "boolean"}
+
+
+def _schema_dict(_spec: ParamSpec) -> dict[str, Any]:
+    return {"type": "object"}
+
+
+def _schema_vid(_spec: ParamSpec) -> dict[str, Any]:
+    return {"type": "string", "pattern": _VID_PATTERN}
+
+
+def _schema_vids(_spec: ParamSpec) -> dict[str, Any]:
+    return {"type": "object", "additionalProperties": {"type": "string", "pattern": _VID_PATTERN}}
+
+
+def _schema_str_seq(_spec: ParamSpec) -> dict[str, Any]:
+    return {"type": "array", "items": {"type": "string"}}
+
+
+def _schema_str_set(spec: ParamSpec) -> dict[str, Any]:
+    items: dict[str, Any] = {"type": "string", **({"enum": sorted(ROW_FIELDS)} if spec.name == "columns" else {})}
+    return {"type": "array", "uniqueItems": True, "items": items}
+
+
+def _schema_str_map(_spec: ParamSpec) -> dict[str, Any]:
+    return {"type": "object", "additionalProperties": {"type": "string"}}
+
+
+def _schema_range(spec: ParamSpec) -> dict[str, Any]:
+    lo = 0 if spec.minimum is None else spec.minimum
+    hi = INT_CEILING if spec.maximum is None else spec.maximum
+    return {
+        "type": "array",
+        "items": {"type": "integer", "minimum": lo, "maximum": hi},
+        "minItems": 2,
+        "maxItems": 2,
+    }
+
+
+def _schema_request_key(_spec: ParamSpec) -> dict[str, Any]:
+    return {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": MAX_REQUEST_KEY_LENGTH,
+        "pattern": _REQUEST_KEY_PATTERN,
+    }
+
+
+def _schema_entries(_spec: ParamSpec) -> dict[str, Any]:
+    return {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Canonical target file path."},
+                "content": {
+                    "type": ["string", "null"],
+                    "description": "UTF-8 text body (mutually exclusive with data).",
                 },
-                "required": ["path"],
-                "additionalProperties": False,
-            },
-        }
-    if kind == "edits":
-        return {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "old": {"type": "string", "description": "Exact substring to find."},
-                    "new": {"type": "string", "description": "Replacement substring."},
-                    "replace_all": {
-                        "type": "boolean",
-                        "default": False,
-                        "description": "Replace every occurrence rather than requiring a unique match.",
-                    },
+                "data": {
+                    "type": ["string", "null"],
+                    "contentEncoding": "base64",
+                    "description": "Standard padded base64 binary body (mutually exclusive with content).",
                 },
-                "required": ["old", "new"],
-                "additionalProperties": False,
-            },
-        }
-    if kind == "pairs":
-        return {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "src": {"type": "string", "description": "Source path."},
-                    "dest": {"type": "string", "description": "Destination path."},
+                "executable": {
+                    "type": ["boolean", "null"],
+                    "description": "Optional executable bit for this entry.",
                 },
-                "required": ["src", "dest"],
-                "additionalProperties": False,
             },
-        }
-    # kind == "edges"
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+    }
+
+
+def _schema_edits(_spec: ParamSpec) -> dict[str, Any]:
+    return {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "old": {"type": "string", "description": "Exact substring to find."},
+                "new": {"type": "string", "description": "Replacement substring."},
+                "replace_all": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Replace every occurrence rather than requiring a unique match.",
+                },
+            },
+            "required": ["old", "new"],
+            "additionalProperties": False,
+        },
+    }
+
+
+def _schema_pairs(_spec: ParamSpec) -> dict[str, Any]:
+    return {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "src": {"type": "string", "description": "Source path."},
+                "dest": {"type": "string", "description": "Destination path."},
+            },
+            "required": ["src", "dest"],
+            "additionalProperties": False,
+        },
+    }
+
+
+def _schema_edges(_spec: ParamSpec) -> dict[str, Any]:
     return {
         "type": "array",
         "items": {
@@ -624,6 +659,35 @@ def _kind_schema(spec: ParamSpec) -> dict[str, Any]:
     }
 
 
+def _schema_withheld(spec: ParamSpec) -> dict[str, Any]:
+    msg = f"parameter kind {spec.kind!r} is withheld from the wire"
+    raise ValueError(msg)
+
+
+_KIND_SCHEMAS: Final[dict[ParamKind, Callable[[ParamSpec], dict[str, Any]]]] = {
+    "path": _schema_path,
+    "str": _schema_str,
+    "bytes": _schema_bytes,
+    "int": _schema_int,
+    "bool": _schema_bool,
+    "dict": _schema_dict,
+    "vid": _schema_vid,
+    "vids": _schema_vids,
+    "str_seq": _schema_str_seq,
+    "str_set": _schema_str_set,
+    "str_map": _schema_str_map,
+    "path_seq": _schema_str_seq,
+    "entries": _schema_entries,
+    "edits": _schema_edits,
+    "pairs": _schema_pairs,
+    "edges": _schema_edges,
+    "authority": _schema_withheld,
+    "range": _schema_range,
+    "request_key": _schema_request_key,
+}
+_require_all_param_kinds("vfs.mcp.schemas._KIND_SCHEMAS", _KIND_SCHEMAS)
+
+
 # ---------------------------------------------------------------------------
 # Internal argument validators
 # ---------------------------------------------------------------------------
@@ -635,104 +699,121 @@ def _invalid(op: Op, detail: str) -> Outcome:
     return run_of(answer) if op == "exec" else answer
 
 
-def _decode_strict_base64(label: str, value: Any) -> tuple[bytes | None, str | None]:
+def _decode_wire_base64(label: str, value: Any) -> tuple[bytes | None, str | None]:
     if not isinstance(value, str):
         return None, f"{label}: must be a base64 string"
-    if not value:
-        return b"", None
-    if not value.isascii() or len(value) % 4 != 0 or not _STRICT_B64_RE.match(value):
-        return None, f"{label}: must be valid padded standard base64"
-    try:
-        return base64.b64decode(value.encode("ascii"), validate=True), None
-    except ValueError:
-        return None, f"{label}: must be valid padded standard base64"
+    decoded, err, _ = _decode_strict_base64(value, alphabet="standard", subject="standard")
+    if decoded is None:
+        return None, f"{label}: {err or 'must be valid padded standard base64'}"
+    return decoded, None
 
 
 def _parse_param(op: Op, spec: ParamSpec, value: Any) -> tuple[Any, str | None]:
-    label = f"{op}.{spec.name}"
-    kind = spec.kind
-    if kind in {"path", "str"}:
-        if not isinstance(value, str):
-            return None, f"{label}: must be a string"
-        if spec.choices is not None and value not in spec.choices:
-            return None, f"{label}: must be one of {sorted(spec.choices)}"
-        return value, None
-    if kind == "bytes":
-        return _decode_strict_base64(label, value)
-    if kind == "int":
-        if type(value) is not int:
-            return None, f"{label}: must be an integer"
-        if spec.minimum is not None and value < spec.minimum:
-            return None, f"{label}: must be >= {spec.minimum}"
-        if spec.maximum is not None and value > spec.maximum:
-            return None, f"{label}: must be <= {spec.maximum}"
-        return value, None
-    if kind == "bool":
-        if not isinstance(value, bool):
-            return None, f"{label}: must be a boolean"
-        return value, None
-    if kind == "dict":
-        if not isinstance(value, dict):
-            return None, f"{label}: must be an object"
-        return dict(value), None
-    if kind == "vid":
-        if not isinstance(value, str) or (value != ABSENT and not is_vid(value)):
-            return None, f"{label}: must be a 20-hex vid or '{ABSENT}'"
-        return value, None
-    if kind == "vids":
-        if not isinstance(value, Mapping):
-            return None, f"{label}: must be an object mapping paths to vids"
-        out_vids: dict[str, str] = {}
-        for k, v in value.items():
-            if not isinstance(k, str):
-                return None, f"{label}: keys must be strings"
-            if not isinstance(v, str) or (v != ABSENT and not is_vid(v)):
-                return None, f"{label}[{k!r}]: must be a 20-hex vid or '{ABSENT}'"
-            out_vids[k] = v
-        return out_vids, None
-    if kind in {"str_seq", "path_seq"}:
-        if not isinstance(value, list):
-            return None, f"{label}: must be an array of strings"
-        for idx, item in enumerate(value):
-            if not isinstance(item, str):
-                return None, f"{label}[{idx}]: must be a string"
-        return tuple(value), None
-    if kind == "str_set":
-        if not isinstance(value, list):
-            return None, f"{label}: must be an array of unique strings"
-        seen: set[str] = set()
-        for idx, item in enumerate(value):
-            if not isinstance(item, str):
-                return None, f"{label}[{idx}]: must be a string"
-            if item in seen:
-                return None, f"{label}[{idx}]: duplicate value {item!r}"
-            if spec.name == "columns" and item not in ROW_FIELDS:
-                return None, f"{label}[{idx}]: unknown column {item!r}"
-            seen.add(item)
-        return frozenset(seen), None
-    if kind == "str_map":
-        if not isinstance(value, Mapping):
-            return None, f"{label}: must be an object mapping strings to strings"
-        out_map: dict[str, str] = {}
-        for k, v in value.items():
-            if not isinstance(k, str) or not isinstance(v, str):
-                return None, f"{label}: keys and values must be strings"
-            out_map[k] = v
-        return out_map, None
-    if kind == "range":
-        return _parse_range(label, spec, value)
-    if kind == "request_key":
-        violation = request_key_violation(value)
-        if violation is not None:
-            return None, f"{label}: {violation}"
-        return value, None
-    if kind == "entries":
-        return _parse_entries(label, value)
-    if kind == "edits":
-        return _parse_edits(label, value)
-    if kind == "pairs":
-        return _parse_pairs(label, value)
-    return _parse_edges(label, value)
+    parser = _KIND_PARSERS.get(spec.kind)
+    if parser is None:
+        msg = f"unsupported parameter kind {spec.kind!r}"
+        raise ValueError(msg)
+    return parser(f"{op}.{spec.name}", spec, value)
+
+
+def _parse_str(label: str, spec: ParamSpec, value: Any) -> tuple[Any, str | None]:
+    if not isinstance(value, str):
+        return None, f"{label}: must be a string"
+    if spec.choices is not None and value not in spec.choices:
+        return None, f"{label}: must be one of {sorted(spec.choices)}"
+    return value, None
+
+
+def _parse_bytes(label: str, _spec: ParamSpec, value: Any) -> tuple[Any, str | None]:
+    return _decode_wire_base64(label, value)
+
+
+def _parse_int(label: str, spec: ParamSpec, value: Any) -> tuple[Any, str | None]:
+    if type(value) is not int:
+        return None, f"{label}: must be an integer"
+    if spec.minimum is not None and value < spec.minimum:
+        return None, f"{label}: must be >= {spec.minimum}"
+    if spec.maximum is not None and value > spec.maximum:
+        return None, f"{label}: must be <= {spec.maximum}"
+    return value, None
+
+
+def _parse_bool(label: str, _spec: ParamSpec, value: Any) -> tuple[Any, str | None]:
+    if not isinstance(value, bool):
+        return None, f"{label}: must be a boolean"
+    return value, None
+
+
+def _parse_dict(label: str, _spec: ParamSpec, value: Any) -> tuple[Any, str | None]:
+    if not isinstance(value, dict):
+        return None, f"{label}: must be an object"
+    return dict(value), None
+
+
+def _parse_vid(label: str, _spec: ParamSpec, value: Any) -> tuple[Any, str | None]:
+    if not isinstance(value, str) or (value != ABSENT and not is_vid(value)):
+        return None, f"{label}: must be a 20-hex vid or '{ABSENT}'"
+    return value, None
+
+
+def _parse_vids(label: str, _spec: ParamSpec, value: Any) -> tuple[Any, str | None]:
+    if not isinstance(value, Mapping):
+        return None, f"{label}: must be an object mapping paths to vids"
+    out_vids: dict[str, str] = {}
+    for k, v in value.items():
+        if not isinstance(k, str):
+            return None, f"{label}: keys must be strings"
+        if not isinstance(v, str) or (v != ABSENT and not is_vid(v)):
+            return None, f"{label}[{k!r}]: must be a 20-hex vid or '{ABSENT}'"
+        out_vids[k] = v
+    return out_vids, None
+
+
+def _parse_str_seq(label: str, _spec: ParamSpec, value: Any) -> tuple[Any, str | None]:
+    if not isinstance(value, list):
+        return None, f"{label}: must be an array of strings"
+    for idx, item in enumerate(value):
+        if not isinstance(item, str):
+            return None, f"{label}[{idx}]: must be a string"
+    return tuple(value), None
+
+
+def _parse_str_set(label: str, spec: ParamSpec, value: Any) -> tuple[Any, str | None]:
+    if not isinstance(value, list):
+        return None, f"{label}: must be an array of unique strings"
+    seen: set[str] = set()
+    for idx, item in enumerate(value):
+        if not isinstance(item, str):
+            return None, f"{label}[{idx}]: must be a string"
+        if item in seen:
+            return None, f"{label}[{idx}]: duplicate value {item!r}"
+        if spec.name == "columns" and item not in ROW_FIELDS:
+            return None, f"{label}[{idx}]: unknown column {item!r}"
+        seen.add(item)
+    return frozenset(seen), None
+
+
+def _parse_str_map(label: str, _spec: ParamSpec, value: Any) -> tuple[Any, str | None]:
+    if not isinstance(value, Mapping):
+        return None, f"{label}: must be an object mapping strings to strings"
+    out_map: dict[str, str] = {}
+    for k, v in value.items():
+        if not isinstance(k, str) or not isinstance(v, str):
+            return None, f"{label}: keys and values must be strings"
+        out_map[k] = v
+    return out_map, None
+
+
+def _parse_request_key(label: str, _spec: ParamSpec, value: Any) -> tuple[Any, str | None]:
+    violation = request_key_violation(value)
+    if violation is not None:
+        return None, f"{label}: {violation}"
+    return value, None
+
+
+def _parse_withheld(_label: str, spec: ParamSpec, _value: Any) -> tuple[Any, str | None]:
+    msg = f"parameter kind {spec.kind!r} is withheld from the wire"
+    raise ValueError(msg)
 
 
 def _parse_range(label: str, spec: ParamSpec, value: Any) -> tuple[ByteRange | None, str | None]:
@@ -748,7 +829,7 @@ def _parse_range(label: str, spec: ParamSpec, value: Any) -> tuple[ByteRange | N
     return ByteRange(offset, length), None
 
 
-def _parse_entries(label: str, value: Any) -> tuple[list[Entry] | None, str | None]:
+def _parse_entries(label: str, _spec: ParamSpec, value: Any) -> tuple[list[Entry] | None, str | None]:
     if not isinstance(value, list):
         return None, f"{label}: must be an array of entry objects"
     out: list[Entry] = []
@@ -777,7 +858,7 @@ def _parse_entries(label: str, value: Any) -> tuple[list[Entry] | None, str | No
                 return None, f"{item_label}.content: must be a string"
             entry_kwargs["content"] = content
         else:
-            decoded, err = _decode_strict_base64(f"{item_label}.data", raw_data)
+            decoded, err = _decode_wire_base64(f"{item_label}.data", raw_data)
             if err is not None:
                 return None, err
             entry_kwargs["data"] = decoded
@@ -790,7 +871,7 @@ def _parse_entries(label: str, value: Any) -> tuple[list[Entry] | None, str | No
     return out, None
 
 
-def _parse_edits(label: str, value: Any) -> tuple[list[EditOperation] | None, str | None]:
+def _parse_edits(label: str, _spec: ParamSpec, value: Any) -> tuple[list[EditOperation] | None, str | None]:
     if not isinstance(value, list):
         return None, f"{label}: must be an array of edit objects"
     out: list[EditOperation] = []
@@ -814,7 +895,7 @@ def _parse_edits(label: str, value: Any) -> tuple[list[EditOperation] | None, st
     return out, None
 
 
-def _parse_pairs(label: str, value: Any) -> tuple[list[TwoPathOperation] | None, str | None]:
+def _parse_pairs(label: str, _spec: ParamSpec, value: Any) -> tuple[list[TwoPathOperation] | None, str | None]:
     if not isinstance(value, list):
         return None, f"{label}: must be an array of pair objects"
     out: list[TwoPathOperation] = []
@@ -847,7 +928,7 @@ def _parse_optional_finite_number(label: str, value: Any) -> tuple[float | None,
     return num, None
 
 
-def _parse_edges(label: str, value: Any) -> tuple[list[Edge] | None, str | None]:
+def _parse_edges(label: str, _spec: ParamSpec, value: Any) -> tuple[list[Edge] | None, str | None]:
     if not isinstance(value, list):
         return None, f"{label}: must be an array of edge objects"
     out: list[Edge] = []
@@ -874,3 +955,27 @@ def _parse_edges(label: str, value: Any) -> tuple[list[Edge] | None, str | None]
         except ValidationError as exc:
             return None, f"{item_label}: {validation_message(exc)}"
     return out, None
+
+
+_KIND_PARSERS: Final[dict[ParamKind, Callable[[str, ParamSpec, Any], tuple[Any, str | None]]]] = {
+    "path": _parse_str,
+    "str": _parse_str,
+    "bytes": _parse_bytes,
+    "int": _parse_int,
+    "bool": _parse_bool,
+    "dict": _parse_dict,
+    "vid": _parse_vid,
+    "vids": _parse_vids,
+    "str_seq": _parse_str_seq,
+    "str_set": _parse_str_set,
+    "str_map": _parse_str_map,
+    "path_seq": _parse_str_seq,
+    "entries": _parse_entries,
+    "edits": _parse_edits,
+    "pairs": _parse_pairs,
+    "edges": _parse_edges,
+    "authority": _parse_withheld,
+    "range": _parse_range,
+    "request_key": _parse_request_key,
+}
+_require_all_param_kinds("vfs.mcp.schemas._KIND_PARSERS", _KIND_PARSERS)

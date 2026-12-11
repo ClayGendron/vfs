@@ -1340,49 +1340,47 @@ def _sanitize_inline(text: str) -> str:
     return "".join(ch if ch.isprintable() else "?" for ch in collapsed)
 
 
-def _strict_b64_raw_len(encoded: str) -> int | None:
+def _strict_b64_raw_len(
+    encoded: str,
+    *,
+    alphabet: Literal["standard", "standard_or_urlsafe"] = "standard",
+) -> tuple[int, bool] | None:
+    """Return ``(raw_byte_len, is_urlsafe)`` for valid padded base64, or ``None``."""
     if encoded == "":
-        return 0
-    if len(encoded) % 4 != 0 or not encoded.isascii() or _STD_B64_RE.fullmatch(encoded) is None:
+        return 0, False
+    if len(encoded) % 4 != 0 or not encoded.isascii():
+        return None
+    is_std = _STD_B64_RE.fullmatch(encoded) is not None
+    is_url = alphabet == "standard_or_urlsafe" and not is_std and _URLSAFE_B64_RE.fullmatch(encoded) is not None
+    if not (is_std or is_url):
         return None
     pad = 2 if encoded.endswith("==") else 1 if encoded.endswith("=") else 0
-    return (len(encoded) // 4) * 3 - pad
+    return (len(encoded) // 4) * 3 - pad, is_url
 
 
-def _decode_strict_standard_b64(encoded: str, *, max_raw_bytes: int) -> tuple[bytes | None, str | None, bool]:
-    """Decode strict standard padded RFC 4648 base64 with an O(1) pre-decode length guard."""
-    if len(encoded) > _max_b64_len(max_raw_bytes):
-        return None, f"encoded media exceeds {max_raw_bytes}-byte limit", True
-    raw_len = _strict_b64_raw_len(encoded)
-    if raw_len is None:
-        return None, "invalid standard base64 encoding", False
+def _decode_strict_base64(
+    encoded: str,
+    *,
+    alphabet: Literal["standard", "standard_or_urlsafe"] = "standard",
+    max_raw_bytes: int | None = None,
+    subject: str = "media",
+) -> tuple[bytes | None, str | None, bool]:
+    """Decode strict padded RFC 4648 base64 with canonical padding bits and optional raw byte ceiling.
+
+    Returns ``(decoded, error_detail, exceeded_budget)``. When ``max_raw_bytes`` is set,
+    an O(1) encoded-length guard runs before regex or allocation.
+    """
+    if max_raw_bytes is not None and len(encoded) > _max_b64_len(max_raw_bytes):
+        return None, f"encoded {subject} exceeds {max_raw_bytes}-byte limit", True
+    parsed = _strict_b64_raw_len(encoded, alphabet=alphabet)
+    if parsed is None:
+        return None, f"invalid {subject} base64 encoding", False
+    raw_len, is_url = parsed
     if raw_len == 0:
         return b"", None, False
-    if raw_len > max_raw_bytes:
-        return None, f"decoded media ({raw_len} bytes) exceeds {max_raw_bytes}-byte limit", True
-    decoded = base64.b64decode(encoded.encode("ascii"), validate=True)
+    if max_raw_bytes is not None and raw_len > max_raw_bytes:
+        return None, f"decoded {subject} ({raw_len} bytes) exceeds {max_raw_bytes}-byte limit", True
     pad = 2 if encoded.endswith("==") else 1 if encoded.endswith("=") else 0
-    if pad and base64.b64encode(decoded[-(3 - pad) :]).decode("ascii") != encoded[-4:]:
-        return None, "non-canonical base64 padding bits", False
-    return decoded, None, False
-
-
-def _decode_legacy_urlsafe_b64(encoded: str, *, max_raw_bytes: int) -> tuple[bytes | None, str | None, bool]:
-    """Decode legacy embedded ``row['data']`` (URL-safe or standard padded base64) with a pre-decode size guard."""
-    if len(encoded) > _max_b64_len(max_raw_bytes):
-        return None, f"encoded row data exceeds {max_raw_bytes}-byte limit", True
-    if encoded == "":
-        return b"", None, False
-    if len(encoded) % 4 != 0 or not encoded.isascii():
-        return None, "invalid legacy base64 encoding", False
-    is_std = _STD_B64_RE.fullmatch(encoded) is not None
-    is_url = not is_std and _URLSAFE_B64_RE.fullmatch(encoded) is not None
-    if not (is_std or is_url):
-        return None, "invalid legacy base64 encoding", False
-    pad = 2 if encoded.endswith("==") else 1 if encoded.endswith("=") else 0
-    raw_len = (len(encoded) // 4) * 3 - pad
-    if raw_len > max_raw_bytes:
-        return None, f"decoded row data ({raw_len} bytes) exceeds {max_raw_bytes}-byte limit", True
     normalized = encoded.replace("-", "+").replace("_", "/") if is_url else encoded
     decoded = base64.b64decode(normalized.encode("ascii"), validate=True)
     if pad and base64.b64encode(decoded[-(3 - pad) :]).decode("ascii") != normalized[-4:]:
@@ -1490,7 +1488,9 @@ def _attach_legacy_data(
             continue
         rem = min(budgets.media_block_bytes, budgets.media_bytes - media_raw_bytes)
         if isinstance(raw_val, str):
-            dec, err, over = _decode_legacy_urlsafe_b64(raw_val, max_raw_bytes=rem)
+            dec, err, over = _decode_strict_base64(
+                raw_val, alphabet="standard_or_urlsafe", max_raw_bytes=rem, subject="row data"
+            )
             if dec is None:
                 warnings.append(
                     classified(
@@ -1726,14 +1726,14 @@ def _from_native_reply(
             if len(b64_data) != _max_b64_len(len(row.data)):
                 extra_warnings.append(_block_warning(b_idx, "media block disagrees with populated row data"))
                 continue
-            raw_len = _strict_b64_raw_len(b64_data)
-            if raw_len is None:
+            parsed_len = _strict_b64_raw_len(b64_data)
+            if parsed_len is None:
                 extra_warnings.append(_block_warning(b_idx, "invalid standard base64 encoding"))
                 continue
-            if raw_len != len(row.data):
+            if parsed_len[0] != len(row.data):
                 extra_warnings.append(_block_warning(b_idx, "media block disagrees with populated row data"))
                 continue
-            dec, err, _ = _decode_strict_standard_b64(b64_data, max_raw_bytes=len(row.data))
+            dec, err, _ = _decode_strict_base64(b64_data, max_raw_bytes=len(row.data))
             if dec is None:
                 extra_warnings.append(_block_warning(b_idx, err or "invalid standard base64 encoding"))
                 continue
@@ -1751,7 +1751,7 @@ def _from_native_reply(
             )
             continue
         rem_bytes = min(budgets.media_block_bytes, budgets.media_bytes - media_raw_bytes)
-        dec, err, over = _decode_strict_standard_b64(b64_data, max_raw_bytes=rem_bytes)
+        dec, err, over = _decode_strict_base64(b64_data, max_raw_bytes=rem_bytes)
         if dec is None:
             if over:
                 extra_warnings.append(
@@ -1804,7 +1804,7 @@ def _decode_foreign_media(
             True,
         )
     rem = min(budgets.media_block_bytes, budgets.media_bytes - media_raw_bytes)
-    dec, err, over = _decode_strict_standard_b64(b64_data, max_raw_bytes=rem)
+    dec, err, over = _decode_strict_base64(b64_data, max_raw_bytes=rem)
     if dec is None:
         if over:
             return (
