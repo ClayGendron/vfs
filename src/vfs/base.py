@@ -51,7 +51,7 @@ from collections.abc import Iterable, Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import TYPE_CHECKING, Any, Final, Generic, Literal, NamedTuple, assert_never
+from typing import TYPE_CHECKING, Any, Final, Generic, Literal, NamedTuple
 
 from pydantic import ValidationError
 
@@ -74,6 +74,9 @@ from vfs.mounts import (
     MountJudgement,
     Removals,
     admits_refusal,
+    closed_error,
+    gated_rel,
+    invalid_path_error,
     mount_table_refusal,
     normalize_mount_path,
     replay_lookup,
@@ -87,11 +90,14 @@ from vfs.mounts import (
     require_posture_kept,
     require_storage,
     set_mount_posture,
+    transfer_replace_refusal,
     validate_deny_ops,
     validate_posture,
+    version_read_refusal,
 )
 from vfs.offload import judge_rows, measured_entry, offload_pool, wall_truncation
 from vfs.ops import (
+    ACCEPT_BODY_SYSTEM_ONLY,
     MUTATING_OPS,
     TRAVERSE_DEPTH_DEFAULT,
     TRAVERSE_LIMIT_DEFAULT,
@@ -100,13 +106,12 @@ from vfs.ops import (
     GrepOutputMode,
     TwoPathOperation,
 )
+from vfs.pairs import coerce_pairs, plan_two_path, run_cross_groups
 from vfs.params import param_violation
 from vfs.paths import (
     ROOT,
     TRASH_ROOT,
-    TRASH_TARGET_VERBS,
     Path,
-    address_of,
     check_target_path,
     resolve_path,
 )
@@ -119,7 +124,7 @@ from vfs.permissions import (
     coerce_permissions,
     reaches_beneath,
 )
-from vfs.preconditions import Site, routed_vids, single_or_batch
+from vfs.preconditions import Site, required_by_mount, routed_vids, single_or_batch, vids_unissued
 from vfs.rerank import BM25Rerank, Reranker, fanout_depth, merge_ranked
 from vfs.results import (
     ANSWERS,
@@ -132,6 +137,7 @@ from vfs.results import (
     ResultError,
     Rows,
     Run,
+    Versions,
     as_answer,
     classified,
     refused,
@@ -143,30 +149,17 @@ from vfs.session import AsyncSession
 from vfs.session_ids import new_session_id
 from vfs.shell.host import refused_line, router_lines, run_cli
 from vfs.steps import STEPS, Mutation
-from vfs.storage import (
-    ResolvedPair,
-    StorageBackend,
-    SupportsClose,
-    SupportsExec,
-    SupportsGrants,
-    SupportsInstallExtensions,
-    SupportsModes,
-    SupportsMutation,
-    SupportsPatternSearch,
-    SupportsRankedSearch,
-    SupportsTraversal,
-    TransportError,
-)
+from vfs.storage import StorageBackend, SupportsClose, SupportsInstallExtensions
 from vfs.storage.backends.memory import InMemoryStorage
+from vfs.storage.dispatch import dispatch_storage
 from vfs.storage.replace import EditOperation
-from vfs.storage.slicing import read_through
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Sequence
 
     from vfs.mounts import AskStorage
     from vfs.ops import Op
-    from vfs.paths import ObjectKind, ResolvedPath
+    from vfs.paths import ObjectKind
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.vid import Vid, VidOrAbsent
 
@@ -316,7 +309,7 @@ class AsyncVirtualFileSystem(Kernel):
     A verb that changes something can also be refused with ``read_only``, when a permission map forbids
     the change whoever the caller is.
 
-    Sending a call twice. A request key is the caller's name for one call, 1 to 255 characters from ``!`` to
+    Sending a call twice. A :term:`request key` is the caller's name for one call, 1 to 255 characters from ``!`` to
     ``~``, passed as ``request_key``. A mount whose storage declares the ``replay`` trait keeps the answer to a
     keyed call that committed, and the same call sent again with the same key, by the same caller, to the same
     storage, within the time that storage keeps answers, gets the first answer back instead of running again. A
@@ -934,26 +927,38 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
+        verify: bool = True,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
+        version: int | None = None,
     ) -> Rows[EntryRow]:
-        """Read the content of one file, or of each file in ``paths``.
+        """Read one file (``path``) or many (``paths``); never both. Each path routes to its :term:`mount`.
 
-        Pass ``path``, or pass ``paths``, such as the ``paths`` of an earlier answer, and never both.
-        Each path of ``paths`` goes to the :term:`mount` that holds it, and the mounts are asked at the
-        same time. ``columns`` names the fields of a row to return. With none, the verb's
-        usual fields are returned.
+        ``columns`` narrows the returned fields. When omitted, all available metadata and the authoritative
+        body column (``content`` for text, ``data`` for bytes) are returned.
 
-        ``range=(offset, length)`` reads only the bytes ``[offset, offset + length)`` of each body, counted
-        from zero, and ``columns`` then names exactly one of ``content`` and ``data``. Raw ``data`` is served
-        as those bytes, cut short at the end. Text ``content`` is served as the whole UTF-8 characters they
-        touch, so each edge moves out by at most three bytes: ``range=(2, 1)`` of ``"a😀z"`` serves ``"😀"``.
-        Each served row carries ``range_start`` and ``range_length``, the bytes it holds; a read from past
-        the end serves an empty body at ``offset``, and the next page starts at ``range_start + range_length``.
-        ``size_bytes``, ``content_hash`` and ``version`` describe the whole body. A storage that cuts in its engine
-        moves only the slice, unchecked against the hash; any other serves one whole read, checked, then cut.
+        ``verify`` controls hash verification on mounts that declare ``read_check``. By default (``verify=True``),
+        every whole body is checked against its recorded hash across two snapshots; a ``mismatch``, ``missing``
+        body, or ``unhashed`` row is refused as ``vfs.unavailable.integrity`` (never retryable), while a bytes
+        rendering has no hash of its own. With ``verify=False``, a confirmed ``mismatch`` or ``unhashed`` body is
+        salvaged alongside an ``integrity`` warning (decoding invalid UTF-8 text with U+FFFD replacement), while
+        ``missing`` bodies and broken version chains stay refused. Mounts without ``read_check`` serve bodies
+        unchecked regardless of ``verify``.
 
-        The call returns a :class:`Rows` with a row for each file that was read. A path that holds
-        nothing, or nothing the caller may see, is refused with ``not_found``. A directory is ``wrong_kind``.
+        ``range=(offset, length)`` reads bytes ``[offset, offset + length)`` with ``columns`` naming one of
+        ``content`` or ``data``. Each delivered row stamps ``range_start``, ``range_length``, and
+        ``range_verified`` (``True`` when a whole-source hash matched for that version, ``False`` when unverified,
+        absent when no body was delivered); text edges snap outward to UTF-8 boundaries. An engine cut reports
+        ``missing`` and ``unhashed`` on any range, hashes complete windows, and serves a proper partial slice
+        without hashing the whole file (``range_verified=False``, rendered with ``source hash unverified`` in the
+        slice marker, distinct from a salvage ``integrity`` warning); a derived checked fallback reads whole first,
+        so it can refuse the same prefix. Under ``verify=False``, an undecodable partial UTF-8 source fetches its
+        full body to slice U+FFFD replacement text in replacement UTF-8 coordinates. Verifying a caller-assembled
+        object requires pieces from one version hashed whole in order.
+
+        ``version`` reads one file at version ``N`` (resolving to the newest stored body at or below ``N``,
+        carrying that stored row's own ``version`` and ``vid``) with neither ``paths`` nor ``range``.
+
+        Returns :class:`Rows`; missing or hidden paths answer ``not_found``, directories answer ``wrong_kind``.
         """
         call: dict[str, object] = {
             "path": path,
@@ -961,14 +966,19 @@ class AsyncVirtualFileSystem(Kernel):
             "columns": columns,
             "authority": authority,
             "range": range,
+            "verify": verify,
+            "version": version,
         }
         if (wrong := self._gate_params("read", **call)) is not None:
             return refused("read", wrong)
         byte_range = None if range is None else ByteRange(*range)
         call["range"] = byte_range
-        return await self._route_single(
-            "read", Rows[EntryRow], path, paths, call=call, columns=columns, authority=authority, range=byte_range
-        )
+        asked: dict[str, Any] = {"columns": columns, "authority": authority, "range": byte_range}
+        if not verify:
+            asked["verify"] = False
+        if version is not None:
+            asked["version"] = version
+        return await self._route_single("read", Rows[EntryRow], path, paths, call=call, **asked)
 
     async def stat(
         self,
@@ -995,6 +1005,48 @@ class AsyncVirtualFileSystem(Kernel):
             "stat", Rows[EntryRow], path, paths, call=call, columns=columns, authority=authority
         )
         return shown_rights(stated, columns, self._listing)
+
+    async def versions(
+        self,
+        path: str | None = None,
+        paths: Sequence[str] | None = None,
+        *,
+        after: str | None = None,
+        limit: int | None = None,
+        authority: Authority | None = None,
+    ) -> Versions:
+        """List body-start versions newest first for one file (``path``) or each file in ``paths``; never both.
+
+        Each returned :class:`~vfs.models.VersionRow` carries the version's ``version``, ``vid``, ``content_hash``,
+        ``size_bytes``, ``source``, ``created_at``, write attribution (``actor``, ``provenance``,
+        ``source_identity``, ``subjects``, ``grant_revision``), line diff sizes (``lines_added``, ``lines_removed``
+        for text), and ``accepted_as_version`` when replaced by ``accept_body``. Body payloads are never returned
+        here; read a version's body with :meth:`read` passing ``version=N``.
+
+        ``limit`` caps how many versions are returned per file (default 50). For a single ``path``, ``after``
+        resumes strictly older than a prior page's ``next_versions`` version key (``<version>.<vid>``). A batch in
+        ``paths`` takes no ``after``; each file's versions appear newest first in the order ``paths`` named it,
+        with ``next_versions`` mapping each truncated path to its continuation key.
+
+        Returns :class:`Versions`; missing, trashed, or hidden paths answer ``not_found``, directories answer
+        ``wrong_kind``, and mounts without version history answer ``unsupported``.
+        """
+        call: dict[str, object] = {
+            "path": path,
+            "paths": paths,
+            "after": after,
+            "limit": limit,
+            "authority": authority,
+        }
+        if (wrong := self._gate_params("versions", **call)) is not None:
+            return refused("versions", wrong, answer=Versions)
+        ans = await self._route_single(
+            "versions", Versions, path, paths, call=call, after=after, limit=limit, authority=authority
+        )
+        if paths is not None and ans.rows:
+            ordered = [r.path for p in paths if (r := resolve_path(p)).path is not None]
+            return ans.reorder_by_paths(ordered)
+        return ans
 
     async def ls(
         self,
@@ -1128,7 +1180,9 @@ class AsyncVirtualFileSystem(Kernel):
         Under ``if_absent`` the second meets the first, and the call is refused with ``exists``.
 
         A write of the body a file already holds changes nothing: its row comes back ``unchanged`` at its version.
-        Each file's row carries ``content_hash``, the SHA-256 recorded for the body the file now holds.
+        Each file's row carries ``content_hash``, the SHA-256 recorded for the body the file now holds. Overwriting a
+        file whose stored body was damaged heals the live row, archives the damaged pre-image in history under its old
+        recorded hash, and returns an ``integrity`` warning naming that archived version.
 
         ``if_vid`` is the :class:`~vfs.vid.Vid` of the file the caller expects to replace, as a read of the file
         returned it. If the row at the path is another file, or the same file at another version, the write is
@@ -1156,7 +1210,8 @@ class AsyncVirtualFileSystem(Kernel):
         that holds no file is created with the body as its whole contents. A text file stays text while what is
         added is text, and becomes a bytes file when it is not. An append sent twice adds its body twice. Give
         ``if_vid`` with it to add at most once: the second call then finds a later vid and is refused with
-        ``conflict``.
+        ``conflict``. An append verifies the existing body against its recorded hash first and refuses a damaged base
+        with ``integrity`` without writing.
 
         If ``parents`` is false, every parent directory must already exist. If ``parents`` is true, the
         missing parents are made, as ``mkdir -p`` makes them. ``if_absent`` and ``parents`` apply to
@@ -1212,7 +1267,7 @@ class AsyncVirtualFileSystem(Kernel):
             return refused("write", classified(ErrorKind.invalid, detail=detail))
         resolved = resolve_path(path, mutation=True)
         if resolved.path is None:
-            return refused("write", _invalid_path(resolved, path))
+            return refused("write", invalid_path_error(resolved, path))
         try:
             entry = await measured_entry(resolved.path, content, data, executable=executable)
         except ValidationError as exc:
@@ -1262,7 +1317,10 @@ class AsyncVirtualFileSystem(Kernel):
         whose storage issues no vid refuses a call that requires one there with ``unsupported``.
 
         The call returns a :class:`Rows`; each edited file's row carries the ``content_hash`` recorded
-        for its new text. An ``edits`` that is not a list of :class:`EditOperation` is refused with ``invalid``.
+        for its new text. Every target's stored text is verified against its recorded hash before any edit is applied,
+        and a damaged base refuses the mount's batch with ``integrity``. Single-target edits serialize on the
+        target's row so concurrent edits of one file all land; multi-target edits take no lock first. An ``edits``
+        that is not a list of :class:`EditOperation` is refused with ``invalid``.
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
         """
         call: dict[str, object] = {
@@ -1317,12 +1375,16 @@ class AsyncVirtualFileSystem(Kernel):
         """Delete the :term:`entry` at ``path``, or at each path in ``paths``. A delete can be undone.
 
         A deleted row stays at the path it was deleted at, also when a directory above it is moved, and gives up its
-        name. It reads as absent everywhere, a refusal at its path carries the ``vfs.trashed`` hint, and the
-        ``/.vfs/trash`` view lists the newest deleted row at each path, at its trash path. :meth:`restore` brings it
-        back; make a moved directory again to restore into it. A ``write`` at its path makes a new file, so a
-        pipeline that replaces its files overwrites them: a delete and a rewrite keep every deleted copy until it is
-        destroyed. If ``cascade`` is true, a directory is deleted with everything beneath it, and all of it comes back
-        when the directory is restored. Only :meth:`destroy` removes for good, and it is a developer's verb.
+        name. Until it is destroyed, it keeps its body, version rows, and derived rows (chunks, postings, edges) so
+        ``grep`` and ``search`` scoped to ``/.vfs/trash`` remain operational. It reads as absent everywhere else, a
+        refusal at its path carries the ``vfs.trashed`` hint, and the ``/.vfs/trash`` view lists the newest deleted row
+        at each path, at its trash path. :meth:`restore` brings it back; make a moved directory again to restore into
+        it. A ``write`` at its path makes a new file, so a pipeline that replaces its files overwrites them: a delete
+        and a rewrite keep every deleted copy until it is destroyed. If ``cascade`` is true, a directory is deleted
+        with everything beneath it, and all of it comes back when the directory is restored. Only :meth:`destroy` (or
+        the mount's ``rebuild`` retention pass once expired) removes entry, body, version, chunk, and edge rows for
+        good; epoch-scoped index rows (trigram and lexical postings) for a destroyed file remain in the index tables
+        until a full index build replaces the base epoch and never surface in ``grep`` or ``search``.
 
         The call returns a :class:`Rows` whose rows each report ``deleted_at``. A path that is a mount
         point, or that holds one, is refused with ``busy``, and the :term:`mount` must be removed first. If
@@ -1370,23 +1432,32 @@ class AsyncVirtualFileSystem(Kernel):
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
+        to: str | None = None,
+        parents: bool = False,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
-        """Bring back the newest deleted :term:`entry` at a path, at that path.
+        """Bring back the newest deleted :term:`entry` at a path, at that path or at ``to``.
 
         ``path`` is the path the delete reported, or the trash path ``/.vfs/trash/<path>`` the trash view reports,
-        gated as the path beneath it. Only a row that a delete named can be restored, and everything deleted with it
-        comes back too; an older deleted row there comes back next. Where another caller's deleted row is the newest
-        at a path, a caller still restores its own by the row's own path: the trash path names the newer row, and a
-        restore of it is refused. A trash path handed back from the trash view names the newest deleted row there
-        when the call runs, and ``if_vids`` holds the restore to the row that was listed.
+        gated as the path beneath it. Both a deleted root and an entry deleted inside a directory can be restored
+        individually: restoring a file leaves its deleted siblings in trash, and restoring a directory brings back
+        only the descendants deleted alongside it. An older deleted row at the same path comes back next. Where
+        another caller's deleted row is the newest at a path, a caller still restores its own by the row's own path:
+        the trash path names the newer row, and a restore of it is refused. A trash path handed back from the trash
+        view names the newest deleted row there when the call runs, and ``if_vids`` holds the restore to the row
+        that was listed.
 
-        A row inside a deleted directory is refused with ``not_found``, naming the directory to restore. A path that
-        holds a live row is refused with ``exists``: move or delete it, and restore again. A storage that keeps no
-        trash refuses with ``unsupported``, and a path that is a mount point, or holds one, with ``busy``.
+        ``to`` restores a single deleted entry to another path on the same :term:`mount`, preserving its identity,
+        version history, edges, owner, and executable bit; ``to`` may not be combined with ``paths``, may not target
+        reserved ``.vfs`` paths or the mount root, and refuses cross-mount destinations with ``cross_mount``.
+        ``parents=True`` creates missing live ancestor directories along the destination path (leaving deleted
+        directories untouched in trash); without ``parents=True``, a missing ancestor refuses with ``not_found``
+        blaming that ancestor and hinting how to restore or create it. A path that holds a live row is refused with
+        ``exists``: move or delete it, or pass ``to`` to restore elsewhere. A storage that keeps no trash refuses
+        with ``unsupported``, and a path that is a mount point, or holds one, with ``busy``.
 
         ``if_vid``, or ``if_vids`` for the paths of ``paths``, is the vid the trash view reports for the
         deleted row, and guards the row the path reaches: another is ``conflict``, and nothing is restored on its
@@ -1399,6 +1470,8 @@ class AsyncVirtualFileSystem(Kernel):
         call: dict[str, object] = {
             "path": path,
             "paths": paths,
+            "to": to,
+            "parents": parents,
             "if_vid": if_vid,
             "if_vids": if_vids,
             "request_key": request_key,
@@ -1408,15 +1481,90 @@ class AsyncVirtualFileSystem(Kernel):
         if wrong is not None:
             return refused("restore", wrong)
         required = single_or_batch(path, if_vid, if_vids)
+        if to is not None:
+            assert path is not None
+            return await self._route_restore_to(
+                path, to, call=call, parents=parents, required=required, request_key=request_key, authority=authority
+            )
         return await self._route_single(
             "restore",
             Rows[Change],
             path,
             paths,
             call=call,
+            parents=parents,
             required=required,
             request_key=request_key,
             authority=authority,
+        )
+
+    async def _route_restore_to(
+        self,
+        path: str,
+        to: str,
+        *,
+        call: dict[str, object],
+        parents: bool,
+        required: Mapping[str, VidOrAbsent] | None,
+        request_key: str | None,
+        authority: Authority | None,
+    ) -> Rows[Change]:
+        """Route a single-entry ``restore(path, to=...)`` onto one mount after validating both endpoints."""
+        if not self._mounts:
+            return refused("restore", closed_error())
+        src_resolved = resolve_path(path, mutation=True, verb="restore")
+        if src_resolved.path is None:
+            return refused("restore", invalid_path_error(src_resolved, path))
+        dest_resolved = resolve_path(to, mutation=True, verb="write")
+        if dest_resolved.path is None:
+            return refused("restore", invalid_path_error(dest_resolved, to))
+        src_full, dest_full = src_resolved.path, dest_resolved.path
+        src_terminal = self._resolve_terminal(src_full)
+        dest_terminal = self._resolve_terminal(dest_full)
+        if src_terminal.mount.path != dest_terminal.mount.path:
+            detail = "restore to cannot cross mounts"
+            return refused("restore", classified(ErrorKind.cross_mount, src_full, target=dest_full, detail=detail))
+        gated_src = gated_rel("restore", src_terminal.rel).with_mount(src_terminal.mount.path)
+        if (busy := self._busy_guard(gated_src, subtree=True)) is not None:
+            return refused("restore", busy)
+        if (busy := self._busy_guard(dest_full, subtree=True)) is not None:
+            return refused("restore", busy)
+        ok, reason = check_target_path(dest_terminal.rel, verb="write")
+        if not ok:
+            return refused("restore", classified(ErrorKind.invalid, dest_full, detail=reason))
+        err = self._gate_entry(
+            src_terminal.mount, "restore", write_rels=(src_terminal.rel, dest_terminal.rel), subtree=True
+        )
+        if err is not None:
+            return refused("restore", err)
+        kwargs: dict[str, object] = {"to": dest_terminal.rel}
+        if parents:
+            kwargs["parents"] = True
+        if required:
+            site = {src_full: Site(src_terminal.mount.path, src_terminal.rel)}
+            keyed = routed_vids(
+                required, site, {src_terminal.mount.path: src_terminal.mount}, noun="the path", verb="restore"
+            )
+            if isinstance(keyed, ResultError):
+                return refused("restore", keyed)
+            kwargs["if_vids"] = keyed[src_terminal.mount.path]
+        if request_key is not None:
+            if (unkept := replay_refusal((src_terminal.mount,))) is not None:
+                return refused("restore", unkept)
+            kwargs["request_key"] = request_key
+        slot = _PlanSlot(src_terminal.mount, {"path": src_terminal.rel, **kwargs})
+        admitted = await self._admit("restore", Rows[Change], call, plan=(slot,))
+        if admitted.answer is not None:
+            return admitted.answer
+        return await self._dispatch_read(
+            src_terminal.mount,
+            "restore",
+            Rows[Change],
+            None,
+            None,
+            path=src_terminal.rel,
+            authority=authority,
+            **kwargs,
         )
 
     async def destroy(
@@ -1428,12 +1576,20 @@ class AsyncVirtualFileSystem(Kernel):
         """Remove deleted rows for good: :term:`destroy` them. A destroy cannot be undone.
 
         ``destroy`` is a developer's verb, meant to be left off the tools an agent is given, and it acts only on
-        what is already deleted. At a trash view's head it runs retention: every row deleted longer ago than the
-        mount's ``trash_days`` is destroyed, with everything deleted alongside it. At a trash path,
-        ``/.vfs/trash/<path>``, it destroys the newest deleted row there and everything deleted with it, whatever its
+        what is already deleted. At a trash view's head it runs retention in short serialized transactions (one
+        slice per budget of expired roots or orphan keys): every row deleted longer ago than the mount's
+        ``trash_days`` is destroyed with everything deleted alongside it, and aged orphaned body and version rows
+        are reclaimed with warnings. A rival delete, restore, move, or copy on the mount waits for one slice at
+        most. A pass stopped part way by refusal, failure, or cancellation keeps every committed slice, reports
+        committed rows beside the error (``success=False``), and continues from what remains on the next call. A
+        ``trash_days`` longer than the representable past expires nothing. At a trash path, ``/.vfs/trash/<path>``,
+        it destroys the newest deleted row there and everything deleted with it in one transaction, whatever its
         age, and a live row at ``<path>`` is untouched. Any other path is refused with ``invalid``: delete first.
         The default path is the root :term:`mount`'s trash, and ``/m/.vfs/trash`` is the trash of the mount at ``/m``.
-        Nothing is destroyed until this is called, and calling it twice is safe.
+        A mount's ``rebuild`` also runs the sliced retention pass automatically; calling ``destroy`` twice is safe.
+        Destroyed files lose their entry, body, version, chunk, and edge rows immediately; epoch-scoped index rows
+        (trigram and lexical postings) stay in the index tables until a full index build replaces the base epoch and
+        never surface in ``grep`` or ``search``.
 
         Only the system actor destroys a row that everyone does not hold ``read_write`` on; any other caller is
         refused with ``permission_denied`` there, whatever it owns or is granted, and a caller who may not see the
@@ -1461,6 +1617,23 @@ class AsyncVirtualFileSystem(Kernel):
                 warning = classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail)
                 result = result.model_copy(update={"errors": [*result.errors, warning]})
         return result
+
+    async def accept_body(self, path: str, *, authority: Authority | None = None) -> Rows[Change]:
+        """Accept a file's stored body as found, advancing its version under the system actor.
+
+        Reserved to ``Authority.system()``; any other caller is refused with pathless ``permission_denied`` before any
+        storage work. On a healthy file the call returns ``unchanged`` with no mutation. On a mismatched file it keeps
+        the stored bytes, archives the displaced version marked with ``accepted_as_version``, advances the live row,
+        invalidates derived index and render state, and returns ``updated`` beside the old integrity warning.
+        """
+        call: dict[str, object] = {"path": path, "authority": authority}
+        if (wrong := self._gate_params("accept_body", **call)) is not None:
+            return refused("accept_body", wrong)
+        if not self._mounts:
+            return refused("accept_body", closed_error())
+        if not caller_for(authority, self._default_authority, op="accept_body").is_system:
+            return refused("accept_body", classified(ErrorKind.permission_denied, detail=ACCEPT_BODY_SYSTEM_ONLY))
+        return await self._route_single("accept_body", Rows[Change], path, None, call=call, authority=authority)
 
     async def mkdir(
         self,
@@ -1604,8 +1777,11 @@ class AsyncVirtualFileSystem(Kernel):
         dest: str | None = None,
         moves: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
+        replace: bool = False,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
+        if_dest_vid: Vid | Literal["absent"] | None = None,
+        if_dest_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
@@ -1614,37 +1790,52 @@ class AsyncVirtualFileSystem(Kernel):
         Pass ``src`` and ``dest``, or pass ``moves``, and never both. ``moves`` is a sequence of pairs, each a
         :class:`TwoPathOperation` or a tuple of two strings. A directory moves with everything beneath it.
 
-        The call returns a :class:`Rows`. Both paths of a pair must lie in one :term:`mount`, or the pair is
-        refused with ``cross_mount``. A move is never turned into a copy and a delete. A path that is a mount point,
-        or that holds one, is refused with ``busy``. Every pair is checked before any storage is called, so one bad
-        pair refuses the whole call. After that each mount moves its own pairs, so one mount can succeed where
-        another fails. A moved file's row carries its recorded ``content_hash``, never checked: a damaged body keeps it.
-        It keeps its executable bit too.
+        Both paths of a pair must lie in one :term:`mount` (else ``cross_mount``), and a mount point or subtree
+        holding one is ``busy``. Every pair is checked before any storage is called. Moved files keep their recorded
+        ``content_hash`` (never checked) and executable bit.
 
-        ``if_vid`` is the vid of the row at ``src``, and ``if_vids`` maps each source of ``moves`` that needs one to
-        its vid. A source whose vid is not the one required is refused with ``conflict``, and the mount moves none
-        of its pairs. The destination takes no vid: a move never replaces what is there, and a destination that
-        holds only deleted rows holds nothing. The deleted rows beneath a moved directory stay at their own paths.
-        Each key of ``if_vids`` must be the path of a source in ``moves``, and no two keys may name one path. A
-        mount whose storage issues no vid refuses a call that requires one there with ``unsupported``.
+        With ``replace=True``, a file may replace an occupied file: the moved file keeps its identity, history, edges,
+        owner, and executable bit while the replaced file is soft-deleted into the trash (restorable once the path is
+        free), requiring ``read_write`` (or ownership) on the occupant. Directories never replace (``exists``).
+        Pipelines replacing file bodies at scale should prefer :meth:`write` or :meth:`copy` with ``replace=True`` so
+        they do not accumulate deleted rows.
 
-        ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
+        ``if_vid`` (single form) and ``if_vids`` (batch form) always require each named source to hold its vid.
+        ``if_dest_vid`` (single form) and ``if_dest_vids`` (batch form) are lawful only with ``replace=True`` and
+        require each named destination to hold its vid or ``ABSENT`` (unkeyed destinations are last-writer-wins).
+        Mismatches refuse ``conflict`` (or ``exists`` for an occupied destination under ``ABSENT``, ``not_found`` for
+        an absent destination under a specific vid); a mount issuing no vid refuses ``unsupported``. Deleted rows
+        beneath a moved directory stay at their own paths. ``request_key`` makes the call safe to resend where the
+        storage keeps answers.
         """
         call: dict[str, object] = {
             "src": src,
             "dest": dest,
             "moves": moves,
+            "replace": replace,
             "if_vid": if_vid,
             "if_vids": if_vids,
+            "if_dest_vid": if_dest_vid,
+            "if_dest_vids": if_dest_vids,
             "request_key": request_key,
             "authority": authority,
         }
         wrong = self._gate_params("move", **call)
         if wrong is not None:
             return refused("move", wrong)
-        required = single_or_batch(src, if_vid, if_vids)
+        src_required = single_or_batch(src, if_vid, if_vids)
+        dest_required = single_or_batch(dest, if_dest_vid, if_dest_vids)
         return await self._route_pairs(
-            "move", src, dest, moves, call=call, required=required, request_key=request_key, authority=authority
+            "move",
+            src,
+            dest,
+            moves,
+            call=call,
+            replace=replace,
+            src_required=src_required,
+            dest_required=dest_required,
+            request_key=request_key,
+            authority=authority,
         )
 
     async def copy(
@@ -1653,32 +1844,59 @@ class AsyncVirtualFileSystem(Kernel):
         dest: str | None = None,
         copies: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
+        replace: bool = False,
+        if_vid: Vid | Literal["absent"] | None = None,
+        if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
+        if_dest_vid: Vid | Literal["absent"] | None = None,
+        if_dest_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
         """Copy one :term:`entry`, or each pair in ``copies``, to a new path.
 
-        The arguments are those of :meth:`move`, with ``copies`` in place of ``moves``. The source is
-        only read, so the gate must allow a write at ``dest`` alone.
+        Arguments match :meth:`move` with ``copies`` in place of ``moves``. The source is only read, so only ``dest``
+        is write-gated and checked for ``busy``. Copied files carry their source's recorded hash, raw bytes, and
+        executable bit without laundering a damaged source.
 
-        The call returns a :class:`Rows`, and it is refused as :meth:`move` is. Only a ``dest`` that is a mount
-        point, or that holds one, is ``busy``. A copied file's row carries its source's recorded hash and its
-        executable bit.
-
-        ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
+        With ``replace=True``, a file may replace an occupied file in place: the destination keeps its identity, owner,
+        and executable bit while its displaced body is archived as a version (requiring ``contribute`` or ownership on
+        the occupant; an identical healthy body returns ``unchanged``). ``if_vid`` (single form) and ``if_vids``
+        (batch form) guard each named source against concurrent changes (with or without ``replace=True``);
+        ``if_dest_vid`` and ``if_dest_vids`` (with ``replace=True``) guard each named destination against concurrent
+        changes (unkeyed destinations are last-writer-wins). Directories never replace (``exists``). A file ``copy``
+        across two mounts runs as a byte-paged verified ``read`` on the source mount and ``write`` on the destination
+        mount, returning one ``INFO`` ``cross_mount`` record per mount pair; directory copies and keyed copies across
+        mounts stay ``cross_mount``. ``request_key`` makes an in-mount call safe to resend where the storage keeps
+        answers.
         """
         call: dict[str, object] = {
             "src": src,
             "dest": dest,
             "copies": copies,
+            "replace": replace,
+            "if_vid": if_vid,
+            "if_vids": if_vids,
+            "if_dest_vid": if_dest_vid,
+            "if_dest_vids": if_dest_vids,
             "request_key": request_key,
             "authority": authority,
         }
         wrong = self._gate_params("copy", **call)
         if wrong is not None:
             return refused("copy", wrong)
+        src_required = single_or_batch(src, if_vid, if_vids)
+        dest_required = single_or_batch(dest, if_dest_vid, if_dest_vids)
         return await self._route_pairs(
-            "copy", src, dest, copies, call=call, request_key=request_key, authority=authority
+            "copy",
+            src,
+            dest,
+            copies,
+            call=call,
+            replace=replace,
+            src_required=src_required,
+            dest_required=dest_required,
+            request_key=request_key,
+            authority=authority,
         )
 
     async def chmod(
@@ -1859,9 +2077,8 @@ class AsyncVirtualFileSystem(Kernel):
         true, it reads every file for that pattern. A storage that always reads every file ignores
         ``allow_scan``. An index an upgrade has made stale answers ``unavailable`` until ``rebuild`` has run.
 
-        To look inside what an earlier answer found, pass its ``paths`` as ``paths``. The call is an
-        ordinary one: a pattern the index cannot serve still needs ``allow_scan``. An empty ``paths``
-        is a hand-off of nothing, and the call answers no row; ``None`` reaches every mount.
+        To look inside what an earlier answer found, pass its ``paths`` as ``paths``. An empty ``paths``
+        answers no row; ``None`` reaches every mount. A grep hit is not a verified read; call :meth:`read` to verify.
 
         The call returns a :class:`Rows`. A root that is not there is an error for that root, beside
         the rows of the roots that are. Each stage runs within a time budget. A stage that reaches it
@@ -2290,6 +2507,7 @@ class AsyncVirtualFileSystem(Kernel):
         *,
         plan: Sequence[_PlanSlot] = (),
         narrow: Callable[[frozenset[Path]], Mapping[str, object]] | None = None,
+        has_extra: bool = False,
     ) -> _Admitted[A]:
         """Prove rights (for mutations) and ask matching host policies before storage dispatch."""
         ctx = decisions.current_context()
@@ -2350,7 +2568,7 @@ class AsyncVirtualFileSystem(Kernel):
             kept = remaining
 
         prior = sorted([*settled, *proof_refusals], key=lambda item: item[0])
-        if plan and not kept:
+        if plan and not kept and not has_extra:
             return _Admitted(answer=_combine_answers(op, answer, [r for _, r in prior]))
 
         effective_call = (
@@ -2395,7 +2613,7 @@ class AsyncVirtualFileSystem(Kernel):
         A ``request_key`` goes to the storage once its mount is found to keep answers.
         """
         if not self._mounts:
-            return refused(op, _closed(), answer=answer)
+            return refused(op, closed_error(), answer=answer)
         if paths is not None:
             return await self._dispatch_grouped_paths(
                 op, answer, paths, call=call, required=required, request_key=request_key, authority=authority, **kwargs
@@ -2404,10 +2622,10 @@ class AsyncVirtualFileSystem(Kernel):
         assert path is not None
         resolved = resolve_path(path, mutation=op in MUTATING_OPS, verb=op)
         if resolved.path is None:
-            return refused(op, _invalid_path(resolved, path), answer=answer)
+            return refused(op, invalid_path_error(resolved, path), answer=answer)
         full = resolved.path
         terminal = self._resolve_terminal(full)
-        gated = _gated(op, terminal.rel).with_mount(terminal.mount.path)
+        gated = gated_rel(op, terminal.rel).with_mount(terminal.mount.path)
         if op in _BUSY_GUARDED_OPS and (busy := self._busy_guard(gated, subtree=True)) is not None:
             return refused(op, busy, answer=answer)
         subtree = reaches_beneath(op, terminal.rel, kwargs)
@@ -2423,6 +2641,8 @@ class AsyncVirtualFileSystem(Kernel):
             if (unkept := replay_refusal((terminal.mount,))) is not None:
                 return refused(op, unkept, answer=answer)
             kwargs["request_key"] = request_key
+        if kwargs.get("version") is not None and (unversioned := version_read_refusal(terminal.mount)) is not None:
+            return refused(op, unversioned, answer=answer)
         ask = None
         if cursor is not None:
             if (problem := cursor.refusal(terminal.mount.path, terminal.rel)) is not None:
@@ -2463,11 +2683,11 @@ class AsyncVirtualFileSystem(Kernel):
         for named in paths:
             resolved = resolve_path(named, mutation=op in MUTATING_OPS, verb=op)
             if resolved.path is None:
-                return refused(op, _invalid_path(resolved, named), answer=answer)
+                return refused(op, invalid_path_error(resolved, named), answer=answer)
             mount = self._resolve_terminal(resolved.path).mount
             local = resolved.path.without_mount(mount.path)
             if op in _BUSY_GUARDED_OPS:
-                gated = _gated(op, local).with_mount(mount.path)
+                gated = gated_rel(op, local).with_mount(mount.path)
                 if (busy := self._busy_guard(gated, subtree=True)) is not None:
                     return refused(op, busy, answer=answer)
             groups.setdefault(mount.path, (mount, []))[1].append(local)
@@ -2534,10 +2754,10 @@ class AsyncVirtualFileSystem(Kernel):
         the mount's path in front of each grant's prefix, once, as it does for every answer.
         """
         if not self._mounts:
-            return refused(op, _closed())
+            return refused(op, closed_error())
         resolved = resolve_path(path)
         if resolved.path is None:
-            return refused(op, _invalid_path(resolved, path))
+            return refused(op, invalid_path_error(resolved, path))
         terminal = self._resolve_terminal(resolved.path)
         if (err := self._gate_entry(terminal.mount, op, write_rels=(terminal.rel,))) is not None:
             return refused(op, err)
@@ -2590,7 +2810,7 @@ class AsyncVirtualFileSystem(Kernel):
         on the storages and the merge all read it, so a mount changed meanwhile changes only later calls.
         """
         if not self._mounts:
-            return refused(op, _closed(), answer=answer)
+            return refused(op, closed_error(), answer=answer)
         if paths is not None and not paths:
             return answer(ops=(op,))
         roots = () if paths is None else tuple(paths)
@@ -2607,7 +2827,7 @@ class AsyncVirtualFileSystem(Kernel):
                 return admitted.answer
             built = await build(plan, listing, roots)
             if built is None:
-                return refused(op, _closed(), answer=answer)
+                return refused(op, closed_error(), answer=answer)
             named_coros, branches, skips, settle = built
             if not named_coros and not branches:
                 return self._with_skips(answer(ops=(op,)), skips)
@@ -2638,7 +2858,7 @@ class AsyncVirtualFileSystem(Kernel):
             for raw in paths:
                 resolved = resolve_path(raw)
                 if resolved.path is None:
-                    return _FanoutPlan({}, {}, [], refusal=_invalid_path(resolved, raw))
+                    return _FanoutPlan({}, {}, [], refusal=invalid_path_error(resolved, raw))
                 full = resolved.path
                 terminal = self._resolve_terminal(full, listing)
                 beneath = listing.beneath(full)
@@ -2881,123 +3101,6 @@ class AsyncVirtualFileSystem(Kernel):
         branches = answer.merge_branches(demotable, op=op)
         return answer.merge([*named, *pinned, branches], op=op)
 
-    async def _route_two_path(
-        self,
-        op: _PairOp,
-        operations: list[TwoPathOperation],
-        *,
-        call: dict[str, object],
-        required: Mapping[str, VidOrAbsent] | None = None,
-        request_key: str | None = None,
-        authority: Authority | None = None,
-        **kwargs: object,
-    ) -> Rows[Change]:
-        """Send the pairs of a move or a copy to the mounts that hold them, after checking every pair.
-
-        The pairs arrive as :class:`TwoPathOperation` and reach the storage as :class:`ResolvedPair`,
-        with both paths as the mount's storage sees them. Both paths of a pair must lie in one
-        :term:`mount`. A pair that crosses mounts is refused with ``cross_mount``, and it is never
-        turned into a copy and a delete. A pair that would move a mount point, or write over one, is
-        refused with ``busy``. A move changes both paths, so the gate must allow a write at both. A
-        copy writes only ``dest`` and reads ``src``.
-
-        Every pair is checked before any storage is called, so one bad pair refuses the whole batch.
-        Nothing is undone after that. The mounts run at the same time, and a failure in one does not
-        undo another.
-        """
-        if not self._mounts:
-            return refused(op, _closed())
-        if not operations and not required:
-            return Rows[Change](ops=(op,))
-
-        groups: dict[Path, tuple[Mount, list[ResolvedPair]]] = {}
-        sources: dict[Path, Site] = {}
-        item_mounts: list[Path] = []
-        for pair in operations:
-            src = resolve_path(pair.src, mutation=op == "move")
-            if src.path is None:
-                return refused(op, _invalid_path(src, pair.src))
-            dest = resolve_path(pair.dest, mutation=True)
-            if dest.path is None:
-                return refused(op, _invalid_path(dest, pair.dest))
-            src_full, dest_full = src.path, dest.path
-
-            if op == "move" and (busy := self._busy_guard(src_full, subtree=True)) is not None:
-                return refused(op, busy)
-            if (busy := self._busy_guard(dest_full, subtree=True)) is not None:
-                return refused(op, busy)
-
-            src_terminal = self._resolve_terminal(src_full)
-            dest_terminal = self._resolve_terminal(dest_full)
-            if src_terminal.mount.path != dest_terminal.mount.path:
-                return refused(op, classified(ErrorKind.cross_mount, src_full, target=dest_full))
-            write_rels = (src_terminal.rel, dest_terminal.rel) if op == "move" else (dest_terminal.rel,)
-            read_rels = () if op == "move" else (src_terminal.rel,)
-            subtree = reaches_beneath(op, dest_terminal.rel, {})
-            err = self._gate_entry(src_terminal.mount, op, write_rels=write_rels, read_rels=read_rels, subtree=subtree)
-            if err is not None:
-                return refused(op, err)
-
-            _b, pairs = groups.setdefault(src_terminal.mount.path, (src_terminal.mount, []))
-            pairs.append(ResolvedPair(src=src_terminal.rel, dest=dest_terminal.rel))
-            sources[src_full] = Site(src_terminal.mount.path, src_terminal.rel)
-            item_mounts.append(src_terminal.mount.path)
-
-        mounts = {mount.path: mount for mount, _ in groups.values()}
-        keyed = routed_vids(required or {}, sources, mounts, noun="a source in moves")
-        if isinstance(keyed, ResultError):
-            return refused(op, keyed)
-        if request_key is not None and (unkept := replay_refusal(mounts.values())) is not None:
-            return refused(op, unkept)
-        plan = tuple(
-            _PlanSlot(
-                mount,
-                {
-                    "operations": group,
-                    **({"if_vids": keyed[mount.path]} if mount.path in keyed else {}),
-                    **({"request_key": request_key} if request_key is not None else {}),
-                    **kwargs,
-                },
-            )
-            for mount, group in groups.values()
-        )
-        batch_key = "moves" if op == "move" else "copies"
-        admitted = await self._admit(
-            op,
-            Rows[Change],
-            call,
-            plan=plan,
-            narrow=(
-                None
-                if call.get(batch_key) is None
-                else partial(_narrow_batch_call, call, batch_key, operations, item_mounts, sites=sources, verb=op)
-            ),
-        )
-        if admitted.answer is not None:
-            return admitted.answer
-        results = await gather_settled(
-            self._dispatch_entry(slot.mount, op, Rows[Change], authority=authority, **slot.arguments)
-            for _, slot in admitted.kept
-        )
-        return _merge_slots(op, Rows[Change], len(plan), [i for i, _ in admitted.kept], results, admitted.settled)
-
-    @staticmethod
-    def _coerce_two_path(item: object) -> TwoPathOperation | None:
-        """Return ``item`` as a :class:`TwoPathOperation`, or ``None`` when it is not a pair of two strings.
-
-        A :class:`TwoPathOperation` is returned as it is, and a tuple or a list of two strings is
-        converted. Anything else returns ``None``, so the caller answers ``invalid`` and no
-        ``TypeError`` escapes. That covers a pair of the wrong length, a member that is not a string,
-        and a bare string, which would otherwise be read letter by letter.
-        """
-        if isinstance(item, TwoPathOperation):
-            return item
-        if isinstance(item, (tuple, list)) and len(item) == 2:
-            src, dest = item
-            if isinstance(src, str) and isinstance(dest, str):
-                return TwoPathOperation(src=src, dest=dest)
-        return None
-
     async def _route_pairs(
         self,
         op: _PairOp,
@@ -3006,36 +3109,127 @@ class AsyncVirtualFileSystem(Kernel):
         batch: Sequence[TwoPathOperation | tuple[str, str]] | None,
         *,
         call: dict[str, object],
-        required: Mapping[str, VidOrAbsent] | None = None,
+        replace: bool = False,
+        src_required: Mapping[str, VidOrAbsent] | None = None,
+        dest_required: Mapping[str, VidOrAbsent] | None = None,
         request_key: str | None = None,
         authority: Authority | None,
     ) -> Rows[Change]:
-        """Turn the arguments of a move or a copy into a list of pairs, and send the pairs on.
+        """Coerce, check, and route move/copy pairs across mounts (in-mount batches and cross-mount file copies)."""
+        operations = coerce_pairs(op, src, dest, batch)
+        if isinstance(operations, ResultError):
+            return refused(op, operations)
+        if not self._mounts:
+            return refused(op, closed_error())
+        if not operations and not src_required and not dest_required:
+            return Rows[Change](ops=(op,))
 
-        The verb's check of its arguments has already made sure that ``src`` and ``dest`` arrived, or
-        ``batch``, and not both. Each item of ``batch`` goes through :meth:`_coerce_two_path`, so an
-        item that is not a pair is refused with ``invalid`` and raises nothing.
-        """
+        batch_name = "moves" if op == "move" else "copies"
         if batch is not None:
-            pairs = self._as_list(batch)
-            if pairs is None:
-                detail = f"{op} batch must be an iterable of (src, dest) pairs, got {type(batch).__name__}"
-                return refused(op, classified(ErrorKind.invalid, detail=detail))
-        else:
-            assert src is not None and dest is not None
-            pairs = [TwoPathOperation(src=src, dest=dest)]
-        operations: list[TwoPathOperation] = []
-        for item in pairs:
-            pair = self._coerce_two_path(item)
-            if pair is None:
-                detail = f"{op} pair must be (src, dest) of two strings: {item!r}"
-                return refused(op, classified(ErrorKind.invalid, detail=detail))
-            operations.append(pair)
-        if batch is not None:
-            call["moves" if op == "move" else "copies"] = operations
-        return await self._route_two_path(
-            op, operations, call=call, required=required, request_key=request_key, authority=authority
+            call[batch_name] = operations
+
+        plan = plan_two_path(
+            op,
+            operations,
+            replace=replace,
+            request_key=request_key,
+            resolve_terminal=self._resolve_terminal,
+            busy_guard=self._busy_guard,
+            gate_entry=self._gate_entry,
+            permission_layers=self._permission_layers,
         )
+        if isinstance(plan, ResultError):
+            return refused(op, plan)
+
+        sources = {k: Site(*v) for k, v in plan.sources.items()}
+        dests = {k: Site(*v) for k, v in plan.dests.items()}
+        src_keyed = required_by_mount(
+            src_required or {}, sources, noun=f"a source in {batch_name}", param="if_vids", mutation=op == "move"
+        )
+        if isinstance(src_keyed, ResultError):
+            return refused(op, src_keyed)
+        dest_keyed = required_by_mount(
+            dest_required or {}, dests, noun=f"a destination in {batch_name}", param="if_dest_vids"
+        )
+        if isinstance(dest_keyed, ResultError):
+            return refused(op, dest_keyed)
+
+        in_mounts = {mount.path: mount for mount, _ in plan.in_groups.values()}
+        vid_mounts = {
+            **in_mounts,
+            **{grp.src_mount.path: grp.src_mount for grp in plan.cross_groups.values()},
+            **{grp.dest_mount.path: grp.dest_mount for grp in plan.cross_groups.values()},
+        }
+        if (unissued := vids_unissued(src_keyed, vid_mounts) or vids_unissued(dest_keyed, vid_mounts)) is not None:
+            return refused(op, unissued)
+        if request_key is not None and (unkept := replay_refusal(in_mounts.values())) is not None:
+            return refused(op, unkept)
+        if replace and (no_replace := transfer_replace_refusal(in_mounts.values())) is not None:
+            return refused(op, no_replace)
+
+        in_slots_list: list[_PlanSlot] = []
+        for mount, group in plan.in_groups.values():
+            group_srcs = {p.src for p in group}
+            group_dests = {p.dest for p in group}
+            mount_src_vids = {k: v for k, v in src_keyed.get(mount.path, {}).items() if k in group_srcs}
+            mount_dest_vids = {k: v for k, v in dest_keyed.get(mount.path, {}).items() if k in group_dests}
+            in_slots_list.append(
+                _PlanSlot(
+                    mount,
+                    {
+                        "operations": group,
+                        **({"replace": True} if replace else {}),
+                        **({"if_vids": mount_src_vids} if mount_src_vids else {}),
+                        **({"if_dest_vids": mount_dest_vids} if mount_dest_vids else {}),
+                        **({"request_key": request_key} if request_key is not None else {}),
+                    },
+                )
+            )
+        in_slots = tuple(in_slots_list)
+        narrow: Callable[[frozenset[Path]], Mapping[str, object]] | None = None
+        if batch is not None and not plan.cross_groups:
+            item_mounts: list[Path] = []
+            for pair in operations:
+                src_resolved = resolve_path(pair.src, mutation=op == "move")
+                assert src_resolved.path is not None
+                item_mounts.append(sources[src_resolved.path].mount)
+            narrow = partial(
+                _narrow_batch_call,
+                call,
+                batch_name,
+                operations,
+                item_mounts,
+                sites=sources,
+                dest_sites=dests,
+                verb=op,
+            )
+        admitted = await self._admit(
+            op, Rows[Change], call, plan=in_slots, narrow=narrow, has_extra=bool(plan.cross_groups)
+        )
+        if admitted.answer is not None:
+            return admitted.answer
+
+        dispatches: list[Coroutine[Any, Any, Rows[Change]]] = [
+            self._dispatch_entry(slot.mount, op, Rows[Change], authority=authority, **slot.arguments)
+            for _, slot in admitted.kept
+        ]
+        kept_indices = [i for i, _ in admitted.kept]
+        slot_count = len(in_slots)
+        if plan.cross_groups:
+            dispatches.append(
+                run_cross_groups(
+                    list(plan.cross_groups.values()),
+                    self._dispatch_entry,
+                    replace=replace,
+                    src_keyed=src_keyed,
+                    dest_keyed=dest_keyed,
+                    authority=authority,
+                )
+            )
+            kept_indices.append(slot_count)
+            slot_count += 1
+        results = await gather_settled(dispatches)
+        return _merge_slots(op, Rows[Change], slot_count, kept_indices, results, admitted.settled)
 
     async def _route_entry_batch(
         self,
@@ -3065,7 +3259,7 @@ class AsyncVirtualFileSystem(Kernel):
         Under ``if_absent`` the second meets the first, and the call is refused with ``exists``.
         """
         if not self._mounts:
-            return refused("write", _closed())
+            return refused("write", closed_error())
         rows = self._as_list(entries)
         if rows is None:
             detail = f"write entries must be an iterable of Entry, got {type(entries).__name__}"
@@ -3084,7 +3278,7 @@ class AsyncVirtualFileSystem(Kernel):
                 return refused("write", classified(ErrorKind.invalid, detail=detail))
             resolved = resolve_path(entry.path, mutation=True)
             if resolved.path is None:
-                return refused("write", _invalid_path(resolved, entry.path))
+                return refused("write", invalid_path_error(resolved, entry.path))
             if (unowned := owner_refusal(entry.owner_id)) is not None:
                 return refused("write", classified(ErrorKind.invalid, path=resolved.path, detail=unowned))
             terminal = self._resolve_terminal(resolved.path)
@@ -3163,7 +3357,7 @@ class AsyncVirtualFileSystem(Kernel):
         is refused with ``invalid``. Letting the later one win would hide a mistake in the caller.
         """
         if not self._mounts:
-            return refused(op, _closed())
+            return refused(op, closed_error())
         listed: list[Edge] | None = None
         if edges is None:
             assert source is not None and target is not None and edge_type is not None
@@ -3183,10 +3377,10 @@ class AsyncVirtualFileSystem(Kernel):
         for raw_source, raw_target, raw_type, weight, distance in rows:
             src = resolve_path(raw_source)
             if src.path is None:
-                return refused(op, _invalid_path(src, raw_source))
+                return refused(op, invalid_path_error(src, raw_source))
             tgt = resolve_path(raw_target)
             if tgt.path is None:
-                return refused(op, _invalid_path(tgt, raw_target))
+                return refused(op, invalid_path_error(tgt, raw_target))
             identity = (src.path, tgt.path, raw_type)
             if identity in seen:
                 detail = f"duplicate {raw_type} edge in batch"
@@ -3384,7 +3578,7 @@ class AsyncVirtualFileSystem(Kernel):
                     return classified(ErrorKind.invalid, full, detail=reason)
             if not written:
                 continue
-            layers = self._permission_layers(_gated(op, rel).with_mount(mount.path))
+            layers = self._permission_layers(gated_rel(op, rel).with_mount(mount.path))
             err = check_writable_composed(layers, op, subtree=subtree)
             if err is not None:
                 return err
@@ -3490,130 +3684,11 @@ class AsyncVirtualFileSystem(Kernel):
         A call a close overtook in the storage gets that refusal for any failed answer, rows and all; a success is kept.
         """
         if not self._mounts:
-            return refused(op, _closed(), answer=answer)
+            return refused(op, closed_error(), answer=answer)
         who = caller_for(authority, self._default_authority, op=op)
-        found = await self._storage_answer(mount.storage, op, who, kwargs)
+        found = await dispatch_storage(mount.storage, op, who, kwargs)
         result = refused(op, found, answer=answer) if isinstance(found, ResultError) else as_answer(found, answer)
-        return result if result.success or self._mounts else refused(op, _closed(), answer=answer)
-
-    async def _storage_answer(
-        self, storage: StorageBackend, op: Op, authority: Authority, kwargs: dict[str, Any]
-    ) -> Outcome | ResultError:
-        """Await the method of ``storage`` that carries out ``op``, and return its answer.
-
-        The error is returned alone where no method answered: the storage lacks it, or the transport failed.
-        """
-        try:
-            match op:
-                case "read":
-                    return await read_through(storage, authority, kwargs)
-                case "stat":
-                    return await storage.stat(authority=authority, **kwargs)
-                case "ls":
-                    return await storage.ls(authority=authority, **kwargs)
-                case "tree":
-                    return await storage.tree(authority=authority, **kwargs)
-                case "glob":
-                    if not isinstance(storage, SupportsPatternSearch):
-                        return self._backend_unsupported(op)
-                    return await storage.glob(authority=authority, **kwargs)
-                case "grep":
-                    if not isinstance(storage, SupportsPatternSearch):
-                        return self._backend_unsupported(op)
-                    return await storage.grep(authority=authority, **kwargs)
-                case "search":
-                    if not isinstance(storage, SupportsRankedSearch):
-                        return self._backend_unsupported(op)
-                    return await storage.search(authority=authority, **kwargs)
-                case "write":
-                    if not isinstance(storage, SupportsMutation):
-                        return self._backend_unsupported(op)
-                    return await storage.write(authority=authority, **kwargs)
-                case "edit":
-                    if not isinstance(storage, SupportsMutation):
-                        return self._backend_unsupported(op)
-                    return await storage.edit(authority=authority, **kwargs)
-                case "delete":
-                    if not isinstance(storage, SupportsMutation):
-                        return self._backend_unsupported(op)
-                    return await storage.delete(authority=authority, **kwargs)
-                case "restore":
-                    if not isinstance(storage, SupportsMutation):
-                        return self._backend_unsupported(op)
-                    return await storage.restore(authority=authority, **kwargs)
-                case "destroy":
-                    if not isinstance(storage, SupportsMutation):
-                        return self._backend_unsupported(op)
-                    return await storage.destroy(authority=authority, **kwargs)
-                case "mkdir":
-                    if not isinstance(storage, SupportsMutation):
-                        return self._backend_unsupported(op)
-                    return await storage.mkdir(authority=authority, **kwargs)
-                case "move":
-                    if not isinstance(storage, SupportsMutation):
-                        return self._backend_unsupported(op)
-                    return await storage.move(authority=authority, **kwargs)
-                case "copy":
-                    if not isinstance(storage, SupportsMutation):
-                        return self._backend_unsupported(op)
-                    return await storage.copy(authority=authority, **kwargs)
-                case "chmod":
-                    if not isinstance(storage, SupportsModes):
-                        return self._backend_unsupported(op)
-                    return await storage.chmod(authority=authority, **kwargs)
-                case "traverse":
-                    if not isinstance(storage, SupportsTraversal):
-                        return self._backend_unsupported(op)
-                    return await storage.traverse(authority=authority, **kwargs)
-                case "mkedge":
-                    if not isinstance(storage, SupportsMutation):
-                        return self._backend_unsupported(op)
-                    return await storage.mkedge(authority=authority, **kwargs)
-                case "rmedge":
-                    if not isinstance(storage, SupportsMutation):
-                        return self._backend_unsupported(op)
-                    return await storage.rmedge(authority=authority, **kwargs)
-                case "exec":
-                    if not isinstance(storage, SupportsExec):
-                        return self._backend_unsupported(op)
-                    return await storage.exec(authority=authority, **kwargs)
-                case "grant":
-                    if not isinstance(storage, SupportsGrants):
-                        return self._backend_unsupported(op)
-                    return await storage.grant(authority=authority, **kwargs)
-                case "revoke":
-                    if not isinstance(storage, SupportsGrants):
-                        return self._backend_unsupported(op)
-                    return await storage.revoke(authority=authority, **kwargs)
-                case "grants":
-                    if not isinstance(storage, SupportsGrants):
-                        return self._backend_unsupported(op)
-                    return await storage.grants(authority=authority, **kwargs)
-                case "set_posture":
-                    if not isinstance(storage, SupportsGrants):
-                        return self._backend_unsupported(op)
-                    return await storage.set_posture(authority=authority, **kwargs)
-                case "add_member":
-                    if not isinstance(storage, SupportsGrants):
-                        return self._backend_unsupported(op)
-                    return await storage.add_member(authority=authority, **kwargs)
-                case "remove_member":
-                    if not isinstance(storage, SupportsGrants):
-                        return self._backend_unsupported(op)
-                    return await storage.remove_member(authority=authority, **kwargs)
-                case _:
-                    assert_never(op)
-        except TransportError as exc:
-            return classified(ErrorKind.backend_unavailable, ROOT, detail=f"the transport failed: {exc}")
-
-    @staticmethod
-    def _backend_unsupported(op: Op) -> ResultError:
-        """Return the ``unsupported`` error for a storage that lacks the methods ``op`` needs.
-
-        The error names the root of the mount as the storage sees it, as :meth:`_call_storage`
-        says, and the mount's path is put in front of it on the way out.
-        """
-        return classified(ErrorKind.unsupported, ROOT, detail=f"the storage does not implement {op!r}")
+        return result if result.success or self._mounts else refused(op, closed_error(), answer=answer)
 
     # -------------------------------------------------------------------
     # merging
@@ -3621,23 +3696,11 @@ class AsyncVirtualFileSystem(Kernel):
 
     @staticmethod
     def _with_skips(result: A, skips: list[ResultError]) -> A:
-        """Return ``result`` with the records of skipped mounts added after the merge.
-
-        They are added last, so a skipped mount is never counted as one that failed.
-        """
-        if not skips:
-            return result
-        return result.model_copy(update={"errors": [*result.errors, *skips]})
+        """Return ``result`` with ``skips`` appended after the merge."""
+        return result if not skips else result.model_copy(update={"errors": [*result.errors, *skips]})
 
     async def _rank_fanout(self, ranked: _Ranked, answers: list[tuple[Path, Ranking]], merged: Ranking) -> Ranking:
-        """Order the rows of a ``search``, and return the result that carries them.
-
-        If one :term:`mount` answered, its order is kept. If several did, their rows are merged, and
-        the order each mount gave its own rows is never changed. ``answers`` pairs the path of each
-        mount with its result, in the order the mounts were called. ``merged`` is the result that
-        holds them all. The merged rows replace its rows, the records of the merge are added to its
-        errors, and what the merge did is carried in the answer's ``legs`` field.
-        """
+        """Order the rows of a multi-mount ``search`` and attach merge records and legs."""
         ranking = await merge_ranked(
             ranked.query, answers, limit=ranked.limit, depth=ranked.depth, rerankers=self._rerankers
         )
@@ -3648,40 +3711,17 @@ class AsyncVirtualFileSystem(Kernel):
 
     @staticmethod
     def _cap_rows(result: Rows[EntryRow], row_cap: int | None) -> Rows[EntryRow]:
-        """Return ``result``, the merged answer of a ``glob``, cut to the caller's limit of ``row_cap`` rows.
-
-        The rows keep merge order, which is the mounts the caller named first and then table order.
-        Errors and warnings are never cut.
-        """
-        if row_cap is None or len(result.rows) <= row_cap:
-            return result
-        return result.model_copy(update={"rows": result.rows[:row_cap]})
+        """Return ``result`` cut to ``row_cap`` rows in merge order, keeping all errors and warnings."""
+        return (
+            result
+            if row_cap is None or len(result.rows) <= row_cap
+            else result.model_copy(update={"rows": result.rows[:row_cap]})
+        )
 
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
-
-
-def _closed() -> ResultError:
-    """The ``backend_unavailable`` error of a verb called after ``close()``."""
-    return classified(ErrorKind.backend_unavailable, detail="the filesystem is closed")
-
-
-def _invalid_path(resolved: ResolvedPath, raw: str) -> ResultError:
-    """The ``invalid`` error of a path that did not pass the path check, in the path check's words.
-
-    ``raw`` is the path as the caller wrote it. The error names it at ``path`` whenever it resolves
-    at all, so a batch can tell which entry was refused.
-    """
-    detail, data = resolved.error or "the path did not resolve", {"raw": str(raw)}
-    return classified(ErrorKind.invalid, resolve_path(raw).path, detail=detail, data=data)
-
-
-def _gated(op: Op, rel: Path) -> Path:
-    """The path inside a mount the gate judges: a trash path's stored path, for a verb that names one."""
-    beneath = str(rel).startswith(TRASH_ROOT + "/") and op in TRASH_TARGET_VERBS
-    return Path._brand(address_of(str(rel)).stored) if beneath else rel
 
 
 def _narrow_batch_call(
@@ -3692,6 +3732,7 @@ def _narrow_batch_call(
     admitted_mounts: frozenset[Path],
     *,
     sites: Mapping[Path, Site] | None = None,
+    dest_sites: Mapping[Path, Site] | None = None,
     verb: Op | None = None,
 ) -> dict[str, object]:
     """Filter a multi-mount batch *call* down to *admitted_mounts*, preserving caller order."""
@@ -3699,16 +3740,17 @@ def _narrow_batch_call(
     narrowed[batch_key] = [
         item for item, mount_path in zip(items, item_mounts, strict=True) if mount_path in admitted_mounts
     ]
-    raw_vids = call.get("if_vids")
-    if isinstance(raw_vids, Mapping) and sites is not None:
-        kept_vids: dict[str, object] = {}
-        for key, vid in raw_vids.items():
-            assert isinstance(key, str)
-            resolved = resolve_path(key, mutation=True, verb=verb)
-            assert resolved.path is not None
-            if sites[resolved.path].mount in admitted_mounts:
-                kept_vids[key] = vid
-        narrowed["if_vids"] = kept_vids or None
+    for param, table, mutation in (("if_vids", sites, verb != "copy"), ("if_dest_vids", dest_sites, True)):
+        raw_vids = call.get(param)
+        if isinstance(raw_vids, Mapping) and table is not None:
+            kept_vids: dict[str, object] = {}
+            for key, vid in raw_vids.items():
+                assert isinstance(key, str)
+                resolved = resolve_path(key, mutation=mutation, verb=verb)
+                assert resolved.path is not None
+                if table[resolved.path].mount in admitted_mounts:
+                    kept_vids[key] = vid
+            narrowed[param] = kept_vids or None
     return narrowed
 
 

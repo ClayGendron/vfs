@@ -15,6 +15,7 @@
 
 mod chunk;
 mod deadline;
+mod diff;
 mod glob;
 mod gram_fold;
 mod gram_fold_table;
@@ -36,6 +37,9 @@ mod shell_binding;
 
 pub use chunk::{GRAMMAR_NAMES, SpanRow, split_batch};
 pub use deadline::{BatchOutcome, CHECK_EVERY, Deadline, par_batch};
+pub use diff::{
+    DEFAULT_MAX_CHANGED_BYTES, DEFAULT_MAX_EDIT_DISTANCE, count_lines, line_diff_stats, line_diff_stats_batch,
+};
 pub use glob::{Atom, GlobProgram, GlobSet, MAX_GROUPS, ProgramError, judge_batch};
 pub use gram_fold::{GRAM_FOLD_LARGEST_ORBIT, gram_fold, gram_fold_digest, gram_fold_entries, gram_fold_into};
 pub use gram_plan::{MAX_CLASS_MEMBERS, MAX_VARIANT_WIDTH, gram_plan};

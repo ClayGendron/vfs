@@ -39,11 +39,14 @@ from vfs.results.kinds import (
     Severity,
     kind_family,
 )
-from vfs.results.maintenance import EmbeddingReport, Maintenance, RenderingReport
+from vfs.results.maintenance import EmbeddingReport, Maintenance, RenderingReport, RetentionReport
 from vfs.results.ranking import Ranking
+from vfs.results.versions import HISTORY_BATCH_PAGE_ROWS, HISTORY_PAGE_ROWS, Versions
 
 __all__ = [
     "ANSWERS",
+    "HISTORY_BATCH_PAGE_ROWS",
+    "HISTORY_PAGE_ROWS",
     "KIND_CONTRACTS",
     "EmbeddingReport",
     "ErrorKind",
@@ -58,10 +61,12 @@ __all__ = [
     "RelabelReport",
     "RenderingReport",
     "ResultError",
+    "RetentionReport",
     "RetryClass",
     "Rows",
     "Run",
     "Severity",
+    "Versions",
     "already_exists",
     "classified",
     "kind_family",
@@ -81,6 +86,7 @@ A = TypeVar("A", bound=Outcome)
 ANSWERS: Final[dict[str, type[Outcome]]] = {
     "read": Rows[EntryRow],
     "stat": Rows[EntryRow],
+    "versions": Versions,
     "ls": Rows[EntryRow],
     "tree": Rows[EntryRow],
     "glob": Rows[EntryRow],
@@ -93,6 +99,7 @@ ANSWERS: Final[dict[str, type[Outcome]]] = {
     "delete": Rows[Change],
     "restore": Rows[Change],
     "destroy": Rows[Change],
+    "accept_body": Rows[Change],
     "mkdir": Rows[Change],
     "move": Rows[Change],
     "copy": Rows[Change],
@@ -134,7 +141,7 @@ def refused(op: Literal["read", "stat", "ls", "tree", "glob"], *errors: ResultEr
 
 @overload
 def refused(
-    op: Literal["write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy"],
+    op: Literal["write", "edit", "chmod", "delete", "restore", "destroy", "accept_body", "mkdir", "move", "copy"],
     *errors: ResultError,
 ) -> Rows[Change]: ...
 

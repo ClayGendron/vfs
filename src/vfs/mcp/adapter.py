@@ -95,6 +95,7 @@ from vfs.results.render import (
     render_placeholder,
     render_write_errors,
 )
+from vfs.results.versions import Versions
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -317,6 +318,7 @@ _MIN_CLIPPED_ERROR_MARGIN: Final[int] = 16
 _VFS_DATA_KEYS: Final[frozenset[str]] = frozenset(
     {
         "rows",
+        "next_versions",
         "nodes",
         "edges",
         "grants",
@@ -719,6 +721,12 @@ def _project_rows(
                     payload[field_name] = clean_val
                 else:
                     elided["extras"] = elided.get("extras", 0) + 1
+    if isinstance(answer, Versions) and answer.next_versions:
+        clean_next = {str(path): token for path, token in answer.next_versions.items()}
+        if post_ledger.admit(_kv_cost("next_versions", clean_next)):
+            payload["next_versions"] = clean_next
+        else:
+            elided["extras"] = elided.get("extras", 0) + 1
 
     _admit_extras(payload, answer.model_extra, ledger=post_ledger, elided=elided)
     if fitted.next_after is not None:
@@ -1427,6 +1435,8 @@ def _select_native_class(structured: Mapping[str, Any], answer: type[Outcome] | 
         return Maintenance
     if "legs" in structured or "lexical_stats" in structured:
         return Ranking
+    if "next_versions" in structured:
+        return Versions
     if "rows" in structured:
         return Rows[EntryRow]
     return Outcome

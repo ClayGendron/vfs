@@ -36,7 +36,7 @@ from vfs.models import Change, EdgeChange, EntryRow, GrepHit
 from vfs.mounts import Kernel
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
 from vfs.rerank import BM25Rerank
-from vfs.results import ErrorKind, Grants, Graph, Outcome, Ranking, Rows, classified, refused
+from vfs.results import ErrorKind, Grants, Graph, Outcome, Ranking, Rows, Versions, classified, refused
 from vfs.results.execution import run_of
 from vfs.shell import refused_line
 from vfs.sync_session import Session
@@ -308,10 +308,21 @@ class VirtualFileSystem(Kernel):
         *,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
+        verify: bool = True,
         range: ByteRange | tuple[int, int] | list[int] | None = None,
+        version: int | None = None,
     ) -> Rows[EntryRow]:
         return self._result(
-            "read", Rows[EntryRow], self._fs.read, path, paths, columns=columns, authority=authority, range=range
+            "read",
+            Rows[EntryRow],
+            self._fs.read,
+            path,
+            paths,
+            columns=columns,
+            authority=authority,
+            verify=verify,
+            range=range,
+            version=version,
         )
 
     def stat(
@@ -323,6 +334,19 @@ class VirtualFileSystem(Kernel):
         authority: Authority | None = None,
     ) -> Rows[EntryRow]:
         return self._result("stat", Rows[EntryRow], self._fs.stat, path, paths, columns=columns, authority=authority)
+
+    def versions(
+        self,
+        path: str | None = None,
+        paths: Sequence[str] | None = None,
+        *,
+        after: str | None = None,
+        limit: int | None = None,
+        authority: Authority | None = None,
+    ) -> Versions:
+        return self._result(
+            "versions", Versions, self._fs.versions, path, paths, after=after, limit=limit, authority=authority
+        )
 
     def ls(
         self,
@@ -465,6 +489,8 @@ class VirtualFileSystem(Kernel):
         path: str | None = None,
         paths: Sequence[str] | None = None,
         *,
+        to: str | None = None,
+        parents: bool = False,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
@@ -476,6 +502,8 @@ class VirtualFileSystem(Kernel):
             self._fs.restore,
             path,
             paths,
+            to=to,
+            parents=parents,
             if_vid=if_vid,
             if_vids=if_vids,
             request_key=request_key,
@@ -484,6 +512,9 @@ class VirtualFileSystem(Kernel):
 
     def destroy(self, path: str = "/.vfs/trash", *, authority: Authority | None = None) -> Rows[Change]:
         return self._result("destroy", Rows[Change], self._fs.destroy, path, authority=authority)
+
+    def accept_body(self, path: str, *, authority: Authority | None = None) -> Rows[Change]:
+        return self._result("accept_body", Rows[Change], self._fs.accept_body, path, authority=authority)
 
     def mkdir(
         self,
@@ -557,8 +588,11 @@ class VirtualFileSystem(Kernel):
         dest: str | None = None,
         moves: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
+        replace: bool = False,
         if_vid: Vid | Literal["absent"] | None = None,
         if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
+        if_dest_vid: Vid | Literal["absent"] | None = None,
+        if_dest_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
@@ -569,8 +603,11 @@ class VirtualFileSystem(Kernel):
             src,
             dest,
             moves,
+            replace=replace,
             if_vid=if_vid,
             if_vids=if_vids,
+            if_dest_vid=if_dest_vid,
+            if_dest_vids=if_dest_vids,
             request_key=request_key,
             authority=authority,
         )
@@ -581,11 +618,28 @@ class VirtualFileSystem(Kernel):
         dest: str | None = None,
         copies: Sequence[TwoPathOperation | tuple[str, str]] | None = None,
         *,
+        replace: bool = False,
+        if_vid: Vid | Literal["absent"] | None = None,
+        if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
+        if_dest_vid: Vid | Literal["absent"] | None = None,
+        if_dest_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
         return self._result(
-            "copy", Rows[Change], self._fs.copy, src, dest, copies, request_key=request_key, authority=authority
+            "copy",
+            Rows[Change],
+            self._fs.copy,
+            src,
+            dest,
+            copies,
+            replace=replace,
+            if_vid=if_vid,
+            if_vids=if_vids,
+            if_dest_vid=if_dest_vid,
+            if_dest_vids=if_dest_vids,
+            request_key=request_key,
+            authority=authority,
         )
 
     def chmod(

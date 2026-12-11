@@ -30,7 +30,7 @@ from vfs.paths import ROOT, Path
 from vfs.pattern_matching import ScopeChannel, compile_gates
 from vfs.permissions import PermissionLayer
 from vfs.results import ErrorKind, Graph, Outcome, ResultError, Rows, classified
-from vfs.results.kinds import Severity, kind_family
+from vfs.results.kinds import TARGET_KEY, Severity, kind_family
 
 if TYPE_CHECKING:
     from collections.abc import Container, Coroutine, Iterable, Mapping, Sequence
@@ -844,12 +844,12 @@ def _raised_for(error: ResultError, root: Path) -> Path | None:
     own ``root``. Such an error is a failure of the whole answer.
     """
     target = _target(error)
-    return None if target == root and "vfs.target" not in (error.data or {}) else target
+    return None if target == root and TARGET_KEY not in (error.data or {}) else target
 
 
 def _target(error: ResultError) -> Path | None:
     """Return the path ``error`` was raised for, which is ``data["vfs.target"]`` when set and its own path when not."""
-    target = (error.data or {}).get("vfs.target")
+    target = (error.data or {}).get(TARGET_KEY)
     return error.path if target is None else Path(target)
 
 

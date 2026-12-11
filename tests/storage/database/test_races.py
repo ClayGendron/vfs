@@ -24,6 +24,7 @@ import asyncio
 import os
 import random
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, TypeVar
@@ -63,8 +64,8 @@ from vfs.paths import Path
 from vfs.results import ErrorKind, Grants, Maintenance, Outcome, Ranking, ResultError, Rows
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, bulk, dialects, indexing, seams
+from vfs.storage.backends.database import authorized as authorized_module
 from vfs.storage.backends.database import backend as backend_module
-from vfs.storage.backends.database import judgements as judgements_module
 from vfs.storage.backends.database import maintenance as maintenance_module
 from vfs.storage.backends.database import search as search_module
 from vfs.storage.backends.database import writes as writes_module
@@ -72,9 +73,11 @@ from vfs.storage.backends.database.labels import labels_for
 from vfs.storage.backends.database.revision import hold_revision
 from vfs.storage.grants import LEVEL_RANK, Posture
 from vfs.storage.replace import EditOperation
+from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    import pathlib
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
 # The answer of whichever verb a helper is handed.
 A = TypeVar("A", bound=Outcome)
@@ -167,13 +170,18 @@ class TestForwardOrdering:
         # tombstone term in the update's guard can notice the parent went.
         async with server_storage(env_var, trash_days=0) as storage:
             assert (await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="old")], parents=True)).success
+            if verb == "edit":
+                assert (await storage.write(entries=[Entry(path=Path("/keep.txt"), content="old")])).success
 
             handler, rival_results = _self_clearing("write:before-apply", lambda: storage.delete(path=Path("/d")))
             with seams.installed("write:before-apply", handler):
                 if verb == "write":
                     victim = await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="mine")])
                 else:
-                    victim = await storage.edit(edits=[EditOperation(old="old", new="mine")], path=Path("/d/f.txt"))
+                    # Multi-target edit takes no pre-lock, so the rival delete lands in the apply window.
+                    victim = await storage.edit(
+                        edits=[EditOperation(old="old", new="mine")], paths=[Path("/d/f.txt"), Path("/keep.txt")]
+                    )
             assert rival_results and rival_results[0].success is True
             assert victim.success is False
             assert {e.kind for e in victim.errors} <= _RACE_KINDS
@@ -458,6 +466,75 @@ class TestTransferCollision:
             assert (await storage.read(path=Path("/dest/a.txt"))).rows[0].content == "rival"
             await _audit(storage)
 
+    @pytest.mark.parametrize("env_var", ENGINE_LEGS)
+    async def test_replacing_move_and_copy_redrive_on_rival_occupant_write(self, env_var: str, monkeypatch) -> None:
+        async with server_storage(env_var) as storage:
+            assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="moved")])).success
+            assert (await storage.write(entries=[Entry(path=Path("/b.txt"), content="orig")])).success
+            gates = attempts(monkeypatch, storage)
+            handler, rival_results = _self_clearing(
+                "transfer:post-collect",
+                lambda: storage.write(entries=[Entry(path=Path("/b.txt"), content="rival-b")]),
+            )
+            with seams.installed("transfer:post-collect", handler):
+                moved = await storage.move(operations=[ResolvedPair(Path("/a.txt"), Path("/b.txt"))], replace=True)
+            assert rival_results and rival_results[0].success is True
+            assert moved.success is True and len(gates) >= 2
+            assert (await storage.read(path=Path("/.vfs/trash/b.txt"))).one().content == "rival-b"
+            assert (await storage.write(entries=[Entry(path=Path("/s.txt"), content="src")])).success
+            assert (await storage.write(entries=[Entry(path=Path("/d.txt"), content="orig-d")])).success
+            gates.clear()
+            handler2, rival_results2 = _self_clearing(
+                "transfer:post-collect",
+                lambda: storage.write(entries=[Entry(path=Path("/d.txt"), content="rival-d")]),
+            )
+            with seams.installed("transfer:post-collect", handler2):
+                copied = await storage.copy(operations=[ResolvedPair(Path("/s.txt"), Path("/d.txt"))], replace=True)
+            assert rival_results2 and rival_results2[0].success is True
+            assert copied.success is True and len(gates) >= 2
+            assert (await storage.read(path=Path("/d.txt"), version=2)).one().content == "rival-d"
+            await _audit(storage)
+
+    @pytest.mark.parametrize("env_var", ENGINE_LEGS)
+    async def test_replacing_transfer_destination_if_vids_redrive_on_rival_commit(
+        self, env_var: str, monkeypatch
+    ) -> None:
+        async with server_storage(env_var) as storage:
+            assert (await storage.write(entries=[Entry(path=Path("/s.txt"), content="src")])).success
+            assert (await storage.write(entries=[Entry(path=Path("/d.txt"), content="orig")])).success
+            d_vid = vid_in(await storage.stat(path=Path("/d.txt")))
+            gates = attempts(monkeypatch, storage)
+            handler, rival_results = _self_clearing(
+                "transfer:post-collect",
+                lambda: storage.write(entries=[Entry(path=Path("/d.txt"), content="rival")]),
+            )
+            with seams.installed("transfer:post-collect", handler):
+                refused = await storage.move(
+                    operations=[ResolvedPair(Path("/s.txt"), Path("/d.txt"))],
+                    replace=True,
+                    if_dest_vids={Path("/d.txt"): d_vid},
+                )
+            assert rival_results and rival_results[0].success is True
+            assert refused.success is False and len(gates) >= 2
+            assert [(e.kind, e.path) for e in refused.errors] == [(ErrorKind.conflict, "/d.txt")]
+            # Rival create at free dest under ABSENT redrives into occupant_exists.
+            gates.clear()
+            handler2, rival_results2 = _self_clearing(
+                "transfer:post-collect",
+                lambda: storage.write(entries=[Entry(path=Path("/f.txt"), content="rival-free")]),
+            )
+            with seams.installed("transfer:post-collect", handler2):
+                occ = await storage.copy(
+                    operations=[ResolvedPair(Path("/s.txt"), Path("/f.txt"))],
+                    replace=True,
+                    if_dest_vids={Path("/f.txt"): ABSENT},
+                )
+            assert rival_results2 and rival_results2[0].success is True
+            assert occ.success is False and len(gates) >= 2
+            assert [(e.kind, e.path) for e in occ.errors] == [(ErrorKind.exists, "/f.txt")]
+            assert occ.errors[0].data is not None and "vid" in occ.errors[0].data
+            await _audit(storage)
+
 
 # ---------------------------------------------------------------------------
 # Concurrent ancestor minting — mkdir -p parity under genuine concurrency
@@ -541,14 +618,18 @@ class TestRequiredVidRivals:
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
     async def test_a_rival_inside_the_window_refuses_a_required_edit(self, env_var: str) -> None:
         async with server_storage(env_var) as storage:
-            target = Path("/a.txt")
-            assert (await storage.write(entries=[Entry(path=target, content="alpha")])).success
+            target, other = Path("/a.txt"), Path("/b.txt")
+            assert (
+                await storage.write(entries=[Entry(path=target, content="alpha"), Entry(path=other, content="alpha")])
+            ).success
             seen = vid_in(await storage.stat(path=target))
             handler, rivals = _self_clearing(
                 "write:before-apply", lambda: storage.write(entries=[Entry(path=target, content="alpha rival")])
             )
             with seams.installed("write:before-apply", handler):
-                victim = await storage.edit(path=target, edits=[EditOperation("alpha", "beta")], if_vids={target: seen})
+                victim = await storage.edit(
+                    paths=[target, other], edits=[EditOperation("alpha", "beta")], if_vids={target: seen}
+                )
             assert rivals and rivals[0].success is True
             now = {"version": 2, "vid": vid_in(await storage.stat(path=target))}
             assert [(e.kind, e.data, e.retryable) for e in victim.errors] == [(ErrorKind.conflict, now, False)]
@@ -652,18 +733,24 @@ class TestRequiredVidRivals:
     async def test_an_edit_beaten_by_a_rival_redrives_and_keeps_both_edits(self, env_var: str, monkeypatch) -> None:
         """Guards: a missed guard answered ``conflict`` to an unpinned edit, or an edit applied over the old body."""
         async with server_storage(env_var) as storage:
-            target = Path("/d/same.txt")
-            assert (await storage.write(entries=[Entry(path=target, content="one\ntwo\n")], parents=True)).success
+            target, other = Path("/d/same.txt"), Path("/d/other.txt")
+            assert (
+                await storage.write(
+                    entries=[Entry(path=target, content="one\ntwo\n"), Entry(path=other, content="one\ntwo\n")],
+                    parents=True,
+                )
+            ).success
             gates = attempts(monkeypatch, storage)
             handler, rivals = _self_clearing(
                 "write:before-apply", lambda: storage.edit(path=target, edits=[EditOperation("two", "TWO")])
             )
             with seams.installed("write:before-apply", handler):
-                victim = await storage.edit(path=target, edits=[EditOperation("one", "ONE")])
+                victim = await storage.edit(paths=[target, other], edits=[EditOperation("one", "ONE")])
             assert rivals and rivals[0].success is True
             assert victim.success is True, victim.errors
             assert len(gates) == 3
             assert (await storage.read(path=target)).rows[0].content == "ONE\nTWO\n"
+            assert (await storage.read(path=other)).rows[0].content == "ONE\ntwo\n"
             await _audit(storage)
 
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
@@ -791,6 +878,81 @@ class TestAppendLock:
             await _audit(storage)
 
 
+class TestEditLock:
+    """Single-target edit locks its row so concurrent edits serialize and readers/other writers never wait."""
+
+    async def test_concurrent_edits_of_one_file_all_land_sqlite(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await storage.first_touch()
+        target = Path("/shared.txt")
+        workers = 12
+        initial = "".join(f"line-{i:02d}=old\n" for i in range(workers))
+        assert (await storage.write(entries=[Entry(path=target, content=initial)])).success
+        results = await asyncio.gather(
+            *(
+                storage.edit(path=target, edits=[EditOperation(old=f"line-{i:02d}=old", new=f"line-{i:02d}=new")])
+                for i in range(workers)
+            )
+        )
+        assert all(r.success for r in results), [r.errors for r in results if not r.success]
+        final = (await storage.read(path=target)).one()
+        expected = "".join(f"line-{i:02d}=new\n" for i in range(workers))
+        assert (final.content, final.version) == (expected, 1 + workers)
+        await storage.close()
+
+    @pytest.mark.parametrize("env_var", ENGINE_LEGS)
+    async def test_concurrent_edits_of_one_file_all_land(self, env_var: str) -> None:
+        async with server_storage(env_var) as storage:
+            target = Path("/shared.txt")
+            workers = 12
+            initial = "".join(f"line-{i:02d}=old\n" for i in range(workers))
+            assert (await storage.write(entries=[Entry(path=target, content=initial)])).success
+            results = await asyncio.gather(
+                *(
+                    storage.edit(path=target, edits=[EditOperation(old=f"line-{i:02d}=old", new=f"line-{i:02d}=new")])
+                    for i in range(workers)
+                )
+            )
+            assert all(r.success for r in results), [r.errors for r in results if not r.success]
+            final = (await storage.read(path=target)).one()
+            expected = "".join(f"line-{i:02d}=new\n" for i in range(workers))
+            assert (final.content, final.version) == (expected, 1 + workers)
+            await _audit(storage)
+
+    @pytest.mark.parametrize("env_var", ENGINE_LEGS)
+    async def test_reads_and_other_writes_return_while_an_edit_holds_its_lock(self, env_var: str) -> None:
+        async with server_storage(env_var) as storage:
+            seeded = [
+                Entry(path=Path("/doc.txt"), content="needle old\n"),
+                Entry(path=Path("/other.txt"), content="x"),
+            ]
+            assert (await storage.write(entries=seeded)).success
+            beside = sibling(env_var, storage)
+            try:
+                assert (await beside.first_touch()).success is True
+                returned: list[bool] = []
+
+                async def while_locked() -> None:
+                    calls = (
+                        beside.read(path=Path("/doc.txt")),
+                        beside.stat(path=Path("/doc.txt")),
+                        beside.grep(pattern="needle"),
+                        beside.edit(path=Path("/other.txt"), edits=[EditOperation(old="x", new="y")]),
+                    )
+                    results = await asyncio.gather(*calls)
+                    returned.extend(result.success for result in results)
+
+                handler, _ = _self_clearing("write:before-apply", while_locked)
+                with seams.installed("write:before-apply", handler):
+                    edited = await storage.edit(path=Path("/doc.txt"), edits=[EditOperation(old="old", new="new")])
+                assert edited.success is True, edited.errors
+                assert returned == [True, True, True, True]
+                assert (await storage.read(path=Path("/doc.txt"))).one().content == "needle new\n"
+            finally:
+                await beside.close()
+            await _audit(storage)
+
+
 # ---------------------------------------------------------------------------
 # Observation honesty — edit/overwrite under ancestor relocation
 # ---------------------------------------------------------------------------
@@ -807,14 +969,21 @@ class TestObservationHonesty:
     @pytest.mark.parametrize("env_var", ENGINE_LEGS)
     async def test_edit_never_reports_success_at_a_moved_address(self, env_var: str) -> None:
         async with server_storage(env_var) as storage:
-            assert (await storage.write(entries=[Entry(path=Path("/d/f.txt"), content="old")], parents=True)).success
+            assert (
+                await storage.write(
+                    entries=[Entry(path=Path("/d/f.txt"), content="old"), Entry(path=Path("/keep.txt"), content="old")],
+                    parents=True,
+                )
+            ).success
 
             handler, rival_results = _self_clearing(
                 "write:before-apply",
                 lambda: storage.move(operations=[ResolvedPair(src=Path("/d"), dest=Path("/e"))]),
             )
             with seams.installed("write:before-apply", handler):
-                victim = await storage.edit(edits=[EditOperation(old="old", new="new")], path=Path("/d/f.txt"))
+                victim = await storage.edit(
+                    edits=[EditOperation(old="old", new="new")], paths=[Path("/d/f.txt"), Path("/keep.txt")]
+                )
             assert rival_results and rival_results[0].success is True
             assert victim.success is False
             assert [e.kind for e in victim.errors] == [self._EXPECTED[env_var]]
@@ -2162,7 +2331,7 @@ class TestRightsAtCommit:
             assert _kinds_and_paths(result) == [(ErrorKind.permission_denied, "/drop/x.txt")]
             row = await row_at(storage, "/drop/x.txt")
             assert row is not None and (row["owner_id"], row["version"], row["content"]) == ("alice", 1, "alice")
-            assert await version_count(storage, row["entry_id"]) == 0
+            assert await version_count(storage, row["entry_id"]) == 1
             assert (await storage.read(path=Path("/drop/x.txt"), authority=BOB)).one().content == "alice"
             await _audit(storage)
 
@@ -2288,7 +2457,7 @@ class TestRightsAtCommit:
                 def record(conn, cursor, statement, parameters, context, executemany) -> None:
                     recorded.append(statement)
 
-                original = judgements_module.admit_destinations
+                original = authorized_module.admit_destinations
 
                 async def counted(*args: Any, **kwargs: Any) -> Any:
                     start = len(recorded)
@@ -2297,7 +2466,7 @@ class TestRightsAtCommit:
                     finally:
                         counts.append(len(recorded) - start)
 
-                monkeypatch.setattr(judgements_module, "admit_destinations", counted)
+                monkeypatch.setattr(authorized_module, "admit_destinations", counted)
                 sqlalchemy_event.listen(listen, "before_cursor_execute", record)
                 try:
                     copied = await storage.copy(operations=pair, authority=EVE)
@@ -2716,3 +2885,130 @@ def _grant_world_calls(storage: DatabaseStorage) -> dict[str, tuple[str, Any]]:
         "move": ("transfer:post-collect", transfer("move", "/g/e")),
         "copy": ("transfer:post-collect", transfer("copy", "/g/c")),
     }
+
+
+@asynccontextmanager
+async def _retention_storage(
+    env_var: str | None, tmp_path: pathlib.Path, *, trash_days: int = 0
+) -> AsyncIterator[tuple[DatabaseStorage, DatabaseStorage]]:
+    """Open a pair of handles to the same mount (local SQLite when *env_var* is None, else the server leg)."""
+    if env_var is None:
+        url = _url(tmp_path)
+        first = DatabaseStorage(url=url)
+        second = DatabaseStorage(url=url)
+        assert (await first.set_trash_days(trash_days)).success is True
+        try:
+            yield first, second
+        finally:
+            await second.close()
+            await first.close()
+        return
+    async with server_storage(env_var, trash_days=trash_days) as first:
+        second = sibling(env_var, first, trash_days=trash_days)
+        try:
+            yield first, second
+        finally:
+            await second.close()
+
+
+_PURGE_LEGS: tuple[Any, ...] = (None, *ENGINE_LEGS)
+
+
+class TestRetentionSliceRaces:
+    """Rival topology verbs landing between two committed retention slices."""
+
+    @pytest.mark.parametrize("env_var", _PURGE_LEGS)
+    async def test_a_restore_between_retention_slices_survives_whole(
+        self, env_var: str | None, tmp_path: pathlib.Path, monkeypatch
+    ) -> None:
+        async with _retention_storage(env_var, tmp_path, trash_days=0) as (first, second):
+            entries = [
+                Entry(path=Path("/f0.txt"), content="0"),
+                Entry(path=Path("/f1.txt"), content="1"),
+                Entry(path=Path("/f2.txt"), content="2"),
+                Entry(path=Path("/d/a.txt"), content="a"),
+                Entry(path=Path("/d/b.txt"), content="b"),
+            ]
+            assert (await first.write(entries=entries, parents=True)).success is True
+            for target in (Path("/f0.txt"), Path("/f1.txt"), Path("/f2.txt"), Path("/d")):
+                assert (await first.delete(path=target)).success is True
+            monkeypatch.setattr(type(first._host), "membership_budget", property(lambda _self: 2))
+            handler, rival_results = _self_clearing("retention:after-slice", lambda: second.restore(path=Path("/d")))
+            with seams.installed("retention:after-slice", handler):
+                result = await first.destroy(path=Path("/.vfs/trash"))
+            assert rival_results and rival_results[0].success is True
+            assert result.success is True, result.errors
+            destroyed = sorted(str(row.path) for row in result.rows)
+            assert destroyed == ["/.vfs/trash/f0.txt", "/.vfs/trash/f1.txt", "/.vfs/trash/f2.txt"]
+            assert (await first.read(path=Path("/d/a.txt"))).rows[0].content == "a"
+            assert (await first.read(path=Path("/d/b.txt"))).rows[0].content == "b"
+            await _audit(first)
+
+    @pytest.mark.parametrize("env_var", _PURGE_LEGS)
+    async def test_a_create_at_an_expired_name_between_slices_survives(
+        self, env_var: str | None, tmp_path: pathlib.Path, monkeypatch
+    ) -> None:
+        async with _retention_storage(env_var, tmp_path, trash_days=0) as (first, second):
+            entries = [Entry(path=Path(f"/f{i}.txt"), content=f"old-{i}") for i in range(4)]
+            assert (await first.write(entries=entries)).success is True
+            for entry in entries:
+                assert (await first.delete(path=entry.path)).success is True
+            monkeypatch.setattr(type(first._host), "membership_budget", property(lambda _self: 2))
+            handler, rival_results = _self_clearing(
+                "retention:after-slice",
+                lambda: second.write(entries=[Entry(path=Path("/f3.txt"), content="reborn")]),
+            )
+            with seams.installed("retention:after-slice", handler):
+                result = await first.destroy(path=Path("/.vfs/trash"))
+            assert rival_results and rival_results[0].success is True
+            assert result.success is True, result.errors
+            assert len(result.rows) == 4
+            live = await first.read(path=Path("/f3.txt"))
+            assert live.success is True and live.rows[0].content == "reborn"
+            assert (await first.ls(path=Path("/.vfs/trash"))).rows == ()
+            await _audit(first)
+
+    @pytest.mark.parametrize("env_var", _PURGE_LEGS)
+    async def test_a_rival_delete_lands_between_two_retention_slices(
+        self, env_var: str | None, tmp_path: pathlib.Path, monkeypatch
+    ) -> None:
+        async with _retention_storage(env_var, tmp_path, trash_days=0) as (first, second):
+            entries = [Entry(path=Path(f"/f{i}.txt"), content=f"v{i}") for i in range(4)]
+            entries.append(Entry(path=Path("/late.txt"), content="late"))
+            assert (await first.write(entries=entries)).success is True
+            for i in range(4):
+                assert (await first.delete(path=Path(f"/f{i}.txt"))).success is True
+            monkeypatch.setattr(type(first._host), "membership_budget", property(lambda _self: 2))
+            handler, rival_results = _self_clearing(
+                "retention:after-slice", lambda: second.delete(path=Path("/late.txt"))
+            )
+            with seams.installed("retention:after-slice", handler):
+                result = await first.destroy(path=Path("/.vfs/trash"))
+            assert rival_results and rival_results[0].success is True
+            assert result.success is True, result.errors
+            destroyed = sorted(str(row.path) for row in result.rows)
+            assert destroyed == [f"/.vfs/trash/f{i}.txt" for i in range(4)]
+            # Deleted after the pass captured its cutoff: stays in trash for the next pass.
+            remaining = await first.ls(path=Path("/.vfs/trash"))
+            assert [str(row.path) for row in remaining.rows] == ["/.vfs/trash/late.txt"]
+            await _audit(first)
+
+    @pytest.mark.parametrize("env_var", _PURGE_LEGS)
+    async def test_two_passes_at_once_destroy_each_root_once(
+        self, env_var: str | None, tmp_path: pathlib.Path, monkeypatch
+    ) -> None:
+        async with _retention_storage(env_var, tmp_path, trash_days=0) as (first, second):
+            entries = [Entry(path=Path(f"/f{i:02d}.txt"), content=f"v{i}") for i in range(12)]
+            assert (await first.write(entries=entries)).success is True
+            for entry in entries:
+                assert (await first.delete(path=entry.path)).success is True
+            monkeypatch.setattr(type(first._host), "membership_budget", property(lambda _self: 3))
+            one, two = await asyncio.gather(
+                first.destroy(path=Path("/.vfs/trash")),
+                second.destroy(path=Path("/.vfs/trash")),
+            )
+            assert one.success is True and two.success is True
+            paths = [str(row.path) for row in (*one.rows, *two.rows)]
+            assert len(paths) == 12 and len(set(paths)) == 12
+            assert (await first.ls(path=Path("/.vfs/trash"))).rows == ()
+            await _audit(first)

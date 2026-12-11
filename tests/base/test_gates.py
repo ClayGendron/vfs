@@ -17,6 +17,7 @@ from tests.support.base_doubles import (
     _mutate,
     _mutate_at_root,
 )
+from tests.support.integrity_contract import plant_rewrite
 from tests.support.statements import Recorded, recorded
 from vfs import InMemoryStorage
 from vfs.authority import Authority, Principal
@@ -35,6 +36,7 @@ from vfs.ops import ALL_OPS, MUTATING_OPS, TwoPathOperation
 from vfs.paths import Path
 from vfs.permissions import read_only, read_write
 from vfs.results import ErrorKind, ResultError, Rows, Run, Severity, classified, refused
+from vfs.sync import VirtualFileSystem
 from vfs.vid import ABSENT
 
 # ----------------------------------------------------------------------
@@ -899,3 +901,48 @@ async def test_a_keyed_call_meets_its_new_refusals_where_decision_7_places_them(
         assert _KEEPS_NO_ANSWERS not in error.message, label
         assert root.calls == [] and child.calls == [], label
         assert (root.trait_reads, child.trait_reads) == (0, vid_reads), label
+
+
+async def test_accept_body_gates_and_mount_rebasing_across_faces() -> None:
+    """Mount capability mask, read-only, reserved/trash paths, and mount path rebasing on rows and warnings."""
+    system = Authority.system()
+    fs = AsyncVirtualFileSystem(default_authority=system)
+    sub = InMemoryStorage()
+    masked = InMemoryStorage()
+    ro = InMemoryStorage()
+    try:
+        await fs.add_mount(sub, "/sub")
+        await fs.add_mount(masked, "/masked", deny_ops=frozenset({"accept_body"}))
+        await fs.add_mount(ro, "/ro", permissions="read")
+
+        # Masked capability -> unsupported.
+        m_res = await fs.accept_body("/masked/f.txt", authority=system)
+        assert m_res.success is False and m_res.errors[0].kind is ErrorKind.unsupported
+
+        # Read-only mount -> read_only.
+        r_res = await fs.accept_body("/ro/f.txt", authority=system)
+        assert r_res.success is False and r_res.errors[0].kind is ErrorKind.read_only
+
+        # Root, reserved, and trash paths -> invalid.
+        for bad_path in ("/", "/.vfs", "/.vfs/trash", "/.vfs/trash/f.txt"):
+            b_res = await fs.accept_body(bad_path, authority=system)
+            assert b_res.success is False and b_res.errors[0].kind is ErrorKind.invalid, bad_path
+
+        # Mounted file acceptance rebases both row.path and warning.path.
+        assert (await fs.write(path="/sub/feed.csv", content="a,b\n", authority=system)).success is True
+        await plant_rewrite(sub, "/feed.csv", "a,b\n1,2\n")
+        acc = await fs.accept_body("/sub/feed.csv", authority=system)
+        assert acc.success is True and acc.one().path == Path("/sub/feed.csv") and acc.one().status == "updated"
+        assert acc.errors[0].kind is ErrorKind.integrity and acc.errors[0].path == Path("/sub/feed.csv")
+    finally:
+        await fs.close()
+
+
+def test_accept_body_mount_rebasing_on_sync_face() -> None:
+    system = Authority.system()
+    sync_sub = InMemoryStorage()
+    with VirtualFileSystem(default_authority=system) as sfs:
+        sfs.add_mount(sync_sub, "/sub")
+        assert sfs.write(path="/sub/doc.txt", content="v1").success is True
+        assert sfs.accept_body("/sub/doc.txt").one().path == Path("/sub/doc.txt")
+        assert sfs.session(system).accept_body("/sub/doc.txt").one().status == "unchanged"

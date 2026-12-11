@@ -430,6 +430,7 @@ class TestFirstTouch:
             root = (await conn.execute(select(tables.entry))).mappings().one()
         assert meta["schema_format_version"] == SCHEMA_FORMAT_VERSION
         assert meta["mount_identity"] == storage.mount_identity
+        assert meta["trash_days"] == 90
         assert root["path"] == "/"
         # '/' is un-typable as a real segment (an engine may fold '' to NULL).
         assert root["name"] == "/"

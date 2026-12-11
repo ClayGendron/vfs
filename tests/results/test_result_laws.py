@@ -746,3 +746,116 @@ class TestMergePolicy:
         merged = Rows[GrepHit].merge_branches([empty, dead], op="grep")
         assert merged.success is True
         assert merged.errors[0].severity is Severity.warning
+
+
+def test_merged_slice_bounds_stay_with_the_selected_body() -> None:
+    """Merging whole and sliced rows keeps the first sliced operand's body and bounds as one atomic group."""
+    whole_text = entry("/a.txt", content="WHOLE BODY", mime_type="text/plain", size_bytes=10, version=1)
+    sliced_text = entry("/a.txt", content="WHO", range_start=0, range_length=3, size_bytes=10, version=1)
+    sliced_data = entry("/a.txt", data=b"BIN", range_start=4, range_length=3, size_bytes=10, version=1)
+    whole_data = entry("/a.txt", data=b"WHOLE_BYTES", mime_type="application/octet-stream", version=1)
+
+    # Whole | sliced and sliced | whole both keep the slice's body + bounds, filling non-body metadata left-wins.
+    ws = (Rows[EntryRow](rows=[whole_text]) | Rows[EntryRow](rows=[sliced_text])).one()
+    assert (ws.content, ws.data, ws.range_start, ws.range_length, ws.mime_type) == ("WHO", None, 0, 3, "text/plain")
+    sw = (Rows[EntryRow](rows=[sliced_text]) | Rows[EntryRow](rows=[whole_text])).one()
+    assert (sw.content, sw.data, sw.range_start, sw.range_length, sw.mime_type) == ("WHO", None, 0, 3, "text/plain")
+
+    # Whole text | sliced data drops whole content and excludes content from populated mask.
+    wd = (Rows[EntryRow](rows=[whole_text]) | Rows[EntryRow](rows=[sliced_data])).one()
+    assert (wd.content, wd.data, wd.range_start, wd.range_length, wd.mime_type) == (None, b"BIN", 4, 3, "text/plain")
+    assert "content" not in wd.populated and {"data", "range_start", "range_length"} <= wd.populated
+
+    # Sliced text | whole data keeps sliced text and never pulls in whole data.
+    sd = (Rows[EntryRow](rows=[sliced_text]) | Rows[EntryRow](rows=[whole_data])).one()
+    assert (sd.content, sd.data, sd.range_start, sd.range_length, sd.mime_type) == (
+        "WHO",
+        None,
+        0,
+        3,
+        "application/octet-stream",
+    )
+    assert "data" not in sd.populated
+
+    # Two differently cut slices: first sliced operand wins atomically (content vs data).
+    t_then_d = (Rows[EntryRow](rows=[sliced_text]) | Rows[EntryRow](rows=[sliced_data])).one()
+    assert (t_then_d.content, t_then_d.data, t_then_d.range_start, t_then_d.range_length) == ("WHO", None, 0, 3)
+    d_then_t = (Rows[EntryRow](rows=[sliced_data]) | Rows[EntryRow](rows=[sliced_text])).one()
+    assert (d_then_t.content, d_then_t.data, d_then_t.range_start, d_then_t.range_length) == (None, b"BIN", 4, 3)
+
+    # Idempotence and three-row associativity across all whole/sliced triples.
+    assert (Rows[EntryRow](rows=[sliced_text]) | Rows[EntryRow](rows=[sliced_text])).one() == sliced_text
+    pool = [whole_text, whole_data, sliced_text, sliced_data]
+    for a in pool:
+        for b in pool:
+            for c in pool:
+                ra, rb, rc = Rows[EntryRow](rows=[a]), Rows[EntryRow](rows=[b]), Rows[EntryRow](rows=[c])
+                assert ((ra | rb) | rc).one() == (ra | (rb | rc)).one()
+
+    # Version mismatch nulls version and vid while preserving the slice group.
+    v1_whole = entry("/a.txt", content="OLD", version=1, vid="a" * 20)
+    v2_slice = entry("/a.txt", content="NEW", range_start=0, range_length=3, version=2, vid="b" * 20)
+    conflicted = (Rows[EntryRow](rows=[v1_whole]) | Rows[EntryRow](rows=[v2_slice])).one()
+    assert (conflicted.content, conflicted.range_start, conflicted.range_length) == ("NEW", 0, 3)
+    assert conflicted.version is None and conflicted.vid is None
+    assert {"version", "vid"} <= conflicted.populated
+
+    # Wire round-trip for empty text slice (0, 0) and data slice (include_bytes=True).
+    empty_slice = entry("/a.txt", content="", range_start=0, range_length=0, size_bytes=10, version=1)
+    rt_text = Rows[EntryRow].from_payload(Rows[EntryRow](rows=[empty_slice]).to_payload()).one()
+    assert rt_text == empty_slice
+    rt_data = Rows[EntryRow].from_payload(Rows[EntryRow](rows=[sliced_data]).to_payload(include_bytes=True)).one()
+    assert rt_data == sliced_data
+
+    # Default to_payload(include_bytes=False) strips data AND range bounds so no bodiless ghost slice remains.
+    stripped = Rows[EntryRow].from_payload(Rows[EntryRow](ops=("read",), rows=[sliced_data]).to_payload()).one()
+    assert (stripped.data, stripped.range_start, stripped.range_length) == (None, None, None)
+    assert not (stripped.populated & {"data", "range_start", "range_length"})
+    merged_after_strip = (Rows[EntryRow](rows=[stripped]) | Rows[EntryRow](rows=[whole_data])).one()
+    assert merged_after_strip.data == b"WHOLE_BYTES"
+
+    # Fetched-and-null range bounds are not a slice and never wipe out real bodies or real slices.
+    ghost = EntryRow.model_validate(
+        {
+            "path": "/a.txt",
+            "range_start": None,
+            "range_length": None,
+            "populated": frozenset({"path", "range_start", "range_length"}),
+        }
+    )
+    assert ghost.fused_with(whole_text).content == "WHOLE BODY"
+    assert whole_text.fused_with(ghost).content == "WHOLE BODY"
+    gw_slice = ghost.fused_with(sliced_text)
+    assert (gw_slice.content, gw_slice.range_start, gw_slice.range_length) == ("WHO", 0, 3)
+
+
+def test_a_slice_keeps_its_verification_on_merge_and_wire() -> None:
+    """Equal-path slices keep their range_verified atomically on merge, wire round-trip, and mount rebase."""
+    verified_slice = entry("/a.txt", content="WHO", range_start=0, range_length=3, range_verified=True, version=1)
+    unverified_slice = entry("/a.txt", content="EXT", range_start=3, range_length=3, range_verified=False, version=1)
+    whole = entry("/a.txt", content="WHOLE", mime_type="text/plain", version=1)
+
+    # First sliced operand wins range_verified atomically with its body and bounds.
+    v_first = (Rows[EntryRow](rows=[verified_slice]) | Rows[EntryRow](rows=[unverified_slice])).one()
+    assert (v_first.content, v_first.range_start, v_first.range_length, v_first.range_verified) == ("WHO", 0, 3, True)
+    u_first = (Rows[EntryRow](rows=[unverified_slice]) | Rows[EntryRow](rows=[verified_slice])).one()
+    assert (u_first.content, u_first.range_start, u_first.range_length, u_first.range_verified) == ("EXT", 3, 3, False)
+    w_then_u = (Rows[EntryRow](rows=[whole]) | Rows[EntryRow](rows=[unverified_slice])).one()
+    assert (w_then_u.content, w_then_u.range_verified, w_then_u.mime_type) == ("EXT", False, "text/plain")
+
+    # Explicit False survives wire payload round-trip and mount rebase.
+    rebased = Rows[EntryRow](ops=("read",), rows=[unverified_slice]).with_mount("/m")
+    restored = Rows[EntryRow].from_payload(rebased.to_payload()).one()
+    assert restored.path == "/m/a.txt"
+    assert restored.range_verified is False and "range_verified" in restored.populated
+
+    # without_bytes clears range_verified beside range_start/range_length on sliced data rows.
+    sliced_bin = entry("/b.bin", data=b"abc", range_start=0, range_length=3, range_verified=False, version=1)
+    stripped = sliced_bin.without_bytes()
+    assert (stripped.data, stripped.range_start, stripped.range_length, stripped.range_verified) == (
+        None,
+        None,
+        None,
+        None,
+    )
+    assert not (stripped.populated & {"data", "range_start", "range_length", "range_verified"})

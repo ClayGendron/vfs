@@ -183,9 +183,6 @@ MICROSECOND: Final = timedelta(microseconds=1)
 
 _EPOCH: Final = datetime.fromtimestamp(0, UTC)
 
-_REPLACING: Final = frozenset({"content", "data", "executable"})
-"""The columns a replacing ``cp`` or ``mv`` reads its source with: its body and its bit."""
-
 _FAILURE_KIND: Final[dict[str, ErrorKind]] = {
     "syntax": ErrorKind.syntax,
     "refused": ErrorKind.unsupported,
@@ -673,10 +670,7 @@ class _Host:
             result = await fs.delete(args["path"], cascade=args["recursive"], authority=who)
         elif op in ("copy", "move"):
             transfer = fs.copy if op == "copy" else fs.move
-            result = await transfer(args["from"], args["to"], authority=who)
-            # Only a transfer the machine marked, a file it saw at the target and accepted, replaces.
-            if not result.success and result.failures[0].kind == ErrorKind.exists and args.get("replace"):
-                return await self._replace(args["from"], args["to"], moving=op == "move")
+            result = await transfer(args["from"], args["to"], replace=bool(args.get("replace", False)), authority=who)
         elif op == "chmod":
             result = await fs.chmod(args["path"], executable=args["executable"], authority=who)
             # A directory keeps no bit, as on a mount with no permission bits: its operand succeeds.
@@ -690,26 +684,6 @@ class _Host:
         else:
             return "error", "unsupported"
         return self._refusal(result) or ("done", None)
-
-    async def _replace(self, source: str, target: str, *, moving: bool) -> tuple[str, object]:
-        """A file copied or moved onto a file: its row read and written over the target as the
-        caller, as it was read, since the transfer verbs never replace, and for a move the source
-        deleted after. The target keeps its bit under ``cp`` and takes the source's under ``mv``, as
-        GNU does. The whole body is held in the host once, as a ``cat`` of the file holds it, and is
-        not counted against the reading bound; a replacing transfer in the storage would move none."""
-        fs, who = self.fs, self._authority
-        read = await fs.read(source, columns=_REPLACING, authority=who)
-        refusal = self._refusal(read)
-        if refusal is not None:
-            return refusal
-        row = read.rows[0]
-        body: dict[str, Any] = {"data": row.data} if row.data is not None else {"content": row.content or ""}
-        executable = row.executable is True if moving else None
-        written = await fs.write(path=target, **body, executable=executable, authority=who)
-        refusal = self._refusal(written)
-        if refusal is not None or not moving:
-            return refusal or ("done", None)
-        return self._refusal(await fs.delete(source, cascade=False, authority=who)) or ("done", None)
 
     def _refusal(self, result: Outcome, *, keep: bool = True) -> tuple[str, object] | None:
         return self._log.refusal(result, keep=keep)

@@ -31,6 +31,9 @@ if TYPE_CHECKING:
 TRASHED_KEY: Final = "vfs.trashed"
 DELETED_AT_KEY: Final = "vfs.deleted_at"
 TRASH_ROOT_KEY: Final = "vfs.trash_root"
+TRASH_PATH_KEY: Final = "vfs.trash_path"
+# The data key carrying the second entry on a multi-entry refusal, rebased beside ``path``.
+TARGET_KEY: Final = "vfs.target"
 # The data key a failure classified from a database engine's error carries: the engine's own code, never its text.
 ENGINE_ERROR_KEY: Final = "vfs.engine_error"
 
@@ -73,8 +76,14 @@ class ErrorKind(StrEnum):
     ``retry_after_ms``; ``conflict`` may carry ``version`` and ``vid``
     (the version and the vid of the row there now, which a caller that
     already holds that state may go on from; any other reads it first);
-    ``exists`` from a create-only write may carry the ``version``, the
-    ``vid`` and the ``content_hash`` of the file that is there;
+    ``exists`` over a committed live occupant carries the occupant record
+    (``kind``, ``version``, ``vid``, and ``content_hash`` when present;
+    never ``entry_id``) only when the caller holds ``read`` on that row,
+    and is bare otherwise; ``not_found`` from a missed ``move`` whose
+    destination holds a live row readable at ``read`` carries
+    ``vfs.target`` and ``dest`` (the same occupant record); ``invalid``
+    from a missed ``edit`` carries ``new_present: true`` when the
+    normalized replacement text is already present in the text that edit saw;
     ``unavailable.integrity`` carries ``reason`` (``mismatch``, ``missing``
     or ``unhashed``), ``expected_hash`` (the recorded hash), ``actual_hash``
     (the hash of the body as stored), ``body`` (the field that failed,
@@ -308,7 +317,7 @@ KIND_CONTRACTS: dict[ErrorKind, KindContract] = {
     ErrorKind.cross_mount: KindContract(
         "Crosses a mount boundary",
         RetryClass.never,
-        "Move within one mount, or copy then delete across mounts.",
+        "Only a file copy crosses a mount boundary, as a read and a write that are not one atomic step.",
         "the entry on the far side of the mount boundary",
     ),
     ErrorKind.budget_exhausted: KindContract(
@@ -350,7 +359,8 @@ KIND_CONTRACTS: dict[ErrorKind, KindContract] = {
     ErrorKind.integrity: KindContract(
         "Integrity check failed",
         RetryClass.never,
-        "The stored body is damaged; do not retry. Overwrite the file from a trusted copy.",
+        "The stored body is damaged; do not retry. Overwrite the file from a trusted copy, "
+        "or read it with verify=False to salvage what is stored.",
         "the entry whose body failed its check",
     ),
     ErrorKind.in_doubt: KindContract(
@@ -529,16 +539,26 @@ class ResultError(BaseModel):
                 updates["path"] = None
             else:
                 updates["path"] = self.path.with_mount(mount)
-        target = data.get("vfs.target")
+        target = data.get(TARGET_KEY)
         if target is not None:
             second = Path(target)
             if rebase_overflows(mount, second):
                 overflow = dict(data.get("vfs.overflow") or {})
                 overflow.setdefault("target", str(self._local(second)))
                 data["vfs.overflow"] = overflow
-                del data["vfs.target"]
+                del data[TARGET_KEY]
             else:
-                data["vfs.target"] = str(second.with_mount(mount))
+                data[TARGET_KEY] = str(second.with_mount(mount))
+        trash_path = data.get(TRASH_PATH_KEY)
+        if trash_path is not None:
+            trashed = Path(trash_path)
+            if rebase_overflows(mount, trashed):
+                overflow = dict(data.get("vfs.overflow") or {})
+                overflow.setdefault("trash_path", str(self._local(trashed)))
+                data["vfs.overflow"] = overflow
+                del data[TRASH_PATH_KEY]
+            else:
+                data[TRASH_PATH_KEY] = str(trashed.with_mount(mount))
         if data != (self.data or {}):
             updates["data"] = data
         return self.model_copy(update=updates)
@@ -558,10 +578,18 @@ class ResultError(BaseModel):
         if self.source is not None:
             stripped = self.source.without_mount(mount)
             updates["source"] = None if stripped == "/" else stripped
-        data = self.data or {}
-        target = data.get("vfs.target")
+        data = dict(self.data or {})
+        changed = False
+        target = data.get(TARGET_KEY)
         if target is not None:
-            updates["data"] = {**data, "vfs.target": str(Path(target).without_mount(mount))}
+            data[TARGET_KEY] = str(Path(target).without_mount(mount))
+            changed = True
+        trash_path = data.get(TRASH_PATH_KEY)
+        if trash_path is not None:
+            data[TRASH_PATH_KEY] = str(Path(trash_path).without_mount(mount))
+            changed = True
+        if changed:
+            updates["data"] = data
         return self.model_copy(update=updates) if updates else self
 
     def _local(self, path: Path) -> Path:
@@ -615,7 +643,7 @@ def classified(
     message = phrase if detail is None else f"{phrase}: {detail}"
     fields = dict(data) if data else {}
     if target is not None and target != path:
-        fields["vfs.target"] = str(target)
+        fields[TARGET_KEY] = str(target)
     return ResultError(
         kind=kind,
         message=message,

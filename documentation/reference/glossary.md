@@ -219,6 +219,14 @@ A policy can take access away and can never give it. For a change, VFS first pro
 
 A policy that breaks fails closed and refuses the step. That covers a policy that raises an error, one that returns anything other than a `Decision`, and one that takes longer than its timeout (10 seconds by default). Policies are not called for work VFS does as `Authority.system()`. See [Policies](python-api/policies.md).
 
+## Request key
+
+A request key is a caller-chosen string (1 to 255 printable ASCII characters from `!` to `~`, passed as `request_key`) that names one mutating call so a resend after a lost reply does not apply the change twice.
+
+When a [storage](#storage) declaring the `replay` trait commits a keyed call, it keeps the [answer](#answer) alongside the change for that caller and key. Resending the exact same call by the same caller within the retention window returns the stored answer with one `vfs.replayed` info record and runs no write. Sending different arguments under a live key is refused as `vfs.invalid`; a refused call keeps no answer and runs fresh when retried.
+
+A request key is scoped per caller and per [mount](#mount): an anonymous caller cannot send one, another caller reusing the same key learns nothing of the first caller's receipt, and a batch spanning two mounts replays only the mount that committed.
+
 ## Row
 
 A row is one thing an [answer](#answer) names, at a path. An answer of rows holds its rows in order, as `rows`. For example, `fs.ls("/notes")` over the files `a.md` and `b.md` returns two rows, with the paths `/notes/a.md` and `/notes/b.md`.
@@ -333,4 +341,4 @@ A vid is only for comparing. A caller cannot read a version number out of it, an
 
 No change has to carry a vid. A change sent without one is made as it is sent.
 
-Every [row](#row) a call returns with a version carries its vid, as `EntryRow.vid`. `write`, `edit`, `delete`, `move` and `restore` take one back as `if_vid`, and a batch as `if_vids`. [`AsyncVirtualFileSystem`](python-api/async-virtual-file-system.md) has each verb's details, and [`Vid`](python-api/entry.md#vfs.Vid) the value itself.
+Every [row](#row) a call returns with a version carries its vid, as `EntryRow.vid`. `write`, `edit`, `delete`, `move`, `copy`, and `restore` take one back as `if_vid`, and a batch as `if_vids`; `move` and `copy` with `replace=True` also take `if_dest_vid` and `if_dest_vids` for the destination being replaced. [`AsyncVirtualFileSystem`](python-api/async-virtual-file-system.md) has each verb's details, and [`Vid`](python-api/entry.md#vfs.Vid) the value itself.

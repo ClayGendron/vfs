@@ -20,9 +20,10 @@ from sqlalchemy import update
 from tests.support.statements import recorded
 from vfs.authority import Authority, Principal
 from vfs.models import Edge, Entry
-from vfs.paths import TRASH_ROOT, Path
-from vfs.results import Grants, Outcome, Rows
-from vfs.storage import ResolvedPair
+from vfs.paths import ROOT, TRASH_ROOT, Path
+from vfs.results import ErrorKind, Grants, Outcome, Rows
+from vfs.storage import AcceptBodyCall, CopyCall, MoveCall, ResolvedPair, RestoreCall
+from vfs.storage.backends.database.dialects import GENERIC
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.grants import LEVEL_RANK
 from vfs.storage.replace import EditOperation
@@ -263,18 +264,46 @@ async def test_each_verbs_answers_are_unchanged() -> None:
 
 
 async def test_each_verbs_statements_are_unchanged_but_the_heads_one_read() -> None:
-    """Every mutating verb issues the recorded statement sequence, plus one SELECT at the trash head."""
+    """Every mutating verb issues the exact recorded statement sequence."""
     expected = json.loads(FIXTURE.read_text(encoding="utf-8"))
     for name, setup, call in _cases():
         _, verbs = await _run_case(setup, call)
         recorded_verbs = expected[name]["statements"]
-        if name == "destroy_head_open_ok":
-            # Non-system head retention pass adds one bounded LIMIT 1 SELECT before selecting expired roots.
-            assert verbs.count("SELECT") == recorded_verbs.count("SELECT") + 1, (name, verbs, recorded_verbs)
-            assert [v for v in verbs if v != "SELECT"] == [v for v in recorded_verbs if v != "SELECT"], name
-        elif name == "destroy_head_expired_below_open":
-            # Pre-purge LIMIT 1 SELECT refuses before selecting expired roots or entering _purge.
-            assert set(verbs) == {"SELECT"}, (name, verbs)
-            assert len(verbs) <= len(recorded_verbs), (name, verbs, recorded_verbs)
-        else:
-            assert verbs == recorded_verbs, (name, verbs, recorded_verbs)
+        assert verbs == recorded_verbs, (name, verbs, recorded_verbs)
+
+
+async def test_admits_covers_pr129_preludes(monkeypatch: Any) -> None:
+    """``admits`` enforces ``accept_body``, ``restore(to=...)``, and ``move``/``copy`` ``if_dest_vids`` preludes."""
+    storage = InMemoryStorage()
+    try:
+        assert (await storage.first_touch()).success
+        # accept_body: explicit system allowed, non-system and None refused, generic floor unsupported.
+        assert (await storage.admits(AcceptBodyCall(path=Path("/a.txt")), authority=SYSTEM)).success is True
+        for bad_who in (None, ALICE):
+            refused = await storage.admits(AcceptBodyCall(path=Path("/a.txt")), authority=bad_who)
+            assert not refused.success and refused.errors[0].kind is ErrorKind.permission_denied
+        with monkeypatch.context() as mp:
+            mp.setattr(storage._host, "_profile", GENERIC)
+            unsup = await storage.admits(AcceptBodyCall(path=Path("/a.txt")), authority=SYSTEM)
+            assert not unsup.success and unsup.errors[0].kind is ErrorKind.unsupported
+
+        # restore(to=...) prelude checks: paths+to, invalid to, and to=ROOT.
+        bad_restores = [
+            RestoreCall(paths=[Path("/a.txt")], to=Path("/b.txt")),
+            RestoreCall(path=Path("/a.txt"), to=Path("/.vfs/trash/b.txt")),
+            RestoreCall(path=Path("/a.txt"), to=ROOT),
+        ]
+        for call in bad_restores:
+            res = await storage.admits(call, authority=ALICE)
+            assert not res.success and res.errors[0].kind is ErrorKind.invalid
+
+        # move/copy if_dest_vids without replace=True refused before opening a session.
+        pair = [ResolvedPair(src=Path("/a.txt"), dest=Path("/b.txt"))]
+        for call in (
+            MoveCall(operations=pair, replace=False, if_dest_vids={Path("/b.txt"): ABSENT}),
+            CopyCall(operations=pair, replace=False, if_dest_vids={Path("/b.txt"): ABSENT}),
+        ):
+            res = await storage.admits(call, authority=ALICE)
+            assert not res.success and res.errors[0].kind is ErrorKind.invalid
+    finally:
+        await storage.close()

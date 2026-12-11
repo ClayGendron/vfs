@@ -42,7 +42,9 @@ Op = Literal[
     "delete",
     "restore",
     "destroy",
+    "accept_body",
     "stat",
+    "versions",
     "mkdir",
     "mkedge",
     "rmedge",
@@ -67,12 +69,31 @@ Op = Literal[
 plain strings."""
 
 MUTATING_OPS: Final[frozenset[Op]] = frozenset(
-    {"write", "edit", "delete", "restore", "destroy", "mkdir", "mkedge", "rmedge", "move", "copy", "chmod"},
+    {
+        "write",
+        "edit",
+        "delete",
+        "restore",
+        "destroy",
+        "accept_body",
+        "mkdir",
+        "mkedge",
+        "rmedge",
+        "move",
+        "copy",
+        "chmod",
+    },
 )
 """Ops that mutate the backing store — write-gated at every chokepoint."""
 
 MODE_OPS: Final[frozenset[Op]] = frozenset({"chmod"})
 """The mutations a storage serves only if it keeps a file's executable bit. A subset of ``MUTATING_OPS``."""
+
+ACCEPT_BODY_OPS: Final[frozenset[Op]] = frozenset({"accept_body"})
+"""The system-only repair mutation accepting a mismatched stored body as found. A subset of ``MUTATING_OPS``."""
+
+ACCEPT_BODY_SYSTEM_ONLY: Final = "accept_body is reserved to the system actor"
+"""Detail reported when any caller other than ``Authority.system()`` invokes ``accept_body``."""
 
 TWO_PATH_OPS: Final[frozenset[Op]] = frozenset({"move", "copy"})
 """Mutations addressing a source and a target, routed as a pair."""
@@ -97,7 +118,7 @@ class ByteRange(NamedTuple):
 
 
 READ_OPS: Final[frozenset[Op]] = frozenset(
-    {"read", "stat", "ls", "tree", "glob", "grep", "search", "traverse"},
+    {"read", "stat", "versions", "ls", "tree", "glob", "grep", "search", "traverse"},
 )
 """Ops that only observe — they must keep working on read-only mounts."""
 
@@ -129,7 +150,142 @@ KEYED_OPS: Final[frozenset[Op]] = frozenset(
 first answer back.
 Listed, never derived: ``set_posture``, ``run``, ``destroy`` and the membership verbs take no key."""
 
-DEVELOPER_OPS: Final[frozenset[Op]] = frozenset({"destroy", "set_posture", "add_member", "remove_member"})
+ReplayShape = Literal["idempotent", "recognisable", "applies_twice"]
+"""How a write-gated verb behaves when sent twice without a ``request_key``."""
+
+
+class ReplayAnswer(NamedTuple):
+    """One keyless replay form's expected second-send outcome and exact ``data`` key set."""
+
+    form: str
+    status: Literal["created", "updated", "unchanged"] | None = None
+    kind: str | None = None
+    severity: Literal["error", "warning", "info"] | None = None
+    data: frozenset[str] = frozenset()
+    applies_twice: bool = False
+
+
+class Replay(NamedTuple):
+    """The keyless replay contract of one write-gated verb across its call forms."""
+
+    shape: ReplayShape
+    answers: tuple[ReplayAnswer, ...]
+
+
+_OCCUPANT_FILE_KEYS: Final[frozenset[str]] = frozenset({"kind", "version", "vid", "content_hash"})
+_OCCUPANT_DIR_KEYS: Final[frozenset[str]] = frozenset({"kind", "version", "vid"})
+
+REPLAY: Final[dict[Op, Replay]] = {
+    "write": Replay(
+        "applies_twice",
+        (
+            ReplayAnswer("plain", status="unchanged"),
+            ReplayAnswer("if_vid", status="unchanged"),
+            ReplayAnswer("if_absent", kind="vfs.exists", severity="error", data=_OCCUPANT_FILE_KEYS),
+            ReplayAnswer("append", status="updated", applies_twice=True),
+        ),
+    ),
+    "edit": Replay(
+        "applies_twice",
+        (
+            ReplayAnswer("old_gone", kind="vfs.invalid", severity="error", data=frozenset({"new_present"})),
+            ReplayAnswer("new_holds_old", status="updated", applies_twice=True),
+            ReplayAnswer("if_vid", kind="vfs.conflict", severity="error", data=frozenset({"version", "vid"})),
+        ),
+    ),
+    "mkdir": Replay(
+        "recognisable",
+        (
+            ReplayAnswer("plain", kind="vfs.exists", severity="error", data=_OCCUPANT_DIR_KEYS),
+            ReplayAnswer("exist_ok", status="unchanged"),
+        ),
+    ),
+    "delete": Replay(
+        "recognisable",
+        (
+            ReplayAnswer(
+                "plain",
+                kind="vfs.not_found",
+                severity="error",
+                data=frozenset({"vfs.trashed", "vfs.deleted_at", "vfs.trash_path"}),
+            ),
+            ReplayAnswer(
+                "if_vid",
+                kind="vfs.not_found",
+                severity="error",
+                data=frozenset({"vfs.trashed", "vfs.deleted_at", "vfs.trash_path"}),
+            ),
+        ),
+    ),
+    "restore": Replay(
+        "recognisable",
+        (ReplayAnswer("plain", kind="vfs.exists", severity="error", data=_OCCUPANT_FILE_KEYS),),
+    ),
+    "destroy": Replay(
+        "idempotent",
+        (
+            ReplayAnswer("trash_view"),
+            ReplayAnswer("path", kind="vfs.not_found", severity="error"),
+        ),
+    ),
+    "accept_body": Replay("idempotent", (ReplayAnswer("plain", status="unchanged"),)),
+    "chmod": Replay("idempotent", (ReplayAnswer("plain", status="unchanged"),)),
+    "copy": Replay(
+        "recognisable",
+        (
+            ReplayAnswer(
+                "plain",
+                kind="vfs.exists",
+                severity="error",
+                data=frozenset({"vfs.target", *_OCCUPANT_FILE_KEYS}),
+            ),
+            ReplayAnswer("replace", status="unchanged"),
+        ),
+    ),
+    "move": Replay(
+        "recognisable",
+        (
+            ReplayAnswer("plain", kind="vfs.not_found", severity="error", data=frozenset({"vfs.target", "dest"})),
+            ReplayAnswer("replace", kind="vfs.not_found", severity="error", data=frozenset({"vfs.target", "dest"})),
+        ),
+    ),
+    "mkedge": Replay("idempotent", (ReplayAnswer("plain", status="updated"),)),
+    "rmedge": Replay(
+        "idempotent",
+        (ReplayAnswer("plain", kind="vfs.not_found", severity="warning", data=frozenset({"edge_type", "vfs.target"})),),
+    ),
+    "grant": Replay("idempotent", (ReplayAnswer("plain"),)),
+    "revoke": Replay(
+        "idempotent",
+        (ReplayAnswer("plain", kind="vfs.not_found", severity="warning", data=frozenset({"principal_id"})),),
+    ),
+    "set_posture": Replay("idempotent", (ReplayAnswer("plain"),)),
+    "add_member": Replay("idempotent", (ReplayAnswer("plain"),)),
+    "remove_member": Replay(
+        "idempotent",
+        (
+            ReplayAnswer(
+                "plain", kind="vfs.not_found", severity="warning", data=frozenset({"group_id", "principal_id"})
+            ),
+        ),
+    ),
+}
+"""Keyless second-send contract for every verb in ``WRITE_GATED_OPS``.
+
+Secondary ``if_vid`` / ``if_dest_vid`` combinations (``copy(replace=True, if_dest_vid=...)``,
+``copy(replace=True, if_dest_vids=...)``, and ``write(append=True, if_vids=...)``) answer
+``vfs.conflict`` rather than ``unchanged`` or ``updated`` once the first send advances the version.
+``destroy(path)`` answers ``vfs.not_found`` when one tombstone stood at that
+path; when multiple tombstones share a path, a second send destroys the
+next-most-recent tombstone.
+"""
+
+IDEMPOTENT_OPS: Final[frozenset[Op]] = frozenset(op for op, row in REPLAY.items() if row.shape == "idempotent")
+"""Write-gated verbs whose default keyless form succeeds without applying twice."""
+
+DEVELOPER_OPS: Final[frozenset[Op]] = frozenset(
+    {"destroy", "accept_body", "set_posture", "add_member", "remove_member"}
+)
 """Developer-plane ops: never registered on any agent-facing tool surface
 (MCP serve, CLI) — Python-API only. Destroy removes for good; agents only delete.
 Posture and group membership shape a whole mount's policy, so they stay
@@ -168,23 +324,25 @@ RUNGS: Final[tuple[Rung, ...]] = get_args(Rung)
 
 
 class Needs(NamedTuple):
-    """The rungs one verb needs: on its target, on a fresh name it mints, on a row it only passes or reads.
+    """The rungs one verb needs: on its target, on a fresh name it mints, on a row it passes, or on a replaced file.
 
     ``primary`` judges an occupied target (the owner floor riding for a
     mutation); ``create`` judges a fresh name and a directory a creation
-    adopts; a row a file creation lands on is changed, and is judged at
-    ``primary`` with the owner floor; ``passing`` judges a row the verb
-    reads without changing — a copy's source, an edge's target, a walk's node.
+    adopts; ``passing`` judges a row the verb reads without changing — a
+    copy's source, an edge's target, a walk's node; ``replaced`` judges a
+    live file a replacing transfer removes or overwrites at its destination.
     """
 
     primary: Rung
     create: Rung | None = None
     passing: Rung | None = None
+    replaced: Rung | None = None
 
 
 VERB_RUNGS: Final[dict[Op, Needs]] = {
     "read": Needs("read"),
     "stat": Needs("list"),
+    "versions": Needs("read"),
     "ls": Needs("list"),
     "tree": Needs("list"),
     "glob": Needs("list"),
@@ -196,9 +354,9 @@ VERB_RUNGS: Final[dict[Op, Needs]] = {
     "chmod": Needs("contribute"),
     "mkdir": Needs("contribute", create="add"),
     "delete": Needs("read_write"),
-    "restore": Needs("read_write"),
-    "move": Needs("read_write", create="add"),
-    "copy": Needs("read_write", create="add", passing="read"),
+    "restore": Needs("read_write", create="read_write"),
+    "move": Needs("read_write", create="add", replaced="read_write"),
+    "copy": Needs("read_write", create="add", passing="read", replaced="contribute"),
     "mkedge": Needs("contribute", passing="list"),
     "rmedge": Needs("contribute", passing="list"),
     "grant": Needs("read_write"),
@@ -207,6 +365,7 @@ VERB_RUNGS: Final[dict[Op, Needs]] = {
     "grants": Needs("read"),
     "exec": Needs("read"),
     "destroy": Needs("read_write"),
+    "accept_body": Needs("read_write"),
     "add_member": Needs("read_write"),
     "remove_member": Needs("read_write"),
 }

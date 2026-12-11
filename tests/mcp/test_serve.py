@@ -836,7 +836,7 @@ async def test_verbs_endpoint_lists_sorted_agent_ops(
         verbs_list = await sess.list_tools()
     names = [tool.name for tool in verbs_list.tools]
     assert names == sorted(names)
-    assert len(names) == 21
+    assert len(names) == 22
     assert "cli" not in names
     assert not (set(names) & set(DEVELOPER_OPS))
 
@@ -871,9 +871,9 @@ async def test_verbs_endpoint_reflects_mounted_exec_capability(
     _, fs, app, tok = dual_endpoint_env
     await fs.add_mount(_ExecStorage(), "/bin", authority=SYSTEM)
     async with app.lifespan(), _mcp_session(app, "/mcp/verbs", token=tok) as sess:
-        verbs_22 = await sess.list_tools()
-    assert len(verbs_22.tools) == 22
-    assert "exec" in [tool.name for tool in verbs_22.tools]
+        verbs_23 = await sess.list_tools()
+    assert len(verbs_23.tools) == 23
+    assert "exec" in [tool.name for tool in verbs_23.tools]
 
 
 async def test_verbs_endpoint_withholds_search_on_generic_dialect(
@@ -884,9 +884,9 @@ async def test_verbs_endpoint_withholds_search_on_generic_dialect(
     monkeypatch.setattr(storage._host, "_profile", GENERIC)
     await fs.update_mount("/", refresh_caps=True, authority=SYSTEM)
     async with app.lifespan(), _mcp_session(app, "/mcp/verbs", token=tok) as sess:
-        verbs_20 = await sess.list_tools()
-    assert len(verbs_20.tools) == 20
-    assert "search" not in [tool.name for tool in verbs_20.tools]
+        verbs_21 = await sess.list_tools()
+    assert len(verbs_21.tools) == 21
+    assert "search" not in [tool.name for tool in verbs_21.tools]
 
 
 async def test_tools_cli_selection_empties_verbs_endpoint(read_fs: AsyncVirtualFileSystem) -> None:

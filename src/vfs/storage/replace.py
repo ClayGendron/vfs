@@ -39,6 +39,7 @@ class ReplaceResult:
     error: str | None = None
     matches: list[Match] | None = None
     method_used: str | None = None
+    new_present: bool = False
 
 
 @dataclass(frozen=True)
@@ -282,6 +283,7 @@ def replace(
     return ReplaceResult(
         success=False,
         error="old_string not found in file content.",
+        new_present=bool(new_string) and new_string in content,
     )
 
 

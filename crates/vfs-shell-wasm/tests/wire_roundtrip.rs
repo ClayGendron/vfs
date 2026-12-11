@@ -181,6 +181,8 @@ fn every_reply_reads_back_as_itself() {
         ),
         (key(4), Reply::Text("t".to_owned())),
         (key(5), Reply::Error(HostError::NotEmpty)),
+        (key(12), Reply::Error(HostError::Io)),
+        (key(13), Reply::Error(HostError::CrossDevice)),
         (key(6), Reply::Library),
         (key(7), Reply::Started { input: true }),
         (key(11), Reply::Started { input: false }),
@@ -278,6 +280,7 @@ fn every_host_error_reads_back_as_itself() {
         HostError::Unsupported,
         HostError::Io,
         HostError::Busy,
+        HostError::CrossDevice,
     ];
     for error in every {
         // A variant added to the enum and not to this list fails to compile here.
@@ -291,7 +294,8 @@ fn every_host_error_reads_back_as_itself() {
             | HostError::Invalid
             | HostError::Unsupported
             | HostError::Io
-            | HostError::Busy => {}
+            | HostError::Busy
+            | HostError::CrossDevice => {}
         }
     }
     let replies: Vec<(RequestKey, Reply)> = (0u32..)
@@ -302,6 +306,10 @@ fn every_host_error_reads_back_as_itself() {
     assert_eq!(wire::decode_replies(&text).unwrap(), replies, "{text}");
     assert_eq!(HostError::Io.message(), "Input/output error");
     assert_eq!(HostError::Busy.message(), "Device or resource busy");
+    assert_eq!(
+        HostError::CrossDevice.message(),
+        "Invalid cross-device link"
+    );
 }
 
 #[test]

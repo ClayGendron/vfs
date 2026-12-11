@@ -193,7 +193,7 @@ class TestAGuardedCommit:
         row = await row_at(storage, "/f.txt")
         assert row is not None
         assert row["version"] == 2
-        assert await version_count(storage, row["entry_id"]) == 1
+        assert await version_count(storage, row["entry_id"]) == 2
 
     async def test_a_transient_code_on_a_lost_connection_is_in_doubt(
         self, storage: DatabaseStorage, guard: CommitSeams

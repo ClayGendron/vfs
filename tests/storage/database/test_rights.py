@@ -46,7 +46,7 @@ from vfs.paths import Path, address_of
 from vfs.pattern_matching import ScopeChannel, composed_pattern
 from vfs.results import ErrorKind, Outcome, Ranking, ResultError, Rows
 from vfs.storage import ResolvedPair
-from vfs.storage.backends.database import DatabaseStorage
+from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database import addressing as addressing_module
 from vfs.storage.backends.database import backend as backend_module
 from vfs.storage.backends.database import reads as reads_module
@@ -1444,4 +1444,55 @@ async def test_open_postures_scan_only_everyone_rows(tmp_path: pathlib.Path, mon
     monkeypatch.setattr(storage._host, "ensure_ready", broken_ready)
     with pytest.raises(RuntimeError, match="provisioning failed"):
         await storage.open_postures()
+    await storage.close()
+
+
+async def test_a_refused_retention_pass_names_no_row_and_destroys_nothing(tmp_path: pathlib.Path) -> None:
+    """A non-system caller on a mount with a posture below open is refused at /.vfs/trash without leaking or purging."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    assert (await storage.set_trash_days(0)).success is True
+    files = [Entry(path=Path("/secret/a.txt"), content="a"), Entry(path=Path("/open/b.txt"), content="b")]
+    assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
+    assert (await storage.delete(path=Path("/secret/a.txt"), authority=SYSTEM)).success is True
+    assert (await storage.delete(path=Path("/open/b.txt"), authority=SYSTEM)).success is True
+    assert (await storage.set_posture(path=Path("/secret"), posture="none", authority=SYSTEM)).success is True
+    refused = await storage.destroy(path=Path("/.vfs/trash"), authority=_ANN)
+    assert refused.success is False
+    assert [error.kind for error in refused.errors] == [ErrorKind.permission_denied]
+    assert refused.rows == ()
+    assert all("secret" not in error.message and "a.txt" not in error.message for error in refused.errors)
+    assert refused.errors[0].path == "/.vfs/trash"
+    # Both trashed entries remain untouched.
+    listed = await storage.ls(path=Path("/.vfs/trash"), authority=SYSTEM)
+    assert sorted(str(row.path) for row in listed.rows) == ["/.vfs/trash/open/b.txt", "/.vfs/trash/secret/a.txt"]
+    await storage.close()
+
+
+async def test_a_posture_change_between_slices_ends_the_pass_with_what_committed(
+    tmp_path: pathlib.Path, monkeypatch
+) -> None:
+    """Lowering posture between retention slices keeps the committed first slice and refuses the next."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    assert (await storage.set_trash_days(0)).success is True
+    entries = [Entry(path=Path(f"/f{i:02d}.txt"), content=f"v{i}") for i in range(4)]
+    assert (await storage.write(entries=entries, authority=SYSTEM)).success is True
+    for entry in entries:
+        assert (await storage.delete(path=entry.path, authority=SYSTEM)).success is True
+    monkeypatch.setattr(type(storage._host), "membership_budget", property(lambda _self: 2))
+
+    async def narrow_posture() -> None:
+        seams.clear("retention:after-slice")
+        assert (await storage.set_posture(path=Path("/"), posture="read", authority=SYSTEM)).success is True
+
+    with seams.installed("retention:after-slice", narrow_posture):
+        result = await storage.destroy(path=Path("/.vfs/trash"), authority=_ANN)
+    assert result.success is False
+    assert [error.kind for error in result.errors] == [ErrorKind.permission_denied]
+    assert len(result.rows) == 2
+    remaining = await storage.ls(path=Path("/.vfs/trash"), authority=SYSTEM)
+    assert len(remaining.rows) == 2
+    # System actor resumes and finishes the remaining two roots.
+    resumed = await storage.destroy(path=Path("/.vfs/trash"), authority=SYSTEM)
+    assert resumed.success is True and len(resumed.rows) == 2
+    assert (await storage.ls(path=Path("/.vfs/trash"), authority=SYSTEM)).rows == ()
     await storage.close()

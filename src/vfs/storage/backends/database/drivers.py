@@ -62,6 +62,8 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import URL
     from sqlalchemy.pool import Pool
 
+    from vfs.storage.backends.database.engine import EngineHost
+
 _AUTOCOMMIT = "AUTOCOMMIT"
 _ONE_CONNECTION_DIALECT = "sqlite"
 
@@ -387,3 +389,26 @@ def _memory_read_as_file(url: URL) -> bool:
 def _named(key: str, within: str | None = None) -> str:
     """How an error names one engine argument, as the application wrote it."""
     return f"engine_arguments[{within!r}][{key!r}]" if within else f"engine_arguments[{key!r}]"
+
+
+def declared_traits(host: EngineHost, *, keeps_replays: bool) -> Mapping[str, str]:
+    """Operating-quality traits declared by a ``DatabaseStorage`` on *host*."""
+    declared = {
+        "version_encoding": "per_entry64",
+        "arbitration": host.profile.arbitration,
+        "grep_tier": "indexed",
+        "grep_staleness": "overlay",
+        "search_signals": "hybrid" if host.embedder is not None else "lexical",
+        "search_staleness": "overlay",
+        "listing_cursor": "keyset",
+        "vid": "entry_version",
+        "read_check": "content_hash",
+        "read_range": "engine" if host.profile.body_slice is not None else None,
+        "versions": "kept",
+        "read_version": "verified",
+        "durability": host.durability,
+        "atomic_unit": "call" if host.tuned else None,
+        "replay": "keyed" if keeps_replays else None,
+        "transfer_replace": "undoable",
+    }
+    return {key: value for key, value in declared.items() if value is not None}

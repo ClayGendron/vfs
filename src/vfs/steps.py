@@ -67,6 +67,7 @@ ParamKind = Literal[
     "authority",  # the verified Authority value; never on the wire
     "range",  # a pair of integers (offset, length), each inside the int domain
     "request_key",  # 1 to 255 characters from ! to ~, never shown in a refusal
+    "version_key",  # "<version>.<vid>" continuation token for versions(after=...)
 ]
 
 # The shared ceiling on every int channel: the tightest integer all of
@@ -269,8 +270,20 @@ class ReadStep(Step):
     path: Path | None = param("path", doc="the entry to read")
     targets: tuple[Path, ...] | None = _targets()
     columns: frozenset[str] | None = _columns()
+    verify: bool = param(
+        "bool",
+        nullable=False,
+        default=True,
+        doc="check each served body against its recorded hash; False serves a damaged body with a warning",
+    )
     range: ByteRange | None = param(
         "range", minimum=0, maximum=INT_CEILING, doc="(offset, length) in bytes of each body"
+    )
+    version: int | None = param(
+        "int",
+        minimum=1,
+        maximum=INT_CEILING,
+        doc="read one file at version N (resolving to the newest stored body at or below N)",
     )
 
 
@@ -282,6 +295,19 @@ class StatStep(Step):
     path: Path | None = param("path", doc="the entry to stat")
     targets: tuple[Path, ...] | None = _targets()
     columns: frozenset[str] | None = _columns()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class VersionsStep(Step):
+    """A ``versions`` that is about to run."""
+
+    verb: ClassVar[Op] = "versions"
+    path: Path | None = param("path", doc="the file whose versions to list")
+    targets: tuple[Path, ...] | None = _targets()
+    after: str | None = param(
+        "version_key", doc="resume after this version key: the previous page's next_versions[path]"
+    )
+    limit: int | None = _limit()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, repr=False)
@@ -386,6 +412,13 @@ class RestoreStep(Mutation):
     verb: ClassVar[Op] = "restore"
     path: Path | None = param("path", doc="the original path — or the exact trash-side path — of the row to restore")
     targets: tuple[Path, ...] | None = _targets()
+    to: Path | None = param("path", doc="optional destination path on the same mount for a single restored entry")
+    parents: bool = param(
+        "bool",
+        nullable=False,
+        default=False,
+        doc="create missing live ancestor directories along the destination path",
+    )
     if_vid: Vid | Literal["absent"] | None = param(
         "vid", doc="single form: the vid of the tombstone the restore changes, or ABSENT"
     )
@@ -405,6 +438,14 @@ class DestroyStep(Mutation):
         default="/.vfs/trash",
         doc="the trash view's head runs retention; a trash path beneath it destroys the newest deleted root there",
     )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class AcceptBodyStep(Mutation):
+    """An ``accept_body`` that is about to run."""
+
+    verb: ClassVar[Op] = "accept_body"
+    path: Path = param("path", required=True, doc="the file whose stored body to accept")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, repr=False)
@@ -454,11 +495,21 @@ class MoveStep(Mutation):
     src: Path | None = param("path", doc="single form: source path")
     dest: Path | None = param("path", doc="single form: destination path")
     moves: tuple[TwoPathOperation, ...] | None = param("pairs", doc="batch form: (src, dest) pairs")
-    if_vid: Vid | Literal["absent"] | None = param(
-        "vid", doc="single form: the vid of the source the move changes, or ABSENT"
+    replace: bool = param(
+        "bool",
+        nullable=False,
+        default=False,
+        doc="land on an occupied file: a move deletes it, restorably; a copy writes over it",
     )
+    if_vid: Vid | Literal["absent"] | None = param("vid", doc="single form: the vid required at the source, or ABSENT")
     if_vids: Mapping[str, Vid | Literal["absent"]] | None = param(
-        "vids", doc="batch form: the vid required at each named source's path, or ABSENT"
+        "vids", doc="batch form: the vid required at each named source, or ABSENT"
+    )
+    if_dest_vid: Vid | Literal["absent"] | None = param(
+        "vid", doc="single form (with replace=True): the vid required at the destination, or ABSENT"
+    )
+    if_dest_vids: Mapping[str, Vid | Literal["absent"]] | None = param(
+        "vids", doc="batch form (with replace=True): the vid required at each named destination, or ABSENT"
     )
 
 
@@ -470,6 +521,22 @@ class CopyStep(Mutation):
     src: Path | None = param("path", doc="single form: source path")
     dest: Path | None = param("path", doc="single form: destination path")
     copies: tuple[TwoPathOperation, ...] | None = param("pairs", doc="batch form: (src, dest) pairs")
+    replace: bool = param(
+        "bool",
+        nullable=False,
+        default=False,
+        doc="land on an occupied file: a move deletes it, restorably; a copy writes over it",
+    )
+    if_vid: Vid | Literal["absent"] | None = param("vid", doc="single form: the vid required at the source, or ABSENT")
+    if_vids: Mapping[str, Vid | Literal["absent"]] | None = param(
+        "vids", doc="batch form: the vid required at each named source, or ABSENT"
+    )
+    if_dest_vid: Vid | Literal["absent"] | None = param(
+        "vid", doc="single form (with replace=True): the vid required at the destination, or ABSENT"
+    )
+    if_dest_vids: Mapping[str, Vid | Literal["absent"]] | None = param(
+        "vids", doc="batch form (with replace=True): the vid required at each named destination, or ABSENT"
+    )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, repr=False)
@@ -686,7 +753,9 @@ STEPS: Final[dict[Op, type[Step]]] = {
     "delete": DeleteStep,
     "restore": RestoreStep,
     "destroy": DestroyStep,
+    "accept_body": AcceptBodyStep,
     "stat": StatStep,
+    "versions": VersionsStep,
     "mkdir": MkdirStep,
     "mkedge": MkedgeStep,
     "rmedge": RmedgeStep,
@@ -785,7 +854,12 @@ def _with_trash_originals(paths: tuple[Path, ...]) -> tuple[Path, ...]:
 
 def _raw_paths_of(step: Step) -> tuple[Path, ...]:
     """Every path *step* acts on as addressed by the caller, canonicalized in caller order."""
-    if isinstance(step, (ReadStep, StatStep, LsStep, ChmodStep, EditStep, DeleteStep, RestoreStep, TraverseStep)):
+    if isinstance(step, RestoreStep):
+        if step.path is not None:
+            src = _canonical_path(step.path)
+            return (src, _canonical_path(step.to)) if step.to is not None else (src,)
+        return tuple(_canonical_path(p) for p in (step.targets or ()))
+    if isinstance(step, (ReadStep, StatStep, VersionsStep, LsStep, ChmodStep, EditStep, DeleteStep, TraverseStep)):
         if step.path is not None:
             return (_canonical_path(step.path),)
         return tuple(_canonical_path(p) for p in (step.targets or ()))
@@ -811,12 +885,13 @@ def _raw_paths_of(step: Step) -> tuple[Path, ...]:
         if step.roots is not None:
             return tuple(_canonical_path(r) for r in step.roots)
         return (ROOT,)
-    # Single-path verbs: tree, destroy, mkdir, exec, grant, revoke, grants, set_posture, add_member, remove_member.
+    # Single-path verbs: tree, destroy, accept_body, mkdir, exec, grant, revoke, grants, set_posture, memberships.
     assert isinstance(
         step,
         (
             TreeStep,
             DestroyStep,
+            AcceptBodyStep,
             MkdirStep,
             ExecStep,
             GrantStep,

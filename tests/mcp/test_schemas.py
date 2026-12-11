@@ -224,7 +224,7 @@ def test_output_schema_refuses_developer_op() -> None:
 def test_verb_tools_lists_database_agent_ops_in_lexical_order() -> None:
     db_caps = DatabaseStorage(url="sqlite+aiosqlite:///:memory:").capabilities()
     tools_db = verb_tools(db_caps, revision=MODERN)
-    assert len(tools_db) == 21
+    assert len(tools_db) == 22
     names = [t.name for t in tools_db]
     assert names == sorted(names)
     assert DEVELOPER_OPS.isdisjoint(names)
@@ -233,8 +233,8 @@ def test_verb_tools_lists_database_agent_ops_in_lexical_order() -> None:
 
 def test_verb_tools_reflects_capability_set() -> None:
     db_caps = DatabaseStorage(url="sqlite+aiosqlite:///:memory:").capabilities()
-    assert len(verb_tools(db_caps - {"search"}, revision=MODERN)) == 20
-    assert len(verb_tools(db_caps | {"exec"}, revision=MODERN)) == 22
+    assert len(verb_tools(db_caps - {"search"}, revision=MODERN)) == 21
+    assert len(verb_tools(db_caps | {"exec"}, revision=MODERN)) == 23
 
 
 def test_verb_tools_filters_by_allowlist() -> None:
@@ -249,7 +249,7 @@ def test_verb_tools_serializes_for_protocol_revision(rev: str) -> None:
     tools = verb_tools(db_caps | {"exec"}, revision=rev)
     payload = mcp_types.ListToolsResult(tools=tools).model_dump(by_alias=True, mode="json", exclude_none=True)
     served = methods.serialize_server_result("tools/list", rev, payload)
-    assert len(served["tools"]) == 22
+    assert len(served["tools"]) == 23
     for item in served["tools"]:
         assert ("outputSchema" in item) == (rev in STRUCTURED_REVISIONS)
         assert ("annotations" in item) == (rev in ANNOTATED_REVISIONS)
@@ -763,6 +763,14 @@ def test_kind_schema_refuses_non_wire_kind(spec: ParamSpec, pattern: str) -> Non
 def test_parse_param_refuses_non_wire_kind(spec: ParamSpec, pattern: str) -> None:
     with pytest.raises(ValueError, match=pattern):
         schemas_mod._parse_param("read", spec, [])
+
+
+def test_call_args_validates_version_key() -> None:
+    key = f"3.{'a' * 20}"
+    ok = call_args("versions", {"path": "/a.txt", "after": key, "limit": 10})
+    assert ok == {"path": "/a.txt", "after": key, "limit": 10}
+    bad = call_args("versions", {"path": "/a.txt", "after": "bad-key"})
+    assert isinstance(bad, Outcome) and not bad.success and bad.errors[0].kind is ErrorKind.invalid
 
 
 def test_schemas_names_its_extra_when_mcp_types_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -28,6 +28,7 @@ The table shows each call on a file that someone else created. "Yes" means the c
 | `grants` | Not found | Not found | Yes | Yes | Yes | Yes |
 | `write` to a new path, `mkdir` | Permission denied | Permission denied | Permission denied | Yes | Yes | Yes |
 | `copy` to a new path | Not found | Permission denied | Permission denied | Yes | Yes | Yes |
+| `copy` with `replace=True` over the file | Not found | Permission denied | Permission denied | Permission denied | Yes | Yes |
 | `write` over the file | Permission denied | Permission denied | Permission denied | Permission denied | Yes | Yes |
 | `write` with `append=True` | Permission denied | Permission denied | Permission denied | Yes | Yes | Yes |
 | `write` with `if_absent=True` | Permission denied | Permission denied | Permission denied | Already exists | Already exists | Already exists |
@@ -39,7 +40,7 @@ The table shows each call on a file that someone else created. "Yes" means the c
 
 `destroy` removes a deleted file for good, and `delete` moves a file to the trash. **Only the system actor destroys a file that everyone does not hold `read_write` on.** Any other caller is refused there with "Permission denied", whatever level it holds and even when it owns the file. The retention pass, `destroy` of `/.vfs/trash`, is refused to any other caller wherever a posture of the mount is below `read_write`. A mount's permission rule covers the path it names and the paths beneath it, and nothing under `/.vfs`: to keep a caller from the retention pass, declare `read` at `/.vfs/trash`.
 
-An append at `add` keeps every byte the file held, and the file keeps its old body as a version. Bytes that are not text turn a text file into a bytes file, and a read of it then returns no text.
+An append at `add` keeps every byte the file held, and the file keeps its old body as a version. An append that would turn a text file into a bytes file needs `contribute`, as a write does. Bytes that are not text turn a text file into a bytes file, and a read of it then returns no text.
 
 The shell shows these levels as the `r` and `w` of a mode: `r` on a file where `read` passes, `w` on a file where an overwrite passes, and `w` on a directory where a fresh name beneath it may be created. The shell reference's *Modes* section has the whole rule.
 

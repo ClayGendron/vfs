@@ -63,7 +63,7 @@ from vfs.pattern_matching import (
     derive_ext,
     expand_channel,
 )
-from vfs.results import ErrorKind, ResultError, Rows, classified, refused
+from vfs.results import ErrorKind, ResultError, Rows, classified, refused, wrong_kind
 from vfs.storage.backends.database.addressing import address_channel, literal_prefix
 from vfs.storage.backends.database.descent import (
     LIKE_ESCAPE,
@@ -89,8 +89,7 @@ from vfs.storage.backends.database.likes import folded_terms, glob_like
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.pathterms import ChannelTerms, compile_channel
 from vfs.storage.backends.database.rights import RIGHTS_FIELDS
-from vfs.storage.backends.database.slices import SQL_INT_MAX, content_slice, data_slice
-from vfs.storage.slicing import text_window
+from vfs.storage.backends.database.slices import cut_projection_columns
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -271,6 +270,55 @@ async def screen(
     entry, budget = tables.entry, membership_budget
     misses = await classify_unresolved(session, entry, profile, budget, found.rows, found.gone, unresolved, view)
     return shown, road, misses
+
+
+async def admit_live_files(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    targets: Sequence[Path],
+    fields: frozenset[str],
+    view: Visibility | None,
+) -> tuple[dict[Path, RowMapping], dict[Path, ResultError]]:
+    """Screen live file *targets* at ``read``, returning admitted mappings and per-target refusals."""
+    unique = list(dict.fromkeys(targets))
+    live_targets = [target for target in unique if not address_of(str(target)).trashed]
+    shown: dict[str, RowMapping] = {}
+    road: set[str] = set()
+    misses: dict[Path, ResultError] = {}
+    if live_targets:
+        found = await mappings_by_path(
+            session,
+            tables,
+            profile,
+            membership_budget,
+            live_targets,
+            fields,
+            with_entry_id=True,
+            judged=view is not None,
+        )
+        shown, road, misses = await screen(session, tables, profile, membership_budget, live_targets, found, view)
+
+    admitted: dict[Path, RowMapping] = {}
+    refusals: dict[Path, ResultError] = {}
+    for target in unique:
+        key = str(target)
+        if address_of(key).trashed:
+            refusals[target] = classified(ErrorKind.not_found, target)
+        elif target in misses:
+            refusals[target] = misses[target]
+        elif key in road:
+            refusals[target] = wrong_kind("directory", target)
+        else:
+            mapping = shown[key]
+            if mapping["kind"] not in CONTENT_KINDS:
+                refusals[target] = wrong_kind(mapping["kind"], target)
+            elif view is not None and not view.reads(mapping):
+                refusals[target] = classified(ErrorKind.permission_denied, target)
+            else:
+                admitted[target] = mapping
+    return admitted, refusals
 
 
 def observe_for(view: Visibility | None, mapping: RowMapping, fetched: frozenset[str], mint: VidMint) -> EntryRow:
@@ -1011,7 +1059,7 @@ def _entry_projection(
     A *cut* selects each body's window under its form instead, its row's source, and the body row's key.
     """
     if cut is not None and cut[1] is not None and fetched & BODY_FIELDS:
-        return _cut_projection(tables, fetched, cut[0], cut[1], with_entry_id=with_entry_id)
+        return _cut_projection(tables, fetched, cut[0], cut[1], with_entry_id=with_entry_id, checked=checked)
     entry = tables.entry
     columns: list[ColumnElement[Any]] = list(entry_columns(entry, fetched))
     if with_entry_id:
@@ -1030,18 +1078,28 @@ def _entry_projection(
 
 
 def _cut_projection(
-    tables: VFSTables, fetched: frozenset[str], span: ByteRange, form: BodySlice, *, with_entry_id: bool
+    tables: VFSTables,
+    fetched: frozenset[str],
+    span: ByteRange,
+    form: BodySlice,
+    *,
+    with_entry_id: bool,
+    checked: DialectProfile | None = None,
 ) -> tuple[list[ColumnElement[Any]], FromClause | None]:
-    """The select list of a ranged read: the text window or the raw slice, and the key that says a body row exists."""
+    """The select list of a ranged read: the text window or raw slice, body-row key, and optional completeness probe."""
     entry, bodies = tables.entry, fetched & BODY_FIELDS
     columns: list[ColumnElement[Any]] = list(entry_columns(entry, fetched))
     columns = [entry.c.entry_id, *columns] if with_entry_id else columns
     columns.extend(entry.c[field] for field in ("content_hash", "source") if field not in fetched)
-    if "content" in bodies:
-        window = text_window(*span, SQL_INT_MAX)
-        text = content_slice(tables.content.c.content, offset=window.offset, length=window.length, form=form)
-        columns += [text.label("content"), tables.content.c.entry_id.label(BODY_PRESENT)]
-    else:
-        raw = data_slice(tables.blobs.c.data, offset=span.offset, length=span.length, form=form)
-        columns += [raw.label("data"), tables.blobs.c.entry_id.label(BODY_PRESENT)]
-    return columns, tables.bodies_joined(content="content" in bodies, data="data" in bodies)
+    is_text = "content" in bodies
+    columns.extend(
+        cut_projection_columns(
+            tables,
+            is_text=is_text,
+            span=span,
+            form=form,
+            stored_length=checked.stored_length if checked is not None else None,
+            body_present_label=BODY_PRESENT,
+        )
+    )
+    return columns, tables.bodies_joined(content=is_text, data=not is_text)

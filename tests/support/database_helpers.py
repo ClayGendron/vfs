@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from vfs.paths import Path, trash_path_of
 from vfs.results.kinds import ENGINE_ERROR_KEY
 from vfs.storage.backends.database import DatabaseStorage, schemas
-from vfs.storage.backends.database.staging import StagedEntry
+from vfs.storage.backends.database.staging import PreImage, StagedEntry
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -373,6 +373,6 @@ def _staged_material(path: str, entry_id: str, *, persistence: PersistenceState 
         persistence=persistence,
         entry_id=entry_id,
         content="mine",
-        base_version=1,
+        base=PreImage(version=1),
         version=2,
     )

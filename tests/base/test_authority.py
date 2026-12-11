@@ -15,10 +15,13 @@ import pytest
 
 import vfs.authority
 from tests.support.base_doubles import RecorderFS, RecorderStorage
+from tests.support.integrity_contract import plant_rewrite
+from tests.support.statements import recorded
+from vfs import offload as offload_module
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
 from vfs.models import Change, Entry, EntryRow
-from vfs.ops import ALL_OPS, Op
+from vfs.ops import ACCEPT_BODY_SYSTEM_ONLY, ALL_OPS, Op
 from vfs.paths import Path
 from vfs.results import ANSWERS, ErrorKind, Rows
 from vfs.session import AsyncSession
@@ -36,6 +39,7 @@ ANON = Authority.anonymous()
 CALLS: dict[Op, dict[str, Any]] = {
     "read": {"path": "/f.txt"},
     "stat": {"path": "/f.txt"},
+    "versions": {"path": "/f.txt"},
     "ls": {"path": "/"},
     "tree": {"path": "/"},
     "write": {"path": "/f.txt", "content": "x"},
@@ -43,6 +47,7 @@ CALLS: dict[Op, dict[str, Any]] = {
     "delete": {"path": "/f.txt"},
     "restore": {"path": "/f.txt"},
     "destroy": {},
+    "accept_body": {"path": "/f.txt"},
     "mkdir": {"path": "/d"},
     "mkedge": {"source": "/a.py", "target": "/b.py", "edge_type": "ref"},
     "rmedge": {"source": "/a.py", "target": "/b.py", "edge_type": "ref"},
@@ -106,8 +111,15 @@ async def test_a_verb_with_no_authority_and_no_default_runs_as_anonymous(op: Op)
     # Nobody in particular still has a name: storage sees the anonymous
     # authority, never a blank, and the call is not refused here — a
     # mount whose posture wants a name is the one that refuses.
+    # accept_body alone is reserved to Authority.system() at the router.
     fs = RecorderFS()
     result = await getattr(fs, op)(**CALLS[op])
+    if op == "accept_body":
+        assert result.success is False
+        assert [e.kind for e in result.errors] == [ErrorKind.permission_denied]
+        assert result.errors[0].path is None
+        assert seen(fs.backend) == []
+        return
     assert result.success is True
     assert seen(fs.backend) and all(authority == ANON for _op, authority in seen(fs.backend))
 
@@ -325,7 +337,7 @@ def test_session_verbs_take_no_identity_argument(op: Op) -> None:
     # so the two surfaces cannot drift apart silently.
     fs_params = dict(inspect.signature(getattr(AsyncVirtualFileSystem, op)).parameters)
     session_params = dict(inspect.signature(getattr(AsyncSession, op)).parameters)
-    withheld = {"authority", "if_vid", "if_vids"}
+    withheld = {"authority", "if_vid", "if_vids", "if_dest_vid", "if_dest_vids"}
     assert withheld.isdisjoint(session_params)
     fs_params = {name: param for name, param in fs_params.items() if name not in withheld}
     assert [(n, p.kind, p.default) for n, p in fs_params.items()] == [
@@ -355,6 +367,63 @@ async def test_a_session_needs_no_default_on_the_filesystem() -> None:
     s = fs.session(ALICE)
     assert (await s.ls("/")).success is True
     assert seen(storage) == [("ls", ALICE)]
+
+
+async def test_accept_body_discloses_nothing_to_other_actors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every non-system caller gets identical pathless permission_denied with zero SQL and zero worker calls."""
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    try:
+        assert (await fs.write(path="/f.txt", content="v1", authority=ALICE)).success is True
+        assert (await fs.grant("/f.txt", "bob", "read_write", authority=SYSTEM)).success is True
+        await plant_rewrite(storage, "/f.txt", "out-of-band")
+
+        bob = Authority.of(Principal("bob"))
+        delegated = Authority.on_behalf_of({Principal("alice")}, actor=Principal("agent-1"))
+        hops: list[int] = []
+        real_hop = offload_module.call_offloaded
+
+        async def trap_hop(executor: Any, fn: Any) -> Any:
+            hops.append(1)
+            return await real_hop(executor, fn)
+
+        monkeypatch.setattr(offload_module, "call_offloaded", trap_hop)
+
+        stmts = recorded(storage)
+        refusals = [
+            await fs.accept_body("/f.txt", authority=ALICE),  # owner
+            await fs.accept_body("/f.txt", authority=bob),  # read_write grant
+            await fs.accept_body("/f.txt", authority=delegated),  # delegated
+            await fs.accept_body("/f.txt", authority=ANON),  # explicit anonymous
+            await fs.accept_body("/f.txt"),  # omitted authority (no system default)
+            await fs.accept_body("/does-not-exist.txt", authority=ALICE),  # nonexistent path -> identical refusal
+            await fs.session(ALICE).accept_body("/f.txt"),  # bound non-system session
+            await storage.accept_body(path=Path("/f.txt"), authority=None),  # direct storage authority=None
+            await storage.accept_body(path=Path("/f.txt"), authority=ALICE),  # direct storage non-system
+        ]
+        expected_shape = (False, ("accept_body",), (), [(ErrorKind.permission_denied, None)])
+        for res in refusals:
+            assert (res.success, res.ops, res.rows, [(e.kind, e.path) for e in res.errors]) == expected_shape
+            assert ACCEPT_BODY_SYSTEM_ONLY in res.errors[0].message
+        assert stmts == [] and hops == []
+
+        # Default system authority and bound system sessions (async + sync) succeed.
+        sys_fs = AsyncVirtualFileSystem(storage=storage, default_authority=SYSTEM)
+        ans = await sys_fs.session(SYSTEM).accept_body("/f.txt")
+        assert ans.success is True and ans.one().status == "updated" and ans.one().version == 2
+        again = await sys_fs.accept_body("/f.txt")
+        assert again.success is True and again.one().status == "unchanged" and again.one().version == 2
+    finally:
+        await fs.close()
+
+
+def test_accept_body_authority_on_sync_face() -> None:
+    with VirtualFileSystem(storage=InMemoryStorage(), default_authority=SYSTEM) as sync_fs:
+        assert sync_fs.write(path="/s.txt", content="hello").success is True
+        denied = sync_fs.session(ALICE).accept_body("/s.txt")
+        assert denied.success is False and denied.errors[0].kind is ErrorKind.permission_denied
+        ok = sync_fs.session(SYSTEM).accept_body("/s.txt")
+        assert ok.success is True and ok.one().status == "unchanged"
 
 
 # ---------------------------------------------------------------------------
@@ -436,3 +505,43 @@ def _enclosing_function(tree: ast.Module, target: ast.AST) -> str | None:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and any(n is target for n in ast.walk(node)):
             return node.name
     return None
+
+
+async def test_a_key_discloses_no_other_callers_receipt() -> None:
+    """A second caller reusing request_key on an unauthorized path learns nothing of the first caller's receipt."""
+    bob = Authority.of(Principal("bob"))
+    root = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    try:
+        assert (await root.mkdir("/team")).success is True
+        assert (await root.set_posture("/team", "none")).success is True
+        assert (await root.grant("/team", "alice", "read_write", authority=SYSTEM)).success is True
+
+        alice_write = await root.write(
+            path="/team/file.txt", content="secret", request_key="shared-write-key", authority=ALICE
+        )
+        assert alice_write.success is True
+        system_grant = await root.grant("/team", "carol", "read", request_key="shared-grant-key", authority=SYSTEM)
+        assert system_grant.success is True
+
+        bob_write_plain = await root.write(path="/team/file.txt", content="secret", authority=bob)
+        bob_write_keyed = await root.write(
+            path="/team/file.txt", content="secret", request_key="shared-write-key", authority=bob
+        )
+        bob_write_other = await root.write(
+            path="/team/file.txt", content="other", request_key="shared-write-key", authority=bob
+        )
+        assert bob_write_keyed.success is False and bob_write_keyed.rows == ()
+        assert not [e for e in bob_write_keyed.errors if e.kind is ErrorKind.replayed]
+        assert bob_write_keyed.errors == bob_write_plain.errors
+        assert bob_write_other.errors == bob_write_plain.errors
+
+        bob_grant_plain = await root.grant("/team", "carol", "read", authority=bob)
+        bob_grant_keyed = await root.grant("/team", "carol", "read", request_key="shared-grant-key", authority=bob)
+        bob_grant_other = await root.grant("/team", "dave", "read", request_key="shared-grant-key", authority=bob)
+        assert bob_grant_keyed.success is False
+        assert bob_grant_keyed.grants is None and not bob_grant_keyed.model_extra
+        assert not [e for e in bob_grant_keyed.errors if e.kind is ErrorKind.replayed]
+        assert bob_grant_keyed.errors == bob_grant_plain.errors
+        assert bob_grant_other.errors == bob_grant_plain.errors
+    finally:
+        await root.close()

@@ -76,7 +76,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol, get_args, runtime_checkable
 
-from vfs.ops import GRANT_OPS, MODE_OPS, MUTATING_OPS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
+from vfs.ops import (
+    ACCEPT_BODY_OPS,
+    GRANT_OPS,
+    MODE_OPS,
+    MUTATING_OPS,
+    TRAVERSE_DEPTH_DEFAULT,
+    TRAVERSE_LIMIT_DEFAULT,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -88,7 +95,7 @@ if TYPE_CHECKING:
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung
     from vfs.paths import ObjectKind, Path
     from vfs.pattern_matching import ScopeChannel
-    from vfs.results import Grants, Graph, Maintenance, Outcome, Ranking, Rows, Run
+    from vfs.results import Grants, Graph, Maintenance, Outcome, Ranking, Rows, Run, Versions
     from vfs.storage.calls import ChangingCall, KeyedStorageCall
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
@@ -110,8 +117,11 @@ TraitKey = Literal[
     "vid",
     "read_check",
     "read_range",
+    "versions",
+    "read_version",
     "atomic_unit",
     "replay",
+    "transfer_replace",
 ]
 TRAIT_KEYS: Final[frozenset[str]] = frozenset(get_args(TraitKey))
 
@@ -127,8 +137,11 @@ TRAIT_VALUES: Final[dict[str, frozenset[str]]] = {
     "vid": frozenset({"entry_version"}),
     "read_check": frozenset({"content_hash"}),
     "read_range": frozenset({"engine"}),
+    "versions": frozenset({"kept"}),
+    "read_version": frozenset({"verified"}),
     "atomic_unit": frozenset({"call", "mount", "row"}),
     "replay": frozenset({"keyed"}),
+    "transfer_replace": frozenset({"undoable"}),
 }
 """Per-key value vocabulary; the traits drift test pins declarations to it."""
 
@@ -143,7 +156,8 @@ METHOD_ATOMICITY: Final[dict[str, Atomicity]] = {
     "rmedge": "whole_batch",
     "delete": "whole_batch",
     "restore": "whole_batch",
-    "destroy": "whole_batch",
+    "destroy": "resumable",
+    "accept_body": "whole_batch",
     "move": "whole_batch",
     "copy": "whole_batch",
     "chmod": "whole_batch",
@@ -198,6 +212,28 @@ class ResolvedPair(NamedTuple):
 
 
 @runtime_checkable
+class SupportsHistory(Protocol):
+    """The history family: paged body-start version listings for live files."""
+
+    async def versions(
+        self,
+        *,
+        path: Path | None = None,
+        paths: Sequence[Path] | None = None,
+        after: str | None = None,
+        limit: int | None = None,
+        authority: Authority | None = None,
+    ) -> Versions: ...
+
+
+@runtime_checkable
+class SupportsAcceptBody(Protocol):
+    """System-only repair: accept a file's stored body as found under a byte-exact lock."""
+
+    async def accept_body(self, *, path: Path, authority: Authority | None = None) -> Rows[Change]: ...
+
+
+@runtime_checkable
 class SupportsRead(Protocol):
     """The read family: point reads and listings.
 
@@ -210,15 +246,22 @@ class SupportsRead(Protocol):
     page, so a storage that cannot page never sees the two arguments.
 
     A backend that declares the ``read_check`` trait never serves from
-    ``read`` a whole body that fails its recorded hash: it reports the
-    failure as ``vfs.unavailable.integrity`` at the path the caller named.
+    ``read`` a whole body that fails its recorded hash unless ``verify``
+    is false: it reports the failure as ``vfs.unavailable.integrity`` at
+    the path the caller named, or serves a mismatched or unhashed body
+    with that warning under ``verify=False``. A backend that does not
+    declare ``read_check`` is never sent ``verify``.
 
     The kernel passes ``range`` only to a storage that declares the
     ``read_range`` trait as ``engine``, which then serves each body's
-    slice as :mod:`vfs.storage.slicing` says and stamps ``range_start``
-    and ``range_length``. Any other storage is asked for one ordinary
-    read and the kernel cuts it. The ``read_check`` promise covers a whole
-    body: a slice the engine cut is not compared with the hash.
+    slice as :mod:`vfs.storage.slicing` says and stamps ``range_start``,
+    ``range_length``, and ``range_verified``. Any other storage is asked for
+    one ordinary read and the kernel cuts it, preserving the underlying
+    read's verification verdict. Under ``read_check``, an engine cut still
+    reports structural faults (``missing``, ``unhashed``) on any range,
+    verifies complete windows against the recorded hash (``range_verified=True``),
+    and marks proper partial slices ``range_verified=False``; renderings and
+    unchecked storages always carry ``range_verified=False``.
     """
 
     async def read(
@@ -228,7 +271,9 @@ class SupportsRead(Protocol):
         paths: Sequence[Path] | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
+        verify: bool = True,
         range: ByteRange | None = None,
+        version: int | None = None,
     ) -> Rows[EntryRow]: ...
 
     async def stat(
@@ -310,6 +355,8 @@ class SupportsMutation(Protocol):
         *,
         path: Path | None = None,
         paths: Sequence[Path] | None = None,
+        to: Path | None = None,
+        parents: bool = False,
         if_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]: ...
@@ -334,7 +381,9 @@ class SupportsMutation(Protocol):
         self,
         *,
         operations: list[ResolvedPair],
+        replace: bool = False,
         if_vids: Mapping[Path, VidOrAbsent] | None = None,
+        if_dest_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]: ...
 
@@ -342,6 +391,9 @@ class SupportsMutation(Protocol):
         self,
         *,
         operations: list[ResolvedPair],
+        replace: bool = False,
+        if_vids: Mapping[Path, VidOrAbsent] | None = None,
+        if_dest_vids: Mapping[Path, VidOrAbsent] | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]: ...
 
@@ -761,17 +813,24 @@ class SupportsTraits(Protocol):
     (:func:`vfs.vid.is_vid`); two of its rows carry equal vids when, and
     only when, they are the same entry at the same version; and no vid of
     another storage equals one of its own, short of a digest collision.
-    And it honours ``if_vids``, the mark ``ABSENT`` included, inside the
-    transaction that changes the row. A backend that does not declare it
+    And it honours ``if_vids`` (and ``if_dest_vids`` on ``move`` and
+    ``copy``), the mark ``ABSENT`` included, inside the transaction that
+    changes the row. A backend that does not declare it
     fills no vid, its rows carry a version alone, and the kernel refuses
     a change that requires a vid there with ``unsupported`` before the
     backend is called. A backend that wants to declare it may mint with
     :class:`vfs.vid.VidMint` over any identity that is its own.
 
     ``read_check``, declared as ``content_hash``, promises that a read
-    that serves a whole body with a recorded hash checks it, and refuses
-    one that fails as ``integrity`` once a second read agrees. A backend
-    that does not declare it serves its bodies unchecked.
+    serving a whole body with a recorded hash checks it, refuses one that
+    fails as ``integrity`` once a second read agrees, and serves a
+    mismatched or unhashed body with that warning under ``verify=False``.
+    Combined with ``read_range`` (declared as ``engine``), ranged reads
+    still report structural faults on any range, verify complete windows
+    (``range_verified=True``), and mark proper partial slices and
+    renderings ``range_verified=False``. A backend without ``read_check``
+    serves its bodies unchecked and stamps ``range_verified=False`` on
+    every delivered slice.
 
     ``replay``, declared as ``keyed``, promises that the backend takes a
     keyword-only ``request_key`` on each method of ``KEYED_OPS`` it serves,
@@ -784,6 +843,11 @@ class SupportsTraits(Protocol):
     is called. A backend that declares it does so from construction, never
     only after its first touch as ``durability`` is, because the kernel
     reads it before the backend is first called.
+
+    ``transfer_replace``, declared as ``undoable``, promises that ``move`` and
+    ``copy`` accept ``replace=True`` for file-over-file pairs: a replacing move
+    keeps the moved file's identity and tombstones the occupant restorably, and
+    a replacing copy updates the occupant in place while archiving its old body.
     """
 
     def traits(self) -> Mapping[str, str]: ...
@@ -805,28 +869,32 @@ class SupportsRebuild(Protocol):
     ``rebuild`` is the full pass, O(corpus): it renders the binaries whose
     stamp misses, re-splits and rebuilds the whole index into one epoch,
     folds every delta back into it, re-converges the path segments, the
-    edges and the directory flags, recomputes the ranking priors and fills
-    missing vectors. It never refuses for want of a published index.
+    edges and the directory flags, recomputes the ranking priors, fills
+    missing vectors, and runs the mount's sliced trash retention pass (and
+    expired replay reclaim) so expired deleted entries are removed without
+    a separate ``destroy`` call. It never refuses for want of a published
+    index.
 
     ``refresh`` is the incremental pass, O(dirty): it renders, chunks and
     indexes only what writes changed since the last pass into a delta that
     readers union with the published index, flips without re-posting an
     entry whose chunks are already indexed, and fills the vectors of the
-    chunks it split; it runs no segment, edge, flag or prior pass, so a
-    prior is up to one rebuild old. It refuses, ``unavailable`` and naming
-    ``rebuild``, when no index is published yet, the published one holds no
-    text, or it was built under other index options. A file a refresh left
-    unembedded (a refused text, a provider outage, slices committed before
-    a lost lease, files written while the stored model identity is stale)
-    is ranked by the lexical leg alone until the next rebuild, and no
-    answer marks such a hit.
+    chunks it split; it runs no segment, edge, flag, prior, or retention
+    pass, so a prior is up to one rebuild old. It refuses, ``unavailable``
+    and naming ``rebuild``, when no index is published yet, the published
+    one holds no text, or it was built under other index options. A file a
+    refresh left unembedded (a refused text, a provider outage, slices
+    committed before a lost lease, files written while the stored model
+    identity is stale) is ranked by the lexical leg alone until the next
+    rebuild, and no answer marks such a hit.
     Start refreshes at least four thirds of the search wall apart, or a
     search on an engine without a snapshot pin can exhaust its retries.
 
     Each pass answers a :class:`~vfs.results.Maintenance`, which holds no
-    rows: ``rendering`` is what the pass rendered and ``embedding`` what it
-    embedded, each ``None`` when the pass did not touch that step, and its
-    warnings and its failure are the answer's errors.
+    rows: ``rendering`` is what the pass rendered, ``embedding`` what it
+    embedded, and ``retention`` what a completed ``rebuild`` reclaimed
+    (``None`` on ``refresh``), each ``None`` when the pass did not run or
+    touch that step, and its warnings and failure are the answer's errors.
     """
 
     async def rebuild(self) -> Maintenance: ...
@@ -933,10 +1001,12 @@ def targets_of(
 
 _FAMILY_OPS: Final[tuple[tuple[type, frozenset[Op]], ...]] = (
     (SupportsRead, frozenset({"read", "stat", "ls", "tree"})),
+    (SupportsHistory, frozenset({"versions"})),
     (SupportsPatternSearch, frozenset({"glob", "grep"})),
     (SupportsRankedSearch, frozenset({"search"})),
-    (SupportsMutation, MUTATING_OPS - MODE_OPS),
+    (SupportsMutation, MUTATING_OPS - MODE_OPS - ACCEPT_BODY_OPS),
     (SupportsModes, MODE_OPS),
+    (SupportsAcceptBody, ACCEPT_BODY_OPS),
     (SupportsTraversal, frozenset({"traverse"})),
     (SupportsExec, frozenset({"exec"})),
     (SupportsGrants, GRANT_OPS),

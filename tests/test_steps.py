@@ -56,6 +56,7 @@ _BASE_TYPE_FOR_KIND: dict[str, Any] = {
     "edits": tuple[EditOperation, ...],
     "edges": tuple[Edge, ...],
     "pairs": tuple[TwoPathOperation, ...],
+    "version_key": str,
 }
 
 _REQUIRED_SAMPLE_FOR_KIND: dict[str, Any] = {
@@ -204,7 +205,7 @@ def test_each_field_type_follows_its_kind() -> None:
 
 def test_paths_parameters_are_renamed_off_step_paths() -> None:
     scope_verbs = {"glob", "grep", "search"}
-    batch_verbs = {"read", "stat", "ls", "chmod", "edit", "delete", "restore", "traverse"}
+    batch_verbs = {"read", "stat", "versions", "ls", "chmod", "edit", "delete", "restore", "traverse"}
     found_scope: set[str] = set()
     found_batch: set[str] = set()
     for op, step_type in STEPS.items():
@@ -353,9 +354,18 @@ def test_paths_and_subtree_of_each_verb() -> None:
         ("delete", {"path": "/dir", "cascade": False}, (Path("/dir"),), False),
         ("delete", {"paths": ["/a", "/b"], "cascade": True}, (Path("/a"), Path("/b")), True),
         ("restore", {"path": "/.vfs/trash/a.md"}, (Path("/.vfs/trash/a.md"), Path("/a.md")), True),
+        (
+            "restore",
+            {"path": "/.vfs/trash/a.md", "to": "/b.md"},
+            (Path("/.vfs/trash/a.md"), Path("/b.md"), Path("/a.md")),
+            True,
+        ),
         ("restore", {"paths": ["/a.md", "/b.md"]}, (Path("/a.md"), Path("/b.md")), True),
         ("destroy", {"path": "/.vfs/trash"}, (Path("/.vfs/trash"),), True),
         ("destroy", {"path": "/.vfs/trash/a.md"}, (Path("/.vfs/trash/a.md"), Path("/a.md")), True),
+        ("accept_body", {"path": "/a.md"}, (Path("/a.md"),), False),
+        ("versions", {"path": "/a.md"}, (Path("/a.md"),), False),
+        ("versions", {"paths": ["/a.md", "/b.md"]}, (Path("/a.md"), Path("/b.md")), False),
         ("mkdir", {"path": "/dir"}, (Path("/dir"),), False),
         ("mkedge", {"source": "/a", "target": "/b", "edge_type": "ref"}, (Path("/a"), Path("/b")), False),
         (

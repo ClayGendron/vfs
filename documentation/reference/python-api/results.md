@@ -40,7 +40,7 @@ Each verb answers with one type, and the type says what the answer holds. The fi
 | `traverse` | `Graph` | the nodes a walk reached and the edges among them |
 | `grant`, `revoke`, `grants`, `set_posture`, `add_member`, `remove_member` | `Grants` | the grants or the memberships the call wrote, removed or listed |
 | `cli`, `exec` | `Run` | what a program printed and how it exited |
-| `rebuild`, `refresh` | `Maintenance` | what an index pass rendered and embedded |
+| `rebuild`, `refresh` | `Maintenance` | what an index pass rendered, embedded, and reclaimed from expired trash |
 | `install_extensions`, `holds` | `Outcome` | nothing more: the envelope says whether the call failed |
 
 `rebuild`, `refresh` and `holds` are methods of a storage backend, and no verbs of the file system. `install_extensions` is a method of both.
@@ -149,6 +149,10 @@ print((listed - gone).paths)
 
 ::: vfs.Ranking
 
+::: vfs.VersionRow
+
+::: vfs.Versions
+
 ## What a Walk Returns
 
 `traverse` returns a `Graph`. A walk starts from one or more entries and follows the edges between entries. An edge is a typed link from one entry to another. A `Graph` holds what the walk reached, in two tuples.
@@ -250,10 +254,15 @@ None
 
 ## What an Index Pass Returns
 
-`rebuild` and `refresh` are the two index passes of a storage backend, and each returns a `Maintenance`. Its `rendering` is a `RenderingReport`: how many files that are not text the pass rendered to text, counted by how each rendering ended. Its `embedding` is an `EmbeddingReport`: how many chunks the pass turned into vectors, and with which model. `rendering` is `None` when the pass found nothing to render. `embedding` is `None` when the storage has no embedder, or when the pass did not reach that step. A `Maintenance` holds no rows and has no length.
+`rebuild` and `refresh` are the two index passes of a storage backend, and each returns a `Maintenance`. Its `rendering` is a `RenderingReport`: how many files that are not text the pass rendered to text, counted by how each rendering ended. Its `embedding` is an `EmbeddingReport`: how many chunks the pass turned into vectors, and with which model. Its `retention` is a `RetentionReport`: how many expired deleted roots and orphaned entries a completed `rebuild` removed, and when the pass ran (`None` on `refresh`). `rendering` is `None` when the pass found nothing to render. `embedding` is `None` when the storage has no embedder, or when the pass did not reach that step. A `Maintenance` holds no rows and has no length.
 
 ```python
-from vfs import EmbeddingReport, Maintenance, RenderingReport
+from vfs import (
+    EmbeddingReport,
+    Maintenance,
+    RenderingReport,
+    RetentionReport,
+)
 ```
 
 ::: vfs.Maintenance
@@ -261,6 +270,8 @@ from vfs import EmbeddingReport, Maintenance, RenderingReport
 ::: vfs.RenderingReport
 
 ::: vfs.EmbeddingReport
+
+::: vfs.RetentionReport
 
 ## What a Program Returns
 

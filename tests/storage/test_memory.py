@@ -26,6 +26,7 @@ def test_capabilities_pin_the_landed_set() -> None:
         {
             "read",
             "stat",
+            "versions",
             "ls",
             "tree",
             "glob",
@@ -43,6 +44,7 @@ def test_capabilities_pin_the_landed_set() -> None:
             "move",
             "copy",
             "chmod",
+            "accept_body",
             "grant",
             "revoke",
             "grants",

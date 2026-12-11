@@ -125,12 +125,14 @@ class RecorderStorage:
         caps: frozenset[Op] | None = None,
         vid: bool = True,
         replay: bool = False,
+        transfer_replace: str | None = None,
     ) -> None:
         self.name = name
         self.description = description
         self._caps = caps
         self._vid = vid
         self._replay = replay
+        self._transfer_replace = transfer_replace
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.authorities: list[Authority | None] = []  # one per recorded call, in order
         self.trait_reads = 0
@@ -140,10 +142,14 @@ class RecorderStorage:
         return self._caps if self._caps is not None else storage_ops(self)
 
     def traits(self) -> dict[str, str]:
-        """The ``vid`` trait unless *vid* was false, and ``replay`` when *replay* is true; each read is counted."""
+        """The ``vid`` trait unless *vid* was false, plus optional ``replay`` and ``transfer_replace``."""
         self.trait_reads += 1
         declared = {"vid": "entry_version"} if self._vid else {}
-        return {**declared, "replay": "keyed"} if self._replay else declared
+        if self._replay:
+            declared["replay"] = "keyed"
+        if self._transfer_replace is not None:
+            declared["transfer_replace"] = self._transfer_replace
+        return declared
 
     def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Any:
         self.calls.append((op, kwargs))
@@ -155,6 +161,9 @@ class RecorderStorage:
 
     async def stat(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("stat", kwargs, authority)
+
+    async def versions(self, *, authority: Authority | None = None, **kwargs: Any) -> Any:
+        return self._answer("versions", kwargs, authority)
 
     async def ls(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
         return self._answer("ls", kwargs, authority)
@@ -241,6 +250,9 @@ class RecorderStorage:
 
     async def remove_member(self, *, authority: Authority | None = None, **kwargs: Any) -> Grants:
         return self._answer("remove_member", kwargs, authority)
+
+    async def accept_body(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
+        return self._answer("accept_body", kwargs, authority)
 
 
 class ReadFamilyStorage:
@@ -586,6 +598,7 @@ def _mutate(fs: AsyncVirtualFileSystem, op: str, base: str):
         "delete": lambda: fs.delete(path=f"{base}/f.txt"),
         "restore": lambda: fs.restore(path=f"{base}/f.txt"),
         "destroy": lambda: fs.destroy(f"{base}/.vfs/trash"),
+        "accept_body": lambda: fs.accept_body(f"{base}/f.txt", authority=Authority.system()),
         "mkdir": lambda: fs.mkdir(f"{base}/d"),
         "mkedge": lambda: fs.mkedge(source=f"{base}/a.py", target=f"{base}/b.py", edge_type="imports"),
         "rmedge": lambda: fs.rmedge(source=f"{base}/a.py", target=f"{base}/b.py", edge_type="imports"),
@@ -604,6 +617,7 @@ def _mutate_at_root(fs: AsyncVirtualFileSystem, op: str, target: str):
         "delete": lambda: fs.delete(path=target),
         "restore": lambda: fs.restore(path=target),
         "destroy": lambda: fs.destroy(target),
+        "accept_body": lambda: fs.accept_body(target, authority=Authority.system()),
         "mkdir": lambda: fs.mkdir(target),
         "mkedge": lambda: fs.mkedge(source=target, target="/b.py", edge_type="imports"),
         "rmedge": lambda: fs.rmedge(source=target, target="/b.py", edge_type="imports"),

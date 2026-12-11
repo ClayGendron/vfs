@@ -11,7 +11,7 @@ errored plan.
 ``StagedEntry`` is one path's planned final state — a create or a material
 update — carrying the persistence bookkeeping a domain ``Entry`` never holds:
 the durable ``entry_id`` (minted here for creates, copied from the committed
-row for updates), the ``base_version`` guard, and ``persistence`` — which
+row for updates), the ``base`` :class:`PreImage` guard, and ``persistence`` — which
 execution pass writes the row's material columns. That is why it lives here
 beside the plan and not among the session-free models.
 
@@ -25,8 +25,8 @@ into the trash view itself.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from ulid import ULID
 
@@ -37,17 +37,50 @@ from vfs.storage.backends.database.descent import ancestor_chain
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from sqlalchemy.engine import RowMapping
 
     from vfs.authority import Authority
     from vfs.models.media import Source
     from vfs.paths import ObjectKind, Path
+    from vfs.storage.backends.database.rights import Rights
     from vfs.vid import Vid, VidMint, VidOrAbsent
 
 Status = Literal["created", "updated", "unchanged"]
 # Which execution pass writes a staged row's material columns. Distinct
 # vocabulary from Status, which reports what a finished op did.
-PersistenceState = Literal["insert", "update", "absorb", "adopt"]
+PersistenceState = Literal["insert", "update", "adopt"]
+
+RIVAL_COLUMNS: Final[tuple[str, ...]] = (
+    "entry_id",
+    "kind",
+    "path",
+    "version",
+    "content_hash",
+    "owner_id",
+    "everyone_level",
+)
+"""Columns probed for an arbitration rival so ``occupant_exists`` can gate on ``read``."""
+
+
+@dataclass(frozen=True)
+class PreImage:
+    """Snapshot facts of the live row a staged update replaces.
+
+    A bytes row with a text rendering carries both ``data`` (authoritative
+    bytes) and ``content`` (its rendering), so both fields are kept.
+    """
+
+    version: int
+    body_version: int | None = None
+    size_bytes: int | None = None
+    source: Source | None = None
+    content_hash: str | None = None
+    content: str | None = None
+    data: bytes | None = None
+    lines: int | None = None
+    verified: bool = False
 
 
 @dataclass
@@ -73,13 +106,11 @@ class StagedEntry:
     mime_type: str | None = None
     executable: bool | None = None  # the bit the entry states; None keeps the stored bit, or stores False
     owner_id: str | None = None  # the payload's declared owner; only the system actor honours it
-    base_version: int | None = None  # the version the guarded arm compares against
-    base_size_bytes: int | None = None  # the replaced body's size at snapshot; the mint pages its reads by it
-    base_content: str | None = None  # the replaced text body, when the snapshot joined it; the mint keeps it unread
-    base_data: bytes | None = None  # the replaced bytes body, when the snapshot joined it; its text rides base_content
-    version: int = 1  # "insert" mints 1; "update" stages base + 1; "absorb"/bumped "adopt" learn post-execution
+    base: PreImage | None = None  # replaced row's snapshot facts; None for creates
+    version: int = 1  # "insert" mints 1; "update" stages base + 1; bumped "adopt" learns post-execution
     expected: Vid | None = None  # the vid the caller said it replaces; settle refuses any other
     exclusive: bool = False  # the entry only creates: arbitration never lands it on a rival's row
+    is_append: bool = False  # True when staged by append onto an existing live file
 
     def __post_init__(self) -> None:
         self.ext = self.path.ext
@@ -113,16 +144,6 @@ class StagedEntry:
         self.owner_id = owner_id
         if executable is not None:
             self.executable = executable
-
-    def absorb(self, entry_id: str) -> None:
-        """Lose insert arbitration to the rival row *entry_id* and clobber it.
-
-        The row becomes an unguarded update onto the rival's identity; its
-        final version is learned from the post-execution read-back, never
-        staged — there is no base to predict a successor from.
-        """
-        self.persistence = "absorb"
-        self.entry_id = entry_id
 
     def adopt(self, entry_id: str, version: int) -> None:
         """Lose insert arbitration to an equivalent occupant and stand down.
@@ -163,11 +184,13 @@ class WritePlan:
         authority: Authority | None,
         budget: int,
         mint: VidMint,
+        read_rights: Rights | None = None,
     ) -> None:
         self.committed = committed
         self.authority = authority
         self.budget = budget
         self.mint = mint
+        self.read_rights = read_rights
         self.staged: dict[Path, StagedEntry] = {}
         self.bump_versions: dict[str, int] = {}
         self.errors: list[ResultError] = []
@@ -180,18 +203,6 @@ class WritePlan:
             return staged.kind
         row = self.committed.get(str(path))
         return row["kind"] if row is not None else None
-
-    def material_of(self, path: Path) -> tuple[str, str | None]:
-        """Current kind and content through the staged overlay.
-
-        Lawful only for a present path whose snapshot was fetched with
-        content — a repeat target reads its own staged output.
-        """
-        staged = self.staged.get(path)
-        if staged is not None:
-            return staged.kind, staged.content
-        row = self.committed[str(path)]
-        return row["kind"], row["content"]
 
     def parent_id_of(self, staged: StagedEntry) -> str:
         """The parent row's ``entry_id`` through the staged overlay.
@@ -318,15 +329,14 @@ class WritePlan:
         return "created" if occupant is None else "updated"
 
     def occupied(self, path: Path) -> ResultError:
-        """The ``exists`` of a create-only write at the live row at *path*, naming what the stored row holds.
+        """The ``exists`` of a create-only write or mkdir at *path*, naming the stored occupant when readable.
 
         A row this batch itself staged is named bare: it is not stored,
         and the refusal means it never will be.
         """
         if path in self.staged:
             return already_exists(path)
-        row = self.committed[str(path)]
-        return occupant_exists(path, row["version"], row["content_hash"], self.vid_of(row))
+        return occupant_exists(path, self.committed[str(path)], self.mint, self.read_rights)
 
     def put_dir(self, target: Path, *, parents: bool, exclusive: bool = False) -> Status | None:
         """Gate and stage one directory; deleted rows at the site hold no name, so it is made beside them.
@@ -453,30 +463,67 @@ class WritePlan:
             mime_type=mime_type,
             executable=executable,
             owner_id=owner_id,
-            base_version=row["version"],
-            base_size_bytes=row["size_bytes"],
-            # A text row's body is its text. A bytes row's is its bytes, with the rendering beside them.
-            base_content=row["content"] if "content" in row and (row["source"] == "text" or "data" in row) else None,
-            base_data=row.get("data"),
+            base=PreImage(
+                version=row["version"],
+                body_version=row.get("body_version"),
+                size_bytes=row["size_bytes"],
+                source=row["source"],
+                content_hash=row["content_hash"],
+                # A text row's body is its text. A bytes row's is its bytes, with the rendering beside them.
+                content=(
+                    row["content"]
+                    if isinstance(row.get("content"), str) and (row["source"] == "text" or "data" in row)
+                    else None
+                ),
+                data=row.get("data"),
+            ),
             version=row["version"] + 1,
         )
 
-    def settle(self) -> None:
+    def verify_base(
+        self,
+        path: Path,
+        *,
+        body: str | bytes,
+        size_bytes: int,
+        lines: int,
+        is_append: bool = False,
+    ) -> None:
+        """Record a verified pre-image body on *path*'s staged update (for edit and append)."""
+        staged = self.staged[path]
+        assert staged.base is not None
+        staged.base = replace(
+            staged.base,
+            content=body if isinstance(body, str) else None,
+            data=body if isinstance(body, bytes) else None,
+            size_bytes=size_bytes,
+            lines=lines,
+            verified=True,
+        )
+        if is_append:
+            staged.is_append = True
+
+    def settle(self, *, proven: frozenset[Path] | None = None) -> None:
         """Drop each staged update that would leave its row as it is, then refuse each stale required vid.
 
         It runs once, after every entry is staged, so a path written twice
         is judged on its last body. A create has no row to equal. A dropped
         row reports ``unchanged`` and writes nothing: its version, its
-        stamps and its index marks stay as they were.
+        stamps and its index marks stay as they were. When *proven* is given,
+        only candidates whose actual stored bytes matched are dropped.
 
         The drop comes first, so a call sent twice meets its own body and
         hears ``unchanged``, whatever vid it required. Every row left
         whose required vid is not the committed row's is a ``conflict``.
         """
-        same = frozenset(
-            path
-            for path, staged in self.staged.items()
-            if staged.persistence == "update" and _same_material(staged, self.committed[str(path)])
+        same = (
+            proven
+            if proven is not None
+            else frozenset(
+                path
+                for path, staged in self.staged.items()
+                if staged.persistence == "update" and same_material(staged, self.committed[str(path)])
+            )
         )
         for path in same:
             del self.staged[path]
@@ -517,40 +564,11 @@ class WritePlan:
 
 
 # ---------------------------------------------------------------------------
-# Refusals
+# Refusals and predicates
 # ---------------------------------------------------------------------------
 
 
-def required_refusal(mint: VidMint, path: Path, row: RowMapping, required: VidOrAbsent | None) -> ResultError | None:
-    """The ``conflict`` of a row at *path* whose vid is not the *required* one, or nothing where it is or none is.
-
-    The mark ``ABSENT`` is never a row's vid, so a live row under it is refused too.
-    The one comparison every ladder that takes a required vid makes.
-    """
-    if required is None or required == (vid := vid_at(mint, row["entry_id"], row["version"])):
-        return None
-    return stale_vid(path, row["version"], vid)
-
-
-def occupant_exists(path: Path, version: int, content_hash: str | None, vid: Vid) -> ResultError:
-    """The ``exists`` of a create that found a live row at *path*, naming the row's version, vid and body's hash.
-
-    A caller that lost the reply to its own create can tell from them
-    that the row there is the one it made. A directory has no body,
-    and names its version and its vid alone.
-    """
-    data: dict[str, object] = {"version": version, "vid": vid}
-    if content_hash is not None:
-        data["content_hash"] = content_hash
-    return classified(ErrorKind.exists, path, data=data)
-
-
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
-
-
-def _same_material(staged: StagedEntry, row: RowMapping) -> bool:
+def same_material(staged: StagedEntry, row: RowMapping) -> bool:
     """Whether *staged* would store what *row* already holds: the same kind, source, body hash and type, and bit.
 
     Every other column a write sets is worked out from these four, or is
@@ -567,3 +585,40 @@ def _same_material(staged: StagedEntry, row: RowMapping) -> bool:
         and staged.mime_type == row["mime_type"]
         and (staged.executable is None or staged.executable == row["executable"])
     )
+
+
+def required_refusal(mint: VidMint, path: Path, row: RowMapping, required: VidOrAbsent | None) -> ResultError | None:
+    """The ``conflict`` of a row at *path* whose vid is not the *required* one, or nothing where it is or none is.
+
+    The mark ``ABSENT`` is never a row's vid, so a live row under it is refused too.
+    The one comparison every ladder that takes a required vid makes.
+    """
+    if required is None or required == (vid := vid_at(mint, row["entry_id"], row["version"])):
+        return None
+    return stale_vid(path, row["version"], vid)
+
+
+def occupant_record(row: Mapping[Any, Any], mint: VidMint) -> dict[str, object]:
+    """Flat occupant identity for an ``exists`` or move-``dest`` refusal; never carries ``entry_id``."""
+    record: dict[str, object] = {
+        "kind": row["kind"],
+        "version": row["version"],
+        "vid": vid_at(mint, row["entry_id"], row["version"]),
+    }
+    if row["content_hash"] is not None:
+        record["content_hash"] = row["content_hash"]
+    return record
+
+
+def occupant_exists(
+    path: Path,
+    row: Mapping[Any, Any],
+    mint: VidMint,
+    rights: Rights | None,
+    *,
+    target: Path | None = None,
+) -> ResultError:
+    """The ``exists`` of a live occupant at *path*, naming the occupant record only when *rights* admits ``read``."""
+    if rights is None or rights.admits(row["path"], row["owner_id"], row["everyone_level"]):
+        return classified(ErrorKind.exists, path, target=target, data=occupant_record(row, mint))
+    return already_exists(path, target=target)

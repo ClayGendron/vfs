@@ -44,7 +44,7 @@ from vfs.steps import (
 )
 from vfs.storage.request_keys import request_key_violation
 from vfs.storage.slicing import one_body_violation, range_violation
-from vfs.vid import ABSENT, is_vid
+from vfs.vid import ABSENT, is_vid, version_key_violation
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -141,7 +141,16 @@ class Environment(NamedTuple):
     param: str
 
 
-ValueRule = OnlyWith | NotWith | NotBoth | Disjoint | Segments | OneBody | Words | Environment
+class Requires(NamedTuple):
+    """A parameter lawful only beside another value: ``param is not None`` demands ``other == allowed``."""
+
+    param: str
+    other: str
+    allowed: object
+    msg: str
+
+
+ValueRule = OnlyWith | Requires | NotWith | NotBoth | Disjoint | Segments | OneBody | Words | Environment
 
 
 PARAMS: Final[dict[Op, tuple[ParamSpec, ...]]] = build_params()
@@ -164,10 +173,21 @@ _EDIT_VID_FORMS: Final = "edit takes if_vid with path, and if_vids with paths"
 _DELETE_VID_FORMS: Final = "delete takes if_vid with path, and if_vids with paths"
 _RESTORE_VID_FORMS: Final = "restore takes if_vid with path, and if_vids with paths"
 _MOVE_VID_FORMS: Final = "move takes if_vid with src and dest, and if_vids with moves"
+_MOVE_DEST_VID_FORMS: Final = "move takes if_dest_vid with src and dest, and if_dest_vids with moves"
+_COPY_VID_FORMS: Final = "copy takes if_vid with src and dest, and if_vids with copies"
+_COPY_DEST_VID_FORMS: Final = "copy takes if_dest_vid with src and dest, and if_dest_vids with copies"
 
 RULES: Final[dict[Op, tuple[ShapeRule, ...]]] = {
-    "read": (_ONE_TARGET,),
+    "read": (
+        _ONE_TARGET,
+        ShapeRule((("version",), ("paths",)), exactly_one=False, msg_both="read version takes one path, not paths"),
+        ShapeRule((("version",), ("range",)), exactly_one=False, msg_both="read version takes no range"),
+    ),
     "stat": (_ONE_TARGET,),
+    "versions": (
+        _ONE_TARGET,
+        ShapeRule((("after",), ("paths",)), exactly_one=False, msg_both="after pages one file; it takes no paths"),
+    ),
     "ls": (_ONE_TARGET, _ONE_LISTING),
     "delete": (
         _ONE_TARGET,
@@ -176,6 +196,7 @@ RULES: Final[dict[Op, tuple[ShapeRule, ...]]] = {
     ),
     "restore": (
         _ONE_TARGET,
+        ShapeRule((("to",), ("paths",)), exactly_one=False, msg_both="restore to applies to a single path, not paths"),
         ShapeRule((("if_vid",), ("paths",)), exactly_one=False, msg_both=_RESTORE_VID_FORMS),
         ShapeRule((("if_vids",), ("path",)), exactly_one=False, msg_both=_RESTORE_VID_FORMS),
     ),
@@ -220,6 +241,8 @@ RULES: Final[dict[Op, tuple[ShapeRule, ...]]] = {
         ),
         ShapeRule((("if_vid",), ("moves",)), exactly_one=False, msg_both=_MOVE_VID_FORMS),
         ShapeRule((("if_vids",), ("src", "dest")), exactly_one=False, msg_both=_MOVE_VID_FORMS),
+        ShapeRule((("if_dest_vid",), ("moves",)), exactly_one=False, msg_both=_MOVE_DEST_VID_FORMS),
+        ShapeRule((("if_dest_vids",), ("src", "dest")), exactly_one=False, msg_both=_MOVE_DEST_VID_FORMS),
     ),
     "copy": (
         ShapeRule(
@@ -228,6 +251,10 @@ RULES: Final[dict[Op, tuple[ShapeRule, ...]]] = {
             msg_both="copy takes src/dest or a batch list, not both",
             msg_missing="copy requires src and dest, or a batch list",
         ),
+        ShapeRule((("if_vid",), ("copies",)), exactly_one=False, msg_both=_COPY_VID_FORMS),
+        ShapeRule((("if_vids",), ("src", "dest")), exactly_one=False, msg_both=_COPY_VID_FORMS),
+        ShapeRule((("if_dest_vid",), ("copies",)), exactly_one=False, msg_both=_COPY_DEST_VID_FORMS),
+        ShapeRule((("if_dest_vids",), ("src", "dest")), exactly_one=False, msg_both=_COPY_DEST_VID_FORMS),
     ),
     "glob": (
         ShapeRule(
@@ -265,8 +292,29 @@ RULES: Final[dict[Op, tuple[ShapeRule, ...]]] = {
 _ABSENT_HAS_NO_VID: Final = "write if_absent=True takes no if_vid or if_vids: an absent file has no vid"
 _APPEND_CREATES: Final = "write takes append or if_absent, not both: an append to an absent path already creates it"
 
+_MOVE_DEST_VID_REPLACE: Final = (
+    "move takes if_dest_vid only with replace=True: a move without it lands only on a free path"
+)
+_MOVE_DEST_VIDS_REPLACE: Final = (
+    "move takes if_dest_vids only with replace=True: a move without it lands only on a free path"
+)
+_COPY_DEST_VID_REPLACE: Final = (
+    "copy takes if_dest_vid only with replace=True: a copy without it lands only on a free path"
+)
+_COPY_DEST_VIDS_REPLACE: Final = (
+    "copy takes if_dest_vids only with replace=True: a copy without it lands only on a free path"
+)
+
 VALUE_RULES: Final[dict[Op, tuple[ValueRule, ...]]] = {
     "read": (OneBody("range", "columns"),),
+    "move": (
+        Requires("if_dest_vid", "replace", True, _MOVE_DEST_VID_REPLACE),
+        Requires("if_dest_vids", "replace", True, _MOVE_DEST_VIDS_REPLACE),
+    ),
+    "copy": (
+        Requires("if_dest_vid", "replace", True, _COPY_DEST_VID_REPLACE),
+        Requires("if_dest_vids", "replace", True, _COPY_DEST_VIDS_REPLACE),
+    ),
     "traverse": (
         OnlyWith("minimal", True, "method", "meet", "traverse minimal=True is lawful only with method='meet'"),
         Disjoint("edge_types", "edge_types_not", "traverse edge_types and edge_types_not must not share a type"),
@@ -392,6 +440,11 @@ def _check_request_key(op: Op, spec: ParamSpec, value: object) -> str | None:
     return None if problem is None else f"{op} {spec.name} {problem}"
 
 
+def _check_version_key(op: Op, spec: ParamSpec, value: object) -> str | None:
+    problem = version_key_violation(value)
+    return None if problem is None else f"{op} {spec.name} {problem}"
+
+
 def _check_bool(op: Op, spec: ParamSpec, value: object) -> str | None:
     if not isinstance(value, bool):
         return f"{op} {spec.name} must be a boolean, got {type(value).__name__}"
@@ -464,6 +517,7 @@ _VALUE_CHECKERS: Final[dict[ParamKind, Callable[[Op, ParamSpec, object], str | N
     "authority": _check_authority,
     "range": _check_range,
     "request_key": _check_request_key,
+    "version_key": _check_version_key,
 }
 _require_all_param_kinds("vfs.params._VALUE_CHECKERS", _VALUE_CHECKERS)
 
@@ -528,6 +582,10 @@ def _check_value_rule(op: Op, rule: ValueRule, params: Mapping[str, object]) -> 
     """Evaluate one cross-parameter value rule; values are already type-checked."""
     if isinstance(rule, OnlyWith):
         if params.get(rule.param) == rule.value and params.get(rule.other) != rule.allowed:
+            return rule.msg
+        return None
+    if isinstance(rule, Requires):
+        if params.get(rule.param) is not None and params.get(rule.other) != rule.allowed:
             return rule.msg
         return None
     if isinstance(rule, NotWith):

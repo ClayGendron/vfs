@@ -87,6 +87,8 @@ class RestoreCall:
     op: ClassVar[Literal["restore"]] = "restore"
     path: Path | None = None
     paths: Sequence[Path] | None = None
+    to: Path | None = None
+    parents: bool = False
     if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None
 
 
@@ -99,12 +101,22 @@ class DestroyCall:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class AcceptBodyCall:
+    """Typed storage request for ``accept_body``."""
+
+    op: ClassVar[Literal["accept_body"]] = "accept_body"
+    path: Path
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class MoveCall:
     """Typed storage request for ``move``."""
 
     op: ClassVar[Literal["move"]] = "move"
     operations: list[ResolvedPair]
+    replace: bool = False
     if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None
+    if_dest_vids: Mapping[Path, Vid | Literal["absent"]] | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -113,6 +125,9 @@ class CopyCall:
 
     op: ClassVar[Literal["copy"]] = "copy"
     operations: list[ResolvedPair]
+    replace: bool = False
+    if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None
+    if_dest_vids: Mapping[Path, Vid | Literal["absent"]] | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -193,8 +208,10 @@ KeyedStorageCall: TypeAlias = (
 )
 """Union of the eleven typed request records for verbs in :data:`~vfs.ops.KEYED_OPS`."""
 
-ChangingCall: TypeAlias = KeyedStorageCall | ChmodCall | DestroyCall | SetPostureCall | AddMemberCall | RemoveMemberCall
-"""Union of all sixteen typed request records for verbs in :data:`~vfs.ops.WRITE_GATED_OPS`."""
+ChangingCall: TypeAlias = (
+    KeyedStorageCall | ChmodCall | DestroyCall | AcceptBodyCall | SetPostureCall | AddMemberCall | RemoveMemberCall
+)
+"""Union of all seventeen typed request records for verbs in :data:`~vfs.ops.WRITE_GATED_OPS`."""
 
 KEYED_CALL_TYPES: Final[dict[Op, type[KeyedStorageCall]]] = {
     "write": WriteCall,
@@ -215,6 +232,7 @@ CHANGING_CALL_TYPES: Final[dict[Op, type[ChangingCall]]] = {
     **KEYED_CALL_TYPES,
     "chmod": ChmodCall,
     "destroy": DestroyCall,
+    "accept_body": AcceptBodyCall,
     "set_posture": SetPostureCall,
     "add_member": AddMemberCall,
     "remove_member": RemoveMemberCall,

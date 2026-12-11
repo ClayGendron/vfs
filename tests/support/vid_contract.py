@@ -13,8 +13,9 @@ import asyncio
 from typing import TYPE_CHECKING, Protocol, TypeVar
 
 import pytest
+from sqlalchemy import update
 
-from vfs.authority import Authority
+from vfs.authority import Authority, Principal
 from vfs.models import Change, Edge, Entry, EntryRow, GrepHit
 from vfs.paths import TRASH_ROOT, Path
 from vfs.results import ErrorKind, Graph, Outcome, Ranking, Rows
@@ -218,7 +219,7 @@ class VidContract:
         (error,) = refused.errors
         assert (error.kind, error.data) == (
             ErrorKind.exists,
-            {"version": stored.version, "content_hash": stored.content_hash, "vid": stored.vid},
+            {"kind": "file", "version": stored.version, "content_hash": stored.content_hash, "vid": stored.vid},
         )
 
     @pytest.mark.parametrize("case", ["a new file", "another file moved in", "a copy", "the parent replaced"])
@@ -294,7 +295,12 @@ class VidContract:
         occupant = (await storage.stat(path=Path("/marked.txt"))).one()
         again = [Entry(path=Path(path), content="newer") for path in ("/marked.txt", "/plain.txt")]
         refused = await storage.write(entries=again, if_vids={Path("/marked.txt"): ABSENT})
-        named = {"version": occupant.version, "content_hash": occupant.content_hash, "vid": occupant.vid}
+        named = {
+            "kind": "file",
+            "version": occupant.version,
+            "content_hash": occupant.content_hash,
+            "vid": occupant.vid,
+        }
         assert refused.rows == ()
         assert [(error.kind, error.path, error.data) for error in refused.errors] == [
             (ErrorKind.exists, "/marked.txt", named)
@@ -317,7 +323,7 @@ class VidContract:
             entries=[Entry(path=Path("/live"), content="x")], if_vids={Path("/live"): ABSENT}
         )
         assert [(e.kind, e.data) for e in over_live.errors] == [
-            (ErrorKind.exists, {"version": live.version, "vid": live.vid})
+            (ErrorKind.exists, {"kind": "directory", "version": live.version, "vid": live.vid})
         ]
         over_gone = await storage.write(
             entries=[Entry(path=Path("/gone"), content="x")], if_vids={Path("/gone"): ABSENT}
@@ -531,6 +537,239 @@ class VidContract:
 
     async def test_the_storage_declares_the_vid_trait(self, storage: VidBackend) -> None:
         assert storage.traits()["vid"] == "entry_version"
+
+    async def test_replacing_move_and_copy_destination_if_vids_five_table_cells(self, storage: VidBackend) -> None:
+        ann = Authority.of(Principal("ann"))
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.mkdir(path=Path("/pub"), authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/pub"), principal="ann", level="read_write", authority=SYSTEM)).success
+        assert (await storage.mkdir(path=Path("/priv"), authority=SYSTEM)).success is True
+        for op in ("move", "copy"):
+            call = storage.move if op == "move" else storage.copy
+            p = f"/pub/{op}"
+            # 1. Matching destination vid -> succeeds.
+            assert (
+                await storage.write(entries=[Entry(path=Path(f"{p}_s1.txt"), content="new")], authority=ann)
+            ).success
+            assert (
+                await storage.write(entries=[Entry(path=Path(f"{p}_d1.txt"), content="old")], authority=ann)
+            ).success
+            d1_vid = await _vid(storage, f"{p}_d1.txt")
+            ok = await call(
+                operations=[ResolvedPair(Path(f"{p}_s1.txt"), Path(f"{p}_d1.txt"))],
+                replace=True,
+                if_dest_vids={Path(f"{p}_d1.txt"): d1_vid},
+                authority=ann,
+            )
+            assert ok.success is True, ok.errors
+            assert ok.one().status == ("created" if op == "move" else "updated")
+            # 2. Stale destination vid -> conflict (stale_vid) carrying standing version and vid, zero mutation.
+            assert (await storage.write(entries=[Entry(path=Path(f"{p}_s2.txt"), content="s2")], authority=ann)).success
+            assert (await storage.write(entries=[Entry(path=Path(f"{p}_d2.txt"), content="d2")], authority=ann)).success
+            d2_stat = (await storage.stat(path=Path(f"{p}_d2.txt"), authority=ann)).one()
+            stale = await call(
+                operations=[ResolvedPair(Path(f"{p}_s2.txt"), Path(f"{p}_d2.txt"))],
+                replace=True,
+                if_dest_vids={Path(f"{p}_d2.txt"): "0" * 20},
+                authority=ann,
+            )
+            assert stale.success is False
+            assert [(e.kind, e.path, e.retryable, e.data) for e in stale.errors] == [
+                (ErrorKind.conflict, f"{p}_d2.txt", False, {"version": d2_stat.version, "vid": d2_stat.vid})
+            ]
+            assert (await storage.read(path=Path(f"{p}_d2.txt"), authority=ann)).one().content == "d2"
+            # 3. ABSENT over occupied file -> occupant_exists with version, content_hash, vid (no vfs.target).
+            occ = await call(
+                operations=[ResolvedPair(Path(f"{p}_s2.txt"), Path(f"{p}_d2.txt"))],
+                replace=True,
+                if_dest_vids={Path(f"{p}_d2.txt"): ABSENT},
+                authority=ann,
+            )
+            assert occ.success is False
+            assert [(e.kind, e.path, e.data) for e in occ.errors] == [
+                (
+                    ErrorKind.exists,
+                    f"{p}_d2.txt",
+                    {
+                        "kind": "file",
+                        "version": d2_stat.version,
+                        "content_hash": d2_stat.content_hash,
+                        "vid": d2_stat.vid,
+                    },
+                )
+            ]
+            # 4a. Concrete vid over never-existed absent dest -> bare not_found.
+            miss_clean = await call(
+                operations=[ResolvedPair(Path(f"{p}_s2.txt"), Path(f"{p}_never.txt"))],
+                replace=True,
+                if_dest_vids={Path(f"{p}_never.txt"): d1_vid},
+                authority=ann,
+            )
+            assert miss_clean.success is False
+            assert [(e.kind, e.path, e.data) for e in miss_clean.errors] == [
+                (ErrorKind.not_found, f"{p}_never.txt", None)
+            ]
+            # 4b. Concrete vid over visible tombstone -> not_found carrying vfs.trashed hint.
+            assert (await storage.write(entries=[Entry(path=Path(f"{p}_vis.txt"), content="v")], authority=ann)).success
+            assert (await storage.delete(path=Path(f"{p}_vis.txt"), authority=ann)).success is True
+            miss_vis = await call(
+                operations=[ResolvedPair(Path(f"{p}_s2.txt"), Path(f"{p}_vis.txt"))],
+                replace=True,
+                if_dest_vids={Path(f"{p}_vis.txt"): d1_vid},
+                authority=ann,
+            )
+            assert miss_vis.success is False
+            assert miss_vis.errors[0].kind == ErrorKind.not_found
+            assert (miss_vis.errors[0].data or {}).get("vfs.trashed") is True
+            # 4c. Concrete vid over HIDDEN tombstone -> bare not_found (zero vfs.trashed leak!).
+            assert (await storage.set_posture(path=Path("/priv"), posture="add", authority=SYSTEM)).success is True
+            assert (
+                await storage.write(entries=[Entry(path=Path(f"/priv/{op}_hid.txt"), content="h")], authority=SYSTEM)
+            ).success
+            assert (await storage.delete(path=Path(f"/priv/{op}_hid.txt"), authority=SYSTEM)).success is True
+            host = getattr(storage, "_host", None)
+            if host is not None:
+                entry = host.tables.entry
+                async with host.session_factory() as session, session.begin():
+                    await session.execute(
+                        update(entry).where(entry.c.path == f"/priv/{op}_hid.txt").values(everyone_level=0)
+                    )
+                miss_hid = await call(
+                    operations=[ResolvedPair(Path(f"{p}_s2.txt"), Path(f"/priv/{op}_hid.txt"))],
+                    replace=True,
+                    if_dest_vids={Path(f"/priv/{op}_hid.txt"): d1_vid},
+                    authority=ann,
+                )
+                assert miss_hid.success is False
+                assert miss_hid.errors[0].kind == ErrorKind.not_found
+                assert (miss_hid.errors[0].data or {}).get("vfs.trashed") is None
+            # 4d. System actor concrete vid over deleted row -> hinted path carries vfs.trashed.
+            miss_sys = await call(
+                operations=[ResolvedPair(Path(f"{p}_s2.txt"), Path(f"{p}_vis.txt"))],
+                replace=True,
+                if_dest_vids={Path(f"{p}_vis.txt"): d1_vid},
+                authority=SYSTEM,
+            )
+            assert miss_sys.success is False and (miss_sys.errors[0].data or {}).get("vfs.trashed") is True
+            # 5. ABSENT over absent dest -> plain transfer succeeds (file and directory source).
+            free_ok = await call(
+                operations=[ResolvedPair(Path(f"{p}_s2.txt"), Path(f"{p}_free.txt"))],
+                replace=True,
+                if_dest_vids={Path(f"{p}_free.txt"): ABSENT},
+                authority=ann,
+            )
+            assert free_ok.success is True and free_ok.one().status == "created"
+            assert (await storage.mkdir(path=Path(f"{p}_dir"), authority=ann)).success is True
+            dir_ok = await call(
+                operations=[ResolvedPair(Path(f"{p}_dir"), Path(f"{p}_dir_free"))],
+                replace=True,
+                if_dest_vids={Path(f"{p}_dir_free"): ABSENT},
+                authority=ann,
+            )
+            assert dir_ok.success is True and dir_ok.one().status == "created"
+
+    async def test_replacing_move_guards_both_endpoints_and_chains(self, storage: VidBackend) -> None:
+        for path, body in (("/a.txt", "a"), ("/b.txt", "b"), ("/c.txt", "c"), ("/d.txt", "d")):
+            assert (await storage.write(entries=[Entry(path=Path(path), content=body)])).success is True
+        va, vb = await _vid(storage, "/a.txt"), await _vid(storage, "/b.txt")
+        # Copy and move both guard source via if_vids and destination via if_dest_vids.
+        for call in (storage.copy, storage.move):
+            bad_src = await call(
+                operations=[ResolvedPair(Path("/a.txt"), Path("/b.txt"))],
+                replace=True,
+                if_vids={Path("/a.txt"): "0" * 20},
+                if_dest_vids={Path("/b.txt"): vb},
+            )
+            assert [(e.kind, e.path) for e in bad_src.errors] == [(ErrorKind.conflict, "/a.txt")]
+            bad_dst = await call(
+                operations=[ResolvedPair(Path("/a.txt"), Path("/b.txt"))],
+                replace=True,
+                if_vids={Path("/a.txt"): va},
+                if_dest_vids={Path("/b.txt"): "0" * 20},
+            )
+            assert [(e.kind, e.path) for e in bad_dst.errors] == [(ErrorKind.conflict, "/b.txt")]
+        both_cp = await storage.copy(
+            operations=[ResolvedPair(Path("/a.txt"), Path("/b.txt"))],
+            replace=True,
+            if_vids={Path("/a.txt"): va},
+            if_dest_vids={Path("/b.txt"): vb},
+        )
+        assert both_cp.success is True
+        vb_after_cp = await _vid(storage, "/b.txt")
+        both_ok = await storage.move(
+            operations=[ResolvedPair(Path("/a.txt"), Path("/b.txt"))],
+            replace=True,
+            if_vids={Path("/a.txt"): va},
+            if_dest_vids={Path("/b.txt"): vb_after_cp},
+        )
+        assert both_ok.success is True
+        # Chained pairs keying non-overlapping endpoints succeed.
+        vb2, vd = await _vid(storage, "/b.txt"), await _vid(storage, "/d.txt")
+        chained = await storage.move(
+            operations=[ResolvedPair(Path("/b.txt"), Path("/c.txt")), ResolvedPair(Path("/c.txt"), Path("/d.txt"))],
+            replace=True,
+            if_vids={Path("/b.txt"): vb2},
+            if_dest_vids={Path("/d.txt"): vd},
+        )
+        assert chained.success is True, chained.errors
+        assert (await storage.read(path=Path("/d.txt"))).one().content == "a"
+
+    async def test_destination_vid_hides_unlisted_occupant_refuses_dir_and_checks_stale_same_body(
+        self, storage: VidBackend
+    ) -> None:
+        ann = Authority.of(Principal("ann"))
+        assert (await storage.write(entries=[Entry(path=Path("/s.txt"), content="same")])).success is True
+        assert (await storage.write(entries=[Entry(path=Path("/t.txt"), content="same")])).success is True
+        assert (await storage.mkdir(path=Path("/dir"))).success is True
+        dir_stat = (await storage.stat(path=Path("/dir"))).one()
+        # Directory at dest answers exists with the readable directory occupant record before checking key.
+        for key in ("0" * 20, ABSENT):
+            refused = await storage.copy(
+                operations=[ResolvedPair(Path("/s.txt"), Path("/dir"))],
+                replace=True,
+                if_dest_vids={Path("/dir"): key},
+            )
+            assert refused.success is False and [(e.kind, e.path) for e in refused.errors] == [
+                (ErrorKind.exists, "/dir")
+            ]
+            assert refused.errors[0].data == {
+                "vfs.target": "/s.txt",
+                "kind": "directory",
+                "version": dir_stat.version,
+                "vid": dir_stat.vid,
+            }
+        # Identical-body copy with stale destination vid answers conflict (not unchanged!).
+        stale_same = await storage.copy(
+            operations=[ResolvedPair(Path("/s.txt"), Path("/t.txt"))],
+            replace=True,
+            if_dest_vids={Path("/t.txt"): "0" * 20},
+        )
+        assert stale_same.success is False and [e.kind for e in stale_same.errors] == [ErrorKind.conflict]
+        # Hidden occupant at dest answers bare exists with zero metadata leak.
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.mkdir(path=Path("/open"), authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/open"), posture="add", authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/s.txt"), principal="ann", level="read_write", authority=SYSTEM)).success
+        assert (
+            await storage.write(entries=[Entry(path=Path("/open/hid.txt"), content="secret")], authority=SYSTEM)
+        ).success
+        host = getattr(storage, "_host", None)
+        if host is not None:
+            entry = host.tables.entry
+            async with host.session_factory() as session, session.begin():
+                await session.execute(update(entry).where(entry.c.path == "/open/hid.txt").values(everyone_level=0))
+            for key in ("0" * 20, ABSENT):
+                for call in (storage.move, storage.copy):
+                    hidden = await call(
+                        operations=[ResolvedPair(Path("/s.txt"), Path("/open/hid.txt"))],
+                        replace=True,
+                        if_dest_vids={Path("/open/hid.txt"): key},
+                        authority=ann,
+                    )
+                    assert hidden.success is False
+                    assert hidden.errors[0].kind == ErrorKind.exists
+                    data = hidden.errors[0].data or {}
+                    assert not ({"version", "vid", "content_hash"} & set(data))
 
 
 # ---------------------------------------------------------------------------

@@ -10,7 +10,7 @@ import mcp_types
 import pytest
 
 from vfs.mcp.adapter import WireBudgets, from_call_tool_result, to_call_tool_result
-from vfs.models import Change, EdgeChange, EdgeRow, EntryRow, GrepHit, GrepLine, Node, SearchHit
+from vfs.models import Change, EdgeChange, EdgeRow, EntryRow, GrepHit, GrepLine, Node, SearchHit, VersionRow
 from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.result_errors import ErrorKind, Severity
 from vfs.results import (
@@ -26,6 +26,7 @@ from vfs.results import (
     RenderingReport,
     Rows,
     Run,
+    Versions,
 )
 from vfs.results.execution import NOT_RUN, run_of
 
@@ -1096,3 +1097,32 @@ def test_legacy_none_rows_returns_empty_rows() -> None:
         at="/mnt",
     )
     assert isinstance(none_rows, Rows) and none_rows.rows == ()
+
+
+def test_versions_round_trip_and_next_versions_budget() -> None:
+    key = f"2.{'a' * 20}"
+    ans = Versions(
+        ops=("versions",),
+        rows=(VersionRow(path=Path("/a.txt"), version=3, vid="b" * 20, size_bytes=5),),
+        next_versions={Path("/a.txt"): key},
+    )
+    wire = to_call_tool_result(ans, revision=_REV)
+    assert wire.structured_content is not None and wire.structured_content["next_versions"] == {"/a.txt": key}
+    restored = from_call_tool_result(wire, at="/ignored")
+    assert isinstance(restored, Versions) and restored.next_versions == {Path("/a.txt"): key}
+    inferred = from_call_tool_result(
+        {
+            "isError": False,
+            "structuredContent": {"ops": [], "errors": [], "success": True, "next_versions": {"/a.txt": key}},
+        },
+        at="/ignored",
+    )
+    assert isinstance(inferred, Versions) and inferred.next_versions == {Path("/a.txt"): key}
+    huge = Versions(
+        ops=("versions",),
+        rows=(VersionRow(path=Path("/a.txt"), version=3, vid="b" * 20, size_bytes=5),),
+        next_versions={Path(f"/f/{i}.txt"): key for i in range(400)},
+    )
+    tight = to_call_tool_result(huge, revision=_REV, budgets=WireBudgets(payload_bytes=8_192))
+    assert tight.structured_content is not None and "next_versions" not in tight.structured_content
+    assert any(e.kind is ErrorKind.truncated for e in from_call_tool_result(tight, at="/ignored").errors)

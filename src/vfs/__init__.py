@@ -37,6 +37,7 @@ from vfs.models import (
     SearchHit,
     SearchRegion,
     Source,
+    VersionRow,
 )
 from vfs.mounts import EdgeLocation, Location, Mount, MountPayload
 from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung, TwoPathOperation
@@ -56,13 +57,16 @@ from vfs.results import (
     RelabelReport,
     RenderingReport,
     ResultError,
+    RetentionReport,
     RetryClass,
     Rows,
     Run,
     Severity,
+    Versions,
 )
 from vfs.session import AsyncSession
 from vfs.steps import (
+    AcceptBodyStep,
     AddMemberStep,
     ChmodStep,
     CopyStep,
@@ -91,9 +95,11 @@ from vfs.steps import (
     Step,
     TraverseStep,
     TreeStep,
+    VersionsStep,
     WriteStep,
 )
 from vfs.storage import (
+    AcceptBodyCall,
     AddMemberCall,
     ChangingCall,
     ChmodCall,
@@ -131,6 +137,8 @@ __version__ = version("vfs-py")
 
 __all__ = [
     "ABSENT",
+    "AcceptBodyCall",
+    "AcceptBodyStep",
     "AddMemberCall",
     "AddMemberStep",
     "AsyncSession",
@@ -220,6 +228,7 @@ __all__ = [
     "RestoreCall",
     "RestoreStep",
     "ResultError",
+    "RetentionReport",
     "RetryClass",
     "RevokeCall",
     "RevokeStep",
@@ -248,6 +257,9 @@ __all__ = [
     "UnauthenticatedError",
     "VFSError",
     "ValidationError",
+    "VersionRow",
+    "Versions",
+    "VersionsStep",
     "Vid",
     "VidMint",
     "VirtualFileSystem",

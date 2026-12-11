@@ -1,17 +1,18 @@
 """Pre-mutation rights judgements for ``DatabaseStorage`` — one function per changing verb.
 
-Each of the 16 changing verbs in ``WRITE_GATED_OPS`` has one judgement
-function here, returning every refusal the verb gives up to the point
-where a rights refusal ends the call, in the verb's order. The verb calls
-that function inside its transaction; :meth:`DatabaseStorage.admits`
-calls the same function in an unfenced read session, writing nothing and
-taking no lock.
+Each changing verb in ``WRITE_GATED_OPS`` has one judgement here,
+returning every refusal the verb gives up to the point where a rights
+refusal ends the call, in the verb's order. The verb calls that function
+inside its transaction; :meth:`DatabaseStorage.admits` calls the same
+function in an unfenced read session, writing nothing and taking no lock.
 
-Two verbs carry a pure prelude that reads nothing and runs before any
-session opens: ``write`` (bodiless entries and append shape checks) and
-``destroy`` (trash-view address check). The two membership verbs are
-purely checked against ``authority`` and their ids, so ``admits`` answers
-them without opening a session.
+Pure preludes that read nothing run before any session opens: ``write``
+(bodiless entries and append shape checks), ``restore`` (destination path
+shape), ``move``/``copy`` (``if_dest_vids`` requires ``replace=True``),
+``destroy`` (trash-view address check), and ``accept_body`` (system-only
+and dialect support). The two membership verbs are purely checked against
+``authority`` and their ids, so ``admits`` answers them without opening a
+session.
 """
 
 from __future__ import annotations
@@ -19,15 +20,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, assert_never
 
+from vfs.authority import Authority
 from vfs.models.entry import APPEND_STATES_NO_BIT
-from vfs.ops import ADDITIVE_WRITE, VERB_RUNGS, Needs, Rung
-from vfs.paths import DESTROY_ADDRESS, TRASH_ROOT, Path, address_of, is_trash_path
+from vfs.ops import ACCEPT_BODY_SYSTEM_ONLY, ADDITIVE_WRITE, VERB_RUNGS, Needs
+from vfs.paths import DESTROY_ADDRESS, ROOT, TRASH_ROOT, Path, address_of, check_target_path, is_trash_path
 from vfs.results import ErrorKind, Outcome, ResultError, classified
-from vfs.storage.backends.database.authorized import admit_destinations
+from vfs.storage.backends.database.authorized import gate_transfer
 from vfs.storage.backends.database.rights import WriteGate, denied, grant_judgement, membership_refusal
 from vfs.storage.backends.database.trash import DestroyPlan, RestorePlan, destroy_plan, restore_plan
 from vfs.storage.backends.database.writes import bodiless_refusals
 from vfs.storage.calls import (
+    AcceptBodyCall,
     AddMemberCall,
     ChangingCall,
     ChmodCall,
@@ -54,7 +57,6 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from vfs.authority import Authority
     from vfs.models import Edge, Entry
     from vfs.storage import ResolvedPair
     from vfs.storage.backends.database.engine import EngineHost
@@ -117,10 +119,45 @@ def write_prelude(
     return (), write_needs(entries, if_vids=if_vids, if_absent=if_absent, append=append)
 
 
+def restore_prelude(
+    *, path: Path | None = None, paths: Sequence[Path] | None = None, to: Path | None = None
+) -> tuple[ResultError, ...]:
+    """Pure pre-transaction checks for ``restore`` when *to* names a destination path."""
+    if to is None:
+        return ()
+    if paths is not None or path is None:
+        return (classified(ErrorKind.invalid, detail="restore to applies to a single path, not paths"),)
+    ok, reason = check_target_path(to, verb="write")
+    if not ok:
+        return (classified(ErrorKind.invalid, to, detail=reason),)
+    if to == ROOT:
+        return (classified(ErrorKind.invalid, to, detail="restore destination cannot be the root directory"),)
+    return ()
+
+
+def transfer_prelude(
+    op: Literal["move", "copy"], *, replace: bool = False, if_dest_vids: Mapping[Path, VidOrAbsent] | None = None
+) -> tuple[ResultError, ...]:
+    """Pure pre-transaction check for ``move``/``copy`` destination preconditions."""
+    if not replace and if_dest_vids is not None:
+        detail = f"{op} takes if_dest_vids only with replace=True: without it the call lands only on a free path"
+        return (classified(ErrorKind.invalid, detail=detail),)
+    return ()
+
+
 def destroy_prelude(*, path: Path) -> tuple[ResultError, ...]:
     """Pure pre-transaction check for ``destroy``: *path* must lie in the trash view."""
     if not is_trash_path(str(path)):
         return (classified(ErrorKind.invalid, path, detail=DESTROY_ADDRESS),)
+    return ()
+
+
+def accept_body_prelude(authority: Authority | None, host: EngineHost) -> tuple[ResultError, ...]:
+    """Pure pre-transaction check for ``accept_body``: explicit system authority and supported dialect."""
+    if authority is None or not authority.is_system:
+        return (classified(ErrorKind.permission_denied, detail=ACCEPT_BODY_SYSTEM_ONLY),)
+    if host.profile.body_slice is None:
+        return (classified(ErrorKind.unsupported, detail=f"accept_body is not supported on {host.profile.name}"),)
     return ()
 
 
@@ -280,11 +317,13 @@ async def judge_move(
     who: Authority,
     *,
     operations: list[ResolvedPair],
+    replace: bool = False,
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
+    if_dest_vids: Mapping[Path, VidOrAbsent] | None = None,
 ) -> Judged[None]:
     """Judge ``move`` pairs before the transfer ladder runs."""
-    del if_vids
-    return await _judge_transfer(session, host, gate_for, who, "move", operations)
+    del if_vids, if_dest_vids
+    return await _judge_transfer(session, host, gate_for, who, "move", operations, replace=replace)
 
 
 async def judge_copy(
@@ -294,9 +333,13 @@ async def judge_copy(
     who: Authority,
     *,
     operations: list[ResolvedPair],
+    replace: bool = False,
+    if_vids: Mapping[Path, VidOrAbsent] | None = None,
+    if_dest_vids: Mapping[Path, VidOrAbsent] | None = None,
 ) -> Judged[None]:
     """Judge ``copy`` pairs before the transfer ladder runs."""
-    return await _judge_transfer(session, host, gate_for, who, "copy", operations)
+    del if_vids, if_dest_vids
+    return await _judge_transfer(session, host, gate_for, who, "copy", operations, replace=replace)
 
 
 async def judge_restore(
@@ -307,21 +350,26 @@ async def judge_restore(
     *,
     path: Path | None = None,
     paths: Sequence[Path] | None = None,
+    to: Path | None = None,
+    parents: bool = False,
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
 ) -> Judged[RestorePlan]:
     """Judge ``restore``: anonymous gate followed by :func:`restore_plan` under the caller's view."""
     targets = targets_of(path, paths)
 
     async def check(gate: WriteGate) -> Judged[RestorePlan]:
-        if refusals := await gate.anonymous(session, targets):
+        checked = [Path._brand(address_of(str(target)).stored) for target in targets]
+        if to is not None:
+            checked.append(to)
+        if refusals := await gate.anonymous(session, checked):
             return Judged(gate, tuple(refusals))
 
         async def permit(
-            s: AsyncSession, target: Path, row: Mapping[Any, Any] | None, verdict: ResultError | None
+            s: AsyncSession, target: Path, dest: Path, row: Mapping[Any, Any] | None, verdict: ResultError | None
         ) -> ResultError | None:
             if gate.whole:
                 return None
-            if (trashed := address_of(str(target)).trashed) and (row is None or not gate.view.shows(row)):
+            if address_of(str(target)).trashed and (row is None or not gate.view.shows(row)):
                 return classified(ErrorKind.not_found, target)
             if row is None or not gate.view.shows(row):
                 door = row is not None and row["kind"] == "directory"
@@ -334,17 +382,29 @@ async def judge_restore(
             if refusal is None and row["kind"] == "directory":
                 beneath = await gate.subtrees(s, [Path._brand(row["path"])], gate.needs.primary)
                 refusal = denied(target) if beneath else None
-            if refusal is None and verdict is not None and verdict.path != target and not trashed:
-                # The ladder named an ancestor: word it over what the caller may see.
-                return await gate.missing(s, target)
+            if refusal is None and dest != Path._brand(row["path"]):
+                dest_refusals = await gate.targets(s, [dest], "create", parents=parents)
+                if dest_refusals:
+                    return dest_refusals[0]
+            if (
+                refusal is None
+                and verdict is not None
+                and verdict.path is not None
+                and str(dest).startswith(str(verdict.path) + "/")
+            ):
+                # The ladder named an ancestor of dest: word it over what the caller may see, even on trash paths.
+                return await gate.missing(s, dest)
             return refusal
 
         plan = await restore_plan(
             session,
             host.tables,
             host.profile,
+            host.parameter_budget,
             host.membership_budget,
             targets=targets,
+            to=to,
+            parents=parents,
             authority=who,
             permit=permit,
             reach=lambda row: gate.whole or gate.view.holds(row, gate.needs.primary),
@@ -473,11 +533,14 @@ async def admit_op(
     call: ChangingCall,
     host: EngineHost,
     gate_for: GateFor,
-    who: Authority,
+    authority: Authority | None,
     trash_days: int,
     execute_read: Callable[[str, Callable[[AsyncSession], Awaitable[Outcome]], type[Outcome]], Awaitable[Outcome]],
 ) -> Outcome:
     """Answer :meth:`DatabaseStorage.admits` for typed *call* without writing or taking locks."""
+    if isinstance(call, AcceptBodyCall):
+        return Outcome(ops=(call.op,), errors=list(accept_body_prelude(authority, host)))
+    who = Authority.system() if authority is None else authority
     if isinstance(call, AddMemberCall):
         return Outcome(ops=(call.op,), errors=list(_judge_add_member(who, group=call.group, member=call.member)))
     if isinstance(call, RemoveMemberCall):
@@ -492,6 +555,12 @@ async def admit_op(
         )
         if refusals:
             return Outcome(ops=(call.op,), errors=list(refusals))
+    if isinstance(call, RestoreCall) and (refusals := restore_prelude(path=call.path, paths=call.paths, to=call.to)):
+        return Outcome(ops=(call.op,), errors=list(refusals))
+    if isinstance(call, (MoveCall, CopyCall)) and (
+        refusals := transfer_prelude(call.op, replace=call.replace, if_dest_vids=call.if_dest_vids)
+    ):
+        return Outcome(ops=(call.op,), errors=list(refusals))
     if isinstance(call, DestroyCall) and (refusals := destroy_prelude(path=call.path)):
         return Outcome(ops=(call.op,), errors=list(refusals))
 
@@ -540,18 +609,14 @@ async def _judge_transfer(
     who: Authority,
     op: Literal["move", "copy"],
     operations: list[ResolvedPair],
+    *,
+    replace: bool = False,
 ) -> Judged[None]:
     """Judge ``move`` or ``copy`` sources, destinations, source subtrees, and destination postures."""
     needs = VERB_RUNGS[op]
-    passing: Rung = needs.primary if op == "move" else needs.passing or needs.primary
 
     async def check(gate: WriteGate) -> Judged[None]:
-        sources = [pair.src for pair in operations]
-        refusals = await gate.targets(session, sources, "modify" if op == "move" else "read")
-        refusals += await gate.targets(session, [pair.dest for pair in operations if pair.dest != pair.src], "create")
-        refusals = refusals or await gate.subtrees(session, sources, passing)
-        refusals = refusals or await admit_destinations(session, host, gate, op, operations)
-        return Judged(gate, tuple(refusals))
+        return Judged(gate, tuple(await gate_transfer(session, host, gate, op, operations, replace=replace)))
 
     return await _with_gate(session, gate_for, who, needs, check)
 
@@ -605,12 +670,38 @@ async def _judge_in_session(
                 if_vids=call.if_vids,
             )
         case MoveCall():
-            return await judge_move(session, host, gate_for, who, operations=call.operations, if_vids=call.if_vids)
+            return await judge_move(
+                session,
+                host,
+                gate_for,
+                who,
+                operations=call.operations,
+                replace=call.replace,
+                if_vids=call.if_vids,
+                if_dest_vids=call.if_dest_vids,
+            )
         case CopyCall():
-            return await judge_copy(session, host, gate_for, who, operations=call.operations)
+            return await judge_copy(
+                session,
+                host,
+                gate_for,
+                who,
+                operations=call.operations,
+                replace=call.replace,
+                if_vids=call.if_vids,
+                if_dest_vids=call.if_dest_vids,
+            )
         case RestoreCall():
             return await judge_restore(
-                session, host, gate_for, who, path=call.path, paths=call.paths, if_vids=call.if_vids
+                session,
+                host,
+                gate_for,
+                who,
+                path=call.path,
+                paths=call.paths,
+                to=call.to,
+                parents=call.parents,
+                if_vids=call.if_vids,
             )
         case DestroyCall():
             return await judge_destroy(session, host, gate_for, who, trash_days, path=call.path)
@@ -622,7 +713,7 @@ async def _judge_in_session(
             return await judge_revoke(session, host, gate_for, who, path=call.path, principal=call.principal)
         case SetPostureCall():
             return await judge_set_posture(session, host, gate_for, who, path=call.path, posture=call.posture)
-        case AddMemberCall() | RemoveMemberCall():  # pragma: no cover - answered above without opening a session
-            raise AssertionError("membership calls are judged before opening a session")
+        case AddMemberCall() | RemoveMemberCall() | AcceptBodyCall():  # pragma: no cover - answered above
+            raise AssertionError("pre-session calls are judged before opening a session")
         case _:  # pragma: no cover - exhaustive over ChangingCall
             assert_never(call)

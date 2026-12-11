@@ -363,6 +363,8 @@ pub enum HostError {
     Io,
     /// A live mount point the verb may not change: `EBUSY`.
     Busy,
+    /// A move or link across mount boundaries: `EXDEV`.
+    CrossDevice,
 }
 
 impl Request {
@@ -407,6 +409,7 @@ impl HostError {
         HostError::Unsupported,
         HostError::Io,
         HostError::Busy,
+        HostError::CrossDevice,
     ];
 
     /// Canonical wire name of this error.
@@ -422,6 +425,7 @@ impl HostError {
             HostError::Unsupported => "unsupported",
             HostError::Io => "io",
             HostError::Busy => "busy",
+            HostError::CrossDevice => "cross_device",
         }
     }
 
@@ -438,6 +442,7 @@ impl HostError {
             "unsupported" => HostError::Unsupported,
             "io" => HostError::Io,
             "busy" => HostError::Busy,
+            "cross_device" => HostError::CrossDevice,
             _ => return None,
         })
     }
@@ -455,6 +460,7 @@ impl HostError {
             HostError::Unsupported => "Operation not supported",
             HostError::Io => "Input/output error",
             HostError::Busy => "Device or resource busy",
+            HostError::CrossDevice => "Invalid cross-device link",
         }
     }
 }

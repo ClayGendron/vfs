@@ -46,6 +46,7 @@ _ENTRY_FACTS = frozenset(
         "deleted_at",
         "range_start",
         "range_length",
+        "range_verified",
         "populated",
     }
 )

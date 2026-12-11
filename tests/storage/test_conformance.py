@@ -42,6 +42,7 @@ from tests.support.cursor_contract import CursorContract
 from tests.support.database_helpers import purge
 from tests.support.derived_contract import DerivedContract
 from tests.support.grants_contract import GrantsContract
+from tests.support.history_contract import HistoryContract
 from tests.support.integrity_contract import IntegrityContract
 from tests.support.lexical_fidelity import assert_lexical_fidelity, assert_two_round_fidelity
 from tests.support.mode_contract import ModeContract
@@ -86,6 +87,7 @@ class TestMemoryConformance(
     DerivedContract,
     ModeContract,
     ReplayContract,
+    HistoryContract,
 ):
     """The contract on the in-memory backend, in the slow tier.
 
@@ -132,6 +134,7 @@ class TestSqliteConformance(
     DerivedContract,
     ModeContract,
     ReplayContract,
+    HistoryContract,
 ):
     plan_backend = PlanBackend("sqlite")
 
@@ -221,6 +224,7 @@ POSTGRES_CONTRACTS = (
     DerivedContract,
     ModeContract,
     ReplayContract,
+    HistoryContract,
 )
 
 

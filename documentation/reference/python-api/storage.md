@@ -2,7 +2,7 @@
 
 A storage backend is what a mount attaches. VFS supports two engines. `SQLiteStorage` keeps its data in SQLite, the engine for a demo or a local application. `PostgresStorage` keeps it in Postgres, the engine for a shared deployment. `InMemoryStorage` is an `SQLiteStorage` over a private in-memory database.
 
-`DatabaseStorage` is the one class all three are built on, and the type a signature names. It serves any SQLAlchemy URL. A dialect other than SQLite and Postgres is served the generic floor, is withheld `search`, and logs one warning on the `vfs.storage.backends.database.engine` logger. The floor is fit for testing only.
+`DatabaseStorage` is the one class all three are built on, and the type a signature names. It serves any SQLAlchemy URL. A dialect other than SQLite and Postgres is served the generic floor, is withheld `search` and `accept_body`, and logs one warning on the `vfs.storage.backends.database.engine` logger. The floor is fit for testing only.
 
 ```python
 from vfs import SQLiteStorage, PostgresStorage
@@ -19,9 +19,9 @@ from vfs import InMemoryStorage, DatabaseStorage
 
 ## Writing a Storage Backend
 
-`StorageBackend` is what every storage backend has. A file system calls a backend with paths it has already checked, so a backend's methods take a `ResolvedPair` for a move or a copy and a `ScopeChannel` for the scope of a search.
+`StorageBackend` is what every storage backend has. Optional capability protocols in `vfs.storage` (including `SupportsHistory` and `SupportsAcceptBody`) let backends opt into history listing and system-only body acceptance independently of `SupportsMutation`. A file system calls a backend with paths it has already checked, so a backend's methods take a `ResolvedPair` for a move or a copy and a `ScopeChannel` for the scope of a search.
 
-A backend that declares the `vid` trait puts a vid on every row it returns with a version. It promises four things. Every such row carries a vid. Two of its rows carry the same vid when, and only when, they are the same entry at the same version. No vid of another storage equals one of its own. And a change that passes it `if_vids` lands only on rows that still have those vids, or, under `ABSENT`, only where nothing is. A mount whose storage does not declare the trait refuses a change that requires a vid, before the storage is called. `VidMint` makes vids that keep these promises, from an identity that is the backend's own. A backend that does not declare the trait returns a version alone.
+A backend that declares the `vid` trait puts a vid on every row it returns with a version. It promises four things. Every such row carries a vid. Two of its rows carry the same vid when, and only when, they are the same entry at the same version. No vid of another storage equals one of its own. And a change that passes it `if_vids` (or `if_dest_vids` on `move` and `copy`) lands only on rows that still have those vids, or, under `ABSENT`, only where nothing is. A mount whose storage does not declare the trait refuses a change that requires a vid, before the storage is called. `VidMint` makes vids that keep these promises, from an identity that is the backend's own. A backend that does not declare the trait returns a version alone.
 
 A backend that declares the `replay` trait as `keyed` keeps the answers to keyed calls. It takes a keyword-only `request_key` on each of the eleven methods a caller may key: `write`, `edit`, `mkdir`, `delete`, `restore`, `copy`, `move`, `mkedge`, `rmedge`, `grant` and `revoke`. A call that committed, sent again with the same key, by the same caller, with the same arguments, within the time the backend keeps answers, gets its first answer back and changes nothing. A call that was refused keeps no answer, so sent again it runs again and is judged afresh. The backend declares the trait from the moment it is made, because the file system reads it before the backend is first called. A mount whose storage does not declare the trait refuses a keyed call with `unsupported` at the mount's path, before any storage is called. The SQLite, Postgres and in-memory storages declare the trait unless made with `replay_hours=0`, and keep each answer 24 hours by default. A replayed answer carries one `vfs.replayed` record. A second send of a key while the first still runs answers a retryable `conflict` on both engines, after at most one second on Postgres and after up to about twenty seconds on SQLite.
 
@@ -44,7 +44,7 @@ from vfs import RecordPlace, VidMint
 
 ## Typed Storage Calls
 
-A backend that implements pre-mutation rights checks (`admits`) or keyed replay lookups (`lookup_replay`) receives one typed call record rather than untyped keyword arguments. `KeyedStorageCall` is the union of the eleven keyed verbs; `ChangingCall` adds the five unkeyed changing verbs.
+A backend that implements pre-mutation rights checks (`admits`) or keyed replay lookups (`lookup_replay`) receives one typed call record rather than untyped keyword arguments. `KeyedStorageCall` is the union of the eleven keyed verbs; `ChangingCall` adds the six unkeyed changing verbs.
 
 ```python
 from vfs import ChangingCall, KeyedStorageCall, WriteCall
@@ -67,6 +67,8 @@ from vfs import ChangingCall, KeyedStorageCall, WriteCall
 ::: vfs.RestoreCall
 
 ::: vfs.DestroyCall
+
+::: vfs.AcceptBodyCall
 
 ::: vfs.MoveCall
 

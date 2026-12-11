@@ -46,7 +46,7 @@ from vfs.results.execution import run_of
 from vfs.results.projection import ROW_FIELDS, ROW_TYPES
 from vfs.storage.replace import EditOperation
 from vfs.storage.request_keys import MAX_REQUEST_KEY_LENGTH, request_key_violation
-from vfs.vid import ABSENT, VID_LENGTH, is_vid
+from vfs.vid import ABSENT, VID_LENGTH, is_vid, version_key_violation
 
 ANNOTATED_REVISIONS: Final[frozenset[str]] = frozenset({"2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"})
 """MCP protocol revisions whose ``Tool`` definition carries ``annotations`` (``2024-11-05`` has none)."""
@@ -60,6 +60,7 @@ MEDIA_METADATA_COLUMNS: Final[frozenset[str]] = frozenset(
 """Metadata columns fetched alongside ``data`` so media blocks and resource links stay complete."""
 
 _VID_PATTERN: Final[str] = rf"^(?:[0-9a-f]{{{VID_LENGTH}}}|{ABSENT})$"
+_VERSION_KEY_PATTERN: Final[str] = rf"^[1-9][0-9]*\.[0-9a-f]{{{VID_LENGTH}}}$"
 _REQUEST_KEY_PATTERN: Final[str] = r"^[!-~]+$"
 _MAX_DETAIL_CHARS: Final[int] = 256
 
@@ -71,7 +72,8 @@ _EDGE_WIRE_KEYS: Final[frozenset[str]] = frozenset({"source", "target", "edge_ty
 TOOL_DESCRIPTIONS: Final[dict[Op, str]] = {
     "chmod": "Set or clear the executable bit on one file (`path`) or a batch of files (`paths`).",
     "copy": (
-        "Copy a file (`src` to `dest`) or a batch of source/destination `copies` without overwriting existing targets."
+        "Copy a file (`src` to `dest`) or a batch of source/destination `copies`, optionally replacing an occupied "
+        "file (`replace=True`) with `if_vid`/`if_dest_vid` preconditions."
     ),
     "delete": (
         "Soft-delete a path (`path`) or batch of `paths` into trash, optionally guarded by `if_vid` or `if_vids` "
@@ -95,16 +97,16 @@ TOOL_DESCRIPTIONS: Final[dict[Op, str]] = {
         "`request_key`."
     ),
     "move": (
-        "Move or rename a path (`src` to `dest`) or a batch of `moves`, optionally guarded by `if_vid` or `if_vids` "
-        "and keyed with `request_key`."
+        "Move or rename a path (`src` to `dest`) or a batch of `moves`, optionally replacing an occupied file "
+        "(`replace=True`), guarded by `if_vid`/`if_dest_vid`, and keyed with `request_key`."
     ),
     "read": (
-        "Read one file (`path`) or a batch of `paths`, optionally selecting a byte `range` (`[offset, length]`) "
-        "or projected `columns`."
+        "Read one file (`path`) or a batch of `paths`, optionally selecting a byte `range` (`[offset, length]`), "
+        "a prior `version`, hash verification (`verify`), or projected `columns`."
     ),
     "restore": (
-        "Restore a soft-deleted path (`path`) or batch of `paths` from trash, optionally guarded by `if_vid` or "
-        "`if_vids` and keyed with `request_key`."
+        "Restore a soft-deleted path (`path`) or batch of `paths` from trash (optionally to a new path `to` with "
+        "`parents`), guarded by `if_vid` or `if_vids` and keyed with `request_key`."
     ),
     "revoke": "Revoke a permission grant for `principal` on `path`, optionally keyed with `request_key`.",
     "rmedge": (
@@ -117,6 +119,10 @@ TOOL_DESCRIPTIONS: Final[dict[Op, str]] = {
         "Walk the relationship graph starting from `path` with direction, depth, edge-type, and limit controls."
     ),
     "tree": "List a directory subtree under `path` up to `max_depth` with optional `limit`, `after`, and `columns`.",
+    "versions": (
+        "List body-start versions newest first for one file (`path`) or a batch of `paths`, with optional `after` "
+        "version key and per-file `limit`."
+    ),
     "write": (
         "Create, overwrite, or `append` to a file (`path` with `content` or base64 `data`), or write a batch of "
         "`entries`, optionally guarded by `if_vid`/`if_vids` and keyed with `request_key`."
@@ -478,6 +484,10 @@ def _schema_request_key(_spec: ParamSpec) -> dict[str, Any]:
     }
 
 
+def _schema_version_key(_spec: ParamSpec) -> dict[str, Any]:
+    return {"type": "string", "pattern": _VERSION_KEY_PATTERN}
+
+
 def _schema_entries(_spec: ParamSpec) -> dict[str, Any]:
     return {
         "type": "array",
@@ -583,6 +593,7 @@ _KIND_SCHEMAS: Final[dict[ParamKind, Callable[[ParamSpec], dict[str, Any]]]] = {
     "authority": _schema_withheld,
     "range": _schema_range,
     "request_key": _schema_request_key,
+    "version_key": _schema_version_key,
 }
 _require_all_param_kinds("vfs.mcp.schemas._KIND_SCHEMAS", _KIND_SCHEMAS)
 
@@ -705,6 +716,13 @@ def _parse_str_map(label: str, _spec: ParamSpec, value: Any) -> tuple[Any, str |
 
 def _parse_request_key(label: str, _spec: ParamSpec, value: Any) -> tuple[Any, str | None]:
     violation = request_key_violation(value)
+    if violation is not None:
+        return None, f"{label}: {violation}"
+    return value, None
+
+
+def _parse_version_key(label: str, _spec: ParamSpec, value: Any) -> tuple[Any, str | None]:
+    violation = version_key_violation(value)
     if violation is not None:
         return None, f"{label}: {violation}"
     return value, None
@@ -876,5 +894,6 @@ _KIND_PARSERS: Final[dict[ParamKind, Callable[[str, ParamSpec, Any], tuple[Any, 
     "authority": _parse_withheld,
     "range": _parse_range,
     "request_key": _parse_request_key,
+    "version_key": _parse_version_key,
 }
 _require_all_param_kinds("vfs.mcp.schemas._KIND_PARSERS", _KIND_PARSERS)

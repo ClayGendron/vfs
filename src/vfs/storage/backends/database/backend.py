@@ -21,16 +21,16 @@ is unknown is never run again: it answers ``vfs.unavailable.in_doubt``, and the 
 
 from __future__ import annotations
 
-import asyncio
 from collections import OrderedDict
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, assert_never, cast
 
+from sqlalchemy import update
 from sqlalchemy.exc import SQLAlchemyError
 
 from vfs.authority import Authority
 from vfs.deadline import WALL_TIME_BUDGET
 from vfs.models import Change, EdgeChange, EntryRow, GrepHit
-from vfs.models.rows import PGVECTOR_INDEX_MAX_DIMENSION
 from vfs.offload import offload_pool
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, VERB_RUNGS
 from vfs.paths import TRASH_ROOT, Path, address_of
@@ -46,33 +46,40 @@ from vfs.results import (
     Outcome,
     Ranking,
     ResultError,
+    RetentionReport,
     Rows,
-    Severity,
+    Versions,
     classified,
     refused,
 )
 from vfs.results.grants import RelabelReport
+from vfs.storage.backends.database.acceptance import accept_body_row
 from vfs.storage.backends.database.addressing import addressed_by
 from vfs.storage.backends.database.authorized import fenced, opening, remember
 from vfs.storage.backends.database.caller_rights import names_caller_fields, stamped, view_for
 from vfs.storage.backends.database.commits import CommitInDoubt, commit
 from vfs.storage.backends.database.descent import ROOT
 from vfs.storage.backends.database.dialects import (
-    PGVECTOR_ANN_VERSION,
-    PGVECTOR_ITERATIVE_SCAN,
     StaleSnapshot,
     op_execution_options,
     topology_execution_options,
     write_execution_options,
 )
-from vfs.storage.backends.database.drivers import record_place_of
+from vfs.storage.backends.database.drivers import declared_traits, record_place_of
 from vfs.storage.backends.database.edges import mkedge_rows, rmedge_rows
-from vfs.storage.backends.database.embed import EMBED_CONCURRENCY, EMBED_TIMEOUT_SECONDS, unit_vector
+from vfs.storage.backends.database.embed import (
+    EMBED_CONCURRENCY,
+    EMBED_TIMEOUT_SECONDS,
+    embed_query_cached,
+    vector_leg_for,
+)
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.failures import plain
 from vfs.storage.backends.database.grep import grep_rows
+from vfs.storage.backends.database.history import version_rows
 from vfs.storage.backends.database.integrity import BodyCheck
 from vfs.storage.backends.database.judgements import (
+    accept_body_prelude,
     admit_op,
     destroy_prelude,
     judge_chmod,
@@ -86,16 +93,25 @@ from vfs.storage.backends.database.judgements import (
     judge_restore,
     judge_rmedge,
     judge_write,
+    restore_prelude,
+    transfer_prelude,
     write_prelude,
 )
 from vfs.storage.backends.database.keyset import page_refused
 from vfs.storage.backends.database.labels import Relabel, Relabeller
 from vfs.storage.backends.database.listings import ls_rows, tree_rows
-from vfs.storage.backends.database.maintenance import MaintenanceContext, rebuild, refresh
+from vfs.storage.backends.database.maintenance import (
+    MaintenanceContext,
+    heartbeat_index_lease,
+    lease_lost_result,
+    rebuild,
+    refresh,
+)
 from vfs.storage.backends.database.modes import chmod_rows
 from vfs.storage.backends.database.point_reads import read_rows, stat_rows
 from vfs.storage.backends.database.reads import admit_scope, effective_columns, glob_rows
 from vfs.storage.backends.database.replays import KeyedCall, ReplayStore, checked_replay_hours
+from vfs.storage.backends.database.retention import checked_trash_days, meta_row_missing, run_retention
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.rights import (
     RightsCache,
@@ -116,6 +132,7 @@ from vfs.storage.backends.database.search import VectorLeg, search_rows
 from vfs.storage.backends.database.topology import transfer_rows
 from vfs.storage.backends.database.trash import DestroyPlan, RestorePlan, delete_rows, destroy_rows, restore_rows
 from vfs.storage.backends.database.traverse import GraphRequest, Site, traverse_rows
+from vfs.storage.backends.database.version_reads import VersionReadTarget, read_version_rows
 from vfs.storage.backends.database.writes import append_rows, edit_rows, measured_entries, mkdir_rows, write_rows
 from vfs.storage.calls import (
     ChangingCall,
@@ -136,9 +153,10 @@ from vfs.storage.protocol import HOLDS, storage_ops, targets_of
 from vfs.storage.ranking import Ranker
 
 if TYPE_CHECKING:
+    import asyncio
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 
-    from sqlalchemy.engine import URL
+    from sqlalchemy.engine import URL, CursorResult
     from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
     from vfs.embedding import EmbeddingProvider
@@ -174,6 +192,11 @@ class DatabaseStorage:
     ``private``. It is planted once, at first touch: a mount that already exists keeps its stored posture,
     and only the ``set_posture`` verb changes it.
 
+    *trash_days* is the trash retention window in days (90 by default) seeded at first touch. An existing mount
+    keeps its stored value across every process; a constructor passing a different value logs one ``WARNING`` on
+    the ``vfs.storage.backends.database.engine`` logger and obeys the stored period. Call :meth:`set_trash_days`
+    to change the stored retention window afterward.
+
     *engine_arguments* go to SQLAlchemy's ``create_async_engine`` beside the URL: the pool's class and size,
     ``pool_pre_ping``, ``connect_args``. A ``ValueError`` refuses, before any connection, autocommit, ``creator``, a
     changed value VFS requires, another storage's ``pool``, and on SQLite ``async_creator`` and in memory another pool.
@@ -194,10 +217,10 @@ class DatabaseStorage:
     answer is the same on both engines and the wait is not, at most one second, once, on Postgres, and the one
     writer lock's wait on SQLite, up to about twenty seconds. ``replay_hours=0`` keeps nothing and declares no
     ``replay`` trait. A commit answered in doubt is settled by sending the call again with its key. The retention
-    pass, a ``destroy`` of the trash's head, gives back the space of expired answers. An answer is kept only when
-    every value in its extras and its errors' ``data`` is a ``dict`` with ``str`` keys, a ``list``, a ``str``, an
-    ``int``, a ``float``, a ``bool``, ``None`` or a ``datetime``; a ``str`` or ``int`` subclass is kept as its plain
-    value, so a subclass that adds an extra knows what is kept.
+    pass, run by a ``destroy`` of the trash's head or automatically during ``rebuild``, gives back the space of
+    expired answers. An answer is kept only when every value in its extras and its errors' ``data`` is a ``dict`` with
+    ``str`` keys, a ``list``, a ``str``, an ``int``, a ``float``, a ``bool``, ``None`` or a ``datetime``; a ``str`` or
+    ``int`` subclass is kept as its plain value, so a subclass that adds an extra knows what is kept.
     """
 
     def __init__(
@@ -222,8 +245,7 @@ class DatabaseStorage:
         render_limits: RenderLimits | None = None,
         posture: Posture = "read_write",
     ) -> None:
-        if trash_days < 0:
-            raise ValueError(f"trash_days must be non-negative, got {trash_days}")
+        days = checked_trash_days(trash_days)
         hours = checked_replay_hours(replay_hours)
         walls = {"grep": grep_wall_seconds, "search": search_wall_seconds, "glob": glob_wall_seconds}
         for verb, seconds in walls.items():
@@ -240,11 +262,11 @@ class DatabaseStorage:
             embedder=embedder,
             native_embedding=native_embedding,
             posture=posture,
+            trash_days=days,
         )
         # Resolved authorities, one per subject set, revalidated by their stamps and the relabels in flight.
         self._rights = RightsCache()
         self._replays = ReplayStore(self._host, hours)
-        self._trash_days = trash_days
         self._embed_concurrency = embed_concurrency
         self._embed_timeout = embed_timeout_seconds
         self._ranker = ranker if ranker is not None else Ranker()
@@ -318,31 +340,19 @@ class DatabaseStorage:
         """The method surface, minus what this mount cannot vouch for.
 
         An unknown dialect serves the core verbs on the generic floor
-        and withholds ``search``: ranked search needs a cosine distance
-        in the engine, which only a tuned profile declares.
+        and withholds ``search`` (which needs a cosine distance in the
+        engine) and ``accept_body`` (which needs a declared byte-slice
+        capability to read raw stored bytes without transcoding).
         """
         withheld: set[Op] = set()
         if self._host.profile.vector_distance == "none":
             withheld.add("search")
+        if self._host.profile.body_slice is None:
+            withheld.add("accept_body")
         return storage_ops(self) - withheld
 
     def traits(self) -> Mapping[str, str]:
-        declared = {
-            "version_encoding": "per_entry64",
-            "arbitration": self._host.profile.arbitration,
-            "grep_tier": "indexed",
-            "grep_staleness": "overlay",
-            "search_signals": "hybrid" if self._host.embedder is not None else "lexical",
-            "search_staleness": "overlay",
-            "listing_cursor": "keyset",
-            "vid": "entry_version",
-            "read_check": "content_hash",
-            "read_range": "engine" if self._host.profile.body_slice is not None else None,
-            "durability": self._host.durability,  # read at first touch: absent before it, in memory and on the floor
-            "atomic_unit": "call" if self._host.tuned else None,  # only a tuned engine's rollback is proven
-            "replay": "keyed" if self._replays.keeps else None,
-        }
-        return {key: value for key, value in declared.items() if value is not None}
+        return declared_traits(self._host, keeps_replays=self._replays.keeps)
 
     # -------------------------------------------------------------------
     # Read family
@@ -355,13 +365,20 @@ class DatabaseStorage:
         paths: Sequence[Path] | None = None,
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
+        verify: bool = True,
         range: ByteRange | None = None,
+        version: int | None = None,
     ) -> Rows[EntryRow]:
-        targets, host, check = targets_of(path, paths), self._host, BodyCheck(offload_pool())
+        if version is not None:
+            if paths is not None or range is not None or path is None:
+                return refused("read", classified(ErrorKind.invalid, detail="read version takes one path and no range"))
+            target = VersionReadTarget(path, version, columns, verify=verify)
+            return await self._read_versions(targets=[target], authority=authority)
+        targets, host, check = targets_of(path, paths), self._host, BodyCheck(offload_pool(), salvage=not verify)
         return await self._viewed(
             "read",
             authority,
-            [str(target) for target in targets],
+            [str(t) for t in targets],
             lambda session, view: read_rows(
                 session,
                 host.tables,
@@ -377,6 +394,31 @@ class DatabaseStorage:
             Rows[EntryRow],
         )
 
+    async def _read_versions(
+        self,
+        *,
+        targets: Sequence[VersionReadTarget],
+        authority: Authority | None = None,
+    ) -> Rows[EntryRow]:
+        host, check = self._host, BodyCheck(offload_pool())
+        return await self._viewed(
+            "read",
+            authority,
+            [str(t.path) for t in targets],
+            lambda session, view: read_version_rows(
+                session,
+                host.tables,
+                host.profile,
+                host.parameter_budget,
+                host.membership_budget,
+                targets,
+                view,
+                mint=host.mint,
+                check=check,
+            ),
+            Rows[EntryRow],
+        )
+
     async def stat(
         self,
         *,
@@ -385,17 +427,46 @@ class DatabaseStorage:
         columns: frozenset[str] | None = None,
         authority: Authority | None = None,
     ) -> Rows[EntryRow]:
-        targets = targets_of(path, paths)
-        host = self._host
+        targets, host = targets_of(path, paths), self._host
         return await self._viewed(
             "stat",
             authority,
-            [str(target) for target in targets],
+            [str(t) for t in targets],
             lambda session, view: stat_rows(
                 session, host.tables, host.profile, host.membership_budget, targets, columns, view, mint=host.mint
             ),
             Rows[EntryRow],
             stamps=names_caller_fields(columns),
+        )
+
+    async def versions(
+        self,
+        *,
+        path: Path | None = None,
+        paths: Sequence[Path] | None = None,
+        after: str | None = None,
+        limit: int | None = None,
+        authority: Authority | None = None,
+    ) -> Versions:
+        targets, host, is_batch = targets_of(path, paths), self._host, paths is not None
+        return await self._viewed(
+            "versions",
+            authority,
+            [str(t) for t in targets],
+            lambda session, view: version_rows(
+                session,
+                host.tables,
+                host.profile,
+                host.parameter_budget,
+                host.membership_budget,
+                targets,
+                is_batch=is_batch,
+                after=after,
+                limit=limit,
+                view=view,
+                mint=host.mint,
+            ),
+            Versions,
         )
 
     async def ls(
@@ -415,7 +486,7 @@ class DatabaseStorage:
         return await self._viewed(
             "ls",
             authority,
-            [str(target) for target in targets],
+            [str(t) for t in targets],
             lambda session, view: ls_rows(
                 session,
                 host.tables,
@@ -700,81 +771,12 @@ class DatabaseStorage:
         )
 
     async def _vector_leg_for(self, query: str, *, scoped: bool) -> tuple[VectorLeg | None, list[ResultError]]:
-        """Embed *query* in the mount's space and name the tier that will serve it.
-
-        No provider, a stale stored space, or a provider that fails to
-        embed the query each answer ``None`` with a record — the lexical
-        leg alone serves, and the envelope says why. The tier is inferred
-        from configuration: ``native_ann`` where the profile declares an
-        index the planner may use, one is provisioned, the scope does not
-        defeat it and pgvector is 0.8 or later, whose iterative scan fills
-        the window past ``ef_search``; ``native_exact`` otherwise.
-        """
-        provider = self._host.embedder
-        if provider is None:
-            note = classified(
-                ErrorKind.unavailable,
-                severity=Severity.info,
-                detail="no embedding provider is configured; the lexical leg alone answered",
-                data={"leg": "vector", "reason": "no_provider"},
-            )
-            return None, [note]
-        stored = self._host.embedding_identity
-        if self._host.embedding_stale and stored is not None:
-            note = classified(
-                ErrorKind.conflict,
-                severity=Severity.warning,
-                detail=(
-                    f"the stored embeddings belong to {stored[0]!r} at {stored[1]} but the mount is configured for "
-                    f"{provider.model_id!r}; the lexical leg alone answered; run rebuild to migrate"
-                ),
-                data={
-                    "leg": "vector",
-                    "reason": "stale_identity",
-                    "stored": stored[0],
-                    "configured": provider.model_id,
-                },
-            )
-            return None, [note]
-        try:
-            embedded = await self._embed_query(provider, query)
-        except Exception as exc:  # the provider's failure is an operating condition, never a raise
-            note = classified(
-                ErrorKind.unavailable,
-                severity=Severity.warning,
-                detail=f"embedding the query failed ({type(exc).__name__}: {exc}); the lexical leg alone answered",
-                retryable=True,
-                data={"leg": "vector", "reason": "embed_failed", "provider": provider.model_id},
-            )
-            return None, [note]
-        profile = self._host.profile
-        indexed = self._host.native_embedding is not None and self._ann_indexed()
-        filled = (self._host.vector_version or ()) >= PGVECTOR_ANN_VERSION
-        ann = profile.vector_distance == "ann" and indexed and filled and (not scoped or profile.ann_honours_scope)
-        prelude = PGVECTOR_ITERATIVE_SCAN if ann else None
-        return VectorLeg(embedded, provider.model_id, "native_ann" if ann else "native_exact", prelude), []
-
-    def _ann_indexed(self) -> bool:
-        """Whether the mount provisions an ANN index — pgvector's, within its width cap, today."""
-        native = self._host.native_embedding
-        return (
-            self._host.profile.name == "postgresql"
-            and native is not None
-            and native.dimension <= PGVECTOR_INDEX_MAX_DIMENSION
-        )
+        return await vector_leg_for(self._host, self._embed_query, query, scoped=scoped)
 
     async def _embed_query(self, provider: EmbeddingProvider, query: str) -> list[float]:
-        """The query's unit vector, memoised per space under the search wall budget."""
-        key = (provider.model_id, query)
-        cached = self._query_vectors.get(key)
-        if cached is not None:
-            self._query_vectors.move_to_end(key)
-            return cached
-        vector = unit_vector(await asyncio.wait_for(provider.embed_query(query), self._search_wall_seconds))
-        self._query_vectors[key] = vector
-        while len(self._query_vectors) > QUERY_VECTOR_CACHE:
-            self._query_vectors.popitem(last=False)
-        return vector
+        return await embed_query_cached(
+            self._query_vectors, provider, query, wall_seconds=self._search_wall_seconds, limit=QUERY_VECTOR_CACHE
+        )
 
     # -------------------------------------------------------------------
     # Mutation core — write / edit / mkdir and the topology verbs
@@ -791,7 +793,7 @@ class DatabaseStorage:
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
-        host = self._host
+        host, check = self._host, BodyCheck(offload_pool())
         unkeyed = None if request_key is None else self._replays.refusal("write", request_key, authority, Rows[Change])
         if unkeyed is not None:
             return unkeyed
@@ -842,6 +844,7 @@ class DatabaseStorage:
                     executor=offload_pool(),
                     primary=needs.primary,
                     mint=host.mint,
+                    check=check,
                 )
             return await write_rows(
                 session,
@@ -858,7 +861,7 @@ class DatabaseStorage:
             )
 
         if append:
-            return await self._execute_append("write", run, keyed)
+            return await self._execute_locked_write("write", run, keyed)
         return await self._execute_file_write("write", run, keyed, Rows[Change])
 
     async def chmod(
@@ -878,7 +881,7 @@ class DatabaseStorage:
             return list(judged.refusals)
 
         # The rows are locked and then read, so the reads must see what a rival committed while the lock waited.
-        return await self._execute_topology(
+        return await self._execute_locked_write(
             "chmod",
             lambda session: chmod_rows(
                 session,
@@ -903,7 +906,7 @@ class DatabaseStorage:
         authority: Authority | None = None,
     ) -> Rows[Change]:
         targets = targets_of(path, paths)
-        host = self._host
+        host, check = self._host, BodyCheck(offload_pool())
         who = self._named(authority)
         keyed = await self._prepare_keyed(
             EditCall(edits=edits, path=path, paths=paths, if_vids=if_vids), request_key, authority, Rows[Change]
@@ -929,8 +932,11 @@ class DatabaseStorage:
                 executor=offload_pool(),
                 if_vids=if_vids,
                 mint=host.mint,
+                check=check,
             )
 
+        if len(targets) == 1:
+            return await self._execute_locked_write("edit", run, keyed)
         return await self._execute_file_write("edit", run, keyed, Rows[Change])
 
     async def delete(
@@ -983,19 +989,36 @@ class DatabaseStorage:
         *,
         path: Path | None = None,
         paths: Sequence[Path] | None = None,
+        to: Path | None = None,
+        parents: bool = False,
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
+        if prelude_refusals := restore_prelude(path=path, paths=paths, to=to):
+            return refused("restore", *prelude_refusals)
         who = self._named(authority)
         keyed = await self._prepare_keyed(
-            RestoreCall(path=path, paths=paths, if_vids=if_vids), request_key, authority, Rows[Change]
+            RestoreCall(path=path, paths=paths, to=to, parents=parents, if_vids=if_vids),
+            request_key,
+            authority,
+            Rows[Change],
         )
         if isinstance(keyed, Rows):
             return keyed
 
         async def judge(session: AsyncSession) -> tuple[tuple[ResultError, ...], RestorePlan | None]:
-            judged = await judge_restore(session, self._host, self._gate, who, path=path, paths=paths, if_vids=if_vids)
+            judged = await judge_restore(
+                session,
+                self._host,
+                self._gate,
+                who,
+                path=path,
+                paths=paths,
+                to=to,
+                parents=parents,
+                if_vids=if_vids,
+            )
             return judged.refusals, judged.plan
 
         return await self._execute_topology(
@@ -1021,30 +1044,60 @@ class DatabaseStorage:
         if prelude_refusals := destroy_prelude(path=path):
             return refused("destroy", *prelude_refusals)
         who = self._named(authority)
-
-        async def judge(session: AsyncSession) -> tuple[tuple[ResultError, ...], DestroyPlan | None]:
-            judged = await judge_destroy(session, self._host, self._gate, who, self._trash_days, path=path)
-            return judged.refusals, judged.plan
-
-        outcome = await self._execute_topology(
-            "destroy",
-            lambda session: destroy_rows(
-                session,
-                self._host.tables,
-                self._host.profile,
-                self._host.membership_budget,
-                path=path,
-                authority=who,
-                judge=judge,
-                mint=self._host.mint,
-            ),
-        )
         if path != TRASH_ROOT:
-            return outcome
+
+            async def judge(session: AsyncSession) -> tuple[tuple[ResultError, ...], DestroyPlan | None]:
+                judged = await judge_destroy(session, self._host, self._gate, who, self._host.trash_days, path=path)
+                return judged.refusals, judged.plan
+
+            return await self._execute_topology(
+                "destroy",
+                lambda session: destroy_rows(
+                    session,
+                    self._host.tables,
+                    self._host.profile,
+                    self._host.membership_budget,
+                    path=path,
+                    authority=who,
+                    judge=judge,
+                    mint=self._host.mint,
+                ),
+            )
+        if (refusal := await self._host.ensure_ready()) is not None:
+            return refused("destroy", refusal)
+
+        async def gate(session: AsyncSession) -> list[ResultError]:
+            resolved = await self._gate(session, who, VERB_RUNGS["destroy"])
+            return [resolved] if isinstance(resolved, ResultError) else []
+
+        top_options = topology_execution_options(self._host.profile)
+        outcome = await run_retention(
+            lambda fn: self._mutate("destroy", fenced(fn, self._host), top_options, Rows[Change]),
+            self._host.tables,
+            self._host.profile,
+            self._host.membership_budget,
+            authority=who,
+            gate=gate,
+            mint=self._host.mint,
+            instant=datetime.now(UTC),
+            path=path,
+        )
+        result = self._host.take_advisories(outcome.result)
         # The retention pass at the trash's head also gives back the space of expired kept answers,
         # each chunk an internal commit of its own, as :meth:`_execute_maintenance` makes one.
         options = op_execution_options(self._host.profile, writer=True)
-        return await self._replays.reclaim(outcome, lambda op, fn: self._mutate(op, fn, options, Rows[Change]))
+        return await self._replays.reclaim(result, lambda op, fn: self._mutate(op, fn, options, Rows[Change]))
+
+    async def accept_body(self, *, path: Path, authority: Authority | None = None) -> Rows[Change]:
+        if refusals := accept_body_prelude(authority, self._host):
+            return refused("accept_body", *refusals)
+        options = topology_execution_options(self._host.profile)
+        return await accept_body_row(
+            self._host,
+            path,
+            run_read=lambda fn: self._rows("accept_body", fn),
+            run_commit=lambda fn: self._mutate("accept_body", fn, options, Rows[Change]),
+        )
 
     async def mkdir(
         self,
@@ -1086,28 +1139,41 @@ class DatabaseStorage:
         self,
         *,
         operations: list[ResolvedPair],
+        replace: bool = False,
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
+        if_dest_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
-        keyed = await self._prepare_keyed(
-            MoveCall(operations=operations, if_vids=if_vids), request_key, authority, Rows[Change]
+        return await self._execute_transfer(
+            "move",
+            operations,
+            replace=replace,
+            if_vids=if_vids,
+            if_dest_vids=if_dest_vids,
+            request_key=request_key,
+            authority=authority,
         )
-        if isinstance(keyed, Rows):
-            return keyed
-        return await self._execute_transfer("move", operations, if_vids=if_vids, authority=authority, keyed=keyed)
 
     async def copy(
         self,
         *,
         operations: list[ResolvedPair],
+        replace: bool = False,
+        if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
+        if_dest_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
-        keyed = await self._prepare_keyed(CopyCall(operations=operations), request_key, authority, Rows[Change])
-        if isinstance(keyed, Rows):
-            return keyed
-        return await self._execute_transfer("copy", operations, authority=authority, keyed=keyed)
+        return await self._execute_transfer(
+            "copy",
+            operations,
+            replace=replace,
+            if_vids=if_vids,
+            if_dest_vids=if_dest_vids,
+            request_key=request_key,
+            authority=authority,
+        )
 
     async def mkedge(
         self,
@@ -1305,7 +1371,7 @@ class DatabaseStorage:
         source subtree contains rows placed by an earlier pair of the same call,
         which ``transfer_rows`` still judges and rolls back in place.
         """
-        return await admit_op(call, self._host, self._gate, self._named(authority), self._trash_days, self._execute_as)
+        return await admit_op(call, self._host, self._gate, authority, self._host.trash_days, self._execute_as)
 
     async def lookup_replay(
         self, call: KeyedStorageCall, *, request_key: str, authority: Authority | None = None
@@ -1394,6 +1460,32 @@ class DatabaseStorage:
             return refused("install_extensions", refusal)
         return Outcome(ops=("install_extensions",))
 
+    async def set_trash_days(self, days: int) -> Outcome:
+        """Update this mount's stored trash retention period, in days.
+
+        A developer-plane admin method: the value is stored on the mount's
+        ``vfs_meta`` row and governs every process reading or sweeping trash
+        on this database, taking effect on the next retention slice. Raises
+        ``ValueError`` when *days* is not an integer between ``0`` and
+        ``2_147_483_647``.
+        """
+        validated = checked_trash_days(days)
+        meta = self._host.tables.meta
+
+        async def run(session: AsyncSession) -> Outcome:
+            updated = cast(
+                "CursorResult[Any]",
+                await session.execute(update(meta).where(meta.c.id == 1).values(trash_days=validated)),
+            )
+            if updated.rowcount == 0:
+                return Outcome(ops=("set_trash_days",), errors=[meta_row_missing()])
+            return Outcome(ops=("set_trash_days",))
+
+        outcome = await self._mutate("set_trash_days", run, write_execution_options(self._host.profile), Outcome)
+        if outcome.success:
+            self._host.trash_days = validated
+        return outcome
+
     async def rebuild(self) -> Maintenance:
         """The full index pass; its contract is :class:`~vfs.storage.protocol.SupportsRebuild`'s."""
         return await rebuild(self._maintenance())
@@ -1416,7 +1508,50 @@ class DatabaseStorage:
             execute_leased=self._execute_leased,
             rows=self._rows,
             verb=verb,
+            run_retention=self._run_rebuild_retention if verb == "rebuild" else None,
         )
+
+    async def _run_rebuild_retention(
+        self, lost: asyncio.Event, token: str
+    ) -> tuple[RetentionReport | None, list[ResultError]]:
+        """Run sliced trash retention and expired replay reclaim at the end of ``rebuild``."""
+        instant = datetime.now(UTC)
+
+        async def lease_checked(fn: Callable[[AsyncSession], Awaitable[Rows[Change]]]) -> Rows[Change]:
+            async def body(session: AsyncSession) -> Rows[Change]:
+                result = await fn(session)
+                held = await heartbeat_index_lease(session, self._host.tables, token)
+                if not held.success:
+                    lost.set()
+                    return refused("rebuild", *held.errors, answer=Rows[Change])
+                return result
+
+            return await self._execute_leased("rebuild", body, Rows[Change])
+
+        outcome = await run_retention(
+            lease_checked,
+            self._host.tables,
+            self._host.profile,
+            self._host.membership_budget,
+            authority=_SYSTEM,
+            mint=self._host.mint,
+            instant=instant,
+            stop=lost.is_set,
+        )
+        result = outcome.result
+        if not result.success:
+            return None, list(result.errors)
+        if lost.is_set():
+            return None, [*result.errors, *lease_lost_result().errors]
+        reclaimed = await self._replays.reclaim(
+            result,
+            lambda op, fn: self._execute_maintenance(op, fn, Rows[Change]),
+            op="rebuild",
+        )
+        report = RetentionReport(
+            destroyed=len(reclaimed.rows), orphans_reclaimed=outcome.orphans_reclaimed, ran_at=instant
+        )
+        return report, list(reclaimed.errors)
 
     async def close(self) -> None:
         await self._host.close()
@@ -1646,59 +1781,87 @@ class DatabaseStorage:
         op: Literal["move", "copy"],
         operations: list[ResolvedPair],
         *,
+        replace: bool = False,
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
+        if_dest_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
+        request_key: str | None = None,
         authority: Authority | None,
-        keyed: KeyedCall[Rows[Change]] | None = None,
     ) -> Rows[Change]:
-        """Move or copy under the gate: a moved source is modified and a copied one read, whole
-        subtrees included; every destination is a creation."""
+        """Move or copy under the gate: sources modified/read, destinations created or replaced."""
+        if prelude_refusals := transfer_prelude(op, replace=replace, if_dest_vids=if_dest_vids):
+            return refused(op, *prelude_refusals)
+        call: MoveCall | CopyCall = (
+            MoveCall(operations=operations, replace=replace, if_vids=if_vids, if_dest_vids=if_dest_vids)
+            if op == "move"
+            else CopyCall(operations=operations, replace=replace, if_vids=if_vids, if_dest_vids=if_dest_vids)
+        )
+        keyed = await self._prepare_keyed(call, request_key, authority, Rows[Change])
+        if isinstance(keyed, Rows):
+            return keyed
+        host = self._host
         who = self._named(authority)
 
         async def gate(session: AsyncSession) -> list[ResultError]:
             if op == "move":
-                judged = await judge_move(session, self._host, self._gate, who, operations=operations, if_vids=if_vids)
+                judged = await judge_move(
+                    session,
+                    host,
+                    self._gate,
+                    who,
+                    operations=operations,
+                    replace=replace,
+                    if_vids=if_vids,
+                    if_dest_vids=if_dest_vids,
+                )
             else:
-                judged = await judge_copy(session, self._host, self._gate, who, operations=operations)
+                judged = await judge_copy(
+                    session,
+                    host,
+                    self._gate,
+                    who,
+                    operations=operations,
+                    replace=replace,
+                    if_vids=if_vids,
+                    if_dest_vids=if_dest_vids,
+                )
             return list(judged.refusals)
 
         return await self._execute_topology(
             op,
             lambda session: transfer_rows(
                 session,
-                self._host.tables,
-                self._host.profile,
-                self._host.parameter_budget,
-                self._host.membership_budget,
+                host.tables,
+                host.profile,
+                host.parameter_budget,
+                host.membership_budget,
                 op=op,
                 operations=operations,
+                replace=replace,
                 authority=authority,
                 gate=gate,
                 if_vids=if_vids,
-                mint=self._host.mint,
+                if_dest_vids=if_dest_vids,
+                mint=host.mint,
             ),
             keyed,
         )
 
-    async def _execute_append(
+    async def _execute_locked_write(
         self, op: str, fn: Body[Rows[Change]], keyed: KeyedCall[Rows[Change]] | None = None
     ) -> Rows[Change]:
-        """An append = one writer transaction under the topology verbs' isolation, with no serialization point.
+        """Row-locked write (``append``, single-target ``edit``, ``chmod``) under READ COMMITTED.
 
-        An append locks its row and then reads its body. That read must see what a rival committed while the lock was
-        waited for, which the op snapshot, taken before the wait, would hide.
+        These verbs lock the live entry row with ``FOR UPDATE`` before reading its body or mode, so each read
+        must observe what a rival committed while the lock waited rather than a pre-lock ``REPEATABLE READ``
+        snapshot. Delegates to :meth:`_execute_topology`, which opens the same ``topology_execution_options``
+        isolation level without taking the mount-wide topology lock.
         """
         return await self._execute_topology(op, fn, keyed)
 
     async def _execute_topology(
         self, op: str, fn: Body[Rows[Change]], keyed: KeyedCall[Rows[Change]] | None = None
     ) -> Rows[Change]:
-        """One batch = one serialized transaction; the point is its first statement.
-
-        Topology options trade the op snapshot for the serialization
-        point: the writer marker plus the declared topology-isolation
-        pin, never ``op_isolation``. Every topology verb is public, so
-        its answer takes the host's held advisories here.
-        """
+        """One serialized topology batch under topology isolation, taking held advisories on return."""
         options = topology_execution_options(self._host.profile)
         body = fenced(self._replays.kept(fn, keyed), self._host)
         outcome = await self._mutate(op, body, options, Rows[Change], keyed)
@@ -1783,13 +1946,28 @@ def _keyed_payload(call: KeyedStorageCall) -> dict[str, object]:
         case DeleteCall():
             return {"targets": targets_of(call.path, call.paths), "cascade": call.cascade, "if_vids": call.if_vids}
         case RestoreCall():
-            return {"targets": targets_of(call.path, call.paths), "if_vids": call.if_vids}
+            return {
+                "targets": targets_of(call.path, call.paths),
+                "to": call.to,
+                "parents": call.parents,
+                "if_vids": call.if_vids,
+            }
         case MkdirCall():
             return {"path": call.path, "parents": call.parents, "exist_ok": call.exist_ok}
         case MoveCall():
-            return {"operations": call.operations, "if_vids": call.if_vids}
+            return {
+                "operations": call.operations,
+                "replace": call.replace,
+                "if_vids": call.if_vids,
+                "if_dest_vids": call.if_dest_vids,
+            }
         case CopyCall():
-            return {"operations": call.operations}
+            return {
+                "operations": call.operations,
+                "replace": call.replace,
+                "if_vids": call.if_vids,
+                "if_dest_vids": call.if_dest_vids,
+            }
         case MkedgeCall():
             return {"edges": call.edges, "provenance": call.provenance}
         case RmedgeCall():

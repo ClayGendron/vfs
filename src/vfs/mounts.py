@@ -24,7 +24,7 @@ from vfs.authority import EVERYONE_NAME, Authority
 from vfs.exceptions import MountError
 from vfs.models import Change, EntryRow
 from vfs.ops import FRONT_METHODS, GRANT_OPS, GRANT_WRITE_OPS, READ_OPS, RUNGS
-from vfs.paths import METADATA_ROOT, ROOT, Path
+from vfs.paths import METADATA_ROOT, ROOT, TRASH_ROOT, TRASH_TARGET_VERBS, Path, address_of, resolve_path
 from vfs.permissions import check_writable_composed
 from vfs.results import ErrorKind, Grants, ResultError, Rows, classified, refused
 from vfs.results.kinds import kind_family
@@ -37,6 +37,7 @@ from vfs.storage import (
     SupportsHolds,
     SupportsRead,
     SupportsReplayLookup,
+    SupportsTraits,
     TransportError,
     changing_call,
     keyed_call,
@@ -47,6 +48,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence, Set
 
     from vfs.ops import Op
+    from vfs.paths import ResolvedPath
     from vfs.permissions import PermissionLayer, PermissionMap, PermissionsPayload
     from vfs.results import A, Outcome
     from vfs.storage.grants import Posture
@@ -686,3 +688,46 @@ def replay_refusal(mounts: Iterable[Mount]) -> ResultError | None:
             detail = "the storage mounted here keeps no answers, so a call there cannot carry a request_key"
             return classified(ErrorKind.unsupported, mount.path, detail=detail)
     return None
+
+
+def transfer_replace_refusal(mounts: Iterable[Mount]) -> ResultError | None:
+    """The ``unsupported`` refusal at the first mount that cannot replace a transfer destination, or ``None``."""
+    for mount in mounts:
+        traits = mount.storage.traits() if isinstance(mount.storage, SupportsTraits) else {}
+        if traits.get("transfer_replace") != "undoable":
+            detail = "the storage mounted here cannot replace a file at a transfer's destination"
+            return classified(ErrorKind.unsupported, mount.path, detail=detail)
+    return None
+
+
+def version_read_refusal(mount: Mount) -> ResultError | None:
+    """The ``unsupported`` refusal when *mount* cannot serve verified historical reads, or ``None``."""
+    if "versions" not in mount.caps:
+        return classified(ErrorKind.unsupported, mount.path, detail="the mount does not support reading prior versions")
+    traits = mount.storage.traits() if isinstance(mount.storage, SupportsTraits) else {}
+    if traits.get("read_version") != "verified":
+        detail = "the storage mounted here does not declare verified prior-version reads"
+        return classified(ErrorKind.unsupported, mount.path, detail=detail)
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Path and close refusals
+# ---------------------------------------------------------------------------
+
+
+def closed_error() -> ResultError:
+    """The ``backend_unavailable`` error of a verb called after ``close()``."""
+    return classified(ErrorKind.backend_unavailable, detail="the filesystem is closed")
+
+
+def invalid_path_error(resolved: ResolvedPath, raw: str) -> ResultError:
+    """The ``invalid`` error of a path that did not pass the path check, in the path check's words."""
+    detail, data = resolved.error or "the path did not resolve", {"raw": str(raw)}
+    return classified(ErrorKind.invalid, resolve_path(raw).path, detail=detail, data=data)
+
+
+def gated_rel(op: Op, rel: Path) -> Path:
+    """The path inside a mount the gate judges: a trash path's stored path, for a verb that names one."""
+    beneath = str(rel).startswith(TRASH_ROOT + "/") and op in TRASH_TARGET_VERBS
+    return Path._brand(address_of(str(rel)).stored) if beneath else rel
