@@ -256,13 +256,16 @@ def fit_result(
     errors_text: str,
     accept: Callable[[Block], bool] | None = None,
     clip_errors: Callable[[str, int], str] | None = None,
+    fallback_lines: Callable[[Block], Sequence[str]] | None = None,
 ) -> FittedAnswer:
     """Fit a :class:`~vfs.results.Rows` answer for wire projection using whole blocks and incremental *accept*.
 
     Preserves original input indices across sorted/reordered arrangements,
     keeps ``more: after=`` and ``next_after`` aligned (honoring *pageable* on
-    cut listing pages), and uses pre-bounded *errors_text* (optionally clipped
-    by *clip_errors* when non-error output plus errors would exceed *budget*).
+    cut listing pages), optionally collects per-block *fallback_lines* charged
+    against *budget* before the cut, and uses pre-bounded *errors_text*
+    (optionally clipped by *clip_errors* when non-error output plus errors
+    would exceed *budget*).
     """
     proj = validate_projection(projection)
     limit = checked_budget(budget)
@@ -307,6 +310,7 @@ def fit_result(
         hint=hint,
         accept=accept,
         clip_errors=clip_errors,
+        fallback_lines=fallback_lines,
     )
 
 
@@ -505,23 +509,27 @@ def _fitted_wire(
     hint: str | None,
     accept: Callable[[Block], bool] | None = None,
     clip_errors: Callable[[str, int], str] | None = None,
+    fallback_lines: Callable[[Block], Sequence[str]] | None = None,
 ) -> FittedAnswer:
-    """Fit *body* for wire projection using whole blocks, optional *accept*, and pageable resume keys."""
+    """Fit *body* for wire projection using whole blocks, optional *accept*, fallback lines, and pageable cursors."""
     drawn = body.text
+    all_fallback = (
+        "\n".join(line for block in body.blocks for line in fallback_lines(block)) if fallback_lines is not None else ""
+    )
     more = "" if next_after is None else f"{_MORE}{next_after}"
-    whole = _joined(drawn, note, more, errors)
+    whole = _joined(drawn, all_fallback, note, more, errors)
     can_page = next_after is not None or pageable
     paths = [path for block in body.blocks for path in block.paths]
     if budget is not None and errors and clip_errors is not None and len(whole) > budget:
         rows = sum(block.rows for block in body.blocks)
-        whole_head = _joined(drawn, note, more)
+        whole_head = _joined(drawn, all_fallback, note, more)
         cut_head = _joined(_marker(len(drawn), rows, hint), note)
         floor_overhead = min(len(whole_head), len(cut_head)) + 2
         if len(errors) + floor_overhead > budget:
             if budget <= floor_overhead:
                 return FittedAnswer(clip_errors(errors, budget), (), (), None, True, hint)
             errors = clip_errors(errors, budget - floor_overhead)
-            whole = _joined(drawn, note, more, errors)
+            whole = _joined(drawn, all_fallback, note, more, errors)
 
     def _reservation() -> int:
         widths = [len(part) for part in (note, errors) if part]
@@ -531,6 +539,39 @@ def _fitted_wire(
                 widths.append(len(_MORE) + max_key)
         rows = sum(block.rows for block in body.blocks)
         return 1 + len(_marker(len(drawn), rows, hint)) + sum(2 + width for width in widths)
+
+    def _cut_with_fallback(
+        allowance: int,
+        gate: Callable[[Block], bool] | None,
+    ) -> tuple[Cut, str]:
+        if fallback_lines is None:
+            return cut_body(body, allowance, whole_blocks=True, accept=gate), ""
+        sep_len = len(body.separator)
+        body_len = 0
+        kept_blocks = 0
+        extra_lines: list[str] = []
+        extra_len = 0
+
+        def _with_extras(block: Block) -> bool:
+            nonlocal body_len, kept_blocks, extra_len
+            block_extras = tuple(fallback_lines(block))
+            new_body_len = body_len + (sep_len if kept_blocks > 0 else 0) + len(block.text)
+            new_extra_len = extra_len
+            for line in block_extras:
+                new_extra_len += (1 if new_extra_len > 0 else 0) + len(line)
+            section_len = (2 + new_extra_len) if new_extra_len > 0 else 0
+            if new_body_len + section_len > allowance:
+                return False
+            if gate is not None and not gate(block):
+                return False
+            body_len = new_body_len
+            kept_blocks += 1
+            extra_lines.extend(block_extras)
+            extra_len = new_extra_len
+            return True
+
+        cut_out = cut_body(body, allowance, whole_blocks=True, accept=_with_extras)
+        return cut_out, "\n".join(extra_lines)
 
     if budget is None or len(whole) <= budget:
         if accept is None:
@@ -544,7 +585,11 @@ def _fitted_wire(
         if accepted_count == len(body.blocks):
             prim, sec = _all_block_indices(body.blocks)
             return FittedAnswer(whole, prim, sec, next_after, False, hint)
-        allowance = len(drawn) if budget is None else max(0, budget - _reservation())
+        allowance = (
+            len(drawn) + (2 + len(all_fallback) if all_fallback else 0)
+            if budget is None
+            else max(0, budget - _reservation())
+        )
         remaining = accepted_count
 
         def _take(_block: Block) -> bool:
@@ -554,10 +599,10 @@ def _fitted_wire(
             remaining -= 1
             return True
 
-        cut = cut_body(body, allowance, whole_blocks=True, accept=_take)
+        cut, fb = _cut_with_fallback(allowance, _take)
         out_next = resume_key(paths, cut.shown) if can_page else None
         out_more = "" if out_next is None else f"{_MORE}{out_next}"
-        text = _joined(_with_marker(cut, hint), note, out_more, errors)
+        text = _joined(_with_marker(cut, hint), fb, note, out_more, errors)
         return FittedAnswer(text, cut.kept_indices, cut.kept_secondary_indices, out_next, True, hint)
 
     allowance = max(0, budget - _reservation())
@@ -573,10 +618,10 @@ def _fitted_wire(
         rejected_by_accept = True
         return False
 
-    cut = cut_body(body, allowance, whole_blocks=True, accept=_checked if accept is not None else None)
+    cut, fb = _cut_with_fallback(allowance, _checked if accept is not None else None)
     out_next = resume_key(paths, cut.shown) if can_page else None
     out_more = "" if out_next is None else f"{_MORE}{out_next}"
-    text = _joined(_with_marker(cut, hint), note, out_more, errors)
+    text = _joined(_with_marker(cut, hint), fb, note, out_more, errors)
     if len(text) < len(whole) or rejected_by_accept:
         return FittedAnswer(text, cut.kept_indices, cut.kept_secondary_indices, out_next, True, hint)
     if accept is not None and not all(accept(block) for block in body.blocks[accepted_prefix:]):

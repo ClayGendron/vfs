@@ -1585,3 +1585,52 @@ def test_fit_result_tiny_budget_handles_accept_rejection_and_shorter_whole() -> 
     )
     fg = fit_graph(failed_graph, errors_text="ERROR: denied")
     assert fg.text == "ERROR: denied" and fg.kept_indices == () and fg.kept_secondary_indices == ()
+
+
+def test_fit_result_fallback_lines_stay_within_budget_and_preserve_table_structure() -> None:
+    rows = [
+        entry(f"/m/a{i:02d}.mp3", kind="file", source="bytes", mime_type="audio/mpeg", size_bytes=10 + i, version=1)
+        for i in range(10)
+    ]
+    ans = Rows[EntryRow](ops=("ls",), rows=rows)
+
+    # Empty fallback_lines callback matches fallback_lines=None identically.
+    plain = fit_result(ans, projection=("path", "kind"), budget=500, pageable=True, errors_text="")
+    empty_fb = fit_result(
+        ans, projection=("path", "kind"), budget=500, pageable=True, errors_text="", fallback_lines=lambda _b: ()
+    )
+    assert empty_fb == plain
+
+    # Non-empty fallback lines stay within budget, preserve GFM table header/divider, and emit exact resume key.
+    def fb(block: Any) -> tuple[str, ...]:
+        return tuple(render_placeholder(rows[i]) for i in block.indices)
+
+    fitted = fit_result(ans, projection=("path", "kind"), budget=360, pageable=True, errors_text="", fallback_lines=fb)
+    assert fitted.truncated is True
+    assert len(fitted.text) <= 360
+    assert "| path" in fitted.text and "| kind |" in fitted.text and "| ---" in fitted.text
+    assert "[binary /m/a00.mp3 audio/mpeg 10B v1]" in fitted.text
+    assert fitted.next_after is not None and f"more: after={fitted.next_after}" in fitted.text
+
+    # Uncut fallback lines also work when accept stops early under unlimited budget and when gate rejects in cut.
+    accepted_one = fit_result(
+        ans,
+        projection=("path",),
+        budget=None,
+        errors_text="",
+        accept=lambda b: not b.indices or b.indices[0] == 0,
+        fallback_lines=fb,
+    )
+    assert accepted_one.truncated is True and accepted_one.kept_indices == (0,)
+    assert "[binary /m/a00.mp3 audio/mpeg 10B v1]" in accepted_one.text
+
+    gate_cut = fit_result(
+        ans,
+        projection=("path",),
+        budget=300,
+        errors_text="",
+        accept=lambda b: not b.indices or b.indices[0] < 1,
+        fallback_lines=fb,
+    )
+    assert gate_cut.truncated is True and gate_cut.kept_indices == (0,)
+    assert fit_grants(Grants(ops=("grants",), grants=()), errors_text="").text == "No grants"

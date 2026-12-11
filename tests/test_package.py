@@ -114,6 +114,11 @@ def test_importing_vfs_loads_no_mcp_types() -> None:
     assert _fresh_interpreter_prints("import sys, vfs; print('mcp_types' in sys.modules)") == "False"
 
 
+def test_importing_vfs_loads_no_mcp_uri() -> None:
+    probe = "import sys, vfs; print('vfs.mcp.uri' in sys.modules or 'mcp_types' in sys.modules)"
+    assert _fresh_interpreter_prints(probe) == "False"
+
+
 def test_the_policy_names_are_exported() -> None:
     expected = {
         "Step",

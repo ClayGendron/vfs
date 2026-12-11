@@ -7,6 +7,7 @@ wire models, and the performance pin counts calls and lengths, never time.
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import json
 import re
@@ -16,7 +17,7 @@ from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path as FilePath
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import mcp_types
 import pytest
@@ -27,6 +28,10 @@ import vfs.mcp.adapter
 from vfs.base import AsyncVirtualFileSystem
 from vfs.mcp.adapter import (
     DEFAULT_BUDGETS,
+    LINK_BUDGET,
+    MEDIA_BLOCK_BUDGET,
+    MEDIA_BLOCK_BYTE_BUDGET,
+    MEDIA_BYTE_BUDGET,
     MIN_PAYLOAD_BYTE_BUDGET,
     PAYLOAD_BYTE_BUDGET,
     PAYLOAD_ERROR_BUDGET,
@@ -35,6 +40,7 @@ from vfs.mcp.adapter import (
     WireBudgets,
     to_call_tool_result,
 )
+from vfs.mcp.uri import vfs_uri
 from vfs.models import Change, EdgeChange, EdgeRow, EntryRow, GrepHit, GrepLine, Node, SearchHit
 from vfs.paths import Path
 from vfs.results import (
@@ -57,7 +63,7 @@ from vfs.results import (
 from vfs.results.cut import RENDER_CHARACTER_BUDGET
 from vfs.results.execution import LINE_HINT
 from vfs.results.maintenance import EmbeddingReport, RenderingReport
-from vfs.results.render import render_errors
+from vfs.results.render import render_errors, render_placeholder
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -1069,3 +1075,335 @@ def test_adversarial_byte_budget_error_conservation_text_caps_and_extras() -> No
     s_hm = _structured(to_call_tool_result(huge_maint, revision=MODERN, budgets=tight))
     assert _wire_bytes(s_hm) <= MIN_PAYLOAD_BYTE_BUDGET
     assert s_hm["embedding"]["model"].endswith("…")
+
+
+def _bin_row(
+    path: str,
+    mime_type: str | None = "image/png",
+    data: bytes | None = b"\xfb\xff",
+    *,
+    kind: Literal["file", "directory"] | None = "file",
+    source: Literal["text", "bytes"] | None = "bytes",
+    size_bytes: int | None = None,
+    version: int | None = 1,
+    updated_at: datetime | None = None,
+    populated: frozenset[str] | None = None,
+) -> EntryRow:
+    pop = set(populated) if populated is not None else {"path", "kind", "source"}
+    if populated is None:
+        if mime_type is not None:
+            pop.add("mime_type")
+        if data is not None:
+            pop.add("data")
+        if size_bytes is not None:
+            pop.add("size_bytes")
+        if version is not None:
+            pop.add("version")
+        if updated_at is not None:
+            pop.add("updated_at")
+    return EntryRow(
+        path=Path(path),
+        kind=kind,
+        source=source,
+        mime_type=mime_type,
+        data=data,
+        size_bytes=size_bytes,
+        version=version,
+        updated_at=updated_at,
+        populated=frozenset(pop),
+    )
+
+
+def test_wire_budgets_validates_media_and_link_bounds() -> None:
+    zero = WireBudgets(media_blocks=0, media_block_bytes=0, media_bytes=0, links=0)
+    assert (zero.media_blocks, zero.media_block_bytes, zero.media_bytes, zero.links) == (0, 0, 0, 0)
+    full = WireBudgets(
+        media_blocks=MEDIA_BLOCK_BUDGET,
+        media_block_bytes=MEDIA_BLOCK_BYTE_BUDGET,
+        media_bytes=MEDIA_BYTE_BUDGET,
+        links=LINK_BUDGET,
+    )
+    assert full == DEFAULT_BUDGETS
+
+    for field, ceiling in (
+        ("media_blocks", MEDIA_BLOCK_BUDGET),
+        ("media_block_bytes", MEDIA_BLOCK_BYTE_BUDGET),
+        ("media_bytes", MEDIA_BYTE_BUDGET),
+        ("links", LINK_BUDGET),
+    ):
+        for bad_type in (True, False, 1.5, None, "1"):
+            bad_kwargs: dict[str, Any] = {field: bad_type}
+            with pytest.raises(TypeError, match=field):
+                WireBudgets(**bad_kwargs)
+        for bad_val in (-1, ceiling + 1):
+            with pytest.raises(ValueError, match=field):
+                WireBudgets(**{field: bad_val})
+
+    bad_row: Any = "not-a-row"
+    with pytest.raises(TypeError, match="terminal_row"):
+        to_call_tool_result(Run(ops=("cli",)), revision=MODERN, terminal_row=bad_row)
+    with pytest.raises(ValueError, match="terminal_row"):
+        to_call_tool_result(_listing(1), revision=MODERN, terminal_row=_bin_row("/a.png"))
+
+
+def test_row_to_block_classification_and_standard_base64() -> None:
+    ts = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
+    rows: list[EntryRow] = [
+        EntryRow(path=Path("/text.txt"), kind="file", source="text", content="hi", mime_type="text/plain"),
+        _bin_row("/unfetched.png", data=None),
+        _bin_row("/nomime.bin", mime_type=None),
+        _bin_row("/emptymime.bin", mime_type="; charset=utf-8"),
+        _bin_row("/svg.svg", mime_type="image/svg+xml"),
+        _bin_row("/txtbytes.txt", mime_type="text/plain; charset=utf-8"),
+        _bin_row("/pic.png", mime_type="IMAGE/PNG; q=1", data=b"\xfb\xff", size_bytes=2, version=3),
+        _bin_row("/empty.webp", mime_type="image/webp", data=b"", size_bytes=0, version=None),
+        _bin_row("/clip.mp3", mime_type="audio/mpeg; rate=44100", data=b"\xfb\xff", size_bytes=2, version=2),
+        _bin_row("/movie.mp4", mime_type="video/mp4", data=b"\x00\x01", size_bytes=999, version=4, updated_at=ts),
+        _bin_row("/doc.pdf", mime_type="application/pdf", data=b"%PDF", size_bytes=4096, version=1),
+        _bin_row("/raw.tiff", mime_type="image/tiff", data=b"II*", size_bytes=3, version=1),
+        _bin_row("/dir", kind="directory", mime_type="image/png"),
+        _bin_row("/", kind="file", mime_type="image/png"),
+        _bin_row("/.vfs/trash/123", mime_type="image/png"),
+        _bin_row("/.vfs/run/1/out.png", mime_type="image/png", data=b"\xfb\xff", version=1),
+        _bin_row("/.vfs/run/1/out.mp4", mime_type="video/mp4", data=b"\x00", version=1),
+        _bin_row("/textsrc.png", source="text", mime_type="image/png", data=b"\xfb\xff"),
+    ]
+    ans = Rows[EntryRow](ops=("read",), rows=rows)
+    for rev in sorted(STRUCTURED_REVISIONS):
+        reply = to_call_tool_result(ans, revision=rev)
+        wire = reply.model_dump(by_alias=True, mode="json", exclude_none=True)
+        methods.serialize_server_result("tools/call", rev, wire)
+        assert isinstance(reply.content[0], mcp_types.TextContent)
+        extra = reply.content[1:]
+        assert [type(b) for b in extra] == [
+            mcp_types.ImageContent,
+            mcp_types.ImageContent,
+            mcp_types.AudioContent,
+            mcp_types.ResourceLink,
+            mcp_types.ResourceLink,
+            mcp_types.ResourceLink,
+            mcp_types.ImageContent,
+        ]
+        # Standard padded base64 (+/8=), never URL-safe (-_8=), and empty -> "".
+        png_b, webp_b, mp3_b, mp4_b, pdf_b, tiff_b, run_png_b = extra
+        assert isinstance(png_b, mcp_types.ImageContent)
+        assert png_b.data == "+/8=" and base64.b64decode(png_b.data, validate=True) == b"\xfb\xff"
+        assert png_b.mime_type == "IMAGE/PNG; q=1"
+        assert png_b.meta == {"dev.vfs/path": "/pic.png", "dev.vfs/version": 3}
+
+        assert isinstance(webp_b, mcp_types.ImageContent)
+        assert webp_b.data == "" and webp_b.meta == {"dev.vfs/path": "/empty.webp"}
+
+        assert isinstance(mp3_b, mcp_types.AudioContent)
+        assert mp3_b.data == "+/8=" and mp3_b.mime_type == "audio/mpeg; rate=44100"
+        assert mp3_b.meta == {"dev.vfs/path": "/clip.mp3", "dev.vfs/version": 2}
+
+        assert isinstance(mp4_b, mcp_types.ResourceLink)
+        assert mp4_b.uri == vfs_uri("/movie.mp4") and mp4_b.name == "movie.mp4"
+        assert mp4_b.description == render_placeholder(rows[9])
+        assert mp4_b.mime_type == "video/mp4" and mp4_b.size == 999
+        assert mp4_b.annotations is not None and mp4_b.annotations.last_modified == ts.isoformat()
+        assert mp4_b.meta == {"dev.vfs/path": "/movie.mp4", "dev.vfs/version": 4}
+        assert isinstance(pdf_b, mcp_types.ResourceLink) and isinstance(tiff_b, mcp_types.ResourceLink)
+        assert isinstance(run_png_b, mcp_types.ImageContent) and run_png_b.meta == {
+            "dev.vfs/path": "/.vfs/run/1/out.png",
+            "dev.vfs/version": 1,
+        }
+
+        structured = _structured(reply)
+        assert all("data" not in r for r in structured["rows"])
+
+    # Duplicate paths stamp dev.vfs/row with the kept row index.
+    dup = Rows[EntryRow](
+        ops=("read",),
+        rows=[
+            _bin_row("/dup.png", data=b"\x01", version=1),
+            _bin_row("/dup.png", data=b"\x02", version=2),
+        ],
+    )
+    dup_reply = to_call_tool_result(dup, revision=MODERN)
+    assert [b.meta for b in dup_reply.content[1:]] == [
+        {"dev.vfs/path": "/dup.png", "dev.vfs/version": 1, "dev.vfs/row": 0},
+        {"dev.vfs/path": "/dup.png", "dev.vfs/version": 2, "dev.vfs/row": 1},
+    ]
+
+    # EdgeChange and Graph emit zero media/links.
+    ec = Rows[EdgeChange](
+        ops=("mkedge",),
+        rows=[
+            EdgeChange(path=Path("/a.png"), source=Path("/a.png"), target=Path("/b.png"), type="ref", status="created")
+        ],
+    )
+    assert len(to_call_tool_result(ec, revision=MODERN).content) == 1
+    gr = Graph(ops=("traverse",), nodes=(Node(path=Path("/a.png"), kind="file", depth=0, data=b"\x01"),))
+    assert len(to_call_tool_result(gr, revision=MODERN).content) == 1
+
+
+def test_first_fit_media_budgets_and_ten_thousand_image_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    m = MEDIA_BLOCK_BYTE_BUDGET
+    sizes = [m + 1, m, m, m, m - 3, 4, 3]
+    rows = [_bin_row(f"/img/{i}.png", data=b"a" * sz, size_bytes=sz, version=1) for i, sz in enumerate(sizes)]
+
+    encode_calls = 0
+    real_b64 = base64.b64encode
+
+    def spy_b64(buf: bytes) -> bytes:
+        nonlocal encode_calls
+        encode_calls += 1
+        return real_b64(buf)
+
+    monkeypatch.setattr(vfs.mcp.adapter.base64, "b64encode", spy_b64)
+    reply = to_call_tool_result(Rows[EntryRow](ops=("read",), rows=rows), revision=MODERN)
+    assert encode_calls == 5
+    imgs = [b for b in reply.content[1:] if isinstance(b, mcp_types.ImageContent)]
+    links = [b for b in reply.content[1:] if isinstance(b, mcp_types.ResourceLink)]
+    assert len(imgs) == 5 and len(links) == 2
+    assert [lk.uri for lk in links] == [vfs_uri("/img/0.png"), vfs_uri("/img/5.png")]
+    assert _elided(_structured(reply))[0]["data"][_ELIDED] == {"media": 2}
+
+    # 10,000-image listing: at most 8 images, 64 links, exactly 8 base64 encodes, merged vfs.elided.
+    encode_calls = 0
+    big_rows = [_bin_row(f"/b/{i:05d}.png", data=b"x", size_bytes=1, version=1) for i in range(10_000)]
+    big_reply = to_call_tool_result(Rows[EntryRow](ops=("ls",), rows=big_rows), revision=MODERN)
+    assert encode_calls == 8
+    assert sum(isinstance(b, mcp_types.ImageContent) for b in big_reply.content[1:]) == 8
+    assert sum(isinstance(b, mcp_types.ResourceLink) for b in big_reply.content[1:]) == 64
+    big_s = _structured(big_reply)
+    elided_data = _elided(big_s)[0]["data"][_ELIDED]
+    assert set(elided_data) == {"rows", "first", "media", "links"}
+    assert len(json.dumps(big_s, ensure_ascii=False, separators=(",", ":")).encode()) <= PAYLOAD_BYTE_BUDGET
+
+    # Zero media/link budgets disable their channels (including 0-byte images under zero byte budgets).
+    empty_img = Rows[EntryRow](
+        ops=("read",), rows=[_bin_row("/z.webp", mime_type="image/webp", data=b"", size_bytes=0)]
+    )
+    for zero_b in (
+        WireBudgets(media_blocks=0),
+        WireBudgets(media_block_bytes=0),
+        WireBudgets(media_bytes=0),
+    ):
+        zr = to_call_tool_result(empty_img, revision=MODERN, budgets=zero_b)
+        assert [type(b) for b in zr.content[1:]] == [mcp_types.ResourceLink]
+        assert _elided(_structured(zr))[0]["data"][_ELIDED] == {"media": 1}
+
+    no_links = to_call_tool_result(
+        Rows[EntryRow](ops=("read",), rows=[_bin_row("/v.mp4", mime_type="video/mp4", data=b"\x01")]),
+        revision=MODERN,
+        budgets=WireBudgets(links=0),
+    )
+    assert len(no_links.content) == 1
+    assert _elided(_structured(no_links))[0]["data"][_ELIDED] == {"links": 1}
+
+    # Tight payload_bytes caps link metadata allowance independently without dropping text/rows.
+    many_vids = [
+        _bin_row(f"/v/{'d' * 180}/v{i:02d}.mp4", mime_type="video/mp4", data=b"\x01", size_bytes=1, version=1)
+        for i in range(40)
+    ]
+    tight_meta = to_call_tool_result(
+        Rows[EntryRow](ops=("read",), rows=many_vids),
+        revision=MODERN,
+        budgets=WireBudgets(payload_bytes=MIN_PAYLOAD_BYTE_BUDGET),
+    )
+    assert len(tight_meta.content) < 41
+    assert _elided(_structured(tight_meta))[0]["data"][_ELIDED].get("links", 0) > 0
+
+
+def test_legacy_revisions_downgrade_audio_and_links_with_fallback_placeholders() -> None:
+    def _first_text(reply: mcp_types.CallToolResult) -> str:
+        block = reply.content[0]
+        assert isinstance(block, mcp_types.TextContent)
+        return block.text
+
+    rows = [
+        _bin_row("/a.png", mime_type="image/png", data=b"\xfb\xff", size_bytes=2, version=1),
+        _bin_row("/b.mp3", mime_type="audio/mpeg", data=b"\x01\x02", size_bytes=2, version=1),
+        _bin_row("/c.mp4", mime_type="video/mp4", data=b"\x03\x04", size_bytes=2, version=1),
+        _bin_row("/.vfs/run/1/out.mp3", mime_type="audio/mpeg", data=b"\x01", size_bytes=1, version=1),
+        _bin_row("/.vfs/run/1/out.png", mime_type="image/png", data=b"\x01", size_bytes=1, version=1),
+    ]
+    # 1. Placeholder-bearing arrangements (read default, ls with data) have identical text across all 5 revisions.
+    for ans, proj in (
+        (Rows[EntryRow](ops=("read",), rows=rows), None),
+        (Rows[EntryRow](ops=("ls",), rows=rows), ("path", "data")),
+    ):
+        modern_text = _first_text(to_call_tool_result(ans, revision=MODERN, projection=proj))
+        for rev in sorted(TEXT_ONLY_REVISIONS):
+            reply = to_call_tool_result(ans, revision=rev, projection=proj)
+            assert reply.structured_content is None
+            assert _first_text(reply) == modern_text
+            assert [type(b) for b in reply.content[1:]] == [mcp_types.ImageContent, mcp_types.ImageContent]
+            assert reply.content[1].meta is None
+            wire = reply.model_dump(by_alias=True, mode="json", exclude_none=True)
+            methods.serialize_server_result("tools/call", rev, wire)
+
+    # 2. Non-placeholder arrangements (path-only ls, GFM table ls without data, stat without data) add fallback lines.
+    ls_ans = Rows[EntryRow](ops=("ls",), rows=rows)
+    for rev in sorted(TEXT_ONLY_REVISIONS):
+        tbl_reply = to_call_tool_result(
+            ls_ans, revision=rev, projection=("path", "kind"), pageable=True, budgets=WireBudgets(text=500)
+        )
+        t = _first_text(tbl_reply)
+        assert len(t) <= 500
+        assert "| path" in t and "| kind |" in t and "| ---" in t
+        assert render_placeholder(rows[1]) in t and render_placeholder(rows[2]) in t
+        assert render_placeholder(rows[0]) not in t  # inlined image needs no fallback
+        assert render_placeholder(rows[3]) not in t  # /.vfs/run/ excluded from fallback
+
+    # 3. Overflow images (>8) trigger at most one second pass and get fallback placeholders on legacy ls.
+    ten_imgs = [_bin_row(f"/p/{i:02d}.png", data=b"x", size_bytes=1, version=1) for i in range(10)]
+    ov_reply = to_call_tool_result(Rows[EntryRow](ops=("ls",), rows=ten_imgs), revision="2024-11-05")
+    assert sum(isinstance(b, mcp_types.ImageContent) for b in ov_reply.content[1:]) == 8
+    assert render_placeholder(ten_imgs[8]) in _first_text(ov_reply)
+    assert render_placeholder(ten_imgs[9]) in _first_text(ov_reply)
+    assert render_placeholder(ten_imgs[0]) not in _first_text(ov_reply)
+
+    # Oversized image (pre-suppressed) gets fallback in a single pass; /.vfs/run/ image under media_blocks=0 does not.
+    big_img = [_bin_row("/huge.png", data=b"x" * (MEDIA_BLOCK_BYTE_BUDGET + 1), size_bytes=MEDIA_BLOCK_BYTE_BUDGET + 1)]
+    big_leg = to_call_tool_result(Rows[EntryRow](ops=("ls",), rows=big_img), revision="2025-03-26")
+    assert len(big_leg.content) == 1
+    assert render_placeholder(big_img[0]) in _first_text(big_leg)
+
+    run_img = [_bin_row("/.vfs/run/1/x.png", data=b"x", size_bytes=1)]
+    run_leg = to_call_tool_result(
+        Rows[EntryRow](ops=("ls",), rows=run_img), revision="2024-11-05", budgets=WireBudgets(media_blocks=0)
+    )
+    assert len(run_leg.content) == 1 and render_placeholder(run_img[0]) not in _first_text(run_leg)
+
+
+def test_run_terminal_row_attaches_image_or_link_only_when_shown() -> None:
+    png_row = _bin_row("/pixel.png", mime_type="image/png", data=b"\xfb\xff", size_bytes=2, version=5)
+    run_ok = Run(ops=("cli",), stdout=render_placeholder(png_row) + "\n", exit_code=0)
+
+    # 1. Inline PNG on structured revision carries standard base64 and _meta without dev.vfs/row.
+    r1 = to_call_tool_result(run_ok, revision=MODERN, terminal_row=png_row)
+    assert [type(b) for b in r1.content] == [mcp_types.TextContent, mcp_types.ImageContent]
+    img = r1.content[1]
+    assert isinstance(img, mcp_types.ImageContent)
+    assert img.data == "+/8=" and img.meta == {"dev.vfs/path": "/pixel.png", "dev.vfs/version": 5}
+
+    # On legacy revision, inline PNG carries meta=None.
+    r1_leg = to_call_tool_result(run_ok, revision="2024-11-05", terminal_row=png_row)
+    assert len(r1_leg.content) == 2 and r1_leg.content[1].meta is None
+
+    # 2. Data-cleared oversized/unsupported video row emits ResourceLink on structured, suppressed on legacy.
+    vid_cleared = _bin_row("/clip.mp4", mime_type="video/mp4", data=None, size_bytes=99_999, version=2)
+    run_vid = Run(ops=("cli",), stdout=render_placeholder(vid_cleared) + "\n", exit_code=0)
+    r2 = to_call_tool_result(run_vid, revision=MODERN, terminal_row=vid_cleared)
+    assert [type(b) for b in r2.content] == [mcp_types.TextContent, mcp_types.ResourceLink]
+    assert len(to_call_tool_result(run_vid, revision="2024-11-05", terminal_row=vid_cleared).content) == 1
+
+    # 3. Cut stdout (len(fitted.stdout) < len(answer.stdout)) omits terminal_row completely.
+    long_run = Run(ops=("cli",), stdout="line\n" * 200 + render_placeholder(png_row) + "\n", exit_code=0)
+    r3 = to_call_tool_result(long_run, revision=MODERN, budgets=WireBudgets(text=200), terminal_row=png_row)
+    assert len(r3.content) == 1
+
+    # 4. media_blocks=0 falls back to ResourceLink and merges vfs.elided["media"]=1; links=0 adds links=1.
+    r4 = to_call_tool_result(run_ok, revision=MODERN, budgets=WireBudgets(media_blocks=0), terminal_row=png_row)
+    assert [type(b) for b in r4.content] == [mcp_types.TextContent, mcp_types.ResourceLink]
+    assert _elided(_structured(r4))[0]["data"][_ELIDED] == {"media": 1}
+
+    r5 = to_call_tool_result(
+        run_ok, revision=MODERN, budgets=WireBudgets(media_blocks=0, links=0), terminal_row=png_row
+    )
+    assert len(r5.content) == 1
+    assert _elided(_structured(r5))[0]["data"][_ELIDED] == {"media": 1, "links": 1}

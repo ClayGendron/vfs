@@ -113,6 +113,9 @@ GRANT_WRITE_OPS: Final[frozenset[Op]] = GRANT_OPS - {"grants"}
 WRITE_GATED_OPS: Final[frozenset[Op]] = MUTATING_OPS | GRANT_WRITE_OPS
 """Every op a read-only mount refuses: the mutations and the grant writes."""
 
+DESTRUCTIVE_OPS: Final[frozenset[Op]] = frozenset({"delete", "destroy", "move", "write", "edit", "revoke", "rmedge"})
+"""Write-gated verbs that can delete, remove, or overwrite stored state."""
+
 KEYED_OPS: Final[frozenset[Op]] = frozenset(
     {"write", "edit", "mkdir", "delete", "restore", "copy", "move", "mkedge", "rmedge", "grant", "revoke"}
 )
@@ -128,6 +131,9 @@ with the operator too."""
 
 ALL_OPS: Final[frozenset[Op]] = MUTATING_OPS | READ_OPS | EXEC_OPS | GRANT_OPS
 """Every routed op. The drift test pins the router's public surface to this."""
+
+AGENT_OPS: Final[frozenset[Op]] = ALL_OPS - DEVELOPER_OPS
+"""Every routed op eligible for an agent-facing MCP tool surface (never ``DEVELOPER_OPS`` and never ``cli``)."""
 
 MANAGEMENT_METHODS: Final[frozenset[str]] = frozenset(
     {"add_mount", "remove_mount", "update_mount", "install_extensions", "close", "locate", "locate_edge"}

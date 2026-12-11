@@ -359,3 +359,11 @@ def test_the_shell_is_a_front_and_no_op() -> None:
 def test_a_mount_cannot_mask_the_shell() -> None:
     with pytest.raises(ValueError, match="cli"):
         mounts.validate_deny_ops(frozenset({"cli"}))  # ty: ignore[invalid-argument-type]
+
+
+def test_agent_ops_and_destructive_ops_partition_correctly() -> None:
+    assert ops.AGENT_OPS == ALL_OPS - DEVELOPER_OPS
+    assert ops.AGENT_OPS.isdisjoint(DEVELOPER_OPS)
+    assert "cli" not in ops.AGENT_OPS
+    assert ops.DESTRUCTIVE_OPS <= ops.WRITE_GATED_OPS
+    assert set(ops.DESTRUCTIVE_OPS) == {"delete", "destroy", "move", "write", "edit", "revoke", "rmedge"}
