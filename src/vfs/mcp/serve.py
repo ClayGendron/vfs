@@ -70,8 +70,9 @@ except ImportError as exc:
 from vfs.authority import Authority, Principal, _principal_id, authority_from_attestation, authority_from_token
 from vfs.base import AsyncVirtualFileSystem
 from vfs.mcp.auth import TokenVerifier
+from vfs.mcp.budgets import DEFAULT_BUDGETS, WireBudgets
 from vfs.mcp.line_tool import CLI_TOOL_NAME, call_cli, cli_tool_definition
-from vfs.mcp.reply import DEFAULT_BUDGETS, Revision, WireBudgets, revision_of, to_call_tool_result
+from vfs.mcp.reply import Revision, revision_of, to_call_tool_result
 from vfs.mcp.schemas import call_args, fetch_columns, verb_tools
 from vfs.ops import AGENT_OPS, EXEC_OPS, LISTING_OPS, WRITE_GATED_OPS, Op
 from vfs.result_errors import ErrorKind, ResultError, classified
@@ -255,7 +256,7 @@ async def serve(
     ``"127.0.0.1"``, *port* ``8000``, *tools* ``None`` for every tool of
     the endpoint, *allow_open* and *allow_anonymous* ``False``,
     *actor_for_client* ``None`` and *budgets*
-    :data:`~vfs.mcp.reply.DEFAULT_BUDGETS`. The signature shows that
+    :data:`~vfs.mcp.budgets.DEFAULT_BUDGETS`. The signature shows that
     unpassed state as ``_UNSTATED``.
 
     A keyword the caller passes is stated, whatever its value, and no

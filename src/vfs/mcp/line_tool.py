@@ -31,7 +31,8 @@ except ImportError as exc:
     raise ImportError(msg) from exc
 
 from vfs.deadline import WALL_TIME_BUDGET
-from vfs.mcp.reply import DEFAULT_BUDGETS, Revision, WireBudgets, to_call_tool_result
+from vfs.mcp.budgets import DEFAULT_BUDGETS, WireBudgets
+from vfs.mcp.reply import Revision, to_call_tool_result
 from vfs.mcp.schemas import output_schema
 from vfs.paths import resolve_path
 from vfs.result_errors import ErrorKind, classified

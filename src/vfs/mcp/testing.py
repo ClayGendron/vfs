@@ -8,7 +8,7 @@ mounted MCP server consumes it.
 :func:`from_call_tool_result` reads an MCP ``tools/call`` reply (either a
 ``CallToolResult`` or raw JSON mapping) back into a typed
 :class:`~vfs.results.Outcome` under the same
-:class:`~vfs.mcp.reply.WireBudgets`, never mutating its input, opening
+:class:`~vfs.mcp.budgets.WireBudgets`, never mutating its input, opening
 storage, or fetching URIs. Native VFS replies reconstruct their answer class
 (with ``_meta`` media reattachment and bounded legacy embedded bytes); foreign
 MCP replies project into ``Rows[EntryRow]`` at ``at/<i>`` (or
@@ -30,17 +30,8 @@ except ImportError as exc:
     msg = "vfs.mcp.testing needs the 'mcp-types' package: install vfs-py[mcp]"
     raise ImportError(msg) from exc
 
-from vfs.mcp.reply import (
-    _META_PATH,
-    _META_ROW,
-    _META_VERSION,
-    DEFAULT_BUDGETS,
-    WireBudgets,
-    _compact_bytes,
-    _json_safe,
-    _model_to_dict,
-    _truncated_warning,
-)
+from vfs.mcp.budgets import DEFAULT_BUDGETS, WireBudgets, compact_bytes, json_safe, model_to_dict, truncated_warning
+from vfs.mcp.reply import META_PATH, META_ROW, META_VERSION
 from vfs.mcp.strict_base64 import decode_strict_base64, encoded_length, strict_raw_length
 from vfs.models import EntryRow, Node
 from vfs.paths import Path
@@ -336,13 +327,13 @@ def _decode_budgeted_media(
 ) -> _DecodedMedia:
     """Decode one inline media or blob payload under first-fit media budgets, shared by native and foreign replies."""
     if not budgets.media_enabled or media_count >= budgets.media_blocks:
-        return _DecodedMedia(None, _truncated_warning(f"block {b_idx}: media block budget exceeded"), True)
+        return _DecodedMedia(None, truncated_warning(f"block {b_idx}: media block budget exceeded"), True)
     remaining = min(budgets.media_block_bytes, budgets.media_bytes - media_raw_bytes)
     decoded = decode_strict_base64(b64_data, max_raw_bytes=remaining)
     if decoded.data is None:
         assert decoded.error is not None
         if decoded.exceeded_budget:
-            return _DecodedMedia(None, _truncated_warning(f"block {b_idx}: {decoded.error}"), True)
+            return _DecodedMedia(None, truncated_warning(f"block {b_idx}: {decoded.error}"), True)
         return _DecodedMedia(None, _block_warning(b_idx, decoded.error), False)
     return _DecodedMedia(decoded.data, None, False)
 
@@ -451,7 +442,7 @@ def _attach_legacy_data(
         if s_idx is None:
             continue
         if not budgets.media_enabled or media_count >= budgets.media_blocks:
-            warnings.append(_truncated_warning(f"{label} {w_idx}: embedded bytes exceed media budget"))
+            warnings.append(truncated_warning(f"{label} {w_idx}: embedded bytes exceed media budget"))
             continue
         rem = min(budgets.media_block_bytes, budgets.media_bytes - media_raw_bytes)
         if isinstance(raw_val, str):
@@ -471,7 +462,7 @@ def _attach_legacy_data(
         else:
             raw_len = raw_val.nbytes if isinstance(raw_val, memoryview) else len(raw_val)
             if raw_len > rem:
-                warnings.append(_truncated_warning(f"{label} {w_idx}: embedded bytes exceed media budget"))
+                warnings.append(truncated_warning(f"{label} {w_idx}: embedded bytes exceed media budget"))
                 continue
             raw_bytes = raw_val if isinstance(raw_val, bytes) else bytes(raw_val)
         item = surviving[s_idx]
@@ -493,25 +484,25 @@ def _parse_media_meta(blk: Mapping[str, Any], btype: str, b_idx: int) -> _Parsed
         btype == "audio" and not block_base_mime.startswith("audio/")
     ):
         return _block_warning(b_idx, f"mimeType {mime!r} incompatible with {btype} block")
-    if not isinstance(meta, Mapping) or not isinstance(meta.get(_META_PATH), str):
-        return _block_warning(b_idx, f"missing {_META_PATH!r} in _meta")
+    if not isinstance(meta, Mapping) or not isinstance(meta.get(META_PATH), str):
+        return _block_warning(b_idx, f"missing {META_PATH!r} in _meta")
     try:
-        target_path = Path(meta[_META_PATH])
+        target_path = Path(meta[META_PATH])
     except ValueError as exc:
-        return _block_warning(b_idx, f"invalid {_META_PATH!r}: {exc}")
+        return _block_warning(b_idx, f"invalid {META_PATH!r}: {exc}")
 
     target_version: int | None = None
-    if _META_VERSION in meta and meta[_META_VERSION] is not None:
-        raw_ver = meta[_META_VERSION]
+    if META_VERSION in meta and meta[META_VERSION] is not None:
+        raw_ver = meta[META_VERSION]
         if type(raw_ver) is not int:
-            return _block_warning(b_idx, f"non-integer {_META_VERSION!r}")
+            return _block_warning(b_idx, f"non-integer {META_VERSION!r}")
         target_version = raw_ver
 
     target_wire_row: int | None = None
-    if _META_ROW in meta and meta[_META_ROW] is not None:
-        raw_row = meta[_META_ROW]
+    if META_ROW in meta and meta[META_ROW] is not None:
+        raw_row = meta[META_ROW]
         if type(raw_row) is not int or raw_row < 0:
-            return _block_warning(b_idx, f"invalid {_META_ROW!r}")
+            return _block_warning(b_idx, f"invalid {META_ROW!r}")
         target_wire_row = raw_row
 
     return _ParsedMediaMeta(b64_data, block_base_mime, target_path, target_version, target_wire_row)
@@ -734,12 +725,12 @@ class _NativeAttacher:
 
     def _keep_unknown(self, b_idx: int, blk: Mapping[str, Any]) -> None:
         """Keep a block of a type no decoder knows under ``vfs.blocks`` while the payload budget lasts."""
-        entry_cost = _compact_bytes({str(b_idx): _json_safe(blk)})
+        entry_cost = compact_bytes({str(b_idx): json_safe(blk)})
         if self._unknown_bytes + entry_cost <= self._budgets.payload_bytes:
             self._unknown[str(b_idx)] = blk
             self._unknown_bytes += entry_cost
         else:
-            self._warnings.append(_truncated_warning(f"block {b_idx}: unknown block exceeds payload budget"))
+            self._warnings.append(truncated_warning(f"block {b_idx}: unknown block exceeds payload budget"))
 
     def _attach_media(self, b_idx: int, blk: Mapping[str, Any], btype: str) -> None:
         """Attach one image or audio block to the row its ``_meta`` names, under the media budget, or warn why not."""
@@ -832,14 +823,14 @@ def _foreign_structured_only_rows(
     except ValueError as exc:
         warnings.append(_block_warning(0, f"synthetic path overflow: {exc}"))
     else:
-        body = json.dumps(_json_safe(structured), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        body = json.dumps(json_safe(structured), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         row = _text_entry_row(row_path, body, mime_type="application/json")
-        cost = _compact_bytes(_model_to_dict(row.without_bytes()))
+        cost = compact_bytes(model_to_dict(row.without_bytes()))
         if struct_bytes_used + cost <= budgets.payload_bytes:
             foreign_rows.append(row)
         else:
             warnings.append(
-                _truncated_warning("structuredContent text row exceeds payload budget", elided={"blocks": 1})
+                truncated_warning("structuredContent text row exceeds payload budget", elided={"blocks": 1})
             )
     return Rows[EntryRow](ops=(), rows=tuple(foreign_rows), errors=warnings, **extras)
 
@@ -1029,12 +1020,12 @@ def _from_foreign_reply(
     extras: dict[str, Any] = {}
     struct_bytes_used = 0
     if structured is not None:
-        s_cost = _compact_bytes({"structured": _json_safe(structured)})
+        s_cost = compact_bytes({"structured": json_safe(structured)})
         if s_cost <= budgets.payload_bytes:
             extras["structured"] = structured
             struct_bytes_used += s_cost
         else:
-            warnings.append(_truncated_warning("foreign structuredContent exceeds payload budget"))
+            warnings.append(truncated_warning("foreign structuredContent exceeds payload budget"))
 
     if is_error:
         return _foreign_error_run(blocks, warnings=warnings, extras=extras)
@@ -1083,16 +1074,16 @@ def _from_foreign_reply(
             continue
         assert decoded.row is not None
 
-        row_cost = _compact_bytes(_model_to_dict(decoded.row.without_bytes()))
+        row_cost = compact_bytes(model_to_dict(decoded.row.without_bytes()))
         extra_cost = 0
         if decoded.link_entry is not None:
-            extra_cost += _compact_bytes({str(b_idx): _json_safe(decoded.link_entry)})
+            extra_cost += compact_bytes({str(b_idx): json_safe(decoded.link_entry)})
         if decoded.raw_entry is not None:
-            extra_cost += _compact_bytes({str(b_idx): _json_safe(decoded.raw_entry)})
+            extra_cost += compact_bytes({str(b_idx): json_safe(decoded.raw_entry)})
         if struct_bytes_used + row_cost + extra_cost > budgets.payload_bytes:
             omitted = len(blocks) - b_idx
             warnings.append(
-                _truncated_warning(
+                truncated_warning(
                     f"omitted {omitted} foreign block(s) at payload byte budget",
                     elided={"blocks": omitted},
                 )

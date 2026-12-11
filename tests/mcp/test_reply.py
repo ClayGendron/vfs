@@ -30,18 +30,17 @@ import vfs.mcp.line_tool
 import vfs.mcp.reply
 import vfs.mcp.schemas
 from vfs.base import AsyncVirtualFileSystem
-from vfs.mcp.reply import (
-    DEFAULT_BUDGETS,
-    MEDIA_BLOCK_BUDGET,
+from vfs.mcp.budgets import (
     MEDIA_BLOCK_BYTE_BUDGET,
-    MEDIA_BYTE_BUDGET,
     MIN_PAYLOAD_BYTE_BUDGET,
     PAYLOAD_BYTE_BUDGET,
     PAYLOAD_ERROR_BUDGET,
+    WireBudgets,
+)
+from vfs.mcp.reply import (
     STRUCTURED_REVISIONS,
     TEXT_ONLY_REVISIONS,
     Revision,
-    WireBudgets,
     revision_of,
     to_call_tool_result,
 )
@@ -719,57 +718,8 @@ def test_the_reply_module_names_its_extra_when_mcp_types_is_missing(monkeypatch:
 
 
 # ---------------------------------------------------------------------------
-# WireBudgets and argument validation
+# Argument validation
 # ---------------------------------------------------------------------------
-
-
-def test_wire_budgets_defaults_match_declared_constants() -> None:
-    assert WireBudgets(RENDER_CHARACTER_BUDGET, PAYLOAD_BYTE_BUDGET, PAYLOAD_ERROR_BUDGET) == DEFAULT_BUDGETS
-    full = WireBudgets(
-        media_blocks=MEDIA_BLOCK_BUDGET,
-        media_block_bytes=MEDIA_BLOCK_BYTE_BUDGET,
-        media_bytes=MEDIA_BYTE_BUDGET,
-    )
-    assert full == DEFAULT_BUDGETS
-
-
-def test_wire_budgets_accepts_zero_media_limits() -> None:
-    zero = WireBudgets(media_blocks=0, media_block_bytes=0, media_bytes=0)
-    assert (zero.media_blocks, zero.media_block_bytes, zero.media_bytes) == (0, 0, 0)
-
-
-@pytest.mark.parametrize(
-    "field",
-    ["text", "payload_bytes", "max_errors", "media_blocks", "media_block_bytes", "media_bytes"],
-)
-@pytest.mark.parametrize("bad_value", [True, False, None, 1.5, "100"])
-def test_wire_budgets_rejects_non_integer_field(field: str, bad_value: Any) -> None:
-    kwargs: dict[str, Any] = {field: bad_value}
-    with pytest.raises(TypeError, match=field):
-        WireBudgets(**kwargs)
-
-
-@pytest.mark.parametrize(
-    ("field", "bad_value"),
-    [
-        ("text", 0),
-        ("text", -1),
-        ("text", RENDER_CHARACTER_BUDGET + 1),
-        ("payload_bytes", MIN_PAYLOAD_BYTE_BUDGET - 1),
-        ("payload_bytes", PAYLOAD_BYTE_BUDGET + 1),
-        ("max_errors", 0),
-        ("max_errors", PAYLOAD_ERROR_BUDGET + 1),
-        ("media_blocks", -1),
-        ("media_blocks", MEDIA_BLOCK_BUDGET + 1),
-        ("media_block_bytes", -1),
-        ("media_block_bytes", MEDIA_BLOCK_BYTE_BUDGET + 1),
-        ("media_bytes", -1),
-        ("media_bytes", MEDIA_BYTE_BUDGET + 1),
-    ],
-)
-def test_wire_budgets_rejects_out_of_range_field(field: str, bad_value: int) -> None:
-    with pytest.raises(ValueError, match=field):
-        WireBudgets(**{field: bad_value})
 
 
 @pytest.mark.parametrize(

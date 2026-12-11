@@ -26,7 +26,7 @@ from tests.support.tokens import lawful_claims, sign, verifier
 from vfs import AsyncVirtualFileSystem, InMemoryStorage
 from vfs.authority import ATTEST_MEMBERS_SCOPE, MAX_SUBJECTS, Authority, Principal
 from vfs.mcp import HttpTransport, StdioTransport, http_app, serve
-from vfs.mcp.reply import DEFAULT_BUDGETS, WireBudgets
+from vfs.mcp.budgets import DEFAULT_BUDGETS, WireBudgets
 from vfs.mcp.serve import (
     ATTEST_MEMBERS_META_KEY,
     MCP_DEFAULT_ACTOR,

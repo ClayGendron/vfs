@@ -12,7 +12,8 @@ import mcp_types
 import pytest
 
 import vfs.mcp.testing
-from vfs.mcp.reply import WireBudgets, to_call_tool_result
+from vfs.mcp.budgets import WireBudgets
+from vfs.mcp.reply import to_call_tool_result
 from vfs.mcp.testing import from_call_tool_result
 from vfs.models import Change, EdgeChange, EdgeRow, EntryRow, GrepHit, GrepLine, Node, SearchHit, VersionRow
 from vfs.paths import MAX_PATH_LENGTH, Path
