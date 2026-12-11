@@ -383,7 +383,7 @@ class _RestoreLadder:
                 self._restored[mapped] = member["entry_id"]
 
 
-class _Permit(Protocol):
+class RestorePermit(Protocol):
     """The caller's say on one restore target, asked before the ladder's refusal is worded.
 
     It is given the target, its destination, the row the caller is
@@ -507,7 +507,7 @@ async def restore_plan(
     to: Path | None = None,
     parents: bool = False,
     authority: Authority | None,
-    permit: _Permit | None = None,
+    permit: RestorePermit | None = None,
     reach: Admits | None = None,
     hint: Callable[[AsyncSession, Sequence[ResultError]], Awaitable[list[ResultError]]],
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
@@ -802,7 +802,7 @@ async def _judge_targets(
     call: _Restore,
     reached: _Reached,
     targets: list[Path],
-    permit: _Permit | None,
+    permit: RestorePermit | None,
     required: Mapping[Path, VidOrAbsent],
     *,
     parents: bool,

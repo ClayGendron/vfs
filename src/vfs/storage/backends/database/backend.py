@@ -1047,7 +1047,7 @@ class DatabaseStorage:
         if path != TRASH_ROOT:
 
             async def judge(session: AsyncSession) -> tuple[tuple[ResultError, ...], DestroyPlan | None]:
-                judged = await judge_destroy(session, self._host, self._gate, who, self._host.trash_days, path=path)
+                judged = await judge_destroy(session, self._host, self._gate, who, path=path)
                 return judged.refusals, judged.plan
 
             return await self._execute_topology(
@@ -1371,7 +1371,7 @@ class DatabaseStorage:
         source subtree contains rows placed by an earlier pair of the same call,
         which ``transfer_rows`` still judges and rolls back in place.
         """
-        return await admit_op(call, self._host, self._gate, authority, self._host.trash_days, self._execute_as)
+        return await admit_op(call, self._host, self._gate, authority, self._execute_as)
 
     async def lookup_replay(
         self, call: KeyedStorageCall, *, request_key: str, authority: Authority | None = None

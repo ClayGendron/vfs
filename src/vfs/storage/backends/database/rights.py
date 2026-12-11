@@ -996,30 +996,50 @@ async def grant_refusal(
     return classified(ErrorKind.not_found, path)
 
 
-async def grant_judgement(
+async def grant_refusal_for_grant(
     session: AsyncSession,
     tables: VFSTables,
     profile: DialectProfile,
     membership_budget: int,
-    op: str,
     gate: WriteGate,
     *,
     path: Path,
-    principal: str | None = None,
-    level: GrantLevel = "read_write",
+    principal: str,
+    level: GrantLevel,
 ) -> ResultError | None:
-    """Apply each grant verb's fixed arguments to :func:`grant_refusal`."""
-    if op == "grant":
-        clean_principal = None if principal is None else plain(principal)
-        clean_level = cast("GrantLevel", plain(level))
-        return await grant_refusal(
-            session, tables, profile, membership_budget, "grant", gate, path, clean_principal, clean_level, subtree=True
-        )
-    if op == "revoke":
-        clean_principal = None if principal is None else plain(principal)
-        return await grant_refusal(
-            session, tables, profile, membership_budget, "revoke", gate, path, clean_principal, "read", subtree=True
-        )
+    """The refusal :func:`grant_refusal` gives ``grant`` of *level* to *principal* on *path* and beneath it."""
+    clean_level = cast("GrantLevel", plain(level))
+    return await grant_refusal(
+        session, tables, profile, membership_budget, "grant", gate, path, plain(principal), clean_level, subtree=True
+    )
+
+
+async def grant_refusal_for_revoke(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    gate: WriteGate,
+    *,
+    path: Path,
+    principal: str,
+) -> ResultError | None:
+    """The refusal :func:`grant_refusal` gives ``revoke`` of *principal*'s row on *path*, judged as ``grant`` is."""
+    return await grant_refusal(
+        session, tables, profile, membership_budget, "revoke", gate, path, plain(principal), "read", subtree=True
+    )
+
+
+async def grant_refusal_for_posture(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    gate: WriteGate,
+    *,
+    path: Path,
+) -> ResultError | None:
+    """The refusal :func:`grant_refusal` gives ``set_posture`` on *path*, which names no principal and no subtree."""
     return await grant_refusal(
         session, tables, profile, membership_budget, "set_posture", gate, path, None, "read_write", subtree=False
     )
@@ -1047,8 +1067,8 @@ async def grant_rows(
     what it holds is what the committed rows say now. The stamp retires
     every cached compile *principal* is a subject or a group of.
     """
-    refusal = await grant_judgement(
-        session, tables, profile, membership_budget, "grant", gate, path=path, principal=principal, level=level
+    refusal = await grant_refusal_for_grant(
+        session, tables, profile, membership_budget, gate, path=path, principal=principal, level=level
     )
     if refusal is not None:
         return refused("grant", refusal)
@@ -1076,8 +1096,8 @@ async def revoke_rows(
     parity: the gate already judged it.
     """
     del authority
-    refusal = await grant_judgement(
-        session, tables, profile, membership_budget, "revoke", gate, path=path, principal=principal
+    refusal = await grant_refusal_for_revoke(
+        session, tables, profile, membership_budget, gate, path=path, principal=principal
     )
     if refusal is not None:
         return refused("revoke", refusal)
@@ -1162,7 +1182,7 @@ async def set_posture(
     everyone principal is stamped, for the caller that holds the
     posture alone.
     """
-    refusal = await grant_judgement(session, tables, profile, membership_budget, "set_posture", gate, path=path)
+    refusal = await grant_refusal_for_posture(session, tables, profile, membership_budget, gate, path=path)
     if refusal is not None:
         return refused("set_posture", refusal)
     await open_relabel(session, tables, profile, str(path), revision)

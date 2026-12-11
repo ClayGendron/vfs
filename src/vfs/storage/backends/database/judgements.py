@@ -26,8 +26,15 @@ from vfs.ops import ACCEPT_BODY_SYSTEM_ONLY, ADDITIVE_WRITE, VERB_RUNGS, Needs
 from vfs.paths import DESTROY_ADDRESS, ROOT, TRASH_ROOT, Path, address_of, check_target_path, is_trash_path
 from vfs.results import ErrorKind, Outcome, ResultError, classified
 from vfs.storage.backends.database.authorized import gate_transfer
-from vfs.storage.backends.database.rights import WriteGate, denied, grant_judgement, membership_refusal
-from vfs.storage.backends.database.trash import DestroyPlan, RestorePlan, destroy_plan, restore_plan
+from vfs.storage.backends.database.rights import (
+    WriteGate,
+    denied,
+    grant_refusal_for_grant,
+    grant_refusal_for_posture,
+    grant_refusal_for_revoke,
+    membership_refusal,
+)
+from vfs.storage.backends.database.trash import DestroyPlan, RestorePermit, RestorePlan, destroy_plan, restore_plan
 from vfs.storage.backends.database.writes import bodiless_refusals
 from vfs.storage.calls import (
     AcceptBodyCall,
@@ -202,12 +209,7 @@ async def judge_edit(
 ) -> Judged[None]:
     """Judge ``edit`` targets at the modify rung."""
     del host, edits, if_vids
-    targets = targets_of(path, paths)
-
-    async def check(gate: WriteGate) -> Judged[None]:
-        return Judged(gate, tuple(await gate.targets(session, targets, "modify")))
-
-    return await _with_gate(session, gate_for, who, VERB_RUNGS["edit"], check)
+    return await _judge_modify(session, gate_for, who, "edit", targets_of(path, paths))
 
 
 async def judge_chmod(
@@ -222,12 +224,7 @@ async def judge_chmod(
 ) -> Judged[None]:
     """Judge ``chmod`` targets at the modify rung."""
     del host, executable
-    targets = targets_of(path, paths)
-
-    async def check(gate: WriteGate) -> Judged[None]:
-        return Judged(gate, tuple(await gate.targets(session, targets, "modify")))
-
-    return await _with_gate(session, gate_for, who, VERB_RUNGS["chmod"], check)
+    return await _judge_modify(session, gate_for, who, "chmod", targets_of(path, paths))
 
 
 async def judge_mkdir(
@@ -364,38 +361,6 @@ async def judge_restore(
         if refusals := await gate.anonymous(session, checked):
             return Judged(gate, tuple(refusals))
 
-        async def permit(
-            s: AsyncSession, target: Path, dest: Path, row: Mapping[Any, Any] | None, verdict: ResultError | None
-        ) -> ResultError | None:
-            if gate.whole:
-                return None
-            if address_of(str(target)).trashed and (row is None or not gate.view.shows(row)):
-                return classified(ErrorKind.not_found, target)
-            if row is None or not gate.view.shows(row):
-                door = row is not None and row["kind"] == "directory"
-                if door and await gate.view.road(s, [target], trashed=True):
-                    return denied(target)
-                return await gate.missing(s, target)
-            if row["deleted_at"] is None:
-                return None
-            refusal = gate.row(target, row["path"], row["owner_id"], row["everyone_level"], gate.needs.primary)
-            if refusal is None and row["kind"] == "directory":
-                beneath = await gate.subtrees(s, [Path._brand(row["path"])], gate.needs.primary)
-                refusal = denied(target) if beneath else None
-            if refusal is None and dest != Path._brand(row["path"]):
-                dest_refusals = await gate.targets(s, [dest], "create", parents=parents)
-                if dest_refusals:
-                    return dest_refusals[0]
-            if (
-                refusal is None
-                and verdict is not None
-                and verdict.path is not None
-                and str(dest).startswith(str(verdict.path) + "/")
-            ):
-                # The ladder named an ancestor of dest: word it over what the caller may see, even on trash paths.
-                return await gate.missing(s, dest)
-            return refusal
-
         plan = await restore_plan(
             session,
             host.tables,
@@ -406,7 +371,7 @@ async def judge_restore(
             to=to,
             parents=parents,
             authority=who,
-            permit=permit,
+            permit=_restore_permit(gate, parents=parents),
             reach=lambda row: gate.whole or gate.view.holds(row, gate.needs.primary),
             hint=lambda s, errors: gate.view.hint(s, errors),
             if_vids=if_vids,
@@ -422,11 +387,10 @@ async def judge_destroy(
     host: EngineHost,
     gate_for: GateFor,
     who: Authority,
-    trash_days: int,
     *,
     path: Path,
 ) -> Judged[DestroyPlan]:
-    """Judge ``destroy``: anonymous gate at trash paths followed by :func:`destroy_plan`."""
+    """Judge ``destroy``: anonymous gate at trash paths followed by :func:`destroy_plan` under the host's window."""
 
     async def check(gate: WriteGate) -> Judged[DestroyPlan]:
         stored = Path._brand(address_of(str(path)).stored)
@@ -440,7 +404,7 @@ async def judge_destroy(
             path=path,
             authority=who,
             shows=lambda row: gate.whole or gate.view.shows(row),
-            trash_days=trash_days,
+            trash_days=host.trash_days,
         )
         return Judged(gate, plan.refusals, plan)
 
@@ -457,23 +421,23 @@ async def judge_grant(
     principal: str,
     level: GrantLevel,
 ) -> Judged[None]:
-    """Judge ``grant`` through :func:`grant_judgement`."""
-
-    async def check(gate: WriteGate) -> Judged[None]:
-        refusal = await grant_judgement(
+    """Judge ``grant`` through :func:`~vfs.storage.backends.database.rights.grant_refusal_for_grant`."""
+    return await _judge_one_refusal(
+        session,
+        gate_for,
+        who,
+        "grant",
+        lambda gate: grant_refusal_for_grant(
             session,
             host.tables,
             host.profile,
             host.membership_budget,
-            "grant",
             gate,
             path=path,
             principal=principal,
             level=level,
-        )
-        return Judged(gate, () if refusal is None else (refusal,))
-
-    return await _with_gate(session, gate_for, who, VERB_RUNGS["grant"], check)
+        ),
+    )
 
 
 async def judge_revoke(
@@ -485,22 +449,16 @@ async def judge_revoke(
     path: Path,
     principal: str,
 ) -> Judged[None]:
-    """Judge ``revoke`` through :func:`grant_judgement`."""
-
-    async def check(gate: WriteGate) -> Judged[None]:
-        refusal = await grant_judgement(
-            session,
-            host.tables,
-            host.profile,
-            host.membership_budget,
-            "revoke",
-            gate,
-            path=path,
-            principal=principal,
-        )
-        return Judged(gate, () if refusal is None else (refusal,))
-
-    return await _with_gate(session, gate_for, who, VERB_RUNGS["revoke"], check)
+    """Judge ``revoke`` through :func:`~vfs.storage.backends.database.rights.grant_refusal_for_revoke`."""
+    return await _judge_one_refusal(
+        session,
+        gate_for,
+        who,
+        "revoke",
+        lambda gate: grant_refusal_for_revoke(
+            session, host.tables, host.profile, host.membership_budget, gate, path=path, principal=principal
+        ),
+    )
 
 
 async def judge_set_posture(
@@ -512,16 +470,17 @@ async def judge_set_posture(
     path: Path,
     posture: Posture,
 ) -> Judged[None]:
-    """Judge ``set_posture`` through :func:`grant_judgement`."""
+    """Judge ``set_posture`` through :func:`~vfs.storage.backends.database.rights.grant_refusal_for_posture`."""
     del posture
-
-    async def check(gate: WriteGate) -> Judged[None]:
-        refusal = await grant_judgement(
-            session, host.tables, host.profile, host.membership_budget, "set_posture", gate, path=path
-        )
-        return Judged(gate, () if refusal is None else (refusal,))
-
-    return await _with_gate(session, gate_for, who, VERB_RUNGS["set_posture"], check)
+    return await _judge_one_refusal(
+        session,
+        gate_for,
+        who,
+        "set_posture",
+        lambda gate: grant_refusal_for_posture(
+            session, host.tables, host.profile, host.membership_budget, gate, path=path
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -534,7 +493,6 @@ async def admit_op(
     host: EngineHost,
     gate_for: GateFor,
     authority: Authority | None,
-    trash_days: int,
     execute_read: Callable[[str, Callable[[AsyncSession], Awaitable[Outcome]], type[Outcome]], Awaitable[Outcome]],
 ) -> Outcome:
     """Answer :meth:`DatabaseStorage.admits` for typed *call* without writing or taking locks."""
@@ -542,9 +500,13 @@ async def admit_op(
         return Outcome(ops=(call.op,), errors=list(accept_body_prelude(authority, host)))
     who = Authority.system() if authority is None else authority
     if isinstance(call, AddMemberCall):
-        return Outcome(ops=(call.op,), errors=list(_judge_add_member(who, group=call.group, member=call.member)))
+        return Outcome(
+            ops=(call.op,), errors=list(_judge_membership(call.op, who, group=call.group, member=call.member))
+        )
     if isinstance(call, RemoveMemberCall):
-        return Outcome(ops=(call.op,), errors=list(_judge_remove_member(who, group=call.group, member=call.member)))
+        return Outcome(
+            ops=(call.op,), errors=list(_judge_membership(call.op, who, group=call.group, member=call.member))
+        )
     if isinstance(call, WriteCall):
         refusals, _ = write_prelude(
             entries=call.entries,
@@ -565,7 +527,7 @@ async def admit_op(
         return Outcome(ops=(call.op,), errors=list(refusals))
 
     async def run(session: AsyncSession) -> Outcome:
-        judged = await _judge_in_session(session, call, host, gate_for, who, trash_days)
+        judged = await _judge_in_session(session, call, host, gate_for, who)
         return Outcome(ops=(call.op,), errors=list(judged.refusals))
 
     return await execute_read(call.op, run, Outcome)
@@ -590,16 +552,81 @@ async def _with_gate(
     return await body(gate)
 
 
-def _judge_add_member(who: Authority, *, group: str, member: str) -> tuple[ResultError, ...]:
-    """Pure rights and id check for ``add_member``."""
-    refusal = membership_refusal("add_member", group, member, who)
+def _judge_membership(
+    op: Literal["add_member", "remove_member"], who: Authority, *, group: str, member: str
+) -> tuple[ResultError, ...]:
+    """Pure rights and id check for ``add_member`` or ``remove_member``."""
+    refusal = membership_refusal(op, group, member, who)
     return () if refusal is None else (refusal,)
 
 
-def _judge_remove_member(who: Authority, *, group: str, member: str) -> tuple[ResultError, ...]:
-    """Pure rights and id check for ``remove_member``."""
-    refusal = membership_refusal("remove_member", group, member, who)
-    return () if refusal is None else (refusal,)
+async def _judge_modify(
+    session: AsyncSession,
+    gate_for: GateFor,
+    who: Authority,
+    op: Literal["edit", "chmod"],
+    targets: Sequence[Path],
+) -> Judged[None]:
+    """Judge *targets* of ``edit`` or ``chmod`` at the modify rung, the one check the two verbs share."""
+
+    async def check(gate: WriteGate) -> Judged[None]:
+        return Judged(gate, tuple(await gate.targets(session, targets, "modify")))
+
+    return await _with_gate(session, gate_for, who, VERB_RUNGS[op], check)
+
+
+async def _judge_one_refusal(
+    session: AsyncSession,
+    gate_for: GateFor,
+    who: Authority,
+    op: Literal["grant", "revoke", "set_posture"],
+    refusal_of: Callable[[WriteGate], Awaitable[ResultError | None]],
+) -> Judged[None]:
+    """Judge a rights verb whose whole check is one refusal or none, read under the caller's gate."""
+
+    async def check(gate: WriteGate) -> Judged[None]:
+        refusal = await refusal_of(gate)
+        return Judged(gate, () if refusal is None else (refusal,))
+
+    return await _with_gate(session, gate_for, who, VERB_RUNGS[op], check)
+
+
+def _restore_permit(gate: WriteGate, *, parents: bool) -> RestorePermit:
+    """The per-target check :func:`restore_plan` runs for ``restore`` under *gate*, creating parents when *parents*."""
+
+    async def permit(
+        session: AsyncSession, target: Path, dest: Path, row: Mapping[Any, Any] | None, verdict: ResultError | None
+    ) -> ResultError | None:
+        if gate.whole:
+            return None
+        if address_of(str(target)).trashed and (row is None or not gate.view.shows(row)):
+            return classified(ErrorKind.not_found, target)
+        if row is None or not gate.view.shows(row):
+            door = row is not None and row["kind"] == "directory"
+            if door and await gate.view.road(session, [target], trashed=True):
+                return denied(target)
+            return await gate.missing(session, target)
+        if row["deleted_at"] is None:
+            return None
+        refusal = gate.row(target, row["path"], row["owner_id"], row["everyone_level"], gate.needs.primary)
+        if refusal is None and row["kind"] == "directory":
+            beneath = await gate.subtrees(session, [Path._brand(row["path"])], gate.needs.primary)
+            refusal = denied(target) if beneath else None
+        if refusal is None and dest != Path._brand(row["path"]):
+            dest_refusals = await gate.targets(session, [dest], "create", parents=parents)
+            if dest_refusals:
+                return dest_refusals[0]
+        if (
+            refusal is None
+            and verdict is not None
+            and verdict.path is not None
+            and str(dest).startswith(str(verdict.path) + "/")
+        ):
+            # The ladder named an ancestor of dest: word it over what the caller may see, even on trash paths.
+            return await gate.missing(session, dest)
+        return refusal
+
+    return permit
 
 
 async def _judge_transfer(
@@ -627,7 +654,6 @@ async def _judge_in_session(
     host: EngineHost,
     gate_for: GateFor,
     who: Authority,
-    trash_days: int,
 ) -> Judged[object]:
     match call:
         case WriteCall():
@@ -704,7 +730,7 @@ async def _judge_in_session(
                 if_vids=call.if_vids,
             )
         case DestroyCall():
-            return await judge_destroy(session, host, gate_for, who, trash_days, path=call.path)
+            return await judge_destroy(session, host, gate_for, who, path=call.path)
         case GrantCall():
             return await judge_grant(
                 session, host, gate_for, who, path=call.path, principal=call.principal, level=call.level
