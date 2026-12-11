@@ -18,7 +18,7 @@ from importlib.metadata import version as _pkg_version
 from pathlib import Path as FsPath
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, NoReturn, TextIO
 
-from vfs.authority import ANONYMOUS_NAME, SYSTEM_NAME, Authority, Principal, _principal_id
+from vfs.authority import ANONYMOUS_NAME, SYSTEM_NAME, Authority, Principal, principal_id
 from vfs.ops import RUNGS
 from vfs.paths import resolve_path
 from vfs.results.render import render_errors
@@ -253,13 +253,13 @@ def _parse_principal_authority(as_principal: str, *, actor: str | None = None) -
             msg = "--actor requires a named non-anonymous --as principal"
             raise ValueError(msg)
         return Authority.anonymous()
-    validated = _principal_id(as_principal)
+    validated = principal_id(as_principal)
     if validated is None:
         msg = f"invalid --as principal {as_principal!r}"
         raise ValueError(msg)
     user = Principal(validated, kind="user")
     if actor is not None:
-        validated_actor = _principal_id(actor)
+        validated_actor = principal_id(actor)
         if validated_actor is None:
             msg = f"invalid --actor service id {actor!r}"
             raise ValueError(msg)

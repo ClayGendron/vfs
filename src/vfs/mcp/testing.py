@@ -584,9 +584,9 @@ def _from_native_reply(
     payload = dict(structured)
     if is_error or payload.get("success") is False:
         payload["success"] = False
-    accepts_entry_rows = issubclass(cls, Rows) and issubclass(cls._row_type(), EntryRow)
+    accepts_entry_rows = issubclass(cls, Rows) and issubclass(cls.row_type(), EntryRow)
     stripped_legacy = _strip_native_legacy(cls, payload, accepts_entry_rows=accepts_entry_rows)
-    built, wire_to_surviving = cls._from_payload_indexed(payload)
+    built, wire_to_surviving = cls.from_payload_indexed(payload)
     attacher = _NativeAttacher(
         built,
         wire_to_surviving,

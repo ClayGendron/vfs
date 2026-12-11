@@ -336,7 +336,7 @@ def authority_from_token(
         raise ValueError(msg)
     if not isinstance(claims, Mapping):
         return _invalid_identity()
-    sub = _principal_id(claims.get("sub"))
+    sub = principal_id(claims.get("sub"))
     kind = _token_kind(claims)
     scopes = _scopes(claims)
     if sub is None or kind is None or scopes is None:
@@ -392,7 +392,7 @@ def authority_from_attestation(service: Authority, members: object) -> Authority
     seen: dict[str, None] = {}
     service_sub = service.actor.sub
     for item in members:
-        sub = _principal_id(item)
+        sub = principal_id(item)
         if sub is None or sub == service_sub:
             return classified(ErrorKind.invalid, detail=_INVALID_ATTESTED_MEMBERS)
         seen[sub] = None
@@ -517,15 +517,11 @@ def owner_key(authority: Authority) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Internal helpers
+# Principal identifiers
 # ---------------------------------------------------------------------------
 
 
-def _invalid_identity() -> ResultError:
-    return classified(ErrorKind.invalid, detail=_INVALID_IDENTITY)
-
-
-def _principal_id(value: object) -> str | None:
+def principal_id(value: object) -> str | None:
     """*value* when it is a lawful token principal id, else ``None``; the length is read before any scan."""
     if not isinstance(value, str) or len(value) > MAX_PRINCIPAL_ID_LENGTH:
         return None
@@ -534,6 +530,15 @@ def _principal_id(value: object) -> str | None:
     if value in _RESERVED_NAMES or value == EVERYONE_NAME or value.startswith(GROUP_NAME_PREFIX):
         return None
     return value
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _invalid_identity() -> ResultError:
+    return classified(ErrorKind.invalid, detail=_INVALID_IDENTITY)
 
 
 def _token_kind(principal: Mapping[str, object]) -> PrincipalKind | None:
@@ -561,7 +566,7 @@ def _actor(claims: Mapping[str, object]) -> Principal | None:
     act = cast("Mapping[str, object]", claims["act"])
     if "iss" in act and (not isinstance(act["iss"], str) or act["iss"] != claims.get("iss")):
         return None
-    sub = _principal_id(act.get("sub"))
+    sub = principal_id(act.get("sub"))
     kind = _token_kind(act)
     if sub is None or kind is None:
         return None

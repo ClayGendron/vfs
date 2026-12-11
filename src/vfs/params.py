@@ -367,11 +367,11 @@ def param_violation(op: Op, params: Mapping[str, object]) -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# Internal helpers
+# Kind coverage
 # ---------------------------------------------------------------------------
 
 
-def _require_all_param_kinds(name: str, table: Iterable[str]) -> None:
+def require_all_param_kinds(name: str, table: Iterable[str]) -> None:
     """Verify *table* has one entry for every member of :data:`ParamKind` and nothing else."""
     expected = frozenset(get_args(ParamKind))
     actual = frozenset(table)
@@ -380,6 +380,11 @@ def _require_all_param_kinds(name: str, table: Iterable[str]) -> None:
         extra = sorted(actual - expected)
         msg = f"{name} must match ParamKind exactly (missing={missing}, extra={extra})"
         raise ValueError(msg)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
 
 
 def _check_value(op: Op, spec: ParamSpec, value: object) -> str | None:
@@ -519,7 +524,7 @@ _VALUE_CHECKERS: Final[dict[ParamKind, Callable[[Op, ParamSpec, object], str | N
     "request_key": _check_request_key,
     "version_key": _check_version_key,
 }
-_require_all_param_kinds("vfs.params._VALUE_CHECKERS", _VALUE_CHECKERS)
+require_all_param_kinds("vfs.params._VALUE_CHECKERS", _VALUE_CHECKERS)
 
 
 def _vid_or_mark(value: object) -> bool:

@@ -83,8 +83,8 @@ from vfs.results.cut import Block, Body, cut_body
 from vfs.results.envelope import (
     Outcome,
     Rows,
-    _sanitize_bytes,
     bound_wire_errors,
+    sanitize_bytes,
 )
 from vfs.results.execution import LINE_HINT, FittedRun, Run, fit_run
 from vfs.results.grants import Grants
@@ -94,10 +94,10 @@ from vfs.results.projection import ACTION_FUNCTIONS, resolve_projection, validat
 from vfs.results.ranking import Ranking
 from vfs.results.render import (
     FileKeys,
-    _hint_of,
     fit_grants,
     fit_graph,
     fit_result,
+    hint_of,
     render_errors,
     render_placeholder,
     render_write_errors,
@@ -461,7 +461,7 @@ def _project_rows(
         for field_name in ("legs", "lexical_stats"):
             val = getattr(answer, field_name)
             if val is not None:
-                clean_val = json_safe(_sanitize_bytes(val, include_bytes=False))
+                clean_val = json_safe(sanitize_bytes(val, include_bytes=False))
                 if post_ledger.admit(kv_cost(field_name, clean_val)):
                     payload[field_name] = clean_val
                 else:
@@ -734,7 +734,7 @@ def _count_printed_lines(output: str) -> int:
 
 
 def _verb_hint(op: str | None) -> str | None:
-    return LINE_HINT if op == "cli" else _hint_of(op)
+    return LINE_HINT if op == "cli" else hint_of(op)
 
 
 def _carries_structure(revision: Revision) -> bool:

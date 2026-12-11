@@ -384,7 +384,7 @@ class Outcome(BaseModel):
         """
         if strict:
             return cls.model_validate(payload)
-        return cls._from_payload_indexed(payload)[0]
+        return cls.from_payload_indexed(payload)[0]
 
     @classmethod
     def _after_from_payload(cls, result: Any) -> Self:
@@ -398,8 +398,12 @@ class Outcome(BaseModel):
         return items, errors, {}
 
     @classmethod
-    def _from_payload_indexed(cls, payload: Any) -> tuple[Self, dict[int, int]]:
-        """Single-pass lenient payload reconstruction returning ``(answer, wire_to_surviving_row_index)``."""
+    def from_payload_indexed(cls, payload: Any) -> tuple[Self, dict[int, int]]:
+        """Read *payload* leniently, as :meth:`from_payload` does, and say where each row that survived came from.
+
+        Returns the answer and a map from a row's position in the payload to its position among the rows
+        the answer kept; a row that was quarantined has no entry. An answer that holds no rows maps nothing.
+        """
         try:
             if not isinstance(payload, Mapping):
                 msg = f"payload is {type(payload).__name__}, not a mapping"
@@ -475,7 +479,7 @@ class Outcome(BaseModel):
             changed = False
             new_errors: list[ResultError] = []
             for err in self.errors:
-                clean = _sanitize_error_bytes(err, include_bytes=include_bytes)
+                clean = sanitize_error_bytes(err, include_bytes=include_bytes)
                 if clean is not err:
                     changed = True
                 new_errors.append(clean)
@@ -483,7 +487,7 @@ class Outcome(BaseModel):
                 updates["errors"] = new_errors
         if self.model_extra:
             for key, value in self.model_extra.items():
-                sanitized = _sanitize_bytes(value, include_bytes=include_bytes)
+                sanitized = sanitize_bytes(value, include_bytes=include_bytes)
                 if sanitized is not value:
                     updates[key] = sanitized
         return self.model_copy(update=updates) if updates else self
@@ -708,8 +712,8 @@ class Rows(Outcome, Generic[R]):
         another verb holds fields this one has no place for: joined, one
         side's would be dropped without a word.
         """
-        mine = self._row_type()
-        theirs = other._row_type() if isinstance(other, Rows) else type(other)
+        mine = self.row_type()
+        theirs = other.row_type() if isinstance(other, Rows) else type(other)
         if mine is not theirs:
             msg = (
                 f"{sign} joins answers of one row type, and these hold two row types, "
@@ -719,11 +723,11 @@ class Rows(Outcome, Generic[R]):
 
     def _plain(self, ops: tuple[str, ...], rows: tuple[R, ...], errors: list[ResultError]) -> Rows[R]:
         """A plain answer of this answer's row, which carries no field a subclass adds."""
-        made = cast("type[Rows[R]]", Rows.__class_getitem__(self._row_type()))
+        made = cast("type[Rows[R]]", Rows.__class_getitem__(self.row_type()))
         return made(ops=ops, rows=rows, errors=errors)
 
     @classmethod
-    def _row_type(cls) -> type[R]:
+    def row_type(cls) -> type[R]:
         """The row this answer is parametrized with, or the base row when it names none."""
         (row, *_rest) = get_args(cls.model_fields["rows"].annotation)
         return row if isinstance(row, type) else cast("type[R]", Row)
@@ -899,7 +903,7 @@ class Rows(Outcome, Generic[R]):
     @classmethod
     def _validated_items_indexed(cls, data: dict[str, Any]) -> tuple[dict[str, Any], list[ResultError], dict[int, int]]:
         """Single-pass row validation returning ``(items, errors, wire_to_surviving)``."""
-        rows, quarantined, index_map = _validated_indexed(data.pop("rows", None) or [], cls._row_type(), "row")
+        rows, quarantined, index_map = _validated_indexed(data.pop("rows", None) or [], cls.row_type(), "row")
         _, errors = super()._validated_items(data)
         return {"rows": rows}, quarantined + errors, index_map
 
@@ -976,6 +980,66 @@ def bound_wire_errors(errors: list[ResultError], max_errors: int) -> list[Result
         if totals.errors:
             bounded.append(excess_error_summary(sev, totals.errors, totals.groups))
     return bounded
+
+
+# ---------------------------------------------------------------------------
+# Bytes on the wire
+# ---------------------------------------------------------------------------
+
+
+def sanitize_bytes(value: Any, *, include_bytes: bool) -> Any:
+    """Replace ``bytes``/``bytearray``/``memoryview`` recursively, copying containers only on change."""
+    if isinstance(value, memoryview):
+        if include_bytes:
+            return base64.urlsafe_b64encode(value.tobytes()).decode("ascii")
+        return f"[bytes {value.nbytes}B]"
+    if isinstance(value, (bytes, bytearray)):
+        if include_bytes:
+            return base64.urlsafe_b64encode(bytes(value)).decode("ascii")
+        return f"[bytes {len(value)}B]"
+    if isinstance(value, dict):
+        changed = False
+        out: dict[Any, Any] = {}
+        for key, item in value.items():
+            sanitized = sanitize_bytes(item, include_bytes=include_bytes)
+            if sanitized is not item:
+                changed = True
+            out[key] = sanitized
+        return out if changed else value
+    if isinstance(value, list):
+        changed = False
+        out_list: list[Any] = []
+        for item in value:
+            sanitized = sanitize_bytes(item, include_bytes=include_bytes)
+            if sanitized is not item:
+                changed = True
+            out_list.append(sanitized)
+        return out_list if changed else value
+    if isinstance(value, tuple):
+        changed = False
+        out_items: list[Any] = []
+        for item in value:
+            sanitized = sanitize_bytes(item, include_bytes=include_bytes)
+            if sanitized is not item:
+                changed = True
+            out_items.append(sanitized)
+        return tuple(out_items) if changed else value
+    return value
+
+
+def sanitize_error_bytes(err: ResultError, *, include_bytes: bool) -> ResultError:
+    """Return *err* with byte buffers in ``data`` and open extras sanitized; *err* itself when none exist."""
+    updates: dict[str, Any] = {}
+    if err.data is not None:
+        sanitized = sanitize_bytes(err.data, include_bytes=include_bytes)
+        if sanitized is not err.data:
+            updates["data"] = sanitized
+    if err.model_extra:
+        for key, value in err.model_extra.items():
+            sanitized = sanitize_bytes(value, include_bytes=include_bytes)
+            if sanitized is not value:
+                updates[key] = sanitized
+    return err.model_copy(update=updates) if updates else err
 
 
 # ---------------------------------------------------------------------------
@@ -1077,58 +1141,3 @@ def _quarantine(item: Any, exc: Exception, severity: Severity, what: str) -> Res
 def _clip(text: str) -> str:
     """Bound a string for a quarantine record."""
     return text if len(text) <= _QUARANTINE_CLIP else text[:_QUARANTINE_CLIP] + "…"
-
-
-def _sanitize_error_bytes(err: ResultError, *, include_bytes: bool) -> ResultError:
-    """Return *err* with byte buffers in ``data`` and open extras sanitized; *err* itself when none exist."""
-    updates: dict[str, Any] = {}
-    if err.data is not None:
-        sanitized = _sanitize_bytes(err.data, include_bytes=include_bytes)
-        if sanitized is not err.data:
-            updates["data"] = sanitized
-    if err.model_extra:
-        for key, value in err.model_extra.items():
-            sanitized = _sanitize_bytes(value, include_bytes=include_bytes)
-            if sanitized is not value:
-                updates[key] = sanitized
-    return err.model_copy(update=updates) if updates else err
-
-
-def _sanitize_bytes(value: Any, *, include_bytes: bool) -> Any:
-    """Replace ``bytes``/``bytearray``/``memoryview`` recursively, copying containers only on change."""
-    if isinstance(value, memoryview):
-        if include_bytes:
-            return base64.urlsafe_b64encode(value.tobytes()).decode("ascii")
-        return f"[bytes {value.nbytes}B]"
-    if isinstance(value, (bytes, bytearray)):
-        if include_bytes:
-            return base64.urlsafe_b64encode(bytes(value)).decode("ascii")
-        return f"[bytes {len(value)}B]"
-    if isinstance(value, dict):
-        changed = False
-        out: dict[Any, Any] = {}
-        for key, item in value.items():
-            sanitized = _sanitize_bytes(item, include_bytes=include_bytes)
-            if sanitized is not item:
-                changed = True
-            out[key] = sanitized
-        return out if changed else value
-    if isinstance(value, list):
-        changed = False
-        out_list: list[Any] = []
-        for item in value:
-            sanitized = _sanitize_bytes(item, include_bytes=include_bytes)
-            if sanitized is not item:
-                changed = True
-            out_list.append(sanitized)
-        return out_list if changed else value
-    if isinstance(value, tuple):
-        changed = False
-        out_items: list[Any] = []
-        for item in value:
-            sanitized = _sanitize_bytes(item, include_bytes=include_bytes)
-            if sanitized is not item:
-                changed = True
-            out_items.append(sanitized)
-        return tuple(out_items) if changed else value
-    return value

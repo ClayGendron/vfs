@@ -2298,12 +2298,18 @@ class AsyncVirtualFileSystem(Kernel):
         who = caller_for(authority, self._default_authority, op="cli")
         return await run_cli(self, line, who, self._lines, limits=limits, cwd=cwd, stdin=stdin)
 
-    def _shell_deadline_ms(self) -> int:
-        """Return this router's configured shell deadline ceiling in milliseconds."""
+    def shell_deadline_ms(self) -> int:
+        """The ceiling in milliseconds on the deadline of one shell line, as this file system was built with.
+
+        A caller of :meth:`cli` may ask for a shorter deadline, never a longer one.
+        """
         return self._lines.budgets.deadline_ms
 
-    def _configured_default_authority(self) -> Authority | None:
-        """Return the router's configured default authority without triggering caller_for."""
+    def default_authority(self) -> Authority | None:
+        """The ``default_authority`` this file system was built with, or ``None`` when it was built without one.
+
+        A call that names no caller runs as this authority, or as the anonymous caller when it is ``None``.
+        """
         return self._default_authority
 
     async def exec(

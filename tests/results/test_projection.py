@@ -33,7 +33,7 @@ def entry(path: str, **kwargs: Any) -> EntryRow:
 class TestVocabulary:
     def test_the_fields_track_every_row_an_answer_holds(self) -> None:
         """Breaks if a row type's field cannot be named: a row moved to a type of its own takes its fields along."""
-        held = {row for answer in ANSWERS.values() if issubclass(answer, Rows) for row in [answer._row_type()]}
+        held = {row for answer in ANSWERS.values() if issubclass(answer, Rows) for row in [answer.row_type()]}
         # A walk holds no rows, and its nodes' depth stays a name: an edge's fields are an edge change's.
         assert set(ROW_TYPES) == held | {Node}
         assert set(EdgeRow.model_fields) <= set(EdgeChange.model_fields)

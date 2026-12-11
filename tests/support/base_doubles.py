@@ -89,7 +89,7 @@ def row_of(op: str, path: Path, **facts: Any) -> Any:
         return Grant(**grant)
     if not issubclass(answer, Rows):
         return Row(path=path)
-    row = cast("type[Rows[Any]]", answer)._row_type()
+    row = cast("type[Rows[Any]]", answer).row_type()
     if row is EdgeChange:
         return EdgeChange(source=path, type="echo", target=path, status="created")
     if row is SearchHit:

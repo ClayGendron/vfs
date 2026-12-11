@@ -162,7 +162,7 @@ async def call_cli(
     if isinstance(parsed, Run):
         return to_call_tool_result(parsed, revision=revision, budgets=budgets)
     line, cwd, requested_ms = parsed
-    bounded_ms = tighten_deadline_ms(requested_ms, fs._shell_deadline_ms())
+    bounded_ms = tighten_deadline_ms(requested_ms, fs.shell_deadline_ms())
     cap_bytes = min(budgets.media_block_bytes, budgets.media_bytes) if budgets.media_enabled else 0
     with capture_terminal_file(max_bytes=cap_bytes) as capture:
         run = await fs.cli(line, cwd=cwd, limits={"deadline_ms": bounded_ms}, authority=authority)

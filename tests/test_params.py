@@ -61,7 +61,7 @@ def test_value_checkers_table_covers_every_param_kind() -> None:
 
 def test_require_all_param_kinds_refuses_incomplete_table() -> None:
     with pytest.raises(ValueError, match="ParamKind"):
-        params_mod._require_all_param_kinds("test", {k: v for k, v in params_mod._VALUE_CHECKERS.items() if k != "str"})
+        params_mod.require_all_param_kinds("test", {k: v for k, v in params_mod._VALUE_CHECKERS.items() if k != "str"})
 
 
 def test_check_value_refuses_unknown_param_kind() -> None:

@@ -40,7 +40,7 @@ from vfs.mcp.reply import STRUCTURED_REVISIONS, Revision, revision_of
 from vfs.mcp.strict_base64 import decode_strict_base64
 from vfs.models import Edge, Entry
 from vfs.ops import AGENT_OPS, DESTRUCTIVE_OPS, EXEC_OPS, READ_OPS, ByteRange, Op, TwoPathOperation
-from vfs.params import INT_CEILING, PARAMS, ParamKind, ParamSpec, _require_all_param_kinds
+from vfs.params import INT_CEILING, PARAMS, ParamKind, ParamSpec, require_all_param_kinds
 from vfs.result_errors import ErrorKind, classified
 from vfs.results import ANSWERS, Outcome, refused
 from vfs.results.envelope import validation_message
@@ -858,7 +858,7 @@ _KIND_SCHEMAS: Final[dict[ParamKind, Callable[[ParamSpec], dict[str, Any]]]] = {
     "request_key": _schema_request_key,
     "version_key": _schema_version_key,
 }
-_require_all_param_kinds("vfs.mcp.schemas._KIND_SCHEMAS", _KIND_SCHEMAS)
+require_all_param_kinds("vfs.mcp.schemas._KIND_SCHEMAS", _KIND_SCHEMAS)
 
 _KIND_PARSERS: Final[dict[ParamKind, Callable[[str, ParamSpec, Any], tuple[Any, str | None]]]] = {
     "path": _parse_str,
@@ -882,4 +882,4 @@ _KIND_PARSERS: Final[dict[ParamKind, Callable[[str, ParamSpec, Any], tuple[Any, 
     "request_key": _parse_request_key,
     "version_key": _parse_version_key,
 }
-_require_all_param_kinds("vfs.mcp.schemas._KIND_PARSERS", _KIND_PARSERS)
+require_all_param_kinds("vfs.mcp.schemas._KIND_PARSERS", _KIND_PARSERS)

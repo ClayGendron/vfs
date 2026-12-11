@@ -418,7 +418,7 @@ async def test_deadline_ms_host_budget_and_lowering(monkeypatch: pytest.MonkeyPa
     assert refused_zero is None and detail_zero is not None and "deadline_ms" in detail_zero
 
     fs = AsyncVirtualFileSystem(shell_budgets={"deadline_ms": 7_500})
-    assert fs._shell_deadline_ms() == 7_500
+    assert fs.shell_deadline_ms() == 7_500
     over = await fs.cli("echo hi", limits={"deadline_ms": 7_501}, authority=ADA)
     refused_as_invalid(over, "deadline_ms 7501 is above 7500")
     assert sent == []

@@ -67,7 +67,7 @@ except ImportError as exc:
     msg = "vfs.mcp.serve needs the 'mcp' extra: install vfs-py[mcp]"
     raise ImportError(msg) from exc
 
-from vfs.authority import Authority, Principal, _principal_id, authority_from_attestation, authority_from_token
+from vfs.authority import Authority, Principal, authority_from_attestation, authority_from_token, principal_id
 from vfs.base import AsyncVirtualFileSystem
 from vfs.mcp.auth import TokenVerifier
 from vfs.mcp.budgets import DEFAULT_BUDGETS, WireBudgets
@@ -331,7 +331,7 @@ def _validate_fs(fs: AsyncVirtualFileSystem) -> None:
     if not fs.mounts():
         msg = "fs is closed (no mounts)"
         raise ValueError(msg)
-    default_auth = fs._configured_default_authority()
+    default_auth = fs.default_authority()
     if default_auth is not None and default_auth.is_system:
         msg = "fs default_authority must not be the system authority when serving over MCP"
         raise ValueError(msg)
@@ -671,7 +671,7 @@ class _HTTPAuthMiddleware:
             and "client_id" in verified
             and verified["client_id"] is not None
         ):
-            raw_cid = _principal_id(verified["client_id"])
+            raw_cid = principal_id(verified["client_id"])
             if raw_cid is None:
                 await _send_json_error(send, 400, _invalid_identity_payload())
                 return None
@@ -681,7 +681,7 @@ class _HTTPAuthMiddleware:
                 except Exception:
                     await _send_json_error(send, 500, _internal_auth_payload())
                     return None
-                mapped_id = _principal_id(mapped)
+                mapped_id = principal_id(mapped)
                 if mapped_id is None:
                     await _send_json_error(send, 500, _internal_auth_payload())
                     return None

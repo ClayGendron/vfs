@@ -194,7 +194,7 @@ def render_result(
         next_after=result.next_after,
         errors=_render_errors(result.errors, ops=result.ops),
         budget=limit,
-        hint=_hint_of(result.op),
+        hint=hint_of(result.op),
     )
 
 
@@ -223,7 +223,7 @@ def render_graph(graph: Graph, *, budget: int | None = None) -> str:
     if not graph.success and not held:
         return _render_errors(graph.errors, ops=graph.ops)
     body = _render_walk(graph) if held else _word_body(_NO_ROWS)
-    return _fitted(body, errors=_render_errors(graph.errors, ops=graph.ops), budget=limit, hint=_hint_of(graph.op))
+    return _fitted(body, errors=_render_errors(graph.errors, ops=graph.ops), budget=limit, hint=hint_of(graph.op))
 
 
 def render_grants(grants: Grants, *, budget: int | None = None) -> str:
@@ -333,7 +333,7 @@ def fit_result(
                 kept = (file_idx,)
         return FittedAnswer(text, kept, (), None, False, None)
 
-    hint = _hint_of(result.op)
+    hint = hint_of(result.op)
     if not result.success and not result.rows:
         return FittedAnswer(errors_text, (), (), None, False, hint)
 
@@ -369,7 +369,7 @@ def fit_graph(
 ) -> FittedAnswer:
     """Fit a :class:`~vfs.results.Graph` answer for wire projection using whole blocks and incremental *accept*."""
     limit = checked_budget(budget)
-    hint = _hint_of(graph.op)
+    hint = hint_of(graph.op)
     held = bool(graph.nodes or graph.edges)
     if not graph.success and not held:
         return FittedAnswer(errors_text, (), (), None, False, hint)
@@ -489,6 +489,17 @@ def render_placeholder(observation: EntryRow) -> str:
 
 _UNKNOWN_PART = "?"
 """The mark for a placeholder part the row does not carry."""
+
+
+# ---------------------------------------------------------------------------
+# Narrowing hints
+# ---------------------------------------------------------------------------
+
+
+def hint_of(op: str | None) -> str | None:
+    """The hint of *op*'s marker, or ``None`` for a verb with no argument that narrows it."""
+    narrowing = _NARROWING.get(op or "")
+    return None if narrowing is None else narrowing.hint
 
 
 # ---------------------------------------------------------------------------
@@ -797,12 +808,6 @@ def _fitted_wire(
 def _joined(*parts: str) -> str:
     """The parts that are not empty, one blank line between each two."""
     return "\n\n".join(part for part in parts if part)
-
-
-def _hint_of(op: str | None) -> str | None:
-    """The hint of *op*'s marker, or ``None`` for a verb with no argument that narrows it."""
-    narrowing = _NARROWING.get(op or "")
-    return None if narrowing is None else narrowing.hint
 
 
 def _printed_lines(output: str) -> list[Block]:

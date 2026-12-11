@@ -773,14 +773,14 @@ def test_attested_members_are_bounded_before_deduplication(monkeypatch: pytest.M
     """``MAX_SUBJECTS + 1`` duplicates are refused with ``authority_budget`` before scanning any principal id."""
     svc = _attest_service()
     calls = 0
-    real_pid = authority_mod._principal_id
+    real_pid = authority_mod.principal_id
 
     def spy_pid(raw: object) -> str | None:
         nonlocal calls
         calls += 1
         return real_pid(raw)
 
-    monkeypatch.setattr(authority_mod, "_principal_id", spy_pid)
+    monkeypatch.setattr(authority_mod, "principal_id", spy_pid)
     overflow = authority_from_attestation(svc, ["alice"] * (MAX_SUBJECTS + 1))
     assert overflow == classified(ErrorKind.authority_budget)
     assert calls == 0

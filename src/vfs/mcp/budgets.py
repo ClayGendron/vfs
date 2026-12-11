@@ -32,9 +32,9 @@ from vfs.result_errors import ErrorKind, ResultError, Severity, classified
 from vfs.results.cut import RENDER_CHARACTER_BUDGET, Block
 from vfs.results.envelope import (
     ExcessTierCount,
-    _sanitize_bytes,
-    _sanitize_error_bytes,
     excess_error_summary,
+    sanitize_bytes,
+    sanitize_error_bytes,
     severity_tier,
 )
 
@@ -338,7 +338,7 @@ def admit_extras(
     if not extras:
         return
     for key in sorted(extras):
-        sanitized = _sanitize_bytes(extras[key], include_bytes=False)
+        sanitized = sanitize_bytes(extras[key], include_bytes=False)
         if key == "vfs.blocks":
             sanitized = _strip_raw_media_blocks(sanitized)
         clean = json_safe(sanitized)
@@ -428,7 +428,7 @@ def _error_counts(err: ResultError) -> tuple[int, int]:
 
 
 def _error_to_dict(err: ResultError) -> dict[str, Any]:
-    return model_to_dict(_sanitize_error_bytes(err, include_bytes=False))
+    return model_to_dict(sanitize_error_bytes(err, include_bytes=False))
 
 
 def _clip_error_dict(raw: dict[str, Any], max_bytes: int) -> dict[str, Any] | None:
