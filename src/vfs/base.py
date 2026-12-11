@@ -2574,7 +2574,7 @@ class AsyncVirtualFileSystem(Kernel):
         effective_call = (
             narrow(frozenset(slot.mount.path for _, slot in kept)) if prior and narrow is not None else call
         )
-        step = steps.build(op, effective_call, authority=who, via=ctx.via)
+        step = steps.build(op, effective_call, authority=who, via=ctx.via, mount_of=self._mount_path_of)
         with decisions.consulting(self):
             verdict = await judging.judge(step, matched)
         if verdict.refusals:
@@ -3484,6 +3484,14 @@ class AsyncVirtualFileSystem(Kernel):
         mount = self._match_mount(path, listing)
         assert mount is not None, "resolve on a closed filesystem"
         return ResolvedTerminal(mount=mount, rel=path.without_mount(mount.path))
+
+    def _mount_path_of(self, path: Path) -> Path:
+        """Return the path of the :term:`mount` that holds ``path``, the route a step reads a trash address by.
+
+        A kernel closed since the call's route holds no mount, and the root's path answers for it.
+        """
+        mount = self._match_mount(path)
+        return ROOT if mount is None else mount.path
 
     async def _probe_location(self, terminal: ResolvedTerminal, row: Location, authority: Authority) -> Location:
         """Return ``row`` with what :meth:`MountListing.located <vfs.listing.MountListing.located>` finds."""

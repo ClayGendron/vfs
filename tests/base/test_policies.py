@@ -1664,6 +1664,90 @@ async def test_retention_destroy_sweep_does_not_match_original_folder_policy() -
         await fs.close()
 
 
+@policy
+async def _contracts_closed_on_each_mount(step: Step) -> Decision:
+    if step.touches("/work/contracts") or step.touches("/work/deep/contracts"):
+        return Decision.deny("contracts closed")
+    return Decision.allow()
+
+
+async def _seed_deleted_contracts_on_mounts() -> AsyncVirtualFileSystem:
+    """A router with mounts at ``/work`` and ``/work/deep``, each holding a deleted ``contracts/old.md``."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), policies=[_contracts_closed_on_each_mount])
+    for mount in ("/work", "/work/deep"):
+        await fs.add_mount(InMemoryStorage(), mount, authority=SYSTEM)
+        assert (await fs.set_posture(mount, "read_write", authority=SYSTEM)).success
+        assert (await fs.mkdir(f"{mount}/open", authority=SYSTEM)).success
+        written = await fs.write(path=f"{mount}/contracts/old.md", content="SECRET", parents=True, authority=SYSTEM)
+        assert written.success
+        assert (await fs.delete(f"{mount}/contracts/old.md", authority=SYSTEM)).success
+    return fs
+
+
+_MOUNTS_WITH_TRASH = pytest.mark.parametrize("mount", ["/work", "/work/deep"])
+
+
+@_MOUNTS_WITH_TRASH
+@pytest.mark.parametrize("verb", ["read", "stat", "restore", "destroy"])
+async def test_trash_address_on_a_mount_shows_policy_the_original_path(mount: str, verb: str) -> None:
+    fs = await _seed_deleted_contracts_on_mounts()
+    try:
+        answer = await getattr(fs, verb)(f"{mount}/.vfs/trash/contracts/old.md", authority=ALICE)
+        assert answer.success is False and [e.kind for e in answer.errors] == [ErrorKind.policy_denied]
+        assert answer.rows == ()
+    finally:
+        await fs.close()
+
+
+@_MOUNTS_WITH_TRASH
+async def test_restore_to_from_a_mounts_trash_shows_policy_the_original_path(mount: str) -> None:
+    fs = await _seed_deleted_contracts_on_mounts()
+    try:
+        source = f"{mount}/.vfs/trash/contracts/old.md"
+        moved = await fs.restore(source, to=f"{mount}/open/out.md", authority=ALICE)
+        assert moved.success is False and [e.kind for e in moved.errors] == [ErrorKind.policy_denied]
+        assert (await fs.stat(f"{mount}/open/out.md", authority=SYSTEM)).success is False
+        assert (await fs.read(source, authority=SYSTEM)).success is True
+    finally:
+        await fs.close()
+
+
+@_MOUNTS_WITH_TRASH
+async def test_bare_trash_root_of_a_mount_does_not_match_original_folder_policy(mount: str) -> None:
+    fs = await _seed_deleted_contracts_on_mounts()
+    try:
+        listed = await fs.ls(f"{mount}/.vfs/trash", authority=ALICE)
+        assert listed.success is True
+    finally:
+        await fs.close()
+
+
+async def test_trash_text_in_a_live_path_no_mount_heads_is_not_a_trash_address() -> None:
+    @policy
+    async def guard_folder(step: Step) -> Decision:
+        if step.touches("/a/contracts"):
+            return Decision.deny("contracts guarded")
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), policies=[guard_folder])
+    try:
+        assert (await fs.set_posture("/", "read_write", authority=SYSTEM)).success
+        live = "/a/.vfs/trash/contracts/x.md"
+        assert (await fs.write(path=live, content="plain", parents=True, authority=SYSTEM)).success
+        got = await fs.read(live, authority=ALICE)
+        assert got.success is True and got.rows[0].content == "plain"
+    finally:
+        await fs.close()
+
+
+async def test_a_step_built_after_a_close_reads_trash_addresses_in_the_root_mount() -> None:
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    await fs.add_mount(InMemoryStorage(), "/work", authority=SYSTEM)
+    assert fs._mount_path_of(Path("/work/.vfs/trash/a.md")) == "/work"
+    await fs.close()
+    assert fs._mount_path_of(Path("/work/.vfs/trash/a.md")) == "/"
+
+
 async def test_restore_to_is_judged_and_refused_by_policy() -> None:
     @policy
     async def guard_dest(step: Step) -> Decision:

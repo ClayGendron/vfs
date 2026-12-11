@@ -1554,6 +1554,28 @@ async def test_a_denied_step_fails_as_a_command() -> None:
     assert any(e.kind is ErrorKind.policy_denied for e in result.errors)
 
 
+@pytest.mark.parametrize("mount", ["/vault", "/vault/deep"])
+@pytest.mark.parametrize("line", ["cat {address}", "head -c 6 {address}"])
+async def test_a_trash_address_on_a_mount_is_denied_as_its_original_path(mount: str, line: str) -> None:
+    @policy
+    async def block_contracts(step: ReadStep) -> Decision:
+        if step.touches(f"{mount}/contracts"):
+            return Decision.deny("no peeking")
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(policies=[block_contracts])
+    for point in ("/vault", "/vault/deep"):
+        await fs.add_mount(InMemoryStorage(), point, authority=SYSTEM)
+        ok(await fs.set_posture(point, "read_write", authority=SYSTEM))
+    ok(await fs.write(path=f"{mount}/contracts/old.md", content="SECRET\n", parents=True, authority=SYSTEM))
+    ok(await fs.delete(f"{mount}/contracts/old.md", authority=SYSTEM))
+
+    result = await fs.cli(line.format(address=f"{mount}/.vfs/trash/contracts/old.md"), authority=ADA)
+    assert result.exit_code == 1 and result.stdout == ""
+    assert "Permission denied" in result.stderr
+    assert any(e.kind is ErrorKind.policy_denied for e in result.errors)
+
+
 _PIXEL_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 )
