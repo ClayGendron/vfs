@@ -748,10 +748,13 @@ def _clean_field_default(expr: str | griffe.Expr | None, owner: griffe.Object) -
         else None
     )
     if fn_name == "field":
+        default_node: ast.expr | None = None
         for kw in node.keywords:
             if kw.arg == "init" and isinstance(kw.value, ast.Constant) and kw.value.value is False:
                 return None
-        return text
+            if kw.arg == "default":
+                default_node = kw.value
+        return text if default_node is None else ast.unparse(default_node)
     if fn_name == "param":
         return _param_call_default(node)
     if fn_name is not None and owner.module is not None:

@@ -31,6 +31,7 @@ POLICY_TIMEOUT_SECONDS: Final[float] = 10.0
 """Default per-policy invocation timeout in seconds."""
 
 _MEMBERSHIP_STEPS: Final[frozenset[type[Step]]] = frozenset({AddMemberStep, RemoveMemberStep})
+_ALL_STEP_TYPES: Final[frozenset[type[Step]]] = frozenset(STEPS.values())
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,8 +66,11 @@ class Decision:
         return cls(allowed=False, reason=reason)
 
 
-def _validate_covers(covers: frozenset[type[Step]], name: str) -> None:
-    """Refuse a policy whose covered step set is empty or contains only membership steps."""
+def _validate_covers(covers: object, name: str) -> None:
+    """Refuse a policy whose covered step set is invalid, empty, or contains only membership steps."""
+    if not isinstance(covers, frozenset) or not covers.issubset(_ALL_STEP_TYPES):
+        msg = f"policy {name} covers must be a frozenset of concrete Step subclasses"
+        raise TypeError(msg)
     if not covers or covers <= _MEMBERSHIP_STEPS:
         msg = (
             f"the policy {name} is typed for no step VFS shows a policy, so it would never be asked; "
@@ -95,7 +99,7 @@ def _validate_function(function: object, name: str) -> frozenset[type[Step]]:
         msg = f"policy {name} must annotate its step parameter with Step, Mutation, or step classes"
         raise TypeError(msg)
     try:
-        hints = get_type_hints(function, include_extras=True)
+        hints = get_type_hints(function)
     except Exception as exc:
         msg = f"policy {name} has an unresolvable step annotation: {exc}"
         raise TypeError(msg) from exc
@@ -127,6 +131,8 @@ class Policy:
     covers: frozenset[type[Step]] = field(default=frozenset(), compare=False)
 
     def __post_init__(self) -> None:
+        label = self.name if isinstance(self.name, str) and self.name.strip() else repr(self.function)
+        derived = _validate_function(self.function, label)
         if not isinstance(self.name, str) or not self.name.strip():
             raise ValueError("policy name must be a non-blank string")
         if (
@@ -136,11 +142,13 @@ class Policy:
             or self.timeout <= 0
         ):
             raise ValueError(f"policy timeout must be a finite positive number, got {self.timeout!r}")
-        derived = _validate_function(self.function, self.name)
-        if not self.covers:
+        if isinstance(self.covers, frozenset) and not self.covers:
             object.__setattr__(self, "covers", derived)
         else:
             _validate_covers(self.covers, self.name)
+            if self.covers != derived:
+                msg = f"policy {self.name} covers does not match its step annotation"
+                raise TypeError(msg)
 
     async def __call__(self, step: Step) -> Decision:
         """Invoke the wrapped policy function directly on *step*."""
@@ -189,7 +197,7 @@ class PolicySet:
     """Immutable ordered registry of policies with O(1) lookup by step class."""
 
     items: tuple[Policy, ...] = ()
-    by_step: Mapping[type[Step], tuple[Policy, ...]] = field(default_factory=dict)
+    by_step: Mapping[type[Step], tuple[Policy, ...]] = field(default_factory=lambda: types.MappingProxyType({}))
 
     @classmethod
     def from_policies(cls, policies: Iterable[Policy]) -> PolicySet:
@@ -216,7 +224,7 @@ class PolicySet:
         for item in items:
             for step_type in item.covers:
                 buckets.setdefault(step_type, []).append(item)
-        return cls(items=items, by_step={k: tuple(v) for k, v in buckets.items()})
+        return cls(items=items, by_step=types.MappingProxyType({k: tuple(v) for k, v in buckets.items()}))
 
     def with_added(self, item: Policy) -> PolicySet:
         """Return a new :class:`PolicySet` with *item* appended (or unchanged if equal already present)."""

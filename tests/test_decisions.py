@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass
-from typing import Any
+from types import MappingProxyType
+from typing import Annotated, Any
 
 import pytest
 
@@ -31,6 +32,11 @@ from vfs.ops import ALL_OPS, WRITE_GATED_OPS
 from vfs.steps import build
 
 
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class _HostEditSub(EditStep):
+    pass
+
+
 def _bad_policy_functions() -> list[Any]:
     def not_async(step: Step) -> Decision:
         return Decision.allow()
@@ -54,11 +60,7 @@ def _bad_policy_functions() -> list[Any]:
 
     unresolvable.__annotations__["step"] = "NonExistentTypeName"
 
-    @dataclass(frozen=True, slots=True, kw_only=True, repr=False)
-    class HostEditSub(EditStep):
-        pass
-
-    async def host_subclass(step: HostEditSub) -> Decision:
+    async def host_subclass(step: _HostEditSub) -> Decision:
         return Decision.allow()
 
     async def membership_only(step: AddMemberStep | RemoveMemberStep) -> Decision:
@@ -72,6 +74,20 @@ def test_policy_refuses_a_wrong_function() -> None:
         with pytest.raises(TypeError):
             policy(bad)
 
+    async def host_subclass(step: _HostEditSub) -> Decision:
+        return Decision.allow()
+
+    async def membership_only(step: AddMemberStep | RemoveMemberStep) -> Decision:
+        return Decision.allow()
+
+    for empty_or_member in (host_subclass, membership_only):
+        with pytest.raises(TypeError, match="never be asked"):
+            policy(empty_or_member)
+
+    non_callable: Any = 123
+    with pytest.raises(TypeError, match="async function"):
+        policy(non_callable)
+
 
 def test_a_policy_built_directly_meets_the_same_checks() -> None:
     for bad in _bad_policy_functions():
@@ -83,6 +99,28 @@ def test_a_policy_built_directly_meets_the_same_checks() -> None:
 
     explicit = Policy(function=good_fn, name="explicit", covers=frozenset({EditStep}))
     assert explicit.covers == frozenset({EditStep})
+
+    # H1: invalid, abstract, mutable, or mismatched explicit covers are rejected.
+    bad_covers: list[Any] = [
+        frozenset({Mutation}),
+        frozenset({Step}),
+        frozenset({DeleteStep}),
+        {EditStep},
+        frozenset({int}),
+    ]
+    for covers in bad_covers:
+        with pytest.raises(TypeError):
+            Policy(function=good_fn, name="bad", covers=covers)
+
+    # L3: Annotated step types unwrap cleanly, and PolicySet.by_step is immutable.
+    @policy
+    async def annotated_fn(step: Annotated[EditStep, "doc"]) -> Decision:
+        return Decision.allow()
+
+    assert annotated_fn.covers == frozenset({EditStep})
+    reg = decisions_module.PolicySet.from_policies([annotated_fn])
+    assert isinstance(reg.by_step, MappingProxyType)
+    assert isinstance(decisions_module.PolicySet().by_step, MappingProxyType)
 
 
 def test_policy_refuses_a_wrong_keyword() -> None:
@@ -238,8 +276,13 @@ def test_a_policy_whose_covers_was_emptied_is_refused_when_added() -> None:
     async def guard_member(step: EditStep) -> Decision:
         return Decision.allow()
 
+    @policy
+    async def guard_abstract(step: EditStep) -> Decision:
+        return Decision.allow()
+
     object.__setattr__(guard, "covers", frozenset())
     object.__setattr__(guard_member, "covers", frozenset({AddMemberStep}))
+    object.__setattr__(guard_abstract, "covers", frozenset({Mutation}))
 
     for tampered in (guard, guard_member):
         with pytest.raises(TypeError, match="never be asked"):
@@ -247,6 +290,12 @@ def test_a_policy_whose_covers_was_emptied_is_refused_when_added() -> None:
         fs = AsyncVirtualFileSystem()
         with pytest.raises(TypeError, match="never be asked"):
             fs.add_policy(tampered)
+
+    with pytest.raises(TypeError, match="concrete Step subclasses"):
+        AsyncVirtualFileSystem(policies=[guard_abstract])
+    fs_abs = AsyncVirtualFileSystem()
+    with pytest.raises(TypeError, match="concrete Step subclasses"):
+        fs_abs.add_policy(guard_abstract)
 
 
 def test_two_threads_that_add_both_land() -> None:
