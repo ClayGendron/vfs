@@ -41,3 +41,47 @@ from vfs import RecordPlace, VidMint
 ::: vfs.VidMint
 
 ::: vfs.RecordPlace
+
+## Typed Storage Calls
+
+A backend that implements pre-mutation rights checks (`admits`) or keyed replay lookups (`lookup_replay`) receives one typed call record rather than untyped keyword arguments. `KeyedStorageCall` is the union of the eleven keyed verbs; `ChangingCall` adds the five unkeyed changing verbs.
+
+```python
+from vfs import ChangingCall, KeyedStorageCall, WriteCall
+```
+
+::: vfs.ChangingCall
+
+::: vfs.KeyedStorageCall
+
+::: vfs.WriteCall
+
+::: vfs.EditCall
+
+::: vfs.ChmodCall
+
+::: vfs.MkdirCall
+
+::: vfs.DeleteCall
+
+::: vfs.RestoreCall
+
+::: vfs.DestroyCall
+
+::: vfs.MoveCall
+
+::: vfs.CopyCall
+
+::: vfs.MkedgeCall
+
+::: vfs.RmedgeCall
+
+::: vfs.GrantCall
+
+::: vfs.RevokeCall
+
+::: vfs.SetPostureCall
+
+::: vfs.AddMemberCall
+
+::: vfs.RemoveMemberCall
