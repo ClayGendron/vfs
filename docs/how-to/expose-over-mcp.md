@@ -13,15 +13,15 @@ pip install "vfs-py[mcp]"
 
 ## Build a router from a URL
 
-`router_from_url` builds an `AsyncVirtualFileSystem` from a SQLAlchemy async URL (`sqlite+aiosqlite://...`, `postgresql+asyncpg://...`, or `postgresql+psycopg://...`) with an optional embedder spec (`hash[:dim]`, `model2vec[:model]`, or `openai:<model>[@dim]`):
+`kernel_from_url` builds an `AsyncVirtualFileSystem` from a SQLAlchemy async URL (`sqlite+aiosqlite://...`, `postgresql+asyncpg://...`, or `postgresql+psycopg://...`) with an optional embedder spec (`hash[:dim]`, `model2vec[:model]`, or `openai:<model>[@dim]`):
 
 ```python
 import asyncio
-from vfs.mcp import router_from_url
+from vfs.mcp import kernel_from_url
 
 
 async def main() -> None:
-    fs = router_from_url("sqlite+aiosqlite:///:memory:", embedder="hash:64", posture="read")
+    fs = kernel_from_url("sqlite+aiosqlite:///:memory:", embedder="hash:64", posture="read")
     try:
         assert fs.mounts()[0].path == "/"
     finally:

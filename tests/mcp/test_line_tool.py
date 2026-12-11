@@ -1,4 +1,4 @@
-"""Tests for ``vfs.mcp.cli``: schema, strict validation, and integer deadline tightening."""
+"""Tests for ``vfs.mcp.line_tool``: schema, strict validation, and integer deadline tightening."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from vfs import AsyncVirtualFileSystem
 from vfs.authority import Authority, Principal
 from vfs.deadline import Deadline
 from vfs.mcp.adapter import STRUCTURED_REVISIONS, TEXT_ONLY_REVISIONS, Revision
-from vfs.mcp.cli import (
+from vfs.mcp.line_tool import (
     CLI_DESCRIPTION,
     CLI_INPUT_SCHEMA,
     CLI_TOOL_NAME,
@@ -312,6 +312,6 @@ async def test_cli_unknown_huge_key_is_truncated(cli_fs: AsyncVirtualFileSystem)
 
 def test_cli_names_its_extra_when_mcp_types_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "mcp_types", None)
-    monkeypatch.delitem(sys.modules, "vfs.mcp.cli", raising=False)
+    monkeypatch.delitem(sys.modules, "vfs.mcp.line_tool", raising=False)
     with pytest.raises(ImportError, match=r"vfs-py\[mcp\]"):
-        importlib.import_module("vfs.mcp.cli")
+        importlib.import_module("vfs.mcp.line_tool")

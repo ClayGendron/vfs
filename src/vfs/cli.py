@@ -25,7 +25,7 @@ from vfs.results.render import render_errors
 from vfs.storage.backends import DatabaseStorage
 from vfs.storage.grants import GRANT_LEVELS, Posture
 from vfs.storage.protocol import SupportsRebuild
-from vfs.url import router_from_url
+from vfs.url import kernel_from_url
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -478,7 +478,7 @@ def _handle_serve(args: argparse.Namespace, *, prog: str, stderr: TextIO) -> int
         return _err(stderr, prog, str(exc), EX_CONFIG)
 
     try:
-        fs = router_from_url(storage.url, schema=storage.schema, embedder=storage.embedder, posture=storage.posture)
+        fs = kernel_from_url(storage.url, schema=storage.schema, embedder=storage.embedder, posture=storage.posture)
     except (ImportError, TypeError, ValueError) as exc:
         return _err(stderr, prog, str(exc), EX_CONFIG)
 
@@ -580,7 +580,7 @@ def _handle_sh(args: argparse.Namespace, *, prog: str, stdin: TextIO, stdout: Te
         return _err(stderr, prog, f"invalid --cwd {args.cwd!r}: {resolved.error}", EX_USAGE)
 
     try:
-        fs = router_from_url(storage.url, schema=storage.schema, embedder=storage.embedder, posture=storage.posture)
+        fs = kernel_from_url(storage.url, schema=storage.schema, embedder=storage.embedder, posture=storage.posture)
     except (ImportError, TypeError, ValueError) as exc:
         return _err(stderr, prog, str(exc), EX_CONFIG)
 
@@ -632,7 +632,7 @@ def _handle_rebuild(args: argparse.Namespace, *, prog: str, stdout: TextIO, stde
     if not storage.url:
         return _err(stderr, prog, "--url (or VFS_URL) is required", EX_USAGE)
     try:
-        fs = router_from_url(storage.url, schema=storage.schema, embedder=storage.embedder, posture=storage.posture)
+        fs = kernel_from_url(storage.url, schema=storage.schema, embedder=storage.embedder, posture=storage.posture)
     except (ImportError, TypeError, ValueError) as exc:
         return _err(stderr, prog, str(exc), EX_CONFIG)
     return asyncio.run(_run_rebuild_async(fs, refresh=bool(args.refresh), prog=prog, stdout=stdout, stderr=stderr))

@@ -26,7 +26,7 @@ from mcp_types import methods
 from packaging.requirements import Requirement
 
 import vfs.mcp.adapter
-import vfs.mcp.cli
+import vfs.mcp.line_tool
 import vfs.mcp.schemas
 from vfs.base import AsyncVirtualFileSystem
 from vfs.mcp.adapter import (
@@ -543,8 +543,8 @@ def test_every_function_that_takes_a_revision_takes_a_revision_type() -> None:
         vfs.mcp.schemas.tool_annotations,
         vfs.mcp.schemas.tool_descriptor,
         vfs.mcp.schemas.verb_tools,
-        vfs.mcp.cli.cli_tool_definition,
-        vfs.mcp.cli.call_cli,
+        vfs.mcp.line_tool.cli_tool_definition,
+        vfs.mcp.line_tool.call_cli,
     )
     assert [inspect.signature(taker).parameters["revision"].annotation for taker in takers] == ["Revision"] * 7
 

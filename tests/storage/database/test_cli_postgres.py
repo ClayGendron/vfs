@@ -1,4 +1,4 @@
-"""Live PostgreSQL integration test for ``router_from_url`` and ``vfs rebuild`` on asyncpg and psycopg."""
+"""Live PostgreSQL integration test for ``kernel_from_url`` and ``vfs rebuild`` on asyncpg and psycopg."""
 
 from __future__ import annotations
 
@@ -9,11 +9,11 @@ import pytest
 
 from tests.support.server_schemas import DRIVER_LEGS, server_schema
 from vfs.cli import EX_OK, _run
-from vfs.url import router_from_url
+from vfs.url import kernel_from_url
 
 
 async def _seed_postgres(url: str, schema: str) -> None:
-    fs = router_from_url(url, schema=schema, embedder="hash:32")
+    fs = kernel_from_url(url, schema=schema, embedder="hash:32")
     try:
         written = await fs.write(path="/hello.txt", content="hello postgres")
         assert written.success is True
@@ -22,8 +22,8 @@ async def _seed_postgres(url: str, schema: str) -> None:
 
 
 @pytest.mark.parametrize("env_var", DRIVER_LEGS)
-def test_router_from_url_and_rebuild_on_postgres(env_var: str) -> None:
-    """``router_from_url`` and ``vfs rebuild`` work against PostgreSQL on both asyncpg and psycopg."""
+def test_kernel_from_url_and_rebuild_on_postgres(env_var: str) -> None:
+    """``kernel_from_url`` and ``vfs rebuild`` work against PostgreSQL on both asyncpg and psycopg."""
     with server_schema(env_var) as (url, schema):
         asyncio.run(_seed_postgres(url, schema))
 

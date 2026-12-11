@@ -1,5 +1,7 @@
 """MCP wire front for the ``cli`` tool: closed schema, strict validation, deadline tightening, and terminal images.
 
+The module is named for what the tool runs, one shell line; the ``vfs`` command is :mod:`vfs.cli`.
+
 Every ``cli`` call at ``/mcp`` runs one Bash line in fresh shell state at ``cwd``
 (default ``"/"``) under the caller's request-local authority, with zero session
 handle and zero saved clipped-output file. Arguments are validated strictly
@@ -25,7 +27,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast
 try:
     import mcp_types
 except ImportError as exc:
-    msg = "vfs.mcp.cli needs the 'mcp-types' package: install vfs-py[mcp]"
+    msg = "vfs.mcp.line_tool needs the 'mcp-types' package: install vfs-py[mcp]"
     raise ImportError(msg) from exc
 
 from vfs.deadline import WALL_TIME_BUDGET

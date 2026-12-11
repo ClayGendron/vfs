@@ -161,9 +161,9 @@ def captured_serve(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
 @pytest.fixture
 def tracked_closes(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
-    """Wrap ``vfs.cli.router_from_url`` so every router records when ``close()`` runs."""
+    """Wrap ``vfs.cli.kernel_from_url`` so every router records when ``close()`` runs."""
     closed_flags: list[bool] = []
-    real_router = vfs.cli.router_from_url
+    real_router = vfs.cli.kernel_from_url
 
     def spy_router_track_close(*args: Any, **kwargs: Any) -> AsyncVirtualFileSystem:
         fs = real_router(*args, **kwargs)
@@ -176,7 +176,7 @@ def tracked_closes(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
         monkeypatch.setattr(fs, "close", _tracked_close)
         return fs
 
-    monkeypatch.setattr(vfs.cli, "router_from_url", spy_router_track_close)
+    monkeypatch.setattr(vfs.cli, "kernel_from_url", spy_router_track_close)
     return closed_flags
 
 
@@ -194,7 +194,7 @@ def _mock_rebuild_router(
     db_url: str,
     report: Maintenance,
 ) -> Callable[..., AsyncVirtualFileSystem]:
-    real_router = vfs.cli.router_from_url
+    real_router = vfs.cli.kernel_from_url
 
     def _factory(*_a: Any, **_kw: Any) -> AsyncVirtualFileSystem:
         fs = real_router(db_url)
@@ -210,8 +210,8 @@ def _mock_rebuild_router(
 
 
 def _patch_flaky_cli_router(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Patch ``router_from_url`` so the first ``fs.cli`` call raises ``KeyboardInterrupt``."""
-    real_router = vfs.cli.router_from_url
+    """Patch ``kernel_from_url`` so the first ``fs.cli`` call raises ``KeyboardInterrupt``."""
+    real_router = vfs.cli.kernel_from_url
 
     def _kb_router(*args: Any, **kwargs: Any) -> AsyncVirtualFileSystem:
         fs = real_router(*args, **kwargs)
@@ -227,7 +227,7 @@ def _patch_flaky_cli_router(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(fs, "cli", _flaky_cli)
         return fs
 
-    monkeypatch.setattr(vfs.cli, "router_from_url", _kb_router)
+    monkeypatch.setattr(vfs.cli, "kernel_from_url", _kb_router)
 
 
 # ---------------------------------------------------------------------------
@@ -241,7 +241,7 @@ def test_serve_refuses_system_principal_before_opening_storage(
 ) -> None:
     """``--as system`` exits ``EX_USAGE`` with zero stdout bytes and zero storage or transport calls."""
     router_calls = 0
-    real_router = vfs.cli.router_from_url
+    real_router = vfs.cli.kernel_from_url
 
     def spy_router(*args: Any, **kwargs: Any) -> AsyncVirtualFileSystem:
         nonlocal router_calls
@@ -261,7 +261,7 @@ def test_serve_refuses_system_principal_before_opening_storage(
         nonlocal transport_starts
         transport_starts += 1
 
-    monkeypatch.setattr(vfs.cli, "router_from_url", spy_router)
+    monkeypatch.setattr(vfs.cli, "kernel_from_url", spy_router)
     monkeypatch.setattr(vfs.mcp, "serve", spy_serve)
     monkeypatch.setattr(serve_mod, "_serve_stdio", spy_stdio_run)
 
@@ -1125,7 +1125,7 @@ def test_a_database_refused_at_first_connect_exits_config_in_one_line(
 
 async def _statements_of_a_first_verb(url: str, *, opened: bool) -> list[str]:
     """The statements a fresh SQLite database sees for one ``ls``, with or without the start-up check before it."""
-    fs = vfs.cli.router_from_url(url)
+    fs = vfs.cli.kernel_from_url(url)
     storage = fs.mounts()[0].storage
     assert isinstance(storage, SQLiteStorage)
     engine = storage.engine
@@ -1155,7 +1155,7 @@ async def test_opening_the_database_names_a_raised_driver_error_without_the_pass
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A driver error that quotes the password is reported on one line with the password masked."""
-    fs = vfs.cli.router_from_url("postgresql+asyncpg://user:TOPSECRET_PW@127.0.0.1:1/db")
+    fs = vfs.cli.kernel_from_url("postgresql+asyncpg://user:TOPSECRET_PW@127.0.0.1:1/db")
     root = fs.mounts()[0].storage
 
     async def _refuses() -> Any:
@@ -1176,7 +1176,7 @@ def test_rebuild_unsupported_backend_exits_config(
     """A root storage without ``SupportsRebuild`` exits ``EX_CONFIG`` with a clear message."""
     monkeypatch.setattr(
         vfs.cli,
-        "router_from_url",
+        "kernel_from_url",
         lambda *_a, **_kw: AsyncVirtualFileSystem(storage=_NoRebuildStorage()),
     )
     out, err = io.StringIO(), io.StringIO()
@@ -1194,7 +1194,7 @@ def test_rebuild_success_with_warnings_writes_both_streams(
         rendering=RenderingReport(rendered=2),
         errors=[classified(ErrorKind.truncated, severity=Severity.warning, detail="partial")],
     )
-    monkeypatch.setattr(vfs.cli, "router_from_url", _mock_rebuild_router(monkeypatch, sqlite_url, warn_report))
+    monkeypatch.setattr(vfs.cli, "kernel_from_url", _mock_rebuild_router(monkeypatch, sqlite_url, warn_report))
     out, err = io.StringIO(), io.StringIO()
     assert _run(["rebuild", "--url", sqlite_url], stdout=out, stderr=err) == EX_OK
     assert "rendered=2" in out.getvalue() and "vfs.budget_exhausted.truncated" in err.getvalue()
@@ -1209,7 +1209,7 @@ def test_rebuild_failure_exits_nonzero_with_errors_on_stderr(
         ops=("rebuild",),
         errors=[classified(ErrorKind.conflict, detail="lease held")],
     )
-    monkeypatch.setattr(vfs.cli, "router_from_url", _mock_rebuild_router(monkeypatch, sqlite_url, fail_report))
+    monkeypatch.setattr(vfs.cli, "kernel_from_url", _mock_rebuild_router(monkeypatch, sqlite_url, fail_report))
     out, err = io.StringIO(), io.StringIO()
     assert _run(["rebuild", "--url", sqlite_url], stdout=out, stderr=err) == 1
     assert "lease held" in err.getvalue()
@@ -1245,7 +1245,7 @@ async def test_run_serve_async_handles_unsupported_sigterm(
         "add_signal_handler",
         lambda *_a, **_kw: (_ for _ in ()).throw(NotImplementedError("win")),
     )
-    fs = vfs.cli.router_from_url(sqlite_url)
+    fs = vfs.cli.kernel_from_url(sqlite_url)
 
     class _FakeMcp:
         async def serve(self, *_a: Any, **_kw: Any) -> None:

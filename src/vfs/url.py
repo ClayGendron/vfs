@@ -1,6 +1,6 @@
 """Construct an :class:`~vfs.base.AsyncVirtualFileSystem` from a SQLAlchemy database URL.
 
-:func:`router_from_url` lives in the core install with zero MCP, JWT, or ASGI
+:func:`kernel_from_url` lives in the core install with zero MCP, JWT, or ASGI
 dependencies so both CLI maintenance commands (``vfs sh``, ``vfs rebuild``) and
 ``vfs.mcp`` share one password-safe constructor.
 """
@@ -27,7 +27,7 @@ _INVALID_URL = "invalid database URL"
 """The one message for a URL that cannot name a database; it never quotes the URL, which may hold a password."""
 
 
-def router_from_url(
+def kernel_from_url(
     url: str | URL,
     *,
     schema: str | None = None,
@@ -36,7 +36,7 @@ def router_from_url(
     authority: Authority | None = None,
     engine_arguments: Mapping[str, Any] | None = None,
 ) -> AsyncVirtualFileSystem:
-    """Build an :class:`~vfs.base.AsyncVirtualFileSystem` backed by the database at *url*.
+    """Build the kernel, an :class:`~vfs.base.AsyncVirtualFileSystem`, over the database at *url*.
 
     Requires explicit async drivers for the two supported engines
     (``sqlite+aiosqlite://...`` and ``postgresql+asyncpg://...`` or

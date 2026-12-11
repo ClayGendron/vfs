@@ -197,7 +197,7 @@ python -m vfs.mcp \
 
 ### Exit Codes and Password Hygiene
 
-- Pass database URLs containing credentials through the `VFS_URL` environment variable rather than `--url` on the command line so passwords stay out of process listings; `router_from_url` and `vfs` never echo passwords in error text.
+- Pass database URLs containing credentials through the `VFS_URL` environment variable rather than `--url` on the command line so passwords stay out of process listings; `kernel_from_url` and `vfs` never echo passwords in error text.
 - Set `--embedder openai:text-embedding-3-small@1024` alongside `OPENAI_API_KEY` in the environment (never in the spec string).
 - `--as system` exits `64` (`EX_USAGE`) on `stderr` before touching storage or any transport.
 - `vfs serve`, `vfs sh` and `vfs rebuild` open the database once as they start. A database that is down, or a URL whose options the driver refuses, exits `78` (`EX_CONFIG`) with one line on `stderr` naming the reason.

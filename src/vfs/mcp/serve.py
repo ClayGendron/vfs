@@ -71,7 +71,7 @@ from vfs.authority import Authority, Principal, _principal_id, authority_from_at
 from vfs.base import AsyncVirtualFileSystem
 from vfs.mcp.adapter import DEFAULT_BUDGETS, Revision, WireBudgets, revision_of, to_call_tool_result
 from vfs.mcp.auth import TokenVerifier
-from vfs.mcp.cli import CLI_TOOL_NAME, call_cli, cli_tool_definition
+from vfs.mcp.line_tool import CLI_TOOL_NAME, call_cli, cli_tool_definition
 from vfs.mcp.schemas import call_args, fetch_columns, verb_tools
 from vfs.ops import AGENT_OPS, EXEC_OPS, LISTING_OPS, WRITE_GATED_OPS, Op
 from vfs.result_errors import ErrorKind, ResultError, classified

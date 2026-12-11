@@ -1,7 +1,7 @@
 """Private task-local capture hook for a terminal plain ``cat`` file open.
 
 Lives on the ``vfs.shell`` rung and imports no MCP types. When a caller (such as
-``vfs.mcp.cli``) enters :func:`capture_terminal_file`, :class:`OpenFileCache`
+``vfs.mcp.line_tool``) enters :func:`capture_terminal_file`, :class:`OpenFileCache`
 widens the single authorized ``fs.read`` for a machine-marked terminal open to
 include scalar metadata columns and retains at most one bytes-sourced candidate
 row (with raw bytes only when within ``max_bytes``, else metadata-only). After

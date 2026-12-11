@@ -19,7 +19,7 @@ from vfs import AsyncVirtualFileSystem, InMemoryStorage
 from vfs.authority import Authority, Principal
 from vfs.mcp import HttpTransport, http_app
 from vfs.mcp.adapter import STRUCTURED_REVISIONS, TEXT_ONLY_REVISIONS, Revision, WireBudgets
-from vfs.mcp.cli import call_cli
+from vfs.mcp.line_tool import call_cli
 from vfs.models import Entry
 from vfs.paths import Path
 
