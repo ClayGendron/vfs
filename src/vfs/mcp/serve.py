@@ -109,6 +109,19 @@ _CACHE_HINTS: Final[dict[CacheableMethod, CacheHint]] = {
 _ToolsSelection = Literal["cli", "verbs"] | frozenset[str] | None
 
 
+class _Unstated:
+    """The default of every keyword of :func:`serve`: the caller did not pass the keyword."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "<unstated>"
+
+
+# Typed as any setting, so each keyword of serve() keeps the type of what a caller passes for it.
+_UNSTATED: Final[Any] = _Unstated()
+
+
 # ---------------------------------------------------------------------------
 # Public transport settings, ASGI app builder, and serving entry point
 # ---------------------------------------------------------------------------
@@ -208,15 +221,15 @@ async def serve(
     fs: AsyncVirtualFileSystem,
     *,
     transport: StdioTransport | HttpTransport | Literal["stdio", "http"],
-    authority: Authority | None = None,
-    token_verifier: TokenVerifier | None = None,
-    host: str = "127.0.0.1",
-    port: int = 8000,
-    tools: Literal["cli", "verbs"] | Collection[str] | None = None,
-    allow_open: bool = False,
-    allow_anonymous: bool = False,
-    actor_for_client: Callable[[str], str] | None = None,
-    budgets: WireBudgets = DEFAULT_BUDGETS,
+    authority: Authority | None = _UNSTATED,
+    token_verifier: TokenVerifier | None = _UNSTATED,
+    host: str = _UNSTATED,
+    port: int = _UNSTATED,
+    tools: Literal["cli", "verbs"] | Collection[str] | None = _UNSTATED,
+    allow_open: bool = _UNSTATED,
+    allow_anonymous: bool = _UNSTATED,
+    actor_for_client: Callable[[str], str] | None = _UNSTATED,
+    budgets: WireBudgets = _UNSTATED,
 ) -> None:
     """Serve *fs* over MCP on ``stdio`` or Streamable HTTP until closed or cancelled.
 
@@ -230,18 +243,30 @@ async def serve(
     two values: ``stdio`` takes *authority*, *tools*, *allow_open* and
     *budgets*; HTTP takes *token_verifier*, *host*, *port*, *tools*,
     *allow_open*, *allow_anonymous*, *actor_for_client* and *budgets*.
-    No keyword is ignored, whichever way the transport is given. A keyword
-    the transport has no setting for raises ``ValueError`` naming the
-    keyword: ``serve(fs, transport="stdio", authority=..., host="0.0.0.0")``
-    is refused, as the same keyword beside a :class:`StdioTransport` value
-    is. A keyword equal to its default states nothing.
+    A keyword the caller does not pass states nothing, and the setting is
+    then the transport value's own default: no *authority* and no
+    *token_verifier*, each required by its transport, *host*
+    ``"127.0.0.1"``, *port* ``8000``, *tools* ``None`` for every tool of
+    the endpoint, *allow_open* and *allow_anonymous* ``False``,
+    *actor_for_client* ``None`` and *budgets*
+    :data:`~vfs.mcp.adapter.DEFAULT_BUDGETS`. The signature shows that
+    unpassed state as ``_UNSTATED``.
+
+    A keyword the caller passes is stated, whatever its value, and no
+    stated keyword is ignored, whichever way the transport is given. A
+    keyword the transport has no setting for raises ``ValueError`` naming
+    the keyword: ``serve(fs, transport="stdio", authority=..., port=8000)``
+    is refused although 8000 is the HTTP default, as the same keyword
+    beside a :class:`StdioTransport` value is.
 
     Beside a transport value, a keyword the value leaves at its default
     completes the value, and the completed value is validated as one built
     whole: ``serve(fs, transport=HttpTransport(...), tools={"read"})``
-    serves ``read`` alone. A keyword the value already states, which
-    includes its required *authority* or *token_verifier*, raises
-    ``ValueError`` naming the keyword.
+    serves ``read`` alone. A keyword whose setting the value already
+    carries, which includes its required *authority* or *token_verifier*,
+    raises ``ValueError`` naming the keyword, even when the two agree:
+    ``serve(fs, transport=HttpTransport(..., port=9000), port=8000)`` is
+    refused and never served on 9000 in silence.
 
     Over HTTP, one server exposes two fixed endpoints under *token_verifier*:
     ``/mcp`` serves ``cli`` alone and ``/mcp/verbs`` serves eligible verbs
@@ -351,14 +376,14 @@ def _resolve_transport(
     raise ValueError(msg)
 
 
-def _keyword_defaults() -> dict[str, object]:
-    """What each keyword of :func:`serve` holds when unset: its field's default, or ``None`` for a required field."""
+def _field_defaults() -> dict[str, object]:
+    """What each field of a transport value holds when unset: its default, or ``None`` for a required field."""
     kinds = (StdioTransport, HttpTransport)
     return {item.name: None if item.default is MISSING else item.default for kind in kinds for item in fields(kind)}
 
 
-def _states(setting: object, default: object) -> bool:
-    """Whether *setting* says something its *default* does not; another type never passes for the default."""
+def _carries(setting: object, default: object) -> bool:
+    """Whether a value's *setting* is other than its *default*; another type never passes for the default."""
     return type(setting) is not type(default) or setting != default
 
 
@@ -368,21 +393,23 @@ def _stated_settings(
     *,
     beside: StdioTransport | HttpTransport | None = None,
 ) -> dict[str, Any]:
-    """The keywords that state something, once each is known to be a setting the transport *kind* can take.
+    """The keywords the caller passed, once each is known to be a setting the transport *kind* can take.
 
-    Both forms of :func:`serve` read their keywords here, so one rule
-    refuses in both. Raises ``ValueError`` naming a stated keyword that
-    transport has no setting for, or that the value *beside* already states.
+    A keyword is stated when it was passed, whatever its value, and one
+    left at :data:`_UNSTATED` is not. Both forms of :func:`serve` read
+    their keywords here, so one rule refuses in both. Raises ``ValueError``
+    naming a stated keyword that transport has no setting for, or whose
+    setting the value *beside* already carries.
     """
-    defaults = _keyword_defaults()
-    stated = {name: setting for name, setting in keywords.items() if _states(setting, defaults[name])}
+    defaults = _field_defaults()
+    stated = {name: setting for name, setting in keywords.items() if setting is not _UNSTATED}
     own = {item.name for item in fields(kind)}
     label = "stdio" if kind is StdioTransport else "http"
     for name in stated:
         if name not in own:
             msg = f"{name} cannot be set for {label} transport"
             raise ValueError(msg)
-        if beside is not None and _states(getattr(beside, name), defaults[name]):
+        if beside is not None and _carries(getattr(beside, name), defaults[name]):
             msg = f"{name} is already set by the {kind.__name__} value: set it there or as a keyword, not both"
             raise ValueError(msg)
     return stated
@@ -391,11 +418,11 @@ def _stated_settings(
 def _named(kind: type[StdioTransport | HttpTransport], **keywords: object) -> StdioTransport | HttpTransport:
     """Build the value of the transport *kind* from the stated keywords, for a transport named by a word.
 
-    A required setting left unset is passed as it stands, so the value's
+    A required setting left unstated is passed as ``None``, so the value's
     own check words that refusal.
     """
     stated = _stated_settings(kind, keywords)
-    required: dict[str, Any] = {item.name: keywords[item.name] for item in fields(kind) if item.default is MISSING}
+    required: dict[str, Any] = dict.fromkeys(item.name for item in fields(kind) if item.default is MISSING)
     return kind(**{**required, **stated})
 
 
