@@ -2563,7 +2563,9 @@ class AsyncVirtualFileSystem(Kernel):
                 if proof.success:
                     kept.append((idx, slot))
                 else:
-                    proof_refusals.append((idx, refused(op, *proof.errors, answer=answer)))
+                    # The merge keeps each distinct error once, as the storage's own refusal of the call does.
+                    distinct = Outcome.merge([proof], op=op).errors
+                    proof_refusals.append((idx, refused(op, *distinct, answer=answer)))
         else:
             kept = remaining
 
