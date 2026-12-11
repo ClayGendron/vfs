@@ -5,8 +5,9 @@ each path that a storage is attached at, the root included. ``mounts()`` hands t
 back. Before the kernel's table changes, a mount change passes the checks here. They judge the path,
 the mask, the posture, the caller's rights, the gate, the mount point and the table, and the
 :class:`Kernel` marker by which the storage check refuses either face of the kernel.
-:class:`Location` and :class:`EdgeLocation` say where a path lives. What the listing verbs show at a
-mount point is in ``vfs.listing``, which builds on this module.
+:class:`Location` and :class:`EdgeLocation` say where a path lives, and :class:`OpenMount` names a mount
+that may let anyone write. What the listing verbs show at a mount point is in ``vfs.listing``, which
+builds on this module.
 
 ```python
 for mount in fs.mounts():
@@ -35,6 +36,7 @@ from vfs.storage import (
     SupportsAdmits,
     SupportsGrants,
     SupportsHolds,
+    SupportsOpenPostures,
     SupportsRead,
     SupportsReplayLookup,
     SupportsTraits,
@@ -47,7 +49,7 @@ from vfs.storage.request_keys import keeps_answers
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence, Set
 
-    from vfs.ops import Op
+    from vfs.ops import Op, Rung
     from vfs.paths import ResolvedPath
     from vfs.permissions import PermissionLayer, PermissionMap, PermissionsPayload
     from vfs.results import A, Outcome
@@ -670,6 +672,47 @@ class EdgeLocation(NamedTuple):
     target: Location
     same_storage: bool
     reason: str | None
+
+
+# ---------------------------------------------------------------------------
+# Where anyone may write
+# ---------------------------------------------------------------------------
+
+
+class OpenMount(NamedTuple):
+    """A :term:`mount` that may let anyone write, as ``open_mounts`` reports it. Every field is JSON-native.
+
+    ``mount`` is the mount's path. ``postures`` lists each prefix whose posture lets everyone add,
+    contribute or write, as its full path and its rung, in path order. ``unverified`` is ``None`` when
+    the storage was asked; otherwise it says why the mount could not be checked, and ``postures`` is empty.
+    """
+
+    mount: str
+    postures: tuple[tuple[str, Rung], ...]
+    unverified: str | None
+
+
+async def open_mount_of(mount: Mount) -> OpenMount | None:
+    """Ask *mount*'s storage which of its prefixes let anyone write; ``None`` when none does.
+
+    A storage that keeps no grants, or that keeps grants but cannot list its open postures, cannot be
+    checked and is reported with the reason. A storage that fails the inspection raises ``RuntimeError``
+    naming the mount.
+    """
+    storage = mount.storage
+    label = str(mount.path)
+    if "grants" not in storage.capabilities() and not isinstance(storage, SupportsGrants):
+        return OpenMount(mount=label, postures=(), unverified="no grant enforcement")
+    if not isinstance(storage, SupportsOpenPostures):
+        unverified = "grants storage is unverified (no SupportsOpenPostures)"
+        return OpenMount(mount=label, postures=(), unverified=unverified)
+    try:
+        rows = await storage.open_postures()
+    except Exception as exc:
+        msg = f"failed to inspect open postures on mount {label}: {exc}"
+        raise RuntimeError(msg) from exc
+    postures = tuple(sorted((str(prefix.with_mount(mount.path)), level) for prefix, level in rows))
+    return OpenMount(mount=label, postures=postures, unverified=None) if postures else None
 
 
 # ---------------------------------------------------------------------------

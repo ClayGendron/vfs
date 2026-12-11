@@ -171,6 +171,7 @@ MANAGEMENT_CALLS: dict[str, Callable[[VirtualFileSystem], Any]] = {
     "install_extensions": lambda fs: fs.install_extensions("/low"),
     "locate": lambda fs: fs.locate("/low/l1"),
     "locate_edge": lambda fs: fs.locate_edge("/low/l1", "/high/h1"),
+    "open_mounts": lambda fs: fs.open_mounts(),
 }
 
 
@@ -913,7 +914,16 @@ def test_the_sync_face_and_a_session_search_the_paths_handed_on() -> None:
 
 
 def test_the_management_allowlist_is_owned_by_ops() -> None:
-    expected = {"add_mount", "remove_mount", "update_mount", "install_extensions", "close", "locate", "locate_edge"}
+    expected = {
+        "add_mount",
+        "remove_mount",
+        "update_mount",
+        "install_extensions",
+        "close",
+        "locate",
+        "locate_edge",
+        "open_mounts",
+    }
     assert frozenset(expected) == MANAGEMENT_METHODS
     assert frozenset({"cli"}) == FRONT_METHODS
     assert "MANAGEMENT_METHODS = " not in (REPO / "tests" / "test_ops.py").read_text()

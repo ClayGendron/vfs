@@ -77,12 +77,10 @@ from vfs.mcp.verb_tool import VerbCall, verb_tool_definitions
 from vfs.ops import AGENT_OPS, EXEC_OPS, WRITE_GATED_OPS, Op
 from vfs.result_errors import ErrorKind, ResultError, classified
 from vfs.results import Outcome
-from vfs.storage.protocol import SupportsGrants, SupportsOpenPostures
 
 if TYPE_CHECKING:
     from starlette.types import Receive, Scope, Send
 
-    from vfs.paths import Path
 
 _log: Final = logging.getLogger(__name__)
 
@@ -437,46 +435,18 @@ def _completed(value: StdioTransport | HttpTransport, **keywords: object) -> Std
 
 
 async def _check_open_postures(fs: AsyncVirtualFileSystem, *, allow_open: bool) -> None:
-    initial_mounts = fs.mounts()
-    initial_topology = [(mount.path, id(mount.storage)) for mount in initial_mounts]
-
-    seen_paths: set[Path] = set()
-    ordered_mounts = []
-    for mount in initial_mounts:
-        if mount.path not in seen_paths:
-            seen_paths.add(mount.path)
-            ordered_mounts.append(mount)
-
-    findings: list[tuple[str, str]] = []
-    for mount in ordered_mounts:
-        storage = mount.storage
-        mount_label = str(mount.path)
-        has_grants = "grants" in storage.capabilities() or isinstance(storage, SupportsGrants)
-        if not has_grants:
-            findings.append((mount_label, f"{mount_label}: no grant enforcement"))
-            continue
-        if not isinstance(storage, SupportsOpenPostures):
-            findings.append((mount_label, f"{mount_label}: grants storage is unverified (no SupportsOpenPostures)"))
-            continue
-        try:
-            posture_rows = await storage.open_postures()
-        except Exception as exc:
-            msg = f"failed to inspect open postures on mount {mount_label}: {exc}"
-            raise RuntimeError(msg) from exc
-        rebased = sorted((str(rel_prefix.with_mount(mount.path)), level) for rel_prefix, level in posture_rows)
-        if rebased:
-            entries = ", ".join(f"{prefix}={level}" for prefix, level in rebased)
-            findings.append((mount_label, entries))
-
-    current_topology = [(mount.path, id(mount.storage)) for mount in fs.mounts()]
-    if current_topology != initial_topology:
-        msg = "mount topology changed while inspecting open postures"
-        raise RuntimeError(msg)
-
+    findings = [
+        (
+            opened.mount,
+            f"{opened.mount}: {opened.unverified}"
+            if opened.unverified is not None
+            else ", ".join(f"{prefix}={level}" for prefix, level in opened.postures),
+        )
+        for opened in await fs.open_mounts()
+    ]
     if not findings:
         return
 
-    findings.sort(key=lambda item: item[0])
     if not allow_open:
         details = "; ".join(f"{binding} ({detail})" for binding, detail in findings)
         msg = f"refusing to serve anonymously writable mount(s): {details}; pass allow_open=True to override"

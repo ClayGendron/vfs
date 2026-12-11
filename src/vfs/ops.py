@@ -298,7 +298,16 @@ AGENT_OPS: Final[frozenset[Op]] = ALL_OPS - DEVELOPER_OPS
 """Every routed op eligible for an agent-facing MCP tool surface (never ``DEVELOPER_OPS`` and never ``cli``)."""
 
 MANAGEMENT_METHODS: Final[frozenset[str]] = frozenset(
-    {"add_mount", "remove_mount", "update_mount", "install_extensions", "close", "locate", "locate_edge"}
+    {
+        "add_mount",
+        "remove_mount",
+        "update_mount",
+        "install_extensions",
+        "close",
+        "locate",
+        "locate_edge",
+        "open_mounts",
+    }
 )
 """The router's public coroutines that manage the mount tree or a mount's storage rather than route an op."""
 

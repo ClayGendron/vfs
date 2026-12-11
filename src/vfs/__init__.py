@@ -39,7 +39,7 @@ from vfs.models import (
     Source,
     VersionRow,
 )
-from vfs.mounts import EdgeLocation, Location, Mount, MountPayload
+from vfs.mounts import EdgeLocation, Location, Mount, MountPayload, OpenMount
 from vfs.ops import AuthoredProvenance, ByteRange, CaseMode, GrepOutputMode, Op, Rung, TwoPathOperation
 from vfs.paths import ObjectKind, Path
 from vfs.pattern_matching import ScopeChannel
@@ -207,6 +207,7 @@ __all__ = [
     "NotFoundError",
     "ObjectKind",
     "Op",
+    "OpenMount",
     "Outcome",
     "Path",
     "PermissionMap",

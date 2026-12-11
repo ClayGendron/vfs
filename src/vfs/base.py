@@ -72,6 +72,7 @@ from vfs.mounts import (
     Location,
     Mount,
     MountJudgement,
+    OpenMount,
     Removals,
     admits_refusal,
     closed_error,
@@ -79,6 +80,7 @@ from vfs.mounts import (
     invalid_path_error,
     mount_table_refusal,
     normalize_mount_path,
+    open_mount_of,
     replay_lookup,
     replay_refusal,
     require_gate_allows,
@@ -691,6 +693,26 @@ class AsyncVirtualFileSystem(Kernel):
         to ``add_mount``.
         """
         return tuple(self._mounts[mount_path] for mount_path in sorted(self._mounts))
+
+    async def open_mounts(self) -> tuple[OpenMount, ...]:
+        """Return each :term:`mount` that may let anyone write, in path order; ``()`` when none may.
+
+        Each mount's storage is asked for the prefixes whose posture lets everyone add, contribute or
+        write, named by their full paths. A mount whose storage keeps no grants, or cannot list its open
+        postures, is returned with ``unverified`` saying why. A closed mount is not returned. No caller is
+        named: this is the host's question, asked before it serves anyone, and nothing is gated.
+
+        The call raises ``RuntimeError`` naming the mount when a storage fails the inspection, and when
+        the mount table changes while it runs, so a mount added meanwhile is never left unasked.
+        """
+        mounts = self.mounts()
+        found = [opened for mount in mounts if (opened := await open_mount_of(mount)) is not None]
+        if [(mount.path, id(mount.storage)) for mount in self.mounts()] != [
+            (mount.path, id(mount.storage)) for mount in mounts
+        ]:
+            msg = "mount topology changed while inspecting open postures"
+            raise RuntimeError(msg)
+        return tuple(sorted(found, key=lambda opened: opened.mount))
 
     async def locate(self, path: str, *, exists: bool = False, authority: Authority | None = None) -> Location:
         """Return where ``path`` lives, as the :term:`mount` that holds it and the path inside that mount.

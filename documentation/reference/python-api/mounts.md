@@ -27,3 +27,13 @@ from vfs import EdgeLocation, Location
 ::: vfs.Location
 
 ::: vfs.EdgeLocation
+
+## Who May Write
+
+`open_mounts()` returns an `OpenMount` for each mount that may let anyone write: the prefixes whose posture lets everyone add, contribute or write, or the reason the mount could not be checked. `vfs serve` asks it before it serves anyone and refuses an open mount unless told to allow it.
+
+```python
+from vfs import OpenMount
+```
+
+::: vfs.OpenMount

@@ -49,7 +49,7 @@ if TYPE_CHECKING:
     from vfs.authority import Authority
     from vfs.decisions import Policy
     from vfs.models import Edge, Entry
-    from vfs.mounts import EdgeLocation, Location, Mount
+    from vfs.mounts import EdgeLocation, Location, Mount, OpenMount
     from vfs.ops import AuthoredProvenance, ByteRange, CaseMode, GrepOutputMode, Op, TwoPathOperation
     from vfs.paths import ObjectKind
     from vfs.permissions import Permission, PermissionMap
@@ -264,6 +264,9 @@ class VirtualFileSystem(Kernel):
 
     def mounts(self) -> tuple[Mount, ...]:
         return self._fs.mounts()
+
+    def open_mounts(self) -> tuple[OpenMount, ...]:
+        return self._await("open_mounts", self._fs.open_mounts)
 
     def locate(self, path: str, *, exists: bool = False, authority: Authority | None = None) -> Location:
         return self._await("locate", self._fs.locate, path, exists=exists, authority=authority)
