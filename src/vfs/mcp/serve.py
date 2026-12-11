@@ -231,13 +231,18 @@ async def serve(
     two values: ``stdio`` takes *authority*, *tools*, *allow_open* and
     *budgets*; HTTP takes *token_verifier*, *host*, *port*, *tools*,
     *allow_open*, *allow_anonymous*, *actor_for_client* and *budgets*.
-    Beside a transport value no keyword is ignored. A keyword the value
-    leaves at its default completes the value, and the completed value is
-    validated as one built whole: ``serve(fs, transport=HttpTransport(...),
-    tools={"read"})`` serves ``read`` alone. A keyword the value already
-    states, which includes its required *authority* or *token_verifier*,
-    and a keyword its transport has no setting for raise ``ValueError``
-    naming the keyword. A keyword equal to its default states nothing.
+    No keyword is ignored, whichever way the transport is given. A keyword
+    the transport has no setting for raises ``ValueError`` naming the
+    keyword: ``serve(fs, transport="stdio", authority=..., host="0.0.0.0")``
+    is refused, as the same keyword beside a :class:`StdioTransport` value
+    is. A keyword equal to its default states nothing.
+
+    Beside a transport value, a keyword the value leaves at its default
+    completes the value, and the completed value is validated as one built
+    whole: ``serve(fs, transport=HttpTransport(...), tools={"read"})``
+    serves ``read`` alone. A keyword the value already states, which
+    includes its required *authority* or *token_verifier*, raises
+    ``ValueError`` naming the keyword.
 
     Over HTTP, one server exposes two fixed endpoints under *token_verifier*:
     ``/mcp`` serves ``cli`` alone and ``/mcp/verbs`` serves eligible verbs
@@ -334,61 +339,15 @@ def _validate_tools(tools: Literal["cli", "verbs"] | Collection[str] | None, *, 
 
 
 def _resolve_transport(
-    *,
-    transport: StdioTransport | HttpTransport | Literal["stdio", "http"],
-    authority: Authority | None,
-    token_verifier: TokenVerifier | None,
-    host: str,
-    port: int,
-    tools: Literal["cli", "verbs"] | Collection[str] | None,
-    allow_open: bool,
-    allow_anonymous: bool,
-    actor_for_client: Callable[[str], str] | None,
-    budgets: WireBudgets,
+    *, transport: StdioTransport | HttpTransport | Literal["stdio", "http"], **keywords: object
 ) -> StdioTransport | HttpTransport:
+    """The validated transport value that *transport* and the keywords of :func:`serve` state together."""
     if isinstance(transport, (StdioTransport, HttpTransport)):
-        return _completed(
-            transport,
-            authority=authority,
-            token_verifier=token_verifier,
-            host=host,
-            port=port,
-            tools=tools,
-            allow_open=allow_open,
-            allow_anonymous=allow_anonymous,
-            actor_for_client=actor_for_client,
-            budgets=budgets,
-        )
+        return _completed(transport, **keywords)
     if transport == "stdio":
-        if token_verifier is not None:
-            msg = "token_verifier cannot be set for stdio transport"
-            raise ValueError(msg)
-        if allow_anonymous is not False:
-            msg = "allow_anonymous cannot be True for stdio transport"
-            raise ValueError(msg)
-        if actor_for_client is not None:
-            msg = "actor_for_client cannot be set for stdio transport"
-            raise ValueError(msg)
-        return StdioTransport(
-            authority=cast("Authority", authority),
-            tools=tools,
-            allow_open=allow_open,
-            budgets=budgets,
-        )
+        return _named(StdioTransport, **keywords)
     if transport == "http":
-        if authority is not None:
-            msg = "authority cannot be set for http transport"
-            raise ValueError(msg)
-        return HttpTransport(
-            token_verifier=cast("TokenVerifier", token_verifier),
-            host=host,
-            port=port,
-            tools=tools,
-            allow_open=allow_open,
-            allow_anonymous=allow_anonymous,
-            actor_for_client=actor_for_client,
-            budgets=budgets,
-        )
+        return _named(HttpTransport, **keywords)
     msg = f"transport must be 'stdio', 'http', StdioTransport, or HttpTransport, got {transport!r}"
     raise ValueError(msg)
 
@@ -404,23 +363,46 @@ def _states(setting: object, default: object) -> bool:
     return type(setting) is not type(default) or setting != default
 
 
-def _completed(value: StdioTransport | HttpTransport, **keywords: object) -> StdioTransport | HttpTransport:
-    """Return *value* with each stated keyword it leaves at its default, validated again as one value.
+def _stated_settings(
+    kind: type[StdioTransport | HttpTransport],
+    keywords: Mapping[str, object],
+    *,
+    beside: StdioTransport | HttpTransport | None = None,
+) -> dict[str, Any]:
+    """The keywords that state something, once each is known to be a setting the transport *kind* can take.
 
-    Raises ``ValueError`` naming a stated keyword that *value* already
-    states, or that its transport has no setting for.
+    Both forms of :func:`serve` read their keywords here, so one rule
+    refuses in both. Raises ``ValueError`` naming a stated keyword that
+    transport has no setting for, or that the value *beside* already states.
     """
     defaults = _keyword_defaults()
     stated = {name: setting for name, setting in keywords.items() if _states(setting, defaults[name])}
-    own = {item.name for item in fields(value)}
-    kind = "stdio" if isinstance(value, StdioTransport) else "http"
+    own = {item.name for item in fields(kind)}
+    label = "stdio" if kind is StdioTransport else "http"
     for name in stated:
         if name not in own:
-            msg = f"{name} cannot be set for {kind} transport"
+            msg = f"{name} cannot be set for {label} transport"
             raise ValueError(msg)
-        if _states(getattr(value, name), defaults[name]):
-            msg = f"{name} is already set by the {type(value).__name__} value: set it there or as a keyword, not both"
+        if beside is not None and _states(getattr(beside, name), defaults[name]):
+            msg = f"{name} is already set by the {kind.__name__} value: set it there or as a keyword, not both"
             raise ValueError(msg)
+    return stated
+
+
+def _named(kind: type[StdioTransport | HttpTransport], **keywords: object) -> StdioTransport | HttpTransport:
+    """Build the value of the transport *kind* from the stated keywords, for a transport named by a word.
+
+    A required setting left unset is passed as it stands, so the value's
+    own check words that refusal.
+    """
+    stated = _stated_settings(kind, keywords)
+    required: dict[str, Any] = {item.name: keywords[item.name] for item in fields(kind) if item.default is MISSING}
+    return kind(**{**required, **stated})
+
+
+def _completed(value: StdioTransport | HttpTransport, **keywords: object) -> StdioTransport | HttpTransport:
+    """Return *value* with each stated keyword it leaves at its default, validated again as one value."""
+    stated = _stated_settings(type(value), keywords, beside=value)
     return replace(value, **stated) if stated else value
 
 
