@@ -337,6 +337,10 @@ _VFS_DATA_KEYS: Final[frozenset[str]] = frozenset(
 
 _STD_B64_RE: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z0-9+/]*={0,2}\Z")
 _URLSAFE_B64_RE: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z0-9_-]*={0,2}\Z")
+_LONE_SURROGATE_RE: Final[re.Pattern[str]] = re.compile("[\ud800-\udfff]")
+# A raw reply nested deeper is cut there: the answer's own serializer fails a little past 250 levels.
+_MAX_REPLY_DEPTH: Final[int] = 200
+_CUT_TOO_DEEP: Final[str] = "[nested too deep]"
 
 _R = TypeVar("_R", bound=Row)
 _E = TypeVar("_E", bound=EntryRow)
@@ -1374,6 +1378,10 @@ def _unpack_wire_reply(result: mcp_types.CallToolResult | Mapping[str, Any]) -> 
         structured: Any = result.structured_content
         raw_content: Any = result.content
     else:
+        result, replaced, cut = _scrubbed_reply(result)
+        if replaced or cut:
+            detail = f"{replaced} lone surrogates replaced with U+FFFD, {cut} values nested too deep cut"
+            warnings.append(classified(ErrorKind.internal, detail=detail, severity=Severity.warning))
         raw_is_error = result.get("isError", False)
         if raw_is_error is None:
             is_error = False
@@ -1405,6 +1413,43 @@ def _unpack_wire_reply(result: mcp_types.CallToolResult | Mapping[str, Any]) -> 
             )
         )
     return _UnpackedReply(is_error, structured, blocks, warnings)
+
+
+def _scrubbed_reply(reply: Mapping[str, Any]) -> tuple[Mapping[str, Any], int, int]:
+    """Copy a raw JSON *reply* so that nothing in it can raise when it is read or projected onward.
+
+    Each lone surrogate in a string or key becomes U+FFFD, and each container deeper than
+    ``_MAX_REPLY_DEPTH`` becomes a placeholder string. The walk keeps its own stack, so a deep reply
+    cannot exhaust Python's. Returns the copy and the counts of surrogates replaced and values cut.
+    """
+    replaced = cut = 0
+    root: dict[str, Any] = {}
+    stack: list[tuple[Any, dict[Any, Any] | list[Any], Any, int]] = [(reply, root, "reply", 0)]
+    while stack:
+        value, parent, key, depth = stack.pop()
+        if isinstance(value, str):
+            parent[key], count = _LONE_SURROGATE_RE.subn("\ufffd", value)
+            replaced += count
+        elif isinstance(value, (Mapping, list)) and depth > _MAX_REPLY_DEPTH:
+            cut += 1
+            parent[key] = _CUT_TOO_DEEP
+        elif isinstance(value, Mapping):
+            copied: dict[Any, Any] = {}
+            parent[key] = copied
+            for raw_name, item in value.items():
+                name, count = (
+                    _LONE_SURROGATE_RE.subn("\ufffd", raw_name) if isinstance(raw_name, str) else (raw_name, 0)
+                )
+                replaced += count
+                copied[name] = None
+                stack.append((item, copied, name, depth + 1))
+        elif isinstance(value, list):
+            items: list[Any] = [None] * len(value)
+            parent[key] = items
+            stack.extend((item, items, index, depth + 1) for index, item in enumerate(value))
+        else:
+            parent[key] = value
+    return root["reply"], replaced, cut
 
 
 def _is_native_payload(structured: Any) -> bool:
