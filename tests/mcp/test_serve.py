@@ -1270,7 +1270,7 @@ async def test_http_auth_middleware_forwards_non_http_scope(read_fs: AsyncVirtua
     async def fake_inner(scope: Any, _receive: Any, _send: Any) -> None:
         seen_scopes.append(scope["type"])
 
-    app._app = fake_inner
+    app._app = cast("Any", fake_inner)
     await cast("Any", app)({"type": "lifespan"}, None, None)
     assert seen_scopes == ["lifespan"]
 
