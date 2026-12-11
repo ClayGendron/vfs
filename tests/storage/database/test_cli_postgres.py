@@ -8,7 +8,8 @@ import io
 import pytest
 
 from tests.support.server_schemas import DRIVER_LEGS, server_schema
-from vfs.cli import EX_OK, _run
+from vfs.cli import _run
+from vfs.command_line import EX_OK
 from vfs.url import kernel_from_url
 
 
