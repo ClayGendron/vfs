@@ -8,8 +8,9 @@ combinators, and zero withheld identity/provenance fields (:data:`WITHHELD`).
 
 :func:`verb_tools` intersects :data:`~vfs.ops.AGENT_OPS` with the served
 filesystem's declared capabilities (and optional host allowlist) in lexical
-order, gating ``outputSchema`` (:class:`ResultPayload`, enforcing byte-free
-rows on the wire) to :data:`~vfs.mcp.adapter.STRUCTURED_REVISIONS` and
+order, gating ``outputSchema`` (derived from :data:`~vfs.results.ANSWERS` and
+:data:`~vfs.results.projection.ROW_TYPES`, enforcing byte-free rows on the
+wire) to :data:`~vfs.mcp.adapter.STRUCTURED_REVISIONS` and
 ``annotations`` to :data:`ANNOTATED_REVISIONS`. :func:`call_args` strictly
 validates JSON wire arguments without silent coercions (rejecting ``bool`` for
 ``int``, URL-safe or unpadded base64, withheld fields, and unknown nested
@@ -23,10 +24,10 @@ from __future__ import annotations
 
 import copy
 import math
-from collections.abc import Callable, Collection, Mapping
-from typing import Annotated, Any, Final, Literal
+from collections.abc import Callable, Collection, Mapping, Sequence
+from typing import Any, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, WithJsonSchema, field_validator
+from pydantic import BaseModel, ValidationError
 
 try:
     import mcp_types
@@ -39,10 +40,10 @@ from vfs.models import Edge, Entry
 from vfs.ops import AGENT_OPS, DESTRUCTIVE_OPS, EXEC_OPS, READ_OPS, ByteRange, Op, TwoPathOperation
 from vfs.params import INT_CEILING, PARAMS, ParamKind, ParamSpec, _require_all_param_kinds
 from vfs.result_errors import ErrorKind, classified
-from vfs.results import Outcome, refused
+from vfs.results import ANSWERS, Outcome, refused
 from vfs.results.envelope import validation_message
 from vfs.results.execution import run_of
-from vfs.results.projection import ROW_FIELDS
+from vfs.results.projection import ROW_FIELDS, ROW_TYPES
 from vfs.storage.replace import EditOperation
 from vfs.storage.request_keys import MAX_REQUEST_KEY_LENGTH, request_key_violation
 from vfs.vid import ABSENT, VID_LENGTH, is_vid
@@ -127,212 +128,112 @@ TOOL_DESCRIPTIONS: Final[dict[Op, str]] = {
 
 
 # ---------------------------------------------------------------------------
-# Wire output schema models (ResultPayload)
+# Derived wire output schema (from answer and row models)
 # ---------------------------------------------------------------------------
 
-_NonDataField = Annotated[str, WithJsonSchema({"type": "string", "not": {"const": "data"}})]
+
+def _strip_schema_noise(node: Any) -> Any:
+    """Drop verbose ``title``/``description`` metadata and allow peer extra fields on wire objects."""
+    if isinstance(node, list):
+        return [_strip_schema_noise(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    cleaned = {k: _strip_schema_noise(v) for k, v in node.items() if k not in ("title", "description", "default")}
+    if cleaned.get("type") == "object" and "properties" in cleaned and "additionalProperties" not in cleaned:
+        cleaned["additionalProperties"] = True
+    return cleaned
 
 
-class WireErrorPayload(BaseModel):
-    """One serialized :class:`~vfs.result_errors.ResultError` on the MCP structured wire."""
-
-    model_config = ConfigDict(extra="allow")
-
-    kind: str
-    message: str
-    severity: str
-    path: str | None = None
-    source: str | None = None
-    data: dict[str, Any] | None = None
-    retryable: bool = False
+def _nullable_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Ensure JSON ``null`` is accepted by *schema*."""
+    if "anyOf" in schema:
+        branches = list(schema["anyOf"])
+        if {"type": "null"} not in branches:
+            branches.append({"type": "null"})
+        return {**schema, "anyOf": branches}
+    return {"anyOf": [schema, {"type": "null"}]}
 
 
-class WireGrepLinePayload(BaseModel):
-    """One serialized matched line inside a ``GrepHit`` wire row."""
-
-    model_config = ConfigDict(extra="allow")
-
-    number: int
-    start: int
-    end: int
-    content: str
+def _non_null_branches(schema: dict[str, Any]) -> list[dict[str, Any]]:
+    if "anyOf" in schema:
+        return [b for b in schema["anyOf"] if b != {"type": "null"}]
+    return [] if schema == {"type": "null"} else [schema]
 
 
-class WireSearchRegionPayload(BaseModel):
-    """One serialized matched region inside a ``SearchHit`` wire row."""
-
-    model_config = ConfigDict(extra="allow")
-
-    start: int
-    end: int
-    score: float | None = None
-    content: str | None = None
-    preview: str | None = None
-    preview_start: int | None = None
-    preview_end: int | None = None
+def _merge_row_property(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+    """Merge a row property schema shared by two row models, widening enum+string to string."""
+    branches = _non_null_branches(existing)
+    for branch in _non_null_branches(incoming):
+        if branch not in branches:
+            branches.append(branch)
+    if {"type": "string"} in branches:
+        branches = [b for b in branches if not (b.get("type") == "string" and "enum" in b)]
+    merged: dict[str, Any] = branches[0] if len(branches) == 1 else {"anyOf": branches}
+    return _nullable_schema(merged)
 
 
-class WireRowPayload(BaseModel):
-    """Unified byte-free wire row schema covering all six row models in :data:`~vfs.results.projection.ROW_TYPES`."""
-
-    model_config = ConfigDict(extra="allow")
-
-    path: str
-    kind: Literal["file", "directory"] | None = None
-    content: str | None = None
-    data: None = None
-    source: str | None = None
-    render_status: (
-        Literal[
-            "pending",
-            "ok",
-            "truncated",
-            "partial",
-            "empty",
-            "unsupported",
-            "unavailable",
-            "encrypted",
-            "corrupt",
-            "failed",
-        ]
-        | None
-    ) = None
-    content_hash: str | None = None
-    mime_type: str | None = None
-    size_bytes: int | None = None
-    range_start: int | None = None
-    range_length: int | None = None
-    executable: bool | None = None
-    version: int | None = None
-    vid: str | None = None
-    can_read: bool | None = None
-    can_write: bool | None = None
-    created_at: str | None = None
-    updated_at: str | None = None
-    deleted_at: str | None = None
-    status: Literal["created", "updated", "unchanged", "deleted", "destroyed"] | None = None
-    lines: list[WireGrepLinePayload] | None = None
-    count: int | None = None
-    score: float | None = None
-    regions: list[WireSearchRegionPayload] | None = None
-    depth: int | None = None
-    target: str | None = None
-    type: str | None = None
-    weight: float | None = None
-    distance: float | None = None
-    populated: list[_NonDataField] | None = None
-
-    @field_validator("populated")
-    @classmethod
-    def _forbid_data_in_populated(cls, value: list[str] | None) -> list[str] | None:
-        if value is not None and "data" in value:
-            msg = "wire rows must not mark 'data' in populated"
-            raise ValueError(msg)
-        return value
+def _build_wire_row_schema(row_models: Sequence[type[BaseModel]], defs: dict[str, Any]) -> dict[str, Any]:
+    """Derive the unified byte-free ``WireRow`` definition from every row model's JSON schema."""
+    row_props: dict[str, Any] = {}
+    for row_cls in row_models:
+        raw = row_cls.model_json_schema(mode="serialization")
+        for def_name, def_schema in raw.get("$defs", {}).items():
+            if def_name not in defs:
+                defs[def_name] = _strip_schema_noise(def_schema)
+        for name, prop in raw.get("properties", {}).items():
+            cleaned = _strip_schema_noise(prop)
+            if name in row_props:
+                row_props[name] = _merge_row_property(row_props[name], cleaned)
+            else:
+                row_props[name] = cleaned if name == "path" else _nullable_schema(cleaned)
+    # Wire transformation: raw bytes never travel inside structuredContent rows.
+    row_props["data"] = {"type": "null"}
+    row_props["populated"] = _nullable_schema({"type": "array", "items": {"type": "string", "not": {"const": "data"}}})
+    return {
+        "type": "object",
+        "properties": row_props,
+        "required": ["path"],
+        "additionalProperties": True,
+    }
 
 
-class WireEdgePayload(BaseModel):
-    """One serialized :class:`~vfs.models.EdgeRow` inside a ``Graph`` wire payload."""
-
-    model_config = ConfigDict(extra="allow")
-
-    path: str | None = None
-    source: str
-    target: str
-    type: str
-    weight: float | None = None
-    distance: float | None = None
-
-
-class WireGrantPayload(BaseModel):
-    """One serialized :class:`~vfs.results.Grant` inside a ``Grants`` wire payload."""
-
-    model_config = ConfigDict(extra="allow")
-
-    principal_id: str
-    path_prefix: str
-    level: str | None = None
-    granted_by: str | None = None
-    granted_at: str | None = None
-    revision: int | None = None
-
-
-class WireMembershipPayload(BaseModel):
-    """One serialized :class:`~vfs.results.Membership` inside a ``Grants`` wire payload."""
-
-    model_config = ConfigDict(extra="allow")
-
-    principal_id: str
-    group_id: str
-    granted_by: str | None = None
-    granted_at: str | None = None
+def _build_output_schema(
+    answer_models: Sequence[type[BaseModel]],
+    row_models: Sequence[type[BaseModel]],
+) -> dict[str, Any]:
+    """Derive the unified MCP ``outputSchema`` directly from *answer_models* and *row_models*."""
+    defs: dict[str, Any] = {}
+    row_names = {cls.__name__ for cls in row_models}
+    defs["WireRow"] = _build_wire_row_schema(row_models, defs)
+    top_props: dict[str, Any] = {"success": {"type": "boolean"}}
+    for ans_cls in answer_models:
+        raw = ans_cls.model_json_schema(mode="serialization")
+        for def_name, def_schema in raw.get("$defs", {}).items():
+            if def_name not in row_names and def_name not in defs:
+                defs[def_name] = _strip_schema_noise(def_schema)
+        for name, prop in raw.get("properties", {}).items():
+            if name in top_props:
+                continue
+            cleaned = _strip_schema_noise(prop)
+            if name in ("rows", "nodes"):
+                top_props[name] = _nullable_schema({"type": "array", "items": {"$ref": "#/$defs/WireRow"}})
+            elif name in ("ops", "errors"):
+                top_props[name] = cleaned
+            else:
+                top_props[name] = _nullable_schema(cleaned)
+    return {
+        "$defs": defs,
+        "type": "object",
+        "properties": top_props,
+        "required": ["success", "ops", "errors"],
+        "additionalProperties": True,
+    }
 
 
-class WireRelabelPayload(BaseModel):
-    """Serialized :class:`~vfs.results.RelabelReport` inside a ``Grants`` wire payload."""
-
-    model_config = ConfigDict(extra="allow")
-
-    rows: int
-    statements: int
-    transactions: int
-
-
-class WireRenderingPayload(BaseModel):
-    """Serialized :class:`~vfs.results.maintenance.RenderingReport` inside a ``Maintenance`` wire payload."""
-
-    model_config = ConfigDict(extra="allow")
-
-    rendered: int = 0
-    empty: int = 0
-    unsupported: int = 0
-    failed: int = 0
-    cached: int = 0
-    unrendered: int = 0
-
-
-class WireEmbeddingPayload(BaseModel):
-    """Serialized :class:`~vfs.results.maintenance.EmbeddingReport` inside a ``Maintenance`` wire payload."""
-
-    model_config = ConfigDict(extra="allow")
-
-    model: str
-    embedded: int = 0
-    cached: int = 0
-    tokens: int = 0
-    requests: int = 0
-    truncated: int = 0
-    unembedded: int = 0
-    refused: int = 0
-
-
-class ResultPayload(BaseModel):
-    """Structured MCP ``outputSchema`` covering every byte-free answer envelope emitted by the wire adapter."""
-
-    model_config = ConfigDict(extra="allow")
-
-    success: bool
-    ops: list[str]
-    errors: list[WireErrorPayload]
-    rows: list[WireRowPayload] | None = None
-    next_after: str | None = None
-    legs: dict[str, Any] | None = None
-    lexical_stats: dict[str, Any] | None = None
-    nodes: list[WireRowPayload] | None = None
-    edges: list[WireEdgePayload] | None = None
-    grants: list[WireGrantPayload] | None = None
-    members: list[WireMembershipPayload] | None = None
-    relabel: WireRelabelPayload | None = None
-    rendering: WireRenderingPayload | None = None
-    embedding: WireEmbeddingPayload | None = None
-    stdout: str | None = None
-    stderr: str | None = None
-    exit_code: int | None = Field(default=None, ge=0, le=255)
-    statuses: list[list[int]] | None = None
-    fuel_used: int | None = None
-
-
-_CACHED_OUTPUT_SCHEMA: Final[dict[str, Any]] = ResultPayload.model_json_schema()
+_CACHED_OUTPUT_SCHEMA: Final[dict[str, Any]] = _build_output_schema(
+    tuple(dict.fromkeys(ANSWERS.values())),
+    ROW_TYPES,
+)
 
 
 # ---------------------------------------------------------------------------

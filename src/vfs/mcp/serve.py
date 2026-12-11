@@ -1,8 +1,10 @@
 """MCP serving front: per-request authority isolation, dual HTTP endpoints, attestation, and open-mount checks.
 
-:func:`serve` exposes an :class:`~vfs.base.AsyncVirtualFileSystem` over MCP on
-either ``stdio`` or Streamable HTTP (``http``), validating configuration and
-refusing anonymously writable mounts before binding a socket or reading stdin.
+:class:`StdioTransport` and :class:`HttpTransport` hold self-validating settings
+for each transport. :func:`http_app` inspects every mount for anonymously
+writable postures and builds the Streamable HTTP ASGI application, and
+:func:`serve` is the convenience entry point that runs either transport until
+closed or cancelled.
 
 Over HTTP, one ASGI application serves two fixed endpoints under one bearer
 token verifier and the same rights:
@@ -107,6 +109,11 @@ _CACHE_HINTS: Final[dict[CacheableMethod, CacheHint]] = {
 _ToolsSelection = Literal["cli", "verbs"] | frozenset[str] | None
 
 
+# ---------------------------------------------------------------------------
+# Public transport settings, ASGI app builder, and serving entry point
+# ---------------------------------------------------------------------------
+
+
 @dataclass(frozen=True, slots=True)
 class RequestAuth:
     """Request-local authentication state attached to one HTTP request or stdio connection."""
@@ -115,12 +122,180 @@ class RequestAuth:
     verified_claims: Mapping[str, object] | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class StdioTransport:
+    """Validated settings for serving an :class:`~vfs.base.AsyncVirtualFileSystem` over MCP ``stdio``."""
+
+    authority: Authority
+    tools: Literal["cli", "verbs"] | Collection[str] | None = None
+    allow_open: bool = False
+    budgets: WireBudgets = DEFAULT_BUDGETS
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.authority, Authority):
+            msg = "stdio transport requires an explicit Authority"
+            raise ValueError(msg)
+        if self.authority.is_system:
+            msg = "stdio authority must not be the system authority"
+            raise ValueError(msg)
+        if self.authority.actor not in self.authority.subjects and self.authority.actor.kind != "service":
+            msg = "stdio authority with a distinct actor must use a service actor"
+            raise ValueError(msg)
+        _validate_common_options(allow_open=self.allow_open, budgets=self.budgets)
+        object.__setattr__(self, "tools", _validate_tools(self.tools, transport="stdio"))
+
+    @property
+    def selection(self) -> _ToolsSelection:
+        """Normalized tool selection (``'cli'``, ``'verbs'``, ``frozenset[str]``, or ``None``)."""
+        return cast("_ToolsSelection", self.tools)
+
+
+@dataclass(frozen=True, slots=True)
+class HttpTransport:
+    """Validated settings for serving an :class:`~vfs.base.AsyncVirtualFileSystem` over Streamable HTTP."""
+
+    token_verifier: TokenVerifier
+    host: str = "127.0.0.1"
+    port: int = 8000
+    tools: Literal["cli", "verbs"] | Collection[str] | None = None
+    allow_open: bool = False
+    allow_anonymous: bool = False
+    actor_for_client: Callable[[str], str] | None = None
+    budgets: WireBudgets = DEFAULT_BUDGETS
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.token_verifier, TokenVerifier):
+            msg = "http transport requires a TokenVerifier"
+            raise ValueError(msg)
+        if not isinstance(self.host, str) or not self.host.strip():
+            msg = "host must be a non-empty string"
+            raise ValueError(msg)
+        if type(self.port) is not int or not (0 <= self.port <= 65535):
+            msg = f"port must be an integer between 0 and 65535, got {self.port!r}"
+            raise ValueError(msg)
+        if type(self.allow_anonymous) is not bool:
+            msg = f"allow_anonymous must be a bool, got {type(self.allow_anonymous).__name__}"
+            raise ValueError(msg)
+        if self.actor_for_client is not None and not callable(self.actor_for_client):
+            msg = "actor_for_client must be callable or None"
+            raise ValueError(msg)
+        _validate_common_options(allow_open=self.allow_open, budgets=self.budgets)
+        object.__setattr__(self, "tools", _validate_tools(self.tools, transport="http"))
+
+    @property
+    def selection(self) -> _ToolsSelection:
+        """Normalized tool selection (``'cli'``, ``'verbs'``, ``frozenset[str]``, or ``None``)."""
+        return cast("_ToolsSelection", self.tools)
+
+
+async def http_app(fs: AsyncVirtualFileSystem, transport: HttpTransport) -> _HTTPAuthMiddleware:
+    """Validate *fs* and *transport*, check open postures, and return the Streamable HTTP ASGI app.
+
+    Carries the same open-mount refusal as :func:`serve`, so hosting the returned
+    application under a custom ASGI server cannot skip posture checks. Run the
+    returned application's lifespan (or ``async with app.lifespan():``) so both
+    MCP session managers start and in-flight mutations drain on shutdown.
+    """
+    _validate_fs(fs)
+    if not isinstance(transport, HttpTransport):
+        msg = f"transport must be an HttpTransport, got {type(transport).__name__}"
+        raise ValueError(msg)
+    await _check_open_postures(fs, allow_open=transport.allow_open)
+    return _build_http_app(fs, transport, tracker=_MutationTracker())
+
+
+async def serve(
+    fs: AsyncVirtualFileSystem,
+    *,
+    transport: StdioTransport | HttpTransport | Literal["stdio", "http"],
+    authority: Authority | None = None,
+    token_verifier: TokenVerifier | None = None,
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    tools: Literal["cli", "verbs"] | Collection[str] | None = None,
+    allow_open: bool = False,
+    allow_anonymous: bool = False,
+    actor_for_client: Callable[[str], str] | None = None,
+    budgets: WireBudgets = DEFAULT_BUDGETS,
+) -> None:
+    """Serve *fs* over MCP on ``stdio`` or Streamable HTTP until closed or cancelled.
+
+    Accepts either a validated :class:`StdioTransport` / :class:`HttpTransport`
+    value as *transport* or the legacy ``"stdio"`` / ``"http"`` string plus
+    keyword settings. Validates all settings and inspects every mounted storage
+    for anonymously writable postures before binding a socket or reading stdin.
+    Never closes the host-owned *fs*.
+
+    Over HTTP, one server exposes two fixed endpoints under *token_verifier*:
+    ``/mcp`` serves ``cli`` alone and ``/mcp/verbs`` serves eligible verbs
+    (``AGENT_OPS & fs.capabilities()``), marking tool discovery responses with
+    private zero-TTL cache hints. Layer 1 HTTP middleware returns HTTP 401 with
+    ``WWW-Authenticate: Bearer`` on missing, malformed, duplicate, or rejected
+    credentials unless ``allow_anonymous=True`` (which admits only an absent
+    ``Authorization`` header as :meth:`~vfs.authority.Authority.anonymous`).
+    Authenticated user calls run under a ``service`` actor derived from ``act``,
+    ``client_id`` (optionally mapped through *actor_for_client*), or
+    :data:`MCP_DEFAULT_ACTOR`.
+
+    Direct, non-delegated edge services holding
+    :data:`~vfs.authority.ATTEST_MEMBERS_SCOPE` (``vfs:attest-members``) may
+    pass ``params._meta["dev.vfs/members"]`` to run a single tool call under
+    the attested intersection of those room members (``everyone`` posture
+    semantics). Omitting the key uses the caller's own authority;
+    explicit ``null``, malformed lists, or requests from ineligible, anonymous,
+    or ``stdio`` callers fail at Layer 2 with JSON-RPC ``-32602``
+    (``vfs.invalid``, ``vfs.permission_denied``, or ``vfs.unauthenticated``).
+    Writes and jobs record ``provenance="attested"`` with the service actor
+    and member subjects in ``vfs_versions`` and ``vfs_jobs``. Upgrade all
+    serving replicas before enabling attestation in a calling service.
+    """
+    _validate_fs(fs)
+    config = _resolve_transport(
+        transport=transport,
+        authority=authority,
+        token_verifier=token_verifier,
+        host=host,
+        port=port,
+        tools=tools,
+        allow_open=allow_open,
+        allow_anonymous=allow_anonymous,
+        actor_for_client=actor_for_client,
+        budgets=budgets,
+    )
+    await _check_open_postures(fs, allow_open=config.allow_open)
+    if isinstance(config, StdioTransport):
+        await _serve_stdio(fs, config)
+        return
+    await _serve_http(fs, config)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
 _REQUEST_AUTH: ContextVar[RequestAuth | None] = ContextVar("vfs.mcp.request_auth", default=None)
 
 
-# ---------------------------------------------------------------------------
-# Configuration validation and startup open-posture inventory
-# ---------------------------------------------------------------------------
+def _validate_fs(fs: AsyncVirtualFileSystem) -> None:
+    if not isinstance(fs, AsyncVirtualFileSystem):
+        msg = "fs must be an AsyncVirtualFileSystem"
+        raise ValueError(msg)
+    if not fs.mounts():
+        msg = "fs is closed (no mounts)"
+        raise ValueError(msg)
+    default_auth = fs._configured_default_authority()
+    if default_auth is not None and default_auth.is_system:
+        msg = "fs default_authority must not be the system authority when serving over MCP"
+        raise ValueError(msg)
+
+
+def _validate_common_options(*, allow_open: object, budgets: object) -> None:
+    if type(allow_open) is not bool:
+        msg = f"allow_open must be a bool, got {type(allow_open).__name__}"
+        raise ValueError(msg)
+    if not isinstance(budgets, WireBudgets):
+        msg = f"budgets must be a WireBudgets instance, got {type(budgets).__name__}"
+        raise ValueError(msg)
 
 
 def _validate_tools(tools: Literal["cli", "verbs"] | Collection[str] | None, *, transport: str) -> _ToolsSelection:
@@ -147,10 +322,9 @@ def _validate_tools(tools: Literal["cli", "verbs"] | Collection[str] | None, *, 
     return frozen
 
 
-def _validate_config(
-    fs: AsyncVirtualFileSystem,
+def _resolve_transport(
     *,
-    transport: Literal["stdio", "http"],
+    transport: StdioTransport | HttpTransport | Literal["stdio", "http"],
     authority: Authority | None,
     token_verifier: TokenVerifier | None,
     host: str,
@@ -160,69 +334,41 @@ def _validate_config(
     allow_anonymous: bool,
     actor_for_client: Callable[[str], str] | None,
     budgets: WireBudgets,
-) -> _ToolsSelection:
-    if not isinstance(fs, AsyncVirtualFileSystem):
-        msg = "fs must be an AsyncVirtualFileSystem"
-        raise ValueError(msg)
-    if not fs.mounts():
-        msg = "fs is closed (no mounts)"
-        raise ValueError(msg)
-    default_auth = fs._configured_default_authority()
-    if default_auth is not None and default_auth.is_system:
-        msg = "fs default_authority must not be the system authority when serving over MCP"
-        raise ValueError(msg)
-    if transport not in ("stdio", "http"):
-        msg = f"transport must be 'stdio' or 'http', got {transport!r}"
-        raise ValueError(msg)
-    if type(allow_open) is not bool:
-        msg = f"allow_open must be a bool, got {type(allow_open).__name__}"
-        raise ValueError(msg)
-    if type(allow_anonymous) is not bool:
-        msg = f"allow_anonymous must be a bool, got {type(allow_anonymous).__name__}"
-        raise ValueError(msg)
-    if not isinstance(budgets, WireBudgets):
-        msg = f"budgets must be a WireBudgets instance, got {type(budgets).__name__}"
-        raise ValueError(msg)
-
-    selection = _validate_tools(tools, transport=transport)
-
+) -> StdioTransport | HttpTransport:
+    if isinstance(transport, (StdioTransport, HttpTransport)):
+        return transport
     if transport == "stdio":
-        if not isinstance(authority, Authority):
-            msg = "stdio transport requires an explicit Authority"
-            raise ValueError(msg)
-        if authority.is_system:
-            msg = "stdio authority must not be the system authority"
-            raise ValueError(msg)
         if token_verifier is not None:
             msg = "token_verifier cannot be set for stdio transport"
             raise ValueError(msg)
-        if allow_anonymous:
+        if allow_anonymous is not False:
             msg = "allow_anonymous cannot be True for stdio transport"
             raise ValueError(msg)
         if actor_for_client is not None:
             msg = "actor_for_client cannot be set for stdio transport"
             raise ValueError(msg)
-        if authority.actor not in authority.subjects and authority.actor.kind != "service":
-            msg = "stdio authority with a distinct actor must use a service actor"
-            raise ValueError(msg)
-    else:
-        if not isinstance(token_verifier, TokenVerifier):
-            msg = "http transport requires a TokenVerifier"
-            raise ValueError(msg)
+        return StdioTransport(
+            authority=cast("Authority", authority),
+            tools=tools,
+            allow_open=allow_open,
+            budgets=budgets,
+        )
+    if transport == "http":
         if authority is not None:
             msg = "authority cannot be set for http transport"
             raise ValueError(msg)
-        if not isinstance(host, str) or not host.strip():
-            msg = "host must be a non-empty string"
-            raise ValueError(msg)
-        if type(port) is not int or not (0 <= port <= 65535):
-            msg = f"port must be an integer between 0 and 65535, got {port!r}"
-            raise ValueError(msg)
-        if actor_for_client is not None and not callable(actor_for_client):
-            msg = "actor_for_client must be callable or None"
-            raise ValueError(msg)
-
-    return selection
+        return HttpTransport(
+            token_verifier=cast("TokenVerifier", token_verifier),
+            host=host,
+            port=port,
+            tools=tools,
+            allow_open=allow_open,
+            allow_anonymous=allow_anonymous,
+            actor_for_client=actor_for_client,
+            budgets=budgets,
+        )
+    msg = f"transport must be 'stdio', 'http', StdioTransport, or HttpTransport, got {transport!r}"
+    raise ValueError(msg)
 
 
 async def _check_open_postures(fs: AsyncVirtualFileSystem, *, allow_open: bool) -> None:
@@ -285,11 +431,6 @@ def _resolve_stdio_authority(authority: Authority) -> Authority:
     )
 
 
-# ---------------------------------------------------------------------------
-# Per-request authority seam and HTTP ASGI bearer middleware
-# ---------------------------------------------------------------------------
-
-
 def _request_auth_for(ctx: ServerRequestContext[Any], *, stdio_auth: RequestAuth | None) -> RequestAuth:
     if stdio_auth is not None:
         return stdio_auth
@@ -299,7 +440,7 @@ def _request_auth_for(ctx: ServerRequestContext[Any], *, stdio_auth: RequestAuth
     current = _REQUEST_AUTH.get()
     if current is not None:
         return current
-    raise MCPError(-32603, "missing request authority")
+    raise MCPError(mcp_types.INTERNAL_ERROR, "missing request authority")
 
 
 def _effective_authority(
@@ -321,16 +462,16 @@ def _effective_authority(
         return req_auth.authority
     if transport == "stdio":
         raise MCPError(
-            -32602,
+            mcp_types.INVALID_PARAMS,
             "attested members require HTTP bearer authentication",
             data={"kind": ErrorKind.invalid.value},
         )
     if req_auth.authority.is_anonymous:
         err = classified(ErrorKind.unauthenticated)
-        raise MCPError(-32602, err.message, data={"kind": str(err.kind)})
+        raise MCPError(mcp_types.INVALID_PARAMS, err.message, data={"kind": str(err.kind)})
     derived = authority_from_attestation(req_auth.authority, meta[ATTEST_MEMBERS_META_KEY])
     if isinstance(derived, ResultError):
-        raise MCPError(-32602, derived.message, data={"kind": str(derived.kind)})
+        raise MCPError(mcp_types.INVALID_PARAMS, derived.message, data={"kind": str(derived.kind)})
     return derived
 
 
@@ -388,12 +529,18 @@ class _HTTPAuthMiddleware:
         token_verifier: TokenVerifier,
         allow_anonymous: bool,
         actor_for_client: Callable[[str], str] | None,
+        tracker: _MutationTracker,
     ) -> None:
         self.inner = app
         self._app: ASGIApp = app
         self._verifier = token_verifier
         self._allow_anonymous = allow_anonymous
         self._actor_for_client = actor_for_client
+        self._tracker = tracker
+
+    def lifespan(self) -> Any:
+        """Async context manager running the inner Starlette app's lifespan."""
+        return self.inner.router.lifespan_context(self.inner)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -472,11 +619,6 @@ class _HTTPAuthMiddleware:
         return RequestAuth(authority=derived, verified_claims=verified)
 
 
-# ---------------------------------------------------------------------------
-# Tool surface selection, shielding, and low-level MCP Server builders
-# ---------------------------------------------------------------------------
-
-
 def _admits_cli(selection: _ToolsSelection) -> bool:
     if selection is None or selection == "cli":
         return True
@@ -530,117 +672,118 @@ def _clamp_list_limit_schema(tools: list[mcp_types.Tool]) -> list[mcp_types.Tool
     return tools
 
 
-def _build_cli_server(
+async def _call_verb_tool(
     fs: AsyncVirtualFileSystem,
     *,
-    selection: _ToolsSelection,
-    transport: Literal["stdio", "http"],
-    stdio_auth: RequestAuth | None,
+    op: Op,
+    arguments: Mapping[str, Any] | None,
+    req_authority: Authority,
+    revision: str,
     budgets: WireBudgets,
     tracker: _MutationTracker,
-) -> Server[Any]:
-    async def on_list_tools(
-        ctx: ServerRequestContext[Any],
-        _params: mcp_types.PaginatedRequestParams | None,
-    ) -> mcp_types.ListToolsResult:
-        _effective_authority(ctx, _request_auth_for(ctx, stdio_auth=stdio_auth), transport=transport)
-        listed = [cli_tool_definition(revision=ctx.protocol_version)] if _admits_cli(selection) else []
-        return mcp_types.ListToolsResult(tools=listed, ttl_ms=0, cache_scope="private")
+) -> mcp_types.CallToolResult:
+    parsed = call_args(op, arguments)
+    if isinstance(parsed, Outcome):
+        return to_call_tool_result(parsed, revision=revision, budgets=budgets)
 
-    async def on_call_tool(
-        ctx: ServerRequestContext[Any],
-        params: mcp_types.CallToolRequestParams,
-    ) -> mcp_types.CallToolResult:
-        req_authority = _effective_authority(ctx, _request_auth_for(ctx, stdio_auth=stdio_auth), transport=transport)
-        if params.name != CLI_TOOL_NAME or not _admits_cli(selection):
-            raise MCPError(-32602, f"Unknown tool: {params.name}")
-        return await tracker.run_shielded(
-            call_cli(
-                fs,
-                params.arguments,
-                authority=req_authority,
-                revision=ctx.protocol_version,
-                budgets=budgets,
-            )
+    raw_columns = cast("frozenset[str] | None", parsed.get("columns"))
+    projection: tuple[str, ...] | None = None
+    if raw_columns is not None:
+        arg_cols = arguments.get("columns") if isinstance(arguments, Mapping) else None
+        projection = (
+            tuple(arg_cols)
+            if isinstance(arg_cols, list) and all(isinstance(col, str) for col in arg_cols)
+            else tuple(sorted(raw_columns))
         )
+        parsed["columns"] = fetch_columns(raw_columns)
+    parsed["authority"] = req_authority
+    if op == "mkedge":
+        parsed["provenance"] = "agent" if req_authority.actor.kind == "service" else "user"
 
-    return Server(
-        name=fs.name or "vfs",
-        cache_hints=_CACHE_HINTS,
-        on_list_tools=on_list_tools,
-        on_call_tool=on_call_tool,
+    pageable = False
+    if op in _PAGEABLE_OPS:
+        pageable = (
+            op == "tree"
+            or (op == "ls" and parsed.get("paths") is None)
+            or (op == "glob" and parsed.get("max_count") is None)
+        )
+        if pageable:
+            limit = parsed.get("limit")
+            if limit is None or limit > WIRE_LIST_ROWS:
+                parsed["limit"] = WIRE_LIST_ROWS
+
+    coro = getattr(fs, op)(**parsed)
+    answer = await (tracker.run_shielded(coro) if op in _SHIELDED_OPS else coro)
+    return to_call_tool_result(
+        answer,
+        revision=revision,
+        projection=projection,
+        pageable=pageable,
+        budgets=budgets,
     )
 
 
-def _build_verbs_server(
+def _build_server(
     fs: AsyncVirtualFileSystem,
     *,
+    surface: Literal["cli", "verbs"],
     selection: _ToolsSelection,
     transport: Literal["stdio", "http"],
     stdio_auth: RequestAuth | None,
     budgets: WireBudgets,
     tracker: _MutationTracker,
 ) -> Server[Any]:
+    """Build one low-level MCP ``Server`` for either the ``cli`` or ``verbs`` tool surface."""
+
+    def resolve_authority(ctx: ServerRequestContext[Any]) -> Authority:
+        return _effective_authority(ctx, _request_auth_for(ctx, stdio_auth=stdio_auth), transport=transport)
+
     async def on_list_tools(
         ctx: ServerRequestContext[Any],
         _params: mcp_types.PaginatedRequestParams | None,
     ) -> mcp_types.ListToolsResult:
-        _effective_authority(ctx, _request_auth_for(ctx, stdio_auth=stdio_auth), transport=transport)
-        admitted = _admitted_verbs(fs, selection)
-        listed = (
-            _clamp_list_limit_schema(verb_tools(fs.capabilities(), revision=ctx.protocol_version, allowlist=admitted))
-            if admitted
-            else []
-        )
+        resolve_authority(ctx)
+        if surface == "cli":
+            listed = [cli_tool_definition(revision=ctx.protocol_version)] if _admits_cli(selection) else []
+        else:
+            admitted = _admitted_verbs(fs, selection)
+            listed = (
+                _clamp_list_limit_schema(
+                    verb_tools(fs.capabilities(), revision=ctx.protocol_version, allowlist=admitted)
+                )
+                if admitted
+                else []
+            )
         return mcp_types.ListToolsResult(tools=listed, ttl_ms=0, cache_scope="private")
 
     async def on_call_tool(
         ctx: ServerRequestContext[Any],
         params: mcp_types.CallToolRequestParams,
     ) -> mcp_types.CallToolResult:
-        req_authority = _effective_authority(ctx, _request_auth_for(ctx, stdio_auth=stdio_auth), transport=transport)
+        req_authority = resolve_authority(ctx)
+        if surface == "cli":
+            if params.name != CLI_TOOL_NAME or not _admits_cli(selection):
+                raise MCPError(mcp_types.INVALID_PARAMS, f"Unknown tool: {params.name}")
+            return await tracker.run_shielded(
+                call_cli(
+                    fs,
+                    params.arguments,
+                    authority=req_authority,
+                    revision=ctx.protocol_version,
+                    budgets=budgets,
+                )
+            )
         admitted = _admitted_verbs(fs, selection)
         if params.name not in admitted:
-            raise MCPError(-32602, f"Unknown tool: {params.name}")
-        op = params.name
-        parsed = call_args(op, params.arguments)
-        if isinstance(parsed, Outcome):
-            return to_call_tool_result(parsed, revision=ctx.protocol_version, budgets=budgets)
-
-        raw_columns = cast("frozenset[str] | None", parsed.get("columns"))
-        projection: tuple[str, ...] | None = None
-        if raw_columns is not None:
-            arg_cols = params.arguments.get("columns") if isinstance(params.arguments, Mapping) else None
-            projection = (
-                tuple(arg_cols)
-                if isinstance(arg_cols, list) and all(isinstance(col, str) for col in arg_cols)
-                else tuple(sorted(raw_columns))
-            )
-            parsed["columns"] = fetch_columns(raw_columns)
-        parsed["authority"] = req_authority
-        if op == "mkedge":
-            parsed["provenance"] = "agent" if req_authority.actor.kind == "service" else "user"
-
-        pageable = False
-        if op in _PAGEABLE_OPS:
-            pageable = (
-                op == "tree"
-                or (op == "ls" and parsed.get("paths") is None)
-                or (op == "glob" and parsed.get("max_count") is None)
-            )
-            if pageable:
-                limit = parsed.get("limit")
-                if limit is None or limit > WIRE_LIST_ROWS:
-                    parsed["limit"] = WIRE_LIST_ROWS
-
-        coro = getattr(fs, op)(**parsed)
-        answer = await (tracker.run_shielded(coro) if op in _SHIELDED_OPS else coro)
-        return to_call_tool_result(
-            answer,
+            raise MCPError(mcp_types.INVALID_PARAMS, f"Unknown tool: {params.name}")
+        return await _call_verb_tool(
+            fs,
+            op=params.name,
+            arguments=params.arguments,
+            req_authority=req_authority,
             revision=ctx.protocol_version,
-            projection=projection,
-            pageable=pageable,
             budgets=budgets,
+            tracker=tracker,
         )
 
     return Server(
@@ -680,22 +823,29 @@ def _security_settings_for(host: str) -> TransportSecuritySettings | None:
 
 def _build_http_app(
     fs: AsyncVirtualFileSystem,
+    config: HttpTransport,
     *,
-    selection: _ToolsSelection,
-    token_verifier: TokenVerifier,
-    host: str,
-    allow_anonymous: bool,
-    actor_for_client: Callable[[str], str] | None,
-    budgets: WireBudgets,
     tracker: _MutationTracker,
 ) -> _HTTPAuthMiddleware:
-    cli_server = _build_cli_server(
-        fs, selection=selection, transport="http", stdio_auth=None, budgets=budgets, tracker=tracker
+    cli_server = _build_server(
+        fs,
+        surface="cli",
+        selection=config.selection,
+        transport="http",
+        stdio_auth=None,
+        budgets=config.budgets,
+        tracker=tracker,
     )
-    verbs_server = _build_verbs_server(
-        fs, selection=selection, transport="http", stdio_auth=None, budgets=budgets, tracker=tracker
+    verbs_server = _build_server(
+        fs,
+        surface="verbs",
+        selection=config.selection,
+        transport="http",
+        stdio_auth=None,
+        budgets=config.budgets,
+        tracker=tracker,
     )
-    security = _security_settings_for(host)
+    security = _security_settings_for(config.host)
     cli_manager = StreamableHTTPSessionManager(app=cli_server, security_settings=security)
     verbs_manager = StreamableHTTPSessionManager(app=verbs_server, security_settings=security)
 
@@ -719,33 +869,29 @@ def _build_http_app(
     inner.router.redirect_slashes = False
     return _HTTPAuthMiddleware(
         inner,
-        token_verifier=token_verifier,
-        allow_anonymous=allow_anonymous,
-        actor_for_client=actor_for_client,
+        token_verifier=config.token_verifier,
+        allow_anonymous=config.allow_anonymous,
+        actor_for_client=config.actor_for_client,
+        tracker=tracker,
     )
 
 
-async def _serve_stdio(
-    fs: AsyncVirtualFileSystem,
-    *,
-    selection: _ToolsSelection,
-    authority: Authority,
-    budgets: WireBudgets,
-) -> None:
-    resolved = _resolve_stdio_authority(authority)
+async def _serve_stdio(fs: AsyncVirtualFileSystem, config: StdioTransport) -> None:
+    resolved = _resolve_stdio_authority(config.authority)
     stdio_auth = RequestAuth(authority=resolved, verified_claims=None)
     tracker = _MutationTracker()
+    selection = config.selection
     use_cli = (
         selection is None or selection == "cli" or (isinstance(selection, frozenset) and selection == {CLI_TOOL_NAME})
     )
-    server = (
-        _build_cli_server(
-            fs, selection=selection, transport="stdio", stdio_auth=stdio_auth, budgets=budgets, tracker=tracker
-        )
-        if use_cli
-        else _build_verbs_server(
-            fs, selection=selection, transport="stdio", stdio_auth=stdio_auth, budgets=budgets, tracker=tracker
-        )
+    server = _build_server(
+        fs,
+        surface="cli" if use_cli else "verbs",
+        selection=selection,
+        transport="stdio",
+        stdio_auth=stdio_auth,
+        budgets=config.budgets,
+        tracker=tracker,
     )
     try:
         async with stdio_server() as (read_stream, write_stream):
@@ -754,30 +900,10 @@ async def _serve_stdio(
         await tracker.drain()
 
 
-async def _serve_http(
-    fs: AsyncVirtualFileSystem,
-    *,
-    selection: _ToolsSelection,
-    token_verifier: TokenVerifier,
-    host: str,
-    port: int,
-    allow_anonymous: bool,
-    actor_for_client: Callable[[str], str] | None,
-    budgets: WireBudgets,
-) -> None:
-    tracker = _MutationTracker()
-    asgi_app = _build_http_app(
-        fs,
-        selection=selection,
-        token_verifier=token_verifier,
-        host=host,
-        allow_anonymous=allow_anonymous,
-        actor_for_client=actor_for_client,
-        budgets=budgets,
-        tracker=tracker,
-    )
-    config = uvicorn.Config(asgi_app, host=host, port=port, log_level="warning", access_log=False)
-    uv_server = uvicorn.Server(config)
+async def _serve_http(fs: AsyncVirtualFileSystem, config: HttpTransport) -> None:
+    asgi_app = _build_http_app(fs, config, tracker=_MutationTracker())
+    uv_config = uvicorn.Config(asgi_app, host=config.host, port=config.port, log_level="warning", access_log=False)
+    uv_server = uvicorn.Server(uv_config)
     serve_task = asyncio.create_task(uv_server.serve())
     try:
         await asyncio.shield(serve_task)
@@ -791,85 +917,4 @@ async def _serve_http(
             for srv in uv_server.servers:
                 srv.close()
                 await srv.wait_closed()
-        await tracker.drain()
-
-
-# ---------------------------------------------------------------------------
-# Public serving entry point
-# ---------------------------------------------------------------------------
-
-
-async def serve(
-    fs: AsyncVirtualFileSystem,
-    *,
-    transport: Literal["stdio", "http"],
-    authority: Authority | None = None,
-    token_verifier: TokenVerifier | None = None,
-    host: str = "127.0.0.1",
-    port: int = 8000,
-    tools: Literal["cli", "verbs"] | Collection[str] | None = None,
-    allow_open: bool = False,
-    allow_anonymous: bool = False,
-    actor_for_client: Callable[[str], str] | None = None,
-    budgets: WireBudgets = DEFAULT_BUDGETS,
-) -> None:
-    """Serve *fs* over MCP on ``stdio`` or Streamable HTTP until closed or cancelled.
-
-    Validates all settings and inspects every mounted storage for anonymously
-    writable postures before binding a socket or reading stdin. Never closes
-    the host-owned *fs*.
-
-    Over HTTP, one server exposes two fixed endpoints under *token_verifier*:
-    ``/mcp`` serves ``cli`` alone and ``/mcp/verbs`` serves eligible verbs
-    (``AGENT_OPS & fs.capabilities()``), marking tool discovery responses with
-    private zero-TTL cache hints. Layer 1 HTTP middleware returns HTTP 401 with
-    ``WWW-Authenticate: Bearer`` on missing, malformed, duplicate, or rejected
-    credentials unless ``allow_anonymous=True`` (which admits only an absent
-    ``Authorization`` header as :meth:`~vfs.authority.Authority.anonymous`).
-    Authenticated user calls run under a ``service`` actor derived from ``act``,
-    ``client_id`` (optionally mapped through *actor_for_client*), or
-    :data:`MCP_DEFAULT_ACTOR`.
-
-    Direct, non-delegated edge services holding
-    :data:`~vfs.authority.ATTEST_MEMBERS_SCOPE` (``vfs:attest-members``) may
-    pass ``params._meta["dev.vfs/members"]`` to run a single tool call under
-    the attested intersection of those room members (``everyone`` posture
-    semantics). Omitting the key uses the caller's own authority;
-    explicit ``null``, malformed lists, or requests from ineligible, anonymous,
-    or ``stdio`` callers fail at Layer 2 with JSON-RPC ``-32602``
-    (``vfs.invalid``, ``vfs.permission_denied``, or ``vfs.unauthenticated``).
-    Writes and jobs record ``provenance="attested"`` with the service actor
-    and member subjects in ``vfs_versions`` and ``vfs_jobs``. Upgrade all
-    serving replicas before enabling attestation in a calling service.
-    """
-    selection = _validate_config(
-        fs,
-        transport=transport,
-        authority=authority,
-        token_verifier=token_verifier,
-        host=host,
-        port=port,
-        tools=tools,
-        allow_open=allow_open,
-        allow_anonymous=allow_anonymous,
-        actor_for_client=actor_for_client,
-        budgets=budgets,
-    )
-    await _check_open_postures(fs, allow_open=allow_open)
-
-    if transport == "stdio":
-        assert authority is not None
-        await _serve_stdio(fs, selection=selection, authority=authority, budgets=budgets)
-        return
-
-    assert token_verifier is not None
-    await _serve_http(
-        fs,
-        selection=selection,
-        token_verifier=token_verifier,
-        host=host,
-        port=port,
-        allow_anonymous=allow_anonymous,
-        actor_for_client=actor_for_client,
-        budgets=budgets,
-    )
+        await asgi_app._tracker.drain()

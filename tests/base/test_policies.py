@@ -37,7 +37,7 @@ from vfs import decisions as decisions_module
 from vfs import steps as steps_module
 from vfs.ops import ALL_OPS
 from vfs.results import Outcome, Rows, classified, refused
-from vfs.storage import TransportError
+from vfs.storage import ChangingCall, KeyedStorageCall, TransportError
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
 
@@ -463,8 +463,8 @@ async def test_a_stale_proof_never_lands_a_change_unasked() -> None:
             return refused("edit", classified(ErrorKind.permission_denied, Path("/a.txt")))
 
     class GrantedAfterProof(RecorderStorage):
-        async def admits(self, op: Op, *, authority: Authority | None = None, **kwargs: Any) -> Outcome:
-            self.calls.append(("admits", {"op": op, **kwargs}))
+        async def admits(self, call: ChangingCall, *, authority: Authority | None = None) -> Outcome:
+            self.calls.append(("admits", {"op": call.op, "call": call}))
             return refused("admits", classified(ErrorKind.permission_denied, Path("/a.txt")))
 
     st1 = RevokedAfterProof()
@@ -892,7 +892,7 @@ async def test_transport_error_in_admits_and_denials_across_all_routes() -> None
         return Decision.deny("denied across route")
 
     class BrokenTransportStorage(RecorderStorage):
-        async def admits(self, op: Op, *, authority: Authority | None = None, **kwargs: Any) -> Outcome:
+        async def admits(self, call: ChangingCall, *, authority: Authority | None = None) -> Outcome:
             raise TransportError("connection dropped")
 
     fs_broken = AsyncVirtualFileSystem(storage=BrokenTransportStorage(), policies=[deny_all])
@@ -1250,7 +1250,7 @@ async def test_replay_lookup_transport_error_and_fallback_storage() -> None:
             super().__init__(replay=True)
 
         async def lookup_replay(
-            self, op: Op, *, request_key: str, authority: Authority | None = None, **kwargs: Any
+            self, call: KeyedStorageCall, *, request_key: str, authority: Authority | None = None
         ) -> Outcome | None:
             raise TransportError("replay socket dropped")
 

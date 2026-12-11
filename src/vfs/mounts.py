@@ -38,6 +38,8 @@ from vfs.storage import (
     SupportsRead,
     SupportsReplayLookup,
     TransportError,
+    changing_call,
+    keyed_call,
 )
 from vfs.storage.request_keys import keeps_answers
 
@@ -421,9 +423,9 @@ async def admits_refusal(mount: Mount, op: Op, who: Authority, arguments: Mappin
     """
     storage = mount.storage
     if isinstance(storage, SupportsAdmits):
-        args = {key: value for key, value in arguments.items() if key != "request_key"}
+        call = changing_call(op, arguments)
         try:
-            answer = await storage.admits(op, authority=who, **args)
+            answer = await storage.admits(call, authority=who)
         except TransportError as exc:
             fact = classified(ErrorKind.backend_unavailable, ROOT, detail=f"the transport failed: {exc}")
             answer = refused(ADMITS, fact)
@@ -448,9 +450,9 @@ async def replay_lookup(
     """
     storage = mount.storage
     if isinstance(storage, SupportsReplayLookup):
-        args = {key: value for key, value in arguments.items() if key != "request_key"}
+        call = keyed_call(op, arguments)
         try:
-            answer = await storage.lookup_replay(op, request_key=request_key, authority=who, **args)
+            answer = await storage.lookup_replay(call, request_key=request_key, authority=who)
         except TransportError as exc:
             fact = classified(ErrorKind.backend_unavailable, ROOT, detail=f"the transport failed: {exc}")
             answer = refused(op, fact)

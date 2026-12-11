@@ -89,6 +89,7 @@ if TYPE_CHECKING:
     from vfs.paths import ObjectKind, Path
     from vfs.pattern_matching import ScopeChannel
     from vfs.results import Grants, Graph, Maintenance, Outcome, Ranking, Rows, Run
+    from vfs.storage.calls import ChangingCall, KeyedStorageCall
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
     from vfs.vid import VidOrAbsent
@@ -646,24 +647,23 @@ class SupportsAdmits(Protocol):
     """Pre-flight rights judgement for a changing verb, without mutating or taking a lock.
 
     ``admits`` runs the verb's own judgement function inside an unfenced read
-    session and returns an :class:`~vfs.results.Outcome` carrying ``ops=(op,)``.
-    A successful answer means the caller's rights pass on that read snapshot;
-    a failed answer carries the exact refusals the verb would return up to
-    the rights boundary, in order. Rights are revalidated against the mount's
-    revisions in the read session; between ``admits`` and the subsequent verb
-    call, concurrent rights changes may still commit, and the verb always
-    re-checks inside its own transaction. The sole single-snapshot exception
-    is a chained multi-pair ``move`` or ``copy`` batch whose later pair acts
-    on rows created or moved by an earlier pair of the same call, which
-    remains judged and rolled back in the transfer body.
+    session and returns an :class:`~vfs.results.Outcome` carrying
+    ``ops=(call.op,)``. A successful answer means the caller's rights pass on
+    that read snapshot; a failed answer carries the exact refusals the verb
+    would return up to the rights boundary, in order. Rights are revalidated
+    against the mount's revisions in the read session; between ``admits`` and
+    the subsequent verb call, concurrent rights changes may still commit, and
+    the verb always re-checks inside its own transaction. The sole
+    single-snapshot exception is a chained multi-pair ``move`` or ``copy``
+    batch whose later pair acts on rows created or moved by an earlier pair of
+    the same call, which remains judged and rolled back in the transfer body.
     """
 
     async def admits(
         self,
-        op: Op,
+        call: ChangingCall,
         *,
         authority: Authority | None = None,
-        **arguments: Any,
     ) -> Outcome: ...
 
 
@@ -681,11 +681,10 @@ class SupportsReplayLookup(Protocol):
 
     async def lookup_replay(
         self,
-        op: Op,
+        call: KeyedStorageCall,
         *,
         request_key: str,
         authority: Authority | None = None,
-        **arguments: Any,
     ) -> Outcome | None: ...
 
 

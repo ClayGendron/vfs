@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 
     from vfs.ops import Op
     from vfs.pattern_matching import ScopeChannel
+    from vfs.storage import ChangingCall, KeyedStorageCall
 
 # The rights verbs that answer memberships, which name no path; the other four answer grants.
 _MEMBER_OPS = frozenset({"add_member", "remove_member"})
@@ -224,14 +225,14 @@ class RecorderStorage:
     async def holds(self, *, authority: Authority | None = None, **kwargs: Any) -> Outcome:
         return self._answer("holds", kwargs, authority)
 
-    async def admits(self, op: Op, *, authority: Authority | None = None, **kwargs: Any) -> Outcome:
-        self._answer("admits", {"op": op, **kwargs}, authority)
-        return Outcome(ops=(op,))
+    async def admits(self, call: ChangingCall, *, authority: Authority | None = None) -> Outcome:
+        self._answer("admits", {"op": call.op, "call": call}, authority)
+        return Outcome(ops=(call.op,))
 
     async def lookup_replay(
-        self, op: Op, *, request_key: str, authority: Authority | None = None, **kwargs: Any
+        self, call: KeyedStorageCall, *, request_key: str, authority: Authority | None = None
     ) -> Outcome | None:
-        self.calls.append(("lookup_replay", {"op": op, "request_key": request_key, **kwargs}))
+        self.calls.append(("lookup_replay", {"op": call.op, "request_key": request_key, "call": call}))
         self.authorities.append(authority)
         return self.replay_answer
 

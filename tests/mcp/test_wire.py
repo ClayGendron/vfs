@@ -17,9 +17,9 @@ from mcp.shared.exceptions import MCPError
 from tests.support.tokens import lawful_claims, sign, verifier
 from vfs import AsyncVirtualFileSystem, InMemoryStorage
 from vfs.authority import Authority, Principal
-from vfs.mcp.adapter import DEFAULT_BUDGETS, STRUCTURED_REVISIONS, TEXT_ONLY_REVISIONS, WireBudgets
+from vfs.mcp import HttpTransport, http_app
+from vfs.mcp.adapter import STRUCTURED_REVISIONS, TEXT_ONLY_REVISIONS, WireBudgets
 from vfs.mcp.cli import call_cli
-from vfs.mcp.serve import _build_http_app, _MutationTracker
 from vfs.models import Entry
 from vfs.paths import Path
 
@@ -47,16 +47,7 @@ async def test_cli_state_authority_and_verdict() -> None:
 
         tok_alice = sign(lawful_claims(sub="alice"))
         tok_bob = sign(lawful_claims(sub="bob"))
-        app = _build_http_app(
-            fs,
-            selection="cli",
-            token_verifier=verifier(),
-            host="127.0.0.1",
-            allow_anonymous=False,
-            actor_for_client=None,
-            budgets=DEFAULT_BUDGETS,
-            tracker=_MutationTracker(),
-        )
+        app = await http_app(fs, HttpTransport(token_verifier=verifier(), tools="cli"))
 
         async with app.inner.router.lifespan_context(app.inner):
             async with (
@@ -163,16 +154,7 @@ async def test_cli_never_dispatches_permanent_removal(monkeypatch: pytest.Monkey
         monkeypatch.setattr(fs, "delete", spy_delete)
 
         tok_alice = sign(lawful_claims(sub="alice"))
-        app = _build_http_app(
-            fs,
-            selection=None,
-            token_verifier=verifier(),
-            host="127.0.0.1",
-            allow_anonymous=True,
-            actor_for_client=None,
-            budgets=DEFAULT_BUDGETS,
-            tracker=_MutationTracker(),
-        )
+        app = await http_app(fs, HttpTransport(token_verifier=verifier(), allow_open=True, allow_anonymous=True))
 
         async with app.inner.router.lifespan_context(app.inner):
             for headers in ({"Authorization": f"Bearer {tok_alice}"}, {}):
@@ -230,16 +212,7 @@ async def test_protocol_revisions_and_ten_thousand_file_listing() -> None:
         assert (await fs.grant("/", "alice", "read_write", authority=SYSTEM)).success
 
         tok = sign(lawful_claims(sub="alice"))
-        app = _build_http_app(
-            fs,
-            selection=None,
-            token_verifier=verifier(),
-            host="127.0.0.1",
-            allow_anonymous=False,
-            actor_for_client=None,
-            budgets=DEFAULT_BUDGETS,
-            tracker=_MutationTracker(),
-        )
+        app = await http_app(fs, HttpTransport(token_verifier=verifier()))
 
         async with app.inner.router.lifespan_context(app.inner), _http_client(app) as client:
             # 1. Modern stateless 2026-07-28 request on /mcp/verbs and /mcp.
@@ -352,16 +325,7 @@ async def test_terminal_image_is_the_shown_file() -> None:
         # 1. Live /mcp HTTP call: cat pixel.png at cwd=/notes returns inline ImageContent + placeholder.
         tok_alice = sign(lawful_claims(sub="alice"))
         tok_bob = sign(lawful_claims(sub="bob"))
-        app = _build_http_app(
-            fs,
-            selection="cli",
-            token_verifier=verifier(),
-            host="127.0.0.1",
-            allow_anonymous=False,
-            actor_for_client=None,
-            budgets=DEFAULT_BUDGETS,
-            tracker=_MutationTracker(),
-        )
+        app = await http_app(fs, HttpTransport(token_verifier=verifier(), tools="cli"))
         async with app.inner.router.lifespan_context(app.inner):
             async with (
                 _http_client(app, headers={"Authorization": f"Bearer {tok_alice}"}) as hc,

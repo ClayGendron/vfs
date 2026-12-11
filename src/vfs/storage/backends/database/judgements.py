@@ -16,18 +16,36 @@ them without opening a session.
 
 from __future__ import annotations
 
-import inspect
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, assert_never
 
 from vfs.models.entry import APPEND_STATES_NO_BIT
-from vfs.ops import ADDITIVE_WRITE, VERB_RUNGS, WRITE_GATED_OPS, Needs, Op, Rung
+from vfs.ops import ADDITIVE_WRITE, VERB_RUNGS, Needs, Rung
 from vfs.paths import DESTROY_ADDRESS, TRASH_ROOT, Path, address_of, is_trash_path
 from vfs.results import ErrorKind, Outcome, ResultError, classified
 from vfs.storage.backends.database.authorized import admit_destinations
 from vfs.storage.backends.database.rights import WriteGate, denied, grant_judgement, membership_refusal
 from vfs.storage.backends.database.trash import DestroyPlan, RestorePlan, destroy_plan, restore_plan
 from vfs.storage.backends.database.writes import bodiless_refusals
+from vfs.storage.calls import (
+    AddMemberCall,
+    ChangingCall,
+    ChmodCall,
+    CopyCall,
+    DeleteCall,
+    DestroyCall,
+    EditCall,
+    GrantCall,
+    MkdirCall,
+    MkedgeCall,
+    MoveCall,
+    RemoveMemberCall,
+    RestoreCall,
+    RevokeCall,
+    RmedgeCall,
+    SetPostureCall,
+    WriteCall,
+)
 from vfs.storage.protocol import targets_of
 from vfs.vid import ABSENT
 
@@ -45,7 +63,7 @@ if TYPE_CHECKING:
     from vfs.storage.replace import EditOperation
     from vfs.vid import VidOrAbsent
 
-P = TypeVar("P")
+P = TypeVar("P", covariant=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -499,69 +517,107 @@ async def judge_set_posture(
 # Pre-flight admits dispatch
 # ---------------------------------------------------------------------------
 
-_SESSION_JUDGES: dict[Op, Callable[..., Awaitable[Judged[Any]]]] = {
-    "write": judge_write,
-    "edit": judge_edit,
-    "chmod": judge_chmod,
-    "mkdir": judge_mkdir,
-    "mkedge": judge_mkedge,
-    "rmedge": judge_rmedge,
-    "delete": judge_delete,
-    "move": judge_move,
-    "copy": judge_copy,
-    "restore": judge_restore,
-    "grant": judge_grant,
-    "revoke": judge_revoke,
-    "set_posture": judge_set_posture,
-}
-
-_PURE_JUDGES: dict[Op, Callable[..., tuple[ResultError, ...]]] = {
-    "add_member": _judge_add_member,
-    "remove_member": _judge_remove_member,
-}
-
-_ARG_SIGNATURES: dict[Op, inspect.Signature] = {
-    op: inspect.Signature(
-        [p for p in inspect.signature(fn).parameters.values() if p.kind is inspect.Parameter.KEYWORD_ONLY]
-    )
-    for op, fn in _SESSION_JUDGES.items()
-}
-
 
 async def admit_op(
-    op: Op,
+    call: ChangingCall,
     host: EngineHost,
     gate_for: GateFor,
     who: Authority,
     trash_days: int,
     execute_read: Callable[[str, Callable[[AsyncSession], Awaitable[Outcome]], type[Outcome]], Awaitable[Outcome]],
-    arguments: Mapping[str, Any],
 ) -> Outcome:
-    """Answer :meth:`DatabaseStorage.admits` for *op* without writing or taking locks."""
-    if op not in WRITE_GATED_OPS:
-        detail = f"admits judges a changing verb; {op} is not one"
-        return Outcome(ops=(op,), errors=[classified(ErrorKind.invalid, detail=detail)])
-    if (pure := _PURE_JUDGES.get(op)) is not None:
-        return Outcome(ops=(op,), errors=list(pure(who, **arguments)))
-    if op == "write":
-        refusals, _ = write_prelude(**arguments)
+    """Answer :meth:`DatabaseStorage.admits` for typed *call* without writing or taking locks."""
+    if isinstance(call, AddMemberCall):
+        return Outcome(ops=(call.op,), errors=list(_judge_add_member(who, group=call.group, member=call.member)))
+    if isinstance(call, RemoveMemberCall):
+        return Outcome(ops=(call.op,), errors=list(_judge_remove_member(who, group=call.group, member=call.member)))
+    if isinstance(call, WriteCall):
+        refusals, _ = write_prelude(
+            entries=call.entries,
+            if_vids=call.if_vids,
+            if_absent=call.if_absent,
+            append=call.append,
+            parents=call.parents,
+        )
         if refusals:
-            return Outcome(ops=(op,), errors=list(refusals))
-    if op == "destroy":
-        if refusals := destroy_prelude(**arguments):
-            return Outcome(ops=(op,), errors=list(refusals))
-
-        async def run_destroy(session: AsyncSession) -> Outcome:
-            judged = await judge_destroy(session, host, gate_for, who, trash_days, **arguments)
-            return Outcome(ops=(op,), errors=list(judged.refusals))
-
-        return await execute_read(op, run_destroy, Outcome)
-
-    _ARG_SIGNATURES[op].bind(**arguments)
-    judge = _SESSION_JUDGES[op]
+            return Outcome(ops=(call.op,), errors=list(refusals))
+    if isinstance(call, DestroyCall) and (refusals := destroy_prelude(path=call.path)):
+        return Outcome(ops=(call.op,), errors=list(refusals))
 
     async def run(session: AsyncSession) -> Outcome:
-        judged = await judge(session, host, gate_for, who, **arguments)
-        return Outcome(ops=(op,), errors=list(judged.refusals))
+        judged = await _judge_in_session(session, call, host, gate_for, who, trash_days)
+        return Outcome(ops=(call.op,), errors=list(judged.refusals))
 
-    return await execute_read(op, run, Outcome)
+    return await execute_read(call.op, run, Outcome)
+
+
+async def _judge_in_session(
+    session: AsyncSession,
+    call: ChangingCall,
+    host: EngineHost,
+    gate_for: GateFor,
+    who: Authority,
+    trash_days: int,
+) -> Judged[object]:
+    match call:
+        case WriteCall():
+            return await judge_write(
+                session,
+                host,
+                gate_for,
+                who,
+                entries=call.entries,
+                if_vids=call.if_vids,
+                if_absent=call.if_absent,
+                append=call.append,
+                parents=call.parents,
+            )
+        case EditCall():
+            return await judge_edit(
+                session, host, gate_for, who, edits=call.edits, path=call.path, paths=call.paths, if_vids=call.if_vids
+            )
+        case ChmodCall():
+            return await judge_chmod(
+                session, host, gate_for, who, executable=call.executable, path=call.path, paths=call.paths
+            )
+        case MkdirCall():
+            return await judge_mkdir(
+                session, host, gate_for, who, path=call.path, parents=call.parents, exist_ok=call.exist_ok
+            )
+        case MkedgeCall():
+            return await judge_mkedge(session, host, gate_for, who, edges=call.edges, provenance=call.provenance)
+        case RmedgeCall():
+            return await judge_rmedge(session, host, gate_for, who, edges=call.edges)
+        case DeleteCall():
+            return await judge_delete(
+                session,
+                host,
+                gate_for,
+                who,
+                path=call.path,
+                paths=call.paths,
+                cascade=call.cascade,
+                if_vids=call.if_vids,
+            )
+        case MoveCall():
+            return await judge_move(session, host, gate_for, who, operations=call.operations, if_vids=call.if_vids)
+        case CopyCall():
+            return await judge_copy(session, host, gate_for, who, operations=call.operations)
+        case RestoreCall():
+            return await judge_restore(
+                session, host, gate_for, who, path=call.path, paths=call.paths, if_vids=call.if_vids
+            )
+        case DestroyCall():
+            return await judge_destroy(session, host, gate_for, who, trash_days, path=call.path)
+        case GrantCall():
+            return await judge_grant(
+                session, host, gate_for, who, path=call.path, principal=call.principal, level=call.level
+            )
+        case RevokeCall():
+            return await judge_revoke(session, host, gate_for, who, path=call.path, principal=call.principal)
+        case SetPostureCall():
+            return await judge_set_posture(session, host, gate_for, who, path=call.path, posture=call.posture)
+        case AddMemberCall() | RemoveMemberCall():  # pragma: no cover - answered above without opening a session
+            raise AssertionError("membership calls are judged before opening a session")
+        case _:  # pragma: no cover - exhaustive over ChangingCall
+            assert_never(call)

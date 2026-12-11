@@ -11,18 +11,18 @@ from __future__ import annotations
 import argparse
 import asyncio
 import importlib
-import math
 import os
 import signal
 import sys
 from importlib.metadata import version as _pkg_version
 from pathlib import Path as FsPath
-from typing import TYPE_CHECKING, Any, Final, NoReturn, TextIO
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, NoReturn, TextIO
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
 from vfs.authority import ANONYMOUS_NAME, SYSTEM_NAME, Authority, Principal, _principal_id
+from vfs.ops import RUNGS
 from vfs.paths import resolve_path
 from vfs.results.render import render_errors
 from vfs.storage.grants import GRANT_LEVELS, Posture
@@ -41,9 +41,47 @@ EX_CONFIG: Final[int] = 78
 MAX_KEY_FILE_BYTES: Final[int] = 64 * 1024
 """Maximum size in bytes read from a single JWT public key file (64 KiB)."""
 
-_POSTURE_CHOICES: Final[tuple[str, ...]] = ("none", "list", "read", "add", "contribute", "read_write")
-_MAX_LEEWAY_SECONDS: Final[float] = 300.0
-_MAX_PUBLIC_KEYS: Final[int] = 8
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Entry point for the ``vfs`` console script."""
+    return _run(argv)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+_POSTURE_CHOICES: Final[tuple[str, ...]] = RUNGS
+
+
+class _StorageArgs(NamedTuple):
+    url: str | None
+    schema: str | None
+    embedder: str | None
+    posture: Posture
+
+
+class _KeyEntries(NamedTuple):
+    spec: list[str] | dict[str, str]
+    is_mapping: bool
+
+
+class _StdioServeArgs(NamedTuple):
+    authority: Authority
+    tools: str | frozenset[str] | None
+    allow_open: bool
+
+
+class _HttpServeArgs(NamedTuple):
+    host: str
+    port: int
+    issuer: str
+    audience: str
+    keys: _KeyEntries
+    leeway: float
+    tools: str | frozenset[str] | None
+    allow_open: bool
+    allow_anonymous: bool
 
 
 class _CliParser(argparse.ArgumentParser):
@@ -167,7 +205,7 @@ def _err(stderr: TextIO, prog: str, message: str, code: int) -> int:
     return code
 
 
-def _resolve_storage_args(args: argparse.Namespace) -> tuple[str | None, str | None, str | None, Posture]:
+def _resolve_storage_args(args: argparse.Namespace) -> _StorageArgs:
     url = args.url if args.url is not None else os.environ.get("VFS_URL")
     if url is not None:
         url = url.strip() or None
@@ -179,7 +217,7 @@ def _resolve_storage_args(args: argparse.Namespace) -> tuple[str | None, str | N
         embedder = embedder.strip() or None
     posture: Posture = args.posture
     assert posture in GRANT_LEVELS
-    return url, schema, embedder, posture
+    return _StorageArgs(url=url, schema=schema, embedder=embedder, posture=posture)
 
 
 def _parse_tools_spec(raw: str | None, *, transport: str) -> str | frozenset[str] | None:
@@ -225,11 +263,8 @@ def _parse_principal_authority(as_principal: str, *, actor: str | None = None) -
     return Authority.of(user)
 
 
-def _parse_key_entries(raw_entries: Sequence[str]) -> tuple[list[str] | dict[str, str], bool]:
-    """Validate ``--public-key`` entry syntax before touching the filesystem.
-
-    Returns ``(bare_paths_or_kid_map, is_mapping)``.
-    """
+def _parse_key_entries(raw_entries: Sequence[str]) -> _KeyEntries:
+    """Validate ``--public-key`` entry syntax before touching the filesystem."""
     has_equals = ["=" in entry for entry in raw_entries]
     if any(has_equals) and not all(has_equals):
         msg = "cannot mix bare --public-key paths with kid=path entries"
@@ -242,7 +277,7 @@ def _parse_key_entries(raw_entries: Sequence[str]) -> tuple[list[str] | dict[str
                 msg = "--public-key path must not be blank"
                 raise ValueError(msg)
             paths.append(path)
-        return paths, False
+        return _KeyEntries(spec=paths, is_mapping=False)
     mapping: dict[str, str] = {}
     for entry in raw_entries:
         kid, _, path = entry.partition("=")
@@ -255,7 +290,84 @@ def _parse_key_entries(raw_entries: Sequence[str]) -> tuple[list[str] | dict[str
             msg = f"duplicate --public-key kid {kid_clean!r}"
             raise ValueError(msg)
         mapping[kid_clean] = path_clean
-    return mapping, True
+    return _KeyEntries(spec=mapping, is_mapping=True)
+
+
+def _parse_stdio_serve_args(args: argparse.Namespace, tools: str | frozenset[str] | None) -> _StdioServeArgs:
+    http_flags = [
+        flag
+        for flag, present in (
+            ("--host", args.host is not None),
+            ("--port", args.port is not None),
+            ("--allow-anonymous", bool(args.allow_anonymous)),
+            ("--issuer", args.issuer is not None),
+            ("--audience", args.audience is not None),
+            ("--public-key", args.public_keys is not None),
+            ("--leeway", args.leeway is not None),
+        )
+        if present
+    ]
+    if http_flags:
+        msg = f"{', '.join(http_flags)} may only be used with --transport http"
+        raise ValueError(msg)
+    if args.as_principal is None:
+        msg = "--as is required with --transport stdio"
+        raise ValueError(msg)
+    authority = _parse_principal_authority(args.as_principal, actor=args.actor)
+    return _StdioServeArgs(authority=authority, tools=tools, allow_open=bool(args.allow_open))
+
+
+def _parse_http_serve_args(args: argparse.Namespace, tools: str | frozenset[str] | None) -> _HttpServeArgs:
+    if args.as_principal is not None or args.actor is not None:
+        msg = "--as and --actor may only be used with --transport stdio"
+        raise ValueError(msg)
+    host = args.host if args.host is not None else "127.0.0.1"
+    if not host.strip():
+        msg = "--host must not be blank"
+        raise ValueError(msg)
+    port = 8000
+    if args.port is not None:
+        try:
+            port = int(args.port)
+        except ValueError:
+            msg = f"invalid --port {args.port!r}: expected integer 0..65535"
+            raise ValueError(msg) from None
+        if port < 0 or port > 65535:
+            msg = f"invalid --port {port}: expected integer 0..65535"
+            raise ValueError(msg)
+    raw_issuer = args.issuer if args.issuer is not None else os.environ.get("VFS_JWT_ISSUER")
+    if not raw_issuer or not raw_issuer.strip():
+        msg = "--issuer (or VFS_JWT_ISSUER) is required with --transport http"
+        raise ValueError(msg)
+    raw_audience = args.audience if args.audience is not None else os.environ.get("VFS_JWT_AUDIENCE")
+    if not raw_audience or not raw_audience.strip():
+        msg = "--audience (or VFS_JWT_AUDIENCE) is required with --transport http"
+        raise ValueError(msg)
+    raw_keys = args.public_keys
+    if not raw_keys:
+        env_key = os.environ.get("VFS_JWT_PUBLIC_KEY_FILE")
+        raw_keys = [env_key] if env_key else []
+    if not raw_keys:
+        msg = "--public-key (or VFS_JWT_PUBLIC_KEY_FILE) is required with --transport http"
+        raise ValueError(msg)
+    keys = _parse_key_entries(raw_keys)
+    raw_leeway = args.leeway if args.leeway is not None else os.environ.get("VFS_JWT_LEEWAY", "0")
+    try:
+        leeway = float(raw_leeway)
+    except ValueError:
+        msg = f"invalid --leeway {raw_leeway!r}: expected a number"
+        raise ValueError(msg) from None
+    return _HttpServeArgs(
+        host=host,
+        port=port,
+        issuer=raw_issuer.strip(),
+        audience=raw_audience.strip(),
+        keys=keys,
+        leeway=leeway,
+        tools=tools,
+        allow_open=bool(args.allow_open),
+        allow_anonymous=bool(args.allow_anonymous),
+    )
 
 
 def _read_key_file(path_str: str) -> bytes:
@@ -272,50 +384,35 @@ def _read_key_file(path_str: str) -> bytes:
     return data
 
 
-def _build_http_verifier(
-    vfs_mcp: Any,
-    *,
-    issuer: str,
-    audience: str,
-    key_spec: list[str] | dict[str, str],
-    is_mapping: bool,
-    leeway: float,
-) -> Any:
-    if not math.isfinite(leeway) or leeway < 0 or leeway > _MAX_LEEWAY_SECONDS:
-        msg = f"--leeway must be finite and between 0 and {_MAX_LEEWAY_SECONDS:g} seconds"
-        raise ValueError(msg)
-    if len(key_spec) > _MAX_PUBLIC_KEYS:
-        msg = f"too many --public-key entries ({len(key_spec)}): maximum is {_MAX_PUBLIC_KEYS}"
-        raise ValueError(msg)
-
-    if is_mapping:
+def _build_http_verifier(vfs_mcp: Any, http_args: _HttpServeArgs) -> Any:
+    key_spec = http_args.keys.spec
+    if http_args.keys.is_mapping:
         assert isinstance(key_spec, dict)
         pems_map = {kid: _read_key_file(path) for kid, path in key_spec.items()}
         key_entries = [(key_spec[kid], pem) for kid, pem in pems_map.items()]
-        verifier_kwargs: dict[str, Any] = {"public_keys": pems_map, "leeway": leeway}
+        verifier_kwargs: dict[str, Any] = {"public_keys": pems_map, "leeway": http_args.leeway}
     else:
         assert isinstance(key_spec, list)
         pems_list = [_read_key_file(path) for path in key_spec]
         key_entries = list(zip(key_spec, pems_list, strict=True))
-        if len(pems_list) == 1 and leeway == 0:
+        if len(pems_list) == 1 and http_args.leeway == 0:
             verifier_kwargs = {"public_key": pems_list[0]}
         else:
-            verifier_kwargs = {"public_keys": pems_list, "leeway": leeway}
+            verifier_kwargs = {"public_keys": pems_list, "leeway": http_args.leeway}
 
     try:
-        return vfs_mcp.PyJWTVerifier(issuer=issuer, audience=audience, **verifier_kwargs)
-    except (TypeError, ValueError):
+        return vfs_mcp.PyJWTVerifier(issuer=http_args.issuer, audience=http_args.audience, **verifier_kwargs)
+    except (TypeError, ValueError) as exc:
         for path_str, pem in key_entries:
             try:
                 vfs_mcp.PyJWTVerifier(issuer="vfs", audience="vfs", public_key=pem)
             except (TypeError, ValueError):
                 msg = f"invalid RSA public key PEM in {path_str!r}"
                 raise ValueError(msg) from None
-        msg = "invalid JWT verifier key configuration"
-        raise ValueError(msg) from None
+        raise ValueError(str(exc)) from None
 
 
-async def _run_serve_async(vfs_mcp: Any, fs: Any, serve_kwargs: dict[str, Any]) -> None:
+async def _run_serve_async(vfs_mcp: Any, fs: Any, transport_config: Any) -> None:
     loop = asyncio.get_running_loop()
     task = asyncio.current_task()
     sigterm_installed = False
@@ -326,7 +423,7 @@ async def _run_serve_async(vfs_mcp: Any, fs: Any, serve_kwargs: dict[str, Any]) 
         except (NotImplementedError, RuntimeError, ValueError):
             sigterm_installed = False
     try:
-        await vfs_mcp.serve(fs, **serve_kwargs)
+        await vfs_mcp.serve(fs, transport=transport_config)
     except asyncio.CancelledError:
         return
     finally:
@@ -336,128 +433,52 @@ async def _run_serve_async(vfs_mcp: Any, fs: Any, serve_kwargs: dict[str, Any]) 
 
 
 def _handle_serve(args: argparse.Namespace, *, prog: str, stderr: TextIO) -> int:
-    # Step 1: validate CLI flags and --as system BEFORE loading vfs.mcp or opening storage.
-    url, schema, embedder, posture = _resolve_storage_args(args)
-    if not url:
+    storage = _resolve_storage_args(args)
+    if not storage.url:
         return _err(stderr, prog, "--url (or VFS_URL) is required", EX_USAGE)
 
     transport: str = args.transport
     try:
         tools = _parse_tools_spec(args.tools, transport=transport)
+        parsed_serve: _StdioServeArgs | _HttpServeArgs = (
+            _parse_stdio_serve_args(args, tools) if transport == "stdio" else _parse_http_serve_args(args, tools)
+        )
     except ValueError as exc:
         return _err(stderr, prog, str(exc), EX_USAGE)
 
-    authority: Authority | None = None
-    host = "127.0.0.1"
-    port = 8000
-    issuer = ""
-    audience = ""
-    key_spec: list[str] | dict[str, str] = []
-    is_mapping = False
-    leeway = 0.0
-
-    if transport == "stdio":
-        http_flags = [
-            flag
-            for flag, present in (
-                ("--host", args.host is not None),
-                ("--port", args.port is not None),
-                ("--allow-anonymous", bool(args.allow_anonymous)),
-                ("--issuer", args.issuer is not None),
-                ("--audience", args.audience is not None),
-                ("--public-key", args.public_keys is not None),
-                ("--leeway", args.leeway is not None),
-            )
-            if present
-        ]
-        if http_flags:
-            return _err(stderr, prog, f"{', '.join(http_flags)} may only be used with --transport http", EX_USAGE)
-        if args.as_principal is None:
-            return _err(stderr, prog, "--as is required with --transport stdio", EX_USAGE)
-        try:
-            authority = _parse_principal_authority(args.as_principal, actor=args.actor)
-        except ValueError as exc:
-            return _err(stderr, prog, str(exc), EX_USAGE)
-    else:
-        if args.as_principal is not None or args.actor is not None:
-            return _err(stderr, prog, "--as and --actor may only be used with --transport stdio", EX_USAGE)
-        host = args.host if args.host is not None else "127.0.0.1"
-        if not host.strip():
-            return _err(stderr, prog, "--host must not be blank", EX_USAGE)
-        if args.port is not None:
-            try:
-                port = int(args.port)
-            except ValueError:
-                return _err(stderr, prog, f"invalid --port {args.port!r}: expected integer 0..65535", EX_USAGE)
-            if port < 0 or port > 65535:
-                return _err(stderr, prog, f"invalid --port {port}: expected integer 0..65535", EX_USAGE)
-        raw_issuer = args.issuer if args.issuer is not None else os.environ.get("VFS_JWT_ISSUER")
-        if not raw_issuer or not raw_issuer.strip():
-            return _err(stderr, prog, "--issuer (or VFS_JWT_ISSUER) is required with --transport http", EX_USAGE)
-        issuer = raw_issuer.strip()
-        raw_audience = args.audience if args.audience is not None else os.environ.get("VFS_JWT_AUDIENCE")
-        if not raw_audience or not raw_audience.strip():
-            return _err(stderr, prog, "--audience (or VFS_JWT_AUDIENCE) is required with --transport http", EX_USAGE)
-        audience = raw_audience.strip()
-        raw_keys = args.public_keys
-        if not raw_keys:
-            env_key = os.environ.get("VFS_JWT_PUBLIC_KEY_FILE")
-            raw_keys = [env_key] if env_key else []
-        if not raw_keys:
-            return _err(
-                stderr, prog, "--public-key (or VFS_JWT_PUBLIC_KEY_FILE) is required with --transport http", EX_USAGE
-            )
-        try:
-            key_spec, is_mapping = _parse_key_entries(raw_keys)
-        except ValueError as exc:
-            return _err(stderr, prog, str(exc), EX_USAGE)
-        raw_leeway = args.leeway if args.leeway is not None else os.environ.get("VFS_JWT_LEEWAY", "0")
-        try:
-            leeway = float(raw_leeway)
-        except ValueError:
-            return _err(stderr, prog, f"invalid --leeway {raw_leeway!r}: expected a number", EX_USAGE)
-
-    # Step 2: lazy-load vfs.mcp only inside serve.
     try:
         vfs_mcp = importlib.import_module("vfs.mcp")
     except ImportError as exc:
         detail = str(exc) if "vfs-py[mcp]" in str(exc) else f"{exc} (install vfs-py[mcp])"
         return _err(stderr, prog, detail, EX_CONFIG)
 
-    # Step 3: construct HTTP token verifier (key files + range checks).
-    token_verifier: Any = None
-    if transport == "http":
-        try:
-            token_verifier = _build_http_verifier(
-                vfs_mcp,
-                issuer=issuer,
-                audience=audience,
-                key_spec=key_spec,
-                is_mapping=is_mapping,
-                leeway=leeway,
-            )
-        except ValueError as exc:
-            return _err(stderr, prog, str(exc), EX_CONFIG)
-
-    # Step 4: construct router from URL.
     try:
-        fs = router_from_url(url, schema=schema, embedder=embedder, posture=posture)
+        if isinstance(parsed_serve, _StdioServeArgs):
+            transport_config: Any = vfs_mcp.StdioTransport(
+                authority=parsed_serve.authority,
+                tools=parsed_serve.tools,
+                allow_open=parsed_serve.allow_open,
+            )
+        else:
+            token_verifier = _build_http_verifier(vfs_mcp, parsed_serve)
+            transport_config = vfs_mcp.HttpTransport(
+                token_verifier=token_verifier,
+                host=parsed_serve.host,
+                port=parsed_serve.port,
+                tools=parsed_serve.tools,
+                allow_open=parsed_serve.allow_open,
+                allow_anonymous=parsed_serve.allow_anonymous,
+            )
+    except ValueError as exc:
+        return _err(stderr, prog, str(exc), EX_CONFIG)
+
+    try:
+        fs = router_from_url(storage.url, schema=storage.schema, embedder=storage.embedder, posture=storage.posture)
     except (ImportError, TypeError, ValueError) as exc:
         return _err(stderr, prog, str(exc), EX_CONFIG)
 
-    # Step 5: run serve() and always close fs.
-    serve_kwargs: dict[str, Any] = {
-        "transport": transport,
-        "authority": authority,
-        "token_verifier": token_verifier,
-        "host": host,
-        "port": port,
-        "tools": tools,
-        "allow_open": bool(args.allow_open),
-        "allow_anonymous": bool(args.allow_anonymous),
-    }
     try:
-        asyncio.run(_run_serve_async(vfs_mcp, fs, serve_kwargs))
+        asyncio.run(_run_serve_async(vfs_mcp, fs, transport_config))
     except ValueError as exc:
         return _err(stderr, prog, str(exc), EX_CONFIG)
     except RuntimeError as exc:
@@ -532,8 +553,8 @@ async def _run_sh_async(
 
 
 def _handle_sh(args: argparse.Namespace, *, prog: str, stdin: TextIO, stdout: TextIO, stderr: TextIO) -> int:
-    url, schema, embedder, posture = _resolve_storage_args(args)
-    if not url:
+    storage = _resolve_storage_args(args)
+    if not storage.url:
         return _err(stderr, prog, "--url (or VFS_URL) is required", EX_USAGE)
     if args.shell_command is not None and args.line is not None:
         return _err(stderr, prog, "pass either -c LINE or a positional line, not both", EX_USAGE)
@@ -551,7 +572,7 @@ def _handle_sh(args: argparse.Namespace, *, prog: str, stdin: TextIO, stdout: Te
         return _err(stderr, prog, f"invalid --cwd {args.cwd!r}: {resolved.error}", EX_USAGE)
 
     try:
-        fs = router_from_url(url, schema=schema, embedder=embedder, posture=posture)
+        fs = router_from_url(storage.url, schema=storage.schema, embedder=storage.embedder, posture=storage.posture)
     except (ImportError, TypeError, ValueError) as exc:
         return _err(stderr, prog, str(exc), EX_CONFIG)
 
@@ -596,11 +617,11 @@ async def _run_rebuild_async(fs: Any, *, refresh: bool, prog: str, stdout: TextI
 
 
 def _handle_rebuild(args: argparse.Namespace, *, prog: str, stdout: TextIO, stderr: TextIO) -> int:
-    url, schema, embedder, posture = _resolve_storage_args(args)
-    if not url:
+    storage = _resolve_storage_args(args)
+    if not storage.url:
         return _err(stderr, prog, "--url (or VFS_URL) is required", EX_USAGE)
     try:
-        fs = router_from_url(url, schema=schema, embedder=embedder, posture=posture)
+        fs = router_from_url(storage.url, schema=storage.schema, embedder=storage.embedder, posture=storage.posture)
     except (ImportError, TypeError, ValueError) as exc:
         return _err(stderr, prog, str(exc), EX_CONFIG)
     return asyncio.run(_run_rebuild_async(fs, refresh=bool(args.refresh), prog=prog, stdout=stdout, stderr=stderr))
@@ -653,8 +674,3 @@ def _main_serve(
     except SystemExit as exc:
         return _exit_code(exc)
     return _handle_serve(args, prog=prog, stderr=err_stream)
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    """Entry point for the ``vfs`` console script."""
-    return _run(argv)

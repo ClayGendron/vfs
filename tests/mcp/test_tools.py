@@ -13,8 +13,8 @@ from mcp.client.streamable_http import streamable_http_client
 from tests.support.tokens import lawful_claims, sign, verifier
 from vfs import AsyncVirtualFileSystem, DatabaseStorage
 from vfs.authority import Authority
-from vfs.mcp.adapter import DEFAULT_BUDGETS
-from vfs.mcp.serve import WIRE_LIST_ROWS, _build_http_app, _MutationTracker
+from vfs.mcp import HttpTransport, http_app
+from vfs.mcp.serve import WIRE_LIST_ROWS
 
 SYSTEM = Authority.system()
 PNG_1X1 = base64.b64decode(
@@ -86,31 +86,11 @@ async def test_verb_dispatch_provenance_paging_and_client_vid(tmp_path: Any, mon
         tok_service_actor = sign(lawful_claims(sub="member-7"))
         tok_user_actor = sign(lawful_claims(sub="member-7", act={"sub": "helper-user", "kind": "user"}))
 
-        tracker_a = _MutationTracker()
-        app_a = _build_http_app(
-            fs_a,
-            selection=None,
-            token_verifier=verifier(),
-            host="127.0.0.1",
-            allow_anonymous=False,
-            actor_for_client=None,
-            budgets=DEFAULT_BUDGETS,
-            tracker=tracker_a,
-        )
-        tracker_b = _MutationTracker()
-        app_b = _build_http_app(
-            fs_b,
-            selection=None,
-            token_verifier=verifier(),
-            host="127.0.0.1",
-            allow_anonymous=False,
-            actor_for_client=None,
-            budgets=DEFAULT_BUDGETS,
-            tracker=tracker_b,
-        )
+        app_a = await http_app(fs_a, HttpTransport(token_verifier=verifier()))
+        app_b = await http_app(fs_b, HttpTransport(token_verifier=verifier()))
 
         # Run both Starlette lifespans concurrently to simulate two independent workers sharing one DB.
-        async with app_a.inner.router.lifespan_context(app_a.inner), app_b.inner.router.lifespan_context(app_b.inner):
+        async with app_a.lifespan(), app_b.lifespan():
             # 1. Check ls/tree/glob limit schema cap, mkedge provenance="agent", fetch_columns, paging.
             async with (
                 _ASGIHTTPClient(app_a, headers={"Authorization": f"Bearer {tok_service_actor}"}) as hc,

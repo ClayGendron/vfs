@@ -23,15 +23,13 @@ from mcp.shared.message import SessionMessage
 from tests.support.tokens import lawful_claims, sign, verifier
 from vfs import AsyncVirtualFileSystem, InMemoryStorage
 from vfs.authority import ATTEST_MEMBERS_SCOPE, MAX_SUBJECTS, Authority, Principal
-from vfs.mcp import serve
+from vfs.mcp import HttpTransport, StdioTransport, http_app, serve
 from vfs.mcp.adapter import DEFAULT_BUDGETS
 from vfs.mcp.serve import (
     ATTEST_MEMBERS_META_KEY,
     MCP_DEFAULT_ACTOR,
     RequestAuth,
-    _build_cli_server,
-    _build_http_app,
-    _build_verbs_server,
+    _build_server,
     _MutationTracker,
     _resolve_stdio_authority,
 )
@@ -345,15 +343,9 @@ async def test_http_auth_actor_derivation_and_anonymous_gate(monkeypatch: pytest
             return f"service:mapped:{cid}"
 
         cb_verifier = _CallbackVerifier(handle_token)
-        app = _build_http_app(
+        app = await http_app(
             fs,
-            selection=None,
-            token_verifier=cb_verifier,
-            host="127.0.0.1",
-            allow_anonymous=False,
-            actor_for_client=map_client,
-            budgets=DEFAULT_BUDGETS,
-            tracker=_MutationTracker(),
+            HttpTransport(token_verifier=cb_verifier, actor_for_client=map_client),
         )
 
         rpc_body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
@@ -491,15 +483,9 @@ async def test_http_auth_actor_derivation_and_anonymous_gate(monkeypatch: pytest
             assert r_unauth_sess.status_code == 401
 
         # Anonymous gate: allow_anonymous=True admits absent header as Authority.anonymous(), still rejects dup/bad.
-        anon_app = _build_http_app(
+        anon_app = await http_app(
             fs,
-            selection=None,
-            token_verifier=cb_verifier,
-            host="127.0.0.1",
-            allow_anonymous=True,
-            actor_for_client=None,
-            budgets=DEFAULT_BUDGETS,
-            tracker=_MutationTracker(),
+            HttpTransport(token_verifier=cb_verifier, allow_anonymous=True),
         )
         async with anon_app.inner.router.lifespan_context(anon_app.inner), _http_client(anon_app) as client:
             seen_authorities.clear()
@@ -556,15 +542,9 @@ async def test_wire_rights_do_not_leak_across_tenants() -> None:
         assert (await storage.rebuild()).success
 
         tok_a = sign(lawful_claims(sub="tenant-a"))
-        app = _build_http_app(
+        app = await http_app(
             fs,
-            selection=None,
-            token_verifier=verifier(),
-            host="127.0.0.1",
-            allow_anonymous=True,
-            actor_for_client=None,
-            budgets=DEFAULT_BUDGETS,
-            tracker=_MutationTracker(),
+            HttpTransport(token_verifier=verifier(), allow_anonymous=True),
         )
 
         async def snapshot_tenant_a() -> dict[str, Any]:
@@ -649,16 +629,7 @@ async def test_two_endpoints_and_tools_filtering(monkeypatch: pytest.MonkeyPatch
         assert (await fs.write(path="/hello.txt", content="hi", authority=SYSTEM)).success
         assert (await fs.grant("/", "alice", "read_write", authority=SYSTEM)).success
 
-        app = _build_http_app(
-            fs,
-            selection=None,
-            token_verifier=verifier(),
-            host="127.0.0.1",
-            allow_anonymous=False,
-            actor_for_client=None,
-            budgets=DEFAULT_BUDGETS,
-            tracker=_MutationTracker(),
-        )
+        app = await http_app(fs, HttpTransport(token_verifier=verifier()))
 
         async with app.inner.router.lifespan_context(app.inner):
             # /mcp lists ONLY cli (1) and rejects verb calls with -32602.
@@ -730,18 +701,9 @@ async def test_two_endpoints_and_tools_filtering(monkeypatch: pytest.MonkeyPatch
                 await fs.update_mount("/", refresh_caps=True, authority=SYSTEM)
 
         # tools="cli" -> /mcp/verbs lists [].
-        app_cli_only = _build_http_app(
-            fs,
-            selection="cli",
-            token_verifier=verifier(),
-            host="127.0.0.1",
-            allow_anonymous=False,
-            actor_for_client=None,
-            budgets=DEFAULT_BUDGETS,
-            tracker=_MutationTracker(),
-        )
+        app_cli_only = await http_app(fs, HttpTransport(token_verifier=verifier(), tools="cli"))
         async with (
-            app_cli_only.inner.router.lifespan_context(app_cli_only.inner),
+            app_cli_only.lifespan(),
             _http_client(app_cli_only, headers={"Authorization": f"Bearer {tok}"}) as hc,
             streamable_http_client("http://127.0.0.1:8000/mcp/verbs", http_client=hc) as (read_s, write_s),
             ClientSession(read_s, write_s) as sess,
@@ -751,17 +713,8 @@ async def test_two_endpoints_and_tools_filtering(monkeypatch: pytest.MonkeyPatch
             assert (await sess.list_tools()).tools == []
 
         # tools=frozenset() -> both endpoints list [].
-        app_empty = _build_http_app(
-            fs,
-            selection=frozenset(),
-            token_verifier=verifier(),
-            host="127.0.0.1",
-            allow_anonymous=False,
-            actor_for_client=None,
-            budgets=DEFAULT_BUDGETS,
-            tracker=_MutationTracker(),
-        )
-        async with app_empty.inner.router.lifespan_context(app_empty.inner):
+        app_empty = await http_app(fs, HttpTransport(token_verifier=verifier(), tools=frozenset()))
+        async with app_empty.lifespan():
             for path in ("/mcp", "/mcp/verbs"):
                 async with (
                     _http_client(app_empty, headers={"Authorization": f"Bearer {tok}"}) as hc,
@@ -773,16 +726,7 @@ async def test_two_endpoints_and_tools_filtering(monkeypatch: pytest.MonkeyPatch
                     assert (await sess.list_tools()).tools == []
 
         # tools=frozenset({"read", "stat"}) -> /mcp/verbs lists ["read", "stat"].
-        app_subset = _build_http_app(
-            fs,
-            selection=frozenset({"read", "stat"}),
-            token_verifier=verifier(),
-            host="127.0.0.1",
-            allow_anonymous=False,
-            actor_for_client=None,
-            budgets=DEFAULT_BUDGETS,
-            tracker=_MutationTracker(),
-        )
+        app_subset = await http_app(fs, HttpTransport(token_verifier=verifier(), tools=frozenset({"read", "stat"})))
         async with (
             app_subset.inner.router.lifespan_context(app_subset.inner),
             _http_client(app_subset, headers={"Authorization": f"Bearer {tok}"}) as hc,
@@ -830,11 +774,23 @@ async def test_disconnect_shields_admitted_mutation_and_cancels_read(monkeypatch
 
         tracker = _MutationTracker()
         auth = RequestAuth(authority=_resolve_stdio_authority(ALICE))
-        verbs_server = _build_verbs_server(
-            fs, selection="verbs", transport="stdio", stdio_auth=auth, budgets=DEFAULT_BUDGETS, tracker=tracker
+        verbs_server = _build_server(
+            fs,
+            surface="verbs",
+            selection="verbs",
+            transport="stdio",
+            stdio_auth=auth,
+            budgets=DEFAULT_BUDGETS,
+            tracker=tracker,
         )
-        cli_server = _build_cli_server(
-            fs, selection="cli", transport="stdio", stdio_auth=auth, budgets=DEFAULT_BUDGETS, tracker=tracker
+        cli_server = _build_server(
+            fs,
+            surface="cli",
+            selection="cli",
+            transport="stdio",
+            stdio_auth=auth,
+            budgets=DEFAULT_BUDGETS,
+            tracker=tracker,
         )
 
         # 1. Slow read cancels promptly when client disconnects.
@@ -1043,15 +999,9 @@ async def test_serve_edge_helpers_and_missing_extra(monkeypatch: pytest.MonkeyPa
             mapper_calls.append(cid)
             raise RuntimeError("must not be invoked for kind=service")
 
-        app = _build_http_app(
+        app = await http_app(
             fs,
-            selection="cli",
-            token_verifier=_CallbackVerifier(handle_cid),
-            host="127.0.0.1",
-            allow_anonymous=False,
-            actor_for_client=None,
-            budgets=DEFAULT_BUDGETS,
-            tracker=_MutationTracker(),
+            HttpTransport(token_verifier=_CallbackVerifier(handle_cid), tools="cli"),
         )
         seen_scopes: list[str] = []
 
@@ -1086,15 +1036,9 @@ async def test_serve_edge_helpers_and_missing_extra(monkeypatch: pytest.MonkeyPa
                 assert out.structured_content["stdout"] == "raw-client-service\n"
 
         # Direct kind="service" token with client_id="system" never calls actor_for_client and succeeds as self-actor.
-        svc_app = _build_http_app(
+        svc_app = await http_app(
             fs,
-            selection="cli",
-            token_verifier=_CallbackVerifier(handle_cid),
-            host="127.0.0.1",
-            allow_anonymous=False,
-            actor_for_client=fail_if_called,
-            budgets=DEFAULT_BUDGETS,
-            tracker=_MutationTracker(),
+            HttpTransport(token_verifier=_CallbackVerifier(handle_cid), tools="cli", actor_for_client=fail_if_called),
         )
         async with (
             svc_app.inner.router.lifespan_context(svc_app.inner),
@@ -1230,26 +1174,8 @@ async def test_attestation_is_request_local_and_never_a_tool_argument(
         user_tok = sign(lawful_claims(sub="a", scope=ATTEST_MEMBERS_SCOPE))
         bad_id_tok = sign(lawful_claims(sub="system", kind="service", scope=ATTEST_MEMBERS_SCOPE))
 
-        app_strict = _build_http_app(
-            fs,
-            selection=None,
-            token_verifier=spy_verifier,
-            host="127.0.0.1",
-            allow_anonymous=False,
-            actor_for_client=None,
-            budgets=DEFAULT_BUDGETS,
-            tracker=_MutationTracker(),
-        )
-        app_anon = _build_http_app(
-            fs,
-            selection=None,
-            token_verifier=spy_verifier,
-            host="127.0.0.1",
-            allow_anonymous=True,
-            actor_for_client=None,
-            budgets=DEFAULT_BUDGETS,
-            tracker=_MutationTracker(),
-        )
+        app_strict = await http_app(fs, HttpTransport(token_verifier=spy_verifier))
+        app_anon = await http_app(fs, HttpTransport(token_verifier=spy_verifier, allow_anonymous=True))
 
         # Spy on fs.read to prove zero storage calls happen on Layer 1/2 refusals.
         read_calls = 0
@@ -1488,8 +1414,9 @@ async def test_attestation_is_request_local_and_never_a_tool_argument(
             assert r_anon["error"]["data"] == {"kind": "vfs.unauthenticated"}
 
         # Row 7: stdio supplying dev.vfs/members -> JSON-RPC -32602 vfs.invalid.
-        stdio_srv = _build_cli_server(
+        stdio_srv = _build_server(
             fs,
+            surface="cli",
             selection="cli",
             transport="stdio",
             stdio_auth=RequestAuth(authority=Authority.of(Principal("bridge", kind="service")), verified_claims=None),
@@ -1554,16 +1481,7 @@ async def test_room_sees_only_what_every_member_can_read() -> None:
         assert (await fs.grant("/shared.txt", "b", "read", authority=SYSTEM)).success
 
         tok = sign(lawful_claims(sub="bridge", kind="service", scope=ATTEST_MEMBERS_SCOPE))
-        app = _build_http_app(
-            fs,
-            selection=None,
-            token_verifier=verifier(),
-            host="127.0.0.1",
-            allow_anonymous=False,
-            actor_for_client=None,
-            budgets=DEFAULT_BUDGETS,
-            tracker=_MutationTracker(),
-        )
+        app = await http_app(fs, HttpTransport(token_verifier=verifier()))
 
         async with (
             app.inner.router.lifespan_context(app.inner),
@@ -1713,3 +1631,32 @@ async def test_room_sees_only_what_every_member_can_read() -> None:
             assert r_revoked["result"]["structuredContent"]["errors"][0]["kind"] == "vfs.not_found"
     finally:
         await fs.close()
+
+
+async def test_http_app_refuses_open_mount_like_serve() -> None:
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    try:
+        cfg = HttpTransport(token_verifier=verifier())
+        with pytest.raises(ValueError, match="refusing to serve anonymously writable mount"):
+            await http_app(fs, cfg)
+        allowed = await http_app(fs, HttpTransport(token_verifier=verifier(), allow_open=True))
+        assert callable(allowed)
+        with pytest.raises(ValueError, match="HttpTransport"):
+            await http_app(fs, cast("Any", "not-a-transport"))
+    finally:
+        await fs.close()
+
+
+def test_transport_settings_validate_unlawful_combinations_at_construction() -> None:
+    with pytest.raises(ValueError, match="system"):
+        StdioTransport(authority=SYSTEM)
+    with pytest.raises(ValueError, match="combine 'cli'"):
+        StdioTransport(authority=ALICE, tools=["cli", "read"])
+    with pytest.raises(ValueError, match="service actor"):
+        StdioTransport(authority=Authority.on_behalf_of({Principal("alice")}, actor=Principal("bob")))
+    with pytest.raises(ValueError, match="TokenVerifier"):
+        HttpTransport(token_verifier=cast("Any", "not-a-verifier"))
+    with pytest.raises(ValueError, match="port"):
+        HttpTransport(token_verifier=verifier(), port=70000)
+    with pytest.raises(ValueError, match="host"):
+        HttpTransport(token_verifier=verifier(), host="   ")

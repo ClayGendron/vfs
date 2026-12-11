@@ -25,7 +25,7 @@ from tests.support.tokens import other_private_key, private_key, public_pem
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
 from vfs.cli import EX_CONFIG, EX_OK, EX_USAGE, MAX_KEY_FILE_BYTES, _main_serve, _run, main
-from vfs.mcp.auth import PyJWTVerifier
+from vfs.mcp import HttpTransport, PyJWTVerifier, StdioTransport
 from vfs.models import EntryRow
 from vfs.result_errors import ErrorKind, Severity, classified
 from vfs.results import Maintenance, RenderingReport, Rows, Run
@@ -131,8 +131,10 @@ def test_serve_refuses_system_and_open_mount_before_transport(
     assert code == EX_OK
     assert out.getvalue() == "" and err.getvalue() == ""
     assert len(captured) == 1
-    assert captured[0][1]["allow_open"] is True
-    assert captured[0][1]["authority"] == Authority.of(Principal("alice", kind="user"))
+    cfg = captured[0][1]["transport"]
+    assert isinstance(cfg, StdioTransport)
+    assert cfg.allow_open is True
+    assert cfg.authority == Authority.of(Principal("alice", kind="user"))
     assert closed_flags == [True]
 
     # 4. KeyboardInterrupt, SIGTERM cancel, RuntimeError, and router error all exit cleanly and close fs.
@@ -218,11 +220,13 @@ def test_serve_http_flags_key_files_and_python_m_delegation(
         stderr=err,
     )
     assert rc == EX_OK and out.getvalue() == "" and err.getvalue() == ""
-    assert captured[-1]["host"] == "0.0.0.0"
-    assert captured[-1]["port"] == 9000
-    assert captured[-1]["tools"] == frozenset({"read", "ls"})
-    assert captured[-1]["allow_anonymous"] is True
-    assert isinstance(captured[-1]["token_verifier"], PyJWTVerifier)
+    cfg1 = captured[-1]["transport"]
+    assert isinstance(cfg1, HttpTransport)
+    assert cfg1.host == "0.0.0.0"
+    assert cfg1.port == 9000
+    assert cfg1.tools == frozenset({"read", "ls"})
+    assert cfg1.allow_anonymous is True
+    assert isinstance(cfg1.token_verifier, PyJWTVerifier)
 
     # 2. Repeated bare keys + leeway + env fallbacks (VFS_URL, VFS_JWT_*).
     monkeypatch.setenv("VFS_URL", db_url)
@@ -234,7 +238,8 @@ def test_serve_http_flags_key_files_and_python_m_delegation(
     monkeypatch.setenv("VFS_JWT_LEEWAY", "30")
     out, err = io.StringIO(), io.StringIO()
     assert _run(["serve", "--transport", "http"], stdout=out, stderr=err) == EX_OK
-    assert isinstance(captured[-1]["token_verifier"], PyJWTVerifier)
+    cfg2 = captured[-1]["transport"]
+    assert isinstance(cfg2, HttpTransport) and isinstance(cfg2.token_verifier, PyJWTVerifier)
 
     out, err = io.StringIO(), io.StringIO()
     assert (
@@ -266,7 +271,8 @@ def test_serve_http_flags_key_files_and_python_m_delegation(
         )
         == EX_OK
     )
-    assert captured[-1]["tools"] == "verbs"
+    assert isinstance(captured[-1]["transport"], HttpTransport)
+    assert captured[-1]["transport"].tools == "verbs"
 
     # 4. --actor on stdio produces Authority.on_behalf_of(..., actor=Principal(..., kind="service")).
     out, err = io.StringIO(), io.StringIO()
@@ -294,8 +300,10 @@ def test_serve_http_flags_key_files_and_python_m_delegation(
         {Principal("alice", kind="user")},
         actor=Principal("svc-bridge", kind="service"),
     )
-    assert captured[-1]["authority"] == expected_auth
-    assert captured[-1]["tools"] == "cli"
+    cfg4 = captured[-1]["transport"]
+    assert isinstance(cfg4, StdioTransport)
+    assert cfg4.authority == expected_auth
+    assert cfg4.tools == "cli"
 
     # Clear env fallbacks for error-path checks.
     for env_key in (
@@ -484,7 +492,7 @@ def test_serve_http_flags_key_files_and_python_m_delegation(
             stdout=out,
             stderr=err,
         )
-        assert rc == EX_CONFIG and "invalid JWT verifier key configuration" in err.getvalue()
+        assert rc == EX_CONFIG and "bad issuer config" in err.getvalue()
 
     # 7. --version, --help, main(), _main_serve() direct & python -m vfs.mcp subprocess parity.
     out, err = io.StringIO(), io.StringIO()
@@ -827,3 +835,42 @@ def test_mcp_main_module_imports_main_serve() -> None:
     """Importing ``vfs.mcp.__main__`` wires its entry point directly to ``vfs.cli._main_serve``."""
     main_mod = importlib.import_module("vfs.mcp.__main__")
     assert main_mod._main_serve is _main_serve
+
+
+def test_serve_over_limit_leeway_and_keys_report_verifier_message(tmp_path: FsPath) -> None:
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'leeway.db'}"
+    k1 = tmp_path / "k1.pem"
+    k1.write_bytes(public_pem(private_key()))
+
+    out, err = io.StringIO(), io.StringIO()
+    rc = _run(
+        [
+            "serve",
+            "--url",
+            db_url,
+            "--transport",
+            "http",
+            "--issuer",
+            "i",
+            "--audience",
+            "a",
+            "--public-key",
+            str(k1),
+            "--leeway",
+            "301",
+        ],
+        stdout=out,
+        stderr=err,
+    )
+    assert rc == EX_CONFIG
+    assert "a token verifier needs a finite leeway between 0 and 300 seconds" in err.getvalue()
+
+    out2, err2 = io.StringIO(), io.StringIO()
+    nine_keys = [arg for i in range(9) for arg in ("--public-key", f"k{i}={k1}")]
+    rc2 = _run(
+        ["serve", "--url", db_url, "--transport", "http", "--issuer", "i", "--audience", "a", *nine_keys],
+        stdout=out2,
+        stderr=err2,
+    )
+    assert rc2 == EX_CONFIG
+    assert "a token verifier needs between 1 and 8 public_keys" in err2.getvalue()

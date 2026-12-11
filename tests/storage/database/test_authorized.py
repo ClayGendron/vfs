@@ -44,10 +44,10 @@ from tests.support.statements import is_statistics_statement, recorded, sqlite_s
 from vfs.authority import Authority, Principal
 from vfs.models import Edge, Entry
 from vfs.models.rows import LIVE_PATH_INDEX
-from vfs.ops import MUTATING_OPS
+from vfs.ops import MUTATING_OPS, Op
 from vfs.paths import Path
 from vfs.results import ErrorKind
-from vfs.storage import ResolvedPair
+from vfs.storage import CHANGING_CALL_TYPES, ResolvedPair, WriteCall
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import judgements as judgements_module
 from vfs.storage.backends.database import rights as rights_module
@@ -859,18 +859,18 @@ async def test_admits_for_a_write_issues_four_reads(tmp_path) -> None:
     assert (await storage.stat(path=Path("/g/d/f.txt"), authority=BOB)).success is True
     await storage._host.settle_statistics()
     statements = recorded(storage)
-    answer = await storage.admits("write", entries=[Entry(path=Path("/g/new.txt"), content="n")], authority=BOB)
+    answer = await storage.admits(WriteCall(entries=[Entry(path=Path("/g/new.txt"), content="n")]), authority=BOB)
     assert answer.success is True, answer.errors
     assert statements.verbs() == ["SELECT"] * 4
     await storage.close()
 
 
 async def test_admits_bad_arguments_open_no_session_across_all_verbs(tmp_path) -> None:
-    """Unexpected or missing admits kwargs raise TypeError before ensure_ready or opening any session."""
+    """Unexpected or missing call kwargs raise TypeError at construction before opening any session."""
     db_file = tmp_path / "untouched.sqlite"
     storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{db_file}")
     try:
-        bad_calls: list[tuple[str, dict[str, Any]]] = [
+        bad_calls: list[tuple[Op, dict[str, Any]]] = [
             ("write", {"entries": [Entry(path=Path("/a.txt"), content="x")], "request_key": "k"}),
             ("edit", {"path": Path("/a.txt"), "edits": [], "request_key": "k"}),
             ("chmod", {"path": Path("/a.txt"), "executable": True, "bogus": 1}),
@@ -890,7 +890,7 @@ async def test_admits_bad_arguments_open_no_session_across_all_verbs(tmp_path) -
         ]
         for op, kwargs in bad_calls:
             with pytest.raises(TypeError):
-                await storage.admits(op, authority=BOB, **kwargs)  # ty: ignore[invalid-argument-type]
+                CHANGING_CALL_TYPES[op](**kwargs)
         assert not db_file.exists()
     finally:
         await storage.close()

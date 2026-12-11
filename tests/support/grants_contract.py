@@ -34,7 +34,12 @@ from vfs.paths import TRASH_ROOT, Path
 from vfs.pattern_matching import ScopeChannel
 from vfs.results import ErrorKind, Grants, Outcome, ResultError, Rows, Severity
 from vfs.storage import (
+    CopyCall,
+    DestroyCall,
+    MkdirCall,
+    MoveCall,
     ResolvedPair,
+    RmedgeCall,
     StorageBackend,
     SupportsAdmits,
     SupportsClose,
@@ -45,6 +50,8 @@ from vfs.storage import (
     SupportsPatternSearch,
     SupportsRankedSearch,
     SupportsRebuild,
+    WriteCall,
+    changing_call,
 )
 from vfs.storage.backends.database import grep as grep_module
 from vfs.storage.backends.database import rights
@@ -1632,7 +1639,7 @@ class GrantsContract:
             assert step.success is True, step.errors
 
         async def check(label: str, op: Op, who: Authority, kwargs: dict[str, Any], *, expect_success: bool) -> Outcome:
-            proof = await storage.admits(op, authority=who, **kwargs)
+            proof = await storage.admits(changing_call(op, kwargs), authority=who)
             actual = await getattr(storage, op)(**kwargs, authority=who)
             assert type(proof) is Outcome, label
             assert proof.ops == (op,), label
@@ -1838,7 +1845,7 @@ class GrantsContract:
 
         # rmedge whose target the caller cannot name: admits passes, verb answers a warning.
         hidden_edge = [Edge(source=Path("/eng/admit/es.md"), target=Path("/hr/other.md"), edge_type="ref")]
-        rmedge_proof = await storage.admits("rmedge", edges=hidden_edge, authority=ANN)
+        rmedge_proof = await storage.admits(RmedgeCall(edges=hidden_edge), authority=ANN)
         rmedge_actual = await storage.rmedge(edges=hidden_edge, authority=ANN)
         assert rmedge_proof.success is True and rmedge_proof.errors == []
         assert rmedge_actual.success is True and [e.severity for e in rmedge_actual.errors] == [Severity.warning]
@@ -1868,7 +1875,7 @@ class GrantsContract:
             ResolvedPair(Path("/chain/a/sub"), Path("/chain/x/sub")),
             ResolvedPair(Path("/chain/x"), Path("/chain/c")),
         ]
-        copy_proof = await storage.admits("copy", operations=copy_ops, authority=BOB)
+        copy_proof = await storage.admits(CopyCall(operations=copy_ops), authority=BOB)
         copy_actual = await storage.copy(operations=copy_ops, authority=BOB)
         assert copy_proof.success is True and copy_proof.errors == []
         assert [(e.kind, e.path) for e in copy_actual.errors] == [(ErrorKind.permission_denied, Path("/chain/c/sub"))]
@@ -1878,7 +1885,7 @@ class GrantsContract:
             ResolvedPair(Path("/chain/a/sub"), Path("/chain/y/sub")),
             ResolvedPair(Path("/chain/y"), Path("/chain/c")),
         ]
-        move_proof = await storage.admits("move", operations=move_ops, authority=BOB)
+        move_proof = await storage.admits(MoveCall(operations=move_ops), authority=BOB)
         move_actual = await storage.move(operations=move_ops, authority=BOB)
         assert move_proof.success is True and move_proof.errors == []
         assert [(e.kind, e.path) for e in move_actual.errors] == [(ErrorKind.permission_denied, Path("/chain/c/sub"))]
@@ -1900,7 +1907,7 @@ class GrantsContract:
             for step in open_all:
                 assert step.success is True, step.errors
             # Verify the mount posture is completely open so the test exercises destroy_plan's LIMIT 1 query.
-            assert (await storage.admits("destroy", path=Path(TRASH_ROOT), authority=ANN)).success is True
+            assert (await storage.admits(DestroyCall(path=Path(TRASH_ROOT)), authority=ANN)).success is True
             entry = host.tables.entry
             old = datetime.now(UTC) - timedelta(days=365)
             async with host.session_factory() as session:
@@ -1955,28 +1962,21 @@ class GrantsContract:
             ("remove_member", SYSTEM, {"group": "group:eng", "member": "ann"}),
         ]
         for op, who, kwargs in calls:
-            await storage.admits(op, authority=who, **kwargs)
+            await storage.admits(changing_call(op, kwargs), authority=who)
         assert await _table_snapshot(storage) == before
 
     @needs("grant", "write")
     async def test_admits_judges_only_changing_verbs(self, storage: GrantsBackend) -> None:
-        """Non-changing verbs return invalid Outcome; unexpected or missing kwargs raise TypeError."""
+        """Non-changing verbs are rejected by changing_call; unexpected or missing fields raise TypeError."""
         await _world(storage)
-        non_changing = await storage.admits("read", path=Path("/pub/readme.md"), authority=BOB)
-        assert type(non_changing) is Outcome
-        assert non_changing.ops == ("read",)
-        assert non_changing.success is False
-        assert [(e.kind, e.message) for e in non_changing.errors] == [
-            (ErrorKind.invalid, "Invalid: admits judges a changing verb; read is not one")
-        ]
+        with pytest.raises(ValueError, match="admits judges a changing verb; read is not one"):
+            changing_call("read", {"path": Path("/pub/readme.md")})
         with pytest.raises(TypeError):
-            await storage.admits(
-                "write", entries=[Entry(path=Path("/eng/k.md"), content="x")], request_key="k", authority=ANN
-            )
+            WriteCall(entries=[Entry(path=Path("/eng/k.md"), content="x")], **cast("Any", {"request_key": "k"}))
         with pytest.raises(TypeError):
-            await storage.admits("mkdir", authority=ANN)
+            MkdirCall(**cast("Any", {}))
         with pytest.raises(TypeError):
-            await storage.admits("destroy", path=TRASH_ROOT, trash_days=1, authority=ANN)
+            DestroyCall(path=Path(TRASH_ROOT), **cast("Any", {"trash_days": 1}))
 
 
 # ---------------------------------------------------------------------------

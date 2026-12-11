@@ -402,29 +402,14 @@ async def restore_rows(
     parameter_budget: int,
     membership_budget: int,
     *,
-    targets: list[Path],
-    authority: Authority | None,
-    hint: Callable[[AsyncSession, Sequence[ResultError]], Awaitable[list[ResultError]]] | None = None,
-    judge: Callable[[AsyncSession], Awaitable[tuple[tuple[ResultError, ...], RestorePlan | None]]] | None = None,
-    if_vids: Mapping[Path, VidOrAbsent] | None = None,
+    judge: Callable[[AsyncSession], Awaitable[tuple[tuple[ResultError, ...], RestorePlan | None]]],
     mint: VidMint,
 ) -> Rows[Change]:
     """Put back the newest deleted root at each target's path, at that path, judged in request order.
 
-    A target is a row's own path or its trash path. The own path names
-    the deleted row the caller reaches there, found in at most two
-    seeks: the newest, or, where the caller's reach refuses it, the
-    newest the caller (*authority*) owns. The trash path names the
-    newest alone. Bounded fetches bring the live rows and the newest
-    deleted rows at every target's stored path and its ancestors. The
-    ladder for each target: a live row at the path is ``exists``; no
-    row reached classifies through the descent ladder; a row inside
-    another root's set is ``not_found`` naming that root; an ancestor
-    that is no live directory is refused at that component; a directory
-    with a live row beneath it is ``exists`` there. *judge* runs right
-    after the serialization point and returns the plan's refusals or
-    claims; callers without a *judge* fall through to
-    :func:`restore_plan` directly.
+    *judge* runs right after the serialization point and returns the plan's
+    refusals or claims (built via :func:`restore_plan` under the caller's
+    rights and preconditions).
 
     The claims run as one guarded set, each root's members clear once
     per chunk of roots, a root whose parent path now holds another
@@ -432,22 +417,7 @@ async def restore_rows(
     """
     entry = tables.entry
     await serialize(session, tables.lock)
-    if judge is not None:
-        refusals, plan = await judge(session)
-    else:
-        assert hint is not None
-        plan = await restore_plan(
-            session,
-            tables,
-            profile,
-            membership_budget,
-            targets=targets,
-            authority=authority,
-            hint=hint,
-            if_vids=if_vids,
-            mint=mint,
-        )
-        refusals = plan.refusals
+    refusals, plan = await judge(session)
     if refusals:
         return refused("restore", *refusals)
     assert plan is not None
@@ -549,48 +519,26 @@ async def destroy_rows(
     membership_budget: int,
     *,
     path: Path,
-    trash_days: int,
     authority: Authority,
-    judge: Callable[[AsyncSession], Awaitable[tuple[tuple[ResultError, ...], DestroyPlan | None]]] | None = None,
+    judge: Callable[[AsyncSession], Awaitable[tuple[tuple[ResultError, ...], DestroyPlan | None]]],
     mint: VidMint,
 ) -> Rows[Change]:
     """Remove deleted rows for good: by age at the trash view's head, or the newest deleted root at a trash path.
 
     Callers validate that *path* is in the trash view before opening the
-    transaction. The head is the retention pass: every tombstoned root
-    deleted more than *trash_days* ago purges with the rows sharing its
-    root id, once per chunk of root ids, observed in path order; it also
-    reclaims content rows that reference no entry once they age past the
-    orphan fence, each a warning. A trash path beneath the head names
-    the newest deleted row at its stored path: absent, or hidden from
-    the caller, is ``not_found``; a member is ``not_found`` naming its
-    root; a root purges with its set, every row observed. No parent is
-    bumped.
-
-    A caller other than the system actor (*authority*) runs the pass
-    only while no posture row of the mount is below ``read_write``, and
-    removes only rows whose everyone label is ``read_write``; at the head,
-    one bounded ``LIMIT 1`` read over the same :func:`retention_cutoff`
-    judges expired rows before purging, and one row below ``read_write``
-    refuses the call whole with ``permission_denied``.
+    transaction. *judge* runs right after the serialization point and returns
+    refusals or the :class:`DestroyPlan` (built via :func:`destroy_plan`).
+    The head is the retention pass: every tombstoned root deleted past the
+    plan's cutoff purges with the rows sharing its root id, once per chunk of
+    root ids, observed in path order; it also reclaims content rows that
+    reference no entry once they age past the orphan fence, each a warning.
+    A trash path beneath the head purges its root with its set, every row
+    observed. No parent is bumped.
     """
     entry = tables.entry
     open_only = not authority.is_system
     await serialize(session, tables.lock)
-    if judge is not None:
-        refusals, plan = await judge(session)
-    else:
-        plan = await destroy_plan(
-            session,
-            tables,
-            profile,
-            membership_budget,
-            path=path,
-            authority=authority,
-            shows=None,
-            trash_days=trash_days,
-        )
-        refusals = plan.refusals
+    refusals, plan = await judge(session)
     if refusals:
         return refused("destroy", *refusals)
     assert plan is not None

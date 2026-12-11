@@ -9,10 +9,11 @@ import sys
 from pathlib import Path as FilePath
 from typing import Any, cast, get_args
 
+import jsonschema
 import mcp_types
 import pytest
 from mcp_types import methods
-from pydantic import ValidationError
+from pydantic import create_model
 
 import vfs.mcp.schemas as schemas_mod
 from vfs.authority import Authority
@@ -23,8 +24,6 @@ from vfs.mcp.schemas import (
     MEDIA_METADATA_COLUMNS,
     TOOL_DESCRIPTIONS,
     WITHHELD,
-    ResultPayload,
-    WireRowPayload,
     call_args,
     fetch_columns,
     input_schema,
@@ -38,6 +37,7 @@ from vfs.ops import AGENT_OPS, DESTRUCTIVE_OPS, DEVELOPER_OPS, EXEC_OPS, READ_OP
 from vfs.params import PARAMS, ParamKind, ParamSpec
 from vfs.paths import Path
 from vfs.results import (
+    ANSWERS,
     ErrorKind,
     Grant,
     Grants,
@@ -52,7 +52,7 @@ from vfs.results import (
     classified,
 )
 from vfs.results.maintenance import EmbeddingReport, RenderingReport
-from vfs.results.projection import RENDER_ONLY_FIELDS, ROW_FIELDS
+from vfs.results.projection import RENDER_ONLY_FIELDS, ROW_FIELDS, ROW_TYPES
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.replace import EditOperation
 
@@ -165,7 +165,10 @@ def test_verb_tools_counts_lexical_order_and_wire_validation_across_all_five_rev
 
 
 def test_result_payload_validates_every_answer_subclass_and_forbids_wire_bytes() -> None:
-    assert set(WireRowPayload.model_fields) - {"populated"} == ROW_FIELDS
+    schema = output_schema("read", revision=MODERN)
+    assert schema is not None
+    row_props = schema["$defs"]["WireRow"]["properties"]
+    assert set(row_props) - {"populated"} == ROW_FIELDS
 
     answers: list[Outcome] = [
         Rows[EntryRow](ops=("read",), rows=[EntryRow(path=Path("/a.bin"), kind="file", source="bytes", data=b"\xff")]),
@@ -211,22 +214,26 @@ def test_result_payload_validates_every_answer_subclass_and_forbids_wire_bytes()
     for ans in answers:
         reply = to_call_tool_result(ans, revision=MODERN)
         assert reply.structured_content is not None
-        validated = ResultPayload.model_validate(reply.structured_content)
-        assert validated.success == ans.success
+        jsonschema.validate(instance=reply.structured_content, schema=schema)
+        assert reply.structured_content["success"] == ans.success
 
-    # Non-null data or "data" in populated rejected by both Pydantic and JSON Schema.
-    with pytest.raises(ValidationError):
-        ResultPayload.model_validate(
-            {"success": True, "ops": ["read"], "errors": [], "rows": [{"path": "/a", "data": "AA=="}]}
+    # Non-null data or "data" in populated rejected by derived JSON Schema.
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(
+            instance={"success": True, "ops": ["read"], "errors": [], "rows": [{"path": "/a", "data": "AA=="}]},
+            schema=schema,
         )
-    with pytest.raises(ValidationError):
-        ResultPayload.model_validate(
-            {"success": True, "ops": ["read"], "errors": [], "rows": [{"path": "/a", "populated": ["path", "data"]}]}
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(
+            instance={
+                "success": True,
+                "ops": ["read"],
+                "errors": [],
+                "rows": [{"path": "/a", "populated": ["path", "data"]}],
+            },
+            schema=schema,
         )
 
-    schema = output_schema("read", revision=MODERN)
-    assert schema is not None
-    row_props = schema["$defs"]["WireRowPayload"]["properties"]
     assert row_props["data"]["type"] == "null"
     assert '"not":{"const":"data"}' in json.dumps(row_props["populated"], separators=(",", ":"))
     assert len(json.dumps(schema, separators=(",", ":")).encode()) < 16_384
@@ -512,3 +519,18 @@ def test_non_canonical_base64_padding_is_refused_on_tool_args_and_inbound_media(
     assert isinstance(good_reply, Rows)
     assert len(good_reply.rows) == 1
     assert isinstance(good_reply.rows[0], EntryRow) and good_reply.rows[0].data == b"A"
+
+
+def test_output_schema_derives_field_types_from_answer_and_row_models() -> None:
+    # Changing a field's type on an answer model or row model must change the derived schema.
+    changed_run = create_model("Run", __base__=Run, fuel_used=(str | None, None))
+    answer_models = [changed_run if cls is Run else cls for cls in dict.fromkeys(ANSWERS.values())]
+    derived = schemas_mod._build_output_schema(answer_models, ROW_TYPES)
+    fuel_json = json.dumps(derived["properties"]["fuel_used"])
+    assert '"string"' in fuel_json and '"integer"' not in fuel_json
+
+    changed_row = create_model("Node", __base__=Node, depth=(str | None, None))
+    row_models = [changed_row if cls is Node else cls for cls in ROW_TYPES]
+    derived_row = schemas_mod._build_output_schema(list(dict.fromkeys(ANSWERS.values())), row_models)
+    depth_json = json.dumps(derived_row["$defs"]["WireRow"]["properties"]["depth"])
+    assert '"string"' in depth_json and '"integer"' not in depth_json

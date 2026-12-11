@@ -40,7 +40,7 @@ from vfs.paths import TRASH_ROOT, Path
 from vfs.pattern_matching import compile_gates
 from vfs.results import ErrorKind, ResultError, Rows
 from vfs.results.kinds import DELETED_AT_KEY, TRASH_ROOT_KEY, TRASHED_KEY
-from vfs.storage import ResolvedPair
+from vfs.storage import ResolvedPair, RestoreCall
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import authorized as authorized_module
 from vfs.storage.backends.database import backend as backend_module
@@ -2011,7 +2011,7 @@ class TestDestroyAndRestoreJudgements:
         await storage._host.settle_statistics()
         statements = recorded(storage)
 
-        proof_one = await storage.admits("restore", paths=paths[:1], authority=ANN)
+        proof_one = await storage.admits(RestoreCall(paths=paths[:1]), authority=ANN)
         assert [e.kind for e in proof_one.errors] == [ErrorKind.not_found]
         proof_one_count = len(statements.verbs())
 
@@ -2021,7 +2021,7 @@ class TestDestroyAndRestoreJudgements:
         verb_one_count = len(statements.verbs())
 
         statements.clear()
-        proof_ten = await storage.admits("restore", paths=paths, authority=ANN)
+        proof_ten = await storage.admits(RestoreCall(paths=paths), authority=ANN)
         assert [e.kind for e in proof_ten.errors] == [ErrorKind.not_found] * 10
         proof_ten_count = len(statements.verbs())
 

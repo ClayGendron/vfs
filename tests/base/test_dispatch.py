@@ -39,7 +39,7 @@ from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.pattern_matching import ScopeChannel
 from vfs.permissions import read_write
 from vfs.results import ANSWERS, ErrorKind, Outcome, ResultError, RetryClass, Rows, Severity, refused
-from vfs.storage import ResolvedPair
+from vfs.storage import MkdirCall, ResolvedPair
 from vfs.storage.backends.database import seams
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.replace import EditOperation
@@ -2371,10 +2371,11 @@ async def test_a_vid_guards_a_restore_named_by_its_trash_path() -> None:
 
 async def test_the_recorder_answers_admits() -> None:
     recorder = RecorderStorage()
-    answer = await recorder.admits("mkdir", path=Path("/m"), authority=ALICE)
+    call = MkdirCall(path=Path("/m"))
+    answer = await recorder.admits(call, authority=ALICE)
     assert type(answer) is Outcome
     assert answer.ops == ("mkdir",)
     assert answer.success is True
     assert answer.errors == []
-    assert recorder.calls == [("admits", {"op": "mkdir", "path": Path("/m")})]
+    assert recorder.calls == [("admits", {"op": "mkdir", "call": call})]
     assert recorder.authorities == [ALICE]

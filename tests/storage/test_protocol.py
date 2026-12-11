@@ -482,3 +482,26 @@ async def test_the_database_storages_answer_lookup_replay(tmp_path: FilePath) ->
         await sqlite.close()
         await postgres.close()
         await memory.close()
+
+
+def test_changing_call_rejects_non_changing_op() -> None:
+    """changing_call refuses an op outside WRITE_GATED_OPS with ValueError."""
+    with pytest.raises(ValueError, match="not one"):
+        vfs.storage.changing_call("read", {"path": Path("/a")})
+
+
+def test_keyed_call_rejects_non_keyed_op() -> None:
+    """keyed_call refuses an op outside KEYED_OPS with ValueError."""
+    with pytest.raises(ValueError, match="not one"):
+        vfs.storage.keyed_call("chmod", {"path": Path("/a"), "executable": True})
+
+
+async def test_admits_destroy_rejects_non_trash_path(tmp_path: FilePath) -> None:
+    """DatabaseStorage.admits refuses DestroyCall targeting a non-trash path before opening a session."""
+    storage = SQLiteStorage(path=str(tmp_path / "destroy_prelude.sqlite"))
+    try:
+        answer = await storage.admits(vfs.storage.DestroyCall(path=Path("/live.txt")))
+        assert not answer.success
+        assert answer.errors[0].kind == "vfs.invalid"
+    finally:
+        await storage.close()
