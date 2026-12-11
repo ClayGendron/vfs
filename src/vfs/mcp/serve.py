@@ -14,7 +14,7 @@ token verifier and the same rights:
   never ``cli``.
 
 Both endpoints serve tools only and mark discovery responses with private
-zero-TTL cache hints. Layer 1 HTTP middleware rejects missing, malformed,
+zero-TTL cache hints. The HTTP middleware rejects missing, malformed,
 duplicate, or invalid ``Authorization`` headers with HTTP 401
 (``WWW-Authenticate: Bearer`` and ``vfs.unauthenticated``) unless
 ``allow_anonymous=True`` (which admits only an absent header as
@@ -28,7 +28,7 @@ room's members by passing ``params._meta["dev.vfs/members"]`` (a non-empty list
 of up to 64 member principal identifiers). Omitting the key runs as the caller's
 own authority; passing explicit ``null``, an empty or malformed list, or sending
 the key from an ineligible or anonymous caller (including under
-``allow_anonymous=True`` or ``stdio``) is refused at Layer 2 with JSON-RPC
+``allow_anonymous=True`` or ``stdio``) is refused before the tool runs with JSON-RPC
 ``-32602`` carrying ``vfs.invalid``, ``vfs.permission_denied``, or
 ``vfs.unauthenticated`` and never falls back to the caller's own rights. Under
 attested room authority, every member must hold access (``everyone`` posture
@@ -80,7 +80,7 @@ from vfs.results.cut import RENDER_CHARACTER_BUDGET
 from vfs.storage.protocol import SupportsGrants, SupportsOpenPostures
 
 if TYPE_CHECKING:
-    from starlette.types import ASGIApp, Receive, Scope, Send
+    from starlette.types import Receive, Scope, Send
 
     from vfs.paths import Path
 
@@ -538,8 +538,7 @@ class _HTTPAuthMiddleware:
         actor_for_client: Callable[[str], str] | None,
         tracker: _MutationTracker,
     ) -> None:
-        self.inner = app
-        self._app: ASGIApp = app
+        self._app = app
         self._verifier = token_verifier
         self._allow_anonymous = allow_anonymous
         self._actor_for_client = actor_for_client
@@ -547,7 +546,7 @@ class _HTTPAuthMiddleware:
 
     def lifespan(self) -> Any:
         """Async context manager running the inner Starlette app's lifespan."""
-        return self.inner.router.lifespan_context(self.inner)
+        return self._app.router.lifespan_context(self._app)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":

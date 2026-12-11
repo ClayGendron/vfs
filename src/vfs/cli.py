@@ -18,9 +18,6 @@ from importlib.metadata import version as _pkg_version
 from pathlib import Path as FsPath
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, NoReturn, TextIO
 
-if TYPE_CHECKING:
-    from collections.abc import Sequence
-
 from vfs.authority import ANONYMOUS_NAME, SYSTEM_NAME, Authority, Principal, _principal_id
 from vfs.ops import RUNGS
 from vfs.paths import resolve_path
@@ -28,6 +25,9 @@ from vfs.results.render import render_errors
 from vfs.storage.grants import GRANT_LEVELS, Posture
 from vfs.storage.protocol import SupportsRebuild
 from vfs.url import router_from_url
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 EX_OK: Final[int] = 0
 """Successful termination."""

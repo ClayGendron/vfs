@@ -3767,12 +3767,12 @@ def _merge_slots(
     plan_len: int,
     kept_indices: Sequence[int],
     dispatched: Sequence[A],
-    proof_refusals: Sequence[tuple[int, A]],
+    refusals: Sequence[tuple[int, A]],
 ) -> A:
-    """Reassemble dispatched answers and proof refusals into their original plan slot order and merge."""
+    """Reassemble dispatched answers and admission refusals (policy or proof) into plan slot order and merge."""
     slots: list[A | None] = [None] * plan_len
     for idx, res in zip(kept_indices, dispatched, strict=True):
         slots[idx] = res
-    for idx, res in proof_refusals:
+    for idx, res in refusals:
         slots[idx] = res
     return answer.merge([res for res in slots if res is not None], op=op)
