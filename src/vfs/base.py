@@ -1871,6 +1871,14 @@ class AsyncVirtualFileSystem(Kernel):
         mount, returning one ``INFO`` ``cross_mount`` record per mount pair; directory copies and keyed copies across
         mounts stay ``cross_mount``. ``request_key`` makes an in-mount call safe to resend where the storage keeps
         answers.
+
+        A copy across two mounts is proven and run page by page, a page holding the files whose bodies fit 8 MiB
+        together, or one larger file alone. Rights are checked on every page: the source mount judges the page's read
+        and the destination mount judges the page's write, as that page runs. Before a policy is asked, only the first
+        page is proven, with the sizing read of the sources and the destination's judgement of that page's write. A
+        later page the destination refuses is therefore found after the policy was asked and after the earlier pages
+        landed; those files stay, as they do with no policy, and the answer holds the refusal beside the rows that
+        landed.
         """
         call: dict[str, object] = {
             "src": src,
