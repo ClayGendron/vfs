@@ -65,7 +65,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol, cast
 
 from sqlalchemy import bindparam, case, delete, false, func, literal, select, true, update
@@ -98,6 +98,7 @@ from vfs.storage.backends.database.authorized import (
     live_beneath,
 )
 from vfs.storage.backends.database.bulk import bulk_insert
+from vfs.storage.backends.database.cutoffs import retention_cutoff
 from vfs.storage.backends.database.descent import (
     ancestor_chain,
     bound_descendants,
@@ -562,15 +563,6 @@ async def restore_rows(
 # ---------------------------------------------------------------------------
 
 
-def _retention_cutoff(trash_days: int) -> datetime:
-    """UTC expiry cutoff for a retention rights check, clamped to ``datetime.min`` UTC on overflow."""
-    now = datetime.now(UTC)
-    earliest = datetime.min.replace(tzinfo=UTC)
-    if trash_days > (now - earliest).days:
-        return earliest
-    return now - timedelta(days=trash_days)
-
-
 @dataclass(frozen=True, slots=True)
 class DestroyPlan:
     """The read-and-judge result of :func:`destroy_plan`: refusals, trash-path members, or head cutoff."""
@@ -592,7 +584,13 @@ async def destroy_plan(
     shows: Admits | None,
     trash_days: int,
 ) -> DestroyPlan:
-    """Judge a ``destroy`` at *path* without mutating: trash-path set or head posture and expiry check."""
+    """Judge a ``destroy`` at *path* without mutating: trash-path set or head posture and expiry check.
+
+    The branch for the trash head serves :meth:`DatabaseStorage.admits` alone. The verb at the head
+    runs the sliced retention pass instead, which judges each slice under the same cutoff rule; this
+    branch answers the same refusals in one bounded read, writing nothing and taking no lock, as a
+    pre-flight must. It stays beside the trash-path branch so ``judge_destroy`` has one plan to ask.
+    """
     entry = tables.entry
     open_only = not authority.is_system
     if path != TRASH_ROOT:
@@ -615,10 +613,10 @@ async def destroy_plan(
     ).scalar_one_or_none()
     days = trash_days if stored_days is None else int(stored_days)
     if not open_only:
-        return DestroyPlan(cutoff=_retention_cutoff(days))
+        return DestroyPlan(cutoff=retention_cutoff(datetime.now(UTC), days))
     if await posture_below_open(session, tables):
         return DestroyPlan(refusals=(classified(ErrorKind.permission_denied, path),))
-    cutoff = _retention_cutoff(days)
+    cutoff = retention_cutoff(datetime.now(UTC), days)
     # One bounded read checks whether any expired tombstoned set holds a row below read_write.
     root = entry.alias("expired_root")
     below_open = (
