@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import base64
 import copy
+import importlib.util
+import sys
 from typing import Any
 
 import mcp_types
 import pytest
 
+import vfs.mcp.testing
 from vfs.mcp.adapter import WireBudgets, to_call_tool_result
 from vfs.mcp.testing import from_call_tool_result
 from vfs.models import Change, EdgeChange, EdgeRow, EntryRow, GrepHit, GrepLine, Node, SearchHit, VersionRow
@@ -1132,3 +1135,15 @@ def test_versions_round_trip_and_next_versions_budget() -> None:
     tight = to_call_tool_result(huge, revision=_REV, budgets=WireBudgets(payload_bytes=8_192))
     assert tight.structured_content is not None and "next_versions" not in tight.structured_content
     assert any(e.kind is ErrorKind.truncated for e in from_call_tool_result(tight, at="/ignored").errors)
+
+
+def test_the_testing_module_names_its_extra_when_mcp_types_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The module's source runs as a copy no other test can import, so ``vfs.mcp.testing`` itself stays whole."""
+    monkeypatch.setitem(sys.modules, "mcp_types", None)
+    spec = importlib.util.spec_from_file_location("vfs_mcp_testing_without_extra", vfs.mcp.testing.__file__)
+    assert spec is not None and spec.loader is not None
+    with pytest.raises(ImportError, match=r"install vfs-py\[mcp\]$") as raised:
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
+    assert isinstance(raised.value.__cause__, ModuleNotFoundError)
+    assert "vfs_mcp_testing_without_extra" not in sys.modules
+    assert sys.modules["vfs.mcp.testing"] is vfs.mcp.testing
