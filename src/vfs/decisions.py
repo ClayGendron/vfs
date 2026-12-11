@@ -66,57 +66,6 @@ class Decision:
         return cls(allowed=False, reason=reason)
 
 
-def _validate_covers(covers: object, name: str) -> None:
-    """Refuse a policy whose covered step set is invalid, empty, or contains only membership steps."""
-    if not isinstance(covers, frozenset) or not covers.issubset(_ALL_STEP_TYPES):
-        msg = f"policy {name} covers must be a frozenset of concrete Step subclasses"
-        raise TypeError(msg)
-    if not covers or covers <= _MEMBERSHIP_STEPS:
-        msg = (
-            f"the policy {name} is typed for no step VFS shows a policy, so it would never be asked; "
-            "type it with Step, Mutation or a class such as EditStep"
-        )
-        raise TypeError(msg)
-
-
-def _validate_function(function: object, name: str) -> frozenset[type[Step]]:
-    """Validate a policy coroutine function and derive the concrete step classes it covers."""
-    if not inspect.iscoroutinefunction(function):
-        msg = f"policy {name} must be an async function"
-        raise TypeError(msg)
-    sig = inspect.signature(function)
-    params = list(sig.parameters.values())
-    positional = [
-        p for p in params if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-    ]
-    has_var_pos = any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in params)
-    has_req_kw = any(p.kind is inspect.Parameter.KEYWORD_ONLY and p.default is inspect.Parameter.empty for p in params)
-    if len(positional) != 1 or has_var_pos or has_req_kw:
-        msg = f"policy {name} must accept exactly one positional step argument"
-        raise TypeError(msg)
-    step_param = positional[0]
-    if step_param.annotation is inspect.Parameter.empty:
-        msg = f"policy {name} must annotate its step parameter with Step, Mutation, or step classes"
-        raise TypeError(msg)
-    try:
-        hints = get_type_hints(function)
-    except Exception as exc:
-        msg = f"policy {name} has an unresolvable step annotation: {exc}"
-        raise TypeError(msg) from exc
-    annotation = hints.get(step_param.name)
-    origin = get_origin(annotation)
-    arms = get_args(annotation) if origin in (Union, types.UnionType) else (annotation,)
-    step_arms: list[type[Step]] = []
-    for arm in arms:
-        if not (isinstance(arm, type) and issubclass(arm, Step)):
-            msg = f"policy {name} step annotation must be Step, a Step subclass, or a union of them; got {annotation!r}"
-            raise TypeError(msg)
-        step_arms.append(arm)
-    covers = frozenset(cls for cls in STEPS.values() if any(issubclass(cls, arm) for arm in step_arms))
-    _validate_covers(covers, name)
-    return covers
-
-
 @dataclass(frozen=True, slots=True)
 class Policy:
     """A validated host policy function registered on a file system.
@@ -299,3 +248,59 @@ def consulting(fs: object) -> Iterator[None]:
         yield
     finally:
         _CTX.reset(token)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _validate_covers(covers: object, name: str) -> None:
+    """Refuse a policy whose covered step set is invalid, empty, or contains only membership steps."""
+    if not isinstance(covers, frozenset) or not covers.issubset(_ALL_STEP_TYPES):
+        msg = f"policy {name} covers must be a frozenset of concrete Step subclasses"
+        raise TypeError(msg)
+    if not covers or covers <= _MEMBERSHIP_STEPS:
+        msg = (
+            f"the policy {name} is typed for no step VFS shows a policy, so it would never be asked; "
+            "type it with Step, Mutation or a class such as EditStep"
+        )
+        raise TypeError(msg)
+
+
+def _validate_function(function: object, name: str) -> frozenset[type[Step]]:
+    """Validate a policy coroutine function and derive the concrete step classes it covers."""
+    if not inspect.iscoroutinefunction(function):
+        msg = f"policy {name} must be an async function"
+        raise TypeError(msg)
+    sig = inspect.signature(function)
+    params = list(sig.parameters.values())
+    positional = [
+        p for p in params if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    has_var_pos = any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in params)
+    has_req_kw = any(p.kind is inspect.Parameter.KEYWORD_ONLY and p.default is inspect.Parameter.empty for p in params)
+    if len(positional) != 1 or has_var_pos or has_req_kw:
+        msg = f"policy {name} must accept exactly one positional step argument"
+        raise TypeError(msg)
+    step_param = positional[0]
+    if step_param.annotation is inspect.Parameter.empty:
+        msg = f"policy {name} must annotate its step parameter with Step, Mutation, or step classes"
+        raise TypeError(msg)
+    try:
+        hints = get_type_hints(function)
+    except Exception as exc:
+        msg = f"policy {name} has an unresolvable step annotation: {exc}"
+        raise TypeError(msg) from exc
+    annotation = hints.get(step_param.name)
+    origin = get_origin(annotation)
+    arms = get_args(annotation) if origin in (Union, types.UnionType) else (annotation,)
+    step_arms: list[type[Step]] = []
+    for arm in arms:
+        if not (isinstance(arm, type) and issubclass(arm, Step)):
+            msg = f"policy {name} step annotation must be Step, a Step subclass, or a union of them; got {annotation!r}"
+            raise TypeError(msg)
+        step_arms.append(arm)
+    covers = frozenset(cls for cls in STEPS.values() if any(issubclass(cls, arm) for arm in step_arms))
+    _validate_covers(covers, name)
+    return covers

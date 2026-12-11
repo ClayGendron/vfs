@@ -101,6 +101,12 @@ READ_OPS: Final[frozenset[Op]] = frozenset(
 )
 """Ops that only observe — they must keep working on read-only mounts."""
 
+ListingOp = Literal["ls", "tree", "glob"]
+"""The listing ops that support cursor pagination with ``after`` and ``limit``."""
+
+LISTING_OPS: Final[frozenset[ListingOp]] = frozenset(get_args(ListingOp))
+"""The listing ops that support cursor pagination (``ls``, ``tree``, ``glob``)."""
+
 EXEC_OPS: Final[frozenset[Op]] = frozenset({"exec"})
 """Ops that execute a capability — not a namespace mutation, not a read."""
 

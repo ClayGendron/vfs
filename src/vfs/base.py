@@ -277,56 +277,6 @@ class _Admitted(Generic[A]):
     settled: tuple[tuple[int, A], ...] = ()
 
 
-def _narrow_batch_call(
-    call: Mapping[str, object],
-    batch_key: str,
-    items: Sequence[Any],
-    item_mounts: Sequence[Path],
-    admitted_mounts: frozenset[Path],
-    *,
-    sites: Mapping[Path, Site] | None = None,
-    verb: Op | None = None,
-) -> dict[str, object]:
-    """Filter a multi-mount batch *call* down to *admitted_mounts*, preserving caller order."""
-    narrowed = dict(call)
-    narrowed[batch_key] = [
-        item for item, mount_path in zip(items, item_mounts, strict=True) if mount_path in admitted_mounts
-    ]
-    raw_vids = call.get("if_vids")
-    if isinstance(raw_vids, Mapping) and sites is not None:
-        kept_vids: dict[str, object] = {}
-        for key, vid in raw_vids.items():
-            assert isinstance(key, str)
-            resolved = resolve_path(key, mutation=True, verb=verb)
-            assert resolved.path is not None
-            if sites[resolved.path].mount in admitted_mounts:
-                kept_vids[key] = vid
-        narrowed["if_vids"] = kept_vids or None
-    return narrowed
-
-
-def _combine_answers(op: Op, answer: type[A], items: Sequence[A]) -> A:
-    """Return the lone answer directly, or merge several in order (safe for unmergeable answers like ``Grants``)."""
-    return items[0] if len(items) == 1 else answer.merge(items, op=op)
-
-
-def _merge_slots(
-    op: Op,
-    answer: type[A],
-    plan_len: int,
-    kept_indices: Sequence[int],
-    dispatched: Sequence[A],
-    proof_refusals: Sequence[tuple[int, A]],
-) -> A:
-    """Reassemble dispatched answers and proof refusals into their original plan slot order and merge."""
-    slots: list[A | None] = [None] * plan_len
-    for idx, res in zip(kept_indices, dispatched, strict=True):
-        slots[idx] = res
-    for idx, res in proof_refusals:
-        slots[idx] = res
-    return answer.merge([res for res in slots if res is not None], op=op)
-
-
 class AsyncVirtualFileSystem(Kernel):
     """The :term:`kernel` of VFS, with calls you ``await``.
 
@@ -3732,3 +3682,53 @@ def _gated(op: Op, rel: Path) -> Path:
     """The path inside a mount the gate judges: a trash path's stored path, for a verb that names one."""
     beneath = str(rel).startswith(TRASH_ROOT + "/") and op in TRASH_TARGET_VERBS
     return Path._brand(address_of(str(rel)).stored) if beneath else rel
+
+
+def _narrow_batch_call(
+    call: Mapping[str, object],
+    batch_key: str,
+    items: Sequence[Any],
+    item_mounts: Sequence[Path],
+    admitted_mounts: frozenset[Path],
+    *,
+    sites: Mapping[Path, Site] | None = None,
+    verb: Op | None = None,
+) -> dict[str, object]:
+    """Filter a multi-mount batch *call* down to *admitted_mounts*, preserving caller order."""
+    narrowed = dict(call)
+    narrowed[batch_key] = [
+        item for item, mount_path in zip(items, item_mounts, strict=True) if mount_path in admitted_mounts
+    ]
+    raw_vids = call.get("if_vids")
+    if isinstance(raw_vids, Mapping) and sites is not None:
+        kept_vids: dict[str, object] = {}
+        for key, vid in raw_vids.items():
+            assert isinstance(key, str)
+            resolved = resolve_path(key, mutation=True, verb=verb)
+            assert resolved.path is not None
+            if sites[resolved.path].mount in admitted_mounts:
+                kept_vids[key] = vid
+        narrowed["if_vids"] = kept_vids or None
+    return narrowed
+
+
+def _combine_answers(op: Op, answer: type[A], items: Sequence[A]) -> A:
+    """Return the lone answer directly, or merge several in order (safe for unmergeable answers like ``Grants``)."""
+    return items[0] if len(items) == 1 else answer.merge(items, op=op)
+
+
+def _merge_slots(
+    op: Op,
+    answer: type[A],
+    plan_len: int,
+    kept_indices: Sequence[int],
+    dispatched: Sequence[A],
+    proof_refusals: Sequence[tuple[int, A]],
+) -> A:
+    """Reassemble dispatched answers and proof refusals into their original plan slot order and merge."""
+    slots: list[A | None] = [None] * plan_len
+    for idx, res in zip(kept_indices, dispatched, strict=True):
+        slots[idx] = res
+    for idx, res in proof_refusals:
+        slots[idx] = res
+    return answer.merge([res for res in slots if res is not None], op=op)

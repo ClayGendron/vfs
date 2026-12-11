@@ -729,6 +729,25 @@ def build_params() -> dict[Op, tuple[ParamSpec, ...]]:
     return table
 
 
+def build(op: Op, call: Mapping[str, object], *, authority: Authority, via: Line | None = None) -> Step:
+    """Construct the frozen :class:`Step` for *op* from the kernel's gated *call* arguments."""
+    step_type = STEPS[op]
+    kwargs: dict[str, Any] = {}
+    for item in fields(step_type):
+        spec: ParamSpec | None = item.metadata.get(_ROW_META)
+        if spec is None:
+            continue
+        row_name = spec.name or item.name
+        if row_name not in call:
+            continue
+        kwargs[item.name] = _convert_field(spec, row_name, call[row_name])
+    return step_type(authority=authority, via=via, **kwargs)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
 _SUBTREE_VERBS: Final[frozenset[Op]] = frozenset(
     {"restore", "destroy", "move", "copy", "grant", "revoke", "set_posture", "ls", "tree", "glob", "grep", "search"}
 )
@@ -848,18 +867,3 @@ def _convert_field(spec: ParamSpec, row_name: str, raw: object) -> object:
     if kind in ("entries", "edits", "edges"):
         return tuple(cast("Iterable[Any]", raw))
     return raw
-
-
-def build(op: Op, call: Mapping[str, object], *, authority: Authority, via: Line | None = None) -> Step:
-    """Construct the frozen :class:`Step` for *op* from the kernel's gated *call* arguments."""
-    step_type = STEPS[op]
-    kwargs: dict[str, Any] = {}
-    for item in fields(step_type):
-        spec: ParamSpec | None = item.metadata.get(_ROW_META)
-        if spec is None:
-            continue
-        row_name = spec.name or item.name
-        if row_name not in call:
-            continue
-        kwargs[item.name] = _convert_field(spec, row_name, call[row_name])
-    return step_type(authority=authority, via=via, **kwargs)

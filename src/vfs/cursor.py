@@ -23,7 +23,7 @@ This module is not public. ``vfs.base`` opens a cursor for each paged call.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 from vfs.models import EntryRow
 from vfs.paths import Path, local_after, rebase_overflows, resolve_path
@@ -34,10 +34,8 @@ from vfs.storage import SupportsTraits
 if TYPE_CHECKING:
     from vfs.authority import Authority
     from vfs.mounts import AskStorage, Mount
-    from vfs.ops import Op
+    from vfs.ops import ListingOp, Op
     from vfs.results import A
-
-ListingOp = Literal["ls", "tree", "glob"]
 
 # ---------------------------------------------------------------------------
 # The cursor of one call

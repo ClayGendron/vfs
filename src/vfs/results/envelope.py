@@ -44,6 +44,7 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Generic, Self, TypeVar, cast, get_args, overload
 
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
@@ -904,10 +905,85 @@ class Rows(Outcome, Generic[R]):
 
 
 # ---------------------------------------------------------------------------
+# Wire error folding
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class ExcessTierCount:
+    """Running error and distinct-group counts rolled up for one severity tier at the wire boundary."""
+
+    errors: int = 0
+    groups: int = 0
+
+
+def severity_tier(severity: object) -> Severity:
+    """Collapse any severity value to one of the three wire tiers (unknown reads as error)."""
+    if severity == Severity.warning:
+        return Severity.warning
+    if severity == Severity.info:
+        return Severity.info
+    return Severity.error
+
+
+def excess_error_summary(sev: Severity, count: int, groups: int) -> ResultError:
+    """Compact wire summary folding *count* errors across *groups* distinct kinds of severity *sev*."""
+    return ResultError(
+        kind=ErrorKind.truncated,
+        message=f"{count} more {sev.value}(s) across {groups} additional kind(s) rolled up at the wire boundary",
+        severity=sev,
+        retryable=False,
+        data={"vfs.rollup": {"count": count, "groups": groups}},
+    )
+
+
+def bound_wire_errors(errors: list[ResultError], max_errors: int) -> list[ResultError]:
+    """Fold *errors* past *max_errors* into at most ``2 * max_errors + 3`` compact wire entries."""
+    if len(errors) <= max_errors:
+        return list(errors)
+    ordered = sorted(errors, key=lambda e: _WIRE_SEVERITY_RANK.get(e.severity, 0))
+    groups: dict[tuple[str, str, bool], list[ResultError]] = {}
+    for err in ordered:
+        groups.setdefault((str(err.kind), str(err.severity), err.retryable), []).append(err)
+
+    bounded: list[ResultError] = []
+    excess: dict[Severity, ExcessTierCount] = {
+        Severity.error: ExcessTierCount(),
+        Severity.warning: ExcessTierCount(),
+        Severity.info: ExcessTierCount(),
+    }
+    for index, members in enumerate(groups.values()):
+        head, *tail = members
+        if index < max_errors:
+            bounded.append(head)
+            if tail:
+                bounded.append(
+                    ResultError(
+                        kind=head.kind,
+                        message=f"{len(tail)} more {head.kind} error(s) rolled up at the wire boundary",
+                        severity=head.severity,
+                        retryable=head.retryable,
+                        data={"vfs.rollup": {"count": len(tail)}},
+                    )
+                )
+        else:
+            tier = severity_tier(head.severity)
+            excess[tier].errors += len(members)
+            excess[tier].groups += 1
+
+    for sev in (Severity.error, Severity.warning, Severity.info):
+        totals = excess[sev]
+        if totals.errors:
+            bounded.append(excess_error_summary(sev, totals.errors, totals.groups))
+    return bounded
+
+
+# ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
 
 _QUARANTINE_CLIP = 512  # bound raw peer junk carried in quarantine records
+_WIRE_SEVERITY_RANK: Final[dict[str, int]] = {Severity.warning: 1, Severity.info: 2}
 
 
 def _merged_envelope(results: Iterable[Outcome], op: str | None) -> tuple[tuple[str, ...], list[ResultError]]:
@@ -1056,67 +1132,3 @@ def _sanitize_bytes(value: Any, *, include_bytes: bool) -> Any:
             out_items.append(sanitized)
         return tuple(out_items) if changed else value
     return value
-
-
-_WIRE_SEVERITY_RANK: Final[dict[str, int]] = {Severity.warning: 1, Severity.info: 2}
-
-
-def severity_tier(severity: object) -> Severity:
-    """Collapse any severity value to one of the three wire tiers (unknown reads as error)."""
-    if severity == Severity.warning:
-        return Severity.warning
-    if severity == Severity.info:
-        return Severity.info
-    return Severity.error
-
-
-def excess_error_summary(sev: Severity, count: int, groups: int) -> ResultError:
-    """Compact wire summary folding *count* errors across *groups* distinct kinds of severity *sev*."""
-    return ResultError(
-        kind=ErrorKind.truncated,
-        message=f"{count} more {sev.value}(s) across {groups} additional kind(s) rolled up at the wire boundary",
-        severity=sev,
-        retryable=False,
-        data={"vfs.rollup": {"count": count, "groups": groups}},
-    )
-
-
-def bound_wire_errors(errors: list[ResultError], max_errors: int) -> list[ResultError]:
-    """Fold *errors* past *max_errors* into at most ``2 * max_errors + 3`` compact wire entries."""
-    if len(errors) <= max_errors:
-        return list(errors)
-    ordered = sorted(errors, key=lambda e: _WIRE_SEVERITY_RANK.get(e.severity, 0))
-    groups: dict[tuple[str, str, bool], list[ResultError]] = {}
-    for err in ordered:
-        groups.setdefault((str(err.kind), str(err.severity), err.retryable), []).append(err)
-
-    bounded: list[ResultError] = []
-    excess: dict[Severity, list[int]] = {
-        Severity.error: [0, 0],
-        Severity.warning: [0, 0],
-        Severity.info: [0, 0],
-    }
-    for index, members in enumerate(groups.values()):
-        head, *tail = members
-        if index < max_errors:
-            bounded.append(head)
-            if tail:
-                bounded.append(
-                    ResultError(
-                        kind=head.kind,
-                        message=f"{len(tail)} more {head.kind} error(s) rolled up at the wire boundary",
-                        severity=head.severity,
-                        retryable=head.retryable,
-                        data={"vfs.rollup": {"count": len(tail)}},
-                    )
-                )
-        else:
-            tier = severity_tier(head.severity)
-            excess[tier][0] += len(members)
-            excess[tier][1] += 1
-
-    for sev in (Severity.error, Severity.warning, Severity.info):
-        count, group_count = excess[sev]
-        if count:
-            bounded.append(excess_error_summary(sev, count, group_count))
-    return bounded

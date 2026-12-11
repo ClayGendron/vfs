@@ -24,19 +24,6 @@ if TYPE_CHECKING:
     from vfs.storage.protocol import StorageBackend
 
 
-def _parse_url(url: str | URL) -> URL:
-    if isinstance(url, URL):
-        return url
-    if not isinstance(url, str) or not url.strip():
-        msg = "invalid database URL"
-        raise ValueError(msg)
-    try:
-        return make_url(url)
-    except (ArgumentError, TypeError, ValueError):
-        msg = "invalid database URL"
-        raise ValueError(msg) from None
-
-
 def router_from_url(
     url: str | URL,
     *,
@@ -146,3 +133,21 @@ def router_from_url(
             raise ValueError(msg) from None
 
     return AsyncVirtualFileSystem(storage=storage, default_authority=authority)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _parse_url(url: str | URL) -> URL:
+    if isinstance(url, URL):
+        return url
+    if not isinstance(url, str) or not url.strip():
+        msg = "invalid database URL"
+        raise ValueError(msg)
+    try:
+        return make_url(url)
+    except (ArgumentError, TypeError, ValueError):
+        msg = "invalid database URL"
+        raise ValueError(msg) from None

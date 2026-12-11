@@ -72,7 +72,7 @@ from vfs.mcp.adapter import DEFAULT_BUDGETS, WireBudgets, to_call_tool_result
 from vfs.mcp.auth import TokenVerifier
 from vfs.mcp.cli import CLI_TOOL_NAME, call_cli, cli_tool_definition
 from vfs.mcp.schemas import call_args, fetch_columns, verb_tools
-from vfs.ops import AGENT_OPS, EXEC_OPS, WRITE_GATED_OPS, Op
+from vfs.ops import AGENT_OPS, EXEC_OPS, LISTING_OPS, WRITE_GATED_OPS, Op
 from vfs.result_errors import ErrorKind, ResultError, classified
 from vfs.results import Outcome
 from vfs.results.cut import RENDER_CHARACTER_BUDGET
@@ -97,7 +97,6 @@ WIRE_LIST_ROWS: Final[int] = RENDER_CHARACTER_BUDGET
 """Default and maximum page ``limit`` (32,768) for cursor-capable ``ls``, ``tree``, and ``glob`` over MCP."""
 
 _SHIELDED_OPS: Final[frozenset[Op]] = WRITE_GATED_OPS | EXEC_OPS
-_PAGEABLE_OPS: Final[frozenset[Op]] = frozenset({"ls", "tree", "glob"})
 _LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"127.0.0.1", "localhost", "::1"})
 _SCOPE_AUTH_KEY: Final[str] = "vfs.mcp.request_auth"
 
@@ -662,7 +661,7 @@ class _MutationTracker:
 
 def _clamp_list_limit_schema(tools: list[mcp_types.Tool]) -> list[mcp_types.Tool]:
     for tool in tools:
-        if tool.name not in _PAGEABLE_OPS:
+        if tool.name not in LISTING_OPS:
             continue
         props = tool.input_schema.get("properties")
         limit_schema = props.get("limit") if isinstance(props, dict) else None
@@ -701,7 +700,7 @@ async def _call_verb_tool(
         parsed["provenance"] = "agent" if req_authority.actor.kind == "service" else "user"
 
     pageable = False
-    if op in _PAGEABLE_OPS:
+    if op in LISTING_OPS:
         pageable = (
             op == "tree"
             or (op == "ls" and parsed.get("paths") is None)

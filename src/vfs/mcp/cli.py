@@ -44,6 +44,9 @@ if TYPE_CHECKING:
 CLI_TOOL_NAME: Final[Literal["cli"]] = "cli"
 """The MCP tool name exposed at ``/mcp``."""
 
+WIRE_DEADLINE_MS: Final[int] = int(WALL_TIME_BUDGET * 1000)
+"""Maximum wall-time budget in milliseconds enforced for a ``cli`` call over MCP (10,000 ms)."""
+
 CLI_DESCRIPTION: Final[str] = (
     "Run one Bash line against the VFS filesystem with this request's rights. "
     "Pass the shell text in line. Each call starts at cwd (default /) with fresh "
@@ -55,7 +58,7 @@ CLI_DESCRIPTION: Final[str] = (
     "stderr; a completed command can return a nonzero exit_code (including 1 for a "
     "grep with no match) without failing the tool call, while a shell refusal, "
     "exhausted budget or timeout is a tool error. A re-sent line runs again. "
-    "timeout_ms may shorten the deadline (up to 10000 ms). A final plain cat of "
+    f"timeout_ms may shorten the deadline (up to {WIRE_DEADLINE_MS} ms). A final plain cat of "
     "one image can return it inline within the media budget. Use head, tail or "
     "sed -n to narrow large output."
 )
@@ -73,25 +76,12 @@ CLI_INPUT_SCHEMA: Final[dict[str, Any]] = {
 }
 """Closed JSON Schema 2020-12 input descriptor for ``cli``."""
 
-WIRE_DEADLINE_MS: Final[int] = int(WALL_TIME_BUDGET * 1000)
-"""Maximum wall-time budget in milliseconds enforced for a ``cli`` call over MCP (10,000 ms)."""
-
-_ALLOWED_KEYS: Final[frozenset[str]] = frozenset({"line", "cwd", "timeout_ms"})
-
-
-def _has_surrogate(text: str) -> bool:
-    """Return ``True`` when *text* contains an unpaired UTF-16 surrogate."""
-    try:
-        text.encode("utf-8")
-    except UnicodeEncodeError:
-        return True
-    return False
-
-
-def _safe_key(key: object) -> str:
-    """Return a bounded UTF-8-safe display name for an unknown argument key."""
-    cleaned = str(key).encode("utf-8", "replace").decode("utf-8")
-    return cleaned if len(cleaned) <= 64 else f"{cleaned[:61]}..."
+_ALLOWED_KEYS: Final[frozenset[str]] = frozenset(CLI_INPUT_SCHEMA["properties"])
+# Bound unknown-key names echoed in error details so a hostile payload cannot bloat refusals.
+_MAX_UNKNOWN_KEY_CHARS: Final[int] = 64
+_KEY_ELLIPSIS: Final[str] = "..."
+# Cap the number of unknown argument names listed in one refusal detail.
+_MAX_SHOWN_UNKNOWN_KEYS: Final[int] = 5
 
 
 def validate_cli_arguments(arguments: object) -> tuple[str, str, int | None] | Run:
@@ -106,7 +96,7 @@ def validate_cli_arguments(arguments: object) -> tuple[str, str, int | None] | R
     args = cast("dict[object, object]", arguments)
     extra = sorted(_safe_key(key) for key in args if not isinstance(key, str) or key not in _ALLOWED_KEYS)
     if extra:
-        shown = ", ".join(extra[:5])
+        shown = ", ".join(extra[:_MAX_SHOWN_UNKNOWN_KEYS])
         return refused_line(classified(ErrorKind.invalid, detail=f"unknown cli argument(s): {shown}"))
     if "line" not in args:
         return refused_line(classified(ErrorKind.invalid, detail="cli requires argument 'line'"))
@@ -170,14 +160,31 @@ async def call_cli(
         return to_call_tool_result(parsed, revision=revision, budgets=budgets)
     line, cwd, requested_ms = parsed
     bounded_ms = tighten_deadline_ms(requested_ms, fs._shell_deadline_ms())
-    cap_bytes = (
-        min(budgets.media_block_bytes, budgets.media_bytes)
-        if budgets.media_blocks > 0 and budgets.media_block_bytes > 0 and budgets.media_bytes > 0
-        else 0
-    )
+    cap_bytes = min(budgets.media_block_bytes, budgets.media_bytes) if budgets.media_enabled else 0
     with capture_terminal_file(max_bytes=cap_bytes) as capture:
         run = await fs.cli(line, cwd=cwd, limits={"deadline_ms": bounded_ms}, authority=authority)
     if capture.row is not None and capture.wire_stdout is not None:
         wire_run = run.model_copy(update={"stdout": capture.wire_stdout})
         return to_call_tool_result(wire_run, revision=revision, budgets=budgets, terminal_row=capture.row)
     return to_call_tool_result(run, revision=revision, budgets=budgets)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _has_surrogate(text: str) -> bool:
+    """Return ``True`` when *text* contains an unpaired UTF-16 surrogate."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
+def _safe_key(key: object) -> str:
+    """Return a bounded UTF-8-safe display name for an unknown argument key."""
+    cleaned = str(key).encode("utf-8", "replace").decode("utf-8")
+    prefix = _MAX_UNKNOWN_KEY_CHARS - len(_KEY_ELLIPSIS)
+    return cleaned if len(cleaned) <= _MAX_UNKNOWN_KEY_CHARS else f"{cleaned[:prefix]}{_KEY_ELLIPSIS}"

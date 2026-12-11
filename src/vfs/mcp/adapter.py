@@ -52,9 +52,9 @@ import base64
 import json
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeVar
 
 import pydantic_core
 
@@ -65,11 +65,13 @@ except ImportError as exc:
     raise ImportError(msg) from exc
 
 from vfs.models import Change, EntryRow, Node, Row
+from vfs.ops import LISTING_OPS
 from vfs.paths import Path, is_trash_path
 from vfs.result_errors import ErrorKind, ResultError, Severity, classified
 from vfs.results import ANSWERS
 from vfs.results.cut import RENDER_CHARACTER_BUDGET, Block, Body, cut_body
 from vfs.results.envelope import (
+    ExcessTierCount,
     Outcome,
     Rows,
     _sanitize_bytes,
@@ -96,6 +98,10 @@ from vfs.results.render import (
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
+
+# ---------------------------------------------------------------------------
+# Public wire budgets and protocol revisions
+# ---------------------------------------------------------------------------
 
 PAYLOAD_ERROR_BUDGET: Final = 100
 """The default ``max_errors`` ceiling on the wire: past it, errors fold identically in both channels."""
@@ -124,27 +130,8 @@ STRUCTURED_REVISIONS: Final = frozenset({"2025-06-18", "2025-11-25", "2026-07-28
 TEXT_ONLY_REVISIONS: Final = frozenset({"2024-11-05", "2025-03-26"})
 """The protocol revisions whose reply carries text alone. Revisions are a set, never compared as dates."""
 
-_KNOWN_REVISIONS: Final = STRUCTURED_REVISIONS | TEXT_ONLY_REVISIONS
-"""Every revision the adapter places; any other is refused."""
-
-_STATUS_LINE: Final = "[exit status: {}]"
-"""The last line of the text of a ``Run`` that did not exit 0."""
-
-_ELIDED: Final = "vfs.elided"
-"""The key of the wire's single projection warning, which no other error carries."""
-
-_LISTING_OPS: Final = frozenset({"ls", "tree", "glob"})
-_RUN_ROOT: Final[str] = "/.vfs/run"
-_EXCESS_RESERVE: Final = 850
-
-
-def _check_int_range(name: str, value: object, lo: int, hi: int) -> None:
-    if isinstance(value, bool) or not isinstance(value, int):
-        msg = f"{name} must be an int, not {type(value).__name__}"
-        raise TypeError(msg)
-    if value < lo or value > hi:
-        msg = f"{name} must be between {lo} and {hi}, not {value}"
-        raise ValueError(msg)
+KNOWN_REVISIONS: Final[frozenset[str]] = STRUCTURED_REVISIONS | TEXT_ONLY_REVISIONS
+"""Every MCP protocol revision the adapter places; any other is refused."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,12 +146,26 @@ class WireBudgets:
     media_bytes: int = MEDIA_BYTE_BUDGET
 
     def __post_init__(self) -> None:
-        _check_int_range("text", self.text, 1, RENDER_CHARACTER_BUDGET)
-        _check_int_range("payload_bytes", self.payload_bytes, MIN_PAYLOAD_BYTE_BUDGET, PAYLOAD_BYTE_BUDGET)
-        _check_int_range("max_errors", self.max_errors, 1, PAYLOAD_ERROR_BUDGET)
-        _check_int_range("media_blocks", self.media_blocks, 0, MEDIA_BLOCK_BUDGET)
-        _check_int_range("media_block_bytes", self.media_block_bytes, 0, MEDIA_BLOCK_BYTE_BUDGET)
-        _check_int_range("media_bytes", self.media_bytes, 0, MEDIA_BYTE_BUDGET)
+        self._check_int_range("text", self.text, 1, RENDER_CHARACTER_BUDGET)
+        self._check_int_range("payload_bytes", self.payload_bytes, MIN_PAYLOAD_BYTE_BUDGET, PAYLOAD_BYTE_BUDGET)
+        self._check_int_range("max_errors", self.max_errors, 1, PAYLOAD_ERROR_BUDGET)
+        self._check_int_range("media_blocks", self.media_blocks, 0, MEDIA_BLOCK_BUDGET)
+        self._check_int_range("media_block_bytes", self.media_block_bytes, 0, MEDIA_BLOCK_BYTE_BUDGET)
+        self._check_int_range("media_bytes", self.media_bytes, 0, MEDIA_BYTE_BUDGET)
+
+    @staticmethod
+    def _check_int_range(name: str, value: object, lo: int, hi: int) -> None:
+        if isinstance(value, bool) or not isinstance(value, int):
+            msg = f"{name} must be an int, not {type(value).__name__}"
+            raise TypeError(msg)
+        if value < lo or value > hi:
+            msg = f"{name} must be between {lo} and {hi}, not {value}"
+            raise ValueError(msg)
+
+    @property
+    def media_enabled(self) -> bool:
+        """Whether all three inline media ceilings are positive so binary blocks may be admitted."""
+        return self.media_blocks > 0 and self.media_block_bytes > 0 and self.media_bytes > 0
 
 
 DEFAULT_BUDGETS: Final[WireBudgets] = WireBudgets()
@@ -172,7 +173,7 @@ DEFAULT_BUDGETS: Final[WireBudgets] = WireBudgets()
 
 
 # ---------------------------------------------------------------------------
-# The reply
+# Public wire projection and inverse
 # ---------------------------------------------------------------------------
 
 
@@ -222,9 +223,293 @@ def to_call_tool_result(
     return _project_outcome(answer, bounded, structured=structured, budgets=budgets)
 
 
+def from_call_tool_result(
+    result: mcp_types.CallToolResult | Mapping[str, Any],
+    *,
+    at: Path | str,
+    budgets: WireBudgets = DEFAULT_BUDGETS,
+    answer: type[Outcome] | None = None,
+) -> Outcome:
+    """Read an MCP ``tools/call`` reply back into a typed :class:`~vfs.results.Outcome`.
+
+    Accepts either a decoded ``mcp_types.CallToolResult`` or a raw JSON mapping
+    (preserving unknown future content block types under ``vfs.blocks``). Never
+    mutates *result* or any nested container, opens no storage, and fetches no
+    URI.
+
+    Native VFS replies (carrying ``ops`` and ``errors`` beside a boolean
+    ``success`` or a VFS data key in ``structuredContent``) reconstruct the
+    exact :class:`~vfs.results.Outcome` subclass, reconcile ``isError``
+    fail-closed, bound legacy embedded ``row["data"]`` before decoding, and
+    reattach ``ImageContent``/``AudioContent`` bytes strictly by ``_meta``
+    (tracking original wire row positions across quarantines). Foreign MCP
+    replies become indexed ``Rows[EntryRow]`` under *at* (``at/0``, ``at/1``,
+    …) on ``isError=False``, or ``Run(exit_code=1, stderr=...)`` with zero
+    minted fatal error kinds on ``isError=True``.
+    """
+    if not isinstance(result, (mcp_types.CallToolResult, Mapping)):
+        msg = f"result must be a CallToolResult or Mapping, not {type(result).__name__}"
+        raise TypeError(msg)
+    if not isinstance(at, str):
+        msg = f"at must be a Path or str, not {type(at).__name__}"
+        raise TypeError(msg)
+    base = Path(at)
+    if not isinstance(budgets, WireBudgets):
+        msg = f"budgets must be a WireBudgets, not {type(budgets).__name__}"
+        raise TypeError(msg)
+    if answer is not None and not (isinstance(answer, type) and issubclass(answer, Outcome)):
+        msg = f"answer must be an Outcome subclass or None, not {answer!r}"
+        raise TypeError(msg)
+
+    unpacked = _unpack_wire_reply(result)
+    if _is_native_payload(unpacked.structured):
+        assert isinstance(unpacked.structured, Mapping)
+        return _from_native_reply(
+            unpacked.structured,
+            unpacked.blocks,
+            is_error=unpacked.is_error,
+            budgets=budgets,
+            answer=answer,
+            envelope_warnings=unpacked.warnings,
+        )
+    return _from_foreign_reply(
+        unpacked.structured,
+        unpacked.blocks,
+        base=base,
+        is_error=unpacked.is_error,
+        budgets=budgets,
+        envelope_warnings=unpacked.warnings,
+    )
+
+
 # ---------------------------------------------------------------------------
-# Per-answer projection
+# Internal helpers
 # ---------------------------------------------------------------------------
+
+_STATUS_LINE: Final[str] = "[exit status: {}]"
+_ELIDED: Final[str] = "vfs.elided"
+_RUN_ROOT: Final[str] = "/.vfs/run"
+_META_PATH: Final[str] = "dev.vfs/path"
+_META_VERSION: Final[str] = "dev.vfs/version"
+_META_ROW: Final[str] = "dev.vfs/row"
+
+_SECTION_SEP: Final[str] = "\n\n"
+_ELLIPSIS: Final[str] = "…"
+_ELLIPSIS_LINE_SEP: Final[str] = f"{_ELLIPSIS}\n"
+_JSON_QUOTES_LEN: Final[int] = len('""')
+_JSON_KV_OVERHEAD: Final[int] = len(",:")
+
+# Hold back bytes for up to three folded severity excess summaries (error, warning, info) plus
+# commas (~280 compact JSON bytes each with vfs.rollup metadata), so summaries always fit.
+_EXCESS_RESERVE: Final[int] = 850
+# Hold back headroom beside compact Run stdout/stderr strings for envelope keys and separators
+# when deciding whether JSON-escaped control characters force a stream re-fit.
+_RUN_STREAM_JSON_RESERVE: Final[int] = 128
+# Floor for combined compact JSON stdout+stderr byte allowance (two empty quoted strings: "" + "").
+_MIN_STREAM_JSON_BYTES: Final[int] = len('""') * 2
+# Hold back bytes for the ,"embedding": field wrapper and punctuation when clipping a long
+# Maintenance embedding model name to keep the structured payload inside payload_bytes.
+_EMBEDDING_FIELD_RESERVE: Final[int] = 16
+# Require at least 16 bytes past a clipped "…" skeleton so a retained error message carries
+# readable text instead of collapsing into a bare ellipsis before folding to a summary.
+_MIN_CLIPPED_ERROR_MARGIN: Final[int] = 16
+
+_VFS_DATA_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "rows",
+        "nodes",
+        "edges",
+        "grants",
+        "members",
+        "relabel",
+        "rendering",
+        "embedding",
+        "stdout",
+        "stderr",
+        "exit_code",
+        "statuses",
+        "fuel_used",
+        "observations",
+    }
+)
+
+_STD_B64_RE: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z0-9+/]*={0,2}\Z")
+_URLSAFE_B64_RE: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z0-9_-]*={0,2}\Z")
+
+_R = TypeVar("_R", bound=Row)
+_E = TypeVar("_E", bound=EntryRow)
+
+
+class _ByteLedger:
+    """Tracks remaining compact-JSON byte budget for one structured wire projection."""
+
+    __slots__ = ("available",)
+
+    def __init__(self, available: int) -> None:
+        self.available = available
+
+    def admit(self, cost: int) -> bool:
+        """Deduct *cost* and return ``True`` when it fits, or leave ``available`` unchanged and return ``False``."""
+        if cost > self.available:
+            return False
+        self.available -= cost
+        return True
+
+
+class _BlockAcceptor:
+    """Deduplicating compact-JSON block gate shared by row, graph, and grant projections."""
+
+    __slots__ = (
+        "_ledger",
+        "_primary_items",
+        "_primary_serialize",
+        "_secondary_items",
+        "_secondary_serialize",
+        "primary",
+        "secondary",
+    )
+
+    def __init__(
+        self,
+        ledger: _ByteLedger,
+        primary_items: Sequence[Any],
+        primary_serialize: Callable[[Any], dict[str, Any]],
+        *,
+        secondary_items: Sequence[Any] = (),
+        secondary_serialize: Callable[[Any], dict[str, Any]] | None = None,
+    ) -> None:
+        self._ledger = ledger
+        self._primary_items = primary_items
+        self._primary_serialize = primary_serialize
+        self._secondary_items = secondary_items
+        self._secondary_serialize = secondary_serialize
+        self.primary: dict[int, dict[str, Any]] = {}
+        self.secondary: dict[int, dict[str, Any]] = {}
+
+    def __call__(self, block: Block) -> bool:
+        new_primary = [idx for idx in block.indices if idx not in self.primary]
+        new_secondary = [idx for idx in block.secondary_indices if idx not in self.secondary]
+        if not new_primary and not new_secondary:
+            return True
+        delta, p_batch = _serialize_unseen(new_primary, self._primary_items, self._primary_serialize, len(self.primary))
+        s_batch: list[tuple[int, dict[str, Any]]] = []
+        if new_secondary:
+            assert self._secondary_serialize is not None
+            s_delta, s_batch = _serialize_unseen(
+                new_secondary, self._secondary_items, self._secondary_serialize, len(self.secondary)
+            )
+            delta += s_delta
+        if not self._ledger.admit(delta):
+            return False
+        self.primary.update(p_batch)
+        self.secondary.update(s_batch)
+        return True
+
+
+class _MediaBuildResult(NamedTuple):
+    """Inline media blocks built for one reply, the count elided, and legacy suppressed row positions."""
+
+    blocks: list[mcp_types.ContentBlock]
+    elided: int
+    suppressed_positions: set[int]
+
+
+class _UnpackedReply(NamedTuple):
+    """Normalized top-level fields of an inbound ``CallToolResult`` or raw JSON mapping."""
+
+    is_error: bool
+    structured: Any
+    blocks: list[Any]
+    warnings: list[ResultError]
+
+
+class _DecodedBase64(NamedTuple):
+    """Outcome of strict RFC 4648 base64 decoding with optional raw byte ceiling."""
+
+    data: bytes | None
+    error: str | None
+    exceeded_budget: bool
+
+
+class _DecodedMedia(NamedTuple):
+    """Outcome of decoding one inbound media/blob payload under first-fit media budgets."""
+
+    data: bytes | None
+    warning: ResultError | None
+    exceeded_budget: bool
+
+
+class _LegacyAttachResult(NamedTuple):
+    """Media budget usage and mutation flag after attaching stripped legacy ``row["data"]`` fields."""
+
+    media_count: int
+    media_raw_bytes: int
+    changed: bool
+
+
+class _ParsedMediaMeta(NamedTuple):
+    """Validated ``_meta`` fields extracted from an inbound native ``ImageContent`` or ``AudioContent`` block."""
+
+    b64_data: str
+    base_mime: str
+    path: Path
+    version: int | None
+    wire_row: int | None
+
+
+class _ForeignBlockOutcome(NamedTuple):
+    """Result of decoding one foreign MCP content block into an optional row, extras, or warnings."""
+
+    row: EntryRow | None = None
+    link_entry: Any = None
+    raw_entry: Any = None
+    warning: ResultError | None = None
+    quarantine_warning: ResultError | None = None
+
+
+def _serialize_unseen(
+    indices: Sequence[int],
+    items: Sequence[Any],
+    serialize: Callable[[Any], dict[str, Any]],
+    existing_count: int,
+) -> tuple[int, list[tuple[int, dict[str, Any]]]]:
+    delta = 0
+    batch: list[tuple[int, dict[str, Any]]] = []
+    count = existing_count
+    for idx in indices:
+        raw = serialize(items[idx])
+        delta += _compact_bytes(raw) + (1 if count > 0 else 0)
+        count += 1
+        batch.append((idx, raw))
+    return delta, batch
+
+
+def _serialize_row(row: Row) -> dict[str, Any]:
+    clean = row.without_bytes() if isinstance(row, EntryRow) else row
+    return _model_to_dict(clean)
+
+
+def _serialize_node(node: Node) -> dict[str, Any]:
+    return _model_to_dict(node.without_bytes())
+
+
+# ---------------------------------------------------------------------------
+# Forward per-answer projection
+# ---------------------------------------------------------------------------
+
+
+def _attach_terminal_media(
+    answer: Run,
+    fitted: FittedRun,
+    terminal_row: EntryRow | None,
+    *,
+    structured: bool,
+    budgets: WireBudgets,
+) -> _MediaBuildResult:
+    """Attach inline media for *terminal_row* when ``stdout`` was kept whole."""
+    if terminal_row is None or len(fitted.stdout) != len(answer.stdout):
+        return _MediaBuildResult([], 0, set())
+    return _build_media_blocks([terminal_row], structured=structured, budgets=budgets, include_row_pos=False)
 
 
 def _project_run(
@@ -235,6 +520,7 @@ def _project_run(
     budgets: WireBudgets,
     terminal_row: EntryRow | None = None,
 ) -> mcp_types.CallToolResult:
+    """Project a ``Run`` answer, keeping streams aligned across text and JSON budgets plus optional terminal media."""
     status = "" if answer.exit_code == 0 else _STATUS_LINE.format(answer.exit_code)
     room = max(1, budgets.text - len(status) - 1) if status else budgets.text
     rendered_errors = render_errors(bounded)
@@ -242,12 +528,13 @@ def _project_run(
     hint = LINE_HINT if answer.op == "cli" else None
     rows_rem = _count_printed_lines(output)
     marker_len = len(_run_marker(len(output), rows_rem, hint)) if output else 0
-    floor_overhead = (min(len(output), marker_len) + 2) if output else 0
+    sep_len = len(_SECTION_SEP)
+    floor_overhead = (min(len(output), marker_len) + sep_len) if output else 0
     needs_clip = bool(rendered_errors) and (
         len(rendered_errors) > room
         or (
             bool(output)
-            and len(output) + 2 + len(rendered_errors) > room
+            and len(output) + sep_len + len(rendered_errors) > room
             and len(rendered_errors) + floor_overhead > room
         )
     )
@@ -256,25 +543,18 @@ def _project_run(
         fitted = fit_run(run_for_fit, budget=room, max_errors=None)
     elif output and room > floor_overhead:
         clipped = _clip_errors_text(rendered_errors, room - floor_overhead)
-        if len(output) + 2 + len(clipped) <= room:
-            fitted = FittedRun(f"{output}\n\n{clipped}", answer.stdout, answer.stderr, 0, 0, hint)
+        if len(output) + sep_len + len(clipped) <= room:
+            fitted = FittedRun(f"{output}{_SECTION_SEP}{clipped}", answer.stdout, answer.stderr, 0, 0, hint)
         else:
             marker = _run_marker(len(output), rows_rem, hint)
-            fitted = FittedRun(f"{marker}\n\n{clipped}", "", "", len(output), rows_rem, hint)
+            fitted = FittedRun(f"{marker}{_SECTION_SEP}{clipped}", "", "", len(output), rows_rem, hint)
     else:
         clipped = _clip_errors_text(rendered_errors, room)
         fitted = FittedRun(clipped, "", "", len(output), rows_rem, hint)
 
     if not structured:
-        extra_blocks: list[mcp_types.ContentBlock] = []
-        if terminal_row is not None and len(fitted.stdout) == len(answer.stdout):
-            extra_blocks, _, _ = _build_media_blocks(
-                [terminal_row],
-                structured=False,
-                budgets=budgets,
-                include_row_pos=False,
-            )
-        return _reply(_with_status(fitted.text, status), None, failed=not answer.success, extra_blocks=extra_blocks)
+        media = _attach_terminal_media(answer, fitted, terminal_row, structured=False, budgets=budgets)
+        return _reply(_with_status(fitted.text, status), None, failed=not answer.success, extra_blocks=media.blocks)
 
     shell = Run(
         ops=answer.ops,
@@ -303,15 +583,16 @@ def _project_run(
         + _compact_bytes(fitted.stderr)
         - warning_reserve
         - _EXCESS_RESERVE
-        - 128
+        - _RUN_STREAM_JSON_RESERVE
     )
-    if _compact_bytes(fitted.stdout) + _compact_bytes(fitted.stderr) > max(4, stream_limit):
-        fitted = _refit_run_streams(answer, bounded, room=room, byte_limit=max(4, stream_limit), hint=fitted.hint)
+    stream_cap = max(_MIN_STREAM_JSON_BYTES, stream_limit)
+    if _compact_bytes(fitted.stdout) + _compact_bytes(fitted.stderr) > stream_cap:
+        fitted = _refit_run_streams(answer, bounded, room=room, byte_limit=stream_cap, hint=fitted.hint)
         payload["stdout"] = fitted.stdout
         payload["stderr"] = fitted.stderr
 
-    available = budgets.payload_bytes - _compact_bytes(payload) - warning_reserve
-    available = _append_bounded_errors(payload, bounded, available)
+    ledger = _ByteLedger(budgets.payload_bytes - _compact_bytes(payload) - warning_reserve)
+    _append_bounded_errors(payload, bounded, ledger)
 
     elided: dict[str, Any] = {}
     if fitted.characters_removed:
@@ -322,30 +603,19 @@ def _project_run(
     for pipeline in answer.statuses:
         item = list(pipeline)
         cost = _compact_bytes(item) + (1 if payload["statuses"] else 0)
-        if cost <= available:
+        if ledger.admit(cost):
             payload["statuses"].append(item)
-            available -= cost
         else:
             elided_statuses += 1
     if elided_statuses:
         elided["statuses"] = elided_statuses
 
-    _admit_extras(payload, answer.model_extra, available=available, elided=elided)
-    extra_blocks = []
-    if terminal_row is not None and len(fitted.stdout) == len(answer.stdout):
-        extra_blocks, media_elided, _ = _build_media_blocks(
-            [terminal_row],
-            structured=True,
-            budgets=budgets,
-            include_row_pos=False,
-        )
-        if media_elided:
-            elided["media"] = media_elided
+    _admit_extras(payload, answer.model_extra, ledger=ledger, elided=elided)
+    media = _attach_terminal_media(answer, fitted, terminal_row, structured=True, budgets=budgets)
+    if media.elided:
+        elided["media"] = media.elided
     _append_elided_warning(payload, elided, detail=fitted.hint if fitted.characters_removed else None)
-    return _reply(_with_status(fitted.text, status), payload, failed=not answer.success, extra_blocks=extra_blocks)
-
-
-_R = TypeVar("_R", bound=Row)
+    return _reply(_with_status(fitted.text, status), payload, failed=not answer.success, extra_blocks=media.blocks)
 
 
 def _project_rows(
@@ -357,23 +627,33 @@ def _project_rows(
     structured: bool,
     budgets: WireBudgets,
 ) -> mcp_types.CallToolResult:
+    """Project a ``Rows`` or ``Ranking`` answer with 1:1 text/JSON row alignment, cursors, and inline media."""
     is_write = answer.op == "write" and all(isinstance(row, Change) for row in answer.rows)
     raw_errors = render_write_errors(bounded) if is_write else render_errors(bounded)
     errors_text = _clip_errors_text(raw_errors, budgets.text)
 
+    def _fit(
+        *,
+        accept: Callable[[Block], bool] | None = None,
+        fallback_lines: Callable[[Block], Sequence[str]] | None = None,
+    ) -> Any:
+        return fit_result(
+            answer,
+            projection=projection,
+            budget=budgets.text,
+            pageable=pageable,
+            errors_text=errors_text,
+            accept=accept,
+            clip_errors=_clip_errors_text,
+            fallback_lines=fallback_lines,
+        )
+
     if not structured:
         if _arrangement_prints_placeholders(answer, projection):
-            fitted = fit_result(
-                answer,
-                projection=projection,
-                budget=budgets.text,
-                pageable=pageable,
-                errors_text=errors_text,
-                clip_errors=_clip_errors_text,
-            )
+            fitted = _fit()
             kept_rows = [answer.rows[idx] for idx in fitted.kept_indices]
-            extra_blocks, _, _ = _build_media_blocks(kept_rows, structured=False, budgets=budgets)
-            return _reply(fitted.text, None, failed=not answer.success, extra_blocks=extra_blocks)
+            media = _build_media_blocks(kept_rows, structured=False, budgets=budgets)
+            return _reply(fitted.text, None, failed=not answer.success, extra_blocks=media.blocks)
         suppressed = _pre_suppressed_legacy_indices(answer.rows, budgets)
 
         def _fallback(block: Block) -> tuple[str, ...]:
@@ -383,44 +663,26 @@ def _project_rows(
                 if idx in suppressed and isinstance((row := answer.rows[idx]), EntryRow)
             )
 
-        fitted = fit_result(
-            answer,
-            projection=projection,
-            budget=budgets.text,
-            pageable=pageable,
-            errors_text=errors_text,
-            clip_errors=_clip_errors_text,
-            fallback_lines=_fallback if suppressed else None,
-        )
+        fitted = _fit(fallback_lines=_fallback if suppressed else None)
         kept_rows = [answer.rows[idx] for idx in fitted.kept_indices]
-        extra_blocks, _, suppressed_pos = _build_media_blocks(kept_rows, structured=False, budgets=budgets)
-        actual_suppressed = {fitted.kept_indices[pos] for pos in suppressed_pos}
+        media = _build_media_blocks(kept_rows, structured=False, budgets=budgets)
+        actual_suppressed = {fitted.kept_indices[pos] for pos in media.suppressed_positions}
         if not actual_suppressed.issubset(suppressed):
             suppressed |= actual_suppressed
-            fitted = fit_result(
-                answer,
-                projection=projection,
-                budget=budgets.text,
-                pageable=pageable,
-                errors_text=errors_text,
-                clip_errors=_clip_errors_text,
-                fallback_lines=_fallback,
-            )
+            fitted = _fit(fallback_lines=_fallback)
             kept_rows = [answer.rows[idx] for idx in fitted.kept_indices]
             forced = {pos for pos, idx in enumerate(fitted.kept_indices) if idx in suppressed}
-            extra_blocks, _, _ = _build_media_blocks(
-                kept_rows, structured=False, budgets=budgets, forced_suppressed=forced
-            )
-        return _reply(fitted.text, None, failed=not answer.success, extra_blocks=extra_blocks)
+            media = _build_media_blocks(kept_rows, structured=False, budgets=budgets, forced_suppressed=forced)
+        return _reply(fitted.text, None, failed=not answer.success, extra_blocks=media.blocks)
 
     payload: dict[str, Any] = {"success": answer.success, "ops": list(answer.ops), "errors": [], "rows": []}
-    is_listing = answer.op in _LISTING_OPS
+    is_listing = answer.op in LISTING_OPS
     longest_path = max((str(row.path) for row in answer.rows), key=_compact_bytes, default="")
     next_reserve = 0
     if is_listing and (answer.next_after is not None or pageable):
         longest_key = max([answer.next_after or "", longest_path], key=_compact_bytes)
         if longest_key:
-            next_reserve = 1 + _compact_bytes("next_after") + 1 + _compact_bytes(longest_key)
+            next_reserve = _kv_cost("next_after", longest_key)
     warning_reserve = _warning_reserve(
         {
             "rows": len(answer.rows) + 1,
@@ -431,42 +693,12 @@ def _project_rows(
         _verb_hint(answer.op),
     )
 
-    available = budgets.payload_bytes - _compact_bytes(payload) - next_reserve - warning_reserve
-    available = _append_bounded_errors(payload, bounded, available)
+    ledger = _ByteLedger(budgets.payload_bytes - _compact_bytes(payload) - next_reserve - warning_reserve)
+    _append_bounded_errors(payload, bounded, ledger)
 
-    serialized: dict[int, dict[str, Any]] = {}
-
-    def accept(block: Block) -> bool:
-        nonlocal available
-        new_indices = [idx for idx in block.indices if idx not in serialized]
-        if not new_indices:
-            return True
-        batch: list[tuple[int, dict[str, Any]]] = []
-        delta = 0
-        count = len(serialized)
-        for idx in new_indices:
-            row = answer.rows[idx]
-            clean = row.without_bytes() if isinstance(row, EntryRow) else row
-            raw = _model_to_dict(clean)
-            delta += _compact_bytes(raw) + (1 if count > 0 else 0)
-            count += 1
-            batch.append((idx, raw))
-        if delta > available:
-            return False
-        available -= delta
-        serialized.update(batch)
-        return True
-
-    fitted = fit_result(
-        answer,
-        projection=projection,
-        budget=budgets.text,
-        pageable=pageable,
-        errors_text=errors_text,
-        accept=accept,
-        clip_errors=_clip_errors_text,
-    )
-    payload["rows"] = [serialized[idx] for idx in fitted.kept_indices]
+    acceptor = _BlockAcceptor(ledger, answer.rows, _serialize_row)
+    fitted = _fit(accept=acceptor)
+    payload["rows"] = [acceptor.primary[idx] for idx in fitted.kept_indices]
 
     elided: dict[str, Any] = {}
     if len(fitted.kept_indices) < len(answer.rows):
@@ -475,32 +707,28 @@ def _project_rows(
         elided["rows"] = len(answer.rows) - len(fitted.kept_indices)
         elided["first"] = str(answer.rows[first_omitted].path)
 
-    actual_next = 0
-    if fitted.next_after is not None:
-        actual_next = 1 + _compact_bytes("next_after") + 1 + _compact_bytes(fitted.next_after)
-    available = budgets.payload_bytes - _compact_bytes(payload) - actual_next - warning_reserve
+    actual_next = _kv_cost("next_after", fitted.next_after) if fitted.next_after is not None else 0
+    post_ledger = _ByteLedger(budgets.payload_bytes - _compact_bytes(payload) - actual_next - warning_reserve)
 
     if isinstance(answer, Ranking):
         for field_name in ("legs", "lexical_stats"):
             val = getattr(answer, field_name)
             if val is not None:
                 clean_val = _json_safe(_sanitize_bytes(val, include_bytes=False))
-                cost = 1 + _compact_bytes(field_name) + 1 + _compact_bytes(clean_val)
-                if cost <= available:
+                if post_ledger.admit(_kv_cost(field_name, clean_val)):
                     payload[field_name] = clean_val
-                    available -= cost
                 else:
                     elided["extras"] = elided.get("extras", 0) + 1
 
-    _admit_extras(payload, answer.model_extra, available=available, elided=elided)
+    _admit_extras(payload, answer.model_extra, ledger=post_ledger, elided=elided)
     if fitted.next_after is not None:
         payload["next_after"] = fitted.next_after
     kept_rows = [answer.rows[idx] for idx in fitted.kept_indices]
-    extra_blocks, media_elided, _ = _build_media_blocks(kept_rows, structured=True, budgets=budgets)
-    if media_elided:
-        elided["media"] = media_elided
+    media = _build_media_blocks(kept_rows, structured=True, budgets=budgets)
+    if media.elided:
+        elided["media"] = media.elided
     _append_elided_warning(payload, elided, detail=fitted.hint if fitted.truncated else None)
-    return _reply(fitted.text, payload, failed=not answer.success, extra_blocks=extra_blocks)
+    return _reply(fitted.text, payload, failed=not answer.success, extra_blocks=media.blocks)
 
 
 def _project_graph(
@@ -510,6 +738,7 @@ def _project_graph(
     structured: bool,
     budgets: WireBudgets,
 ) -> mcp_types.CallToolResult:
+    """Project a ``Graph`` answer, admitting paired node and edge blocks within text and JSON budgets."""
     errors_text = _clip_errors_text(render_errors(bounded), budgets.text)
     if not structured:
         fitted = fit_graph(answer, budget=budgets.text, errors_text=errors_text, clip_errors=_clip_errors_text)
@@ -532,45 +761,21 @@ def _project_graph(
         },
         _verb_hint(answer.op),
     )
-    available = budgets.payload_bytes - _compact_bytes(payload) - warning_reserve
-    available = _append_bounded_errors(payload, bounded, available)
+    ledger = _ByteLedger(budgets.payload_bytes - _compact_bytes(payload) - warning_reserve)
+    _append_bounded_errors(payload, bounded, ledger)
 
-    ser_nodes: dict[int, dict[str, Any]] = {}
-    ser_edges: dict[int, dict[str, Any]] = {}
-
-    def accept(block: Block) -> bool:
-        nonlocal available
-        new_nodes = [idx for idx in block.indices if idx not in ser_nodes]
-        new_edges = [idx for idx in block.secondary_indices if idx not in ser_edges]
-        if not new_nodes and not new_edges:
-            return True
-        delta = 0
-        node_batch: list[tuple[int, dict[str, Any]]] = []
-        edge_batch: list[tuple[int, dict[str, Any]]] = []
-        ncount = len(ser_nodes)
-        for idx in new_nodes:
-            raw = _model_to_dict(answer.nodes[idx].without_bytes())
-            delta += _compact_bytes(raw) + (1 if ncount > 0 else 0)
-            ncount += 1
-            node_batch.append((idx, raw))
-        ecount = len(ser_edges)
-        for idx in new_edges:
-            raw = _model_to_dict(answer.edges[idx])
-            delta += _compact_bytes(raw) + (1 if ecount > 0 else 0)
-            ecount += 1
-            edge_batch.append((idx, raw))
-        if delta > available:
-            return False
-        available -= delta
-        ser_nodes.update(node_batch)
-        ser_edges.update(edge_batch)
-        return True
-
-    fitted = fit_graph(
-        answer, budget=budgets.text, errors_text=errors_text, accept=accept, clip_errors=_clip_errors_text
+    acceptor = _BlockAcceptor(
+        ledger,
+        answer.nodes,
+        _serialize_node,
+        secondary_items=answer.edges,
+        secondary_serialize=_model_to_dict,
     )
-    payload["nodes"] = [ser_nodes[idx] for idx in fitted.kept_indices]
-    payload["edges"] = [ser_edges[idx] for idx in fitted.kept_secondary_indices]
+    fitted = fit_graph(
+        answer, budget=budgets.text, errors_text=errors_text, accept=acceptor, clip_errors=_clip_errors_text
+    )
+    payload["nodes"] = [acceptor.primary[idx] for idx in fitted.kept_indices]
+    payload["edges"] = [acceptor.secondary[idx] for idx in fitted.kept_secondary_indices]
 
     elided: dict[str, Any] = {}
     if len(fitted.kept_indices) < len(answer.nodes):
@@ -581,8 +786,8 @@ def _project_graph(
     if len(fitted.kept_secondary_indices) < len(answer.edges):
         elided["edges"] = len(answer.edges) - len(fitted.kept_secondary_indices)
 
-    available = budgets.payload_bytes - _compact_bytes(payload) - warning_reserve
-    _admit_extras(payload, answer.model_extra, available=available, elided=elided)
+    post_ledger = _ByteLedger(budgets.payload_bytes - _compact_bytes(payload) - warning_reserve)
+    _admit_extras(payload, answer.model_extra, ledger=post_ledger, elided=elided)
     _append_elided_warning(payload, elided, detail=fitted.hint if fitted.truncated else None)
     return _reply(fitted.text, payload, failed=not answer.success)
 
@@ -594,6 +799,7 @@ def _project_grants(
     structured: bool,
     budgets: WireBudgets,
 ) -> mcp_types.CallToolResult:
+    """Project a ``Grants`` answer, admitting grant or membership rows within text and JSON budgets."""
     errors_text = _clip_errors_text(render_errors(bounded), budgets.text)
     if not structured:
         fitted = fit_grants(answer, budget=budgets.text, errors_text=errors_text, clip_errors=_clip_errors_text)
@@ -615,44 +821,25 @@ def _project_grants(
         },
         None,
     )
-    available = budgets.payload_bytes - _compact_bytes(payload) - warning_reserve
-    available = _append_bounded_errors(payload, bounded, available)
+    ledger = _ByteLedger(budgets.payload_bytes - _compact_bytes(payload) - warning_reserve)
+    _append_bounded_errors(payload, bounded, ledger)
 
     # Active collection rendered by _render_grants_table is grants when non-None, else members.
     active_key = "grants" if answer.grants is not None else "members" if answer.members is not None else None
     active_items: Sequence[BaseModel] = (
         answer.grants if active_key == "grants" and answer.grants is not None else answer.members or ()
     )
-    serialized: dict[int, dict[str, Any]] = {}
-
-    def accept(block: Block) -> bool:
-        nonlocal available
-        new_indices = [idx for idx in block.indices if idx not in serialized]
-        if not new_indices:
-            return True
-        delta = 0
-        batch: list[tuple[int, dict[str, Any]]] = []
-        count = len(serialized)
-        for idx in new_indices:
-            raw = _model_to_dict(active_items[idx])
-            delta += _compact_bytes(raw) + (1 if count > 0 else 0)
-            count += 1
-            batch.append((idx, raw))
-        if delta > available:
-            return False
-        available -= delta
-        serialized.update(batch)
-        return True
+    acceptor = _BlockAcceptor(ledger, active_items, _model_to_dict)
 
     fitted = fit_grants(
         answer,
         budget=budgets.text,
         errors_text=errors_text,
-        accept=accept if active_key is not None else None,
+        accept=acceptor if active_key is not None else None,
         clip_errors=_clip_errors_text,
     )
     if active_key is not None:
-        payload[active_key] = [serialized[idx] for idx in fitted.kept_indices]
+        payload[active_key] = [acceptor.primary[idx] for idx in fitted.kept_indices]
 
     elided: dict[str, Any] = {}
     if answer.grants is not None:
@@ -664,8 +851,8 @@ def _project_grants(
         if kept_m < len(answer.members):
             elided["members"] = len(answer.members) - kept_m
 
-    available = budgets.payload_bytes - _compact_bytes(payload) - warning_reserve
-    _admit_extras(payload, answer.model_extra, available=available, elided=elided)
+    post_ledger = _ByteLedger(budgets.payload_bytes - _compact_bytes(payload) - warning_reserve)
+    _admit_extras(payload, answer.model_extra, ledger=post_ledger, elided=elided)
     _append_elided_warning(payload, elided, detail=None)
     return _reply(fitted.text, payload, failed=not answer.success)
 
@@ -677,6 +864,7 @@ def _project_outcome(
     structured: bool,
     budgets: WireBudgets,
 ) -> mcp_types.CallToolResult:
+    """Project a bare ``Outcome`` or ``Maintenance`` answer with bounded errors and open extras."""
     errors_text = _clip_errors_text(render_errors(bounded), budgets.text)
     if not structured:
         return _reply(errors_text, None, failed=not answer.success)
@@ -688,16 +876,22 @@ def _project_outcome(
             payload["rendering"] = _model_to_dict(answer.rendering)
         if answer.embedding is not None:
             emb = _model_to_dict(answer.embedding)
-            max_emb = budgets.payload_bytes - _compact_bytes(payload) - warning_reserve - _EXCESS_RESERVE - 16
+            max_emb = (
+                budgets.payload_bytes
+                - _compact_bytes(payload)
+                - warning_reserve
+                - _EXCESS_RESERVE
+                - _EMBEDDING_FIELD_RESERVE
+            )
             if _compact_bytes(emb) > max_emb:
                 emb = _clip_string_field(emb, "model", max_emb)
             payload["embedding"] = emb
 
-    available = budgets.payload_bytes - _compact_bytes(payload) - warning_reserve
-    available = _append_bounded_errors(payload, bounded, available)
+    ledger = _ByteLedger(budgets.payload_bytes - _compact_bytes(payload) - warning_reserve)
+    _append_bounded_errors(payload, bounded, ledger)
 
     elided: dict[str, Any] = {}
-    _admit_extras(payload, answer.model_extra, available=available, elided=elided)
+    _admit_extras(payload, answer.model_extra, ledger=ledger, elided=elided)
     _append_elided_warning(payload, elided, detail=None)
     return _reply(errors_text, payload, failed=not answer.success)
 
@@ -725,12 +919,13 @@ def _clip_errors_text(rendered: str, allowance: int) -> str:
         return "\n".join(lines[:best]) + "\n" + _omitted_footer(lines[best:])
     if len(lines) > 1:
         footer = _omitted_footer(lines[1:])
-        if len(footer) + 3 <= allowance:
-            return f"{lines[0][: allowance - len(footer) - 2]}…\n{footer}"
+        sep_len = len(_ELLIPSIS_LINE_SEP)
+        if len(footer) + sep_len + 1 <= allowance:
+            return f"{lines[0][: allowance - len(footer) - sep_len]}{_ELLIPSIS_LINE_SEP}{footer}"
         if len(footer) <= allowance:
             return footer
-        return f"{footer[: allowance - 1]}…" if allowance > 1 else "…"
-    return f"{lines[0][: allowance - 1]}…" if allowance > 1 else "…"
+        return f"{footer[: allowance - 1]}{_ELLIPSIS}" if allowance > 1 else _ELLIPSIS
+    return f"{lines[0][: allowance - 1]}{_ELLIPSIS}" if allowance > 1 else _ELLIPSIS
 
 
 def _omitted_footer(omitted: Sequence[str]) -> str:
@@ -753,30 +948,27 @@ def _omitted_footer(omitted: Sequence[str]) -> str:
     return f"[errors truncated: {', '.join(parts)} omitted]"
 
 
-def _append_bounded_errors(payload: dict[str, Any], bounded: list[ResultError], available: int) -> int:
-    """Serialize *bounded* errors into ``payload['errors']`` within *available* bytes, returning remaining bytes."""
-    excess: dict[Severity, list[int]] = {
-        Severity.error: [0, 0],
-        Severity.warning: [0, 0],
-        Severity.info: [0, 0],
+def _append_bounded_errors(payload: dict[str, Any], bounded: list[ResultError], ledger: _ByteLedger) -> None:
+    """Serialize *bounded* errors into ``payload['errors']`` within *ledger*'s remaining byte budget."""
+    excess: dict[Severity, ExcessTierCount] = {
+        Severity.error: ExcessTierCount(),
+        Severity.warning: ExcessTierCount(),
+        Severity.info: ExcessTierCount(),
     }
     overflowed = False
     for err in bounded:
         if overflowed:
-            tier = severity_tier(err.severity)
-            weight, groups = _error_counts(err)
-            excess[tier][0] += weight
-            excess[tier][1] += groups
+            _record_excess_error(excess, err)
             continue
         raw = _error_to_dict(err)
         sep = 1 if payload["errors"] else 0
         cost = _compact_bytes(raw) + sep
-        limit = available - _EXCESS_RESERVE
+        limit = ledger.available - _EXCESS_RESERVE
         if cost <= limit:
             payload["errors"].append(raw)
-            available -= cost
+            ledger.available -= cost
             continue
-        # Step 1: strip oversized data while preserving vfs.rollup if present.
+        # Strip oversized data while preserving vfs.rollup if present.
         if "data" in raw:
             rollup = raw["data"].get("vfs.rollup") if isinstance(raw["data"], dict) else None
             trimmed = dict(raw)
@@ -788,32 +980,34 @@ def _append_bounded_errors(payload: dict[str, Any], bounded: list[ResultError], 
             cost = _compact_bytes(raw) + sep
             if cost <= limit:
                 payload["errors"].append(raw)
-                available -= cost
+                ledger.available -= cost
                 continue
-        # Step 2: clip oversized message with ellipsis.
+        # Clip oversized message with ellipsis.
         clipped = _clip_error_dict(raw, limit - sep)
         if clipped is not None:
             cost = _compact_bytes(clipped) + sep
             payload["errors"].append(clipped)
-            available -= cost
+            ledger.available -= cost
             continue
-        # Step 3: fold this and remaining entries into severity excess summaries.
+        # Fold this and all remaining entries into per-severity excess summaries.
         overflowed = True
-        tier = severity_tier(err.severity)
-        weight, groups = _error_counts(err)
-        excess[tier][0] += weight
-        excess[tier][1] += groups
+        _record_excess_error(excess, err)
 
     if overflowed:
         for sev in (Severity.error, Severity.warning, Severity.info):
-            count, groups = excess[sev]
-            if count:
-                summary = _error_to_dict(excess_error_summary(sev, count, groups))
+            totals = excess[sev]
+            if totals.errors:
+                summary = _error_to_dict(excess_error_summary(sev, totals.errors, totals.groups))
                 cost = _compact_bytes(summary) + (1 if payload["errors"] else 0)
-                if cost <= available:
+                if ledger.admit(cost):
                     payload["errors"].append(summary)
-                    available -= cost
-    return available
+
+
+def _record_excess_error(excess: Mapping[Severity, ExcessTierCount], err: ResultError) -> None:
+    tier = severity_tier(err.severity)
+    weight, groups = _error_counts(err)
+    excess[tier].errors += weight
+    excess[tier].groups += groups
 
 
 def _error_counts(err: ResultError) -> tuple[int, int]:
@@ -832,10 +1026,10 @@ def _clip_string_field(raw: dict[str, Any], key: str, max_bytes: int) -> dict[st
     """Binary-search clip ``raw[key]`` with ``…`` so compact JSON fits *max_bytes*."""
     value = raw[key]
     lo, hi = 1, len(value)
-    best: dict[str, Any] = {**raw, key: "…"}
+    best: dict[str, Any] = {**raw, key: _ELLIPSIS}
     while lo <= hi:
         mid = (lo + hi) // 2
-        candidate = {**raw, key: value[:mid] + "…"}
+        candidate = {**raw, key: value[:mid] + _ELLIPSIS}
         if _compact_bytes(candidate) <= max_bytes:
             best = candidate
             lo = mid + 1
@@ -849,8 +1043,8 @@ def _clip_error_dict(raw: dict[str, Any], max_bytes: int) -> dict[str, Any] | No
     msg = raw.get("message")
     if not isinstance(msg, str) or not msg:
         return None
-    skeleton = {**raw, "message": "…"}
-    if _compact_bytes(skeleton) + 16 > max_bytes:
+    skeleton = {**raw, "message": _ELLIPSIS}
+    if _compact_bytes(skeleton) + _MIN_CLIPPED_ERROR_MARGIN > max_bytes:
         return None
     return _clip_string_field(raw, "message", max_bytes)
 
@@ -859,23 +1053,20 @@ def _admit_extras(
     payload: dict[str, Any],
     extras: Mapping[str, Any] | None,
     *,
-    available: int,
+    ledger: _ByteLedger,
     elided: dict[str, Any],
-) -> int:
+) -> None:
     if not extras:
-        return available
+        return
     for key in sorted(extras):
         sanitized = _sanitize_bytes(extras[key], include_bytes=False)
         if key == "vfs.blocks":
             sanitized = _strip_raw_media_blocks(sanitized)
         clean = _json_safe(sanitized)
-        cost = 1 + _compact_bytes(key) + 1 + _compact_bytes(clean)
-        if cost <= available:
+        if ledger.admit(_kv_cost(key, clean)):
             payload[key] = clean
-            available -= cost
         else:
             elided["extras"] = elided.get("extras", 0) + 1
-    return available
 
 
 def _strip_raw_media_blocks(value: Any) -> Any:
@@ -914,19 +1105,15 @@ def _refit_run_streams(
         blocks.append(Block(last, 1, ()))
     body = Body(blocks, "")
     marker_len = len(_run_marker(len(output), len(blocks), hint))
+    sep_len = len(_SECTION_SEP)
     raw_facts = render_errors(bounded)
-    facts = _clip_errors_text(raw_facts, max(1, room - marker_len - 2)) if raw_facts else ""
-    tail = f"\n\n{facts}" if facts else ""
-    text_allowance = max(0, room - marker_len - 2 - len(tail))
-    used_bytes = 0
+    facts = _clip_errors_text(raw_facts, max(1, room - marker_len - sep_len)) if raw_facts else ""
+    tail = f"{_SECTION_SEP}{facts}" if facts else ""
+    text_allowance = max(0, room - marker_len - sep_len - len(tail))
+    stream_ledger = _ByteLedger(byte_limit)
 
     def accept_line(block: Block) -> bool:
-        nonlocal used_bytes
-        cost = _compact_bytes(block.text) - 2
-        if used_bytes + cost > byte_limit:
-            return False
-        used_bytes += cost
-        return True
+        return stream_ledger.admit(_compact_bytes(block.text) - _JSON_QUOTES_LEN)
 
     cut = cut_body(body, text_allowance, whole_blocks=True, accept=accept_line)
     marker = _run_marker(cut.characters_removed, cut.rows_remaining, hint)
@@ -949,16 +1136,23 @@ def _run_marker(removed: int, remaining: int, hint: str | None) -> str:
     return f"[output truncated: {chars}, {rows}]" if hint is None else f"[output truncated: {chars}, {rows}; {hint}]"
 
 
+def _truncated_warning(detail: str | None, *, elided: dict[str, Any] | None = None) -> ResultError:
+    data = {_ELIDED: elided} if elided is not None else None
+    return classified(ErrorKind.truncated, severity=Severity.warning, detail=detail, data=data)
+
+
 def _append_elided_warning(payload: dict[str, Any], elided: dict[str, Any], *, detail: str | None) -> None:
     if not elided:
         return
-    warning = classified(ErrorKind.truncated, severity=Severity.warning, detail=detail, data={_ELIDED: elided})
-    payload["errors"].append(_model_to_dict(warning))
+    payload["errors"].append(_model_to_dict(_truncated_warning(detail, elided=elided)))
 
 
 def _warning_reserve(worst_elided: dict[str, Any], hint: str | None) -> int:
-    warning = classified(ErrorKind.truncated, severity=Severity.warning, detail=hint, data={_ELIDED: worst_elided})
-    return 1 + _compact_bytes(_model_to_dict(warning))
+    return 1 + _compact_bytes(_model_to_dict(_truncated_warning(hint, elided=worst_elided)))
+
+
+def _kv_cost(key: str, value: Any) -> int:
+    return _JSON_KV_OVERHEAD + _compact_bytes(key) + _compact_bytes(value)
 
 
 def _error_to_dict(err: ResultError) -> dict[str, Any]:
@@ -1007,7 +1201,7 @@ def _carries_structure(revision: str) -> bool:
         return True
     if revision in TEXT_ONLY_REVISIONS:
         return False
-    msg = f"unknown MCP protocol revision {revision!r}: the adapter places only {sorted(_KNOWN_REVISIONS)}"
+    msg = f"unknown MCP protocol revision {revision!r}: the adapter places only {sorted(KNOWN_REVISIONS)}"
     raise ValueError(msg)
 
 
@@ -1020,7 +1214,7 @@ def _with_status(text: str, status: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Media blocks and resource links
+# Media blocks
 # ---------------------------------------------------------------------------
 
 
@@ -1060,7 +1254,6 @@ def _arrangement_prints_placeholders(answer: Rows[_R], projection: tuple[str, ..
 
 def _pre_suppressed_legacy_indices(rows: Sequence[Row], budgets: WireBudgets) -> set[int]:
     """Row indices deterministically suppressed on legacy revisions regardless of budget order."""
-    media_enabled = budgets.media_blocks > 0 and budgets.media_block_bytes > 0 and budgets.media_bytes > 0
     suppressed: set[int] = set()
     for idx, row in enumerate(rows):
         kind = _classify_media_row(row)
@@ -1069,7 +1262,7 @@ def _pre_suppressed_legacy_indices(rows: Sequence[Row], budgets: WireBudgets) ->
         if kind in {"audio", "non_inline"} or (
             isinstance(row, EntryRow)
             and row.data is not None
-            and (not media_enabled or len(row.data) > budgets.media_block_bytes)
+            and (not budgets.media_enabled or len(row.data) > budgets.media_block_bytes)
         ):
             suppressed.add(idx)
     return suppressed
@@ -1078,11 +1271,11 @@ def _pre_suppressed_legacy_indices(rows: Sequence[Row], budgets: WireBudgets) ->
 def _block_meta(row: EntryRow, *, structured: bool, kept_pos: int | None) -> dict[str, Any] | None:
     if not structured:
         return None
-    meta: dict[str, Any] = {"dev.vfs/path": str(row.path)}
+    meta: dict[str, Any] = {_META_PATH: str(row.path)}
     if "version" in row.populated and row.version is not None:
-        meta["dev.vfs/version"] = row.version
+        meta[_META_VERSION] = row.version
     if kept_pos is not None:
-        meta["dev.vfs/row"] = kept_pos
+        meta[_META_ROW] = kept_pos
     return meta
 
 
@@ -1093,7 +1286,7 @@ def _build_media_blocks(
     budgets: WireBudgets,
     include_row_pos: bool = True,
     forced_suppressed: set[int] | None = None,
-) -> tuple[list[mcp_types.ContentBlock], int, set[int]]:
+) -> _MediaBuildResult:
     """Build first-fit inline media blocks for kept *rows* in ascending input order."""
     path_counts: dict[str, int] = {}
     if include_row_pos:
@@ -1101,7 +1294,6 @@ def _build_media_blocks(
             key = str(row.path)
             path_counts[key] = path_counts.get(key, 0) + 1
 
-    media_enabled = budgets.media_blocks > 0 and budgets.media_block_bytes > 0 and budgets.media_bytes > 0
     blocks: list[mcp_types.ContentBlock] = []
     media_count = 0
     media_raw_bytes = 0
@@ -1124,7 +1316,7 @@ def _build_media_blocks(
             admitted = False
             if (
                 (forced_suppressed is None or pos not in forced_suppressed)
-                and media_enabled
+                and budgets.media_enabled
                 and media_count < budgets.media_blocks
                 and raw_len <= budgets.media_block_bytes
                 and media_raw_bytes + raw_len <= budgets.media_bytes
@@ -1147,7 +1339,7 @@ def _build_media_blocks(
         elif not structured and not is_run:
             suppressed_positions.add(pos)
 
-    return blocks, media_elided, suppressed_positions
+    return _MediaBuildResult(blocks, media_elided, suppressed_positions)
 
 
 def _reply(
@@ -1163,98 +1355,11 @@ def _reply(
 
 
 # ---------------------------------------------------------------------------
-# The inverse: MCP tools/call reply back into a typed Outcome
+# Inverse decoding: shared wire, base64, and media-budget helpers
 # ---------------------------------------------------------------------------
 
-_META_PATH: Final[str] = "dev.vfs/path"
-_META_VERSION: Final[str] = "dev.vfs/version"
-_META_ROW: Final[str] = "dev.vfs/row"
 
-_VFS_DATA_KEYS: Final[frozenset[str]] = frozenset(
-    {
-        "rows",
-        "nodes",
-        "edges",
-        "grants",
-        "members",
-        "relabel",
-        "rendering",
-        "embedding",
-        "stdout",
-        "stderr",
-        "exit_code",
-        "statuses",
-        "fuel_used",
-        "observations",
-    }
-)
-
-_STD_B64_RE: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z0-9+/]*={0,2}\Z")
-_URLSAFE_B64_RE: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z0-9_-]*={0,2}\Z")
-
-
-def from_call_tool_result(
-    result: mcp_types.CallToolResult | Mapping[str, Any],
-    *,
-    at: Path | str,
-    budgets: WireBudgets = DEFAULT_BUDGETS,
-    answer: type[Outcome] | None = None,
-) -> Outcome:
-    """Read an MCP ``tools/call`` reply back into a typed :class:`~vfs.results.Outcome`.
-
-    Accepts either a decoded ``mcp_types.CallToolResult`` or a raw JSON mapping
-    (preserving unknown future content block types under ``vfs.blocks``). Never
-    mutates *result* or any nested container, opens no storage, and fetches no
-    URI.
-
-    Native VFS replies (carrying ``ops`` and ``errors`` beside a boolean
-    ``success`` or a VFS data key in ``structuredContent``) reconstruct the
-    exact :class:`~vfs.results.Outcome` subclass, reconcile ``isError``
-    fail-closed, bound legacy embedded ``row["data"]`` before decoding, and
-    reattach ``ImageContent``/``AudioContent`` bytes strictly by ``_meta``
-    (tracking original wire row positions across quarantines). Foreign MCP
-    replies become indexed ``Rows[EntryRow]`` under *at* (``at/0``, ``at/1``,
-    …) on ``isError=False``, or ``Run(exit_code=1, stderr=...)`` with zero
-    minted fatal error kinds on ``isError=True``.
-    """
-    if not isinstance(result, (mcp_types.CallToolResult, Mapping)):
-        msg = f"result must be a CallToolResult or Mapping, not {type(result).__name__}"
-        raise TypeError(msg)
-    if not isinstance(at, str):
-        msg = f"at must be a Path or str, not {type(at).__name__}"
-        raise TypeError(msg)
-    base = Path(at)
-    if not isinstance(budgets, WireBudgets):
-        msg = f"budgets must be a WireBudgets, not {type(budgets).__name__}"
-        raise TypeError(msg)
-    if answer is not None and not (isinstance(answer, type) and issubclass(answer, Outcome)):
-        msg = f"answer must be an Outcome subclass or None, not {answer!r}"
-        raise TypeError(msg)
-
-    is_error, structured, blocks, envelope_warnings = _unpack_wire_reply(result)
-    if _is_native_payload(structured):
-        assert isinstance(structured, Mapping)
-        return _from_native_reply(
-            structured,
-            blocks,
-            is_error=is_error,
-            budgets=budgets,
-            answer=answer,
-            envelope_warnings=envelope_warnings,
-        )
-    return _from_foreign_reply(
-        structured,
-        blocks,
-        base=base,
-        is_error=is_error,
-        budgets=budgets,
-        envelope_warnings=envelope_warnings,
-    )
-
-
-def _unpack_wire_reply(
-    result: mcp_types.CallToolResult | Mapping[str, Any],
-) -> tuple[bool, Any, list[Any], list[ResultError]]:
+def _unpack_wire_reply(result: mcp_types.CallToolResult | Mapping[str, Any]) -> _UnpackedReply:
     warnings: list[ResultError] = []
     if isinstance(result, mcp_types.CallToolResult):
         is_error = bool(result.is_error)
@@ -1291,7 +1396,7 @@ def _unpack_wire_reply(
                 severity=Severity.warning,
             )
         )
-    return is_error, structured, blocks, warnings
+    return _UnpackedReply(is_error, structured, blocks, warnings)
 
 
 def _is_native_payload(structured: Any) -> bool:
@@ -1364,28 +1469,48 @@ def _decode_strict_base64(
     alphabet: Literal["standard", "standard_or_urlsafe"] = "standard",
     max_raw_bytes: int | None = None,
     subject: str = "media",
-) -> tuple[bytes | None, str | None, bool]:
+) -> _DecodedBase64:
     """Decode strict padded RFC 4648 base64 with canonical padding bits and optional raw byte ceiling.
 
-    Returns ``(decoded, error_detail, exceeded_budget)``. When ``max_raw_bytes`` is set,
-    an O(1) encoded-length guard runs before regex or allocation.
+    When ``max_raw_bytes`` is set, an O(1) encoded-length guard runs before regex or allocation.
     """
     if max_raw_bytes is not None and len(encoded) > _max_b64_len(max_raw_bytes):
-        return None, f"encoded {subject} exceeds {max_raw_bytes}-byte limit", True
+        return _DecodedBase64(None, f"encoded {subject} exceeds {max_raw_bytes}-byte limit", True)
     parsed = _strict_b64_raw_len(encoded, alphabet=alphabet)
     if parsed is None:
-        return None, f"invalid {subject} base64 encoding", False
+        return _DecodedBase64(None, f"invalid {subject} base64 encoding", False)
     raw_len, is_url = parsed
     if raw_len == 0:
-        return b"", None, False
+        return _DecodedBase64(b"", None, False)
     if max_raw_bytes is not None and raw_len > max_raw_bytes:
-        return None, f"decoded {subject} ({raw_len} bytes) exceeds {max_raw_bytes}-byte limit", True
+        return _DecodedBase64(None, f"decoded {subject} ({raw_len} bytes) exceeds {max_raw_bytes}-byte limit", True)
     pad = 2 if encoded.endswith("==") else 1 if encoded.endswith("=") else 0
     normalized = encoded.replace("-", "+").replace("_", "/") if is_url else encoded
     decoded = base64.b64decode(normalized.encode("ascii"), validate=True)
     if pad and base64.b64encode(decoded[-(3 - pad) :]).decode("ascii") != normalized[-4:]:
-        return None, "non-canonical base64 padding bits", False
-    return decoded, None, False
+        return _DecodedBase64(None, "non-canonical base64 padding bits", False)
+    return _DecodedBase64(decoded, None, False)
+
+
+def _decode_budgeted_media(
+    b64_data: str,
+    *,
+    b_idx: int,
+    budgets: WireBudgets,
+    media_count: int,
+    media_raw_bytes: int,
+) -> _DecodedMedia:
+    """Decode one inline media or blob payload under first-fit media budgets, shared by native and foreign replies."""
+    if not budgets.media_enabled or media_count >= budgets.media_blocks:
+        return _DecodedMedia(None, _truncated_warning(f"block {b_idx}: media block budget exceeded"), True)
+    remaining = min(budgets.media_block_bytes, budgets.media_bytes - media_raw_bytes)
+    decoded = _decode_strict_base64(b64_data, max_raw_bytes=remaining)
+    if decoded.data is None:
+        assert decoded.error is not None
+        if decoded.exceeded_budget:
+            return _DecodedMedia(None, _truncated_warning(f"block {b_idx}: {decoded.error}"), True)
+        return _DecodedMedia(None, _block_warning(b_idx, decoded.error), False)
+    return _DecodedMedia(decoded.data, None, False)
 
 
 def _normalize_block(block: Any) -> dict[str, Any] | None:
@@ -1414,6 +1539,19 @@ def _block_warning(block_idx: int, reason: str) -> ResultError:
     )
 
 
+def _text_entry_row(path: Path, content: str, *, mime_type: str | None = "text/plain") -> EntryRow:
+    kwargs: dict[str, Any] = {
+        "path": path,
+        "kind": "file",
+        "content": content,
+        "source": "text",
+        "size_bytes": len(content.encode("utf-8")),
+    }
+    if mime_type is not None:
+        kwargs["mime_type"] = mime_type
+    return EntryRow(**kwargs)
+
+
 def _format_resource_link(block: Mapping[str, Any]) -> str:
     uri = _sanitize_inline(str(block["uri"]))
     parts = [f"link {uri}"]
@@ -1428,7 +1566,9 @@ def _format_resource_link(block: Mapping[str, Any]) -> str:
     return f"[{head} -- {name}]" if name else f"[{head}]"
 
 
-_E = TypeVar("_E", bound=EntryRow)
+# ---------------------------------------------------------------------------
+# Inverse decoding: native VFS replies
+# ---------------------------------------------------------------------------
 
 
 def _strip_legacy_data(
@@ -1466,9 +1606,8 @@ def _attach_legacy_data(
     *,
     label: str,
     budgets: WireBudgets,
-    media_enabled: bool,
     warnings: list[ResultError],
-) -> tuple[int, int, bool]:
+) -> _LegacyAttachResult:
     """Decode and attach stripped legacy ``data`` only for surviving items under ``budgets``."""
     media_count = 0
     media_raw_bytes = 0
@@ -1477,52 +1616,39 @@ def _attach_legacy_data(
         s_idx = wire_to_surviving.get(w_idx)
         if s_idx is None:
             continue
-        if not media_enabled or media_count >= budgets.media_blocks:
-            warnings.append(
-                classified(
-                    ErrorKind.truncated,
-                    detail=f"{label} {w_idx}: embedded bytes exceed media budget",
-                    severity=Severity.warning,
-                )
-            )
+        if not budgets.media_enabled or media_count >= budgets.media_blocks:
+            warnings.append(_truncated_warning(f"{label} {w_idx}: embedded bytes exceed media budget"))
             continue
         rem = min(budgets.media_block_bytes, budgets.media_bytes - media_raw_bytes)
         if isinstance(raw_val, str):
-            dec, err, over = _decode_strict_base64(
+            decoded = _decode_strict_base64(
                 raw_val, alphabet="standard_or_urlsafe", max_raw_bytes=rem, subject="row data"
             )
-            if dec is None:
+            if decoded.data is None:
                 warnings.append(
                     classified(
-                        ErrorKind.truncated if over else ErrorKind.internal,
-                        detail=f"{label} {w_idx}: {err}",
+                        ErrorKind.truncated if decoded.exceeded_budget else ErrorKind.internal,
+                        detail=f"{label} {w_idx}: {decoded.error}",
                         severity=Severity.warning,
                     )
                 )
                 continue
+            raw_bytes = decoded.data
         else:
             raw_len = raw_val.nbytes if isinstance(raw_val, memoryview) else len(raw_val)
             if raw_len > rem:
-                warnings.append(
-                    classified(
-                        ErrorKind.truncated,
-                        detail=f"{label} {w_idx}: embedded bytes exceed media budget",
-                        severity=Severity.warning,
-                    )
-                )
+                warnings.append(_truncated_warning(f"{label} {w_idx}: embedded bytes exceed media budget"))
                 continue
-            dec = raw_val if isinstance(raw_val, bytes) else bytes(raw_val)
+            raw_bytes = raw_val if isinstance(raw_val, bytes) else bytes(raw_val)
         item = surviving[s_idx]
-        surviving[s_idx] = item.model_copy(update={"data": dec, "populated": item.populated | {"data"}})
+        surviving[s_idx] = item.model_copy(update={"data": raw_bytes, "populated": item.populated | {"data"}})
         media_count += 1
-        media_raw_bytes += len(dec)
+        media_raw_bytes += len(raw_bytes)
         changed = True
-    return media_count, media_raw_bytes, changed
+    return _LegacyAttachResult(media_count, media_raw_bytes, changed)
 
 
-def _parse_media_meta(
-    blk: Mapping[str, Any], btype: str, b_idx: int
-) -> tuple[str, str, Path, int | None, int | None] | ResultError:
+def _parse_media_meta(blk: Mapping[str, Any], btype: str, b_idx: int) -> _ParsedMediaMeta | ResultError:
     b64_data = blk.get("data")
     mime = blk.get("mimeType")
     meta = blk.get("_meta")
@@ -1554,7 +1680,7 @@ def _parse_media_meta(
             return _block_warning(b_idx, f"invalid {_META_ROW!r}")
         target_wire_row = raw_row
 
-    return b64_data, block_base_mime, target_path, target_version, target_wire_row
+    return _ParsedMediaMeta(b64_data, block_base_mime, target_path, target_version, target_wire_row)
 
 
 def _resolve_native_media_target(
@@ -1563,18 +1689,16 @@ def _resolve_native_media_target(
     by_path: dict[str, list[int]] | None,
     *,
     b_idx: int,
-    target_path: Path,
-    target_version: int | None,
-    target_wire_row: int | None,
+    parsed: _ParsedMediaMeta,
 ) -> tuple[int | ResultError, dict[str, list[int]] | None]:
-    if target_wire_row is not None:
-        s_idx = wire_to_surviving.get(target_wire_row)
+    if parsed.wire_row is not None:
+        s_idx = wire_to_surviving.get(parsed.wire_row)
         if s_idx is None:
-            return _block_warning(b_idx, f"row index {target_wire_row} missing or quarantined"), by_path
+            return _block_warning(b_idx, f"row index {parsed.wire_row} missing or quarantined"), by_path
         cand = surviving_rows[s_idx]
-        if cand.path != target_path:
+        if cand.path != parsed.path:
             return _block_warning(b_idx, "path in _meta disagrees with row"), by_path
-        if target_version is not None and ("version" not in cand.populated or cand.version != target_version):
+        if parsed.version is not None and ("version" not in cand.populated or cand.version != parsed.version):
             return _block_warning(b_idx, "version in _meta disagrees with row"), by_path
         return s_idx, by_path
 
@@ -1582,18 +1706,36 @@ def _resolve_native_media_target(
         by_path = {}
         for idx, row in enumerate(surviving_rows):
             by_path.setdefault(str(row.path), []).append(idx)
-    candidates = by_path.get(str(target_path), ())
+    candidates = by_path.get(str(parsed.path), ())
     matches = [
         idx
         for idx in candidates
-        if target_version is None
-        or ("version" in surviving_rows[idx].populated and surviving_rows[idx].version == target_version)
+        if parsed.version is None
+        or ("version" in surviving_rows[idx].populated and surviving_rows[idx].version == parsed.version)
     ]
     if not matches:
         return _block_warning(b_idx, "unmatched media attachment"), by_path
     if len(matches) > 1:
         return _block_warning(b_idx, f"ambiguous media attachment ({len(matches)} rows match)"), by_path
     return matches[0], by_path
+
+
+def _verify_existing_row_media(row_data: bytes, b64_data: str, b_idx: int) -> ResultError | None:
+    """Confirm an inline media block matches already-populated legacy bytes on the target row."""
+    if len(b64_data) != _max_b64_len(len(row_data)):
+        return _block_warning(b_idx, "media block disagrees with populated row data")
+    parsed_len = _strict_b64_raw_len(b64_data)
+    if parsed_len is None:
+        return _block_warning(b_idx, "invalid standard base64 encoding")
+    if parsed_len[0] != len(row_data):
+        return _block_warning(b_idx, "media block disagrees with populated row data")
+    decoded = _decode_strict_base64(b64_data, max_raw_bytes=len(row_data))
+    if decoded.data is None:
+        assert decoded.error is not None
+        return _block_warning(b_idx, decoded.error)
+    if decoded.data != row_data:
+        return _block_warning(b_idx, "media block bytes disagree with populated row data")
+    return None
 
 
 def _from_native_reply(
@@ -1605,12 +1747,19 @@ def _from_native_reply(
     answer: type[Outcome] | None,
     envelope_warnings: Sequence[ResultError],
 ) -> Outcome:
+    """Reconstruct a native VFS ``Outcome`` subclass from its ``structuredContent`` and ``_meta`` media blocks.
+
+    A native reply carries VFS envelope fields (``ops`` and ``errors`` beside a
+    boolean ``success`` or a VFS data key). This decoder reconciles ``isError``
+    fail-closed, bounds legacy embedded row bytes before decoding, reattaches
+    inline media strictly by ``_meta``, and records unknown block types under
+    ``vfs.blocks`` within ``budgets.payload_bytes``.
+    """
     cls = _select_native_class(structured, answer)
     payload = dict(structured)
     if is_error or payload.get("success") is False:
         payload["success"] = False
 
-    media_enabled = budgets.media_blocks > 0 and budgets.media_block_bytes > 0 and budgets.media_bytes > 0
     extra_warnings: list[ResultError] = list(envelope_warnings)
     accepts_entry_rows = issubclass(cls, Rows) and issubclass(cls._row_type(), EntryRow)
     is_graph_cls = issubclass(cls, Graph)
@@ -1632,26 +1781,26 @@ def _from_native_reply(
     nodes_changed = False
 
     if has_entry_rows and stripped_legacy:
-        media_count, media_raw_bytes, rows_changed = _attach_legacy_data(
+        legacy = _attach_legacy_data(
             surviving_rows,
             wire_to_surviving,
             stripped_legacy,
             label="row",
             budgets=budgets,
-            media_enabled=media_enabled,
             warnings=extra_warnings,
         )
+        media_count, media_raw_bytes, rows_changed = legacy
     elif isinstance(built, Graph) and stripped_legacy:
         surviving_nodes = list(built.nodes)
-        media_count, media_raw_bytes, nodes_changed = _attach_legacy_data(
+        legacy = _attach_legacy_data(
             surviving_nodes,
             wire_to_surviving,
             stripped_legacy,
             label="node",
             budgets=budgets,
-            media_enabled=media_enabled,
             warnings=extra_warnings,
         )
+        media_count, media_raw_bytes, nodes_changed = legacy
 
     attached_surviving: set[int] = set()
     by_path: dict[str, list[int]] | None = None
@@ -1678,21 +1827,13 @@ def _from_native_reply(
                 unknown_blocks[str(b_idx)] = blk
                 unknown_bytes_used += entry_cost
             else:
-                extra_warnings.append(
-                    classified(
-                        ErrorKind.truncated,
-                        detail=f"block {b_idx}: unknown block exceeds payload budget",
-                        severity=Severity.warning,
-                    )
-                )
+                extra_warnings.append(_truncated_warning(f"block {b_idx}: unknown block exceeds payload budget"))
             continue
 
         parsed = _parse_media_meta(blk, btype, b_idx)
         if isinstance(parsed, ResultError):
             extra_warnings.append(parsed)
             continue
-        b64_data, block_base_mime, target_path, target_version, target_wire_row = parsed
-
         if not has_entry_rows:
             extra_warnings.append(
                 _block_warning(b_idx, f"unmatched attachment: {type(built).__name__} holds no entry rows")
@@ -1700,71 +1841,47 @@ def _from_native_reply(
             continue
 
         resolved, by_path = _resolve_native_media_target(
-            surviving_rows,
-            wire_to_surviving,
-            by_path,
-            b_idx=b_idx,
-            target_path=target_path,
-            target_version=target_version,
-            target_wire_row=target_wire_row,
+            surviving_rows, wire_to_surviving, by_path, b_idx=b_idx, parsed=parsed
         )
         if isinstance(resolved, ResultError):
             extra_warnings.append(resolved)
             continue
         matched_idx = resolved
-
         if matched_idx in attached_surviving:
             extra_warnings.append(_block_warning(b_idx, "duplicate media attachment for row"))
             continue
 
         row = surviving_rows[matched_idx]
-        if "mime_type" in row.populated and row.mime_type is not None and _base_mime(row.mime_type) != block_base_mime:
+        if "mime_type" in row.populated and row.mime_type is not None and _base_mime(row.mime_type) != parsed.base_mime:
             extra_warnings.append(_block_warning(b_idx, "block mimeType disagrees with row mime_type"))
             continue
 
         if row.data is not None:
-            if len(b64_data) != _max_b64_len(len(row.data)):
-                extra_warnings.append(_block_warning(b_idx, "media block disagrees with populated row data"))
-                continue
-            parsed_len = _strict_b64_raw_len(b64_data)
-            if parsed_len is None:
-                extra_warnings.append(_block_warning(b_idx, "invalid standard base64 encoding"))
-                continue
-            if parsed_len[0] != len(row.data):
-                extra_warnings.append(_block_warning(b_idx, "media block disagrees with populated row data"))
-                continue
-            dec, err, _ = _decode_strict_base64(b64_data, max_raw_bytes=len(row.data))
-            if dec is None:
-                extra_warnings.append(_block_warning(b_idx, err or "invalid standard base64 encoding"))
-                continue
-            if dec != row.data:
-                extra_warnings.append(_block_warning(b_idx, "media block bytes disagree with populated row data"))
-                continue
-            attached_surviving.add(matched_idx)
-            continue
-
-        if not media_enabled or media_count >= budgets.media_blocks:
-            extra_warnings.append(
-                classified(
-                    ErrorKind.truncated, detail=f"block {b_idx}: media block budget exceeded", severity=Severity.warning
-                )
-            )
-            continue
-        rem_bytes = min(budgets.media_block_bytes, budgets.media_bytes - media_raw_bytes)
-        dec, err, over = _decode_strict_base64(b64_data, max_raw_bytes=rem_bytes)
-        if dec is None:
-            if over:
-                extra_warnings.append(
-                    classified(ErrorKind.truncated, detail=f"block {b_idx}: {err}", severity=Severity.warning)
-                )
+            mismatch = _verify_existing_row_media(row.data, parsed.b64_data, b_idx)
+            if mismatch is not None:
+                extra_warnings.append(mismatch)
             else:
-                extra_warnings.append(_block_warning(b_idx, err or "invalid standard base64 encoding"))
+                attached_surviving.add(matched_idx)
             continue
 
-        surviving_rows[matched_idx] = row.model_copy(update={"data": dec, "populated": row.populated | {"data"}})
+        decoded = _decode_budgeted_media(
+            parsed.b64_data,
+            b_idx=b_idx,
+            budgets=budgets,
+            media_count=media_count,
+            media_raw_bytes=media_raw_bytes,
+        )
+        if decoded.data is None:
+            assert decoded.warning is not None
+            extra_warnings.append(decoded.warning)
+            continue
+
+        surviving_rows[matched_idx] = row.model_copy(
+            update={"data": decoded.data, "populated": row.populated | {"data"}}
+        )
         attached_surviving.add(matched_idx)
         media_count += 1
-        media_raw_bytes += len(dec)
+        media_raw_bytes += len(decoded.data)
         rows_changed = True
 
     updates: dict[str, Any] = {}
@@ -1782,38 +1899,217 @@ def _from_native_reply(
     return built.model_copy(update=updates) if updates else built
 
 
-def _decode_foreign_media(
+# ---------------------------------------------------------------------------
+# Inverse decoding: foreign MCP replies
+# ---------------------------------------------------------------------------
+
+
+def _foreign_error_run(
+    blocks: Sequence[Any],
+    *,
+    warnings: list[ResultError],
+    extras: Mapping[str, Any],
+) -> Run:
+    """Project a foreign MCP reply carrying ``isError=True`` into ``Run(exit_code=1)`` without fatal error kinds."""
+    stderr_parts: list[str] = []
+    for b_idx, raw_block in enumerate(blocks):
+        blk = _normalize_block(raw_block)
+        if blk is None:
+            warnings.append(_block_warning(b_idx, "content block is not a mapping"))
+            continue
+        if blk.get("type") == "text":
+            txt = blk.get("text")
+            if isinstance(txt, str):
+                stderr_parts.append(txt)
+            else:
+                warnings.append(_block_warning(b_idx, "text block missing string text"))
+    return Run(ops=(), stdout="", stderr="\n".join(stderr_parts), exit_code=1, errors=warnings, **extras)
+
+
+def _foreign_structured_only_rows(
+    structured: Any,
+    *,
+    base: Path,
+    budgets: WireBudgets,
+    struct_bytes_used: int,
+    warnings: list[ResultError],
+    extras: Mapping[str, Any],
+) -> Rows[EntryRow]:
+    """Project a foreign reply carrying ``structuredContent`` with zero content blocks into a JSON row at ``base/0``."""
+    foreign_rows: list[EntryRow] = []
+    try:
+        row_path = base.joinpath("0")
+    except ValueError as exc:
+        warnings.append(_block_warning(0, f"synthetic path overflow: {exc}"))
+    else:
+        body = json.dumps(_json_safe(structured), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        row = _text_entry_row(row_path, body, mime_type="application/json")
+        cost = _compact_bytes(_model_to_dict(row.without_bytes()))
+        if struct_bytes_used + cost <= budgets.payload_bytes:
+            foreign_rows.append(row)
+        else:
+            warnings.append(
+                _truncated_warning("structuredContent text row exceeds payload budget", elided={"blocks": 1})
+            )
+    return Rows[EntryRow](ops=(), rows=tuple(foreign_rows), errors=warnings, **extras)
+
+
+def _foreign_media_row(
     b64_data: str,
+    row_path: Path,
+    mime: str | None,
     *,
     b_idx: int,
     budgets: WireBudgets,
-    media_enabled: bool,
     media_count: int,
     media_raw_bytes: int,
-) -> tuple[bytes | None, ResultError | None, bool]:
-    """Decode a foreign inline media/blob payload under first-fit media budgets.
+    link_entry: Any = None,
+) -> _ForeignBlockOutcome:
+    """Decode one foreign base64 media or resource-blob payload into a binary or metadata-only ``EntryRow``."""
+    decoded = _decode_budgeted_media(
+        b64_data,
+        b_idx=b_idx,
+        budgets=budgets,
+        media_count=media_count,
+        media_raw_bytes=media_raw_bytes,
+    )
+    if decoded.data is None:
+        assert decoded.warning is not None
+        if not decoded.exceeded_budget:
+            return _ForeignBlockOutcome(quarantine_warning=decoded.warning)
+        row = EntryRow(path=row_path, kind="file", source="bytes", mime_type=mime)
+        return _ForeignBlockOutcome(row=row, link_entry=link_entry, warning=decoded.warning)
+    row = EntryRow(
+        path=row_path,
+        kind="file",
+        data=decoded.data,
+        source="bytes",
+        mime_type=mime,
+        size_bytes=len(decoded.data),
+    )
+    return _ForeignBlockOutcome(row=row, link_entry=link_entry)
 
-    Returns ``(decoded_bytes, warning_or_none, keep_metadata_only)``.
-    """
-    if not media_enabled or media_count >= budgets.media_blocks:
-        return (
-            None,
-            classified(
-                ErrorKind.truncated, detail=f"block {b_idx}: media block budget exceeded", severity=Severity.warning
-            ),
-            True,
+
+def _decode_foreign_text_block(blk: Mapping[str, Any], row_path: Path, b_idx: int) -> _ForeignBlockOutcome:
+    txt = blk.get("text")
+    if not isinstance(txt, str):
+        return _ForeignBlockOutcome(quarantine_warning=_block_warning(b_idx, "text block missing string text"))
+    return _ForeignBlockOutcome(row=_text_entry_row(row_path, txt))
+
+
+def _decode_foreign_media_block(
+    blk: Mapping[str, Any],
+    row_path: Path,
+    b_idx: int,
+    *,
+    budgets: WireBudgets,
+    media_count: int,
+    media_raw_bytes: int,
+) -> _ForeignBlockOutcome:
+    b64_data = blk.get("data")
+    mime = blk.get("mimeType")
+    if not isinstance(b64_data, str) or not isinstance(mime, str) or not mime.strip():
+        return _ForeignBlockOutcome(
+            quarantine_warning=_block_warning(b_idx, "media block missing string data or mimeType")
         )
-    rem = min(budgets.media_block_bytes, budgets.media_bytes - media_raw_bytes)
-    dec, err, over = _decode_strict_base64(b64_data, max_raw_bytes=rem)
-    if dec is None:
-        if over:
-            return (
-                None,
-                classified(ErrorKind.truncated, detail=f"block {b_idx}: {err}", severity=Severity.warning),
-                True,
+    return _foreign_media_row(
+        b64_data,
+        row_path,
+        mime,
+        b_idx=b_idx,
+        budgets=budgets,
+        media_count=media_count,
+        media_raw_bytes=media_raw_bytes,
+    )
+
+
+def _decode_foreign_resource_block(
+    blk: Mapping[str, Any],
+    row_path: Path,
+    b_idx: int,
+    *,
+    budgets: WireBudgets,
+    media_count: int,
+    media_raw_bytes: int,
+) -> _ForeignBlockOutcome:
+    res = blk.get("resource")
+    if not isinstance(res, Mapping) or not isinstance(res.get("uri"), str) or not res["uri"].strip():
+        return _ForeignBlockOutcome(
+            quarantine_warning=_block_warning(b_idx, "embedded resource missing valid resource.uri")
+        )
+    has_text = "text" in res and res["text"] is not None
+    has_blob = "blob" in res and res["blob"] is not None
+    if has_text == has_blob:
+        return _ForeignBlockOutcome(
+            quarantine_warning=_block_warning(b_idx, "embedded resource must carry exactly one of text or blob")
+        )
+    mime = res.get("mimeType")
+    if mime is not None and (not isinstance(mime, str) or not mime.strip()):
+        return _ForeignBlockOutcome(quarantine_warning=_block_warning(b_idx, "embedded resource has invalid mimeType"))
+    link_entry: dict[str, Any] = {"uri": res["uri"]}
+    if mime is not None:
+        link_entry["mimeType"] = mime
+    if has_text:
+        if not isinstance(res["text"], str):
+            return _ForeignBlockOutcome(
+                quarantine_warning=_block_warning(b_idx, "embedded resource text is not a string")
             )
-        return None, _block_warning(b_idx, err or "invalid standard base64 encoding"), False
-    return dec, None, False
+        return _ForeignBlockOutcome(row=_text_entry_row(row_path, res["text"], mime_type=mime), link_entry=link_entry)
+    if not isinstance(res["blob"], str):
+        return _ForeignBlockOutcome(quarantine_warning=_block_warning(b_idx, "embedded resource blob is not a string"))
+    return _foreign_media_row(
+        res["blob"],
+        row_path,
+        mime,
+        b_idx=b_idx,
+        budgets=budgets,
+        media_count=media_count,
+        media_raw_bytes=media_raw_bytes,
+        link_entry=link_entry,
+    )
+
+
+def _decode_foreign_resource_link_block(blk: Mapping[str, Any], row_path: Path, b_idx: int) -> _ForeignBlockOutcome:
+    if not isinstance(blk.get("uri"), str) or not blk["uri"].strip() or not isinstance(blk.get("name"), str):
+        return _ForeignBlockOutcome(
+            quarantine_warning=_block_warning(b_idx, "resource_link missing string uri or name")
+        )
+    size = blk.get("size")
+    if size is not None and (type(size) is not int or size < 0):
+        return _ForeignBlockOutcome(
+            quarantine_warning=_block_warning(b_idx, "resource_link size must be a non-negative int")
+        )
+    return _ForeignBlockOutcome(row=_text_entry_row(row_path, _format_resource_link(blk)), link_entry=dict(blk))
+
+
+def _decode_foreign_unknown_block(blk: Mapping[str, Any], btype: str, row_path: Path) -> _ForeignBlockOutcome:
+    display = f"[unknown block {_sanitize_inline(btype)}]"
+    return _ForeignBlockOutcome(row=_text_entry_row(row_path, display), raw_entry=dict(blk))
+
+
+def _decode_foreign_block(
+    blk: Mapping[str, Any],
+    btype: str,
+    row_path: Path,
+    b_idx: int,
+    *,
+    budgets: WireBudgets,
+    media_count: int,
+    media_raw_bytes: int,
+) -> _ForeignBlockOutcome:
+    if btype == "text":
+        return _decode_foreign_text_block(blk, row_path, b_idx)
+    if btype in {"image", "audio"}:
+        return _decode_foreign_media_block(
+            blk, row_path, b_idx, budgets=budgets, media_count=media_count, media_raw_bytes=media_raw_bytes
+        )
+    if btype == "resource":
+        return _decode_foreign_resource_block(
+            blk, row_path, b_idx, budgets=budgets, media_count=media_count, media_raw_bytes=media_raw_bytes
+        )
+    if btype == "resource_link":
+        return _decode_foreign_resource_link_block(blk, row_path, b_idx)
+    return _decode_foreign_unknown_block(blk, btype, row_path)
 
 
 def _from_foreign_reply(
@@ -1825,6 +2121,14 @@ def _from_foreign_reply(
     budgets: WireBudgets,
     envelope_warnings: Sequence[ResultError],
 ) -> Outcome:
+    """Project a non-VFS (foreign) MCP ``tools/call`` reply into ``Rows[EntryRow]`` or ``Run``.
+
+    A foreign reply carries no VFS structured envelope. When ``isError`` is true,
+    it becomes ``Run(exit_code=1, stderr=...)`` with zero minted fatal error
+    kinds; otherwise each content block maps to a synthetic ``EntryRow`` under
+    *base* (``base/0``, ``base/1``, ...), storing resource links and unknown
+    blocks as open extras until ``budgets.payload_bytes`` is reached.
+    """
     warnings = list(envelope_warnings)
     extras: dict[str, Any] = {}
     struct_bytes_used = 0
@@ -1834,64 +2138,25 @@ def _from_foreign_reply(
             extras["structured"] = structured
             struct_bytes_used += s_cost
         else:
-            warnings.append(
-                classified(
-                    ErrorKind.truncated,
-                    detail="foreign structuredContent exceeds payload budget",
-                    severity=Severity.warning,
-                )
-            )
+            warnings.append(_truncated_warning("foreign structuredContent exceeds payload budget"))
 
     if is_error:
-        stderr_parts: list[str] = []
-        for b_idx, raw_block in enumerate(blocks):
-            blk = _normalize_block(raw_block)
-            if blk is None:
-                warnings.append(_block_warning(b_idx, "content block is not a mapping"))
-                continue
-            if blk.get("type") == "text":
-                txt = blk.get("text")
-                if isinstance(txt, str):
-                    stderr_parts.append(txt)
-                else:
-                    warnings.append(_block_warning(b_idx, "text block missing string text"))
-        return Run(ops=(), stdout="", stderr="\n".join(stderr_parts), exit_code=1, errors=warnings, **extras)
+        return _foreign_error_run(blocks, warnings=warnings, extras=extras)
+    if not blocks and structured is not None:
+        return _foreign_structured_only_rows(
+            structured,
+            base=base,
+            budgets=budgets,
+            struct_bytes_used=struct_bytes_used,
+            warnings=warnings,
+            extras=extras,
+        )
 
     foreign_rows: list[EntryRow] = []
-    if not blocks and structured is not None:
-        try:
-            row_path = base.joinpath("0")
-        except ValueError as exc:
-            warnings.append(_block_warning(0, f"synthetic path overflow: {exc}"))
-        else:
-            body = json.dumps(_json_safe(structured), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-            row = EntryRow(
-                path=row_path,
-                kind="file",
-                content=body,
-                source="text",
-                mime_type="application/json",
-                size_bytes=len(body.encode("utf-8")),
-            )
-            cost = _compact_bytes(_model_to_dict(row.without_bytes()))
-            if struct_bytes_used + cost <= budgets.payload_bytes:
-                foreign_rows.append(row)
-            else:
-                warnings.append(
-                    classified(
-                        ErrorKind.truncated,
-                        detail="structuredContent text row exceeds payload budget",
-                        severity=Severity.warning,
-                        data={_ELIDED: {"blocks": 1}},
-                    )
-                )
-        return Rows[EntryRow](ops=(), rows=tuple(foreign_rows), errors=warnings, **extras)
-
     links_extra: dict[str, Any] = {}
     vfs_blocks_extra: dict[str, Any] = {}
     media_count = 0
     media_raw_bytes = 0
-    media_enabled = budgets.media_blocks > 0 and budgets.media_block_bytes > 0 and budgets.media_bytes > 0
 
     for b_idx, raw_block in enumerate(blocks):
         blk = _normalize_block(raw_block)
@@ -1908,172 +2173,47 @@ def _from_foreign_reply(
             warnings.append(_block_warning(b_idx, f"synthetic path overflow: {exc}"))
             continue
 
-        row_cand: EntryRow | None = None
-        link_entry: Any = None
-        raw_entry: Any = None
-        block_warning: ResultError | None = None
+        decoded = _decode_foreign_block(
+            blk,
+            btype,
+            row_path,
+            b_idx,
+            budgets=budgets,
+            media_count=media_count,
+            media_raw_bytes=media_raw_bytes,
+        )
+        if decoded.quarantine_warning is not None:
+            warnings.append(decoded.quarantine_warning)
+            continue
+        assert decoded.row is not None
 
-        if btype == "text":
-            txt = blk.get("text")
-            if not isinstance(txt, str):
-                warnings.append(_block_warning(b_idx, "text block missing string text"))
-                continue
-            row_cand = EntryRow(
-                path=row_path,
-                kind="file",
-                content=txt,
-                source="text",
-                mime_type="text/plain",
-                size_bytes=len(txt.encode("utf-8")),
-            )
-        elif btype in {"image", "audio"}:
-            b64_data = blk.get("data")
-            mime = blk.get("mimeType")
-            if not isinstance(b64_data, str) or not isinstance(mime, str) or not mime.strip():
-                warnings.append(_block_warning(b_idx, "media block missing string data or mimeType"))
-                continue
-            dec, block_warning, keep_meta = _decode_foreign_media(
-                b64_data,
-                b_idx=b_idx,
-                budgets=budgets,
-                media_enabled=media_enabled,
-                media_count=media_count,
-                media_raw_bytes=media_raw_bytes,
-            )
-            if dec is None:
-                if not keep_meta:
-                    assert block_warning is not None
-                    warnings.append(block_warning)
-                    continue
-                row_cand = EntryRow(path=row_path, kind="file", source="bytes", mime_type=mime)
-            else:
-                row_cand = EntryRow(
-                    path=row_path,
-                    kind="file",
-                    data=dec,
-                    source="bytes",
-                    mime_type=mime,
-                    size_bytes=len(dec),
-                )
-        elif btype == "resource":
-            res = blk.get("resource")
-            if not isinstance(res, Mapping) or not isinstance(res.get("uri"), str) or not res["uri"].strip():
-                warnings.append(_block_warning(b_idx, "embedded resource missing valid resource.uri"))
-                continue
-            has_text = "text" in res and res["text"] is not None
-            has_blob = "blob" in res and res["blob"] is not None
-            if has_text == has_blob:
-                warnings.append(_block_warning(b_idx, "embedded resource must carry exactly one of text or blob"))
-                continue
-            mime = res.get("mimeType")
-            if mime is not None and (not isinstance(mime, str) or not mime.strip()):
-                warnings.append(_block_warning(b_idx, "embedded resource has invalid mimeType"))
-                continue
-            link_entry = {"uri": res["uri"]}
-            if mime is not None:
-                link_entry["mimeType"] = mime
-            if has_text:
-                if not isinstance(res["text"], str):
-                    warnings.append(_block_warning(b_idx, "embedded resource text is not a string"))
-                    continue
-                txt = res["text"]
-                kwargs: dict[str, Any] = {
-                    "path": row_path,
-                    "kind": "file",
-                    "content": txt,
-                    "source": "text",
-                    "size_bytes": len(txt.encode("utf-8")),
-                }
-                if mime is not None:
-                    kwargs["mime_type"] = mime
-                row_cand = EntryRow(**kwargs)
-            else:
-                if not isinstance(res["blob"], str):
-                    warnings.append(_block_warning(b_idx, "embedded resource blob is not a string"))
-                    continue
-                dec, block_warning, keep_meta = _decode_foreign_media(
-                    res["blob"],
-                    b_idx=b_idx,
-                    budgets=budgets,
-                    media_enabled=media_enabled,
-                    media_count=media_count,
-                    media_raw_bytes=media_raw_bytes,
-                )
-                if dec is None:
-                    if not keep_meta:
-                        assert block_warning is not None
-                        warnings.append(block_warning)
-                        continue
-                    row_cand = EntryRow(path=row_path, kind="file", source="bytes", mime_type=mime)
-                else:
-                    row_cand = EntryRow(
-                        path=row_path,
-                        kind="file",
-                        source="bytes",
-                        mime_type=mime,
-                        data=dec,
-                        size_bytes=len(dec),
-                    )
-        elif btype == "resource_link":
-            if not isinstance(blk.get("uri"), str) or not blk["uri"].strip() or not isinstance(blk.get("name"), str):
-                warnings.append(_block_warning(b_idx, "resource_link missing string uri or name"))
-                continue
-            size = blk.get("size")
-            if size is not None and (type(size) is not int or size < 0):
-                warnings.append(_block_warning(b_idx, "resource_link size must be a non-negative int"))
-                continue
-            display = _format_resource_link(blk)
-            row_cand = EntryRow(
-                path=row_path,
-                kind="file",
-                content=display,
-                source="text",
-                mime_type="text/plain",
-                size_bytes=len(display.encode("utf-8")),
-            )
-            link_entry = dict(blk)
-        else:
-            safe_type = _sanitize_inline(btype)
-            display = f"[unknown block {safe_type}]"
-            row_cand = EntryRow(
-                path=row_path,
-                kind="file",
-                content=display,
-                source="text",
-                mime_type="text/plain",
-                size_bytes=len(display.encode("utf-8")),
-            )
-            raw_entry = dict(blk)
-
-        row_cost = _compact_bytes(_model_to_dict(row_cand.without_bytes()))
+        row_cost = _compact_bytes(_model_to_dict(decoded.row.without_bytes()))
         extra_cost = 0
-        if link_entry is not None:
-            extra_cost += _compact_bytes({str(b_idx): _json_safe(link_entry)})
-        if raw_entry is not None:
-            extra_cost += _compact_bytes({str(b_idx): _json_safe(raw_entry)})
+        if decoded.link_entry is not None:
+            extra_cost += _compact_bytes({str(b_idx): _json_safe(decoded.link_entry)})
+        if decoded.raw_entry is not None:
+            extra_cost += _compact_bytes({str(b_idx): _json_safe(decoded.raw_entry)})
         if struct_bytes_used + row_cost + extra_cost > budgets.payload_bytes:
             omitted = len(blocks) - b_idx
             warnings.append(
-                classified(
-                    ErrorKind.truncated,
-                    detail=f"omitted {omitted} foreign block(s) at payload byte budget",
-                    severity=Severity.warning,
-                    data={_ELIDED: {"blocks": omitted}},
+                _truncated_warning(
+                    f"omitted {omitted} foreign block(s) at payload byte budget",
+                    elided={"blocks": omitted},
                 )
             )
             break
 
         struct_bytes_used += row_cost + extra_cost
-        foreign_rows.append(row_cand)
-        if block_warning is not None:
-            warnings.append(block_warning)
-        if row_cand.data is not None:
+        foreign_rows.append(decoded.row)
+        if decoded.warning is not None:
+            warnings.append(decoded.warning)
+        if decoded.row.data is not None:
             media_count += 1
-            media_raw_bytes += len(row_cand.data)
-        if link_entry is not None:
-            links_extra[str(b_idx)] = link_entry
-        if raw_entry is not None:
-            vfs_blocks_extra[str(b_idx)] = raw_entry
+            media_raw_bytes += len(decoded.row.data)
+        if decoded.link_entry is not None:
+            links_extra[str(b_idx)] = decoded.link_entry
+        if decoded.raw_entry is not None:
+            vfs_blocks_extra[str(b_idx)] = decoded.raw_entry
 
     if links_extra:
         extras["links"] = links_extra

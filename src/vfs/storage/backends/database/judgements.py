@@ -75,20 +75,6 @@ class Judged(Generic[P]):
     plan: P | None = None
 
 
-async def _with_gate(
-    session: AsyncSession,
-    gate_for: GateFor,
-    who: Authority,
-    needs: Needs,
-    body: Callable[[WriteGate], Awaitable[Judged[P]]],
-) -> Judged[P]:
-    """Resolve the caller's write gate at *needs* and run *body*, or return the gate's refusal."""
-    gate = await gate_for(session, who, needs)
-    if isinstance(gate, ResultError):
-        return Judged(None, (gate,))
-    return await body(gate)
-
-
 # ---------------------------------------------------------------------------
 # Preludes (pure checks run before opening a session)
 # ---------------------------------------------------------------------------
@@ -136,18 +122,6 @@ def destroy_prelude(*, path: Path) -> tuple[ResultError, ...]:
     if not is_trash_path(str(path)):
         return (classified(ErrorKind.invalid, path, detail=DESTROY_ADDRESS),)
     return ()
-
-
-def _judge_add_member(who: Authority, *, group: str, member: str) -> tuple[ResultError, ...]:
-    """Pure rights and id check for ``add_member``."""
-    refusal = membership_refusal("add_member", group, member, who)
-    return () if refusal is None else (refusal,)
-
-
-def _judge_remove_member(who: Authority, *, group: str, member: str) -> tuple[ResultError, ...]:
-    """Pure rights and id check for ``remove_member``."""
-    refusal = membership_refusal("remove_member", group, member, who)
-    return () if refusal is None else (refusal,)
 
 
 # ---------------------------------------------------------------------------
@@ -297,29 +271,6 @@ async def judge_delete(
         return Judged(gate, tuple(subtree))
 
     return await _with_gate(session, gate_for, who, VERB_RUNGS["delete"], check)
-
-
-async def _judge_transfer(
-    session: AsyncSession,
-    host: EngineHost,
-    gate_for: GateFor,
-    who: Authority,
-    op: Literal["move", "copy"],
-    operations: list[ResolvedPair],
-) -> Judged[None]:
-    """Judge ``move`` or ``copy`` sources, destinations, source subtrees, and destination postures."""
-    needs = VERB_RUNGS[op]
-    passing: Rung = needs.primary if op == "move" else needs.passing or needs.primary
-
-    async def check(gate: WriteGate) -> Judged[None]:
-        sources = [pair.src for pair in operations]
-        refusals = await gate.targets(session, sources, "modify" if op == "move" else "read")
-        refusals += await gate.targets(session, [pair.dest for pair in operations if pair.dest != pair.src], "create")
-        refusals = refusals or await gate.subtrees(session, sources, passing)
-        refusals = refusals or await admit_destinations(session, host, gate, op, operations)
-        return Judged(gate, tuple(refusals))
-
-    return await _with_gate(session, gate_for, who, needs, check)
 
 
 async def judge_move(
@@ -549,6 +500,60 @@ async def admit_op(
         return Outcome(ops=(call.op,), errors=list(judged.refusals))
 
     return await execute_read(call.op, run, Outcome)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+async def _with_gate(
+    session: AsyncSession,
+    gate_for: GateFor,
+    who: Authority,
+    needs: Needs,
+    body: Callable[[WriteGate], Awaitable[Judged[P]]],
+) -> Judged[P]:
+    """Resolve the caller's write gate at *needs* and run *body*, or return the gate's refusal."""
+    gate = await gate_for(session, who, needs)
+    if isinstance(gate, ResultError):
+        return Judged(None, (gate,))
+    return await body(gate)
+
+
+def _judge_add_member(who: Authority, *, group: str, member: str) -> tuple[ResultError, ...]:
+    """Pure rights and id check for ``add_member``."""
+    refusal = membership_refusal("add_member", group, member, who)
+    return () if refusal is None else (refusal,)
+
+
+def _judge_remove_member(who: Authority, *, group: str, member: str) -> tuple[ResultError, ...]:
+    """Pure rights and id check for ``remove_member``."""
+    refusal = membership_refusal("remove_member", group, member, who)
+    return () if refusal is None else (refusal,)
+
+
+async def _judge_transfer(
+    session: AsyncSession,
+    host: EngineHost,
+    gate_for: GateFor,
+    who: Authority,
+    op: Literal["move", "copy"],
+    operations: list[ResolvedPair],
+) -> Judged[None]:
+    """Judge ``move`` or ``copy`` sources, destinations, source subtrees, and destination postures."""
+    needs = VERB_RUNGS[op]
+    passing: Rung = needs.primary if op == "move" else needs.passing or needs.primary
+
+    async def check(gate: WriteGate) -> Judged[None]:
+        sources = [pair.src for pair in operations]
+        refusals = await gate.targets(session, sources, "modify" if op == "move" else "read")
+        refusals += await gate.targets(session, [pair.dest for pair in operations if pair.dest != pair.src], "create")
+        refusals = refusals or await gate.subtrees(session, sources, passing)
+        refusals = refusals or await admit_destinations(session, host, gate, op, operations)
+        return Judged(gate, tuple(refusals))
+
+    return await _with_gate(session, gate_for, who, needs, check)
 
 
 async def _judge_in_session(

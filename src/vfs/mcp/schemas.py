@@ -35,7 +35,7 @@ except ImportError as exc:
     msg = "vfs.mcp.schemas needs the 'mcp-types' package: install vfs-py[mcp]"
     raise ImportError(msg) from exc
 
-from vfs.mcp.adapter import STRUCTURED_REVISIONS, TEXT_ONLY_REVISIONS, _decode_strict_base64
+from vfs.mcp.adapter import KNOWN_REVISIONS, STRUCTURED_REVISIONS, _decode_strict_base64
 from vfs.models import Edge, Entry
 from vfs.ops import AGENT_OPS, DESTRUCTIVE_OPS, EXEC_OPS, READ_OPS, ByteRange, Op, TwoPathOperation
 from vfs.params import INT_CEILING, PARAMS, ParamKind, ParamSpec, _require_all_param_kinds
@@ -50,8 +50,6 @@ from vfs.vid import ABSENT, VID_LENGTH, is_vid
 
 ANNOTATED_REVISIONS: Final[frozenset[str]] = frozenset({"2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"})
 """MCP protocol revisions whose ``Tool`` definition carries ``annotations`` (``2024-11-05`` has none)."""
-
-_KNOWN_REVISIONS: Final[frozenset[str]] = STRUCTURED_REVISIONS | TEXT_ONLY_REVISIONS
 
 WITHHELD: Final[frozenset[str]] = frozenset({"authority", "provenance"})
 """Parameter names never exposed in ``inputSchema`` and always refused by :func:`call_args`."""
@@ -376,8 +374,8 @@ def _require_agent_op(op: str) -> None:
 
 
 def _require_known_revision(revision: str) -> None:
-    if revision not in _KNOWN_REVISIONS:
-        msg = f"unknown MCP protocol revision {revision!r}: expected one of {sorted(_KNOWN_REVISIONS)}"
+    if revision not in KNOWN_REVISIONS:
+        msg = f"unknown MCP protocol revision {revision!r}: expected one of {sorted(KNOWN_REVISIONS)}"
         raise ValueError(msg)
 
 
