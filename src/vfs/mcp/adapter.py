@@ -407,7 +407,10 @@ def _project_rows(
                 fallback_lines=_fallback,
             )
             kept_rows = [answer.rows[idx] for idx in fitted.kept_indices]
-            extra_blocks, _, _, _ = _build_media_and_links(kept_rows, structured=False, budgets=budgets)
+            forced = {pos for pos, idx in enumerate(fitted.kept_indices) if idx in suppressed}
+            extra_blocks, _, _, _ = _build_media_and_links(
+                kept_rows, structured=False, budgets=budgets, forced_suppressed=forced
+            )
         return _reply(fitted.text, None, failed=not answer.success, extra_blocks=extra_blocks)
 
     payload: dict[str, Any] = {"success": answer.success, "ops": list(answer.ops), "errors": [], "rows": []}
@@ -1101,6 +1104,7 @@ def _build_media_and_links(
     budgets: WireBudgets,
     include_row_pos: bool = True,
     allow_data_cleared_link: bool = False,
+    forced_suppressed: set[int] | None = None,
 ) -> tuple[list[mcp_types.ContentBlock], int, int, set[int]]:
     """Build first-fit media blocks and resource links for kept *rows* in ascending input order."""
     path_counts: dict[str, int] = {}
@@ -1133,7 +1137,8 @@ def _build_media_and_links(
             raw_len = len(row.data)
             admitted = False
             if (
-                media_enabled
+                (forced_suppressed is None or pos not in forced_suppressed)
+                and media_enabled
                 and media_count < budgets.media_blocks
                 and raw_len <= budgets.media_block_bytes
                 and media_raw_bytes + raw_len <= budgets.media_bytes

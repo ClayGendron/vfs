@@ -64,7 +64,7 @@ MEDIA_METADATA_COLUMNS: Final[frozenset[str]] = frozenset(
 
 _VID_PATTERN: Final[str] = rf"^(?:[0-9a-f]{{{VID_LENGTH}}}|{ABSENT})$"
 _REQUEST_KEY_PATTERN: Final[str] = r"^[!-~]+$"
-_STRICT_B64_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9+/=]+$")
+_STRICT_B64_RE: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z0-9+/=]+\Z")
 _MAX_DETAIL_CHARS: Final[int] = 256
 
 _ENTRY_WIRE_KEYS: Final[frozenset[str]] = frozenset({"path", "content", "data", "executable"})
@@ -88,10 +88,12 @@ TOOL_DESCRIPTIONS: Final[dict[Op, str]] = {
     "exec": "Execute a registered capability or executable at `path` with optional `arguments`, `stdin`, and `env`.",
     "glob": "List entries matching a glob `pattern` with optional `kind`, `limit`, `after` cursor, and `columns`.",
     "grant": "Grant a permission `level` to `principal` on `path`, optionally keyed with `request_key`.",
-    "grants": "List active permission grants under optional `path`.",
+    "grants": "List active permission grants at `path`.",
     "grep": "Search file contents matching `pattern` under optional `paths`, returning matched lines or counts.",
     "ls": "List direct children of `path` with optional `limit`, `after` cursor, and projected `columns`.",
-    "mkdir": "Create a directory at `path` (or a batch of `paths`), optionally keyed with `request_key`.",
+    "mkdir": (
+        "Create a directory at `path` (with optional `parents` and `exist_ok`), optionally keyed with `request_key`."
+    ),
     "mkedge": (
         "Create a typed graph edge (`source`, `target`, `edge_type`) or a batch of `edges`, optionally keyed with "
         "`request_key`."

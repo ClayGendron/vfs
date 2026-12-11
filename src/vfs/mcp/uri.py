@@ -34,7 +34,7 @@ VFS_URI_PREFIX: Final[str] = "vfs:///"
 _MAX_URI_LENGTH: Final[int] = len("vfs://") + 3 * MAX_PATH_LENGTH
 """Upper length guard admitting every valid 1,024-byte UTF-8 path even when fully percent-encoded."""
 
-_RAW_PATH_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9\-._~!$&'()*+,;=:@/%]+$")
+_RAW_PATH_RE: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z0-9\-._~!$&'()*+,;=:@/%]+\Z")
 _PERCENT_ESCAPE_RE: Final[re.Pattern[str]] = re.compile(r"%[0-9A-Fa-f]{2}")
 _ENCODED_SLASH_RE: Final[re.Pattern[str]] = re.compile(r"%2[Ff]")
 

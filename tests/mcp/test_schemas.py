@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path as FilePath
 from typing import Any
@@ -103,6 +104,9 @@ def test_descriptions_annotations_and_revision_gating_cover_all_revisions() -> N
     for op in sorted(AGENT_OPS):
         desc = tool_description(op)
         assert isinstance(desc, str) and len(desc.strip()) > 0
+        props = set(input_schema(op)["properties"])
+        cited = set(re.findall(r"`([a-z][a-z0-9_]*)`", desc))
+        assert cited <= props, (op, cited - props)
         assert tool_annotations(op, revision="2024-11-05") is None
         for rev in sorted(ANNOTATED_REVISIONS):
             ann = tool_annotations(op, revision=rev)

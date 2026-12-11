@@ -102,6 +102,8 @@ def test_vfs_uri_round_trips_canonical_and_special_paths() -> None:
         "vfs:///a b",
         "vfs:///é",
         "vfs:///a\nb",
+        "vfs:///a\n",
+        "vfs:///\n",
         "vfs:///a[b]",
         "vfs:///a<b>",
         'vfs:///a"b',

@@ -1369,6 +1369,37 @@ def test_legacy_revisions_downgrade_audio_and_links_with_fallback_placeholders()
     )
     assert len(run_leg.content) == 1 and render_placeholder(run_img[0]) not in _first_text(run_leg)
 
+    # 4. Unsorted rows on legacy 2-pass keep exact 1:1 agreement between inlined images and fallback placeholders.
+    unsorted_9 = [
+        _bin_row("/zzzzzzzzzzzzzzzzzzzzzz00.png", data=b"0", size_bytes=1, version=1),
+        *[
+            _bin_row(f"/mmmmmmmmmmmmmmmmmmmmmm{i:02d}.png", data=bytes([i]), size_bytes=1, version=1)
+            for i in range(1, 8)
+        ],
+        _bin_row("/aaaaaaaaaaaaaaaaaaaaaa08.png", data=b"8", size_bytes=1, version=1),
+    ]
+    u9_reply = to_call_tool_result(
+        Rows[EntryRow](ops=("ls",), rows=unsorted_9), revision="2024-11-05", budgets=WireBudgets(text=280)
+    )
+    u9_text = _first_text(u9_reply)
+    u9_inlined = {base64.b64decode(b.data) for b in u9_reply.content[1:] if isinstance(b, mcp_types.ImageContent)}
+    assert b"8" not in u9_inlined and render_placeholder(unsorted_9[8]) in u9_text
+
+    knapsack_3 = [
+        _bin_row("/zzzzzzzzzzzzzzzzzzzzzz0.png", data=b"0" * 100, size_bytes=100, version=1),
+        _bin_row("/a1.png", data=b"1" * 250, size_bytes=250, version=1),
+        _bin_row("/b2.png", data=b"2" * 200, size_bytes=200, version=1),
+    ]
+    k3_reply = to_call_tool_result(
+        Rows[EntryRow](ops=("ls",), rows=knapsack_3),
+        revision="2024-11-05",
+        budgets=WireBudgets(text=170, media_bytes=300),
+    )
+    k3_text = _first_text(k3_reply)
+    k3_inlined = {base64.b64decode(b.data) for b in k3_reply.content[1:] if isinstance(b, mcp_types.ImageContent)}
+    assert b"1" * 250 not in k3_inlined and render_placeholder(knapsack_3[1]) in k3_text
+    assert b"2" * 200 in k3_inlined and render_placeholder(knapsack_3[2]) not in k3_text
+
 
 def test_run_terminal_row_attaches_image_or_link_only_when_shown() -> None:
     png_row = _bin_row("/pixel.png", mime_type="image/png", data=b"\xfb\xff", size_bytes=2, version=5)
