@@ -361,9 +361,12 @@ def test_a_mount_cannot_mask_the_shell() -> None:
         mounts.validate_deny_ops(frozenset({"cli"}))  # ty: ignore[invalid-argument-type]
 
 
-def test_agent_ops_and_destructive_ops_partition_correctly() -> None:
+def test_agent_ops_excludes_developer_ops() -> None:
     assert ops.AGENT_OPS == ALL_OPS - DEVELOPER_OPS
     assert ops.AGENT_OPS.isdisjoint(DEVELOPER_OPS)
     assert "cli" not in ops.AGENT_OPS
+
+
+def test_destructive_ops_is_exact_subset_of_write_gated_ops() -> None:
     assert ops.DESTRUCTIVE_OPS <= ops.WRITE_GATED_OPS
     assert set(ops.DESTRUCTIVE_OPS) == {"delete", "destroy", "move", "write", "edit", "revoke", "rmedge"}

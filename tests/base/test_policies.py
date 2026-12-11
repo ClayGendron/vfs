@@ -42,6 +42,7 @@ from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path as FsPath
 
     from vfs.ops import Op
@@ -73,6 +74,69 @@ async def _seed_two_mounts() -> tuple[AsyncVirtualFileSystem, InMemoryStorage, I
     return fs, sa, sb
 
 
+async def _run_two_mount_parity(
+    fn: Callable[[AsyncVirtualFileSystem], Any],
+) -> tuple[Outcome, Outcome, list[Step], int]:
+    """Run *fn* on plain and policied two-mount routers and capture policy steps and /b dispatches."""
+    seen_steps: list[Step] = []
+
+    @policy
+    async def allow_and_record(step: Mutation) -> Decision:
+        seen_steps.append(step)
+        return Decision.allow()
+
+    fs_plain, _, _ = await _seed_two_mounts()
+    fs_guarded, _, sb = await _seed_two_mounts()
+    try:
+        fs_guarded.add_policy(allow_and_record)
+        b_dispatches = 0
+        real_call = fs_guarded._dispatch_entry
+        real_read = fs_guarded._dispatch_read
+
+        async def spy_entry(mount: Any, *args: Any, **kwargs: Any) -> Any:
+            nonlocal b_dispatches
+            if mount.storage is sb:
+                b_dispatches += 1
+            return await real_call(mount, *args, **kwargs)
+
+        async def spy_read(mount: Any, *args: Any, **kwargs: Any) -> Any:
+            nonlocal b_dispatches
+            if mount.storage is sb:
+                b_dispatches += 1
+            return await real_read(mount, *args, **kwargs)
+
+        fs_any: Any = fs_guarded
+        fs_any._dispatch_entry = spy_entry
+        fs_any._dispatch_read = spy_read
+        r_plain = await fn(fs_plain)
+        r_guarded = await fn(fs_guarded)
+        return r_plain, r_guarded, list(seen_steps), b_dispatches
+    finally:
+        await fs_plain.close()
+        await fs_guarded.close()
+
+
+async def _seed_partial_two_mount_commit(
+    tmp_path: FsPath,
+) -> tuple[AsyncVirtualFileSystem, DatabaseStorage, DatabaseStorage, list[Entry]]:
+    """Create a two-mount DB router where /a commits and /b refuses on key ``k-partial``."""
+    dir_a, dir_b = tmp_path / "mount_a", tmp_path / "mount_b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    sa = DatabaseStorage(url=_url(dir_a))
+    sb = DatabaseStorage(url=_url(dir_b))
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    await fs.add_mount(sa, "/a", authority=SYSTEM)
+    await fs.add_mount(sb, "/b", authority=SYSTEM)
+    assert (await fs.set_posture("/b", "read", authority=SYSTEM)).success
+    entries = [Entry(path=Path("/a/1.txt"), content="one"), Entry(path=Path("/b/1.txt"), content="two")]
+    partial = await fs.write(entries=entries, request_key="k-partial", authority=ALICE)
+    assert partial.success is False
+    assert [r.path for r in partial.rows] == [Path("/a/1.txt")]
+    assert [e.kind for e in partial.errors] == [ErrorKind.permission_denied]
+    return fs, sa, sb, entries
+
+
 def _shape(outcome: Outcome) -> tuple[bool, list[tuple[Any, ...]], list[tuple[Any, Any, Any]]]:
     rows = [
         (
@@ -92,7 +156,7 @@ def _shape(outcome: Outcome) -> tuple[bool, list[tuple[Any, ...]], list[tuple[An
     return (outcome.success, rows, errs)
 
 
-async def test_a_read_adds_nothing_under_mutation_policies(tmp_path: FsPath, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_reads_skip_step_build_under_mutation_policies(monkeypatch: pytest.MonkeyPatch) -> None:
     policy_calls = 0
 
     @policy
@@ -132,26 +196,33 @@ async def test_a_read_adds_nothing_under_mutation_policies(tmp_path: FsPath, mon
     assert build_calls == 0
     assert all(op != "admits" for op, _ in storage.calls)
 
-    # SQLite read and ls statement counts match with and without a Mutation policy.
+
+async def test_sqlite_read_statement_count_matches_under_mutation_policies(tmp_path: FsPath) -> None:
+    @policy
+    async def mut_only(step: Mutation) -> Decision:
+        return Decision.allow()
+
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
     sql_a = DatabaseStorage(url=_url(tmp_path / "a"))
     sql_b = DatabaseStorage(url=_url(tmp_path / "b"))
     fs_plain = AsyncVirtualFileSystem(storage=sql_a)
     fs_guarded = AsyncVirtualFileSystem(storage=sql_b, policies=[mut_only])
-    assert (await fs_plain.write(path="/f.txt", content="hi", authority=SYSTEM)).success
-    assert (await fs_guarded.write(path="/f.txt", content="hi", authority=SYSTEM)).success
-    await fs_plain.read("/f.txt", authority=ALICE)
-    await fs_guarded.read("/f.txt", authority=ALICE)
-    log_plain = recorded(sql_a)
-    await fs_plain.read("/f.txt", authority=ALICE)
-    await fs_plain.ls("/", authority=ALICE)
-    log_guarded = recorded(sql_b)
-    await fs_guarded.read("/f.txt", authority=ALICE)
-    await fs_guarded.ls("/", authority=ALICE)
-    assert len(log_plain.verbs()) == len(log_guarded.verbs())
-    await fs_plain.close()
-    await fs_guarded.close()
+    try:
+        assert (await fs_plain.write(path="/f.txt", content="hi", authority=SYSTEM)).success
+        assert (await fs_guarded.write(path="/f.txt", content="hi", authority=SYSTEM)).success
+        await fs_plain.read("/f.txt", authority=ALICE)
+        await fs_guarded.read("/f.txt", authority=ALICE)
+        log_plain = recorded(sql_a)
+        await fs_plain.read("/f.txt", authority=ALICE)
+        await fs_plain.ls("/", authority=ALICE)
+        log_guarded = recorded(sql_b)
+        await fs_guarded.read("/f.txt", authority=ALICE)
+        await fs_guarded.ls("/", authority=ALICE)
+        assert len(log_plain.verbs()) == len(log_guarded.verbs())
+    finally:
+        await fs_plain.close()
+        await fs_guarded.close()
 
 
 async def test_a_policy_that_is_not_typed_for_the_step_is_not_called() -> None:
@@ -266,26 +337,9 @@ async def test_a_change_the_caller_may_not_make_reaches_no_policy() -> None:
     assert policy_calls == 0
 
 
-async def test_a_call_answers_alike_with_and_without_an_allowing_policy() -> None:
-    @policy
-    async def allow_all(step: Mutation) -> Decision:
-        return Decision.allow()
-
-    async def build_pair() -> tuple[AsyncVirtualFileSystem, AsyncVirtualFileSystem]:
-        fs_plain = AsyncVirtualFileSystem(storage=InMemoryStorage())
-        fs_guarded = AsyncVirtualFileSystem(storage=InMemoryStorage(), policies=[allow_all])
-        for fs in (fs_plain, fs_guarded):
-            assert (await fs.write(path="/work/a.md", content="alpha", parents=True, authority=SYSTEM)).success
-            assert (await fs.write(path="/work/b.md", content="beta", authority=SYSTEM)).success
-            assert (await fs.write(path="/closed/c.md", content="gamma", parents=True, authority=SYSTEM)).success
-            assert (await fs.write(path="/work/t1.md", content="t1", authority=SYSTEM)).success
-            assert (await fs.write(path="/closed/t2.md", content="t2", authority=SYSTEM)).success
-            assert (await fs.delete(path="/work/t1.md", authority=SYSTEM)).success
-            assert (await fs.delete(path="/closed/t2.md", authority=SYSTEM)).success
-            assert (await fs.set_posture("/closed", "none", authority=SYSTEM)).success
-        return fs_plain, fs_guarded
-
-    scenarios = [
+@pytest.mark.parametrize(
+    "scenario",
+    [
         lambda fs: fs.chmod(path="/work/a.md", executable=True, authority=ALICE),
         lambda fs: fs.chmod(path="/closed/c.md", executable=True, authority=ALICE),
         lambda fs: fs.restore(paths=["/work/t1.md", "/closed/t2.md"], authority=ALICE),
@@ -300,57 +354,45 @@ async def test_a_call_answers_alike_with_and_without_an_allowing_policy() -> Non
             copies=[("/work/a.md", "/work/mid.md"), ("/work/mid.md", "/closed/final.md")],
             authority=ALICE,
         ),
-    ]
-    for scenario in scenarios:
-        fs_plain, fs_guarded = await build_pair()
-        r_plain = await scenario(fs_plain)
-        r_guarded = await scenario(fs_guarded)
-        assert _shape(r_plain) == _shape(r_guarded)
-
-
-async def test_a_change_over_two_mounts_refused_on_one_answers_as_without_a_policy() -> None:
-    seen_steps: list[Step] = []
-
+    ],
+    ids=[
+        "chmod_allowed",
+        "chmod_closed",
+        "restore_work_then_closed",
+        "restore_closed_then_work",
+        "destroy_live",
+        "write_bodiless_entry",
+        "chained_move_into_closed",
+        "chained_copy_into_closed",
+    ],
+)
+async def test_allowing_policy_preserves_unpolicied_outcome(
+    scenario: Callable[[AsyncVirtualFileSystem], Any],
+) -> None:
     @policy
-    async def allow_and_record(step: Mutation) -> Decision:
-        seen_steps.append(step)
+    async def allow_all(step: Mutation) -> Decision:
         return Decision.allow()
 
-    @policy(name="deny_mut")
-    async def deny_mut(step: Mutation) -> Decision:
-        seen_steps.append(step)
-        return Decision.deny("stopped")
+    fs_plain = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs_guarded = AsyncVirtualFileSystem(storage=InMemoryStorage(), policies=[allow_all])
+    try:
+        for fs in (fs_plain, fs_guarded):
+            assert (await fs.write(path="/work/a.md", content="alpha", parents=True, authority=SYSTEM)).success
+            assert (await fs.write(path="/work/b.md", content="beta", authority=SYSTEM)).success
+            assert (await fs.write(path="/closed/c.md", content="gamma", parents=True, authority=SYSTEM)).success
+            assert (await fs.write(path="/work/t1.md", content="t1", authority=SYSTEM)).success
+            assert (await fs.write(path="/closed/t2.md", content="t2", authority=SYSTEM)).success
+            assert (await fs.delete(path="/work/t1.md", authority=SYSTEM)).success
+            assert (await fs.delete(path="/closed/t2.md", authority=SYSTEM)).success
+            assert (await fs.set_posture("/closed", "none", authority=SYSTEM)).success
+        assert _shape(await scenario(fs_plain)) == _shape(await scenario(fs_guarded))
+    finally:
+        await fs_plain.close()
+        await fs_guarded.close()
 
-    # Interleaved/reverse write, edit+if_vids, chmod, delete, restore, move, copy, mkedge, rmedge.
-    async def run_both(fn: Any) -> tuple[Outcome, Outcome, list[Step], int]:
-        fs_plain, _, _ = await _seed_two_mounts()
-        fs_guarded, _, sb = await _seed_two_mounts()
-        fs_guarded.add_policy(allow_and_record)
-        seen_steps.clear()
-        b_dispatches = 0
-        real_call = fs_guarded._dispatch_entry
-        real_read = fs_guarded._dispatch_read
 
-        async def spy_entry(mount: Any, *args: Any, **kwargs: Any) -> Any:
-            nonlocal b_dispatches
-            if mount.storage is sb:
-                b_dispatches += 1
-            return await real_call(mount, *args, **kwargs)
-
-        async def spy_read(mount: Any, *args: Any, **kwargs: Any) -> Any:
-            nonlocal b_dispatches
-            if mount.storage is sb:
-                b_dispatches += 1
-            return await real_read(mount, *args, **kwargs)
-
-        fs_any: Any = fs_guarded
-        fs_any._dispatch_entry = spy_entry
-        fs_any._dispatch_read = spy_read
-        r_plain = await fn(fs_plain)
-        r_guarded = await fn(fs_guarded)
-        return r_plain, r_guarded, list(seen_steps), b_dispatches
-
-    r_p, r_g, steps_seen, b_calls = await run_both(
+async def test_two_mount_interleaved_write_narrows_step_to_admitted_mount() -> None:
+    r_p, r_g, steps_seen, b_calls = await _run_two_mount_parity(
         lambda fs: fs.write(
             entries=[
                 Entry(path=Path("/a/n1.txt"), content="1"),
@@ -364,7 +406,9 @@ async def test_a_change_over_two_mounts_refused_on_one_answers_as_without_a_poli
     assert b_calls == 0
     assert len(steps_seen) == 1 and steps_seen[0].paths == (Path("/a/n1.txt"), Path("/a/n2.txt"))
 
-    r_p, r_g, steps_seen, b_calls = await run_both(
+
+async def test_two_mount_reverse_write_narrows_step_to_admitted_mount() -> None:
+    r_p, r_g, steps_seen, b_calls = await _run_two_mount_parity(
         lambda fs: fs.write(
             entries=[Entry(path=Path("/b/rev.txt"), content="1"), Entry(path=Path("/a/rev.txt"), content="2")],
             authority=ALICE,
@@ -373,6 +417,8 @@ async def test_a_change_over_two_mounts_refused_on_one_answers_as_without_a_poli
     assert _shape(r_p) == _shape(r_g) and b_calls == 0
     assert steps_seen[0].paths == (Path("/a/rev.txt"),)
 
+
+async def test_two_mount_edit_narrows_paths_with_if_vids() -> None:
     async def edit_with_vids(fs: AsyncVirtualFileSystem) -> Outcome:
         va = (await fs.stat("/a/f1.txt", authority=ALICE)).rows[0].vid
         vb = (await fs.stat("/b/f1.txt", authority=ALICE)).rows[0].vid
@@ -385,13 +431,16 @@ async def test_a_change_over_two_mounts_refused_on_one_answers_as_without_a_poli
             authority=ALICE,
         )
 
-    r_p, r_g, steps_seen, b_calls = await run_both(edit_with_vids)
+    r_p, r_g, steps_seen, _ = await _run_two_mount_parity(edit_with_vids)
     assert _shape(r_p) == _shape(r_g)
     assert isinstance(steps_seen[0], EditStep)
     assert steps_seen[0].paths == (Path("/a/f1.txt"),)
     assert steps_seen[0].if_vids is not None and set(steps_seen[0].if_vids) == {"/a/f1.txt"}
 
-    for scenario in (
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
         lambda fs: fs.chmod(paths=["/b/f1.txt", "/a/f1.txt"], executable=True, authority=ALICE),
         lambda fs: fs.delete(paths=["/b/f2.txt", "/a/f2.txt"], authority=ALICE),
         lambda fs: fs.restore(paths=["/b/del.txt", "/a/del.txt"], authority=ALICE),
@@ -411,44 +460,68 @@ async def test_a_change_over_two_mounts_refused_on_one_answers_as_without_a_poli
             ],
             authority=ALICE,
         ),
-    ):
-        r_p, r_g, steps_seen, b_calls = await run_both(scenario)
-        assert _shape(r_p) == _shape(r_g)
-        assert b_calls == 0
-        assert all(str(p).startswith("/a/") for p in steps_seen[0].paths)
+    ],
+    ids=["chmod", "delete", "restore", "move", "copy", "mkedge", "rmedge"],
+)
+async def test_two_mount_batch_mutation_narrows_step_to_admitted_mount(
+    scenario: Callable[[AsyncVirtualFileSystem], Any],
+) -> None:
+    r_p, r_g, steps_seen, b_calls = await _run_two_mount_parity(scenario)
+    assert _shape(r_p) == _shape(r_g)
+    assert b_calls == 0
+    assert all(str(p).startswith("/a/") for p in steps_seen[0].paths)
+
+
+async def test_two_mount_policy_denial_preserves_other_mount_permission_refusal() -> None:
+    @policy(name="deny_mut")
+    async def deny_mut(step: Mutation) -> Decision:
+        return Decision.deny("stopped")
 
     fs_deny, _, _ = await _seed_two_mounts()
-    fs_deny.add_policy(deny_mut)
-    seen_steps.clear()
-    denied = await fs_deny.write(
-        entries=[Entry(path=Path("/a/x.txt"), content="1"), Entry(path=Path("/b/x.txt"), content="2")],
-        authority=ALICE,
-    )
-    assert denied.success is False
-    assert [e.kind for e in denied.errors] == [ErrorKind.policy_denied, ErrorKind.permission_denied]
-    assert denied.errors[0].path == Path("/a/x.txt")
-    assert (await fs_deny.stat("/a/x.txt", authority=SYSTEM)).success is False
-
-    fs3 = AsyncVirtualFileSystem(storage=InMemoryStorage(), policies=[allow_and_record])
-    await fs3.add_mount(InMemoryStorage(), "/a", authority=SYSTEM)
-    await fs3.add_mount(InMemoryStorage(), "/b", authority=SYSTEM)
-    await fs3.add_mount(InMemoryStorage(), "/c", authority=SYSTEM)
-    await fs3.set_posture("/b", "read", authority=SYSTEM)
-    seen_steps.clear()
-    await fs3.write(
-        entries=[
-            Entry(path=Path("/a/1"), content="x"),
-            Entry(path=Path("/c/1"), content="x"),
-            Entry(path=Path("/a/2"), content="x"),
-            Entry(path=Path("/b/1"), content="x"),
-            Entry(path=Path("/c/2"), content="x"),
-        ],
-        authority=ALICE,
-    )
-    assert seen_steps[0].paths == (Path("/a/1"), Path("/c/1"), Path("/a/2"), Path("/c/2"))
+    try:
+        fs_deny.add_policy(deny_mut)
+        denied = await fs_deny.write(
+            entries=[Entry(path=Path("/a/x.txt"), content="1"), Entry(path=Path("/b/x.txt"), content="2")],
+            authority=ALICE,
+        )
+        assert denied.success is False
+        assert [e.kind for e in denied.errors] == [ErrorKind.policy_denied, ErrorKind.permission_denied]
+        assert denied.errors[0].path == Path("/a/x.txt")
+        assert (await fs_deny.stat("/a/x.txt", authority=SYSTEM)).success is False
+    finally:
+        await fs_deny.close()
 
 
-async def test_a_stale_proof_never_lands_a_change_unasked() -> None:
+async def test_three_mount_narrowing_preserves_admitted_path_order() -> None:
+    seen_steps: list[Step] = []
+
+    @policy
+    async def record_allow(step: Mutation) -> Decision:
+        seen_steps.append(step)
+        return Decision.allow()
+
+    fs3 = AsyncVirtualFileSystem(storage=InMemoryStorage(), policies=[record_allow])
+    try:
+        await fs3.add_mount(InMemoryStorage(), "/a", authority=SYSTEM)
+        await fs3.add_mount(InMemoryStorage(), "/b", authority=SYSTEM)
+        await fs3.add_mount(InMemoryStorage(), "/c", authority=SYSTEM)
+        await fs3.set_posture("/b", "read", authority=SYSTEM)
+        await fs3.write(
+            entries=[
+                Entry(path=Path("/a/1"), content="x"),
+                Entry(path=Path("/c/1"), content="x"),
+                Entry(path=Path("/a/2"), content="x"),
+                Entry(path=Path("/b/1"), content="x"),
+                Entry(path=Path("/c/2"), content="x"),
+            ],
+            authority=ALICE,
+        )
+        assert seen_steps[0].paths == (Path("/a/1"), Path("/c/1"), Path("/a/2"), Path("/c/2"))
+    finally:
+        await fs3.close()
+
+
+async def test_revocation_after_proof_refuses_change() -> None:
     policy_calls = 0
 
     @policy
@@ -462,24 +535,32 @@ async def test_a_stale_proof_never_lands_a_change_unasked() -> None:
             self.calls.append(("edit", kwargs))
             return refused("edit", classified(ErrorKind.permission_denied, Path("/a.txt")))
 
+    fs = AsyncVirtualFileSystem(storage=RevokedAfterProof(), policies=[allow])
+    res = await fs.edit(path="/a.txt", old="a", new="b", authority=ALICE)
+    assert policy_calls == 1
+    assert res.errors[0].kind is ErrorKind.permission_denied
+
+
+async def test_grant_after_failed_proof_skips_policy_without_dispatch() -> None:
+    policy_calls = 0
+
+    @policy
+    async def allow(step: EditStep) -> Decision:
+        nonlocal policy_calls
+        policy_calls += 1
+        return Decision.allow()
+
     class GrantedAfterProof(RecorderStorage):
         async def admits(self, call: ChangingCall, *, authority: Authority | None = None) -> Outcome:
             self.calls.append(("admits", {"op": call.op, "call": call}))
             return refused("admits", classified(ErrorKind.permission_denied, Path("/a.txt")))
 
-    st1 = RevokedAfterProof()
-    fs1 = AsyncVirtualFileSystem(storage=st1, policies=[allow])
-    res1 = await fs1.edit(path="/a.txt", old="a", new="b", authority=ALICE)
-    assert policy_calls == 1
-    assert res1.errors[0].kind is ErrorKind.permission_denied
-
-    policy_calls = 0
-    st2 = GrantedAfterProof()
-    fs2 = AsyncVirtualFileSystem(storage=st2, policies=[allow])
-    res2 = await fs2.edit(path="/a.txt", old="a", new="b", authority=ALICE)
+    st = GrantedAfterProof()
+    fs = AsyncVirtualFileSystem(storage=st, policies=[allow])
+    res = await fs.edit(path="/a.txt", old="a", new="b", authority=ALICE)
     assert policy_calls == 0
-    assert all(op != "edit" for op, _ in st2.calls)
-    assert res2.errors[0].kind is ErrorKind.permission_denied
+    assert all(op != "edit" for op, _ in st.calls)
+    assert res.errors[0].kind is ErrorKind.permission_denied
 
 
 async def test_a_read_is_shown_to_its_policy_before_it_is_filtered() -> None:
@@ -500,7 +581,7 @@ async def test_a_read_is_shown_to_its_policy_before_it_is_filtered() -> None:
     assert res.errors[0].kind is ErrorKind.not_found
 
 
-async def test_a_matched_change_adds_the_judgements_reads_and_no_more(tmp_path: FsPath) -> None:
+async def test_a_matched_change_adds_only_the_judgement_reads(tmp_path: FsPath) -> None:
     @policy
     async def allow_mut(step: Mutation) -> Decision:
         return Decision.allow()
@@ -511,18 +592,20 @@ async def test_a_matched_change_adds_the_judgements_reads_and_no_more(tmp_path: 
     sql_guarded = DatabaseStorage(url=_url(tmp_path / "guarded"))
     fs_plain = AsyncVirtualFileSystem(storage=sql_plain)
     fs_guarded = AsyncVirtualFileSystem(storage=sql_guarded, policies=[allow_mut])
-    assert (await fs_plain.write(path="/warm.txt", content="0", authority=ALICE)).success
-    assert (await fs_guarded.write(path="/warm.txt", content="0", authority=ALICE)).success
+    try:
+        assert (await fs_plain.write(path="/warm.txt", content="0", authority=ALICE)).success
+        assert (await fs_guarded.write(path="/warm.txt", content="0", authority=ALICE)).success
 
-    log_plain = recorded(sql_plain)
-    assert (await fs_plain.write(path="/one.txt", content="1", authority=ALICE)).success
-    log_guarded = recorded(sql_guarded)
-    assert (await fs_guarded.write(path="/one.txt", content="1", authority=ALICE)).success
+        log_plain = recorded(sql_plain)
+        assert (await fs_plain.write(path="/one.txt", content="1", authority=ALICE)).success
+        log_guarded = recorded(sql_guarded)
+        assert (await fs_guarded.write(path="/one.txt", content="1", authority=ALICE)).success
 
-    added = len(log_guarded.verbs()) - len(log_plain.verbs())
-    assert added == 4
-    await fs_plain.close()
-    await fs_guarded.close()
+        added = len(log_guarded.verbs()) - len(log_plain.verbs())
+        assert added == 4
+    finally:
+        await fs_plain.close()
+        await fs_guarded.close()
 
 
 @pytest.mark.slow
@@ -539,31 +622,33 @@ async def test_a_ten_thousand_entry_write_is_one_step(tmp_path: FsPath) -> None:
     (tmp_path / "bulk").mkdir()
     sql = DatabaseStorage(url=_url(tmp_path / "bulk"))
     fs = AsyncVirtualFileSystem(storage=sql)
-    assert (await fs.mkdir("/bulk", authority=SYSTEM)).success
-    assert (await fs.write(path="/warm.txt", content="0", authority=ALICE)).success
-    fs.add_policy(allow_write)
+    try:
+        assert (await fs.mkdir("/bulk", authority=SYSTEM)).success
+        assert (await fs.write(path="/warm.txt", content="0", authority=ALICE)).success
+        fs.add_policy(allow_write)
 
-    admits_calls = 0
-    admits_stmts = 0
-    real_admits = sql.admits
+        admits_calls = 0
+        admits_stmts = 0
+        real_admits = sql.admits
 
-    async def spy_admits(*args: Any, **kwargs: Any) -> Outcome:
-        nonlocal admits_calls, admits_stmts
-        admits_calls += 1
-        log = recorded(sql)
-        res = await real_admits(*args, **kwargs)
-        admits_stmts += len(log.verbs())
-        return res
+        async def spy_admits(*args: Any, **kwargs: Any) -> Outcome:
+            nonlocal admits_calls, admits_stmts
+            admits_calls += 1
+            log = recorded(sql)
+            res = await real_admits(*args, **kwargs)
+            admits_stmts += len(log.verbs())
+            return res
 
-    sql_any: Any = sql
-    sql_any.admits = spy_admits
-    entries = [Entry(path=Path(f"/bulk/f{i}.txt"), content="x") for i in range(10_000)]
-    res = await fs.write(entries, authority=ALICE)
-    assert res.success is True
-    assert policy_calls == 1
-    assert admits_calls == 1
-    assert admits_stmts == 4
-    await fs.close()
+        sql_any: Any = sql
+        sql_any.admits = spy_admits
+        entries = [Entry(path=Path(f"/bulk/f{i}.txt"), content="x") for i in range(10_000)]
+        res = await fs.write(entries, authority=ALICE)
+        assert res.success is True
+        assert policy_calls == 1
+        assert admits_calls == 1
+        assert admits_stmts == 4
+    finally:
+        await fs.close()
 
 
 async def test_a_generator_of_entries_is_read_once() -> None:
@@ -584,7 +669,7 @@ async def test_a_generator_of_entries_is_read_once() -> None:
     assert len(res.rows) == 100
 
 
-async def test_a_storage_that_keeps_grants_and_cannot_judge_refuses() -> None:
+async def test_grant_storage_without_admits_refuses_policied_change() -> None:
     policy_calls = 0
 
     @policy
@@ -600,6 +685,23 @@ async def test_a_storage_that_keeps_grants_and_cannot_judge_refuses() -> None:
         async def write(self, **kwargs: Any) -> Rows[Any]:
             return Rows(ops=("write",))
 
+    fs = AsyncVirtualFileSystem(storage=GrantsNoAdmits(), policies=[allow_mut])
+    res = await fs.write(path="/a.txt", content="x", authority=ALICE)
+    assert res.success is False
+    assert res.errors[0].kind is ErrorKind.unsupported
+    assert res.errors[0].path == Path("/")
+    assert policy_calls == 0
+
+
+async def test_plain_storage_without_admits_invokes_policy() -> None:
+    policy_calls = 0
+
+    @policy
+    async def allow_mut(step: Mutation) -> Decision:
+        nonlocal policy_calls
+        policy_calls += 1
+        return Decision.allow()
+
     class PlainNoAdmits(ReadFamilyStorage):
         def capabilities(self) -> frozenset[Op]:
             return frozenset({"read", "stat", "ls", "write"})
@@ -607,15 +709,8 @@ async def test_a_storage_that_keeps_grants_and_cannot_judge_refuses() -> None:
         async def write(self, **kwargs: Any) -> Rows[Any]:
             return Rows(ops=("write",))
 
-    fs_grants = AsyncVirtualFileSystem(storage=GrantsNoAdmits(), policies=[allow_mut])
-    res_g = await fs_grants.write(path="/a.txt", content="x", authority=ALICE)
-    assert res_g.success is False
-    assert res_g.errors[0].kind is ErrorKind.unsupported
-    assert res_g.errors[0].path == Path("/")
-    assert policy_calls == 0
-
-    fs_plain = AsyncVirtualFileSystem(storage=PlainNoAdmits(), policies=[allow_mut])
-    await fs_plain.write(path="/a.txt", content="x", authority=ALICE)
+    fs = AsyncVirtualFileSystem(storage=PlainNoAdmits(), policies=[allow_mut])
+    await fs.write(path="/a.txt", content="x", authority=ALICE)
     assert policy_calls == 1
 
 
@@ -766,7 +861,15 @@ async def test_the_system_authority_is_shown_to_no_policy(caplog: pytest.LogCapt
     assert all(op != "admits" for op, _ in storage.calls)
 
 
-async def test_the_anonymous_caller_and_a_service_are_shown_to_policies() -> None:
+@pytest.mark.parametrize(
+    ("authority", "path"),
+    [
+        (ANON, "/anon.txt"),
+        (SERVICE, "/svc.txt"),
+    ],
+    ids=["anonymous", "service"],
+)
+async def test_non_user_authority_is_shown_to_policies(authority: Authority, path: str) -> None:
     seen_authorities: list[Authority] = []
 
     @policy
@@ -775,9 +878,11 @@ async def test_the_anonymous_caller_and_a_service_are_shown_to_policies() -> Non
         return Decision.allow()
 
     fs = AsyncVirtualFileSystem(policies=[record])
-    await fs.write(path="/anon.txt", content="a", authority=ANON)
-    await fs.write(path="/svc.txt", content="b", authority=SERVICE)
-    assert seen_authorities == [ANON, SERVICE]
+    try:
+        await fs.write(path=path, content="a", authority=authority)
+        assert seen_authorities == [authority]
+    finally:
+        await fs.close()
 
 
 async def test_a_membership_change_is_shown_to_no_policy() -> None:
@@ -886,7 +991,7 @@ async def test_decisions_within_skips_policy_reasking() -> None:
     assert r_write.errors[0].kind is ErrorKind.permission_denied
 
 
-async def test_transport_error_in_admits_and_denials_across_all_routes() -> None:
+async def test_transport_error_in_admits_returns_backend_unavailable() -> None:
     @policy
     async def deny_all(step: Step) -> Decision:
         return Decision.deny("denied across route")
@@ -901,18 +1006,31 @@ async def test_transport_error_in_admits_and_denials_across_all_routes() -> None
     assert res_broken.errors[0].kind is ErrorKind.backend_unavailable
     assert "connection dropped" in res_broken.errors[0].message
 
+
+@pytest.mark.parametrize(
+    "call_fn",
+    [
+        lambda fs: fs.glob("*.txt", authority=ALICE),
+        lambda fs: fs.edit(paths=["/a.txt"], old="hello", new="hi", authority=ALICE),
+        lambda fs: fs.move(src="/a.txt", dest="/c.txt", authority=ALICE),
+        lambda fs: fs.mkedge(source="/a.txt", target="/b.txt", edge_type="ref", authority=ALICE),
+        lambda fs: fs.grant("/a.txt", "bob", "read", authority=ALICE),
+    ],
+    ids=["glob", "edit", "move", "mkedge", "grant"],
+)
+async def test_policy_denial_applies_across_route(call_fn: Callable[[AsyncVirtualFileSystem], Any]) -> None:
+    @policy
+    async def deny_all(step: Step) -> Decision:
+        return Decision.deny("denied across route")
+
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), policies=[deny_all])
-    assert (await fs.write(path="/a.txt", content="hello", authority=SYSTEM)).success
-    assert (await fs.write(path="/b.txt", content="world", authority=SYSTEM)).success
-    assert (await fs.glob("*.txt", authority=ALICE)).errors[0].kind is ErrorKind.policy_denied
-    assert (await fs.edit(paths=["/a.txt"], old="hello", new="hi", authority=ALICE)).errors[
-        0
-    ].kind is ErrorKind.policy_denied
-    assert (await fs.move(src="/a.txt", dest="/c.txt", authority=ALICE)).errors[0].kind is ErrorKind.policy_denied
-    assert (await fs.mkedge(source="/a.txt", target="/b.txt", edge_type="ref", authority=ALICE)).errors[
-        0
-    ].kind is ErrorKind.policy_denied
-    assert (await fs.grant("/a.txt", "bob", "read", authority=ALICE)).errors[0].kind is ErrorKind.policy_denied
+    try:
+        assert (await fs.write(path="/a.txt", content="hello", authority=SYSTEM)).success
+        assert (await fs.write(path="/b.txt", content="world", authority=SYSTEM)).success
+        res = await call_fn(fs)
+        assert res.errors[0].kind is ErrorKind.policy_denied
+    finally:
+        await fs.close()
 
 
 # ---------------------------------------------------------------------------
@@ -920,9 +1038,7 @@ async def test_transport_error_in_admits_and_denials_across_all_routes() -> None
 # ---------------------------------------------------------------------------
 
 
-async def test_a_keyed_resend_hits_before_policy_and_proof_after_policy_tightens(
-    tmp_path: FsPath, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_keyed_resend_replays_after_policy_tightens(tmp_path: FsPath, monkeypatch: pytest.MonkeyPatch) -> None:
     db_dir = tmp_path / "tighten"
     db_dir.mkdir()
     storage = DatabaseStorage(url=_url(db_dir))
@@ -969,7 +1085,7 @@ async def test_a_keyed_resend_hits_before_policy_and_proof_after_policy_tightens
         await fs.close()
 
 
-async def test_a_keyed_resend_hits_before_policy_and_proof_after_grant_revoked(
+async def test_keyed_resend_replays_after_grant_revoked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     storage = InMemoryStorage()
@@ -1067,27 +1183,11 @@ async def test_a_refused_keyed_first_send_is_judged_again_on_resend() -> None:
         await fs.close()
 
 
-async def test_a_keyed_two_mount_partial_commit_replays_committed_mount_and_judges_missed_mount(
+async def test_partial_commit_resend_replays_committed_mount_while_other_stays_denied(
     tmp_path: FsPath,
 ) -> None:
-    dir_a, dir_b = tmp_path / "mount_a", tmp_path / "mount_b"
-    dir_a.mkdir()
-    dir_b.mkdir()
-    sa = DatabaseStorage(url=_url(dir_a))
-    sb = DatabaseStorage(url=_url(dir_b))
-    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    fs, _, _, entries = await _seed_partial_two_mount_commit(tmp_path)
     try:
-        await fs.add_mount(sa, "/a", authority=SYSTEM)
-        await fs.add_mount(sb, "/b", authority=SYSTEM)
-        # First send: /a allows writes, /b denies Alice (posture=read), so /a commits and /b fails.
-        assert (await fs.set_posture("/b", "read", authority=SYSTEM)).success
-        entries = [Entry(path=Path("/a/1.txt"), content="one"), Entry(path=Path("/b/1.txt"), content="two")]
-        partial = await fs.write(entries=entries, request_key="k-partial", authority=ALICE)
-        assert partial.success is False
-        assert [r.path for r in partial.rows] == [Path("/a/1.txt")]
-        assert [e.kind for e in partial.errors] == [ErrorKind.permission_denied]
-
-        # Still denied on /b under a Mutation policy -> /a hits replay, /b fails admits, policy called 0 times.
         seen_steps: list[Step] = []
 
         @policy
@@ -1101,8 +1201,21 @@ async def test_a_keyed_two_mount_partial_commit_replays_committed_mount_and_judg
         assert [r.path for r in still_denied.rows] == [Path("/a/1.txt")]
         assert [e.kind for e in still_denied.errors] == [ErrorKind.replayed, ErrorKind.permission_denied]
         assert seen_steps == []
+    finally:
+        await fs.close()
 
-        # Grant Alice read_write on /b, keep denying policy -> /a hits replay, /b narrowed and denied by policy.
+
+async def test_partial_commit_resend_denies_newly_granted_mount_via_policy(tmp_path: FsPath) -> None:
+    fs, _, sb, entries = await _seed_partial_two_mount_commit(tmp_path)
+    try:
+        seen_steps: list[Step] = []
+
+        @policy
+        async def record_deny(step: Mutation) -> Decision:
+            seen_steps.append(step)
+            return Decision.deny("frozen b")
+
+        fs.add_policy(record_deny)
         assert (await fs.grant("/b", "alice", "read_write", authority=SYSTEM)).success
         stmt_b = recorded(sb)
         denied_b = await fs.write(entries=entries, request_key="k-partial", authority=ALICE)
@@ -1112,16 +1225,21 @@ async def test_a_keyed_two_mount_partial_commit_replays_committed_mount_and_judg
         assert [r.path for r in denied_b.rows] == [Path("/a/1.txt")]
         assert {e.kind for e in denied_b.errors} == {ErrorKind.policy_denied, ErrorKind.replayed}
         assert not [s for s in stmt_b if s.strip().upper().startswith(("INSERT", "UPDATE", "DELETE"))]
+    finally:
+        await fs.close()
 
-        # Replace with allowing policy -> /a hits replay (0 writes), policy called once on /b/1.txt, /b commits once.
-        fs.remove_policy(record_deny)
-        seen_steps.clear()
+
+async def test_partial_commit_resend_commits_missed_mount_once_allowed(tmp_path: FsPath) -> None:
+    fs, sa, _, entries = await _seed_partial_two_mount_commit(tmp_path)
+    try:
+        seen_steps: list[Step] = []
 
         @policy
         async def record_allow(step: Mutation) -> Decision:
             seen_steps.append(step)
             return Decision.allow()
 
+        assert (await fs.grant("/b", "alice", "read_write", authority=SYSTEM)).success
         fs.add_policy(record_allow)
         stmt_a = recorded(sa)
         completed = await fs.write(entries=entries, request_key="k-partial", authority=ALICE)
@@ -1135,7 +1253,7 @@ async def test_a_keyed_two_mount_partial_commit_replays_committed_mount_and_judg
         await fs.close()
 
 
-async def test_a_keyless_call_never_calls_lookup_replay(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_keyless_call_skips_lookup_replay(monkeypatch: pytest.MonkeyPatch) -> None:
     storage = InMemoryStorage()
     lookup_calls = 0
     real_lookup = storage.lookup_replay
@@ -1155,11 +1273,47 @@ async def test_a_keyless_call_never_calls_lookup_replay(monkeypatch: pytest.Monk
     try:
         assert (await fs.write(path="/keyless.txt", content="x", authority=ALICE)).success
         assert lookup_calls == 0
+    finally:
+        await fs.close()
 
+
+async def test_system_keyed_call_skips_lookup_replay(monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = InMemoryStorage()
+    lookup_calls = 0
+    real_lookup = storage.lookup_replay
+
+    async def spy_lookup(*args: Any, **kwargs: Any) -> Outcome | None:
+        nonlocal lookup_calls
+        lookup_calls += 1
+        return await real_lookup(*args, **kwargs)
+
+    monkeypatch.setattr(storage, "lookup_replay", spy_lookup)
+
+    @policy
+    async def allow_mutations(step: Mutation) -> Decision:
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(storage=storage, policies=[allow_mutations])
+    try:
         assert (await fs.write(path="/sys.txt", content="y", request_key="k-sys", authority=SYSTEM)).success
         assert lookup_calls == 0
+    finally:
+        await fs.close()
 
-        fs.remove_policy(allow_mutations)
+
+async def test_unpolicied_keyed_call_skips_lookup_replay(monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = InMemoryStorage()
+    lookup_calls = 0
+    real_lookup = storage.lookup_replay
+
+    async def spy_lookup(*args: Any, **kwargs: Any) -> Outcome | None:
+        nonlocal lookup_calls
+        lookup_calls += 1
+        return await real_lookup(*args, **kwargs)
+
+    monkeypatch.setattr(storage, "lookup_replay", spy_lookup)
+    fs = AsyncVirtualFileSystem(storage=storage)
+    try:
         assert (await fs.write(path="/unguarded.txt", content="z", request_key="k-ung", authority=ALICE)).success
         assert lookup_calls == 0
     finally:
@@ -1203,7 +1357,19 @@ async def test_a_read_only_mount_still_refuses_before_replay_lookup(monkeypatch:
         await fs.close()
 
 
-async def test_a_keyed_write_prelude_refusal_reaches_no_policy() -> None:
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"entries": [Entry(path=Path("/empty.bin"), source="bytes")], "request_key": "k-pre1"},
+        {
+            "entries": [Entry(path=Path("/a.txt"), content="a"), Entry(path=Path("/b.txt"), content="b")],
+            "append": True,
+            "request_key": "k-pre2",
+        },
+    ],
+    ids=["bodiless_bytes", "multi_entry_append"],
+)
+async def test_a_keyed_write_prelude_refusal_reaches_no_policy(kwargs: dict[str, Any]) -> None:
     storage = InMemoryStorage()
     assert (await storage.first_touch()).success
     policy_calls = 0
@@ -1217,30 +1383,16 @@ async def test_a_keyed_write_prelude_refusal_reaches_no_policy() -> None:
     fs = AsyncVirtualFileSystem(storage=storage, policies=[allow_mutations])
     try:
         statements = recorded(storage)
-        bodiless = await fs.write(
-            entries=[Entry(path=Path("/empty.bin"), source="bytes")], request_key="k-pre1", authority=ALICE
-        )
-        assert bodiless.success is False
-        assert [e.kind for e in bodiless.errors] == [ErrorKind.invalid]
-        assert policy_calls == 0
-        assert statements == []
-
-        statements = recorded(storage)
-        bad_append = await fs.write(
-            entries=[Entry(path=Path("/a.txt"), content="a"), Entry(path=Path("/b.txt"), content="b")],
-            append=True,
-            request_key="k-pre2",
-            authority=ALICE,
-        )
-        assert bad_append.success is False
-        assert [e.kind for e in bad_append.errors] == [ErrorKind.invalid]
+        res = await fs.write(**kwargs, authority=ALICE)
+        assert res.success is False
+        assert [e.kind for e in res.errors] == [ErrorKind.invalid]
         assert policy_calls == 0
         assert statements == []
     finally:
         await fs.close()
 
 
-async def test_replay_lookup_transport_error_and_fallback_storage() -> None:
+async def test_replay_lookup_transport_error_returns_backend_unavailable() -> None:
     @policy
     async def allow_mutations(step: Mutation) -> Decision:
         return Decision.allow()
@@ -1259,6 +1411,12 @@ async def test_replay_lookup_transport_error_and_fallback_storage() -> None:
     assert broken.success is False
     assert [e.kind for e in broken.errors] == [ErrorKind.backend_unavailable]
     assert "replay socket dropped" in broken.errors[0].message
+
+
+async def test_keyed_storage_without_lookup_protocol_falls_through() -> None:
+    @policy
+    async def allow_mutations(step: Mutation) -> Decision:
+        return Decision.allow()
 
     # A custom replay:keyed storage that does not implement SupportsReplayLookup falls through cleanly.
     class CustomKeyedNoLookup(ReadFamilyStorage):
@@ -1320,8 +1478,7 @@ async def test_replay_lookup_transport_error_and_fallback_storage() -> None:
     assert ok.success is True
 
 
-async def test_routed_keyed_grant_replay_and_reverse_order_partial_commit(tmp_path: FsPath) -> None:
-    # 1. Routed keyed grant resend hits before policy without calling Grants.merge.
+async def test_routed_keyed_grant_resend_replays_before_policy() -> None:
     policy_calls = 0
 
     @policy
@@ -1340,6 +1497,26 @@ async def test_routed_keyed_grant_replay_and_reverse_order_partial_commit(tmp_pa
         assert replayed.success is True
         assert replayed.grants == first.grants
         assert [e.kind for e in replayed.errors] == [ErrorKind.replayed]
+        assert policy_calls == 0
+    finally:
+        await fs_grant.close()
+
+
+async def test_routed_keyed_grant_resend_with_changed_args_refuses_before_policy() -> None:
+    policy_calls = 0
+
+    @policy
+    async def deny_mutations(step: Mutation) -> Decision:
+        nonlocal policy_calls
+        policy_calls += 1
+        return Decision.deny("denied")
+
+    fs_grant = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    try:
+        assert (await fs_grant.mkdir("/g", authority=SYSTEM)).success
+        first = await fs_grant.grant("/g", "bob", "read", request_key="k-g1", authority=ALICE)
+        assert first.success is True
+        fs_grant.add_policy(deny_mutations)
         changed = await fs_grant.grant("/g", "bob", "read_write", request_key="k-g1", authority=ALICE)
         assert changed.success is False
         assert [e.kind for e in changed.errors] == [ErrorKind.invalid]
@@ -1347,7 +1524,16 @@ async def test_routed_keyed_grant_replay_and_reverse_order_partial_commit(tmp_pa
     finally:
         await fs_grant.close()
 
-    # 2. Reverse-order partial commit: slot 0 (/a) misses + fails admits while slot 1 (/b) hits replay.
+
+async def test_reverse_order_partial_commit_resend_preserves_error_order(tmp_path: FsPath) -> None:
+    policy_calls = 0
+
+    @policy
+    async def deny_mutations(step: Mutation) -> Decision:
+        nonlocal policy_calls
+        policy_calls += 1
+        return Decision.deny("denied")
+
     dir_a, dir_b = tmp_path / "rev_a", tmp_path / "rev_b"
     dir_a.mkdir()
     dir_b.mkdir()
@@ -1373,64 +1559,104 @@ async def test_routed_keyed_grant_replay_and_reverse_order_partial_commit(tmp_pa
         await fs_rev.close()
 
 
-async def test_trash_address_shows_policy_the_original_path_and_not_bare_trash_root() -> None:
-    """Trash addresses beneath /.vfs/trash match touches() on the original folder; bare /.vfs/trash does not."""
-    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+# ---------------------------------------------------------------------------
+# Trash addresses expose original paths to policies
+# ---------------------------------------------------------------------------
+
+
+async def _seed_deleted_contract(policies: list[Any]) -> AsyncVirtualFileSystem:
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), policies=policies)
+    assert (await fs.write(path="/contracts/old.md", content="old terms", parents=True, authority=SYSTEM)).success
+    assert (await fs.delete("/contracts/old.md", authority=SYSTEM)).success
+    return fs
+
+
+async def test_trash_restore_shows_policy_the_original_path() -> None:
+    @policy
+    async def freeze_mutations(step: Mutation) -> Decision:
+        if step.touches("/contracts"):
+            return Decision.deny("contracts frozen")
+        return Decision.allow()
+
+    fs = await _seed_deleted_contract([freeze_mutations])
     try:
-        assert (await fs.write(path="/contracts/old.md", content="old terms", parents=True, authority=SYSTEM)).success
-        assert (await fs.delete("/contracts/old.md", authority=SYSTEM)).success
-
-        @policy
-        async def freeze_mutations(step: Mutation) -> Decision:
-            if step.touches("/contracts"):
-                return Decision.deny("contracts frozen")
-            return Decision.allow()
-
-        @policy
-        async def block_reads(step: ReadStep) -> Decision:
-            if step.touches("/contracts"):
-                return Decision.deny("contracts read blocked")
-            return Decision.allow()
-
-        @policy
-        async def block_stats(step: StatStep) -> Decision:
-            if step.touches("/contracts"):
-                return Decision.deny("contracts stat blocked")
-            return Decision.allow()
-
-        @policy
-        async def guard_folder(step: Step) -> Decision:
-            if step.touches("/contracts"):
-                return Decision.deny("contracts guarded")
-            return Decision.allow()
-
-        # 1. Mutation policy refuses restore via trash address.
-        fs.add_policy(freeze_mutations)
         restored = await fs.restore("/.vfs/trash/contracts/old.md", authority=ALICE)
         assert restored.success is False
         assert [e.kind for e in restored.errors] == [ErrorKind.policy_denied]
+    finally:
+        await fs.close()
 
-        # 2. ReadStep and StatStep policies refuse read and stat via trash address.
-        fs.add_policy(block_reads)
-        fs.add_policy(block_stats)
+
+async def test_trash_read_shows_policy_the_original_path() -> None:
+    @policy
+    async def block_reads(step: ReadStep) -> Decision:
+        if step.touches("/contracts"):
+            return Decision.deny("contracts read blocked")
+        return Decision.allow()
+
+    fs = await _seed_deleted_contract([block_reads])
+    try:
         r_read = await fs.read("/.vfs/trash/contracts/old.md", authority=ALICE)
         assert r_read.success is False and [e.kind for e in r_read.errors] == [ErrorKind.policy_denied]
+    finally:
+        await fs.close()
+
+
+async def test_trash_stat_shows_policy_the_original_path() -> None:
+    @policy
+    async def block_stats(step: StatStep) -> Decision:
+        if step.touches("/contracts"):
+            return Decision.deny("contracts stat blocked")
+        return Decision.allow()
+
+    fs = await _seed_deleted_contract([block_stats])
+    try:
         r_stat = await fs.stat("/.vfs/trash/contracts/old.md", authority=ALICE)
         assert r_stat.success is False and [e.kind for e in r_stat.errors] == [ErrorKind.policy_denied]
+    finally:
+        await fs.close()
 
-        # 3. Folder policy typed Step does not refuse ls /.vfs/trash or retention destroy().
-        fs_step = AsyncVirtualFileSystem(storage=InMemoryStorage(), policies=[guard_folder])
-        try:
-            assert (await fs_step.write(path="/contracts/a.md", content="a", parents=True, authority=SYSTEM)).success
-            assert (await fs_step.delete("/contracts/a.md", authority=SYSTEM)).success
-            ls_trash = await fs_step.ls("/.vfs/trash", authority=ALICE)
-            assert ls_trash.success is True
-            sweep = await fs_step.destroy(authority=ALICE)
-            assert sweep.success is True
-            # Explicit destroy of a deleted contract under /.vfs/trash/contracts IS refused.
-            destroyed = await fs_step.destroy("/.vfs/trash/contracts/a.md", authority=ALICE)
-            assert destroyed.success is False and [e.kind for e in destroyed.errors] == [ErrorKind.policy_denied]
-        finally:
-            await fs_step.close()
+
+async def test_trash_destroy_shows_policy_the_original_path() -> None:
+    @policy
+    async def guard_folder(step: Step) -> Decision:
+        if step.touches("/contracts"):
+            return Decision.deny("contracts guarded")
+        return Decision.allow()
+
+    fs = await _seed_deleted_contract([guard_folder])
+    try:
+        destroyed = await fs.destroy("/.vfs/trash/contracts/old.md", authority=ALICE)
+        assert destroyed.success is False and [e.kind for e in destroyed.errors] == [ErrorKind.policy_denied]
+    finally:
+        await fs.close()
+
+
+async def test_bare_trash_root_ls_does_not_match_original_folder_policy() -> None:
+    @policy
+    async def guard_folder(step: Step) -> Decision:
+        if step.touches("/contracts"):
+            return Decision.deny("contracts guarded")
+        return Decision.allow()
+
+    fs = await _seed_deleted_contract([guard_folder])
+    try:
+        ls_trash = await fs.ls("/.vfs/trash", authority=ALICE)
+        assert ls_trash.success is True
+    finally:
+        await fs.close()
+
+
+async def test_retention_destroy_sweep_does_not_match_original_folder_policy() -> None:
+    @policy
+    async def guard_folder(step: Step) -> Decision:
+        if step.touches("/contracts"):
+            return Decision.deny("contracts guarded")
+        return Decision.allow()
+
+    fs = await _seed_deleted_contract([guard_folder])
+    try:
+        sweep = await fs.destroy(authority=ALICE)
+        assert sweep.success is True
     finally:
         await fs.close()

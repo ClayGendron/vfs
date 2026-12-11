@@ -9,15 +9,11 @@ import signal
 import subprocess
 import sys
 import warnings
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
+import pytest
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
-
-if TYPE_CHECKING:
-    from pathlib import Path as FsPath
-
-    import pytest
 
 import vfs.cli
 import vfs.mcp
@@ -31,6 +27,21 @@ from vfs.result_errors import ErrorKind, Severity, classified
 from vfs.results import Maintenance, RenderingReport, Rows, Run
 from vfs.storage.backends import SQLiteStorage
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+    from pathlib import Path as FsPath
+
+
+_VFS_ENV_KEYS = (
+    "VFS_URL",
+    "VFS_SCHEMA",
+    "VFS_EMBEDDER",
+    "VFS_JWT_ISSUER",
+    "VFS_JWT_AUDIENCE",
+    "VFS_JWT_PUBLIC_KEY_FILE",
+    "VFS_JWT_LEEWAY",
+)
+
 
 class _TtyStringIO(io.StringIO):
     """Stream stub reporting ``isatty() == True`` for interactive REPL tests."""
@@ -39,74 +50,119 @@ class _TtyStringIO(io.StringIO):
         return True
 
 
-def test_serve_refuses_system_and_open_mount_before_transport(
-    tmp_path: FsPath,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``--as system`` exits 64 before storage; open mounts exit 78 before transport; ``--allow-open`` proceeds."""
-    db_file = tmp_path / "open.db"
-    db_url = f"sqlite+aiosqlite:///{db_file}"
+class _KeyFiles(NamedTuple):
+    """Temporary PEM fixtures for HTTP JWT verification tests."""
 
-    router_calls = 0
-    real_router = vfs.cli.router_from_url
+    k1: FsPath
+    k2: FsPath
+    bad: FsPath
+    huge: FsPath
+    missing: FsPath
 
-    def spy_router(*args: Any, **kwargs: Any) -> AsyncVirtualFileSystem:
-        nonlocal router_calls
-        router_calls += 1
-        return real_router(*args, **kwargs)
 
-    monkeypatch.setattr(vfs.cli, "router_from_url", spy_router)
+class _NoRebuildStorage:
+    """Minimal read-only backend omitting ``SupportsRebuild``."""
 
-    serve_calls: list[dict[str, Any]] = []
-    transport_starts = 0
-    serve_mod = sys.modules["vfs.mcp.serve"]
-    real_serve = vfs.mcp.serve
+    name = "norebuild"
+    description = "stub"
 
-    async def spy_serve(fs: AsyncVirtualFileSystem, **kwargs: Any) -> None:
-        serve_calls.append(kwargs)
-        await real_serve(fs, **kwargs)
+    def capabilities(self) -> frozenset[Any]:
+        return frozenset({"read", "stat", "ls", "tree"})
 
-    async def spy_stdio_run(*_args: Any, **_kwargs: Any) -> None:
-        nonlocal transport_starts
-        transport_starts += 1
+    async def read(self, **_kw: Any) -> Rows[EntryRow]:
+        return Rows[EntryRow]()
 
-    monkeypatch.setattr(vfs.mcp, "serve", spy_serve)
-    monkeypatch.setattr(serve_mod, "_serve_stdio", spy_stdio_run)
+    async def stat(self, **_kw: Any) -> Rows[EntryRow]:
+        return Rows[EntryRow]()
 
-    # 1. --as system exits 64 with 0 stdout bytes and 0 storage/serve calls.
-    out, err = io.StringIO(), io.StringIO()
-    code = _run(["serve", "--url", db_url, "--transport", "stdio", "--as", "system"], stdout=out, stderr=err)
-    assert code == EX_USAGE
-    assert out.getvalue() == ""
-    assert "system" in err.getvalue().lower()
-    assert router_calls == 0
-    assert serve_calls == []
-    assert transport_starts == 0
+    async def ls(self, **_kw: Any) -> Rows[EntryRow]:
+        return Rows[EntryRow]()
 
-    # 2. Default-open SQLite DB (and nested /contrib contribute posture) exits 78 without starting transport.
-    async def _seed_nested() -> None:
+    async def tree(self, **_kw: Any) -> Rows[EntryRow]:
+        return Rows[EntryRow]()
+
+
+class _KbReadline(io.StringIO):
+    """Non-TTY input stream raising ``KeyboardInterrupt`` on ``readline()``."""
+
+    def readline(self, size: int = -1) -> str:
+        raise KeyboardInterrupt
+
+
+@pytest.fixture(autouse=True)
+def clear_vfs_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ensure ambient ``VFS_*`` environment variables never leak across CLI tests."""
+    for key in _VFS_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture
+def sqlite_db_path(tmp_path: FsPath) -> FsPath:
+    """Path for an isolated per-test SQLite database file."""
+    return tmp_path / "cli.db"
+
+
+@pytest.fixture
+def sqlite_url(sqlite_db_path: FsPath) -> str:
+    """Async SQLite URL pointing at ``sqlite_db_path``."""
+    return f"sqlite+aiosqlite:///{sqlite_db_path}"
+
+
+@pytest.fixture
+def seeded_sh_url(tmp_path: FsPath) -> str:
+    """SQLite database pre-populated with ``/notes/hello.md`` for ``sh`` and ``rebuild`` tests."""
+    db_file = tmp_path / "sh.db"
+
+    async def _seed() -> None:
         fs = AsyncVirtualFileSystem(storage=SQLiteStorage(path=str(db_file), posture="read_write"))
         try:
-            res = await fs.set_posture("/contrib", "contribute", authority=Authority.system())
-            assert res.success is True
+            assert (await fs.write(path="/notes/hello.md", content="hello from vfs\n", parents=True)).success is True
         finally:
             await fs.close()
 
-    asyncio.run(_seed_nested())
+    asyncio.run(_seed())
+    return f"sqlite+aiosqlite:///{db_file}"
 
+
+@pytest.fixture
+def rebuilt_sh_url(seeded_sh_url: str) -> str:
+    """Seeded SQLite database with an initial index published for ``--refresh`` tests."""
     out, err = io.StringIO(), io.StringIO()
-    code = _run(["serve", "--url", db_url, "--transport", "stdio", "--as", "alice"], stdout=out, stderr=err)
-    assert code == EX_CONFIG
-    assert out.getvalue() == ""
-    assert "/" in err.getvalue() and "/contrib" in err.getvalue()
-    assert transport_starts == 0
+    assert _run(["rebuild", "--url", seeded_sh_url, "--embedder", "hash:64"], stdout=out, stderr=err) == EX_OK
+    return seeded_sh_url
 
-    # 3. With --allow-open, serve() receives allow_open=True and alice authority, and closes fs cleanly.
-    captured: list[tuple[AsyncVirtualFileSystem, dict[str, Any]]] = []
+
+@pytest.fixture
+def key_files(tmp_path: FsPath) -> _KeyFiles:
+    """Write valid, corrupt, and oversized key files under ``tmp_path``."""
+    k1 = tmp_path / "k1.pem"
+    k2 = tmp_path / "k2.pem"
+    k1.write_bytes(public_pem(private_key()))
+    k2.write_bytes(public_pem(other_private_key()))
+    bad = tmp_path / "bad.pem"
+    bad.write_bytes(b"SECRET_NOT_A_PEM_BYTES_12345")
+    huge = tmp_path / "huge.pem"
+    huge.write_bytes(b"X" * (MAX_KEY_FILE_BYTES + 1))
+    return _KeyFiles(k1=k1, k2=k2, bad=bad, huge=huge, missing=tmp_path / "does-not-exist.pem")
+
+
+@pytest.fixture
+def captured_serve(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Patch ``vfs.mcp.serve`` to record kwargs without starting a transport."""
+    captured: list[dict[str, Any]] = []
+
+    async def fake_serve(_fs: AsyncVirtualFileSystem, **kwargs: Any) -> None:
+        captured.append(kwargs)
+
+    monkeypatch.setattr(vfs.mcp, "serve", fake_serve)
+    return captured
+
+
+@pytest.fixture
+def tracked_closes(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Wrap ``vfs.cli.router_from_url`` so every router records when ``close()`` runs."""
     closed_flags: list[bool] = []
-
-    async def fake_serve_ok(fs: AsyncVirtualFileSystem, **kwargs: Any) -> None:
-        captured.append((fs, kwargs))
+    real_router = vfs.cli.router_from_url
 
     def spy_router_track_close(*args: Any, **kwargs: Any) -> AsyncVirtualFileSystem:
         fs = real_router(*args, **kwargs)
@@ -120,550 +176,40 @@ def test_serve_refuses_system_and_open_mount_before_transport(
         return fs
 
     monkeypatch.setattr(vfs.cli, "router_from_url", spy_router_track_close)
-    monkeypatch.setattr(vfs.mcp, "serve", fake_serve_ok)
-
-    out, err = io.StringIO(), io.StringIO()
-    code = _run(
-        ["serve", "--url", db_url, "--transport", "stdio", "--as", "alice", "--allow-open"],
-        stdout=out,
-        stderr=err,
-    )
-    assert code == EX_OK
-    assert out.getvalue() == "" and err.getvalue() == ""
-    assert len(captured) == 1
-    cfg = captured[0][1]["transport"]
-    assert isinstance(cfg, StdioTransport)
-    assert cfg.allow_open is True
-    assert cfg.authority == Authority.of(Principal("alice", kind="user"))
-    assert closed_flags == [True]
-
-    # 4. KeyboardInterrupt, SIGTERM cancel, RuntimeError, and router error all exit cleanly and close fs.
-    async def fake_serve_kb(_fs: AsyncVirtualFileSystem, **_kwargs: Any) -> None:
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(vfs.mcp, "serve", fake_serve_kb)
-    out, err = io.StringIO(), io.StringIO()
-    assert _run(["serve", "--url", db_url, "--as", "anon", "--allow-open"], stdout=out, stderr=err) == EX_OK
-    assert len(closed_flags) == 2
-
-    async def fake_serve_cancel(_fs: AsyncVirtualFileSystem, **_kwargs: Any) -> None:
-        raise asyncio.CancelledError
-
-    monkeypatch.setattr(vfs.mcp, "serve", fake_serve_cancel)
-    out, err = io.StringIO(), io.StringIO()
-    assert _run(["serve", "--url", db_url, "--as", "anon", "--allow-open"], stdout=out, stderr=err) == EX_OK
-    assert len(closed_flags) == 3
-
-    async def fake_serve_runtime(_fs: AsyncVirtualFileSystem, **_kwargs: Any) -> None:
-        raise RuntimeError("inspection failed")
-
-    monkeypatch.setattr(vfs.mcp, "serve", fake_serve_runtime)
-    out, err = io.StringIO(), io.StringIO()
-    assert _run(["serve", "--url", db_url, "--as", "anon", "--allow-open"], stdout=out, stderr=err) == 1
-    assert "inspection failed" in err.getvalue()
-    assert len(closed_flags) == 4
-
-    # Router failure (sync driver) exits EX_CONFIG with zero stdout.
-    out, err = io.StringIO(), io.StringIO()
-    assert _run(["serve", "--url", "sqlite:///sync.db", "--as", "alice"], stdout=out, stderr=err) == EX_CONFIG
-    assert out.getvalue() == "" and "sqlite+aiosqlite" in err.getvalue()
+    return closed_flags
 
 
-def test_serve_http_flags_key_files_and_python_m_delegation(
-    tmp_path: FsPath,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """HTTP flags, key rotation, leeway, env fallbacks, flag conflicts, --actor, and python -m vfs.mcp parity."""
-    db_url = f"sqlite+aiosqlite:///{tmp_path / 'http.db'}"
-    pem1 = public_pem(private_key())
-    pem2 = public_pem(other_private_key())
-    k1 = tmp_path / "k1.pem"
-    k2 = tmp_path / "k2.pem"
-    k1.write_bytes(pem1)
-    k2.write_bytes(pem2)
-    bad_key = tmp_path / "bad.pem"
-    bad_key.write_bytes(b"SECRET_NOT_A_PEM_BYTES_12345")
-    huge_key = tmp_path / "huge.pem"
-    huge_key.write_bytes(b"X" * (MAX_KEY_FILE_BYTES + 1))
-
-    captured: list[dict[str, Any]] = []
-
-    async def fake_serve(_fs: AsyncVirtualFileSystem, **kwargs: Any) -> None:
-        captured.append(kwargs)
-
-    monkeypatch.setattr(vfs.mcp, "serve", fake_serve)
-
-    # 1. Single bare key, zero leeway, explicit HTTP flags.
-    out, err = io.StringIO(), io.StringIO()
-    rc = _run(
-        [
-            "serve",
-            "--url",
-            db_url,
-            "--transport",
-            "http",
-            "--host",
-            "0.0.0.0",
-            "--port",
-            "9000",
-            "--tools",
-            "read,ls",
-            "--allow-anonymous",
-            "--issuer",
-            "https://iss.test",
-            "--audience",
-            "https://aud.test",
-            "--public-key",
-            str(k1),
-        ],
-        stdout=out,
-        stderr=err,
-    )
-    assert rc == EX_OK and out.getvalue() == "" and err.getvalue() == ""
-    cfg1 = captured[-1]["transport"]
-    assert isinstance(cfg1, HttpTransport)
-    assert cfg1.host == "0.0.0.0"
-    assert cfg1.port == 9000
-    assert cfg1.tools == frozenset({"read", "ls"})
-    assert cfg1.allow_anonymous is True
-    assert isinstance(cfg1.token_verifier, PyJWTVerifier)
-
-    # 2. Repeated bare keys + leeway + env fallbacks (VFS_URL, VFS_JWT_*).
-    monkeypatch.setenv("VFS_URL", db_url)
-    monkeypatch.setenv("VFS_SCHEMA", "app")
-    monkeypatch.setenv("VFS_EMBEDDER", "hash:32")
-    monkeypatch.setenv("VFS_JWT_ISSUER", "https://iss.env")
-    monkeypatch.setenv("VFS_JWT_AUDIENCE", "https://aud.env")
-    monkeypatch.setenv("VFS_JWT_PUBLIC_KEY_FILE", str(k1))
-    monkeypatch.setenv("VFS_JWT_LEEWAY", "30")
-    out, err = io.StringIO(), io.StringIO()
-    assert _run(["serve", "--transport", "http"], stdout=out, stderr=err) == EX_OK
-    cfg2 = captured[-1]["transport"]
-    assert isinstance(cfg2, HttpTransport) and isinstance(cfg2.token_verifier, PyJWTVerifier)
-
-    out, err = io.StringIO(), io.StringIO()
-    assert (
-        _run(
-            ["serve", "--transport", "http", "--public-key", str(k1), "--public-key", str(k2), "--leeway", "15"],
-            stdout=out,
-            stderr=err,
-        )
-        == EX_OK
-    )
-
-    # 3. kid=path mapping mode.
-    out, err = io.StringIO(), io.StringIO()
-    assert (
-        _run(
-            [
-                "serve",
-                "--transport",
-                "http",
-                "--public-key",
-                f"k1={k1}",
-                "--public-key",
-                f"k2={k2}",
-                "--tools",
-                "verbs",
-            ],
-            stdout=out,
-            stderr=err,
-        )
-        == EX_OK
-    )
-    assert isinstance(captured[-1]["transport"], HttpTransport)
-    assert captured[-1]["transport"].tools == "verbs"
-
-    # 4. --actor on stdio produces Authority.on_behalf_of(..., actor=Principal(..., kind="service")).
-    out, err = io.StringIO(), io.StringIO()
-    assert (
-        _run(
-            [
-                "serve",
-                "--url",
-                db_url,
-                "--transport",
-                "stdio",
-                "--as",
-                "alice",
-                "--actor",
-                "svc-bridge",
-                "--tools",
-                "cli",
-            ],
-            stdout=out,
-            stderr=err,
-        )
-        == EX_OK
-    )
-    expected_auth = Authority.on_behalf_of(
-        {Principal("alice", kind="user")},
-        actor=Principal("svc-bridge", kind="service"),
-    )
-    cfg4 = captured[-1]["transport"]
-    assert isinstance(cfg4, StdioTransport)
-    assert cfg4.authority == expected_auth
-    assert cfg4.tools == "cli"
-
-    # Clear env fallbacks for error-path checks.
-    for env_key in (
-        "VFS_URL",
-        "VFS_SCHEMA",
-        "VFS_EMBEDDER",
-        "VFS_JWT_ISSUER",
-        "VFS_JWT_AUDIENCE",
-        "VFS_JWT_PUBLIC_KEY_FILE",
-        "VFS_JWT_LEEWAY",
-    ):
-        monkeypatch.delenv(env_key, raising=False)
-
-    # 5. Usage errors (EX_USAGE = 64).
-    usage_cases = [
-        ["serve"],  # missing --url
-        ["serve", "--url", db_url],  # missing --as on stdio
-        ["serve", "--url", db_url, "--as", "alice", "--host", "127.0.0.1"],  # HTTP flag on stdio
-        ["serve", "--url", db_url, "--as", "anon", "--actor", "svc"],  # --actor with anon
-        ["serve", "--url", db_url, "--as", "group:eng"],  # invalid principal
-        ["serve", "--url", db_url, "--as", "alice", "--actor", "system"],  # invalid actor
-        ["serve", "--url", db_url, "--as", "alice", "--tools", ""],  # blank --tools
-        ["serve", "--url", db_url, "--as", "alice", "--tools", "read,,ls"],  # empty entry in --tools
-        ["serve", "--url", db_url, "--as", "alice", "--tools", "cli,read"],  # cli + verb on stdio
-        ["serve", "--url", db_url, "--transport", "http", "--as", "alice"],  # --as on HTTP
-        ["serve", "--url", db_url, "--transport", "http", "--host", "   "],  # blank host
-        ["serve", "--url", db_url, "--transport", "http", "--port", "abc"],  # bad port syntax
-        ["serve", "--url", db_url, "--transport", "http", "--port", "70000"],  # out-of-range port
-        ["serve", "--url", db_url, "--transport", "http"],  # missing issuer
-        ["serve", "--url", db_url, "--transport", "http", "--issuer", "i"],  # missing audience
-        ["serve", "--url", db_url, "--transport", "http", "--issuer", "i", "--audience", "a"],  # missing public-key
-        [
-            "serve",
-            "--url",
-            db_url,
-            "--transport",
-            "http",
-            "--issuer",
-            "i",
-            "--audience",
-            "a",
-            "--public-key",
-            str(k1),
-            "--public-key",
-            f"k2={k2}",
-        ],  # mixed bare and kid=path
-        [
-            "serve",
-            "--url",
-            db_url,
-            "--transport",
-            "http",
-            "--issuer",
-            "i",
-            "--audience",
-            "a",
-            "--public-key",
-            "   ",
-        ],  # blank bare key
-        [
-            "serve",
-            "--url",
-            db_url,
-            "--transport",
-            "http",
-            "--issuer",
-            "i",
-            "--audience",
-            "a",
-            "--public-key",
-            "=onlypath",
-        ],  # blank kid
-        [
-            "serve",
-            "--url",
-            db_url,
-            "--transport",
-            "http",
-            "--issuer",
-            "i",
-            "--audience",
-            "a",
-            "--public-key",
-            f"k1={k1}",
-            "--public-key",
-            f"k1={k2}",
-        ],  # duplicate kid
-        [
-            "serve",
-            "--url",
-            db_url,
-            "--transport",
-            "http",
-            "--issuer",
-            "i",
-            "--audience",
-            "a",
-            "--public-key",
-            str(k1),
-            "--leeway",
-            "not-a-float",
-        ],
-        ["--unknown-flag"],
-    ]
-    for argv in usage_cases:
-        out, err = io.StringIO(), io.StringIO()
-        assert _run(argv, stdout=out, stderr=err) == EX_USAGE, argv
-        assert out.getvalue() == "", argv
-        assert err.getvalue(), argv
-
-    # 6. Config errors (EX_CONFIG = 78): leeway bounds, >8 keys, missing/oversize/corrupt key files.
-    config_cases = [
-        ["--public-key", str(k1), "--leeway", "-1"],
-        ["--public-key", str(k1), "--leeway", "301"],
-        ["--public-key", str(k1), "--leeway", "nan"],
-        *[
-            ["--public-key", str(bad_key)],
-            ["--public-key", f"k1={bad_key}"],
-            ["--public-key", str(huge_key)],
-            ["--public-key", str(tmp_path / "does-not-exist.pem")],
-        ],
-        [arg for i in range(9) for arg in ("--public-key", f"k{i}={k1}")],
-    ]
-    for extra in config_cases:
-        out, err = io.StringIO(), io.StringIO()
-        rc = _run(
-            ["serve", "--url", db_url, "--transport", "http", "--issuer", "i", "--audience", "a", *extra],
-            stdout=out,
-            stderr=err,
-        )
-        assert rc == EX_CONFIG, extra
-        assert out.getvalue() == ""
-        assert "SECRET_NOT_A_PEM_BYTES_12345" not in err.getvalue()
-        if str(bad_key) in " ".join(extra):
-            assert str(bad_key) in err.getvalue(), err.getvalue()
-
-    # Multi-key rotation where the second key is corrupt names the offending key file path.
-    out, err = io.StringIO(), io.StringIO()
-    rc = _run(
-        [
-            "serve",
-            "--url",
-            db_url,
-            "--transport",
-            "http",
-            "--issuer",
-            "i",
-            "--audience",
-            "a",
-            "--public-key",
-            f"k1={k1}",
-            "--public-key",
-            f"k2={bad_key}",
-        ],
-        stdout=out,
-        stderr=err,
-    )
-    assert rc == EX_CONFIG and out.getvalue() == ""
-    assert str(bad_key) in err.getvalue() and "SECRET_NOT_A_PEM_BYTES_12345" not in err.getvalue()
-
-    # Non-PEM PyJWTVerifier configuration rejection falls back to the generic config message.
-    with monkeypatch.context() as mp:
-        real_verifier = vfs.mcp.PyJWTVerifier
-
-        def _reject_once(*, issuer: str, audience: str, **kwargs: Any) -> Any:
-            if issuer == "bad-iss":
-                raise ValueError("bad issuer config")
-            return real_verifier(issuer=issuer, audience=audience, **kwargs)
-
-        mp.setattr(vfs.mcp, "PyJWTVerifier", _reject_once)
-        out, err = io.StringIO(), io.StringIO()
-        rc = _run(
-            [
-                "serve",
-                "--url",
-                db_url,
-                "--transport",
-                "http",
-                "--issuer",
-                "bad-iss",
-                "--audience",
-                "a",
-                "--public-key",
-                str(k1),
-            ],
-            stdout=out,
-            stderr=err,
-        )
-        assert rc == EX_CONFIG and "bad issuer config" in err.getvalue()
-
-    # 7. --version, --help, main(), _main_serve() direct & python -m vfs.mcp subprocess parity.
-    out, err = io.StringIO(), io.StringIO()
-    assert _run(["--version"], stdout=out, stderr=err) == EX_OK
-    assert out.getvalue().startswith("vfs ")
-    assert main(["--version"]) == EX_OK
-
-    out, err = io.StringIO(), io.StringIO()
-    assert _main_serve(["--help"], stdout=out, stderr=err) == EX_OK
-    assert "--transport" in out.getvalue()
-
-    out, err = io.StringIO(), io.StringIO()
-    assert _main_serve(["--url", db_url, "--transport", "stdio", "--as", "system"], stdout=out, stderr=err) == EX_USAGE
-
-    proc_help = subprocess.run(
-        [sys.executable, "-m", "vfs.mcp", "--help"],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=15,
-    )
-    assert proc_help.returncode == EX_OK and "--transport" in proc_help.stdout
-
-    proc_sys = subprocess.run(
-        [sys.executable, "-m", "vfs.mcp", "--url", db_url, "--transport", "stdio", "--as", "system"],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=15,
-    )
-    assert proc_sys.returncode == EX_USAGE
-    assert proc_sys.stdout == ""
-    assert "system" in proc_sys.stderr.lower()
-
-
-async def test_serve_end_to_end_tools_list_matches_m1(tmp_path: FsPath) -> None:
-    """``python -m vfs.mcp`` over real stdio serves ``cli`` by default and 21 verbs under ``--tools verbs``."""
-    db_url = f"sqlite+aiosqlite:///{tmp_path / 'e2e.db'}"
+@pytest.fixture
+def no_resource_warnings() -> Iterator[None]:
+    """Assert that a test emits zero ``ResourceWarning`` records."""
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", ResourceWarning)
-
-        params_cli = StdioServerParameters(
-            command=sys.executable,
-            args=[
-                "-m",
-                "vfs.mcp",
-                "--url",
-                db_url,
-                "--transport",
-                "stdio",
-                "--as",
-                "alice",
-                "--posture",
-                "read",
-                "--embedder",
-                "hash:64",
-            ],
-        )
-        async with (
-            stdio_client(params_cli) as (read_stream, write_stream),
-            ClientSession(read_stream, write_stream) as session,
-        ):
-            await session.initialize()
-            listed = await session.list_tools()
-            assert [tool.name for tool in listed.tools] == ["cli"]
-
-        params_verbs = StdioServerParameters(
-            command=sys.executable,
-            args=[
-                "-m",
-                "vfs.mcp",
-                "--url",
-                db_url,
-                "--transport",
-                "stdio",
-                "--as",
-                "alice",
-                "--posture",
-                "read",
-                "--tools",
-                "verbs",
-            ],
-        )
-        async with (
-            stdio_client(params_verbs) as (read_stream, write_stream),
-            ClientSession(read_stream, write_stream) as session,
-        ):
-            await session.initialize()
-            listed_verbs = await session.list_tools()
-            assert len(listed_verbs.tools) == 21
-            assert "cli" not in {tool.name for tool in listed_verbs.tools}
-
+        yield
     assert not [w for w in caught if issubclass(w.category, ResourceWarning)]
 
 
-def test_sh_one_shot_repl_and_rebuild(tmp_path: FsPath, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``vfs sh`` (one-shot, REPL, TTY, errors) and ``vfs rebuild`` (full, --refresh, warnings, failure)."""
-    db_file = tmp_path / "sh.db"
-    db_url = f"sqlite+aiosqlite:///{db_file}"
+def _mock_rebuild_router(
+    monkeypatch: pytest.MonkeyPatch,
+    db_url: str,
+    report: Maintenance,
+) -> Callable[..., AsyncVirtualFileSystem]:
+    real_router = vfs.cli.router_from_url
 
-    async def _seed() -> None:
-        fs = AsyncVirtualFileSystem(storage=SQLiteStorage(path=str(db_file), posture="read_write"))
-        try:
-            assert (await fs.write(path="/notes/hello.md", content="hello from vfs\n", parents=True)).success is True
-        finally:
-            await fs.close()
+    def _factory(*_a: Any, **_kw: Any) -> AsyncVirtualFileSystem:
+        fs = real_router(db_url)
+        root = fs.mounts()[0].storage
 
-    asyncio.run(_seed())
+        async def _fake_rebuild(*_ra: Any, **_rkw: Any) -> Maintenance:
+            return report
 
-    # 1. One-shot -c and positional line forms.
-    out, err = io.StringIO(), io.StringIO()
-    rc = _run(["sh", "--url", db_url, "--cwd", "/notes", "--as", "alice", "-c", "cat hello.md"], stdout=out, stderr=err)
-    assert rc == EX_OK and out.getvalue() == "hello from vfs\n" and err.getvalue() == ""
+        monkeypatch.setattr(root, "rebuild", _fake_rebuild)
+        return fs
 
-    out, err = io.StringIO(), io.StringIO()
-    rc = _run(["sh", "--url", db_url, "--cwd", "/notes", "cat hello.md"], stdout=out, stderr=err)
-    assert rc == EX_OK and out.getvalue() == "hello from vfs\n"
+    return _factory
 
-    # 2. Usage / config errors on sh.
-    out, err = io.StringIO(), io.StringIO()
-    assert _run(["sh"], stdout=out, stderr=err) == EX_USAGE
-    out, err = io.StringIO(), io.StringIO()
-    assert _run(["sh", "--url", db_url, "-c", "ls", "ls"], stdout=out, stderr=err) == EX_USAGE
-    out, err = io.StringIO(), io.StringIO()
-    assert _run(["sh", "--url", db_url, "--as", "system", "-c", "ls"], stdout=out, stderr=err) == EX_USAGE
-    out, err = io.StringIO(), io.StringIO()
-    assert _run(["sh", "--url", db_url, "--cwd", "/\x00bad", "-c", "ls"], stdout=out, stderr=err) == EX_USAGE
-    out, err = io.StringIO(), io.StringIO()
-    assert _run(["sh", "--url", "sqlite:///sync.db", "-c", "ls"], stdout=out, stderr=err) == EX_CONFIG
 
-    # 3. Syntax error writes rendered error text to stderr and exits non-zero; stderr from command writes to stderr.
-    out, err = io.StringIO(), io.StringIO()
-    rc = _run(["sh", "--url", db_url, "-c", "echo 'unterminated"], stdout=out, stderr=err)
-    assert rc != 0 and err.getvalue() != ""
-
-    out, err = io.StringIO(), io.StringIO()
-    rc = _run(["sh", "--url", db_url, "-c", "cat /does_not_exist"], stdout=out, stderr=err)
-    assert rc != 0 and err.getvalue() != ""
-
-    # 4. Piped multi-line REPL emits zero prompts on non-TTY stdin and stops on exit/EOF.
-    piped_in = io.StringIO("\nls /notes\ncat /notes/hello.md\nexit\necho unreachable\n")
-    out, err = io.StringIO(), io.StringIO()
-    rc = _run(["sh", "--url", db_url], stdin=piped_in, stdout=out, stderr=err)
-    assert rc == EX_OK
-    assert "hello.md" in out.getvalue() and "hello from vfs\n" in out.getvalue()
-    assert "unreachable" not in out.getvalue()
-    assert "vfs:/" not in err.getvalue()
-
-    # Empty EOF piped REPL returns 0.
-    out, err = io.StringIO(), io.StringIO()
-    assert _run(["sh", "--url", db_url], stdin=io.StringIO(""), stdout=out, stderr=err) == EX_OK
-
-    # Interactive TTY REPL emits prompts and survives KeyboardInterrupt on readline and command execution.
-    tty_err = _TtyStringIO()
-    tty_out = io.StringIO()
-    lines_iter = iter(["\n", "echo tty-ok\n", "quit\n"])
-    kb_once = {"readline": True}
-
-    class _InteractiveIn(_TtyStringIO):
-        def readline(self, size: int = -1) -> str:
-            if kb_once["readline"]:
-                kb_once["readline"] = False
-                raise KeyboardInterrupt
-            return next(lines_iter, "")
-
-    rc = _run(["sh", "--url", db_url], stdin=_InteractiveIn(), stdout=tty_out, stderr=tty_err)
-    assert rc == EX_OK
-    assert "vfs:/> " in tty_err.getvalue()
-    assert "tty-ok\n" in tty_out.getvalue()
-
-    # Interactive KeyboardInterrupt during fs.cli continues cleanly; non-interactive KeyboardInterrupt exits 0.
+def _patch_flaky_cli_router(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Patch ``router_from_url`` so the first ``fs.cli`` call raises ``KeyboardInterrupt``."""
     real_router = vfs.cli.router_from_url
 
     def _kb_router(*args: Any, **kwargs: Any) -> AsyncVirtualFileSystem:
@@ -681,141 +227,158 @@ def test_sh_one_shot_repl_and_rebuild(tmp_path: FsPath, monkeypatch: pytest.Monk
         return fs
 
     monkeypatch.setattr(vfs.cli, "router_from_url", _kb_router)
-    tty_err2, tty_out2 = _TtyStringIO(), io.StringIO()
-    rc = _run(
-        ["sh", "--url", db_url], stdin=_TtyStringIO("echo first\necho second\n"), stdout=tty_out2, stderr=tty_err2
+
+
+# ---------------------------------------------------------------------------
+# vfs serve: safety refusals, lifecycle, and transport wiring
+# ---------------------------------------------------------------------------
+
+
+def test_serve_refuses_system_principal_before_opening_storage(
+    sqlite_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``--as system`` exits ``EX_USAGE`` with zero stdout bytes and zero storage or transport calls."""
+    router_calls = 0
+    real_router = vfs.cli.router_from_url
+
+    def spy_router(*args: Any, **kwargs: Any) -> AsyncVirtualFileSystem:
+        nonlocal router_calls
+        router_calls += 1
+        return real_router(*args, **kwargs)
+
+    serve_calls: list[dict[str, Any]] = []
+    transport_starts = 0
+    serve_mod = sys.modules["vfs.mcp.serve"]
+    real_serve = vfs.mcp.serve
+
+    async def spy_serve(fs: AsyncVirtualFileSystem, **kwargs: Any) -> None:
+        serve_calls.append(kwargs)
+        await real_serve(fs, **kwargs)
+
+    async def spy_stdio_run(*_args: Any, **_kwargs: Any) -> None:
+        nonlocal transport_starts
+        transport_starts += 1
+
+    monkeypatch.setattr(vfs.cli, "router_from_url", spy_router)
+    monkeypatch.setattr(vfs.mcp, "serve", spy_serve)
+    monkeypatch.setattr(serve_mod, "_serve_stdio", spy_stdio_run)
+
+    out, err = io.StringIO(), io.StringIO()
+    code = _run(["serve", "--url", sqlite_url, "--transport", "stdio", "--as", "system"], stdout=out, stderr=err)
+    assert code == EX_USAGE
+    assert out.getvalue() == ""
+    assert "system" in err.getvalue().lower()
+    assert router_calls == 0
+    assert serve_calls == []
+    assert transport_starts == 0
+
+
+def test_serve_refuses_open_mount_before_starting_transport(
+    sqlite_db_path: FsPath,
+    sqlite_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Default-open SQLite DB and nested ``/contrib`` contribute posture exit ``EX_CONFIG`` before transport."""
+
+    async def _seed_nested() -> None:
+        fs = AsyncVirtualFileSystem(storage=SQLiteStorage(path=str(sqlite_db_path), posture="read_write"))
+        try:
+            res = await fs.set_posture("/contrib", "contribute", authority=Authority.system())
+            assert res.success is True
+        finally:
+            await fs.close()
+
+    asyncio.run(_seed_nested())
+
+    transport_starts = 0
+    serve_mod = sys.modules["vfs.mcp.serve"]
+
+    async def spy_stdio_run(*_args: Any, **_kwargs: Any) -> None:
+        nonlocal transport_starts
+        transport_starts += 1
+
+    monkeypatch.setattr(serve_mod, "_serve_stdio", spy_stdio_run)
+
+    out, err = io.StringIO(), io.StringIO()
+    code = _run(["serve", "--url", sqlite_url, "--transport", "stdio", "--as", "alice"], stdout=out, stderr=err)
+    assert code == EX_CONFIG
+    assert out.getvalue() == ""
+    assert "/" in err.getvalue() and "/contrib" in err.getvalue()
+    assert transport_starts == 0
+
+
+def test_serve_allow_open_passes_stdio_transport(
+    sqlite_url: str,
+    captured_serve: list[dict[str, Any]],
+    tracked_closes: list[bool],
+) -> None:
+    """``--allow-open`` forwards ``StdioTransport`` with ``allow_open=True``, user authority, and closes ``fs``."""
+    out, err = io.StringIO(), io.StringIO()
+    code = _run(
+        ["serve", "--url", sqlite_url, "--transport", "stdio", "--as", "alice", "--allow-open"],
+        stdout=out,
+        stderr=err,
     )
-    assert rc == EX_OK and "second\n" in tty_out2.getvalue()
+    assert code == EX_OK
+    assert out.getvalue() == "" and err.getvalue() == ""
+    assert len(captured_serve) == 1
+    cfg = captured_serve[0]["transport"]
+    assert isinstance(cfg, StdioTransport)
+    assert cfg.allow_open is True
+    assert cfg.authority == Authority.of(Principal("alice", kind="user"))
+    assert tracked_closes == [True]
 
-    # Non-interactive KeyboardInterrupt during fs.cli exits EX_OK via outer handler.
+
+@pytest.mark.parametrize(
+    "exc_cls", [KeyboardInterrupt, asyncio.CancelledError], ids=["keyboard-interrupt", "cancelled"]
+)
+def test_serve_graceful_signal_exits_ok(
+    exc_cls: type[BaseException],
+    sqlite_url: str,
+    tracked_closes: list[bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``KeyboardInterrupt`` and ``CancelledError`` during serve exit ``EX_OK`` after closing ``fs``."""
+
+    async def fake_serve_interrupt(_fs: AsyncVirtualFileSystem, **_kwargs: Any) -> None:
+        raise exc_cls
+
+    monkeypatch.setattr(vfs.mcp, "serve", fake_serve_interrupt)
     out, err = io.StringIO(), io.StringIO()
-    assert _run(["sh", "--url", db_url], stdin=io.StringIO("echo boom\n"), stdout=out, stderr=err) == EX_OK
+    assert _run(["serve", "--url", sqlite_url, "--as", "anon", "--allow-open"], stdout=out, stderr=err) == EX_OK
+    assert tracked_closes == [True]
 
-    # Non-interactive KeyboardInterrupt during readline exits EX_OK.
-    class _KbReadline(io.StringIO):
-        def readline(self, size: int = -1) -> str:
-            raise KeyboardInterrupt
 
+def test_serve_runtime_error_exits_nonzero(
+    sqlite_url: str,
+    tracked_closes: list[bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``RuntimeError`` from ``vfs.mcp.serve`` prints its message, exits 1, and closes ``fs``."""
+
+    async def fake_serve_runtime(_fs: AsyncVirtualFileSystem, **_kwargs: Any) -> None:
+        raise RuntimeError("inspection failed")
+
+    monkeypatch.setattr(vfs.mcp, "serve", fake_serve_runtime)
     out, err = io.StringIO(), io.StringIO()
-    assert _run(["sh", "--url", db_url], stdin=_KbReadline(), stdout=out, stderr=err) == EX_OK
-    monkeypatch.setattr(vfs.cli, "router_from_url", real_router)
+    assert _run(["serve", "--url", sqlite_url, "--as", "anon", "--allow-open"], stdout=out, stderr=err) == 1
+    assert "inspection failed" in err.getvalue()
+    assert tracked_closes == [True]
 
-    # 5. vfs rebuild and vfs rebuild --refresh.
+
+def test_serve_sync_driver_exits_config() -> None:
+    """Sync SQLite driver URLs exit ``EX_CONFIG`` with zero stdout."""
     out, err = io.StringIO(), io.StringIO()
-    rc = _run(["rebuild", "--url", db_url, "--embedder", "hash:64"], stdout=out, stderr=err)
-    assert rc == EX_OK, err.getvalue()
-    assert "rebuilt" in out.getvalue()
-    assert "embedded=" in out.getvalue()
-    assert "model=hash/blake2b-tokens-bigrams@64" in out.getvalue()
+    assert _run(["serve", "--url", "sqlite:///sync.db", "--as", "alice"], stdout=out, stderr=err) == EX_CONFIG
+    assert out.getvalue() == "" and "sqlite+aiosqlite" in err.getvalue()
 
-    out, err = io.StringIO(), io.StringIO()
-    rc = _run(["rebuild", "--url", db_url, "--embedder", "hash:64", "--refresh"], stdout=out, stderr=err)
-    assert rc == EX_OK, err.getvalue()
-    assert "refreshed" in out.getvalue()
 
-    # Rebuild usage & config errors.
-    out, err = io.StringIO(), io.StringIO()
-    assert _run(["rebuild"], stdout=out, stderr=err) == EX_USAGE
-    out, err = io.StringIO(), io.StringIO()
-    assert _run(["rebuild", "--url", "sqlite:///sync.db"], stdout=out, stderr=err) == EX_CONFIG
-
-    # Rebuild warnings and failure paths, plus unsupported storage.
-    class _NoRebuildStorage:
-        name = "norebuild"
-        description = "stub"
-
-        def capabilities(self) -> frozenset[Any]:
-            return frozenset({"read", "stat", "ls", "tree"})
-
-        async def read(self, **_kw: Any) -> Rows[EntryRow]:
-            return Rows[EntryRow]()
-
-        async def stat(self, **_kw: Any) -> Rows[EntryRow]:
-            return Rows[EntryRow]()
-
-        async def ls(self, **_kw: Any) -> Rows[EntryRow]:
-            return Rows[EntryRow]()
-
-        async def tree(self, **_kw: Any) -> Rows[EntryRow]:
-            return Rows[EntryRow]()
-
-    monkeypatch.setattr(
-        vfs.cli,
-        "router_from_url",
-        lambda *_a, **_kw: AsyncVirtualFileSystem(storage=_NoRebuildStorage()),
-    )
-    out, err = io.StringIO(), io.StringIO()
-    assert _run(["rebuild", "--url", db_url], stdout=out, stderr=err) == EX_CONFIG
-    assert "does not support rebuild" in err.getvalue()
-
-    def _mock_rebuild_router(report: Maintenance) -> Any:
-        def _factory(*_a: Any, **_kw: Any) -> AsyncVirtualFileSystem:
-            fs = real_router(db_url)
-            root = fs.mounts()[0].storage
-
-            async def _fake_rebuild(*_ra: Any, **_rkw: Any) -> Maintenance:
-                return report
-
-            monkeypatch.setattr(root, "rebuild", _fake_rebuild)
-            return fs
-
-        return _factory
-
-    # Success with rendering report + warning error.
-    warn_report = Maintenance(
-        ops=("rebuild",),
-        rendering=RenderingReport(rendered=2),
-        errors=[classified(ErrorKind.truncated, severity=Severity.warning, detail="partial")],
-    )
-    monkeypatch.setattr(vfs.cli, "router_from_url", _mock_rebuild_router(warn_report))
-    out, err = io.StringIO(), io.StringIO()
-    assert _run(["rebuild", "--url", db_url], stdout=out, stderr=err) == EX_OK
-    assert "rendered=2" in out.getvalue() and "vfs.budget_exhausted.truncated" in err.getvalue()
-
-    # Failed rebuild exits 1 with errors on stderr.
-    fail_report = Maintenance(
-        ops=("rebuild",),
-        errors=[classified(ErrorKind.conflict, detail="lease held")],
-    )
-    monkeypatch.setattr(vfs.cli, "router_from_url", _mock_rebuild_router(fail_report))
-    out, err = io.StringIO(), io.StringIO()
-    assert _run(["rebuild", "--url", db_url], stdout=out, stderr=err) == 1
-    assert "lease held" in err.getvalue()
-
-    # Exercise SIGTERM fallback when add_signal_handler raises NotImplementedError and non-int SystemExit helper.
-    monkeypatch.setattr(vfs.cli, "router_from_url", real_router)
-    assert vfs.cli._exit_code(SystemExit(None)) == EX_OK
-    assert vfs.cli._exit_code(SystemExit("fatal")) == 1
-    parser = vfs.cli._CliParser(stdout_stream=io.StringIO(), stderr_stream=io.StringIO())
-    parser._print_message("")  # empty message no-op
-
-    async def _exercise_sigterm_fallback() -> None:
-        loop = asyncio.get_running_loop()
-        monkeypatch.setattr(
-            loop,
-            "add_signal_handler",
-            lambda *_a, **_kw: (_ for _ in ()).throw(NotImplementedError("win")),
-        )
-        fs = real_router(db_url)
-
-        class _FakeMcp:
-            async def serve(self, *_a: Any, **_kw: Any) -> None:
-                return None
-
-        await vfs.cli._run_serve_async(_FakeMcp(), fs, {})
-
-    asyncio.run(_exercise_sigterm_fallback())
-    assert signal.SIGTERM is not None
-
-    # Exercise empty-stderr failed Run fallback in _write_run_output and missing vfs.mcp ImportError in _handle_serve.
-    err_out, err_err = io.StringIO(), io.StringIO()
-    vfs.cli._write_run_output(
-        Run(ops=("cli",), exit_code=124, errors=[classified(ErrorKind.timeout, detail="deadline")]),
-        stdout=err_out,
-        stderr=err_err,
-    )
-    assert "deadline" in err_err.getvalue()
-
+def test_serve_missing_mcp_extra_exits_config(
+    sqlite_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Missing ``vfs.mcp`` dependency exits ``EX_CONFIG`` naming ``vfs-py[mcp]`` with empty stdout."""
     real_import = importlib.import_module
     monkeypatch.setattr(
         importlib,
@@ -826,28 +389,269 @@ def test_sh_one_shot_repl_and_rebuild(tmp_path: FsPath, monkeypatch: pytest.Monk
             else real_import(name, package)
         ),
     )
-    imp_out, imp_err = io.StringIO(), io.StringIO()
-    assert _run(["serve", "--url", db_url, "--as", "alice"], stdout=imp_out, stderr=imp_err) == EX_CONFIG
-    assert imp_out.getvalue() == "" and "vfs-py[mcp]" in imp_err.getvalue()
+    out, err = io.StringIO(), io.StringIO()
+    assert _run(["serve", "--url", sqlite_url, "--as", "alice"], stdout=out, stderr=err) == EX_CONFIG
+    assert out.getvalue() == "" and "vfs-py[mcp]" in err.getvalue()
 
 
-def test_mcp_main_module_imports_main_serve() -> None:
-    """Importing ``vfs.mcp.__main__`` wires its entry point directly to ``vfs.cli._main_serve``."""
-    main_mod = importlib.import_module("vfs.mcp.__main__")
-    assert main_mod._main_serve is _main_serve
+# ---------------------------------------------------------------------------
+# vfs serve: HTTP flags, key files, env fallbacks, and validation
+# ---------------------------------------------------------------------------
 
 
-def test_serve_over_limit_leeway_and_keys_report_verifier_message(tmp_path: FsPath) -> None:
-    db_url = f"sqlite+aiosqlite:///{tmp_path / 'leeway.db'}"
-    k1 = tmp_path / "k1.pem"
-    k1.write_bytes(public_pem(private_key()))
-
+def test_serve_http_explicit_flags_configure_transport(
+    sqlite_url: str,
+    key_files: _KeyFiles,
+    captured_serve: list[dict[str, Any]],
+) -> None:
+    """Single bare key with zero leeway and explicit HTTP flags builds ``HttpTransport``."""
     out, err = io.StringIO(), io.StringIO()
     rc = _run(
         [
             "serve",
             "--url",
-            db_url,
+            sqlite_url,
+            "--transport",
+            "http",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "9000",
+            "--tools",
+            "read,ls",
+            "--allow-anonymous",
+            "--issuer",
+            "https://iss.test",
+            "--audience",
+            "https://aud.test",
+            "--public-key",
+            str(key_files.k1),
+        ],
+        stdout=out,
+        stderr=err,
+    )
+    assert rc == EX_OK and out.getvalue() == "" and err.getvalue() == ""
+    cfg = captured_serve[-1]["transport"]
+    assert isinstance(cfg, HttpTransport)
+    assert cfg.host == "0.0.0.0"
+    assert cfg.port == 9000
+    assert cfg.tools == frozenset({"read", "ls"})
+    assert cfg.allow_anonymous is True
+    assert isinstance(cfg.token_verifier, PyJWTVerifier)
+
+
+def test_serve_http_env_fallbacks_configure_transport(
+    sqlite_url: str,
+    key_files: _KeyFiles,
+    captured_serve: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``VFS_URL``, ``VFS_SCHEMA``, ``VFS_EMBEDDER``, and ``VFS_JWT_*`` supply HTTP serve defaults."""
+    monkeypatch.setenv("VFS_URL", sqlite_url)
+    monkeypatch.setenv("VFS_SCHEMA", "app")
+    monkeypatch.setenv("VFS_EMBEDDER", "hash:32")
+    monkeypatch.setenv("VFS_JWT_ISSUER", "https://iss.env")
+    monkeypatch.setenv("VFS_JWT_AUDIENCE", "https://aud.env")
+    monkeypatch.setenv("VFS_JWT_PUBLIC_KEY_FILE", str(key_files.k1))
+    monkeypatch.setenv("VFS_JWT_LEEWAY", "30")
+    out, err = io.StringIO(), io.StringIO()
+    assert _run(["serve", "--transport", "http"], stdout=out, stderr=err) == EX_OK
+    cfg = captured_serve[-1]["transport"]
+    assert isinstance(cfg, HttpTransport) and isinstance(cfg.token_verifier, PyJWTVerifier)
+
+
+def test_serve_http_repeated_bare_keys_with_leeway(
+    sqlite_url: str,
+    key_files: _KeyFiles,
+    captured_serve: list[dict[str, Any]],
+) -> None:
+    """Repeated bare ``--public-key`` flags with ``--leeway`` build a multi-key verifier."""
+    out, err = io.StringIO(), io.StringIO()
+    rc = _run(
+        [
+            "serve",
+            "--url",
+            sqlite_url,
+            "--transport",
+            "http",
+            "--issuer",
+            "https://iss.test",
+            "--audience",
+            "https://aud.test",
+            "--public-key",
+            str(key_files.k1),
+            "--public-key",
+            str(key_files.k2),
+            "--leeway",
+            "15",
+        ],
+        stdout=out,
+        stderr=err,
+    )
+    assert rc == EX_OK
+    cfg = captured_serve[-1]["transport"]
+    assert isinstance(cfg, HttpTransport) and isinstance(cfg.token_verifier, PyJWTVerifier)
+
+
+def test_serve_http_kid_mapping_with_verbs_tools(
+    sqlite_url: str,
+    key_files: _KeyFiles,
+    captured_serve: list[dict[str, Any]],
+) -> None:
+    """``kid=path`` key mapping mode with ``--tools verbs`` configures ``HttpTransport``."""
+    out, err = io.StringIO(), io.StringIO()
+    rc = _run(
+        [
+            "serve",
+            "--url",
+            sqlite_url,
+            "--transport",
+            "http",
+            "--issuer",
+            "https://iss.test",
+            "--audience",
+            "https://aud.test",
+            "--public-key",
+            f"k1={key_files.k1}",
+            "--public-key",
+            f"k2={key_files.k2}",
+            "--tools",
+            "verbs",
+        ],
+        stdout=out,
+        stderr=err,
+    )
+    assert rc == EX_OK
+    cfg = captured_serve[-1]["transport"]
+    assert isinstance(cfg, HttpTransport)
+    assert cfg.tools == "verbs"
+
+
+def test_serve_stdio_actor_builds_delegated_authority(
+    sqlite_url: str,
+    captured_serve: list[dict[str, Any]],
+) -> None:
+    """``--actor`` on stdio produces ``Authority.on_behalf_of(..., actor=Principal(..., kind='service'))``."""
+    out, err = io.StringIO(), io.StringIO()
+    rc = _run(
+        [
+            "serve",
+            "--url",
+            sqlite_url,
+            "--transport",
+            "stdio",
+            "--as",
+            "alice",
+            "--actor",
+            "svc-bridge",
+            "--tools",
+            "cli",
+        ],
+        stdout=out,
+        stderr=err,
+    )
+    assert rc == EX_OK
+    expected_auth = Authority.on_behalf_of(
+        {Principal("alice", kind="user")},
+        actor=Principal("svc-bridge", kind="service"),
+    )
+    cfg = captured_serve[-1]["transport"]
+    assert isinstance(cfg, StdioTransport)
+    assert cfg.authority == expected_auth
+    assert cfg.tools == "cli"
+
+
+def _http_argv(url: str, *extra: str) -> list[str]:
+    return ["serve", "--url", url, "--transport", "http", "--issuer", "i", "--audience", "a", *extra]
+
+
+_SERVE_USAGE_CASES: dict[str, Callable[[str, _KeyFiles], list[str]]] = {
+    "missing-url": lambda _u, _k: ["serve"],
+    "missing-as-on-stdio": lambda u, _k: ["serve", "--url", u],
+    "http-flag-on-stdio": lambda u, _k: ["serve", "--url", u, "--as", "alice", "--host", "127.0.0.1"],
+    "actor-with-anon": lambda u, _k: ["serve", "--url", u, "--as", "anon", "--actor", "svc"],
+    "invalid-principal": lambda u, _k: ["serve", "--url", u, "--as", "group:eng"],
+    "invalid-actor": lambda u, _k: ["serve", "--url", u, "--as", "alice", "--actor", "system"],
+    "blank-tools": lambda u, _k: ["serve", "--url", u, "--as", "alice", "--tools", ""],
+    "empty-tool-entry": lambda u, _k: ["serve", "--url", u, "--as", "alice", "--tools", "read,,ls"],
+    "cli-plus-verb-on-stdio": lambda u, _k: ["serve", "--url", u, "--as", "alice", "--tools", "cli,read"],
+    "as-on-http": lambda u, _k: ["serve", "--url", u, "--transport", "http", "--as", "alice"],
+    "blank-host": lambda u, _k: ["serve", "--url", u, "--transport", "http", "--host", "   "],
+    "bad-port-syntax": lambda u, _k: ["serve", "--url", u, "--transport", "http", "--port", "abc"],
+    "port-out-of-range": lambda u, _k: ["serve", "--url", u, "--transport", "http", "--port", "70000"],
+    "missing-issuer": lambda u, _k: ["serve", "--url", u, "--transport", "http"],
+    "missing-audience": lambda u, _k: ["serve", "--url", u, "--transport", "http", "--issuer", "i"],
+    "missing-public-key": lambda u, _k: _http_argv(u),
+    "mixed-bare-and-kid": lambda u, k: _http_argv(u, "--public-key", str(k.k1), "--public-key", f"k2={k.k2}"),
+    "blank-bare-key": lambda u, _k: _http_argv(u, "--public-key", "   "),
+    "blank-kid": lambda u, _k: _http_argv(u, "--public-key", "=onlypath"),
+    "duplicate-kid": lambda u, k: _http_argv(u, "--public-key", f"k1={k.k1}", "--public-key", f"k1={k.k2}"),
+    "non-float-leeway": lambda u, k: _http_argv(u, "--public-key", str(k.k1), "--leeway", "not-a-float"),
+    "unknown-flag": lambda _u, _k: ["--unknown-flag"],
+}
+
+
+@pytest.mark.parametrize("build_argv", _SERVE_USAGE_CASES.values(), ids=_SERVE_USAGE_CASES.keys())
+def test_serve_usage_errors_exit_usage(
+    build_argv: Callable[[str, _KeyFiles], list[str]],
+    sqlite_url: str,
+    key_files: _KeyFiles,
+    captured_serve: list[dict[str, Any]],
+) -> None:
+    """Invalid ``serve`` CLI flag combinations exit ``EX_USAGE`` with zero stdout."""
+    out, err = io.StringIO(), io.StringIO()
+    argv = build_argv(sqlite_url, key_files)
+    assert _run(argv, stdout=out, stderr=err) == EX_USAGE
+    assert out.getvalue() == ""
+    assert err.getvalue()
+
+
+_HTTP_CONFIG_CASES: dict[str, Callable[[_KeyFiles], list[str]]] = {
+    "negative-leeway": lambda k: ["--public-key", str(k.k1), "--leeway", "-1"],
+    "leeway-over-max": lambda k: ["--public-key", str(k.k1), "--leeway", "301"],
+    "nan-leeway": lambda k: ["--public-key", str(k.k1), "--leeway", "nan"],
+    "corrupt-bare-key": lambda k: ["--public-key", str(k.bad)],
+    "corrupt-mapped-key": lambda k: ["--public-key", f"k1={k.bad}"],
+    "oversize-key": lambda k: ["--public-key", str(k.huge)],
+    "missing-key": lambda k: ["--public-key", str(k.missing)],
+    "too-many-keys": lambda k: [arg for i in range(9) for arg in ("--public-key", f"k{i}={k.k1}")],
+}
+
+
+@pytest.mark.parametrize("build_extra", _HTTP_CONFIG_CASES.values(), ids=_HTTP_CONFIG_CASES.keys())
+def test_serve_http_config_errors_exit_config(
+    build_extra: Callable[[_KeyFiles], list[str]],
+    sqlite_url: str,
+    key_files: _KeyFiles,
+    captured_serve: list[dict[str, Any]],
+) -> None:
+    """Out-of-range leeway, too many keys, or unreadable/corrupt key files exit ``EX_CONFIG`` without leaking bytes."""
+    extra = build_extra(key_files)
+    out, err = io.StringIO(), io.StringIO()
+    rc = _run(
+        ["serve", "--url", sqlite_url, "--transport", "http", "--issuer", "i", "--audience", "a", *extra],
+        stdout=out,
+        stderr=err,
+    )
+    assert rc == EX_CONFIG
+    assert out.getvalue() == ""
+    assert "SECRET_NOT_A_PEM_BYTES_12345" not in err.getvalue()
+    if str(key_files.bad) in " ".join(extra):
+        assert str(key_files.bad) in err.getvalue()
+
+
+def test_serve_http_corrupt_rotated_key_names_offending_file(
+    sqlite_url: str,
+    key_files: _KeyFiles,
+    captured_serve: list[dict[str, Any]],
+) -> None:
+    """Multi-key rotation with a corrupt second key names only the offending path and never echoes PEM bytes."""
+    out, err = io.StringIO(), io.StringIO()
+    rc = _run(
+        [
+            "serve",
+            "--url",
+            sqlite_url,
             "--transport",
             "http",
             "--issuer",
@@ -855,7 +659,73 @@ def test_serve_over_limit_leeway_and_keys_report_verifier_message(tmp_path: FsPa
             "--audience",
             "a",
             "--public-key",
-            str(k1),
+            f"k1={key_files.k1}",
+            "--public-key",
+            f"k2={key_files.bad}",
+        ],
+        stdout=out,
+        stderr=err,
+    )
+    assert rc == EX_CONFIG and out.getvalue() == ""
+    assert str(key_files.bad) in err.getvalue()
+    assert "SECRET_NOT_A_PEM_BYTES_12345" not in err.getvalue()
+
+
+def test_serve_http_non_pem_verifier_error_reports_verifier_message(
+    sqlite_url: str,
+    key_files: _KeyFiles,
+    captured_serve: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Non-PEM ``PyJWTVerifier`` configuration rejection surfaces the verifier's message."""
+    real_verifier = vfs.mcp.PyJWTVerifier
+
+    def _reject_once(*, issuer: str, audience: str, **kwargs: Any) -> Any:
+        if issuer == "bad-iss":
+            raise ValueError("bad issuer config")
+        return real_verifier(issuer=issuer, audience=audience, **kwargs)
+
+    monkeypatch.setattr(vfs.mcp, "PyJWTVerifier", _reject_once)
+    out, err = io.StringIO(), io.StringIO()
+    rc = _run(
+        [
+            "serve",
+            "--url",
+            sqlite_url,
+            "--transport",
+            "http",
+            "--issuer",
+            "bad-iss",
+            "--audience",
+            "a",
+            "--public-key",
+            str(key_files.k1),
+        ],
+        stdout=out,
+        stderr=err,
+    )
+    assert rc == EX_CONFIG and "bad issuer config" in err.getvalue()
+
+
+def test_serve_over_limit_leeway_reports_verifier_message(
+    sqlite_url: str,
+    key_files: _KeyFiles,
+) -> None:
+    """Leeway above 300 seconds exits ``EX_CONFIG`` with the verifier bounds message."""
+    out, err = io.StringIO(), io.StringIO()
+    rc = _run(
+        [
+            "serve",
+            "--url",
+            sqlite_url,
+            "--transport",
+            "http",
+            "--issuer",
+            "i",
+            "--audience",
+            "a",
+            "--public-key",
+            str(key_files.k1),
             "--leeway",
             "301",
         ],
@@ -865,12 +735,398 @@ def test_serve_over_limit_leeway_and_keys_report_verifier_message(tmp_path: FsPa
     assert rc == EX_CONFIG
     assert "a token verifier needs a finite leeway between 0 and 300 seconds" in err.getvalue()
 
-    out2, err2 = io.StringIO(), io.StringIO()
-    nine_keys = [arg for i in range(9) for arg in ("--public-key", f"k{i}={k1}")]
-    rc2 = _run(
-        ["serve", "--url", db_url, "--transport", "http", "--issuer", "i", "--audience", "a", *nine_keys],
-        stdout=out2,
-        stderr=err2,
+
+def test_serve_over_limit_public_keys_reports_verifier_message(
+    sqlite_url: str,
+    key_files: _KeyFiles,
+) -> None:
+    """More than 8 public keys exits ``EX_CONFIG`` with the verifier key-count message."""
+    out, err = io.StringIO(), io.StringIO()
+    nine_keys = [arg for i in range(9) for arg in ("--public-key", f"k{i}={key_files.k1}")]
+    rc = _run(
+        ["serve", "--url", sqlite_url, "--transport", "http", "--issuer", "i", "--audience", "a", *nine_keys],
+        stdout=out,
+        stderr=err,
     )
-    assert rc2 == EX_CONFIG
-    assert "a token verifier needs between 1 and 8 public_keys" in err2.getvalue()
+    assert rc == EX_CONFIG
+    assert "a token verifier needs between 1 and 8 public_keys" in err.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# Entry points and python -m vfs.mcp delegation
+# ---------------------------------------------------------------------------
+
+
+def test_cli_version_prints_package_version() -> None:
+    """``vfs --version`` prints the ``vfs <version>`` banner via both ``_run`` and ``main``."""
+    out, err = io.StringIO(), io.StringIO()
+    assert _run(["--version"], stdout=out, stderr=err) == EX_OK
+    assert out.getvalue().startswith("vfs ")
+    assert main(["--version"]) == EX_OK
+
+
+def test_main_serve_help_prints_transport_flag() -> None:
+    """``_main_serve(['--help'])`` exits ``EX_OK`` and prints ``--transport``."""
+    out, err = io.StringIO(), io.StringIO()
+    assert _main_serve(["--help"], stdout=out, stderr=err) == EX_OK
+    assert "--transport" in out.getvalue()
+
+
+def test_main_serve_refuses_system_principal(sqlite_url: str) -> None:
+    """``_main_serve`` refuses ``--as system`` with ``EX_USAGE``."""
+    out, err = io.StringIO(), io.StringIO()
+    assert _main_serve(["--url", sqlite_url, "--transport", "stdio", "--as", "system"], stdout=out, stderr=err) == (
+        EX_USAGE
+    )
+
+
+def test_python_m_vfs_mcp_help_matches_serve_help() -> None:
+    """``python -m vfs.mcp --help`` exits ``EX_OK`` with ``--transport`` on stdout."""
+    proc = subprocess.run(
+        [sys.executable, "-m", "vfs.mcp", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert proc.returncode == EX_OK and "--transport" in proc.stdout
+
+
+def test_python_m_vfs_mcp_refuses_system_principal(sqlite_url: str) -> None:
+    """``python -m vfs.mcp --as system`` exits ``EX_USAGE`` with empty stdout."""
+    proc = subprocess.run(
+        [sys.executable, "-m", "vfs.mcp", "--url", sqlite_url, "--transport", "stdio", "--as", "system"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert proc.returncode == EX_USAGE
+    assert proc.stdout == ""
+    assert "system" in proc.stderr.lower()
+
+
+def test_mcp_main_module_imports_main_serve() -> None:
+    """Importing ``vfs.mcp.__main__`` wires its entry point directly to ``vfs.cli._main_serve``."""
+    main_mod = importlib.import_module("vfs.mcp.__main__")
+    assert main_mod._main_serve is _main_serve
+
+
+async def test_serve_stdio_exposes_cli_tool_by_default(
+    sqlite_url: str,
+    no_resource_warnings: None,
+) -> None:
+    """``python -m vfs.mcp`` over real stdio serves only the ``cli`` tool by default."""
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-m",
+            "vfs.mcp",
+            "--url",
+            sqlite_url,
+            "--transport",
+            "stdio",
+            "--as",
+            "alice",
+            "--posture",
+            "read",
+            "--embedder",
+            "hash:64",
+        ],
+    )
+    async with (
+        stdio_client(params) as (read_stream, write_stream),
+        ClientSession(read_stream, write_stream) as session,
+    ):
+        await session.initialize()
+        listed = await session.list_tools()
+        assert [tool.name for tool in listed.tools] == ["cli"]
+
+
+async def test_serve_stdio_verbs_flag_exposes_all_agent_verbs(
+    sqlite_url: str,
+    no_resource_warnings: None,
+) -> None:
+    """``python -m vfs.mcp --tools verbs`` over real stdio serves 21 agent verbs without ``cli``."""
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-m",
+            "vfs.mcp",
+            "--url",
+            sqlite_url,
+            "--transport",
+            "stdio",
+            "--as",
+            "alice",
+            "--posture",
+            "read",
+            "--tools",
+            "verbs",
+        ],
+    )
+    async with (
+        stdio_client(params) as (read_stream, write_stream),
+        ClientSession(read_stream, write_stream) as session,
+    ):
+        await session.initialize()
+        listed = await session.list_tools()
+        assert len(listed.tools) == 21
+        assert "cli" not in {tool.name for tool in listed.tools}
+
+
+# ---------------------------------------------------------------------------
+# vfs sh: one-shot, REPL, TTY, and error paths
+# ---------------------------------------------------------------------------
+
+
+def test_sh_dash_c_runs_single_command(seeded_sh_url: str) -> None:
+    """``vfs sh -c`` executes one command under ``--cwd`` and ``--as``."""
+    out, err = io.StringIO(), io.StringIO()
+    rc = _run(
+        ["sh", "--url", seeded_sh_url, "--cwd", "/notes", "--as", "alice", "-c", "cat hello.md"],
+        stdout=out,
+        stderr=err,
+    )
+    assert rc == EX_OK and out.getvalue() == "hello from vfs\n" and err.getvalue() == ""
+
+
+def test_sh_positional_line_runs_single_command(seeded_sh_url: str) -> None:
+    """``vfs sh <line>`` executes a positional command line under ``--cwd``."""
+    out, err = io.StringIO(), io.StringIO()
+    rc = _run(["sh", "--url", seeded_sh_url, "--cwd", "/notes", "cat hello.md"], stdout=out, stderr=err)
+    assert rc == EX_OK and out.getvalue() == "hello from vfs\n"
+
+
+_SH_USAGE_CASES: dict[str, Callable[[str], list[str]]] = {
+    "missing-url": lambda _u: ["sh"],
+    "both-dash-c-and-positional": lambda u: ["sh", "--url", u, "-c", "ls", "ls"],
+    "as-system": lambda u: ["sh", "--url", u, "--as", "system", "-c", "ls"],
+    "nul-in-cwd": lambda u: ["sh", "--url", u, "--cwd", "/\x00bad", "-c", "ls"],
+}
+
+
+@pytest.mark.parametrize("build_argv", _SH_USAGE_CASES.values(), ids=_SH_USAGE_CASES.keys())
+def test_sh_usage_errors_exit_usage(build_argv: Callable[[str], list[str]], seeded_sh_url: str) -> None:
+    """Invalid ``vfs sh`` CLI invocations exit ``EX_USAGE``."""
+    out, err = io.StringIO(), io.StringIO()
+    assert _run(build_argv(seeded_sh_url), stdout=out, stderr=err) == EX_USAGE
+
+
+def test_sh_sync_driver_exits_config() -> None:
+    """``vfs sh`` refuses sync SQLite URLs with ``EX_CONFIG``."""
+    out, err = io.StringIO(), io.StringIO()
+    assert _run(["sh", "--url", "sqlite:///sync.db", "-c", "ls"], stdout=out, stderr=err) == EX_CONFIG
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["echo 'unterminated", "cat /does_not_exist"],
+    ids=["syntax-error", "missing-file"],
+)
+def test_sh_failed_command_writes_stderr(command: str, seeded_sh_url: str) -> None:
+    """Shell syntax errors and failing commands write diagnostics to stderr and exit non-zero."""
+    out, err = io.StringIO(), io.StringIO()
+    rc = _run(["sh", "--url", seeded_sh_url, "-c", command], stdout=out, stderr=err)
+    assert rc != 0 and err.getvalue() != ""
+
+
+def test_sh_piped_repl_omits_prompts_stopping_on_exit(seeded_sh_url: str) -> None:
+    """Piped multi-line REPL emits zero prompts on non-TTY stdin and stops on ``exit``."""
+    piped_in = io.StringIO("\nls /notes\ncat /notes/hello.md\nexit\necho unreachable\n")
+    out, err = io.StringIO(), io.StringIO()
+    rc = _run(["sh", "--url", seeded_sh_url], stdin=piped_in, stdout=out, stderr=err)
+    assert rc == EX_OK
+    assert "hello.md" in out.getvalue() and "hello from vfs\n" in out.getvalue()
+    assert "unreachable" not in out.getvalue()
+    assert "vfs:/" not in err.getvalue()
+
+
+def test_sh_empty_piped_repl_exits_ok(seeded_sh_url: str) -> None:
+    """An empty EOF piped REPL returns ``EX_OK``."""
+    out, err = io.StringIO(), io.StringIO()
+    assert _run(["sh", "--url", seeded_sh_url], stdin=io.StringIO(""), stdout=out, stderr=err) == EX_OK
+
+
+def test_sh_interactive_tty_repl_prompts_surviving_readline_interrupt(seeded_sh_url: str) -> None:
+    """Interactive TTY REPL emits prompts, skips blank lines, and survives ``KeyboardInterrupt`` on readline."""
+    tty_err = _TtyStringIO()
+    tty_out = io.StringIO()
+    lines_iter = iter(["\n", "echo tty-ok\n", "quit\n"])
+    kb_once = {"readline": True}
+
+    class _InteractiveIn(_TtyStringIO):
+        def readline(self, size: int = -1) -> str:
+            if kb_once["readline"]:
+                kb_once["readline"] = False
+                raise KeyboardInterrupt
+            return next(lines_iter, "")
+
+    rc = _run(["sh", "--url", seeded_sh_url], stdin=_InteractiveIn(), stdout=tty_out, stderr=tty_err)
+    assert rc == EX_OK
+    assert "vfs:/> " in tty_err.getvalue()
+    assert "tty-ok\n" in tty_out.getvalue()
+
+
+def test_sh_interactive_tty_repl_survives_command_interrupt(
+    seeded_sh_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Interactive ``KeyboardInterrupt`` during ``fs.cli`` continues cleanly to the next line."""
+    _patch_flaky_cli_router(monkeypatch)
+    tty_err, tty_out = _TtyStringIO(), io.StringIO()
+    rc = _run(
+        ["sh", "--url", seeded_sh_url],
+        stdin=_TtyStringIO("echo first\necho second\n"),
+        stdout=tty_out,
+        stderr=tty_err,
+    )
+    assert rc == EX_OK and "second\n" in tty_out.getvalue()
+
+
+def test_sh_non_interactive_command_interrupt_exits_ok(
+    seeded_sh_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Non-interactive ``KeyboardInterrupt`` during ``fs.cli`` exits ``EX_OK``."""
+    _patch_flaky_cli_router(monkeypatch)
+    out, err = io.StringIO(), io.StringIO()
+    assert _run(["sh", "--url", seeded_sh_url], stdin=io.StringIO("echo boom\n"), stdout=out, stderr=err) == EX_OK
+
+
+def test_sh_non_interactive_readline_interrupt_exits_ok(seeded_sh_url: str) -> None:
+    """Non-interactive ``KeyboardInterrupt`` during ``readline`` exits ``EX_OK``."""
+    out, err = io.StringIO(), io.StringIO()
+    assert _run(["sh", "--url", seeded_sh_url], stdin=_KbReadline(), stdout=out, stderr=err) == EX_OK
+
+
+# ---------------------------------------------------------------------------
+# vfs rebuild
+# ---------------------------------------------------------------------------
+
+
+def test_rebuild_full_reports_embedded_model(seeded_sh_url: str) -> None:
+    """``vfs rebuild`` rebuilds the index and prints embedded counts and model id."""
+    out, err = io.StringIO(), io.StringIO()
+    rc = _run(["rebuild", "--url", seeded_sh_url, "--embedder", "hash:64"], stdout=out, stderr=err)
+    assert rc == EX_OK, err.getvalue()
+    assert "rebuilt" in out.getvalue()
+    assert "embedded=" in out.getvalue()
+    assert "model=hash/blake2b-tokens-bigrams@64" in out.getvalue()
+
+
+def test_rebuild_refresh_reports_refreshed(rebuilt_sh_url: str) -> None:
+    """``vfs rebuild --refresh`` performs an incremental refresh and prints ``refreshed``."""
+    out, err = io.StringIO(), io.StringIO()
+    rc = _run(["rebuild", "--url", rebuilt_sh_url, "--embedder", "hash:64", "--refresh"], stdout=out, stderr=err)
+    assert rc == EX_OK, err.getvalue()
+    assert "refreshed" in out.getvalue()
+
+
+def test_rebuild_missing_url_exits_usage() -> None:
+    """``vfs rebuild`` without ``--url`` or ``VFS_URL`` exits ``EX_USAGE``."""
+    out, err = io.StringIO(), io.StringIO()
+    assert _run(["rebuild"], stdout=out, stderr=err) == EX_USAGE
+
+
+def test_rebuild_sync_driver_exits_config() -> None:
+    """``vfs rebuild`` refuses sync SQLite URLs with ``EX_CONFIG``."""
+    out, err = io.StringIO(), io.StringIO()
+    assert _run(["rebuild", "--url", "sqlite:///sync.db"], stdout=out, stderr=err) == EX_CONFIG
+
+
+def test_rebuild_unsupported_backend_exits_config(
+    sqlite_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A root storage without ``SupportsRebuild`` exits ``EX_CONFIG`` with a clear message."""
+    monkeypatch.setattr(
+        vfs.cli,
+        "router_from_url",
+        lambda *_a, **_kw: AsyncVirtualFileSystem(storage=_NoRebuildStorage()),
+    )
+    out, err = io.StringIO(), io.StringIO()
+    assert _run(["rebuild", "--url", sqlite_url], stdout=out, stderr=err) == EX_CONFIG
+    assert "does not support rebuild" in err.getvalue()
+
+
+def test_rebuild_success_with_warnings_writes_both_streams(
+    sqlite_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A successful rebuild with warnings prints rendering counts to stdout and warnings to stderr."""
+    warn_report = Maintenance(
+        ops=("rebuild",),
+        rendering=RenderingReport(rendered=2),
+        errors=[classified(ErrorKind.truncated, severity=Severity.warning, detail="partial")],
+    )
+    monkeypatch.setattr(vfs.cli, "router_from_url", _mock_rebuild_router(monkeypatch, sqlite_url, warn_report))
+    out, err = io.StringIO(), io.StringIO()
+    assert _run(["rebuild", "--url", sqlite_url], stdout=out, stderr=err) == EX_OK
+    assert "rendered=2" in out.getvalue() and "vfs.budget_exhausted.truncated" in err.getvalue()
+
+
+def test_rebuild_failure_exits_nonzero_with_errors_on_stderr(
+    sqlite_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed rebuild exits 1 and writes each error to stderr."""
+    fail_report = Maintenance(
+        ops=("rebuild",),
+        errors=[classified(ErrorKind.conflict, detail="lease held")],
+    )
+    monkeypatch.setattr(vfs.cli, "router_from_url", _mock_rebuild_router(monkeypatch, sqlite_url, fail_report))
+    out, err = io.StringIO(), io.StringIO()
+    assert _run(["rebuild", "--url", sqlite_url], stdout=out, stderr=err) == 1
+    assert "lease held" in err.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# Internal CLI edge helpers
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("code", "expected"), [(None, EX_OK), ("fatal", 1)], ids=["none", "string"])
+def test_exit_code_normalizes_system_exit(code: Any, expected: int) -> None:
+    """``_exit_code`` maps ``None`` to ``EX_OK`` and non-int exit payloads to 1."""
+    assert vfs.cli._exit_code(SystemExit(code)) == expected
+
+
+def test_cli_parser_ignores_empty_print_message() -> None:
+    """``_CliParser._print_message`` is a no-op for empty strings."""
+    out, err = io.StringIO(), io.StringIO()
+    parser = vfs.cli._CliParser(stdout_stream=out, stderr_stream=err)
+    parser._print_message("")
+    assert out.getvalue() == "" and err.getvalue() == ""
+
+
+async def test_run_serve_async_handles_unsupported_sigterm(
+    sqlite_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``_run_serve_async`` degrades cleanly when ``add_signal_handler`` raises ``NotImplementedError``."""
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(
+        loop,
+        "add_signal_handler",
+        lambda *_a, **_kw: (_ for _ in ()).throw(NotImplementedError("win")),
+    )
+    fs = vfs.cli.router_from_url(sqlite_url)
+
+    class _FakeMcp:
+        async def serve(self, *_a: Any, **_kw: Any) -> None:
+            return None
+
+    await vfs.cli._run_serve_async(_FakeMcp(), fs, {})
+    assert signal.SIGTERM is not None
+
+
+def test_write_run_output_renders_errors_when_stderr_empty() -> None:
+    """``_write_run_output`` renders structured errors to stderr when a failed ``Run`` has empty stderr."""
+    out, err = io.StringIO(), io.StringIO()
+    vfs.cli._write_run_output(
+        Run(ops=("cli",), exit_code=124, errors=[classified(ErrorKind.timeout, detail="deadline")]),
+        stdout=out,
+        stderr=err,
+    )
+    assert "deadline" in err.getvalue()

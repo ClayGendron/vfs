@@ -580,10 +580,8 @@ def test_the_token_door_is_named_with_the_doors() -> None:
         Authority(subjects=frozenset({MEMBER}), actor=MEMBER, provenance="edge")
 
 
-def test_authority_from_token_default_actor_preserves_edge_and_service_self() -> None:
+def test_authority_from_token_adopts_default_actor_for_plain_user() -> None:
     mcp_actor = Principal("service:mcp", kind="service")
-
-    # Plain user token without act adopts default_actor while preserving provenance="edge".
     user_auth = authority_from_token(_claims(), default_actor=mcp_actor)
     assert isinstance(user_auth, Authority)
     assert user_auth.subjects == frozenset({MEMBER})
@@ -591,13 +589,17 @@ def test_authority_from_token_default_actor_preserves_edge_and_service_self() ->
     assert user_auth.provenance == "edge"
     assert user_auth.source_identity == "member-7"
 
-    # Explicit act claim takes precedence over default_actor.
+
+def test_authority_from_token_explicit_act_overrides_default_actor() -> None:
+    mcp_actor = Principal("service:mcp", kind="service")
     delegated = authority_from_token(_claims(act={"sub": "worker", "kind": "service"}), default_actor=mcp_actor)
     assert isinstance(delegated, Authority)
     assert delegated.actor == WORKER
     assert delegated.provenance == "edge"
 
-    # Direct service token keeps actor == subject with scopes intact and provenance="edge".
+
+def test_authority_from_token_direct_service_keeps_self_actor() -> None:
+    mcp_actor = Principal("service:mcp", kind="service")
     svc_auth = authority_from_token(
         _claims(kind="service", scope="vfs:attest rooms:read"),
         default_actor=mcp_actor,
@@ -609,20 +611,25 @@ def test_authority_from_token_default_actor_preserves_edge_and_service_self() ->
     assert svc_auth.actor.scopes == frozenset({"vfs:attest", "rooms:read"})
     assert svc_auth.provenance == "edge"
 
-    # default_actor=None keeps existing behavior unchanged.
+
+def test_authority_from_token_none_default_actor_matches_omitted() -> None:
     plain = authority_from_token(_claims(), default_actor=None)
     assert plain == authority_from_token(_claims())
 
-    # Non-service default_actor is refused with ValueError.
-    bad_actors: tuple[Any, ...] = (
+
+@pytest.mark.parametrize(
+    "bad_actor",
+    [
         Principal("alice", kind="user"),
         Principal(SYSTEM_NAME, kind="system"),
         Principal(ANONYMOUS_NAME, kind="anonymous"),
         "service:mcp",
-    )
-    for bad in bad_actors:
-        with pytest.raises(ValueError, match="service"):
-            authority_from_token(_claims(), default_actor=bad)
+    ],
+    ids=["user", "system", "anonymous", "bare-str"],
+)
+def test_authority_from_token_refuses_non_service_default_actor(bad_actor: Any) -> None:
+    with pytest.raises(ValueError, match="service"):
+        authority_from_token(_claims(), default_actor=bad_actor)
 
 
 def test_only_a_direct_scoped_service_can_attest_members() -> None:
@@ -682,14 +689,15 @@ def test_only_a_direct_scoped_service_can_attest_members() -> None:
             assert authority_from_attestation(caller, payload) == denied
 
 
-def test_attested_members_are_bounded_before_deduplication(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Member list validation bounds raw length before scanning, preserves Unicode, and rejects bad items atomically."""
+def _attest_service() -> Authority:
     svc = authority_from_token(_claims(sub="room-bridge", kind="service", scope=ATTEST_MEMBERS_SCOPE))
     assert isinstance(svc, Authority)
-    invalid = classified(ErrorKind.invalid, detail="invalid attested members")
+    return svc
 
-    # Non-list, empty, non-string elements, reserved ids, self id, blank, NUL, surrogate, overlong.
-    bad_lists: list[object] = [
+
+@pytest.mark.parametrize(
+    "bad_members",
+    [
         None,
         [],
         "alice",
@@ -710,14 +718,24 @@ def test_attested_members_are_bounded_before_deduplication(monkeypatch: pytest.M
         ["a\x00b"],
         ["a\ud800b"],
         ["x" * (MAX_PRINCIPAL_ID_LENGTH + 1)],
-    ]
-    for bad in bad_lists:
-        assert authority_from_attestation(svc, bad) == invalid, bad
+    ],
+)
+def test_authority_from_attestation_rejects_invalid_members(bad_members: object) -> None:
+    """Non-list, empty, reserved, self, control, surrogate, and overlong member lists fail atomically."""
+    svc = _attest_service()
+    invalid = classified(ErrorKind.invalid, detail="invalid attested members")
+    assert authority_from_attestation(svc, bad_members) == invalid
 
-    # Distinct bad member strings produce byte-identical refusal payloads (zero reflection).
+
+def test_authority_from_attestation_redacts_invalid_member_values() -> None:
+    """Distinct invalid member strings produce identical refusal payloads with zero reflection."""
+    svc = _attest_service()
     assert authority_from_attestation(svc, ["secret-1\x00"]) == authority_from_attestation(svc, ["secret-2\x00"])
 
-    # Valid boundary cases: MAX_PRINCIPAL_ID_LENGTH, NFC vs NFD spelling preserved, dedup & order-insensitivity.
+
+def test_authority_from_attestation_preserves_unicode_spelling_at_id_limit() -> None:
+    """Valid ids at ``MAX_PRINCIPAL_ID_LENGTH`` and distinct NFC/NFD spellings are preserved verbatim."""
+    svc = _attest_service()
     at_limit = "x" * MAX_PRINCIPAL_ID_LENGTH
     nfc = "caf\u00e9"
     nfd = "cafe\u0301"
@@ -725,21 +743,35 @@ def test_attested_members_are_bounded_before_deduplication(monkeypatch: pytest.M
     assert isinstance(built, Authority)
     assert built.subject_names == tuple(sorted({at_limit, nfc, nfd}))
 
-    # Permutation and duplicates produce equal Authorities.
+
+def test_authority_from_attestation_deduplicates_order_insensitively() -> None:
+    """Permutations and duplicate entries produce equal attested authorities."""
+    svc = _attest_service()
     a1 = authority_from_attestation(svc, ["bob", "alice", "alice"])
     a2 = authority_from_attestation(svc, ["alice", "bob"])
     assert a1 == a2
 
-    # Single member keeps provenance="attested" and owns created rows.
+
+def test_authority_from_attestation_single_member_owns_rows() -> None:
+    """A single attested member keeps ``provenance='attested'`` and owns created rows."""
+    svc = _attest_service()
     solo = authority_from_attestation(svc, ["alice"])
     assert isinstance(solo, Authority)
-    assert solo.provenance == "attested" and solo.owner_subject == "alice"
+    assert solo.provenance == "attested"
+    assert solo.owner_subject == "alice"
 
-    # Exact MAX_SUBJECTS duplicates admitted as 1 subject.
+
+def test_authority_from_attestation_admits_max_subjects_duplicates() -> None:
+    """Exactly ``MAX_SUBJECTS`` duplicate entries are admitted and deduplicated to one subject."""
+    svc = _attest_service()
     at_cap = authority_from_attestation(svc, ["alice"] * MAX_SUBJECTS)
-    assert isinstance(at_cap, Authority) and at_cap.subject_names == ("alice",)
+    assert isinstance(at_cap, Authority)
+    assert at_cap.subject_names == ("alice",)
 
-    # MAX_SUBJECTS + 1 duplicates refused with authority_budget and ZERO _principal_id calls.
+
+def test_attested_members_are_bounded_before_deduplication(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``MAX_SUBJECTS + 1`` duplicates are refused with ``authority_budget`` before scanning any principal id."""
+    svc = _attest_service()
     calls = 0
     real_pid = authority_mod._principal_id
 

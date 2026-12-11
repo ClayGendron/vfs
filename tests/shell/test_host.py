@@ -1554,19 +1554,23 @@ async def test_a_denied_step_fails_as_a_command() -> None:
     assert any(e.kind is ErrorKind.policy_denied for e in result.errors)
 
 
-async def test_terminal_capture_reuses_the_authorized_open(monkeypatch: pytest.MonkeyPatch) -> None:
-    png_v1 = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-    )
-    assert len(png_v1) == 68
-    png_v2 = png_v1 + b"MODIFIED"
+_PIXEL_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
+_PIXEL_PNG_MODIFIED = _PIXEL_PNG + b"MODIFIED"
 
+
+async def _terminal_capture_fs() -> AsyncVirtualFileSystem:
     fs = await _seeded(seed=False)
-    try:
-        ok(await fs.write(path="/notes/pixel.png", data=png_v1, parents=True, authority=SYSTEM))
-        ok(await fs.write(path="/notes/text.txt", content="hello\n", authority=SYSTEM))
+    ok(await fs.write(path="/notes/pixel.png", data=_PIXEL_PNG, parents=True, authority=SYSTEM))
+    ok(await fs.write(path="/notes/text.txt", content="hello\n", authority=SYSTEM))
+    return fs
 
-        # 1. Exact read count parity (1 fs.read with and without capture) + zero TOCTOU on concurrent overwrite.
+
+async def test_terminal_capture_reuses_the_authorized_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert len(_PIXEL_PNG) == 68
+    fs = await _terminal_capture_fs()
+    try:
         read_calls = 0
         mutate_after_first = False
         orig_read = fs.read
@@ -1577,7 +1581,7 @@ async def test_terminal_capture_reuses_the_authorized_open(monkeypatch: pytest.M
             res = await orig_read(*args, **kwargs)
             if mutate_after_first:
                 mutate_after_first = False
-                ok(await fs.write(path="/notes/pixel.png", data=png_v2, authority=SYSTEM))
+                ok(await fs.write(path="/notes/pixel.png", data=_PIXEL_PNG_MODIFIED, authority=SYSTEM))
             return res
 
         monkeypatch.setattr(fs, "read", spy_read)
@@ -1592,37 +1596,54 @@ async def test_terminal_capture_reuses_the_authorized_open(monkeypatch: pytest.M
         assert read_calls == 1, "capture must reuse the single authorized open with zero extra reads"
         assert cap_exact.row is not None
         assert cap_exact.row.version == 1
-        assert cap_exact.row.data == png_v1
+        assert cap_exact.row.data == _PIXEL_PNG
         assert cap_exact.wire_stdout == "[binary /notes/pixel.png image/png 68B v1]\n"
         assert (await orig_read("/notes/pixel.png", authority=SYSTEM)).rows[0].version == 2
         assert active_capture() is None
+    finally:
+        await fs.close()
 
-        # Restore v1 (version 3, 68 bytes) for budget and isolation tests.
-        ok(await fs.write(path="/notes/pixel.png", data=png_v1, authority=SYSTEM))
 
-        # 2. Byte budget 67 (< 68) retains metadata-only row with "data" absent from populated.
+async def test_terminal_capture_over_budget_keeps_metadata_only() -> None:
+    fs = await _terminal_capture_fs()
+    try:
         with capture_terminal_file(max_bytes=67) as cap_meta:
             res_meta = await fs.cli("cat /notes/pixel.png", authority=ADA)
         assert res_meta.exit_code == 0
         assert cap_meta.row is not None
         assert cap_meta.row.data is None and "data" not in cap_meta.row.populated
-        assert cap_meta.row.size_bytes == 68 and cap_meta.row.version == 3
-        assert cap_meta.wire_stdout == "[binary /notes/pixel.png image/png 68B v3]\n"
+        assert cap_meta.row.size_bytes == 68 and cap_meta.row.version == 1
+        assert cap_meta.wire_stdout == "[binary /notes/pixel.png image/png 68B v1]\n"
+    finally:
+        await fs.close()
 
-        # 3. Text-sourced file passes through unchanged with capture.row = None.
+
+async def test_terminal_capture_ignores_text_files() -> None:
+    fs = await _terminal_capture_fs()
+    try:
         with capture_terminal_file(max_bytes=1024) as cap_text:
             res_text = await fs.cli("cat /notes/text.txt", authority=ADA)
         assert res_text.exit_code == 0 and res_text.stdout == "hello\n"
         assert cap_text.row is None and cap_text.wire_stdout is None
+    finally:
+        await fs.close()
 
-        # 4. Prefix without trailing newline inserts separator before placeholder.
+
+async def test_terminal_capture_separates_prefix_without_newline() -> None:
+    fs = await _terminal_capture_fs()
+    try:
         with capture_terminal_file(max_bytes=1024) as cap_prefix:
             res_prefix = await fs.cli("printf hi; cat /notes/pixel.png", authority=ADA)
         assert res_prefix.exit_code == 0
         assert cap_prefix.row is not None
-        assert cap_prefix.wire_stdout == "hi\n[binary /notes/pixel.png image/png 68B v3]\n"
+        assert cap_prefix.wire_stdout == "hi\n[binary /notes/pixel.png image/png 68B v1]\n"
+    finally:
+        await fs.close()
 
-        # 5. Nested fs.cli inside policy cannot see or overwrite outer capture.
+
+async def test_terminal_capture_isolates_nested_policy_cli() -> None:
+    fs = await _terminal_capture_fs()
+    try:
         nested_seen: list[Any] = []
 
         @policy
@@ -1636,10 +1657,15 @@ async def test_terminal_capture_reuses_the_authorized_open(monkeypatch: pytest.M
         with capture_terminal_file(max_bytes=1024) as cap_outer:
             await fs.cli("cat /notes/pixel.png", authority=ADA)
         assert nested_seen == [None]
-        assert cap_outer.row is not None and cap_outer.row.data == png_v1
-        fs.remove_policy(nested_probe)
+        assert cap_outer.row is not None and cap_outer.row.data == _PIXEL_PNG
+    finally:
+        await fs.close()
 
-        # 6. Concurrent fs.cli tasks keep independent ContextVar captures without cross-talk.
+
+async def test_terminal_capture_isolates_concurrent_tasks() -> None:
+    fs = await _terminal_capture_fs()
+    try:
+
         async def run_one(line: str, cap_limit: int) -> tuple[Any, Any]:
             with capture_terminal_file(max_bytes=cap_limit) as cap:
                 await fs.cli(line, authority=ADA)
@@ -1649,10 +1675,16 @@ async def test_terminal_capture_reuses_the_authorized_open(monkeypatch: pytest.M
             run_one("cat /notes/pixel.png", 68),
             run_one("cat /notes/text.txt", 68),
         )
-        assert row_a is not None and row_a.data == png_v1 and wire_a is not None
+        assert row_a is not None and row_a.data == _PIXEL_PNG and wire_a is not None
         assert row_b is None and wire_b is None
+    finally:
+        await fs.close()
 
-        # 7. Cancellation and ended-by-budget release candidates and reset ContextVar cleanly.
+
+async def test_terminal_capture_resets_context_on_cancellation() -> None:
+    fs = await _terminal_capture_fs()
+    try:
+
         async def run_cancelled() -> None:
             with capture_terminal_file(max_bytes=1024):
                 await fs.cli("sleep 5", authority=ADA)
@@ -1663,62 +1695,89 @@ async def test_terminal_capture_reuses_the_authorized_open(monkeypatch: pytest.M
         with pytest.raises(asyncio.CancelledError):
             await cancel_task
         assert active_capture() is None
+    finally:
+        await fs.close()
 
+
+async def test_terminal_capture_discards_when_output_budget_ends_line() -> None:
+    fs = await _terminal_capture_fs()
+    try:
         with capture_terminal_file(max_bytes=1024) as cap_ended:
             ended = await fs.cli("cat /notes/pixel.png", limits={"output_bytes": 10}, authority=ADA)
         assert not ended.success and cap_ended.row is None and cap_ended.wire_stdout is None
+    finally:
+        await fs.close()
 
-        # 8. OpenFileCache eviction reread conflict and refusal both discard the captured open.
-        monkeypatch.setattr(fs, "read", orig_read)
+
+async def test_terminal_capture_eviction_reread_conflict_discards_open() -> None:
+    fs = await _terminal_capture_fs()
+    try:
         cap_evict = TerminalCapture(max_bytes=1024)
         cache = OpenFileCache(fs, ADA, RefusalLog(), max_bytes=10, capture=cap_evict)
         assert (await cache.read("/notes/pixel.png", "0#0", 0, 10, terminal=True))[0] == "data"
         assert cap_evict.get("0#0") is not None
-        # Force eviction of /notes/pixel.png by reading another file, then overwrite /notes/pixel.png.
+        # Force eviction of /notes/pixel.png by reading another file, then overwrite it.
         assert (await cache.read("/notes/text.txt", "0#1", 0, 1, terminal=False))[0] == "data"
-        ok(await fs.write(path="/notes/pixel.png", data=png_v2, authority=SYSTEM))
+        ok(await fs.write(path="/notes/pixel.png", data=_PIXEL_PNG_MODIFIED, authority=SYSTEM))
         conflict = await cache.read("/notes/pixel.png", "0#0", 10, 10, terminal=True)
         assert conflict == ("error", "invalid")
         assert cap_evict.get("0#0") is None
-        # Missing read also discards safely (no error when open was absent).
-        assert (await cache.read("/notes/missing.bin", "0#2", 0, 10, terminal=True))[0] == "error"
-        cap_evict.discard_open("0#missing")
-
-        # 9. _finalize_terminal_capture defensive guards cover every mismatch branch.
-        finalize = host_module._finalize_terminal_capture
-        cap_def = TerminalCapture(max_bytes=1024)
-        finalize(cap_def, None, bytearray(b"abc"))
-        assert cap_def.row is None
-
-        text_row = EntryRow.model_validate(
-            {"path": VfsPath("/a.txt"), "kind": "file", "source": "text", "content": "abc", "populated": {"source"}}
-        )
-        cap_def.record("k1", text_row)
-        finalize(cap_def, ("k1", 0, 3), bytearray(b"abc"))
-        assert cap_def.row is None
-
-        bin_row = EntryRow.model_validate(
-            {
-                "path": VfsPath("/a.png"),
-                "kind": "file",
-                "source": "bytes",
-                "data": b"abcd",
-                "size_bytes": 4,
-                "version": 1,
-                "populated": {"path", "kind", "source", "data", "size_bytes", "version"},
-            }
-        )
-        # Out-of-bounds span -> rejected.
-        cap_def.record("k2", bin_row)
-        finalize(cap_def, ("k2", 0, 3), bytearray(b"abcd"))
-        assert cap_def.row is None
-        # Length mismatch -> rejected.
-        cap_def.record("k3", bin_row)
-        finalize(cap_def, ("k3", 1, 4), bytearray(b"abcd"))
-        assert cap_def.row is None
-        # Byte mismatch -> rejected.
-        cap_def.record("k4", bin_row)
-        finalize(cap_def, ("k4", 0, 4), bytearray(b"wxyz"))
-        assert cap_def.row is None
     finally:
         await fs.close()
+
+
+async def test_terminal_capture_missing_read_discards_safely() -> None:
+    fs = await _terminal_capture_fs()
+    try:
+        cap_evict = TerminalCapture(max_bytes=1024)
+        cache = OpenFileCache(fs, ADA, RefusalLog(), max_bytes=10, capture=cap_evict)
+        assert (await cache.read("/notes/missing.bin", "0#2", 0, 10, terminal=True))[0] == "error"
+        cap_evict.discard_open("0#missing")
+    finally:
+        await fs.close()
+
+
+def test_finalize_terminal_capture_ignores_missing_span() -> None:
+    cap = TerminalCapture(max_bytes=1024)
+    host_module._finalize_terminal_capture(cap, None, bytearray(b"abc"))
+    assert cap.row is None
+
+
+def test_finalize_terminal_capture_ignores_text_row() -> None:
+    cap = TerminalCapture(max_bytes=1024)
+    text_row = EntryRow.model_validate(
+        {"path": VfsPath("/a.txt"), "kind": "file", "source": "text", "content": "abc", "populated": {"source"}}
+    )
+    cap.record("k1", text_row)
+    host_module._finalize_terminal_capture(cap, ("k1", 0, 3), bytearray(b"abc"))
+    assert cap.row is None
+
+
+@pytest.mark.parametrize(
+    ("span", "stdout_bytes"),
+    [
+        ((0, 3), b"abcd"),
+        ((1, 4), b"abcd"),
+        ((0, 4), b"wxyz"),
+    ],
+    ids=["out_of_bounds", "length_mismatch", "byte_mismatch"],
+)
+def test_finalize_terminal_capture_rejects_mismatched_span(
+    span: tuple[int, int],
+    stdout_bytes: bytes,
+) -> None:
+    cap = TerminalCapture(max_bytes=1024)
+    bin_row = EntryRow.model_validate(
+        {
+            "path": VfsPath("/a.png"),
+            "kind": "file",
+            "source": "bytes",
+            "data": b"abcd",
+            "size_bytes": 4,
+            "version": 1,
+            "populated": {"path", "kind", "source", "data", "size_bytes", "version"},
+        }
+    )
+    cap.record("k", bin_row)
+    host_module._finalize_terminal_capture(cap, ("k", span[0], span[1]), bytearray(stdout_bytes))
+    assert cap.row is None

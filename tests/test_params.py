@@ -52,11 +52,17 @@ def test_every_verb_signature_matches_the_table() -> None:
         assert sig_names == table_names, f"{op}: drift on {sig_names ^ table_names}"
 
 
-def test_value_checkers_table_covers_every_param_kind_and_refuses_unknown() -> None:
+def test_value_checkers_table_covers_every_param_kind() -> None:
     expected = frozenset(get_args(ParamKind))
     assert frozenset(params_mod._VALUE_CHECKERS) == expected
+
+
+def test_require_all_param_kinds_refuses_incomplete_table() -> None:
     with pytest.raises(ValueError, match="ParamKind"):
         params_mod._require_all_param_kinds("test", {k: v for k, v in params_mod._VALUE_CHECKERS.items() if k != "str"})
+
+
+def test_check_value_refuses_unknown_param_kind() -> None:
     bad_spec = ParamSpec(name="mystery", kind=cast("Any", "unknown_kind"))
     with pytest.raises(ValueError, match="unknown_kind"):
         params_mod._check_value("read", bad_spec, "anything")

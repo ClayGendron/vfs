@@ -7,7 +7,7 @@ import json
 import re
 import sys
 from pathlib import Path as FilePath
-from typing import Any, cast, get_args
+from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
 import jsonschema
 import mcp_types
@@ -56,9 +56,14 @@ from vfs.results.projection import RENDER_ONLY_FIELDS, ROW_FIELDS, ROW_TYPES
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.replace import EditOperation
 
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
 REPO = FilePath(__file__).resolve().parents[2]
 MODERN = "2025-11-25"
 VALID_VID = "0123456789abcdef0123"
+OUTPUT_SCHEMA_OPS: list[Op | Literal["cli"]] = [*sorted(AGENT_OPS), "cli"]
+FORBIDDEN_SCHEMA_KEYWORDS = {"$defs", "$ref", "prefixItems", "oneOf", "anyOf", "allOf"}
 
 
 def _walk_keys(obj: Any) -> set[str]:
@@ -73,74 +78,150 @@ def _walk_keys(obj: Any) -> set[str]:
     return found
 
 
-def test_every_agent_op_param_is_projected_or_withheld() -> None:
-    forbidden = {"$defs", "$ref", "prefixItems", "oneOf", "anyOf", "allOf"}
-    for op in sorted(AGENT_OPS):
-        schema = input_schema(op)
-        declared = [spec.name for spec in PARAMS[op]]
-        projected = list(schema["properties"].keys())
-        expected = [name for name in declared if name not in WITHHELD]
-        assert projected == expected, op
-        assert WITHHELD.isdisjoint(projected), op
-        assert schema["additionalProperties"] is False, op
-        assert forbidden.isdisjoint(_walk_keys(schema)), op
+@pytest.fixture
+async def router_fs() -> AsyncIterator[AsyncVirtualFileSystem]:
+    """Empty in-memory database router closed after each test."""
+    fs = AsyncVirtualFileSystem(storage=DatabaseStorage(url="sqlite+aiosqlite:///:memory:"))
+    try:
+        yield fs
+    finally:
+        await fs.close()
 
-        # Fresh independent copies on repeated calls.
-        copy2 = input_schema(op)
-        schema["properties"]["_mutated"] = True
-        assert "_mutated" not in copy2["properties"]
 
+@pytest.fixture
+async def seeded_router_fs() -> AsyncIterator[AsyncVirtualFileSystem]:
+    """Seeded in-memory database router with files for live ``call_args`` dispatch tests."""
+    fs = AsyncVirtualFileSystem(storage=DatabaseStorage(url="sqlite+aiosqlite:///:memory:"))
+    try:
+        assert (await fs.mkdir("/dir")).success
+        assert (await fs.write(path="/dir/hello.txt", content="hello world\n")).success
+        assert (await fs.write(path="/dir/run.sh", content="#!/bin/sh\necho ok\n", executable=True)).success
+        assert (await fs.write(path="/dir/bin.dat", data=b"\xfb\xff")).success
+        assert (await fs.write(path="/dir/other.txt", content="other\n")).success
+        yield fs
+    finally:
+        await fs.close()
+
+
+# ---------------------------------------------------------------------------
+# Input schemas, descriptions, annotations, and revision gating
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("op", sorted(AGENT_OPS))
+def test_input_schema_projects_non_withheld_params_portably(op: Op) -> None:
+    schema = input_schema(op)
+    declared = [spec.name for spec in PARAMS[op]]
+    projected = list(schema["properties"].keys())
+    expected = [name for name in declared if name not in WITHHELD]
+    assert projected == expected, op
+    assert WITHHELD.isdisjoint(projected), op
+    assert schema["additionalProperties"] is False, op
+    assert FORBIDDEN_SCHEMA_KEYWORDS.isdisjoint(_walk_keys(schema)), op
+
+
+@pytest.mark.parametrize("op", sorted(AGENT_OPS))
+def test_input_schema_returns_independent_copy(op: Op) -> None:
+    first = input_schema(op)
+    second = input_schema(op)
+    first["properties"]["_mutated"] = True
+    assert "_mutated" not in second["properties"]
+
+
+def test_glob_input_schema_restricts_kind_enum() -> None:
     glob_schema = input_schema("glob")
     assert glob_schema["properties"]["kind"]["enum"] == ["directory", "file", None]
-    assert glob_schema["properties"]["columns"]["items"]["enum"] == sorted(ROW_FIELDS)
-    for excluded in (*RENDER_ONLY_FIELDS, "default", "all", "populated"):
-        assert excluded not in glob_schema["properties"]["columns"]["items"]["enum"]
 
+
+def test_glob_input_schema_restricts_columns_to_row_fields() -> None:
+    glob_schema = input_schema("glob")
+    column_enum = glob_schema["properties"]["columns"]["items"]["enum"]
+    assert column_enum == sorted(ROW_FIELDS)
+    for excluded in (*RENDER_ONLY_FIELDS, "default", "all", "populated"):
+        assert excluded not in column_enum
+
+
+def test_input_schema_refuses_developer_op() -> None:
     with pytest.raises(ValueError, match="destroy"):
         input_schema("destroy")
 
 
-def test_descriptions_annotations_and_revision_gating_cover_all_revisions() -> None:
+def test_tool_descriptions_cover_exact_agent_ops() -> None:
     assert set(TOOL_DESCRIPTIONS) == AGENT_OPS
-    for op in sorted(AGENT_OPS):
-        desc = tool_description(op)
-        assert isinstance(desc, str) and len(desc.strip()) > 0
-        props = set(input_schema(op)["properties"])
-        cited = set(re.findall(r"`([a-z][a-z0-9_]*)`", desc))
-        assert cited <= props, (op, cited - props)
-        assert tool_annotations(op, revision="2024-11-05") is None
-        for rev in sorted(ANNOTATED_REVISIONS):
-            ann = tool_annotations(op, revision=rev)
-            assert ann is not None
-            assert ann.idempotent_hint is None
-            if op in EXEC_OPS:
-                assert (ann.read_only_hint, ann.destructive_hint, ann.open_world_hint) == (False, True, True)
-            else:
-                assert ann.read_only_hint == (op in READ_OPS or op == "grants")
-                assert ann.destructive_hint == (op in DESTRUCTIVE_OPS)
-                assert ann.open_world_hint is False
-        for rev in sorted(STRUCTURED_REVISIONS):
-            out = output_schema(op, revision=rev)
-            assert out is not None and out["type"] == "object"
-            out["mutated"] = True
-            assert "mutated" not in (output_schema(op, revision=rev) or {})
-        for rev in sorted(TEXT_ONLY_REVISIONS):
-            assert output_schema(op, revision=rev) is None
 
-    # cli shares output_schema on structured revisions and None on text-only revisions.
-    assert output_schema("cli", revision=MODERN) is not None
-    assert output_schema("cli", revision="2024-11-05") is None
-    with pytest.raises(ValueError, match="2099-01-01"):
-        tool_annotations("ls", revision="2099-01-01")
-    with pytest.raises(ValueError, match="2099-01-01"):
-        output_schema("cli", revision="2099-01-01")
+
+@pytest.mark.parametrize("op", sorted(AGENT_OPS))
+def test_tool_description_cites_only_declared_properties(op: Op) -> None:
+    desc = tool_description(op)
+    assert isinstance(desc, str) and len(desc.strip()) > 0
+    props = set(input_schema(op)["properties"])
+    cited = set(re.findall(r"`([a-z][a-z0-9_]*)`", desc))
+    assert cited <= props, (op, cited - props)
+
+
+def test_tool_description_refuses_developer_op() -> None:
     with pytest.raises(ValueError, match="destroy"):
         tool_description("destroy")
+
+
+@pytest.mark.parametrize("op", sorted(AGENT_OPS))
+def test_tool_annotations_omitted_on_unannotated_revision(op: Op) -> None:
+    assert tool_annotations(op, revision="2024-11-05") is None
+
+
+@pytest.mark.parametrize("rev", sorted(ANNOTATED_REVISIONS))
+@pytest.mark.parametrize("op", sorted(AGENT_OPS))
+def test_tool_annotations_hints_match_op_kind(op: Op, rev: str) -> None:
+    ann = tool_annotations(op, revision=rev)
+    assert ann is not None
+    assert ann.idempotent_hint is None
+    if op in EXEC_OPS:
+        assert (ann.read_only_hint, ann.destructive_hint, ann.open_world_hint) == (False, True, True)
+    else:
+        assert ann.read_only_hint == (op in READ_OPS or op == "grants")
+        assert ann.destructive_hint == (op in DESTRUCTIVE_OPS)
+        assert ann.open_world_hint is False
+
+
+def test_tool_annotations_refuses_unknown_revision() -> None:
+    with pytest.raises(ValueError, match="2099-01-01"):
+        tool_annotations("ls", revision="2099-01-01")
+
+
+@pytest.mark.parametrize("rev", sorted(STRUCTURED_REVISIONS))
+@pytest.mark.parametrize("op", OUTPUT_SCHEMA_OPS)
+def test_output_schema_returns_independent_object_on_structured_revisions(
+    op: Op | Literal["cli"],
+    rev: str,
+) -> None:
+    out = output_schema(op, revision=rev)
+    assert out is not None and out["type"] == "object"
+    out["mutated"] = True
+    assert "mutated" not in (output_schema(op, revision=rev) or {})
+
+
+@pytest.mark.parametrize("rev", sorted(TEXT_ONLY_REVISIONS))
+@pytest.mark.parametrize("op", OUTPUT_SCHEMA_OPS)
+def test_output_schema_omitted_on_text_only_revisions(op: Op | Literal["cli"], rev: str) -> None:
+    assert output_schema(op, revision=rev) is None
+
+
+def test_output_schema_refuses_unknown_revision() -> None:
+    with pytest.raises(ValueError, match="2099-01-01"):
+        output_schema("cli", revision="2099-01-01")
+
+
+def test_output_schema_refuses_developer_op() -> None:
     with pytest.raises(ValueError, match="destroy"):
         output_schema("destroy", revision=MODERN)
 
 
-def test_verb_tools_counts_lexical_order_and_wire_validation_across_all_five_revisions() -> None:
+# ---------------------------------------------------------------------------
+# verb_tools discovery and wire serialization
+# ---------------------------------------------------------------------------
+
+
+def test_verb_tools_lists_database_agent_ops_in_lexical_order() -> None:
     db_caps = DatabaseStorage(url="sqlite+aiosqlite:///:memory:").capabilities()
     tools_db = verb_tools(db_caps, revision=MODERN)
     assert len(tools_db) == 21
@@ -149,28 +230,80 @@ def test_verb_tools_counts_lexical_order_and_wire_validation_across_all_five_rev
     assert DEVELOPER_OPS.isdisjoint(names)
     assert "cli" not in names and "exec" not in names
 
+
+def test_verb_tools_reflects_capability_set() -> None:
+    db_caps = DatabaseStorage(url="sqlite+aiosqlite:///:memory:").capabilities()
     assert len(verb_tools(db_caps - {"search"}, revision=MODERN)) == 20
     assert len(verb_tools(db_caps | {"exec"}, revision=MODERN)) == 22
+
+
+def test_verb_tools_filters_by_allowlist() -> None:
+    db_caps = DatabaseStorage(url="sqlite+aiosqlite:///:memory:").capabilities()
     assert verb_tools(db_caps, revision=MODERN, allowlist=()) == []
     assert [t.name for t in verb_tools(db_caps, revision=MODERN, allowlist={"read", "ls", "destroy"})] == ["ls", "read"]
 
-    for rev in sorted(mcp_types.version.KNOWN_PROTOCOL_VERSIONS):
-        tools = verb_tools(db_caps | {"exec"}, revision=rev)
-        payload = mcp_types.ListToolsResult(tools=tools).model_dump(by_alias=True, mode="json", exclude_none=True)
-        served = methods.serialize_server_result("tools/list", rev, payload)
-        assert len(served["tools"]) == 22
-        for item in served["tools"]:
-            assert ("outputSchema" in item) == (rev in STRUCTURED_REVISIONS)
-            assert ("annotations" in item) == (rev in ANNOTATED_REVISIONS)
+
+@pytest.mark.parametrize("rev", sorted(mcp_types.version.KNOWN_PROTOCOL_VERSIONS))
+def test_verb_tools_serializes_for_protocol_revision(rev: str) -> None:
+    db_caps = DatabaseStorage(url="sqlite+aiosqlite:///:memory:").capabilities()
+    tools = verb_tools(db_caps | {"exec"}, revision=rev)
+    payload = mcp_types.ListToolsResult(tools=tools).model_dump(by_alias=True, mode="json", exclude_none=True)
+    served = methods.serialize_server_result("tools/list", rev, payload)
+    assert len(served["tools"]) == 22
+    for item in served["tools"]:
+        assert ("outputSchema" in item) == (rev in STRUCTURED_REVISIONS)
+        assert ("annotations" in item) == (rev in ANNOTATED_REVISIONS)
 
 
-def test_result_payload_validates_every_answer_subclass_and_forbids_wire_bytes() -> None:
+# ---------------------------------------------------------------------------
+# Derived output schema validation
+# ---------------------------------------------------------------------------
+
+
+def test_output_schema_wire_row_covers_row_fields() -> None:
     schema = output_schema("read", revision=MODERN)
     assert schema is not None
     row_props = schema["$defs"]["WireRow"]["properties"]
     assert set(row_props) - {"populated"} == ROW_FIELDS
 
-    answers: list[Outcome] = [
+
+def test_output_schema_stays_within_size_budget() -> None:
+    schema = output_schema("read", revision=MODERN)
+    assert schema is not None
+    assert len(json.dumps(schema, separators=(",", ":")).encode()) < 16_384
+
+
+def test_output_schema_forbids_wire_bytes_in_row_data() -> None:
+    schema = output_schema("read", revision=MODERN)
+    assert schema is not None
+    assert schema["$defs"]["WireRow"]["properties"]["data"]["type"] == "null"
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(
+            instance={"success": True, "ops": ["read"], "errors": [], "rows": [{"path": "/a", "data": "AA=="}]},
+            schema=schema,
+        )
+
+
+def test_output_schema_forbids_data_in_populated_list() -> None:
+    schema = output_schema("read", revision=MODERN)
+    assert schema is not None
+    populated_schema = schema["$defs"]["WireRow"]["properties"]["populated"]
+    assert '"not":{"const":"data"}' in json.dumps(populated_schema, separators=(",", ":"))
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(
+            instance={
+                "success": True,
+                "ops": ["read"],
+                "errors": [],
+                "rows": [{"path": "/a", "populated": ["path", "data"]}],
+            },
+            schema=schema,
+        )
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
         Rows[EntryRow](ops=("read",), rows=[EntryRow(path=Path("/a.bin"), kind="file", source="bytes", data=b"\xff")]),
         Rows[Change](ops=("write",), rows=[Change(path=Path("/a.txt"), kind="file", status="created")]),
         Rows[EdgeChange](
@@ -210,33 +343,52 @@ def test_result_payload_validates_every_answer_subclass_and_forbids_wire_bytes()
         Run(ops=("cli",), stdout="ok\n", exit_code=0, statuses=((0,),), fuel_used=5),
         Run(ops=("exec",), stderr="boom\n", exit_code=2, errors=[classified(ErrorKind.invalid, detail="bad")]),
         Outcome(errors=[classified(ErrorKind.internal, detail="oops")], peer_extra={"ok": True}),
-    ]
-    for ans in answers:
-        reply = to_call_tool_result(ans, revision=MODERN)
-        assert reply.structured_content is not None
-        jsonschema.validate(instance=reply.structured_content, schema=schema)
-        assert reply.structured_content["success"] == ans.success
+    ],
+    ids=[
+        "entry_row",
+        "change",
+        "edge_change",
+        "grep_hit",
+        "ranking",
+        "graph",
+        "grants_relabel",
+        "grants_members",
+        "maintenance",
+        "run_cli",
+        "run_exec_error",
+        "outcome_error",
+    ],
+)
+def test_output_schema_validates_projected_answer(answer: Outcome) -> None:
+    schema = output_schema("read", revision=MODERN)
+    assert schema is not None
+    reply = to_call_tool_result(answer, revision=MODERN)
+    assert reply.structured_content is not None
+    jsonschema.validate(instance=reply.structured_content, schema=schema)
+    assert reply.structured_content["success"] == answer.success
 
-    # Non-null data or "data" in populated rejected by derived JSON Schema.
-    with pytest.raises(jsonschema.ValidationError):
-        jsonschema.validate(
-            instance={"success": True, "ops": ["read"], "errors": [], "rows": [{"path": "/a", "data": "AA=="}]},
-            schema=schema,
-        )
-    with pytest.raises(jsonschema.ValidationError):
-        jsonschema.validate(
-            instance={
-                "success": True,
-                "ops": ["read"],
-                "errors": [],
-                "rows": [{"path": "/a", "populated": ["path", "data"]}],
-            },
-            schema=schema,
-        )
 
-    assert row_props["data"]["type"] == "null"
-    assert '"not":{"const":"data"}' in json.dumps(row_props["populated"], separators=(",", ":"))
-    assert len(json.dumps(schema, separators=(",", ":")).encode()) < 16_384
+def test_output_schema_derives_field_types_from_answer_models() -> None:
+    # Changing a field's type on an answer model must change the derived schema.
+    changed_run = create_model("Run", __base__=Run, fuel_used=(str | None, None))
+    answer_models = [changed_run if cls is Run else cls for cls in dict.fromkeys(ANSWERS.values())]
+    derived = schemas_mod._build_output_schema(answer_models, ROW_TYPES)
+    fuel_json = json.dumps(derived["properties"]["fuel_used"])
+    assert '"string"' in fuel_json and '"integer"' not in fuel_json
+
+
+def test_output_schema_derives_field_types_from_row_models() -> None:
+    # Changing a field's type on a row model must change the derived WireRow schema.
+    changed_row = create_model("Node", __base__=Node, depth=(str | None, None))
+    row_models = [changed_row if cls is Node else cls for cls in ROW_TYPES]
+    derived_row = schemas_mod._build_output_schema(list(dict.fromkeys(ANSWERS.values())), row_models)
+    depth_json = json.dumps(derived_row["$defs"]["WireRow"]["properties"]["depth"])
+    assert '"string"' in depth_json and '"integer"' not in depth_json
+
+
+# ---------------------------------------------------------------------------
+# Strict call_args validation and refusals
+# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -263,7 +415,6 @@ def test_result_payload_validates_every_answer_subclass_and_forbids_wire_bytes()
         ("write", {"path": "/a.bin", "data": "===="}),
         ("write", {"path": "/a.bin", "data": 123}),
         ("write", {"path": "/a.txt", "content": "hi", "append": 1}),
-        ("exec", {"path": "/tool", "arguments": ["not-dict"]}),
         ("delete", {"path": "/a", "if_vid": "not-a-vid"}),
         ("delete", {"paths": ["/a"], "if_vids": "not-map"}),
         ("delete", {"paths": ["/a"], "if_vids": {1: VALID_VID}}),
@@ -275,8 +426,6 @@ def test_result_payload_validates_every_answer_subclass_and_forbids_wire_bytes()
         ("ls", {"columns": ["path", "path"]}),
         ("ls", {"columns": ["rank"]}),
         ("ls", {"columns": ["populated"]}),
-        ("exec", {"path": "/tool", "env": "not-map"}),
-        ("exec", {"path": "/tool", "env": {"K": 1}}),
         ("read", {"path": "/a", "range": [0]}),
         ("read", {"path": "/a", "range": [True, 1]}),
         ("read", {"path": "/a", "range": [-1, 10]}),
@@ -312,198 +461,70 @@ def test_result_payload_validates_every_answer_subclass_and_forbids_wire_bytes()
         ("mkedge", {"edges": [{"source": "/", "target": "/b", "edge_type": "ref"}]}),
     ],
 )
-def test_call_args_rejects_bad_types_withheld_fields_bad_base64_and_nested_extras(op: Op, args: Any) -> None:
+def test_call_args_refuses_invalid_arguments(op: Op, args: Any) -> None:
     out = call_args(op, args)
     assert isinstance(out, Outcome) and not out.success
     assert out.errors[0].kind == ErrorKind.invalid
-    if op == "exec":
-        assert isinstance(out, Run) and out.exit_code == 2
 
 
-def test_call_args_never_echoes_request_key_and_refuses_developer_ops() -> None:
-    secret_key = "secret token with space"
-    out = call_args("write", {"path": "/a.txt", "content": "hi", "request_key": secret_key})
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"path": "/tool", "arguments": ["not-dict"]},
+        {"path": "/tool", "env": "not-map"},
+        {"path": "/tool", "env": {"K": 1}},
+    ],
+    ids=["non_dict_arguments", "non_map_env", "non_str_env_value"],
+)
+def test_call_args_exec_refusal_returns_run_exit_2(args: dict[str, Any]) -> None:
+    out = call_args("exec", args)
+    assert isinstance(out, Run) and not out.success
+    assert out.exit_code == 2
+    assert out.errors[0].kind == ErrorKind.invalid
+
+
+def test_call_args_never_echoes_request_key() -> None:
+    out = call_args("write", {"path": "/a.txt", "content": "hi", "request_key": "secret token with space"})
     assert isinstance(out, Outcome) and not out.success
     assert "secret" not in out.errors[0].message
 
-    # Overlong detail message is capped at 256 chars.
-    long_bad_key = "k" * 300
-    over = call_args("ls", {long_bad_key: 1})
+
+def test_call_args_caps_overlong_error_detail() -> None:
+    over = call_args("ls", {"k" * 300: 1})
     assert isinstance(over, Outcome) and len(over.errors[0].message) <= 265
 
+
+def test_call_args_refuses_developer_op() -> None:
     with pytest.raises(ValueError, match="destroy"):
         call_args("destroy", {"path": "/a"})
 
 
-@pytest.mark.asyncio
-async def test_call_args_dispatches_every_agent_op_on_live_router_and_widens_data_fetch() -> None:
-    assert fetch_columns(None) is None
-    assert fetch_columns(frozenset({"path", "content"})) == frozenset({"path", "content"})
-    widened = fetch_columns(frozenset({"data"}))
-    assert widened == (frozenset({"data"}) | MEDIA_METADATA_COLUMNS)
-    assert widened is not None and "content" not in widened
-
-    fs = AsyncVirtualFileSystem(storage=DatabaseStorage(url="sqlite+aiosqlite:///:memory:"))
-    try:
-        # 1. mkdir & write (text empty + binary standard base64 + batch entries with executable)
-        write_cases: list[tuple[Op, Any]] = [
-            ("mkdir", {"path": "/dir"}),
-            ("write", {"path": "/dir/empty.txt", "content": ""}),
-            ("write", {"path": "/dir/empty.bin", "data": ""}),
-            ("write", {"path": "/dir/bin.dat", "data": "+/8="}),
-            (
-                "write",
-                {
-                    "entries": [
-                        {"path": "/dir/hello.txt", "content": "hello world\n"},
-                        {"path": "/dir/run.sh", "content": "#!/bin/sh\necho ok\n", "executable": True},
-                        {"path": "/dir/img.bin", "data": "+/8="},
-                    ]
-                },
-            ),
-        ]
-        for op, raw in write_cases:
-            kw = call_args(op, raw)
-            assert isinstance(kw, dict), (op, kw)
-            res = await getattr(fs, op)(**kw)
-            assert res.success, (op, res.errors)
-
-        # Verify decoded binary and batch types.
-        kw_bin = call_args("write", {"path": "/dir/bin.dat", "data": "+/8="})
-        assert isinstance(kw_bin, dict) and kw_bin["data"] == b"\xfb\xff"
-
-        # 2. read with range + fetch_columns({"data"})
-        r_kw = call_args("read", {"path": "/dir/bin.dat", "range": [0, 1], "columns": ["data"]})
-        assert isinstance(r_kw, dict) and r_kw["range"] == ByteRange(0, 1)
-        r_kw["columns"] = fetch_columns(r_kw["columns"])
-        r_ans = await fs.read(**r_kw)
-        assert r_ans.success and r_ans.rows[0].data == b"\xfb"
-
-        # 3. stat, ls, tree, glob, grep, search
-        read_cases: list[tuple[Op, Any]] = [
-            ("stat", {"path": "/dir/hello.txt", "columns": None}),
-            ("ls", {"path": "/", "limit": 50}),
-            ("tree", {"path": "/dir"}),
-            ("glob", {"pattern": "/dir/*"}),
-            ("grep", {"pattern": "hello", "paths": ["/dir"]}),
-            ("search", {"query": "hello", "paths": ["/dir"]}),
-        ]
-        for op, raw in read_cases:
-            kw = call_args(op, raw)
-            assert isinstance(kw, dict), (op, kw)
-            res = await getattr(fs, op)(**kw)
-            assert res.success, (op, res.errors)
-
-        # 4. edit, chmod, copy, move, mkedge, traverse, rmedge
-        e_kw = call_args("edit", {"path": "/dir/hello.txt", "edits": [{"old": "world", "new": "vfs"}]})
-        assert isinstance(e_kw, dict) and isinstance(e_kw["edits"][0], EditOperation)
-        assert (await fs.edit(**e_kw)).success
-
-        ch_kw = call_args("chmod", {"paths": ["/dir/run.sh"], "executable": False})
-        assert isinstance(ch_kw, dict) and (await fs.chmod(**ch_kw)).success
-
-        cp_kw = call_args("copy", {"copies": [{"src": "/dir/hello.txt", "dest": "/dir/copy.txt"}]})
-        assert isinstance(cp_kw, dict) and isinstance(cp_kw["copies"][0], TwoPathOperation)
-        assert (await fs.copy(**cp_kw)).success
-
-        mv_kw = call_args("move", {"moves": [{"src": "/dir/copy.txt", "dest": "/dir/moved.txt"}]})
-        assert isinstance(mv_kw, dict) and isinstance(mv_kw["moves"][0], TwoPathOperation)
-        assert (await fs.move(**mv_kw)).success
-
-        me_kw = call_args(
-            "mkedge",
-            {
-                "edges": [
-                    {
-                        "source": "/dir/hello.txt",
-                        "target": "/dir/moved.txt",
-                        "edge_type": "ref",
-                        "weight": 1.0,
-                        "distance": 0.5,
-                    }
-                ]
-            },
-        )
-        assert isinstance(me_kw, dict) and isinstance(me_kw["edges"][0], Edge)
-        assert (await fs.mkedge(**me_kw)).success
-
-        tr_kw = call_args("traverse", {"path": "/dir/hello.txt", "method": "outbound"})
-        assert isinstance(tr_kw, dict) and (await fs.traverse(**tr_kw)).success
-
-        re_kw = call_args("rmedge", {"source": "/dir/hello.txt", "target": "/dir/moved.txt", "edge_type": "ref"})
-        assert isinstance(re_kw, dict) and (await fs.rmedge(**re_kw)).success
-
-        # 5. delete (with if_vid) & restore (with if_vids)
-        stat_ans = await fs.stat("/dir/moved.txt", columns=frozenset({"path", "vid"}))
-        vid = stat_ans.rows[0].vid
-        assert vid is not None
-        del_kw = call_args("delete", {"path": "/dir/moved.txt", "if_vid": vid, "request_key": "del-key-1"})
-        assert isinstance(del_kw, dict) and (await fs.delete(**del_kw, authority=Authority.system())).success
-        res_kw = call_args("restore", {"paths": ["/dir/moved.txt"], "if_vids": {"/dir/moved.txt": "absent"}})
-        assert isinstance(res_kw, dict) and (await fs.restore(**res_kw, authority=Authority.system())).success
-
-        # 6. grant, grants, revoke (plus None arguments refusal on required-path grants)
-        assert isinstance(call_args("grants", None), Outcome)
-        grant_cases: list[tuple[Op, Any]] = [
-            ("grant", {"principal": "ada", "path": "/dir", "level": "read"}),
-            ("grants", {"path": "/dir"}),
-            ("revoke", {"principal": "ada", "path": "/dir"}),
-        ]
-        for op, raw in grant_cases:
-            kw = call_args(op, raw)
-            assert isinstance(kw, dict) and (await getattr(fs, op)(**kw, authority=Authority.system())).success
-
-        # 7. exec (dispatches cleanly; memory storage has no exec capability -> refused/126)
-        ex_kw = call_args("exec", {"path": "/dir/run.sh", "arguments": {"a": 1}, "env": {"K": "V"}, "stdin": "AA=="})
-        assert isinstance(ex_kw, dict) and ex_kw["stdin"] == b"\x00"
-        ex_ans = await fs.exec(**ex_kw)
-        assert isinstance(ex_ans, Run) and ex_ans.exit_code == 126
-    finally:
-        await fs.close()
+def test_call_args_refuses_none_for_required_path_op() -> None:
+    assert isinstance(call_args("grants", None), Outcome)
 
 
-def test_schemas_names_its_extra_when_mcp_types_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setitem(sys.modules, "mcp_types", None)
-    spec = importlib.util.spec_from_file_location("_vfs_mcp_schemas_no_extra", REPO / "src/vfs/mcp/schemas.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    with pytest.raises(ImportError, match=r"vfs-py\[mcp\]"):
-        spec.loader.exec_module(module)
-
-
-def test_schema_and_parser_tables_cover_every_param_kind_and_refuse_non_wire_or_unknown() -> None:
-    expected = frozenset(get_args(ParamKind))
-    assert frozenset(schemas_mod._KIND_SCHEMAS) == expected
-    assert frozenset(schemas_mod._KIND_PARSERS) == expected
-
-    auth_spec = ParamSpec(name="authority", kind="authority")
-    with pytest.raises(ValueError, match="authority"):
-        schemas_mod._kind_schema(auth_spec)
-    with pytest.raises(ValueError, match="authority"):
-        schemas_mod._parse_param("read", auth_spec, [])
-
-    bogus_spec = ParamSpec(name="mystery", kind=cast("Any", "unknown_kind"))
-    with pytest.raises(ValueError, match="unknown_kind"):
-        schemas_mod._kind_schema(bogus_spec)
-    with pytest.raises(ValueError, match="unknown_kind"):
-        schemas_mod._parse_param("read", bogus_spec, [])
-
-
-def test_non_canonical_base64_padding_is_refused_on_tool_args_and_inbound_media() -> None:
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"path": "/a.bin", "data": "QR=="},
+        {"entries": [{"path": "/a.bin", "data": "QR=="}]},
+    ],
+    ids=["single", "batch"],
+)
+def test_call_args_refuses_non_canonical_base64(args: dict[str, Any]) -> None:
     # "QR==" decodes to b"A" with non-zero trailing pad bits; canonical form is "QQ==".
-    bad_single = call_args("write", {"path": "/a.bin", "data": "QR=="})
-    assert isinstance(bad_single, Outcome)
-    assert bad_single.success is False
-    assert bad_single.errors[0].kind == ErrorKind.invalid
+    bad = call_args("write", args)
+    assert isinstance(bad, Outcome)
+    assert bad.success is False
+    assert bad.errors[0].kind == ErrorKind.invalid
 
-    bad_batch = call_args("write", {"entries": [{"path": "/a.bin", "data": "QR=="}]})
-    assert isinstance(bad_batch, Outcome)
-    assert bad_batch.success is False
-    assert bad_batch.errors[0].kind == ErrorKind.invalid
 
-    good_single = call_args("write", {"path": "/a.bin", "data": "QQ=="})
-    assert isinstance(good_single, dict) and good_single["data"] == b"A"
+def test_call_args_accepts_canonical_base64() -> None:
+    good = call_args("write", {"path": "/a.bin", "data": "QQ=="})
+    assert isinstance(good, dict) and good["data"] == b"A"
 
+
+def test_inbound_media_refuses_non_canonical_base64() -> None:
     bad_reply = from_call_tool_result(
         {"content": [{"type": "image", "data": "QR==", "mimeType": "image/png"}], "isError": False},
         at="/x",
@@ -512,6 +533,8 @@ def test_non_canonical_base64_padding_is_refused_on_tool_args_and_inbound_media(
     assert bad_reply.rows == ()
     assert any("non-canonical" in (e.message or "") for e in bad_reply.errors)
 
+
+def test_inbound_media_accepts_canonical_base64() -> None:
     good_reply = from_call_tool_result(
         {"content": [{"type": "image", "data": "QQ==", "mimeType": "image/png"}], "isError": False},
         at="/x",
@@ -521,16 +544,231 @@ def test_non_canonical_base64_padding_is_refused_on_tool_args_and_inbound_media(
     assert isinstance(good_reply.rows[0], EntryRow) and good_reply.rows[0].data == b"A"
 
 
-def test_output_schema_derives_field_types_from_answer_and_row_models() -> None:
-    # Changing a field's type on an answer model or row model must change the derived schema.
-    changed_run = create_model("Run", __base__=Run, fuel_used=(str | None, None))
-    answer_models = [changed_run if cls is Run else cls for cls in dict.fromkeys(ANSWERS.values())]
-    derived = schemas_mod._build_output_schema(answer_models, ROW_TYPES)
-    fuel_json = json.dumps(derived["properties"]["fuel_used"])
-    assert '"string"' in fuel_json and '"integer"' not in fuel_json
+# ---------------------------------------------------------------------------
+# fetch_columns projection widening
+# ---------------------------------------------------------------------------
 
-    changed_row = create_model("Node", __base__=Node, depth=(str | None, None))
-    row_models = [changed_row if cls is Node else cls for cls in ROW_TYPES]
-    derived_row = schemas_mod._build_output_schema(list(dict.fromkeys(ANSWERS.values())), row_models)
-    depth_json = json.dumps(derived_row["$defs"]["WireRow"]["properties"]["depth"])
-    assert '"string"' in depth_json and '"integer"' not in depth_json
+
+def test_fetch_columns_preserves_none() -> None:
+    assert fetch_columns(None) is None
+
+
+def test_fetch_columns_preserves_non_data_projection() -> None:
+    assert fetch_columns(frozenset({"path", "content"})) == frozenset({"path", "content"})
+
+
+def test_fetch_columns_widens_data_with_media_metadata() -> None:
+    widened = fetch_columns(frozenset({"data"}))
+    assert widened == (frozenset({"data"}) | MEDIA_METADATA_COLUMNS)
+    assert widened is not None and "content" not in widened
+
+
+# ---------------------------------------------------------------------------
+# Live router dispatch through call_args
+# ---------------------------------------------------------------------------
+
+
+def test_call_args_decodes_standard_base64_write_data() -> None:
+    kw_bin = call_args("write", {"path": "/dir/bin.dat", "data": "+/8="})
+    assert isinstance(kw_bin, dict) and kw_bin["data"] == b"\xfb\xff"
+
+
+@pytest.mark.parametrize(
+    ("op", "raw"),
+    [
+        ("mkdir", {"path": "/dir"}),
+        ("write", {"path": "/empty.txt", "content": ""}),
+        ("write", {"path": "/empty.bin", "data": ""}),
+        ("write", {"path": "/bin.dat", "data": "+/8="}),
+        (
+            "write",
+            {
+                "entries": [
+                    {"path": "/hello.txt", "content": "hello world\n"},
+                    {"path": "/run.sh", "content": "#!/bin/sh\necho ok\n", "executable": True},
+                    {"path": "/img.bin", "data": "+/8="},
+                ]
+            },
+        ),
+    ],
+    ids=["mkdir", "empty_text", "empty_binary", "base64_binary", "batch_entries"],
+)
+async def test_call_args_dispatches_write_family(
+    router_fs: AsyncVirtualFileSystem,
+    op: Op,
+    raw: dict[str, Any],
+) -> None:
+    kw = call_args(op, raw)
+    assert isinstance(kw, dict), (op, kw)
+    res = await getattr(router_fs, op)(**kw)
+    assert res.success, (op, res.errors)
+
+
+async def test_call_args_dispatches_read_with_byte_range(seeded_router_fs: AsyncVirtualFileSystem) -> None:
+    r_kw = call_args("read", {"path": "/dir/bin.dat", "range": [0, 1], "columns": ["data"]})
+    assert isinstance(r_kw, dict) and r_kw["range"] == ByteRange(0, 1)
+    r_kw["columns"] = fetch_columns(r_kw["columns"])
+    r_ans = await seeded_router_fs.read(**r_kw)
+    assert r_ans.success and r_ans.rows[0].data == b"\xfb"
+
+
+@pytest.mark.parametrize(
+    ("op", "raw"),
+    [
+        ("stat", {"path": "/dir/hello.txt", "columns": None}),
+        ("ls", {"path": "/", "limit": 50}),
+        ("tree", {"path": "/dir"}),
+        ("glob", {"pattern": "/dir/*"}),
+        ("grep", {"pattern": "hello", "paths": ["/dir"]}),
+        ("search", {"query": "hello", "paths": ["/dir"]}),
+    ],
+    ids=["stat", "ls", "tree", "glob", "grep", "search"],
+)
+async def test_call_args_dispatches_read_family(
+    seeded_router_fs: AsyncVirtualFileSystem,
+    op: Op,
+    raw: dict[str, Any],
+) -> None:
+    kw = call_args(op, raw)
+    assert isinstance(kw, dict), (op, kw)
+    res = await getattr(seeded_router_fs, op)(**kw)
+    assert res.success, (op, res.errors)
+
+
+async def test_call_args_dispatches_edit(seeded_router_fs: AsyncVirtualFileSystem) -> None:
+    kw = call_args("edit", {"path": "/dir/hello.txt", "edits": [{"old": "world", "new": "vfs"}]})
+    assert isinstance(kw, dict) and isinstance(kw["edits"][0], EditOperation)
+    assert (await seeded_router_fs.edit(**kw)).success
+
+
+async def test_call_args_dispatches_chmod(seeded_router_fs: AsyncVirtualFileSystem) -> None:
+    kw = call_args("chmod", {"paths": ["/dir/run.sh"], "executable": False})
+    assert isinstance(kw, dict) and (await seeded_router_fs.chmod(**kw)).success
+
+
+async def test_call_args_dispatches_copy(seeded_router_fs: AsyncVirtualFileSystem) -> None:
+    kw = call_args("copy", {"copies": [{"src": "/dir/hello.txt", "dest": "/dir/copy.txt"}]})
+    assert isinstance(kw, dict) and isinstance(kw["copies"][0], TwoPathOperation)
+    assert (await seeded_router_fs.copy(**kw)).success
+
+
+async def test_call_args_dispatches_move(seeded_router_fs: AsyncVirtualFileSystem) -> None:
+    kw = call_args("move", {"moves": [{"src": "/dir/other.txt", "dest": "/dir/moved.txt"}]})
+    assert isinstance(kw, dict) and isinstance(kw["moves"][0], TwoPathOperation)
+    assert (await seeded_router_fs.move(**kw)).success
+
+
+async def test_call_args_dispatches_mkedge(seeded_router_fs: AsyncVirtualFileSystem) -> None:
+    kw = call_args(
+        "mkedge",
+        {
+            "edges": [
+                {
+                    "source": "/dir/hello.txt",
+                    "target": "/dir/other.txt",
+                    "edge_type": "ref",
+                    "weight": 1.0,
+                    "distance": 0.5,
+                }
+            ]
+        },
+    )
+    assert isinstance(kw, dict) and isinstance(kw["edges"][0], Edge)
+    assert (await seeded_router_fs.mkedge(**kw)).success
+
+
+async def test_call_args_dispatches_traverse(seeded_router_fs: AsyncVirtualFileSystem) -> None:
+    assert (await seeded_router_fs.mkedge(source="/dir/hello.txt", target="/dir/other.txt", edge_type="ref")).success
+    kw = call_args("traverse", {"path": "/dir/hello.txt", "method": "outbound"})
+    assert isinstance(kw, dict) and (await seeded_router_fs.traverse(**kw)).success
+
+
+async def test_call_args_dispatches_rmedge(seeded_router_fs: AsyncVirtualFileSystem) -> None:
+    assert (await seeded_router_fs.mkedge(source="/dir/hello.txt", target="/dir/other.txt", edge_type="ref")).success
+    kw = call_args("rmedge", {"source": "/dir/hello.txt", "target": "/dir/other.txt", "edge_type": "ref"})
+    assert isinstance(kw, dict) and (await seeded_router_fs.rmedge(**kw)).success
+
+
+async def test_call_args_dispatches_delete_with_if_vid(seeded_router_fs: AsyncVirtualFileSystem) -> None:
+    stat_ans = await seeded_router_fs.stat("/dir/other.txt", columns=frozenset({"path", "vid"}))
+    vid = stat_ans.rows[0].vid
+    assert vid is not None
+    kw = call_args("delete", {"path": "/dir/other.txt", "if_vid": vid, "request_key": "del-key-1"})
+    assert isinstance(kw, dict) and (await seeded_router_fs.delete(**kw, authority=Authority.system())).success
+
+
+async def test_call_args_dispatches_restore_with_if_vids(seeded_router_fs: AsyncVirtualFileSystem) -> None:
+    assert (await seeded_router_fs.delete("/dir/other.txt", authority=Authority.system())).success
+    kw = call_args("restore", {"paths": ["/dir/other.txt"], "if_vids": {"/dir/other.txt": "absent"}})
+    assert isinstance(kw, dict) and (await seeded_router_fs.restore(**kw, authority=Authority.system())).success
+
+
+async def test_call_args_dispatches_grant(seeded_router_fs: AsyncVirtualFileSystem) -> None:
+    kw = call_args("grant", {"principal": "ada", "path": "/dir", "level": "read"})
+    assert isinstance(kw, dict) and (await seeded_router_fs.grant(**kw, authority=Authority.system())).success
+
+
+async def test_call_args_dispatches_grants(seeded_router_fs: AsyncVirtualFileSystem) -> None:
+    kw = call_args("grants", {"path": "/dir"})
+    assert isinstance(kw, dict) and (await seeded_router_fs.grants(**kw, authority=Authority.system())).success
+
+
+async def test_call_args_dispatches_revoke(seeded_router_fs: AsyncVirtualFileSystem) -> None:
+    assert (await seeded_router_fs.grant("/dir", "ada", "read", authority=Authority.system())).success
+    kw = call_args("revoke", {"principal": "ada", "path": "/dir"})
+    assert isinstance(kw, dict) and (await seeded_router_fs.revoke(**kw, authority=Authority.system())).success
+
+
+async def test_call_args_dispatches_exec(seeded_router_fs: AsyncVirtualFileSystem) -> None:
+    kw = call_args("exec", {"path": "/dir/run.sh", "arguments": {"a": 1}, "env": {"K": "V"}, "stdin": "AA=="})
+    assert isinstance(kw, dict) and kw["stdin"] == b"\x00"
+    ans = await seeded_router_fs.exec(**kw)
+    assert isinstance(ans, Run) and ans.exit_code == 126
+
+
+# ---------------------------------------------------------------------------
+# ParamKind table exhaustiveness and missing optional extra
+# ---------------------------------------------------------------------------
+
+
+def test_kind_schema_table_covers_every_param_kind() -> None:
+    assert frozenset(schemas_mod._KIND_SCHEMAS) == frozenset(get_args(ParamKind))
+
+
+def test_kind_parser_table_covers_every_param_kind() -> None:
+    assert frozenset(schemas_mod._KIND_PARSERS) == frozenset(get_args(ParamKind))
+
+
+@pytest.mark.parametrize(
+    ("spec", "pattern"),
+    [
+        (ParamSpec(name="authority", kind="authority"), "authority"),
+        (ParamSpec(name="mystery", kind=cast("Any", "unknown_kind")), "unknown_kind"),
+    ],
+    ids=["non_wire_authority", "unknown_kind"],
+)
+def test_kind_schema_refuses_non_wire_kind(spec: ParamSpec, pattern: str) -> None:
+    with pytest.raises(ValueError, match=pattern):
+        schemas_mod._kind_schema(spec)
+
+
+@pytest.mark.parametrize(
+    ("spec", "pattern"),
+    [
+        (ParamSpec(name="authority", kind="authority"), "authority"),
+        (ParamSpec(name="mystery", kind=cast("Any", "unknown_kind")), "unknown_kind"),
+    ],
+    ids=["non_wire_authority", "unknown_kind"],
+)
+def test_parse_param_refuses_non_wire_kind(spec: ParamSpec, pattern: str) -> None:
+    with pytest.raises(ValueError, match=pattern):
+        schemas_mod._parse_param("read", spec, [])
+
+
+def test_schemas_names_its_extra_when_mcp_types_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "mcp_types", None)
+    spec = importlib.util.spec_from_file_location("_vfs_mcp_schemas_no_extra", REPO / "src/vfs/mcp/schemas.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    with pytest.raises(ImportError, match=r"vfs-py\[mcp\]"):
+        spec.loader.exec_module(module)
