@@ -28,6 +28,8 @@ A session is named by its owner key and its id together. Two owners that say one
 
 The folder is opened by one right that is never stored. A call made through a session's handle holds `read_write` at that session's own folder and nothing else beneath `/tmp`, whatever grants its people hold elsewhere. A call made through another session, or through no session, holds nothing beneath `/tmp`. The system authority is the one exception. A grant names a principal, and two sessions of one owner are the same principals, so no grant can tell them apart; the handle can.
 
+This is not a second gate. The session's right is added to the caller's compiled rights before the one judgement of rights runs, and no verb tests a path beneath `/tmp` for itself. [The study of prior art](research/2026-12-12-a-right-that-comes-from-the-callers-session-and-is-never-stored.md) found the same shape in Linux keys, in Postgres, in SQL Server and in the Unix terminal, and found that the two closest, Linux keys and Postgres, keep the session's right inside the one function that decides permission.
+
 ## Rulings made on 2026-12-12
 
 Each is written into the part that owns it as a decision with its reason.
@@ -106,7 +108,7 @@ Each part is one pull request that leaves the tree green.
 A name, a table or a rule is decided by exactly one part. Every other part cites it and does not decide it again.
 
 - **Part 2** owns `vfs_sessions` and `vfs_session_subjects`, the key of a session, when the row is first written, `fs.sessions`, `session.exists`, `fs.remove_session`, `session_lifetime` and its default, the expiry and its destroyer, and the order in which a removed session's dependent rows are reclaimed.
-- **Part 3** owns the rules of `/tmp`, the right a call through a session holds there and how it joins the caller's compiled rights, the refusal for a path beneath `/tmp` that is not the call's own folder and its words, the form of the owner's segment of the path, `session.temp_path`, when the folder is made, what a host may mount at `/tmp`, the shell's `TMPDIR`, and how a folder is ended for good.
+- **Part 3** owns the rules of `/tmp`, the right a call through a session holds there and how it joins the caller's compiled rights, the refusal for a path beneath `/tmp` that is not the call's own folder and its words, the test that walks every op the kernel serves and shows that none reaches another session's folder, the form of the owner's segment of the path, `session.temp_path`, when the folder is made, what a host may mount at `/tmp`, the shell's `TMPDIR`, and how a folder is ended for good.
 - **Part 4** owns the names of the saved files, the words of the marker in a reply, what a line with no session is told, and how long a saved file lives.
 - **Part 5** owns `vfs_session_stamps`, which calls leave a stamp and for how many rows, the write behind, how a session fills in a precondition, `write_guard`, the kind `vfs.conflict.changed` and its words, the bound on what one session remembers, and the session of a line run through a handle.
 - **Part 6** owns `vfs_session_turns`, the rule for a turn id, `start_turn`, `turns`, the turn a handle files its records under, the shell state a session keeps, and what fills `turn_id` on a call's row.
