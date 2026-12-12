@@ -80,14 +80,14 @@ Each sentence is what is true when the part is done.
 | 6 | Loss is counted | A call is never failed or delayed by its row, and a second SQL query says which window of time is complete, which writer lost rows, and how many. | the action log, decision 16 |
 | 7 | What was asked and printed | A row holds its call's arguments, a line's text and the first 8,192 characters it printed, never a file body, and `log_text=False` leaves the text out. | the action log, decisions 12 and 13 |
 | 8 | Lifetime and the off switch | Rows older than `log_lifetime` are removed by `destroy` in bounded chunks that no reader waits behind, `log=False` keeps no log and every call still has an id, and a root in memory keeps its log in memory. | the action log, decisions 17 to 19 |
-| 9 | Written down and held | The reference page documents every column of the nine tables, its example queries run as tests on both engines, and a test fails when a column and the page disagree. | the action log, decision 20; the rights history, decision 12 |
+| 9 | Written down and held | Three reference pages document every column of the nine tables, their example queries run as tests on both engines, and a test fails when a column and a page disagree. | the action log, decision 20; the rights history, decision 12 |
 
 ## The order, and what waits on what
 
 - Part 2 is first. Every table stores names, so the rule for a name is settled before any column is made.
 - Parts 3 and 4 follow part 2 and change the mount's storage. Parts 5 to 8 follow part 2 and change the kernel. The two tracks share no code and can be built side by side.
 - Part 5 before 6, 7 and 8. Part 6 before part 7, because part 7 sheds text when rows are waiting, and it counts the waiting rows through part 6's account.
-- Part 9 is last. Each earlier part writes its own section of the reference page as it lands; part 9 adds the tests that hold the page to the tables.
+- Part 9 is built last and read first. Each earlier part writes its own section of its reference page as it lands, in the shape part 9 fixes; part 9 adds the tests that hold the pages to the tables.
 
 Each part is one pull request that leaves the tree green. Part 5 lands before part 6, and until part 6 lands a lost row is counted only where it is counted today: in `KernelStore.dropped` and in the process's log.
 
@@ -102,7 +102,7 @@ A name, a table or a rule is decided by exactly one part. Every other part cites
 - **Part 6** owns `vfs_call_writers` and `vfs_call_losses`, the account of rows landed and dropped, the order of work at close, and the query that says whether a window is complete.
 - **Part 7** owns what fills the text columns, the 8,192-character bound, which arguments are kept and which are written as a size, the note of the entry a call changed, when text is shed, and `log_text`.
 - **Part 8** owns `log`, `log_lifetime`, the removal of old rows, and what a place that is not durable does.
-- **Part 9** owns the reference page's final shape and the tests that hold it.
+- **Part 9** owns the three reference pages' shape and the tests that hold them.
 
 ## Where each open choice is ruled
 
@@ -152,6 +152,9 @@ The multiplier that decides the design is per verb call. Nothing in parts 5 to 8
 - Decided 2026-12-12: a file system given `log_lifetime` does not set `history_days` on its mounts. They are two settings with one default, a year, and a host that shortens one sets the other. Part 8 holds it.
 - Decided 2026-12-12: every call has an id whether or not it leaves a row. With `log=False` a version row, a trash history row and a rights history row still name their call. This reverses one sentence of the action log's decision 17. Part 8 holds it.
 - Decided 2026-12-12: the log is kept wherever the kernel store keeps its records, so a root in memory keeps its log in memory, as roadmap rule (iv) had it. This reverses the action log's decision 18 and its choice 7, and part 5's decision 16. Part 8 holds it, with what a log in memory costs.
+- Decided 2026-12-12: the nine tables are documented on three reference pages in one group, one for the call log, one for the rights history and one for the trash history, and not on one page. Each part that makes a table writes its section in the shape part 9 fixes, so part 9's spec is read before part 3 is built. Part 9 holds it.
+- Decided 2026-12-12: a page's list of columns is written by hand and a test compares it with the table in the code: every column, its order, its type, its key and its null rule. No column list is generated. Part 9 holds it.
+- Decided 2026-12-12: an example query on a page is followed by the rows it returns wherever those rows hold no id and no time of a mount, and a test compares them exactly on both engines. Every other query is run on both engines and checked by the test. Part 9 holds it.
 - Decided 2026-12-12: rows of the trash history are kept for the call log's lifetime and not for the life of the mount. After it, nothing in the mount says a destroyed file existed. Part 4 holds it.
 - Decided 2026-12-12: the retention pass records every file it destroys. Part 4 holds it.
 - Decided 2026-12-12: the delete that an unmount makes is recorded under the system actor, the authority the storage acted as, and the row's `call_id` leads to the call that names the caller. Part 4 holds it.
