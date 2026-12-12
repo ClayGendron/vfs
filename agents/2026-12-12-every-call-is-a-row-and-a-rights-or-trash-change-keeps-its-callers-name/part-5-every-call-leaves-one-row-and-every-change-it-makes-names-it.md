@@ -21,7 +21,7 @@ The two halves differ on purpose. The call's row is the cheap record: it may be 
 - **Part 2.** Every name an authority holds can be stored as given, so this part writes the actor and the subjects with no check of its own (part 2, decision 7).
 - **Part 3 and part 4.** Each makes a history table and leaves the `call_id` column to this part (part 3, decision 12; part 4, "Builds on").
 - **The kernel store.** It keeps the kernel's own tables in the root's place and writes rows behind a call through one buffer and one background task (`src/vfs/kernel_store/behind.py:44-78`, `src/vfs/kernel_store/store.py:396-404`).
-- **Part 6, part 7 and part 8, not written.** Part 6 counts lost rows. Part 7 fills the text columns and the three columns that name a changed entry. Part 8 adds the off switch and removes old rows.
+- **Part 6, part 7 and part 8, not written.** Part 6 counts lost rows. Part 7 fills the text columns and the two columns that name a changed entry's version. Part 8 adds the off switch and removes old rows.
 
 ## Terms
 
@@ -81,7 +81,7 @@ Both are made with the kernel's other tables, in the root's place. `KERNEL_TABLE
 
 ### 4. The columns of `vfs_calls`
 
-Thirty-seven columns. Twenty-four are filled by this part. Thirteen are declared here and left null until what owns them is built: `turn_id` and `job_id` wait for the turn and the job, the eight text columns are part 7's, and so are the three that name a changed entry.
+Thirty-six columns. Twenty-four are filled by this part. Twelve are declared here and left null until what owns them is built: `turn_id` and `job_id` wait for the turn and the job, the eight text columns are part 7's, and so are the two that name a changed entry's version. Changed on 2026-12-12 when part 7 was written: the action log's `entry_id` column is not made, because `call_id` on the version row (decision 12) is the exact join it was added for (part 7, decision 9).
 
 | Column | Type | What it holds |
 |---|---|---|
@@ -114,7 +114,7 @@ Thirty-seven columns. Twenty-four are filled by this part. Thirteen are declared
 | `arguments`, `line`, `stdout`, `stderr`, `error_message` | `Text` | Part 7's. Null. |
 | `stdout_chars`, `stderr_chars` | `Integer` | Part 7's. Null. |
 | `clipped` | `Boolean`, not null | Part 7's. False. |
-| `version`, `vid`, `entry_id` | `Integer`, `BytewiseString(20)`, `ULIDKey` | The entry a call changed, when it changed exactly one. Part 7's. Null. |
+| `version`, `vid` | `Integer`, `BytewiseString(20)` | The version a call left its entry at, when it changed exactly one. Part 7's. Null. |
 
 Against the action log's table: `subjects` is gone, because the subjects are rows (decision 5); `client` is added, by ruling 72; the two ids are 16 bytes, by the ruling of 2026-12-12; and `provenance` has a fourth value.
 
@@ -146,8 +146,7 @@ The values are made once for each authority, behind `functools.lru_cache(maxsize
 
 | Verbs | One path | Second path | A batch |
 |---|---|---|---|
-| `read`, `stat`, `ls`, `versions`, `delete`, `restore`, `chmod`, `traverse` | `path` | | `paths` |
-| `edit` | `path` | | `paths`, else `edits` |
+| `read`, `stat`, `ls`, `versions`, `delete`, `restore`, `chmod`, `traverse`, `edit` | `path` | | `paths` |
 | `write` | `path` | | `entries` |
 | `tree`, `mkdir`, `destroy`, `accept_body`, `exec`, `grant`, `revoke`, `grants`, `set_posture`, `add_member`, `remove_member` | `path` | | |
 | `move`, `copy` | `src` | `dest` | `moves`, `copies` |
@@ -219,7 +218,7 @@ Ruled on 2026-12-12. Three tables of a mount gain a `call_id` column, a nullable
 - **A version keeps the call that wrote it.** An overwrite adds a row with the new call's id; the earlier version's row keeps its own.
 - **A call that reaches several mounts** writes its one id on each mount's rows.
 - **Null means no call.** A method called on a storage directly, and the retention pass a rebuild runs, write null.
-- **The call's row keeps `version`, `vid` and `entry_id`** for a call that changed one entry, as ruled on 2026-12-05. Both links stand.
+- **The call's row keeps `version` and `vid`** for a call that changed one entry, as ruled on 2026-12-05. Both links stand. The row keeps no `entry_id`: a reader joins `vfs_versions.call_id` to the call.
 - **No index on the rights history.** It gains a few rows a day, so a year of it is read whole in less time than an index saves.
 - **The job is reached through the call.** A file's version names its call, and the call's row names its job. `job_id` is not written on a mount. Reason: the job is not built, and the spec that builds it keeps its own certain record.
 
@@ -231,9 +230,9 @@ The kind is `CALLS`, registered with `key=("call_id",)`. One buffered record is 
 
 Its write sends `INSERT INTO vfs_calls (…) VALUES (…) ON CONFLICT (call_id) DO NOTHING`, compiled once for each dialect and run as the driver's `executemany` over the flush's calls. It then sends the same shape for `vfs_call_subjects`, on its key `(call_id, principal_id)`, over the flush's subject rows. A flush with no subject rows sends the first alone.
 
-- **No statement grows with the flush.** Each is 37 and 3 bind parameters at any size.
+- **No statement grows with the flush.** Each is 36 and 3 bind parameters at any size.
 - **A resend adds nothing.** A flush held for a retry sends its rows again, and `DO NOTHING` makes the second send leave what the first wrote.
-- **Not the store's `upsert_rows`.** Its multi-row form was measured holding the event loop about 200 ms at 1,024 rows, and at 37 columns it passes SQLite's 32,766 variables (the action log's decision 14). The store gains `insert_new_rows(transaction, table, rows, *, key)` for the single-row form.
+- **Not the store's `upsert_rows`.** Its multi-row form was measured holding the event loop about 200 ms at 1,024 rows, and at 36 columns it passes SQLite's 32,766 variables (the action log's decision 14). The store gains `insert_new_rows(transaction, table, rows, *, key)` for the single-row form.
 
 Measured at 1,000,000 standing calls: a flush of 1,024 calls with their subjects took 85 ms on SQLite and 54 ms on Postgres. With the subjects in a JSON column and no lookup index it took 22 and 33 ms.
 
@@ -349,7 +348,7 @@ In `tests/mcp/`: `test_a_served_call_names_the_client`, and `test_a_client_name_
 Not in scope:
 
 - **Counting lost rows.** Part 6.
-- **The text columns, and `version`, `vid` and `entry_id`.** Part 7.
+- **The text columns, and `version` and `vid`.** Part 7.
 - **`log=False`, `log_lifetime`, the removal of old rows, and a place that is not durable.** Part 8.
 - **Filling `job_id` and `turn_id`.** The specs that build the job and the turn.
 - **A method that reads the log.** The tables are read with plain SQL (the action log's decision 20, ruled).
