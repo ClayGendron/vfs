@@ -10,8 +10,10 @@ import dataclasses
 import hashlib
 import logging
 import pickle
+import re
 import sys
 import unicodedata
+from pathlib import Path as FsPath
 from types import FunctionType
 from typing import Any
 from unittest import mock
@@ -42,7 +44,7 @@ from vfs.authority import (
     warn_if_system_default,
 )
 from vfs.results import ErrorKind, ResultError, classified
-from vfs.storage.backends.database.rights import _lawful_principal
+from vfs.storage.backends.database.rights import _lawful_principal, membership_refusal
 
 RESERVED_OWNERS = ("*", "anon", "system", "group:eng", "", "   ")
 
@@ -1022,3 +1024,64 @@ def test_an_authority_refuses_an_unlawful_source_identity() -> None:
     assert Authority.of(ALICE, source_identity=None).source_identity is None
     assert Authority.of(ALICE, source_identity="issuer|alice").source_identity == "issuer|alice"
     assert Authority.on_behalf_of({ALICE}, actor=BOT, source_identity="room-bridge").source_identity == "room-bridge"
+
+
+def test_authority_page_sql_queries_match_refused_ranges() -> None:
+    """Both SQL audit fences on authority.md cover the exact 6,308 code points of _REFUSED."""
+    page = FsPath(__file__).resolve().parents[1] / "documentation" / "reference" / "python-api" / "authority.md"
+    fences = re.findall(r"```sql\n(.*?)```", page.read_text(encoding="utf-8"), flags=re.DOTALL)
+    by_engine = {block.splitlines()[0].strip(): block for block in fences if block.splitlines()}
+    assert set(by_engine) == {"-- SQLite", "-- Postgres"}
+    expected = {cp for cp in range(0x110000) if authority_mod._REFUSED.search(chr(cp)) is not None}
+    assert len(expected) == 6_308
+    for label, sql in by_engine.items():
+        covered: set[int] = set()
+        for lo_s, hi_s in re.findall(r"BETWEEN\s+(\d+)\s+AND\s+(\d+)", sql):
+            lo, hi = int(lo_s), int(hi_s)
+            if (lo, hi) == (1, MAX_PRINCIPAL_ID_LENGTH):
+                continue
+            covered.update(range(lo, hi + 1))
+        for block in re.findall(r"\bIN\s*\(([^)]+)\)", sql, flags=re.DOTALL):
+            covered.update(int(n) for n in re.findall(r"\d+", block))
+        assert covered == expected, (label, len(covered), len(expected))
+
+
+def test_str_subclasses_cannot_bypass_reserved_or_safe_formatting() -> None:
+    """Hostile str subclasses cannot evade reserved-name checks or inject raw newlines into refusals."""
+
+    class ReservedSpoof(str):
+        def __eq__(self, other: object) -> bool:
+            return False
+
+        def __hash__(self) -> int:
+            return 12345
+
+        def startswith(self, *_args: object, **_kwargs: object) -> bool:
+            return False
+
+    class OversizeNewlineSpoof(str):
+        def __len__(self) -> int:
+            return 5
+
+        def __repr__(self) -> str:
+            return "spoofed\nFORGED_LINE"
+
+    for raw in ("*", "system", "anon", "group:eng"):
+        spoof = ReservedSpoof(raw)
+        with pytest.raises(ValueError):
+            Principal(spoof)
+        assert principal_id(spoof) is None
+        assert owner_refusal(spoof) is not None
+        if raw != "group:eng":
+            assert _lawful_principal(spoof) is False
+
+    bad_member = OversizeNewlineSpoof("x" * (MAX_PRINCIPAL_ID_LENGTH + 10))
+    refusal = membership_refusal("add_member", "group:eng", bad_member, Authority.system())
+    assert refusal is not None
+    assert "\n" not in refusal.message
+    assert "character string" in refusal.message
+    assert "FORGED_LINE" not in refusal.message
+
+    spoof_group = ReservedSpoof("group:eng")
+    assert membership_refusal("add_member", spoof_group, "alice", Authority.system()) is None
+    assert membership_refusal("add_member", ReservedSpoof("not-a-group"), "alice", Authority.system()) is not None

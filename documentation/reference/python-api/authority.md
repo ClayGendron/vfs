@@ -85,7 +85,7 @@ from vfs import Narrowing, PrincipalKind, Provenance
 
 ## Lawful Names
 
-Every principal name that enters VFS passes one shared rule. A name must be a string of 1 to 255 characters, hold no refused character from the five classes below, and neither begin nor end with a plain space (`U+0020`). Admitted names are stored and printed exactly as given with no normalization, case folding, trimming, or escaping.
+Every principal name that enters VFS passes one shared rule. A name must be a string of 1 to 255 characters, hold no refused character from the five classes below, and neither begin nor end with a plain space (`U+0020`). Admitted names are stored unchanged with no normalization, case folding, or trimming, and listings print them without principal-name escaping (table renderers still escape Markdown syntax and `versions` collapses runs of spaces).
 
 | Class | Code points | Why |
 |---|---|---|
@@ -102,37 +102,38 @@ A database created by an earlier build may still hold rows with names this rule 
 WITH RECURSIVE names(tbl, col, val) AS (
   SELECT 'vfs_entries', 'owner_id', owner_id
     FROM vfs_entries WHERE owner_id IS NOT NULL
-  UNION ALL
+  UNION
   SELECT 'vfs_versions', 'actor', actor
     FROM vfs_versions WHERE actor IS NOT NULL
-  UNION ALL
+  UNION
   SELECT 'vfs_versions', 'source_identity', source_identity
     FROM vfs_versions WHERE source_identity IS NOT NULL
-  UNION ALL
+  UNION
   SELECT 'vfs_version_subjects', 'principal_id', principal_id
     FROM vfs_version_subjects
-  UNION ALL
+  UNION
   SELECT 'vfs_grants', 'principal_id', principal_id
     FROM vfs_grants
-  UNION ALL
+  UNION
   SELECT 'vfs_grants', 'granted_by', granted_by
     FROM vfs_grants
-  UNION ALL
+  UNION
   SELECT 'vfs_memberships', 'principal_id', principal_id
     FROM vfs_memberships
-  UNION ALL
+  UNION
   SELECT 'vfs_memberships', 'group_id', group_id
     FROM vfs_memberships
-  UNION ALL
+  UNION
   SELECT 'vfs_memberships', 'granted_by', granted_by
     FROM vfs_memberships
-  UNION ALL
+  UNION
   SELECT 'vfs_principal_revisions', 'principal_id',
          principal_id
     FROM vfs_principal_revisions
 ),
 chars(tbl, col, val, pos) AS (
-  SELECT tbl, col, val, 1 FROM names WHERE length(val) > 0
+  SELECT tbl, col, val, 1
+    FROM names WHERE length(val) BETWEEN 1 AND 255
   UNION ALL
   SELECT tbl, col, val, pos + 1
     FROM chars WHERE pos < length(val)
@@ -153,7 +154,7 @@ bad_char(tbl, col, val) AS (
       OR unicode(substr(val, pos, 1)) BETWEEN 65520 AND 65531
       OR unicode(substr(val, pos, 1)) BETWEEN 113824 AND 113827
       OR unicode(substr(val, pos, 1)) BETWEEN 119155 AND 119162
-      OR unicode(substr(val, pos, 1)) BETWEEN 917504 AND 917759
+      OR unicode(substr(val, pos, 1)) BETWEEN 917504 AND 921599
       OR unicode(substr(val, pos, 1)) IN (
            160, 173, 847, 1564, 5760,
            12288, 12644, 65279, 65440
@@ -175,36 +176,36 @@ SELECT tbl, col, val FROM bad_char;
 WITH names(tbl, col, val) AS (
   SELECT 'vfs_entries', 'owner_id', owner_id
     FROM vfs_entries WHERE owner_id IS NOT NULL
-  UNION ALL
+  UNION
   SELECT 'vfs_versions', 'actor', actor
     FROM vfs_versions WHERE actor IS NOT NULL
-  UNION ALL
+  UNION
   SELECT 'vfs_versions', 'source_identity', source_identity
     FROM vfs_versions WHERE source_identity IS NOT NULL
-  UNION ALL
+  UNION
   SELECT 'vfs_version_subjects', 'principal_id', principal_id
     FROM vfs_version_subjects
-  UNION ALL
+  UNION
   SELECT 'vfs_grants', 'principal_id', principal_id
     FROM vfs_grants
-  UNION ALL
+  UNION
   SELECT 'vfs_grants', 'granted_by', granted_by
     FROM vfs_grants
-  UNION ALL
+  UNION
   SELECT 'vfs_memberships', 'principal_id', principal_id
     FROM vfs_memberships
-  UNION ALL
+  UNION
   SELECT 'vfs_memberships', 'group_id', group_id
     FROM vfs_memberships
-  UNION ALL
+  UNION
   SELECT 'vfs_memberships', 'granted_by', granted_by
     FROM vfs_memberships
-  UNION ALL
+  UNION
   SELECT 'vfs_principal_revisions', 'principal_id',
          principal_id
     FROM vfs_principal_revisions
 )
-SELECT DISTINCT tbl, col, val
+SELECT tbl, col, val
   FROM names
  WHERE length(val) = 0
     OR length(val) > 255
@@ -229,7 +230,7 @@ SELECT DISTINCT tbl, col, val
           OR cp BETWEEN 65520 AND 65531
           OR cp BETWEEN 113824 AND 113827
           OR cp BETWEEN 119155 AND 119162
-          OR cp BETWEEN 917504 AND 917759
+          OR cp BETWEEN 917504 AND 921599
           OR cp IN (
                160, 173, 847, 1564, 5760,
                12288, 12644, 65279, 65440

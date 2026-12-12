@@ -1415,6 +1415,7 @@ class DatabaseStorage:
 
     async def add_member(self, *, group: str, member: str, authority: Authority | None = None) -> Grants:
         """Make *member* a direct member of *group* — the system actor only."""
+        group, member = plain(group), plain(member)
         host = self._host
         who = self._named(authority)
         return await self._execute_write(
@@ -1426,6 +1427,7 @@ class DatabaseStorage:
 
     async def remove_member(self, *, group: str, member: str, authority: Authority | None = None) -> Grants:
         """Remove *member*'s direct membership of *group* — the system actor only."""
+        group, member = plain(group), plain(member)
         who = self._named(authority)
         return await self._execute_write(
             "remove_member",

@@ -83,8 +83,8 @@ from vfs.authority import (
     ANONYMOUS_NAME,
     EVERYONE_NAME,
     GROUP_NAME_PREFIX,
-    MAX_PRINCIPAL_ID_LENGTH,
     SYSTEM_NAME,
+    describe_name,
     lawful_name,
 )
 from vfs.deadline import Deadline
@@ -983,7 +983,7 @@ async def grant_refusal(
     *path* alone.
     """
     if principal is not None and not _lawful_principal(principal):
-        detail = f"{op}: {_shown_principal(principal)} is not a grantable principal id"
+        detail = f"{op}: {describe_name(principal)} is not a grantable principal id"
         return classified(ErrorKind.invalid, detail=detail)
     if level not in GRANTABLE_LEVELS and principal is not None:
         lawful = ", ".join(repr(rung) for rung in GRANTABLE_LEVELS)
@@ -1502,23 +1502,17 @@ async def _hole_beneath(session: AsyncSession, tables: VFSTables, rights: Rights
 def membership_refusal(op: str, group: str, member: str, authority: Authority) -> ResultError | None:
     if not authority.is_system:
         return classified(ErrorKind.permission_denied, detail=f"{op} is reserved to the system actor")
+    group, member = plain(group), plain(member)
     if not group.startswith(GROUP_NAME_PREFIX) or len(group) == len(GROUP_NAME_PREFIX) or not _lawful_principal(group):
         return classified(ErrorKind.invalid, detail=f"{op}: a group id starts with {GROUP_NAME_PREFIX!r}")
     if not _lawful_principal(member):
-        return classified(ErrorKind.invalid, detail=f"{op}: {_shown_principal(member)} cannot be a member")
+        return classified(ErrorKind.invalid, detail=f"{op}: {describe_name(member)} cannot be a member")
     return None
 
 
 def _lawful_principal(principal: object) -> bool:
     """Whether *principal* may be named on a row: a lawful name and not reserved."""
-    return lawful_name(principal) and principal not in RESERVED_PRINCIPALS
-
-
-def _shown_principal(principal: object) -> str:
-    """Format a refused principal safely without echoing raw newlines or oversize strings."""
-    if isinstance(principal, str) and len(principal) > MAX_PRINCIPAL_ID_LENGTH:
-        return f"a {len(principal)}-character string"
-    return repr(principal)
+    return isinstance(principal, str) and lawful_name(principal) and str.__str__(principal) not in RESERVED_PRINCIPALS
 
 
 async def _upsert_grant(

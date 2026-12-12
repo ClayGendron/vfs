@@ -1094,10 +1094,15 @@ class GrantsContract:
                 await storage.add_member(group=bad_group, member="ann", authority=SYSTEM),
                 await storage.remove_member(group=bad_group, member="ann", authority=SYSTEM),
             )
-            for result in calls:
+            for idx, result in enumerate(calls):
                 assert _kind(result) == ErrorKind.invalid, (bad, result)
+                message = result.errors[0].message
                 if "\n" in bad:
-                    assert "\n" not in result.errors[0].message
+                    assert "\n" not in message
+                if len(bad) > MAX_PRINCIPAL_ID_LENGTH:
+                    assert "xxxx" not in message
+                    if idx < 4:
+                        assert "character string" in message
         assert await _table_snapshot(storage) == before
 
     @needs("grant", "grants", "add_member", "read", "write")
@@ -1183,6 +1188,8 @@ class GrantsContract:
             ("vfs_grants", "principal_id", "ali\u00a0ce"),
             ("vfs_grants", "principal_id", "a\u202eb"),
             ("vfs_grants", "principal_id", "a\U000e0001b"),
+            ("vfs_grants", "principal_id", "a\U000e0100b"),
+            ("vfs_grants", "principal_id", "a\U000e0fffb"),
             ("vfs_grants", "principal_id", ""),
             ("vfs_grants", "granted_by", "\u200b"),
             ("vfs_memberships", "principal_id", "a\u2028b"),
@@ -1242,6 +1249,22 @@ class GrantsContract:
                 {
                     "principal_id": "a\U000e0001b",
                     "path_prefix": "/audit-4",
+                    "level": "read",
+                    "granted_by": "system",
+                    "granted_at": now,
+                    "revision": 104,
+                },
+                {
+                    "principal_id": "a\U000e0100b",
+                    "path_prefix": "/audit-4b",
+                    "level": "read",
+                    "granted_by": "system",
+                    "granted_at": now,
+                    "revision": 104,
+                },
+                {
+                    "principal_id": "a\U000e0fffb",
+                    "path_prefix": "/audit-4c",
                     "level": "read",
                     "granted_by": "system",
                     "granted_at": now,

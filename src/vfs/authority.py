@@ -146,6 +146,16 @@ def lawful_name(value: object) -> bool:
     return _REFUSED.search(text) is None
 
 
+def describe_name(value: object) -> str:
+    """Format a refused name value safely without echoing raw newlines or oversize strings."""
+    if not isinstance(value, str):
+        return f"a {type(value).__name__}"
+    text = str.__str__(value)
+    if len(text) > MAX_PRINCIPAL_ID_LENGTH:
+        return f"a {len(text)}-character string"
+    return repr(text)
+
+
 def principal_id(value: object) -> str | None:
     """Return ``value`` when it is a lawful, unreserved principal name, else ``None``.
 
@@ -154,9 +164,10 @@ def principal_id(value: object) -> str | None:
     """
     if not isinstance(value, str) or not lawful_name(value):
         return None
-    if value in _RESERVED_NAMES or value == EVERYONE_NAME or value.startswith(GROUP_NAME_PREFIX):
+    text = str.__str__(value)
+    if text in _RESERVED_NAMES or text == EVERYONE_NAME or text.startswith(GROUP_NAME_PREFIX):
         return None
-    return value
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -172,7 +183,8 @@ class Principal:
     characters with no leading or trailing space and no refused control,
     surrogate, separator, non-ASCII space or invisible character, and
     ``kind`` must be ``user``, ``service``, ``system`` or ``anonymous``.
-    ``sub`` is stored and printed unchanged wherever a principal is named.
+    ``sub`` is stored unchanged wherever a principal is named, with no
+    normalization or trimming.
     """
 
     sub: str
@@ -186,17 +198,17 @@ class Principal:
                 if not text or (len(text) <= MAX_PRINCIPAL_ID_LENGTH and not text.strip()):
                     msg = "a principal needs a non-empty sub"
                     raise ValueError(msg)
-            msg = f"a principal sub {_describe_name(self.sub)} is not a lawful name"
+            msg = f"a principal sub {describe_name(self.sub)} is not a lawful name"
             raise ValueError(msg)
-        if not isinstance(self.kind, str) or self.kind not in _PRINCIPAL_KINDS:
-            msg = f"a principal kind must be one of {sorted(_PRINCIPAL_KINDS)}, got {self.kind!r}"
+        sub = str.__str__(self.sub)
+        if not isinstance(self.kind, str) or str.__str__(self.kind) not in _PRINCIPAL_KINDS:
+            msg = f"a principal kind must be one of {sorted(_PRINCIPAL_KINDS)}, got {describe_name(self.kind)}"
             raise ValueError(msg)
-        if self.sub == EVERYONE_NAME or self.sub.startswith(GROUP_NAME_PREFIX):
+        kind = str.__str__(self.kind)
+        if sub == EVERYONE_NAME or sub.startswith(GROUP_NAME_PREFIX):
             msg = f"a sub may not be {EVERYONE_NAME!r} or start with {GROUP_NAME_PREFIX!r}: those name grant rows"
             raise ValueError(msg)
-        if _RESERVED_NAMES.get(self.sub) != self.kind and (
-            self.sub in _RESERVED_NAMES or self.kind in _RESERVED_NAMES.values()
-        ):
+        if _RESERVED_NAMES.get(sub) != kind and (sub in _RESERVED_NAMES or kind in _RESERVED_NAMES.values()):
             msg = f"the names {sorted(_RESERVED_NAMES)} are reserved for their own principal kinds, which take no other"
             raise ValueError(msg)
 
@@ -280,7 +292,7 @@ class Authority:
             msg = "the anonymous principal is only ever the sole subject and the actor of Authority.anonymous()"
             raise ValueError(msg)
         if self.source_identity is not None and not lawful_name(self.source_identity):
-            msg = f"source_identity {_describe_name(self.source_identity)} is not a lawful name"
+            msg = f"source_identity {describe_name(self.source_identity)} is not a lawful name"
             raise ValueError(msg)
 
     @classmethod
@@ -537,9 +549,10 @@ def owner_refusal(declared: str | None) -> str | None:
     if declared is None:
         return None
     if not lawful_name(declared):
-        return f"owner_id {_describe_name(declared)} is not a lawful name and can own no row"
-    if declared == EVERYONE_NAME or declared.startswith(GROUP_NAME_PREFIX) or declared in _RESERVED_NAMES:
-        return f"owner_id {declared!r} is reserved and can own no row"
+        return f"owner_id {describe_name(declared)} is not a lawful name and can own no row"
+    text = str.__str__(declared)
+    if text == EVERYONE_NAME or text.startswith(GROUP_NAME_PREFIX) or text in _RESERVED_NAMES:
+        return f"owner_id {text!r} is reserved and can own no row"
     return None
 
 
@@ -582,16 +595,6 @@ def owner_key(authority: Authority) -> str:
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
-
-
-def _describe_name(value: object) -> str:
-    """Format a refused name value safely without echoing raw newlines or oversize strings."""
-    if not isinstance(value, str):
-        return f"a {type(value).__name__}"
-    text = str.__str__(value)
-    if len(text) > MAX_PRINCIPAL_ID_LENGTH:
-        return f"a {len(text)}-character string"
-    return repr(text)
 
 
 def _invalid_identity() -> ResultError:
