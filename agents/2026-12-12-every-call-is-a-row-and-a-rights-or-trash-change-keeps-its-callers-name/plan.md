@@ -80,7 +80,7 @@ Each sentence is what is true when the part is done.
 | 6 | Loss is counted | A call is never failed or delayed by its row, and a second SQL query says which window of time is complete, which writer lost rows, and how many. | the action log, decision 16 |
 | 7 | What was asked and printed | A row holds its call's arguments, a line's text and the first 8,192 characters it printed, never a file body, and `log_text=False` leaves the text out. | the action log, decisions 12 and 13 |
 | 8 | Lifetime and the off switch | Rows older than `log_lifetime` are removed in bounded chunks that no reader waits behind, `log=False` keeps no log, and a place that is not durable says it keeps none. | the action log, decisions 17 to 19 |
-| 9 | Written down and held | The reference page documents every column of the five tables and of the three tables of subjects, its example queries run as tests on both engines, and a test fails when a column and the page disagree. | the action log, decision 20; the rights history, decision 12 |
+| 9 | Written down and held | The reference page documents every column of the nine tables, its example queries run as tests on both engines, and a test fails when a column and the page disagree. | the action log, decision 20; the rights history, decision 12 |
 
 ## The order, and what waits on what
 
@@ -97,7 +97,7 @@ A name, a table or a rule is decided by exactly one part. Every other part cites
 
 - **Part 2** owns the rule for which principal names are admitted, the one function that checks it, and what each gate answers for a name it refuses.
 - **Part 3** owns `vfs_rights_history`, its columns and key, and the shape that says who made a change: the four columns `actor`, `actor_kind`, `provenance` and `source_identity`, and a child table holding one row for each subject. Part 4 uses that shape as part 3 writes it.
-- **Part 4** owns `vfs_trash_history`, which roots get a row, and what the retention pass writes.
+- **Part 4** owns `vfs_trash_history` and its two tables of subjects and of files, which files get a row, what the retention pass writes, and the mount's `history_days`.
 - **Part 5** owns `vfs_calls` and every column that is not text, the id of a call, the `call_id` column it adds to the two history tables, the child table of a call's subjects, the link from a verb's row to its line's row, where a call begins and ends in the kernel, the stopwatch, the flush statement and the indexes, which include one that serves a lookup by actor and one that serves a lookup by subject. It declares the text columns and leaves them empty.
 - **Part 6** owns `vfs_call_writers` and `vfs_call_losses`, the account of rows landed and dropped, the order of work at close, and the query that says whether a window is complete.
 - **Part 7** owns what fills the text columns, the 8,192-character bound, which arguments are kept and which are written as a size, the note of the entry a call changed, when text is shed, and `log_text`.
@@ -116,7 +116,7 @@ A choice is asked and ruled before its part's spec is written, so that a spec ho
 | 5 | The action log's choice 5 (no statement or byte counts). Whether a call is described by its `Step`. How a policy's refusal reads in a row. Where ruling 72's client column gets its value. Whether `request_key` is filled now. |
 | 6 | The action log's choices 15, 20, 21, 22, 25, 26 and 27. |
 | 7 | The action log's choices 16, 18, 23, 28, 29, 30, 31 and 32. |
-| 8 | The action log's choices 7, 8 and 11. Whether old rows are removed by the trash's retention pass, now that a rebuild runs it. |
+| 8 | The action log's choices 7, 8 and 11. Whether old rows are removed by the trash's retention pass, now that a rebuild runs it. Whether a file system given `log_lifetime` also sets `history_days` on its mounts (part 4, decision 9). |
 
 Moot, and dropped: the rights history's choices 14 and 15, for the reasons under "What moved".
 
@@ -130,7 +130,7 @@ Each figure is rows standing or statements added, at the centre of the reference
 | the call log's subjects | about 150,000, one for each subject of each call | about 55 million at a year | none in any call; one more insert in the flush the task already sends |
 | `vfs_call_writers`, `vfs_call_losses` | a few for each process | thousands | written inside a flush the task already sends |
 | `vfs_rights_history` and its subjects | a few | thousands | one key lookup and at most two inserts in each rights change |
-| `vfs_trash_history` | about 10,000 | about 3.7 million, kept for the call log's lifetime, a year by default | one chunked insert for each chunk of roots a trash verb already sends |
+| `vfs_trash_history` and its two tables | about 5,000 changes and 10,000 file rows | about 1.8 million and 3.7 million, kept a year by default | three inserts a change, the file rows paged by the engine's budget |
 
 The multiplier that decides the design is per verb call. Nothing in parts 5 to 8 may add a statement, an awaited lock or a wait to a call. The per-file-write multiplier binds part 4: a 10,000-root delete adds one bounded insert a chunk, never one a row.
 
@@ -145,7 +145,7 @@ The multiplier that decides the design is per verb call. Nothing in parts 5 to 8
 - Decided 2026-12-12: rows of the trash history are kept for the call log's lifetime and not for the life of the mount. After it, nothing in the mount says a destroyed file existed. Part 4 holds it.
 - Decided 2026-12-12: the retention pass records every file it destroys. Part 4 holds it.
 - Decided 2026-12-12: the delete that an unmount makes is recorded under the system actor, the authority the storage acted as, and the row's `call_id` leads to the call that names the caller. Part 4 holds it.
-- Not yet decided on 2026-12-12: how the trash history is laid out for a call that acts on many files. [The research memo](research-part-4-how-others-record-who-for-a-change-to-many-objects.md) holds what other systems do and what each layout measured.
+- Decided 2026-12-12: the trash history writes its caller once a change and one short row for each file, in three tables. [The research memo](research-part-4-how-others-record-who-for-a-change-to-many-objects.md) holds what other systems do and what each layout measured. Held by part 4, decision 2.
 - Decided 2026-12-12: each table of subjects carries an index that leads with the subject's name. Part 3, decision 4, holds it for the rights history, and part 4 for the trash history, where it also decides the index by actor.
 
 ## Rulings on the plan
