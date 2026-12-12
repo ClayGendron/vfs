@@ -184,8 +184,8 @@ async def test_an_empty_slice_is_empty_bytes_and_no_body_is_null(env_var: str | 
 async def test_a_present_empty_body_answers_what_its_engine_answers(env_var: str | None, tmp_path) -> None:
     """Each slice of an empty body is what the engine's own ``substr`` of it answers. Presence is the key.
 
-    An older SQLite answers ``NULL`` and a newer one empty bytes, as Postgres does, so the
-    answer is asked of the engine and never written here.
+    An older SQLite answers ``NULL`` and a newer one empty bytes, so SQLite's answer is
+    asked of the engine and never written here. Postgres answers empty bytes, and that is.
     """
     async with _provisioned(env_var, tmp_path) as storage:
         empty = await _seed(storage, content="", data=b"")
@@ -206,6 +206,8 @@ async def test_a_present_empty_body_answers_what_its_engine_answers(env_var: str
         own = select(func.substr(blobs.c.data, *first_byte, type_=LargeBinary)).where(blobs.c.entry_id == empty)
         answer = await _one(storage, own)
         assert answer in (None, b"")
+        if env_var is not None:
+            assert answer == b""  # Postgres answers empty bytes, as the slice's docstring says
         assert list(rows[empty]) == [answer] * len(columns) + [empty, empty]
         assert list(rows[absent]) == [None] * (len(columns) + 2)
 

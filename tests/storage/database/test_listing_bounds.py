@@ -7,11 +7,15 @@ compare the paged answer with the one read under no ceiling, for the
 system actor and for a caller whose rights are partial: hidden files
 between visible ones, and a hidden directory that stays as a bare name
 on the road to a grant. The wall is driven by a counted clock, never the
-runner's.
+runner's. The trash view's head reads its deadline in places of its own,
+before its statement and before each stream of a paged read under a
+view, and has its own tests of them.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING
 
 import pytest
@@ -26,6 +30,7 @@ from vfs.offload import at_the_wall
 from vfs.paths import Path
 from vfs.results import ErrorKind, Severity
 from vfs.storage.backends.database import listings
+from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
@@ -43,8 +48,12 @@ BIG, WIDE, GONE = 23, 17, 12
 TARGETS = [
     Path(path) for path in ("/big", "/wide", "/big/closed", "/", "/.vfs", "/.vfs/trash/gone", "/.vfs/trash/gone/sub")
 ]
+HEAD = [Path("/.vfs/trash")]
 TRASHED_ROOTS = 9
 FAR_ABOVE = 1_000_000
+# Deleted folders, most of which bob reaches by a grant on each, and a bind budget that splits his view in several.
+DELETED_FOLDERS = 20
+STARVED_BINDS = 56
 
 
 @pytest.fixture
@@ -80,6 +89,18 @@ def _shown(answer: Rows[EntryRow]) -> list[tuple[str, str]]:
 
 def _cut_warnings(answer: Rows[EntryRow]) -> list[str]:
     return [error.message for error in answer.errors if error.kind is ErrorKind.truncated]
+
+
+def _wall_alone(answer: Rows[EntryRow]) -> bool:
+    """Whether the one cut *answer* tells of is the wall's, as a warning that says what to do, and not the ceiling's."""
+    told = [error for error in answer.errors if error.kind is ErrorKind.truncated]
+    wall = (True, Severity.warning, True)
+    return [(at_the_wall(e), e.severity, e.message.endswith("narrow the path")) for e in told] == [wall]
+
+
+async def _listed(storage: InMemoryStorage, targets: list[Path], who: Authority, ceiling: int | None) -> Rows[EntryRow]:
+    with row_ceiling(ceiling):
+        return await storage.ls(paths=targets, authority=who)
 
 
 def _children_statements(storage: InMemoryStorage) -> list[str]:
@@ -167,17 +188,13 @@ async def test_a_row_ceiling_cuts_the_roots_of_the_trash_head_in_path_order(
 async def test_a_listing_the_wall_ends_part_way_keeps_what_it_read_and_says_it_was_cut(
     storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch, who: Authority, ceiling: int | None
 ) -> None:
-    """Guards every read of the deadline in a batch listing: a cut that raises, invents a row, or goes unsaid.
+    """Guards the deadline read before each page of children: a cut that raises, invents a row, or goes unsaid.
 
     The clock goes late at each read in turn. A listing cut before its last row carries the
     wall's warning and only rows of the whole listing; one cut after its last row is whole.
+    The reads the trash head makes itself are guarded by the two tests below.
     """
-    targets = [*TARGETS, Path("/.vfs/trash")]
-
-    async def listed() -> Rows[EntryRow]:
-        with row_ceiling(ceiling):
-            return await storage.ls(paths=targets, authority=who)
-
+    listed = partial(_listed, storage, [*TARGETS, *HEAD], who, ceiling)
     whole = _shown(await listed())
     cuts = await answers_cut_at_each_read(monkeypatch, listed)
     sizes = [len(cut.rows) for cut in cuts]
@@ -185,9 +202,65 @@ async def test_a_listing_the_wall_ends_part_way_keeps_what_it_read_and_says_it_w
     for cut in cuts:
         assert cut.success is False  # one target of the batch is not found, cut or whole
         assert set(_shown(cut)) <= set(whole)
-        walls = [error for error in cut.errors if at_the_wall(error)]
         if len(cut.rows) < len(whole):
-            assert [wall.severity for wall in walls] == [Severity.warning]
-            assert walls[0].message.endswith("narrow the path")
+            assert _wall_alone(cut)
     if ceiling is not None:
         assert len(set(sizes)) > 2  # a paged listing is cut between pages, with the rows of the pages before
+
+
+@pytest.mark.parametrize("who", CALLERS)
+@pytest.mark.parametrize("ceiling", [None, FAR_ABOVE], ids=["no row ceiling", "a row ceiling"])
+async def test_a_trash_head_the_wall_ends_before_it_is_read_shows_no_root_and_says_so(
+    storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch, who: Authority, ceiling: int | None
+) -> None:
+    """Guards the deadline the head reads before its own statement, with a view and without, paged and whole.
+
+    Listed alone, a head the wall ends shows no root and says the wall cut it. Listed after a
+    directory the wall ended among, it is not read: a head that read on would show its roots.
+    """
+    for targets in (HEAD, [Path("/wide"), *HEAD]):
+        cuts = await answers_cut_at_each_read(monkeypatch, partial(_listed, storage, targets, who, ceiling))
+        assert len(cuts) > 0
+        for cut in cuts:
+            assert [path for path, _ in _shown(cut) if not path.startswith("/wide/")] == []
+            assert _wall_alone(cut)
+
+
+@pytest.mark.parametrize("ceiling", [3, FAR_ABOVE], ids=["a low row ceiling", "a row ceiling far above"])
+async def test_a_paged_trash_head_the_wall_ends_between_two_streams_keeps_the_streams_before_and_says_so(
+    monkeypatch: pytest.MonkeyPatch, ceiling: int
+) -> None:
+    """Guards the deadline read before each stream of a paged head under a view: a stream read on past the wall.
+
+    With no range source and a starved bind budget the view is several statements, and the
+    head reads each as a stream. A cut before the first shows no root; a cut between two
+    shows the roots of the streams before it, never more than the ceiling, and says the wall.
+    """
+    monkeypatch.setattr(deadline_module, "monotonic", lambda: 0.0)
+    storage = InMemoryStorage()
+    try:
+        folders = [Path(f"/f{n:02d}") for n in range(DELETED_FOLDERS)]
+        files = [Entry(path=Path(f"{folder}/doc.md"), content="d") for folder in folders]
+        assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        granted = [*folders[::2], *folders[15:]]
+        for folder in granted:
+            assert (await storage.grant(path=folder, principal="bob", level="read", authority=SYSTEM)).success
+        assert (await storage.delete(paths=folders, cascade=True, authority=SYSTEM)).success is True
+        joined = _shown(await storage.ls(paths=HEAD, authority=BOB))
+        unjoined = replace(storage._host.profile, range_source=None)
+        monkeypatch.setattr(EngineHost, "profile", property(lambda _self: unjoined))
+        monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda _self: STARVED_BINDS))
+        everything = _shown(await storage.ls(paths=HEAD, authority=BOB))
+        assert everything == joined and len(everything) == len(set(granted))
+        cuts = await answers_cut_at_each_read(monkeypatch, partial(_listed, storage, HEAD, BOB, ceiling))
+        sizes = [len(cut.rows) for cut in cuts]
+        assert sizes[0] == 0 and max(sizes) > 0
+        for cut in cuts:
+            assert set(_shown(cut)) <= set(everything) and len(cut.rows) <= ceiling
+            assert _wall_alone(cut)
+        if ceiling == FAR_ABOVE:
+            # Each stream is read whole, so a cut after the first leaves the roots of the later ones out.
+            assert any(0 < size < len(everything) for size in sizes)
+    finally:
+        await storage.close()
