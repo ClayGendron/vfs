@@ -1,12 +1,12 @@
 # A rights change leaves one history row, written in the change's own transaction
 
-A draft, written on 2026-12-12. It holds no open choice: three were asked and ruled that day, and every other is decided below with its reason. It is not reviewed by a second reader, and nothing is built. It was checked against `dev` at `e1a5c77f`. It is part 3 of [the plan for spec 2](plan.md), and it is built after [part 2](part-2-a-principal-name-is-one-every-engine-stores-and-every-listing-prints-on-one-line.md). It is converted from [the rights history](../2026-12-05-a-rights-change-leaves-a-history-row-in-its-own-transaction/spec.md), whose decisions it keeps where the tree still agrees and restates in fewer words. It serves ruling 16 of [the rulings write-up](../2026-12-05-the-hard-specs-are-ruled-in-part-and-what-each-group-still-needs/work.md): the history of rights changes is kept by the mount, in the transaction of the change, and is built for 0.1.0. It rests on one probe, run on SQLite with Python 3.13.18: [the probe](probes/part_3_what_a_rights_change_leaves_today.py) and [what it printed](probes/part_3_output.md).
+A draft, written on 2026-12-12. It holds no open choice: four were asked and ruled that day, and every other is decided below with its reason. It is not reviewed by a second reader, and nothing is built. It was checked against `dev` at `e1a5c77f`. It is part 3 of [the plan for spec 2](plan.md), and it is built after [part 2](part-2-a-principal-name-is-one-every-engine-stores-and-every-listing-prints-on-one-line.md). It is converted from [the rights history](../2026-12-05-a-rights-change-leaves-a-history-row-in-its-own-transaction/spec.md), whose decisions it keeps where the tree still agrees and restates in fewer words. It serves ruling 16 of [the rulings write-up](../2026-12-05-the-hard-specs-are-ruled-in-part-and-what-each-group-still-needs/work.md): the history of rights changes is kept by the mount, in the transaction of the change, and is built for 0.1.0. It rests on one probe, run on SQLite with Python 3.13.18: [the probe](probes/part_3_what_a_rights_change_leaves_today.py) and [what it printed](probes/part_3_output.md).
 
 ## The outcome wanted
 
 An operator opens the database a mount runs on and reads one table, `vfs_rights_history`. It holds one row for every change ever made to the mount's rights: each grant, each revoke, each posture change, each member added, each member removed, and the posture the mount was given when it was first made.
 
-A row says what was done, to which principal, on which path or in which group, at which level and from which level, who did it and for whom, and when.
+A row says what was done, to which principal, on which path or in which group, at which level and from which level, who did it, and when. A second table, `vfs_rights_history_subjects`, holds one row for each principal the change was made for, so every change made for one principal is found by its name.
 
 Every answer is certain. A rights change and its row are written in one transaction, so both happened or neither did. A grant made on Monday and revoked on Tuesday is still two rows on Wednesday, and the revoke's row says what it took away.
 
@@ -69,7 +69,7 @@ The transaction is the one each change already runs.
 | `add_member`, `remove_member` | The one that advances the revision and writes the membership. |
 | First touch | The one that makes the mount, beside the posture row it plants. |
 
-### 3. The table is `vfs_rights_history`, with fifteen columns
+### 3. The table is `vfs_rights_history`, with fourteen columns, and its subjects are rows of `vfs_rights_history_subjects`
 
 | Column | Type | Null | What it holds |
 |---|---|---|---|
@@ -87,21 +87,39 @@ The transaction is the one each change already runs.
 | `actor_kind` | 16 characters | no | `user`, `service`, `system` or `anonymous`. |
 | `provenance` | 16 characters | no | How the caller was proven: `edge`, `constructed`, `attested` or `system`. |
 | `source_identity` | 255 characters | yes | The upstream identity the caller came from, where it has one. |
-| `subjects` | text | no | The names the actor acted for, as sorted JSON; `[]` for the system actor. |
 
-The last five columns say who made the change. Part 4 uses the same five, with the same names and types, so an operator reads one shape in both tables.
+The principals the actor acted for are rows of a second table, `vfs_rights_history_subjects`:
+
+| Column | Type | Null | What it holds |
+|---|---|---|---|
+| `revision` | big integer, key | no | The history row's `revision`. |
+| `ordinal` | integer, key | no | The history row's `ordinal`. |
+| `principal_id` | 255 characters, key | no | One principal the change was made for. |
+
+A change writes one such row for each subject of its authority, and none under the system actor. So a membership change and first touch write none.
+
+Decided 2026-12-12: subjects are rows of a child table and not JSON text in the history row, and the history row keeps no copy of them. Reasons:
+
+- **A lookup by principal is the common question.** "Every rights change made for alice" is then an equality on one column, the same statement on both engines, and an index serves it. As JSON it is each engine's own JSON function over every row.
+- **It is the mount's own shape.** `vfs_versions` keeps its subjects one a row in `vfs_version_subjects`, under the same column name (`src/vfs/models/rows.py:592-599`, `src/vfs/storage/backends/database/versions.py:1227-1231`).
+- **One place holds the names.** A copy in the history row could disagree with the rows, and an operator who erases a name would have to rewrite it.
+- **The cost is one insert of at most 64 short rows**, on a change made a few times a day.
+
+An authority has exactly one actor (`src/vfs/authority.py:185`), so the actor is a column and needs no table.
+
+The last four columns of the history row, with the child table, say who made the change. Part 4 uses the same four columns and a child table of the same shape, so an operator reads one shape in both histories.
 
 Reason for `previous_level` and `previous_revision`: a revoke's row then says what it took away with no second query, and `previous_revision` is the key of the row that wrote the grant being replaced.
 
-Reason for `subjects` as JSON and not a child table: ruling 26 chose JSON for the call log's same column. The same authority then writes the same string in both tables, and a change is one insert.
-
 Reason for one table and not one beside each rights table: one place to read, to document and to replay.
 
-### 4. The key is `(revision, ordinal)`, and there is no other index
+### 4. The key is `(revision, ordinal)`, and the one other index is on a subject's name
 
 Rights changes run one at a time behind the revision's lock, so no two commits share a revision and the key is unique with nothing more. `ordinal` exists so that a later verb that changes many rights in one transaction can write one row for each without a change of key.
 
-No second index is made. Reason: the key already orders the table by time, and every join an operator makes arrives by `revision`. Every other question is a scan of a table that gains a few rows a day. The earlier spec measured that scan on SQLite: under a millisecond at 10,000 rows, and 84 to 130 ms at 1,000,000 rows, which is far more than the reference deployment writes in ten years. The reference page says that an operator who keeps a much larger history adds an index on `principal_id`.
+No second index is made. Reason: the key already orders the table by time, and every join an operator makes arrives by `revision`. Every other question is a scan of a table that gains a few rows a day. The earlier spec measured that scan on SQLite: under a millisecond at 10,000 rows, and 84 to 130 ms at 1,000,000 rows, which is far more than the reference deployment writes in ten years. The reference page says that an operator who keeps a much larger history adds an index on `principal_id` or on `actor`.
+
+The child table's key is `(revision, ordinal, principal_id)`, which reads a history row's subjects. It carries one index more, `ix_vfs_rights_history_subjects_principal` on `principal_id`. Reason: a lookup by subject is ruled to be served by an index in every table that names subjects (the plan, rulings of 2026-12-12), and here it costs one index entry a subject on a few rows a day.
 
 ### 5. What each change writes
 
@@ -118,7 +136,7 @@ No second index is made. Reason: the key already orders the table by time, and e
 
 A grant made again at the same level writes a row, with `level` equal to `previous_level`. Reason: it rewrote the grant row's grantor, time and revision, so a replay must see it to give the row back as it stands. A posture set to the posture already in force writes one for the same reason.
 
-First touch's row has revision 0, the actor `system`, the kind `system`, the provenance `system`, no source identity and the subjects `[]`.
+First touch's row has revision 0, the actor `system`, the kind `system`, the provenance `system` and no source identity, and it has no subject rows.
 
 ### 6. A call that changes no row writes none
 
@@ -142,11 +160,11 @@ Reason: letting a named caller change memberships is a decision about rights wit
 
 ### 9. Rows are kept for the life of the mount
 
-Decided 2026-12-12. No statement of vfs removes a history row: not `destroy`, not the trash's retention pass, not a rebuild. A mount made again starts a new history.
+Decided 2026-12-12. No statement of vfs removes a history row or a row of its subjects: not `destroy`, not the trash's retention pass, not a rebuild. A mount made again starts a new history.
 
 Reason: at a few rows a day the table never needs a pass, and a history that expires is not one an audit can rest on.
 
-Consequence: the history keeps the names of principals, and of paths that have since been destroyed. An operator who must erase a name deletes rows with SQL. The reference page says so, and says that a replay is then complete only from the first row kept.
+Consequence: the history keeps the names of principals, and of paths that have since been destroyed. An operator who must erase a name deletes rows with SQL; a subject's name is one row of the child table for each change. The reference page says so, and says that a replay is then complete only from the first row kept.
 
 ### 10. The table is read with plain SQL, and its columns are promised
 
@@ -170,18 +188,18 @@ Until part 5 lands, a history row is tied to its call by `verb`, `actor` and `ch
 
 ### 13. No statement grows with a batch
 
-Each rights verb names one path and one principal, or one group and one member. So each change writes one row of fifteen values. A later verb that changes many rights in one call writes its rows through `bulk_insert`, which pages them by the engine's parameter budget, under one revision with ordinals from 0. That verb's spec decides the rest.
+Each rights verb names one path and one principal, or one group and one member. So each change writes one row of fourteen values and at most 64 subject rows of three, the most an authority holds (`src/vfs/authority.py:79`), in one statement of at most 192 binds. A later verb that changes many rights in one call writes its rows through `bulk_insert`, which pages them by the engine's parameter budget, under one revision with ordinals from 0. That verb's spec decides the rest.
 
 ### 14. Every storage that keeps rights keeps the history
 
-Every storage in `src/` that keeps rights is a `DatabaseStorage`, the in-memory one included, whose history lives and ends with its database. The docstring of the `SupportsGrants` protocol gains two sentences: a storage that keeps grants keeps a record of each change, committed with the change; and the database storage keeps it in `vfs_rights_history`.
+Every storage in `src/` that keeps rights is a `DatabaseStorage`, the in-memory one included, whose history lives and ends with its database. The docstring of the `SupportsGrants` protocol gains two sentences: a storage that keeps grants keeps a record of each change, committed with the change; and the database storage keeps it in `vfs_rights_history` and `vfs_rights_history_subjects`.
 
 ### 15. Where the code lives
 
-- **`src/vfs/storage/backends/database/rights_history.py`, new.** `history_row(...)`, which builds a row from a change, an authority, a revision and a time; `record(session, tables, row)`, which inserts it; and `first_touch_row(posture, now)`.
+- **`src/vfs/storage/backends/database/rights_history.py`, new.** `history_row(...)`, which builds a row from a change, an authority, a revision and a time; `subject_rows(revision, ordinal, authority)`, one row for each of `authority.subject_names`; `record(session, tables, row, subjects)`, which inserts the row and then its subjects through `bulk_insert`; and `first_touch_row(posture, now)`.
 - **`src/vfs/storage/backends/database/rights.py`.** The grant write reads the row it replaces and records the change. `revoke_rows` keeps its authority, reads, deletes and records. The two membership writes record when they change a row.
 - **`src/vfs/storage/backends/database/engine.py`.** First touch inserts `first_touch_row` beside the posture row, with the same time.
-- **`src/vfs/models/rows.py`.** The table, in the section of the rights tables, and the format number.
+- **`src/vfs/models/rows.py`.** The two tables and the index, in the section of the rights tables, and the format number.
 - **`src/vfs/storage/protocol.py`.** The two sentences of decision 14.
 
 `backend.py` and `base.py` are not changed.
@@ -192,15 +210,17 @@ Every figure rides the rate of rights changes, which the reference deployment se
 
 | Change | Statements today | Statements added |
 |---|---|---|
-| A grant over no row | an update that finds nothing, then an insert | the key read replaces the empty update; one insert of the history row |
-| A grant over a row | one update | one key read; one insert |
-| A revoke | one delete | one key read; one insert |
+| A grant over no row | an update that finds nothing, then an insert | the key read replaces the empty update; one insert of the history row; one insert of its subjects |
+| A grant over a row | one update | one key read; one insert of the history row; one insert of its subjects |
+| A revoke | one delete | one key read; one insert of the history row; one insert of its subjects |
 | A posture change | as a grant | as a grant |
 | A member added or removed | one insert or delete | one insert |
 | First touch | the mount's making | one insert |
 
-- **The lock.** The revision's lock is the first statement of a rights change and is held to its commit, as today. This spec adds at most two single-row statements inside it. Only another rights change, or a posture change's label rewrite, waits behind that lock (`rights.py:1214`, `:1248`, `backend.py:1670`, `labels.py:370`, `:388`, `:511`). No read and no file write takes it.
-- **Size.** A row is about 183 bytes on SQLite by the earlier spec's measure. A few rows a day is thousands of rows in ten years.
+The insert of subjects is not sent under the system actor, which has none. A membership change and first touch are the system actor's, so they add one insert.
+
+- **The lock.** The revision's lock is the first statement of a rights change and is held to its commit, as today. This spec adds at most three statements inside it: a read of one row by key, an insert of one row, and an insert of at most 64 rows. Only another rights change, or a posture change's label rewrite, waits behind that lock (`rights.py:1214`, `:1248`, `backend.py:1670`, `labels.py:370`, `:388`, `:511`). No read and no file write takes it.
+- **Size.** A row is about 183 bytes on SQLite by the earlier spec's measure, which held the subjects as JSON in the row; the row without them and a subject's row were not measured. A few rows a day is thousands of rows in ten years, and about as many subject rows, since most callers act for one principal.
 - **Per verb call, per file write, per index visit: nothing.** No read path and no write path of a file touches the table.
 
 ## Left as it is
@@ -215,15 +235,17 @@ Every figure rides the rate of rights changes, which the reference deployment se
 
 Each is written before the code and seen failing. Each test of `tests/support/grants_contract.py` runs on SQLite and on the Postgres leg.
 
-- `tests/support/grants_contract.py::test_each_rights_change_writes_one_history_row`: for each row of decision 5's table, the change adds exactly one history row, and every one of its fifteen columns holds the value the table names.
+- `tests/support/grants_contract.py::test_each_rights_change_writes_one_history_row`: for each row of decision 5's table, the change adds exactly one history row, and every one of its fourteen columns holds the value the table names.
 - `::test_a_change_that_changes_no_row_writes_no_history_row`: a revoke of nothing, a member added twice, a member removed twice, a refused grant and a keyed grant sent again each leave the row count as it was.
 - `::test_a_grant_made_again_records_what_it_replaced`: the second row's `previous_level` and `previous_revision` are the first row's `level` and `revision`, and a revoke's row names the level it removed.
 - `::test_a_replay_of_the_history_gives_back_the_rights_tables`: after a scripted run of every kind of change, applying the history's rows in key order to two empty tables gives `vfs_grants` and `vfs_memberships` equal to the mount's, column for column.
-- `::test_the_history_names_who_made_the_change`: a service actor acting for two subjects through a token writes its actor, kind, provenance, source identity and sorted subjects.
-- `tests/storage/database/test_commits.py::test_a_rights_change_and_its_history_row_commit_together`: a failure injected after the rights row's write and before the commit leaves neither the rights row nor the history row, for each of the five verbs and for first touch.
+- `::test_the_history_names_who_made_the_change`: a service actor acting for two subjects through a token writes its actor, kind, provenance and source identity, and two subject rows under the history row's key, one for each name; a change by the system actor writes none.
+- `::test_every_change_made_for_one_principal_is_found_by_its_name`: after changes made for alice alone, for alice and bob together, and for bob alone, an equality on `principal_id` joined to the history gives exactly alice's two changes.
+- `tests/storage/database/test_rights.py::test_a_lookup_by_subject_reads_the_index` (SQLite only): the plan of that lookup names `ix_vfs_rights_history_subjects_principal`.
+- `tests/storage/database/test_commits.py::test_a_rights_change_and_its_history_row_commit_together`: a failure injected after the rights row's write and before the commit leaves neither the rights row, the history row nor a subject row, for each of the five verbs and for first touch.
 - `tests/storage/database/test_rights.py::test_a_rights_change_adds_a_counted_number_of_statements`: the statements issued by each change are counted and equal the Cost table.
 - `tests/storage/database/test_engine.py::test_first_touch_writes_the_history_s_first_row`, and `::test_a_mount_of_the_earlier_format_is_refused`.
-- `tests/storage/database/test_rights.py::test_no_statement_of_vfs_removes_a_history_row`: after a destroy of the path, a retention pass and a rebuild, the row count is unchanged.
+- `tests/storage/database/test_rights.py::test_no_statement_of_vfs_removes_a_history_row`: after a destroy of the path, a retention pass and a rebuild, the row count of each of the two tables is unchanged.
 
 No leak test is named: no verb reads the table, so no caller can reach a row through vfs.
 
@@ -237,14 +259,15 @@ Out:
 - **The trash history.** Part 4.
 - **A verb that reads the history.** No spec; it is additive later.
 - **A named caller changing memberships.** No spec.
-- **An index on `principal_id`.** An operator's choice, said on the reference page.
+- **An index on the history row's `principal_id` or `actor`.** An operator's choice, said on the reference page.
 
 ## What the docs must say
 
-The reference page lists the fifteen columns and what each holds. Before the list it says who can read the table and what it keeps: past rights, who changed them, and the names of paths since destroyed. It gives four queries: every change to one principal, the rights in force at a past revision by replay, who granted a grant that stands today, and the grants in force when a given file version was written. It says that a gap in the revisions is a revision that changed no right, that a membership change names the system actor, and that rows are never removed by vfs.
+The reference page lists the fourteen columns and the child table's three, and what each holds. Before the list it says who can read the table and what it keeps: past rights, who changed them, and the names of paths since destroyed. It gives five queries: every change to one principal, every change made for one principal by a join to the child table, the rights in force at a past revision by replay, who granted a grant that stands today, and the grants in force when a given file version was written. It says that a gap in the revisions is a revision that changed no right, that a membership change names the system actor, and that rows are never removed by vfs.
 
 ## Earlier decisions this reverses
 
+- **The rights history spec, decision 3 and its choice 5,** in part. It kept the subjects as sorted JSON in the row. Decision 3 here keeps them as rows of a child table.
 - **The rights history spec, decision 14.** It carried no call id and joined by verb, actor and time. Decision 12 here gives the row a call id, through part 5.
 - **The rights history spec, decision 15.** It left unstorable names undecided. Part 2 decides it.
 - **The rights history spec, decision 8,** in part. It moved the grant write into the new module because `rights.py` was held to a line count. No lint holds it now, so the write sites stay where they are.
@@ -252,7 +275,8 @@ The reference page lists the fifteen columns and what each holds. Before the lis
 ## Not checked
 
 - Postgres was not run. Every Postgres claim is read from the code or inferred, and the contract tests name the Postgres leg.
-- The 183 bytes a row and the scan times are the earlier spec's measurements, made on SQLite on 2026-12-05, and were not run again.
+- The 183 bytes a row and the scan times are the earlier spec's measurements, made on SQLite on 2026-12-05 on a row that held its subjects as JSON, and were not run again. The size of a subject's row and of its index was not measured.
+- That a lookup by subject reads the index on each engine was not run. A test pins it on SQLite.
 - The statement counts in the Cost table were read from the code and not counted by a run. A test pins them.
 - The two reviews of the earlier spec were not read.
 - What waits behind the revision's lock on Postgres was read from the call sites, not measured.

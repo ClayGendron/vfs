@@ -44,7 +44,7 @@ Each was ruled on 2026-12-05 unless dated, and is recorded in [the rulings write
 - 19: the log is read with plain SQL, and no `fs.calls` is made.
 - 24: the tables are named `vfs_calls`, `vfs_call_writers` and `vfs_call_losses`.
 - 25: a raised call's row holds the exception's class name and none of its text.
-- 26: subjects are JSON text in one column; a call that changed one entry names its version on its own row; a line's text has a column of its own.
+- 26: a call that changed one entry names its version on its own row; a line's text has a column of its own. Its first clause, subjects as JSON text in one column, was reversed on 2026-12-12 (see "Rulings made while the parts were written").
 - 72, ruled on 2026-12-06: the log keeps the name and version an MCP client reports about itself, as one text column documented as not verified and never read for rights.
 
 ## What moved in the tree since the four specs were checked
@@ -80,7 +80,7 @@ Each sentence is what is true when the part is done.
 | 6 | Loss is counted | A call is never failed or delayed by its row, and a second SQL query says which window of time is complete, which writer lost rows, and how many. | the action log, decision 16 |
 | 7 | What was asked and printed | A row holds its call's arguments, a line's text and the first 8,192 characters it printed, never a file body, and `log_text=False` leaves the text out. | the action log, decisions 12 and 13 |
 | 8 | Lifetime and the off switch | Rows older than `log_lifetime` are removed in bounded chunks that no reader waits behind, `log=False` keeps no log, and a place that is not durable says it keeps none. | the action log, decisions 17 to 19 |
-| 9 | Written down and held | The reference page documents every column of the five tables, its example queries run as tests on both engines, and a test fails when a column and the page disagree. | the action log, decision 20; the rights history, decision 12 |
+| 9 | Written down and held | The reference page documents every column of the five tables and of the three tables of subjects, its example queries run as tests on both engines, and a test fails when a column and the page disagree. | the action log, decision 20; the rights history, decision 12 |
 
 ## The order, and what waits on what
 
@@ -96,9 +96,9 @@ Each part is one pull request that leaves the tree green. Part 5 lands before pa
 A name, a table or a rule is decided by exactly one part. Every other part cites it and does not decide it again.
 
 - **Part 2** owns the rule for which principal names are admitted, the one function that checks it, and what each gate answers for a name it refuses.
-- **Part 3** owns `vfs_rights_history`, its columns and key, and the five columns that say who made a change: `actor`, `actor_kind`, `provenance`, `source_identity` and `subjects`. Part 4 uses those five as part 3 writes them.
+- **Part 3** owns `vfs_rights_history`, its columns and key, and the shape that says who made a change: the four columns `actor`, `actor_kind`, `provenance` and `source_identity`, and a child table holding one row for each subject. Part 4 uses that shape as part 3 writes it.
 - **Part 4** owns `vfs_trash_history`, which roots get a row, and what the retention pass writes.
-- **Part 5** owns `vfs_calls` and every column that is not text, the id of a call, the `call_id` column it adds to the two history tables, the link from a verb's row to its line's row, where a call begins and ends in the kernel, the stopwatch, the flush statement and the indexes. It declares the text columns and leaves them empty.
+- **Part 5** owns `vfs_calls` and every column that is not text, the id of a call, the `call_id` column it adds to the two history tables, the child table of a call's subjects, the link from a verb's row to its line's row, where a call begins and ends in the kernel, the stopwatch, the flush statement and the indexes, which include one that serves a lookup by actor and one that serves a lookup by subject. It declares the text columns and leaves them empty.
 - **Part 6** owns `vfs_call_writers` and `vfs_call_losses`, the account of rows landed and dropped, the order of work at close, and the query that says whether a window is complete.
 - **Part 7** owns what fills the text columns, the 8,192-character bound, which arguments are kept and which are written as a size, the note of the entry a call changed, when text is shed, and `log_text`.
 - **Part 8** owns `log`, `log_lifetime`, the removal of old rows, and what a place that is not durable does.
@@ -127,8 +127,9 @@ Each figure is rows standing or statements added, at the centre of the reference
 | Table | Rows a day | Rows standing | Statements it adds |
 |---|---|---|---|
 | `vfs_calls` | about 150,000 | about 55 million at a year | none in any call; the background task writes at most 1,024 rows a flush |
+| the call log's subjects | about 150,000, one for each subject of each call | about 55 million at a year | none in any call; one more insert in the flush the task already sends |
 | `vfs_call_writers`, `vfs_call_losses` | a few for each process | thousands | written inside a flush the task already sends |
-| `vfs_rights_history` | a few | thousands | one insert and one key lookup in each rights change |
+| `vfs_rights_history` and its subjects | a few | thousands | one key lookup and at most two inserts in each rights change |
 | `vfs_trash_history` | about 10,000 | about 3.7 million a year, kept for the life of the mount | one chunked insert for each chunk of roots a trash verb already sends |
 
 The multiplier that decides the design is per verb call. Nothing in parts 5 to 8 may add a statement, an awaited lock or a wait to a call. The per-file-write multiplier binds part 4: a 10,000-root delete adds one bounded insert a chunk, never one a row.
@@ -139,6 +140,9 @@ The multiplier that decides the design is per verb call. Nothing in parts 5 to 8
 - Decided 2026-12-12: a row of the rights history and of the trash history names the call that made it, in a `call_id` column. Part 5 adds the column to both tables and fills it. Held by part 3, decision 12.
 - Decided 2026-12-12: rows of the rights history are kept for the life of the mount. Held by part 3, decision 9.
 - Decided 2026-12-12: a membership change is recorded under the system actor, and who may change a membership is not changed. Held by part 3, decision 8.
+- Decided 2026-12-12: the subjects of a call, of a rights change and of a trash change are rows of a child table, one row for each subject, as `vfs_version_subjects` keeps a version's, and the parent row keeps no JSON copy. This reverses the first clause of ruling 26. Reason: a lookup by principal is the common question, and as rows it is an equality that an index serves on both engines. Held by part 3, decision 3, for the rights history; part 4 and part 5 hold it for their tables.
+- Decided 2026-12-12: in the call log, a lookup of every call one actor made and a lookup of every call made for one subject are each served by an index over the whole log. This adds to the action log's decision 15, which made two indexes and no more. Part 5 holds it and measures what the two indexes cost. An authority has exactly one actor (`src/vfs/authority.py:185`), so the actor stays one column.
+- Decided 2026-12-12: each table of subjects carries an index that leads with the subject's name. Part 3, decision 4, holds it for the rights history, and part 4 for the trash history, where it also decides the index by actor.
 
 ## Rulings on the plan
 
