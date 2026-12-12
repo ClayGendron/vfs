@@ -14,11 +14,11 @@ One row for each committed change to `vfs_grants` or `vfs_memberships`.
 |---|---|---|---|
 | `revision` | big integer, key | no | The grant revision the change advanced to; `0` for first touch. |
 | `ordinal` | integer, key | no | The row's position among changes under one revision; `0` for single-change verbs. |
-| `changed_at` | time | no | When the change was made; matches `granted_at` on the rights row it wrote. |
+| `changed_at` | time | no | When the change was made; matches `granted_at` when the change wrote a rights row. |
 | `verb` | text | no | `grant`, `revoke`, `set_posture`, `add_member`, `remove_member`, or `first_touch`. |
 | `path_prefix` | text | yes | The mount-relative path of a grant, revoke, posture change, or first touch; null for membership changes. |
 | `principal_id` | text | no | The grantee of a grant or revoke, `*` for a posture change or first touch, or the member of a membership change. |
-| `group_id` | text | yes | The group id of a membership change; null for grants, revokes, and posture changes. |
+| `group_id` | text | yes | The group id of a membership change; null for grants, revokes, posture changes, and first touch. |
 | `level` | text | yes | The access level after the change; null for a revoke and for membership changes. |
 | `previous_level` | text | yes | The level of the grant or posture row replaced or removed; null when no prior row stood or for membership changes. |
 | `previous_revision` | big integer | yes | The `revision` of the grant or posture row replaced or removed; null when `previous_level` is null. |

@@ -290,9 +290,18 @@ class TestBuildVFSTables:
         assert isinstance(history.c.ordinal.type, Integer)
         assert isinstance(history.c.changed_at.type, DateTime) and history.c.changed_at.type.timezone is True
         assert isinstance(history.c.path_prefix.type, BytewiseString)
+        assert history.c.path_prefix.type.length == MAX_PATH_LENGTH
         assert isinstance(history.c.previous_revision.type, BigInteger)
+        assert [
+            cast("String", history.c[n].type).length
+            for n in ("verb", "level", "previous_level", "actor_kind", "provenance")
+        ] == [16] * 5
         assert [c.name for c in subjects.columns] == ["revision", "ordinal", "principal_id"]
         assert [c.name for c in subjects.primary_key.columns] == ["revision", "ordinal", "principal_id"]
+        assert isinstance(subjects.c.revision.type, BigInteger) and isinstance(subjects.c.ordinal.type, Integer)
+        assert all(
+            c.autoincrement is False for c in (*history.primary_key.columns, subjects.c.revision, subjects.c.ordinal)
+        )
         assert not [c.name for c in subjects.columns if c.nullable]
         assert not subjects.foreign_keys
         indexes = {str(index.name): [c.name for c in index.columns] for index in subjects.indexes}

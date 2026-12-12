@@ -2841,7 +2841,8 @@ class GrantsContract:
             "The grants in force when a file version was written",
         ]
 
-        # Seed the scenario: include a deleted-then-recreated /reports/q3.md to pin deleted_at IS NULL.
+        # Seed the scenario, including a revoked grant and removed membership before past_rev and
+        # a live /reports/q3.md deleted at the end so every SQL filter predicate is pinned.
         alice = Authority.of(Principal("alice@example.com"))
         agent = Authority.on_behalf_of(
             {Principal("alice@example.com")},
@@ -2851,13 +2852,16 @@ class GrantsContract:
         assert (await storage.first_touch()).success is True
         assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
         assert (await storage.grant(path=Path("/reports"), principal="alice@example.com", level="read_write")).success
+        assert (await storage.write(entries=[Entry(path=Path("/reports/q3.md"), content="old")], parents=True)).success
+        assert (await storage.delete(path=Path("/reports/q3.md"), authority=SYSTEM)).success is True
         assert (
             await storage.grant(path=Path("/reports"), principal="bob@example.com", level="read", authority=alice)
         ).success
+        assert (await storage.grant(path=Path("/tmp"), principal="carol@example.com", level="read")).success
+        assert (await storage.revoke(path=Path("/tmp"), principal="carol@example.com")).success
         assert (await storage.add_member(group="group:eng", member="alice@example.com", authority=SYSTEM)).success
-        # Tombstoned older entry at /reports/q3.md before the live one.
-        assert (await storage.write(entries=[Entry(path=Path("/reports/q3.md"), content="old")], parents=True)).success
-        assert (await storage.delete(path=Path("/reports/q3.md"), authority=SYSTEM)).success is True
+        assert (await storage.add_member(group="group:tmp", member="carol@example.com", authority=SYSTEM)).success
+        assert (await storage.remove_member(group="group:tmp", member="carol@example.com", authority=SYSTEM)).success
         past_rev = (await _rights_history_rows(storage))[0][-1]["revision"]
         # Live entry written at past_rev, followed by a later sub-grant by agent-7, revoke, and membership removal.
         assert (
@@ -2868,19 +2872,22 @@ class GrantsContract:
         ).success
         assert (await storage.revoke(path=Path("/reports"), principal="bob@example.com", authority=alice)).success
         assert (await storage.remove_member(group="group:eng", member="alice@example.com", authority=SYSTEM)).success
+        final_rev = (await _rights_history_rows(storage))[0][-1]["revision"]
 
-        binds: dict[str, object] = {"revision": past_rev}
         is_pg = host.profile.name == "postgresql"
         tables = host.tables
-        results: dict[str, tuple[list[str], list[tuple[object, ...]]]] = {}
-        async with host.session_factory() as session, session.begin():
-            if is_pg and tables.entry.schema is not None:
-                await session.execute(text(f'SET LOCAL search_path TO "{tables.entry.schema}"'))
-            for name, sql in fences:
-                wanted = set(re.findall(r"(?<!:):([a-z_]+)", sql))
-                params = {k: binds[k] for k in wanted}
+
+        async def _run_fence(sql: str, binds: Mapping[str, object]) -> tuple[list[str], list[tuple[object, ...]]]:
+            wanted = set(re.findall(r"(?<!:):([a-z_]+)", sql))
+            params = {k: binds[k] for k in wanted}
+            async with host.session_factory() as session, session.begin():
+                if is_pg and tables.entry.schema is not None:
+                    await session.execute(text(f'SET LOCAL search_path TO "{tables.entry.schema}"'))
                 res = await session.execute(text(sql.rstrip().rstrip(";")), params)
-                results[name] = (list(res.keys()), [tuple(r) for r in res.all()])
+                return list(res.keys()), [tuple(r) for r in res.all()]
+
+        sql_by_heading = dict(fences)
+        results = {name: await _run_fence(sql, {"revision": past_rev}) for name, sql in fences}
 
         # Query 1: every change to alice@example.com (grant + add_member + remove_member).
         cols1, rows1 = results["Every change to one principal"]
@@ -2900,7 +2907,7 @@ class GrantsContract:
             ("revoke", "/reports", "bob@example.com", None, "alice@example.com"),
         ]
 
-        # Query 3: rights in force at past_rev (both grants + posture + group:eng membership, NULLS LAST order).
+        # Query 3: rights in force at past_rev (excludes carol's revoked grant and removed membership).
         cols3, rows3 = results["The rights in force at a past revision"]
         assert "changed_at" not in cols3
         assert rows3 == [
@@ -2908,6 +2915,15 @@ class GrantsContract:
             ("/reports", "alice@example.com", None, "read_write"),
             ("/reports", "bob@example.com", None, "read"),
             (None, "alice@example.com", "group:eng", None),
+        ]
+        # Query 3 at final_rev: also excludes bob's revoked /reports grant and alice's removed group:eng membership.
+        _, rows3_final = await _run_fence(
+            sql_by_heading["The rights in force at a past revision"], {"revision": final_rev}
+        )
+        assert rows3_final == [
+            ("/", "*", None, "none"),
+            ("/reports", "alice@example.com", None, "read_write"),
+            ("/reports/notes", "bob@example.com", None, "read"),
         ]
 
         # Query 4: who granted every grant standing today.
@@ -2919,7 +2935,7 @@ class GrantsContract:
             ("/reports/notes", "bob@example.com", "read", "agent-7", "service", "constructed", "idp|agent-7"),
         ]
 
-        # Query 5: grants in force when live /reports/q3.md version 1 was written (includes bob on /reports).
+        # Query 5: grants in force when live /reports/q3.md v1 was written (excludes carol's revoked /tmp grant).
         cols5, rows5 = results["The grants in force when a file version was written"]
         assert "changed_at" not in cols5
         assert rows5 == [
@@ -2927,6 +2943,10 @@ class GrantsContract:
             ("/reports", "alice@example.com", "read_write"),
             ("/reports", "bob@example.com", "read"),
         ]
+        # Deleting /reports/q3.md leaves only tombstoned rows, so Query 5 must return nothing (pins deleted_at IS NULL).
+        assert (await storage.delete(path=Path("/reports/q3.md"), authority=SYSTEM)).success is True
+        _, rows5_deleted = await _run_fence(sql_by_heading["The grants in force when a file version was written"], {})
+        assert rows5_deleted == []
 
 
 # ---------------------------------------------------------------------------

@@ -298,7 +298,7 @@ async def test_edit_pages_in_hand_pre_images_and_text_completions(
     await storage.close()
 
 
-async def test_schema_v36_refuses_v35_mount(tmp_path: FsPath) -> None:
+async def test_schema_refuses_v35_mount(tmp_path: FsPath) -> None:
     """Opening a format-35 database fails on first touch with vfs.unavailable.schema."""
     assert SCHEMA_FORMAT_VERSION == 37
     storage = DatabaseStorage(url=_url(tmp_path))
