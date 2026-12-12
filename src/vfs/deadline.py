@@ -20,13 +20,15 @@ take a deadline, so it sits beneath them all.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from itertools import islice
 from time import monotonic
 from typing import TYPE_CHECKING, Final, TypeVar
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Generator, Iterable, Iterator
 
 # Spelled pre-PEP-695: type-parameter syntax is 3.12+, above the floor.
 T = TypeVar("T")
@@ -41,6 +43,25 @@ WALL_TIME_CAUSE: Final = "wall-time budget"
 # Items a loop takes between two reads of the clock. A stage names a size of
 # its own only with a comment saying how long one of its items can take.
 CHECK_EVERY: Final = 64
+
+_ROW_CEILING: Final[ContextVar[int | None]] = ContextVar("vfs_row_ceiling", default=None)
+
+
+def current_row_ceiling() -> int | None:
+    """Return the active ambient row ceiling for unpaged wire reads, or ``None`` when uncapped."""
+    return _ROW_CEILING.get()
+
+
+@contextmanager
+def row_ceiling(limit: int | None) -> Generator[None]:
+    """Tighten the ambient row ceiling to *limit* for the duration of this block."""
+    current = _ROW_CEILING.get()
+    effective = limit if current is None else (current if limit is None else min(current, limit))
+    token = _ROW_CEILING.set(effective)
+    try:
+        yield
+    finally:
+        _ROW_CEILING.reset(token)
 
 
 @dataclass(frozen=True, slots=True)

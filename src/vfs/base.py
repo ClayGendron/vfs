@@ -1066,7 +1066,8 @@ class AsyncVirtualFileSystem(Kernel):
         with ``next_versions`` mapping each truncated path to its continuation key.
 
         Returns :class:`Versions`; missing, trashed, or hidden paths answer ``not_found``, directories answer
-        ``wrong_kind``, and mounts without version history answer ``unsupported``.
+        ``wrong_kind``, and mounts without version history answer ``unsupported``. A batch cut short by the
+        time budget returns the rows collected in time with a ``truncated`` warning.
         """
         call: dict[str, object] = {
             "path": path,
@@ -1112,7 +1113,8 @@ class AsyncVirtualFileSystem(Kernel):
         it strictly after a path, the ``next_after`` of the page before. That key must name a child of
         the directory. A page sets ``next_after`` while rows may follow, and a page can be short and
         still have one. Each page is a read of its own, checked against the caller's rights afresh.
-        A batch in ``paths`` takes no page.
+        A batch in ``paths`` takes no page. An unpaged listing runs within a time budget and returns
+        the rows collected in time with a ``truncated`` warning when cut short.
         """
         call: dict[str, object] = {
             "path": path,
@@ -2276,8 +2278,8 @@ class AsyncVirtualFileSystem(Kernel):
         The call returns a :class:`Graph`. Its ``nodes`` are the entries reached, each with its
         ``depth``, and its ``edges`` are the chosen edges among them, each named by its ``source``,
         ``type`` and ``target``. It names one operation, ``traverse``, whatever the method. A walk
-        that ``limit`` cut short carries a ``truncated`` warning. A ``method`` that is not one of the
-        four is refused with ``invalid`` before any storage is called.
+        that ``limit`` or the time budget cut short carries a ``truncated`` warning. A ``method`` that
+        is not one of the four is refused with ``invalid`` before any storage is called.
         """
         kwargs: dict[str, Any] = {
             "method": method,

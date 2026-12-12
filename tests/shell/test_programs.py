@@ -815,7 +815,7 @@ def _truncating(fs: AsyncVirtualFileSystem, verb: str, monkeypatch: pytest.Monke
     [
         ("grep -rn alpha docs", "grep", "docs/a.md:1:# alpha\ndocs/a.md:2:first line of alpha\n", 2),
         ("grep -rc alpha docs", "glob", "docs/a.md:2\n", 2),
-        ("find docs -name '*.md'", "glob", "", 1),
+        ("find docs -name '*.md'", "glob", "docs/a.md\n", 1),
     ],
 )
 async def test_a_verb_answer_cut_short_prints_what_it_holds_and_says_so(
@@ -1496,3 +1496,37 @@ async def test_usage_and_help_name_the_option(name: str) -> None:
     operand = "START" if name == "traverse" else "PATH"
     assert "      --files-from=FILE  " in out
     assert f"  read more {operand}s from FILE, one a line; - is\n" in out
+
+
+@pytest.mark.parametrize(
+    ("authority", "expected"),
+    [
+        (ADA, "user"),
+        (Authority.on_behalf_of({Principal("ada")}, actor=Principal("service:mcp", kind="service")), "agent"),
+        (Authority.anonymous(), "user"),
+    ],
+    ids=["user", "service", "anonymous"],
+)
+async def test_cli_mkedge_stamps_provenance_from_caller_authority(
+    monkeypatch: pytest.MonkeyPatch, authority: Authority, expected: str
+) -> None:
+    fs = await _graph()
+    seen: list[str | None] = []
+    original = fs.mkedge
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("provenance"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(fs, "mkedge", spy)
+    try:
+        res = await fs.cli("mkedge -t cites /g/c.md /g/a.md", authority=authority)
+        assert res.exit_code == 0, res.stderr
+        assert seen == [expected]
+        mount: Any = fs.mounts()[0].storage
+        async with mount._host.session_factory() as session:
+            edges = mount._host.tables.edges
+            rows = (await session.execute(edges.select().where(edges.c.edge_type == "cites"))).mappings().all()
+        assert any(row["provenance"] == expected for row in rows)
+    finally:
+        await fs.close()

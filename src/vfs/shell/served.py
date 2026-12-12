@@ -552,10 +552,13 @@ async def find(caller: Caller, asked: Invocation) -> Ran | None:
             listing = await caller.fs.glob(
                 pattern, paths=(path,), kind=kind, max_count=None, authority=caller.authority
             )
-            if not listing.success or listing.errors:
+            if not listing.success:
                 report(caller, out, "find", listing, {path: start})
                 status = 1
                 continue
+            if listing.errors:
+                report(caller, out, "find", listing, {path: start})
+                status = 1
             beneath = sorted(
                 (tuple(_relative(path, str(row.path)).split("/")), row.kind == "directory")
                 for row in listing.rows

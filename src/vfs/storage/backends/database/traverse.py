@@ -40,8 +40,10 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from sqlalchemy import select
 
+from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.models import EdgeRow, Node
 from vfs.models.edge import RESERVED_EDGE_TYPE
+from vfs.offload import wall_truncation
 from vfs.paths import Path, is_meta_path
 from vfs.results import ErrorKind, Graph, ResultError, Severity, classified, refused
 from vfs.storage.backends.database.descent import liveness_filters, rows_by_path
@@ -155,6 +157,7 @@ class Walk:
     parent: dict[str, tuple[str, WalkEdge]] = field(default_factory=dict)
     components: int = 1
     radius_spent: bool = False
+    walled: bool = False
 
     def see(self, edge: WalkEdge) -> None:
         self.edges.setdefault(edge.key, edge)
@@ -180,18 +183,19 @@ async def traverse_rows(
     ]
     if invalid:
         return refused("traverse", *invalid)
+    deadline = Deadline.after(WALL_TIME_BUDGET)
     roots = await resolve_seeds(session, site, request, seeds, view)
     if not roots:
         return Graph(ops=TRAVERSE_OPS)
     if request.method == "meet":
-        walk = await meet_walk(session, site, request, roots, view)
+        walk = await meet_walk(session, site, request, roots, view, deadline=deadline)
         kept = prune(walk, roots, minimal=request.minimal)
         walk.edges = {
             key: edge for key, edge in walk.edges.items() if edge.source_id in kept and edge.target_id in kept
         }
         walk.nodes = {entry_id: node for entry_id, node in walk.nodes.items() if entry_id in kept}
     else:
-        walk = await frontier_walk(session, site, request, roots, view)
+        walk = await frontier_walk(session, site, request, roots, view, deadline=deadline)
     return await observe(session, site, request, walk, roots)
 
 
@@ -286,6 +290,8 @@ async def hop(
     request: GraphRequest,
     frontier: Sequence[str],
     view: Visibility | None,
+    *,
+    deadline: Deadline | None = None,
 ) -> list[HopRow]:
     """Every selected edge leaving *frontier* whose far endpoint the caller may name, with that node.
 
@@ -300,8 +306,12 @@ async def hop(
     rows: list[HopRow] = []
     for direction in request.directions:
         for chunk in chunked(frontier, frontier_budget(site, request)):
+            if deadline is not None and deadline.expired():
+                return rows
             stmt = hop_statement(site, request, direction, chunk, columns)
             for statement in view.narrow(stmt) if view is not None else [stmt]:
+                if deadline is not None and deadline.expired():
+                    return rows
                 judged = (await session.execute(statement)).mappings()
                 rows.extend(
                     _hop_row(mapping, direction, _node_of(mapping, view, 0))
@@ -309,6 +319,8 @@ async def hop(
                     if view is None or view.holds(mapping, "list")
                 )
             if view is not None and view.derives_road:
+                if deadline is not None and deadline.expired():
+                    return rows
                 rows.extend(await _road_rows(session, site, request, direction, chunk, view))
     return rows
 
@@ -324,6 +336,8 @@ async def frontier_walk(
     request: GraphRequest,
     roots: Sequence[WalkNode],
     view: Visibility | None,
+    *,
+    deadline: Deadline | None = None,
 ) -> Walk:
     """The directed loop: one hop per level until the depth is spent, nothing new is reached, or ``limit`` is.
 
@@ -336,7 +350,15 @@ async def frontier_walk(
     frontier = [root.entry_id for root in roots]
     level = 0
     while frontier and (request.depth is None or level < request.depth):
-        rows = await hop(session, site, request, frontier, view)
+        if deadline is not None and deadline.expired():
+            walk.more = True
+            walk.walled = True
+            break
+        rows = await hop(session, site, request, frontier, view, deadline=deadline)
+        if deadline is not None and deadline.expired():
+            walk.more = True
+            walk.walled = True
+            break
         walk.expanded.update(frontier)
         new: list[str] = []
         for row in sorted(rows, key=lambda r: (r.far.path, r.edge.edge_type, walk.nodes[r.near_id].path)):
@@ -360,6 +382,8 @@ async def meet_walk(
     request: GraphRequest,
     roots: Sequence[WalkNode],
     view: Visibility | None,
+    *,
+    deadline: Deadline | None = None,
 ) -> Walk:
     """The multi-source undirected loop: owners, parents, meetings and bridges, stopping when the seeds join.
 
@@ -376,8 +400,16 @@ async def meet_walk(
     frontier = [root.entry_id for root in roots]
     level = 0
     while frontier and union.components > 1:
+        if deadline is not None and deadline.expired():
+            walk.more = True
+            walk.walled = True
+            break
         boundary = request.depth is not None and level >= request.depth
-        rows = await hop(session, site, request, frontier, view)
+        rows = await hop(session, site, request, frontier, view, deadline=deadline)
+        if deadline is not None and deadline.expired():
+            walk.more = True
+            walk.walled = True
+            break
         walk.expanded.update(frontier)
         new: list[str] = []
         claims = sorted(
@@ -493,7 +525,11 @@ async def observe(
     nodes = tuple(_node_row(node, request.fetched, site.mint) for node in shown)
     edges = tuple(_edge_row(edge, walk.nodes) for edge in among)
     errors: list[ResultError] = []
-    if cut or walk.more:
+    if walk.walled:
+        errors.append(
+            wall_truncation("traverse reached the wall-time budget; lower depth or limit, or narrow edge_types")
+        )
+    elif cut or walk.more:
         errors.append(
             classified(
                 ErrorKind.truncated,

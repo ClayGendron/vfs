@@ -792,22 +792,30 @@ class WriteGate:
             found |= await self.view.road(session, doors)
         return found
 
-    async def subtrees(self, session: AsyncSession, roots: Sequence[Path], rung: Rung) -> list[ResultError]:
+    async def subtrees(
+        self,
+        session: AsyncSession,
+        roots: Sequence[Path],
+        rung: Rung,
+        *,
+        trash_root_id: str | None = None,
+    ) -> list[ResultError]:
         """``permission_denied`` for each root with a row beneath it this authority does not hold *rung* on.
 
-        A root the caller's own pieces cover whole passes without a
-        read; otherwise the rows beneath it that everyone does not hold
-        at *rung* are read in pages — one seek of the composite index,
-        empty under an open posture — and each is checked, stopping at
-        the first refusal. The read is proportional to the rows below
-        the rung, and only a caller whose rights are partial there pays
-        it. Inside a hole the label decides nothing, so the rows there
-        the label would have passed are paged too, a chunk of the hole's
-        pieces at a time.
+        Scopes to live rows when *trash_root_id* is ``None``, or to the trashed delete set carrying
+        *trash_root_id*. A root the caller's own pieces cover whole passes without a read; otherwise
+        the rows beneath it that everyone does not hold at *rung* are read in pages — one seek of
+        the composite index, empty under an open posture — and each is checked, stopping at the
+        first refusal. Inside a hole the label decides nothing, so the rows there the label would
+        have passed are paged too, a chunk of the hole's pieces at a time.
         """
         rights = self.resolution.at(rung)
         errors: list[ResultError] = []
         entry = self._tables.entry
+        if trash_root_id is None:
+            extra: list[ColumnElement[bool]] = [tombstone_side(entry, trashed=False)]
+        else:
+            extra = [entry.c.trash_root_id == trash_root_id, tombstone_side(entry, trashed=True)]
         per_chunk = arm_budget(self._profile, self._parameter_budget, 2)
         unlabelled = [entry.c.everyone_level < rights.need]
         unlabelled += [
@@ -815,27 +823,38 @@ class WriteGate:
             for chunk in chunked(_piece_units(entry.c.path, rights.ranges().holes), per_chunk)
         ]
         for root in dict.fromkeys(roots):
-            known = self._known.get(str(root))
+            known = None if trash_root_id is not None else self._known.get(str(root))
             covered = rights.whole or rights.covers_subtree(str(root))
             if covered or (known is not None and known["kind"] != "directory"):
                 continue
             for filtered in unlabelled:
-                if await self._refused_beneath(session, root, rights, filtered):
+                if await self._refused_beneath(session, root, rights, filtered, extra):
                     errors.append(denied(root))
                     break
         return errors
 
     async def _refused_beneath(
-        self, session: AsyncSession, root: Path, rights: Rights, filtered: ColumnElement[bool]
+        self,
+        session: AsyncSession,
+        root: Path,
+        rights: Rights,
+        filtered: ColumnElement[bool],
+        extra: Sequence[ColumnElement[bool]] = (),
     ) -> bool:
-        """Whether a row under *root* passing *filtered*, read in pages, fails *rights*."""
+        """Whether a row under *root* passing *filtered* and *extra*, read in pages, fails *rights*."""
         entry = self._tables.entry
-        last = str(root)
+        last_path = str(root)
+        last_id: int | None = None
         while True:
+            cursor = (
+                entry.c.path > last_path
+                if last_id is None
+                else and_(entry.c.path >= last_path, or_(entry.c.path > last_path, entry.c.id > last_id))
+            )
             stmt = (
-                select(*judged_columns(entry))
-                .where(descendant_filter(entry, str(root), self._profile), filtered, entry.c.path > last)
-                .order_by(entry.c.path)
+                select(entry.c.id, *judged_columns(entry))
+                .where(descendant_filter(entry, str(root), self._profile), filtered, cursor, *extra)
+                .order_by(entry.c.path, entry.c.id)
                 .limit(_SUBTREE_PAGE)
             )
             page = (await session.execute(stmt)).mappings().all()
@@ -843,7 +862,8 @@ class WriteGate:
                 return True
             if len(page) < _SUBTREE_PAGE:
                 return False
-            last = page[-1]["path"]
+            last_path = page[-1]["path"]
+            last_id = page[-1]["id"]
 
     def row(
         self, named: Path, judged: str, owner_id: str | None, everyone_level: int, rung: Rung
