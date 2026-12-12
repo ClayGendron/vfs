@@ -59,3 +59,14 @@ The first review reported the CI run of `03e8508f` as in progress. READ: that ru
 ## Disposition
 
 Awaits the answers to R1 (which `anyio`), R2 (tests for the 55 lines) and R3 (the SQLite pin, on `dev` or here). R4 and R5 can ride with them.
+
+## What followed, on the same day
+
+Four commits were added to the pull request branch over `ebcf5edc` and pushed: `5bfc2811`, `e408d469`, `3cd7347d` and `597b69be`. A fresh reviewer read them under the code review procedure and signed "Lands" on each tip in turn; its record is [the code review of the follow-up commits](2026-12-12-code-review-of-the-anyio-floor-and-bounds-tests-commit.md). READ, the check runs of `597b69be`: all twelve are green, the four Python legs, the six Postgres conformance legs, the shell job and the docs site.
+
+- **R1, closed in `5bfc2811`.** `anyio` 4.16 is taken; the floor is `anyio>=4.16`; the two tests pin the served outcome; the `run_out_of_reach` docstring and the maintainers' cancellation page say what holds on each `anyio`. The floor is a dev-group dependency, so it binds the test environment and not a deployment, which gets the behaviour of the `anyio` it installed.
+- **R2, closed in `5bfc2811` and `e408d469`.** Tests run every line the gate listed; two unreachable branches are removed. The reviewer found that two wall-time checks of the trash head could be removed with the new tests green; `e408d469` adds the tests that fail on each.
+- **R3, closed in `5bfc2811` and `e408d469`.** The test takes SQLite's answer from the engine and pins empty bytes on Postgres. EXECUTED by the fix's author: 20 passed on SQLite 3.53.1 and on 3.55.0, which answers empty bytes; the inference about the runner's build is consistent with that. No code under `src/` depends on the difference (READ by the author).
+- **R4, closed in the description.** The four packages are listed. READ, PyPI's metadata: each is required by its parent (`langchain-core` 1.9.4, `langsmith` 0.16.12 twice, `virtualenv` 21.14.5). `meteorjson` has one release and no homepage in its metadata.
+- **R5, closed in `5bfc2811` and the description.** One label form; a `limit` on a call that does not page is left to the verb; the how-to states which host names are protected; the `vector_depth` claim is removed and the verification section says what ran.
+- **A miss in this re-review.** Only the `test (3.13)` log was read, and the other legs were taken to fail the same way. `test (3.14)` held three more failures, in `tests/test_suite_guards.py`, from the pull request's first commit: `pytest` 9.2.0 counts a deprecation warning `pytest-asyncio` 1.3.0 raises at import on 3.14, and the tests matched the child run's summary line as one literal string (EXECUTED by the fix's author on Python 3.14.11). They surfaced when the other legs went green, and `597b69be` closes them.
