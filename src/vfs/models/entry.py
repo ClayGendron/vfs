@@ -36,7 +36,15 @@ import math
 from datetime import UTC, datetime
 from typing import Annotated, Any, Final, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, ValidationInfo, computed_field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    ValidationInfo,
+    computed_field,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 from vfs.authority import Provenance  # noqa: TC001 — Pydantic needs Provenance at runtime
 from vfs.models.media import SNIFF_LENGTH, RenderStatus, Source, sniff_mime
@@ -592,6 +600,11 @@ class EntryRow(Row):
         if "populated" not in data:
             data["populated"] = frozenset(k for k, v in data.items() if v is not None and k in cls.model_fields)
         return data
+
+    @field_serializer("populated", when_used="json")
+    def _mask_in_order(self, mask: frozenset[str]) -> list[str]:
+        """Print the mask sorted: a set has no order, and an answer and its replay must read the same."""
+        return sorted(mask)
 
     # -----------------------------------------------------------------------
     # Joining two rows of one path, and leaving the bytes behind
