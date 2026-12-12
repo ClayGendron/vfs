@@ -1,0 +1,27 @@
+Timing is on.
+SET
+Time: 2.478 ms
+SET
+Time: 4.030 ms
+SET
+Time: 0.937 ms
+CREATE INDEX
+Time: 97753.491 ms (01:37.753)
+         relname         |   bytes
+-------------------------+-----------
+ chunk_owner             |    958464
+ chunks                  | 117440512
+ entries                 |    450560
+ entries_pkey            |    245760
+ entry_kind              |     90112
+ entry_level             |    335872
+ entry_owner             |     90112
+ entry_path              |    335872
+ entry_rights            |    245760
+ ix_vfs_chunks_embedding | 136577024
+ vfs_chunks              |         0
+ vfs_entries             |   1015808
+ vfs_entries_pkey        |    245760
+(13 rows)
+
+Time: 19.249 ms

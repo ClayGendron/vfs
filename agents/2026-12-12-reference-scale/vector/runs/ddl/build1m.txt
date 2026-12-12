@@ -1,0 +1,63 @@
+Timing is on.
+CREATE SCHEMA
+Time: 3.281 ms
+SET
+Time: 0.088 ms
+SET
+Time: 0.059 ms
+SET
+Time: 0.062 ms
+ setseed
+---------
+
+(1 row)
+
+Time: 0.383 ms
+CREATE TABLE
+Time: 6.653 ms
+INSERT 0 100000
+Time: 377.901 ms
+CREATE INDEX
+Time: 117.634 ms
+CREATE TABLE
+Time: 32.389 ms
+INSERT 0 1000000
+Time: 5343.739 ms (00:05.344)
+CREATE INDEX
+Time: 525.011 ms
+ANALYZE
+Time: 68.233 ms
+ANALYZE
+Time: 188.566 ms
+  count
+---------
+ 1000000
+(1 row)
+
+Time: 69.487 ms
+ count
+-------
+ 10000
+(1 row)
+
+Time: 103.223 ms
+CREATE INDEX
+Time: 1160073.038 ms (19:20.073)
+         relname         |   bytes
+-------------------------+-----------
+ chunk_owner             |   9478144
+ chunks                  |  76562432
+ entries                 |   4431872
+ entries_pkey            |   2260992
+ entry_kind              |    712704
+ entry_level             |   3260416
+ entry_owner             |    712704
+ entry_path              |   3186688
+ entry_rights            |   2260992
+ ix_vfs_chunks_embedding | 334381056
+ vfs_chunks              |         0
+ vfs_entries             |  10125312
+ vfs_entries_pkey        |   2260992
+(13 rows)
+
+Time: 10.129 ms

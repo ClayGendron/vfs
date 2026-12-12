@@ -1,0 +1,4 @@
+{"n": 100000, "mb": 128, "ms": 29562.44, "bytes": 33439744, "messages": [], "hits": 100102, "reads": 954, "dirtied": 4086, "writes": 4439, "temp_written": 0, "wal": 6529}
+{"n": 100000, "mb": 16, "ms": 91393.23, "bytes": 33439744, "messages": ["hnsw graph no longer fits into maintenance_work_mem after 22466 tuples"], "hits": 149838895, "reads": 989, "dirtied": 4096, "writes": 4436, "temp_written": 0, "wal": 1960}
+{"n": 100000, "mb": 16, "ms": 91944.18, "bytes": 33447936, "messages": ["hnsw graph no longer fits into maintenance_work_mem after 22472 tuples"], "hits": 149927297, "reads": 999, "dirtied": 4097, "writes": 4425, "temp_written": 0, "wal": 1960}
+{"n": 100000, "mb": 128, "ms": 25891.78, "bytes": 33447936, "messages": [], "hits": 100063, "reads": 971, "dirtied": 4097, "writes": 4459, "temp_written": 0, "wal": 1960}
