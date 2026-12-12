@@ -859,22 +859,79 @@ async def test_policy_admit_probes_record_mount(tmp_path: Path, monkeypatch: pyt
     assert (calls[3]["mounts"], calls[3]["mount"], calls[3]["status"]) == (1, "/", "error")
 
 
+@pytest.mark.parametrize("verdict", ["allow", "deny"])
+async def test_cross_mount_copy_under_host_policy_counts_both_mounts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verdict: str
+) -> None:
+    """Cross-mount copy under a host policy notes the destination mount during cross_copy_refusal."""
+
+    @policy(name="cross-check")
+    async def check_cross(step: Step) -> Decision:
+        return Decision.allow() if verdict == "allow" else Decision.deny("blocked")
+
+    fs, _, _ = _sqlite_fs(tmp_path, monkeypatch, name=f"cross-{verdict}.db", policies=[check_cross])
+    other = InMemoryStorage(name="other")
+    try:
+        assert (await fs.write(path="/src.txt", content="hello", authority=SYSTEM)).success
+        await fs.add_mount(other, "/other", posture="read", authority=SYSTEM)
+        refused_copy = await fs.copy(src="/src.txt", dest="/other/dst.txt", authority=ALICE)
+        assert not refused_copy.success
+        calls = await _fetch_calls(fs._kernel_store)
+    finally:
+        await other.close()
+        await fs.close()
+
+    copy_row = calls[-1]
+    assert (copy_row["verb"], copy_row["status"], copy_row["mounts"], copy_row["mount"]) == (
+        "copy",
+        "error",
+        2,
+        None,
+    )
+
+
+async def test_a_failing_store_clock_falls_back_without_failing_the_verb(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A custom KernelStore.clock that raises falls back to UTC wall time with one deduplicated warning."""
+    fs, _, _ = _sqlite_fs(tmp_path, monkeypatch, name="bad-clock.db")
+    await fs._kernel_store.ensure_ready()
+
+    def broken_clock() -> Any:
+        raise RuntimeError("clock fault")
+
+    fs._kernel_store.clock = broken_clock
+    caplog.set_level(logging.WARNING, logger="vfs.call_log")
+    first = await fs.ls("/", authority=SYSTEM)
+    second = await fs.ls("/", authority=SYSTEM)
+    assert first.success and second.success
+    calls = await _fetch_calls(fs._kernel_store)
+    await fs.close()
+
+    warnings = [rec for rec in caplog.records if rec.levelno == logging.WARNING and rec.name == "vfs.call_log"]
+    assert len(warnings) == 1
+    assert len(calls) == 2 and all(r["verb"] == "ls" and r["status"] == "ok" for r in calls)
+
+
 def test_call_log_handles_empty_json_paths_and_unlawful_client_defensively(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Defensive guards on LOG_PATHS_CHARS overflow, unlawful client contextvar, and ulid_at 80-bit carry."""
-    # Simulate an 80-bit random overflow carry in ulid_at.
-    old_ms, old_rand = call_ids._last_ms, call_ids._last_rand
-    try:
-        t = START
-        ms = call_ids._epoch_ms(t)
-        call_ids._last_ms = ms
-        call_ids._last_rand = (1 << 80) - 1
-        carried = ulid_at(t)
-        assert call_ids._last_ms == ms + 1
-        assert len(carried) == 26
-    finally:
-        call_ids._last_ms, call_ids._last_rand = old_ms, old_rand
+    """Defensive guards on LOG_PATHS_CHARS overflow, unlawful client contextvar, and MonotonicUlid carry."""
+    # Simulate an 80-bit random overflow carry and independent stream monotonicity on MonotonicUlid.
+    gen = call_ids.MonotonicUlid()
+    other = call_ids.MonotonicUlid()
+    t = START
+    ms = call_ids._epoch_ms(t)
+    first_id = gen.at(t)
+    other.at(t + timedelta(days=1))
+    second_id = gen.at(t)
+    assert first_id < second_id
+
+    gen._last_ms = ms
+    gen._last_rand = (1 << 80) - 1
+    carried = gen.at(t)
+    assert gen._last_ms == ms + 1
+    assert len(carried) == 26
 
     # Verify _encode_paths returns None for empty input and when every kept entry exceeds the character cap.
     assert call_log._encode_paths([]) is None

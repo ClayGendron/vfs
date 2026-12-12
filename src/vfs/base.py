@@ -3327,6 +3327,7 @@ class AsyncVirtualFileSystem(Kernel):
                 src_vids=src_keyed.get(group.src_mount.path, {}),
                 dest_vids=dest_keyed.get(group.dest_mount.path, {}),
                 authority=authority,
+                note_mount=partial(note_current_mount, self),
             )
             for group in cross_groups
         }

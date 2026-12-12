@@ -141,7 +141,7 @@ async def test_a_flush_of_1024_calls_sends_two_statements(stores: Callable[..., 
 
 @pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
 async def test_a_flush_sent_twice_leaves_each_row_once(stores: Callable[..., KernelStore]) -> None:
-    """Resending the exact same flush of calls and subjects leaves each row once via ON CONFLICT DO NOTHING."""
+    """Rolled-back retries preserve subjects without mutating records, and duplicate commits leave each row once."""
     store = stores()
     await store.ensure_ready()
     records = [
@@ -149,12 +149,26 @@ async def test_a_flush_sent_twice_leaves_each_row_once(stores: Callable[..., Ker
         for i in range(10)
     ]
 
+    class _AbortFlushError(Exception):
+        pass
+
+    async def write_and_abort(transaction: Transaction) -> None:
+        await write_calls(store, transaction, records)
+        raise _AbortFlushError
+
     async def write_once(transaction: Transaction) -> None:
         await write_calls(store, transaction, records)
 
+    with pytest.raises(_AbortFlushError):
+        await store.commit(write_and_abort)
+    assert all(SUBJECTS_FIELD in record for record in records)
+    assert await count_rows(store, store.tables.calls) == 0
+    assert await count_rows(store, store.tables.call_subjects) == 0
+
     await store.commit(write_once)
     await store.commit(write_once)
 
+    assert all(SUBJECTS_FIELD in record for record in records)
     assert await count_rows(store, store.tables.calls) == 10
     assert await count_rows(store, store.tables.call_subjects) == 20
 

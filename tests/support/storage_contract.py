@@ -4988,14 +4988,17 @@ class StorageContract:
         assert (await storage.first_touch()).success is True
         system = Authority.system()
         fs = AsyncVirtualFileSystem(storage=storage)
+        versions = storage._host.tables.versions
         try:
             assert (await fs.write(path="/f.txt", content="v1", authority=system)).success is True
             assert (await fs.edit(path="/f.txt", old="v1", new="v2", authority=system)).success is True
             assert (await fs.write(path="/src.txt", content="v3", authority=system)).success is True
+            assert (await fs.copy(src="/src.txt", dest="/copied.txt", authority=system)).success is True
             assert (await fs.copy(src="/src.txt", dest="/f.txt", replace=True, authority=system)).success is True
 
             # Tamper the live content so accept_body creates v4 while preserving v3's call_id.
             entry_id = await self._entry_id_at(storage, "/f.txt")
+            copied_id = await self._entry_id_at(storage, "/copied.txt")
             content_tbl = storage._host.tables.content
             async with storage._host.session_factory() as session, session.begin():
                 await session.execute(
@@ -5003,8 +5006,18 @@ class StorageContract:
                 )
             assert (await fs.accept_body("/f.txt", authority=system)).success is True
 
+            # Read v4's call_id immediately after accept_body before deleting v4 to force completed_fallback_row.
+            async with storage._host.session_factory() as session:
+                v4_cid_after_accept = (
+                    await session.execute(
+                        select(versions.c.call_id).where(
+                            versions.c.entry_id == entry_id,
+                            versions.c.version_number == 4,
+                        )
+                    )
+                ).scalar_one()
+
             # Remove v4's live row to force completed_fallback_row on v5; fallback keeps call_id=None.
-            versions = storage._host.tables.versions
             async with storage._host.session_factory() as session, session.begin():
                 await session.execute(
                     sql_delete(versions).where(versions.c.entry_id == entry_id, versions.c.version_number == 4)
@@ -5014,9 +5027,9 @@ class StorageContract:
         finally:
             await fs._kernel_store.close()
 
-        # Verbs in order: write(/f.txt), edit(/f.txt), write(/src.txt), copy, accept_body, write(/f.txt).
-        c_v1, c_v2, _c_src, c_v3, _c_v4_deleted, c_v5 = [cid for _verb, cid in logged]
-        versions = storage._host.tables.versions
+        # Verbs in order: write(/f.txt), edit(/f.txt), write(/src.txt), copy(new), copy(replace), accept_body, write.
+        c_v1, c_v2, _c_src, c_copy, c_v3, c_v4, c_v5 = [cid for _verb, cid in logged]
+        assert v4_cid_after_accept == c_v4
         async with storage._host.session_factory() as session:
             rows = (
                 await session.execute(
@@ -5025,6 +5038,12 @@ class StorageContract:
                     .order_by(versions.c.version_number)
                 )
             ).all()
+            copied_cid = (
+                await session.execute(
+                    select(versions.c.call_id).where(versions.c.entry_id == copied_id, versions.c.version_number == 1)
+                )
+            ).scalar_one()
+        assert copied_cid == c_copy
         assert [(int(num), cid) for num, cid in rows] == [
             (1, c_v1),
             (2, c_v2),
@@ -5039,21 +5058,32 @@ class StorageContract:
             pytest.skip("backend exposes no database tables")
         assert (await storage.first_touch()).success is True
         system = Authority.system()
-        assert (await storage.write(entries=[Entry(path=Path("/direct.txt"), content="d")], authority=system)).success
+        assert (
+            await storage.write(
+                entries=[
+                    Entry(path=Path("/direct-kept.txt"), content="kept"),
+                    Entry(path=Path("/direct.txt"), content="d"),
+                ],
+                authority=system,
+            )
+        ).success
         assert (
             await storage.grant(path=Path("/"), principal="alice@example.com", level="read", authority=system)
         ).success
+        tables = storage._host.tables
+        async with storage._host.session_factory() as session:
+            v_cids_before = (await session.execute(select(tables.versions.c.call_id))).scalars().all()
+        assert v_cids_before == [None, None]
         assert (await storage.delete(path=Path("/direct.txt"), authority=system)).success
 
         # Rebuild retention expiry also runs directly on storage with no call_id.
-        entry = storage._host.tables.entry
+        entry = tables.entry
         aged = datetime.now(UTC) - timedelta(days=100)
         async with storage._host.session_factory() as session, session.begin():
             await session.execute(update(entry).where(entry.c.deleted_at.is_not(None)).values(deleted_at=aged))
         rebuilt = await _rebuilder_of(storage).rebuild()
         assert rebuilt.success is True
 
-        tables = storage._host.tables
         async with storage._host.session_factory() as session:
             v_cids = (await session.execute(select(tables.versions.c.call_id))).scalars().all()
             r_cids = (await session.execute(select(tables.rights_history.c.call_id))).scalars().all()
@@ -5094,7 +5124,8 @@ class StorageContract:
                 await session.execute(update(entry).where(entry.c.deleted_at.is_not(None)).values(deleted_at=aged))
             assert (await fs.destroy(TRASH_ROOT, authority=system)).success
 
-            # Multi-mount batch write stamps the same call_id on both mounts' version rows.
+            # Multi-mount batch write stamps the same call_id on both mounts' version rows, while child's
+            # lazy first_touch inside the call keeps call_id=None.
             await fs.add_mount(child, "/child", authority=system)
             multi = await fs.write(
                 entries=[
@@ -5116,9 +5147,18 @@ class StorageContract:
                         .where(child._host.tables.entry.c.path == "/sub-multi.txt")
                     )
                 ).scalar_one()
+                child_rights_rows = (
+                    await session.execute(
+                        select(
+                            child._host.tables.rights_history.c.verb,
+                            child._host.tables.rights_history.c.call_id,
+                        )
+                    )
+                ).all()
         finally:
             await child.close()
             await fs._kernel_store.close()
+        assert [(str(v), cid) for v, cid in child_rights_rows] == [("first_touch", None)]
 
         tables = storage._host.tables
         async with storage._host.session_factory() as session:

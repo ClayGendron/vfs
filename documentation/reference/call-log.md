@@ -80,7 +80,7 @@ One row for each subject principal an authority acted for on a call; empty under
 | time | `timestamp with time zone` | `TEXT` in UTC (`YYYY-MM-DD HH:MM:SS.ffffff`, no zone suffix) |
 | boolean | `boolean` | `INTEGER` (`0` or `1`) |
 
-Every `call_id` and `parent_call_id` is stored in 16 big-endian bytes matching `vfs_versions.call_id`, `vfs_trash_history.call_id`, and `vfs_rights_history.call_id`. On SQLite, display raw id bytes with `hex(call_id)` and compare timestamps against UTC literals formatted as `YYYY-MM-DD HH:MM:SS.ffffff` (with a space, not `T` or `Z`).
+Every `call_id` and `parent_call_id` is stored in 16 big-endian bytes matching `vfs_versions.call_id`, `vfs_trash_history.call_id`, and `vfs_rights_history.call_id`. The first twelve hex digits encode the UTC millisecond. On SQLite, display raw id bytes with `hex(call_id)` and compare timestamps against UTC literals formatted as `YYYY-MM-DD HH:MM:SS.ffffff` (with a space, not `T` or `Z`).
 
 On Postgres, both tables live in the root storage's schema; set `search_path` to that schema or qualify each table name. In the queries below, any colon-prefixed token such as `:call_id` is a parameter whose value you supply.
 
@@ -141,7 +141,7 @@ The `client` column records the name and version an MCP client self-reported whe
 
 ## How long rows are kept, and how they are removed
 
-Automatic retention and the off switch are added in a later part. Until then, rows stay in `vfs_calls` and `vfs_call_subjects` until removed directly with SQL. When erasing rows manually, delete from `vfs_call_subjects` before `vfs_calls`.
+Automatic retention and a setting to turn call logging off are not yet built. Until they are, rows stay in `vfs_calls` and `vfs_call_subjects` until removed directly with SQL. When erasing rows manually, delete from `vfs_call_subjects` before `vfs_calls`.
 
 ## The promise
 

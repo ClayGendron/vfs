@@ -261,6 +261,7 @@ async def cross_copy_refusal(
     src_vids: Mapping[Path, VidOrAbsent],
     dest_vids: Mapping[Path, VidOrAbsent],
     authority: Authority | None,
+    note_mount: Callable[[str], None],
 ) -> Rows[Change] | None:
     """Return what *who*'s rights refuse of *group* before a file of it lands, or ``None`` when its first page may land.
 
@@ -292,6 +293,7 @@ async def cross_copy_refusal(
             return Rows[Change](ops=("copy",), errors=[*errors, *(stale or [blank])])
         blanks.append(blank)
     write = _page_write(blanks, _page_vids(page, dest_vids), replace=replace)
+    note_mount(str(group.dest_mount.path))
     refusal = await admits_refusal(group.dest_mount, "write", who, write)
     if refusal is None:
         return None

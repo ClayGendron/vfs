@@ -16,6 +16,7 @@ import inspect
 import json
 import logging
 from collections.abc import Iterable, Iterator, Mapping
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeVar
 
 from vfs.authority import Authority, effective_caller, lawful_name, owner_key
@@ -36,7 +37,6 @@ from vfs.storage.request_keys import request_key_violation
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from datetime import datetime
 
     from vfs.kernel_store.store import KernelStore
 
@@ -278,7 +278,16 @@ class CallLog:
 
     def begin(self, kernel: object, *, request_key: str | None) -> tuple[Call, datetime, Stopwatch]:
         """Mint one :class:`~vfs.call_ids.Call`, read ``started_at``, and start a :class:`~vfs.deadline.Stopwatch`."""
-        started_at = self._store.now()
+        try:
+            started_at = self._store.now()
+        except Exception:
+            if not self._warned_failure:
+                self._warned_failure = True
+                _log.warning(
+                    "call log clock failed; falling back to system clock and suppressing further call-log warnings",
+                    exc_info=True,
+                )
+            started_at = datetime.now(UTC)
         watch = Stopwatch.start()
         parent = current_call()
         parent_call_id = parent.call_id if parent is not None and parent.kernel is kernel else None

@@ -12,22 +12,19 @@ no join.
 
 from __future__ import annotations
 
-import os
-import threading
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
 from sqlalchemy import delete, insert, literal, select, tuple_
-from ulid import ULID
 
-from vfs.call_ids import current_call_id
+from vfs.call_ids import MonotonicUlid, current_call_id
+from vfs.call_ids import floor_ulid as floor_ulid
 from vfs.storage.backends.database.bulk import bulk_insert
-from vfs.storage.backends.database.cutoffs import as_utc
 from vfs.storage.backends.database.failures import plain
 from vfs.storage.backends.database.slices import SQL_INT_MAX
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+    from datetime import datetime
 
     from sqlalchemy.engine import CursorResult
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -44,14 +41,7 @@ DEFAULT_HISTORY_DAYS: Final = 365
 HISTORY_SLICE_LIMIT: Final = 5_000
 """Maximum file rows removed by one serialized history-retention slice."""
 
-_EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
-_MAX_ULID_MS: Final = (1 << 48) - 1
-_RAND_79_MASK: Final = (1 << 79) - 1
-_RAND_80_MASK: Final = (1 << 80) - 1
-
-_ID_LOCK: Final = threading.Lock()
-_last_ms = -1
-_last_rand = 0
+_CHANGE_ULIDS: Final = MonotonicUlid()
 
 
 class _Current:
@@ -79,22 +69,7 @@ def checked_history_days(value: object) -> int:
 
 def change_id_at(instant: datetime) -> str:
     """Mint a ULID whose 48-bit timestamp is *instant* in UTC, strictly rising within the same millisecond."""
-    global _last_ms, _last_rand
-    ms = _epoch_ms(instant)
-    with _ID_LOCK:
-        if ms == _last_ms:
-            _last_rand = (_last_rand + 1) & _RAND_80_MASK
-        else:
-            _last_ms = ms
-            _last_rand = int.from_bytes(os.urandom(10), "big") & _RAND_79_MASK
-        rand = _last_rand
-    return str(ULID.from_bytes(ms.to_bytes(6, "big") + rand.to_bytes(10, "big")))
-
-
-def floor_ulid(instant: datetime) -> str:
-    """Return the lowest ULID at *instant*'s millisecond (zero random bits); older milliseconds sort strictly below."""
-    ms = _epoch_ms(instant)
-    return str(ULID.from_bytes(ms.to_bytes(6, "big") + b"\x00" * 10))
+    return _CHANGE_ULIDS.at(instant)
 
 
 def change_row(
@@ -223,15 +198,3 @@ async def remove_expired(
     await session.execute(delete(subjects).where(subjects.c.change_id < bound))
     await session.execute(delete(history).where(history.c.change_id < bound))
     return ExpiredHistory(max(0, int(deleted.rowcount)), False)
-
-
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
-
-
-def _epoch_ms(instant: datetime) -> int:
-    """Exact UTC milliseconds since the Unix epoch, clamped to the 48-bit ULID range."""
-    delta = as_utc(instant) - _EPOCH
-    ms = delta.days * 86_400_000 + delta.seconds * 1_000 + delta.microseconds // 1_000
-    return min(max(ms, 0), _MAX_ULID_MS)

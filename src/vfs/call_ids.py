@@ -30,9 +30,33 @@ _MAX_ULID_MS: Final = (1 << 48) - 1
 _RAND_79_MASK: Final = (1 << 79) - 1
 _RAND_80_MASK: Final = (1 << 80) - 1
 
-_ID_LOCK: Final = threading.Lock()
-_last_ms = -1
-_last_rand = 0
+
+class MonotonicUlid:
+    """Thread-safe ULID generator strictly rising within each millisecond."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._last_ms = -1
+        self._last_rand = 0
+
+    def at(self, instant: datetime) -> str:
+        """Mint a 26-character ULID from *instant* in UTC, strictly rising within the same millisecond."""
+        ms = _epoch_ms(instant)
+        with self._lock:
+            if ms == self._last_ms:
+                next_rand = (self._last_rand + 1) & _RAND_80_MASK
+                if next_rand == 0:
+                    ms = min(ms + 1, _MAX_ULID_MS)
+                    self._last_ms = ms
+                self._last_rand = next_rand
+            else:
+                self._last_ms = ms
+                self._last_rand = int.from_bytes(os.urandom(10), "big") & _RAND_79_MASK
+            rand = self._last_rand
+        return str(ULID.from_bytes(ms.to_bytes(6, "big") + rand.to_bytes(10, "big")))
+
+
+_CALL_ULIDS: Final = MonotonicUlid()
 
 
 @dataclass(slots=True)
@@ -67,20 +91,13 @@ def ulid_at(instant: datetime) -> str:
     increment their 80-bit random suffix under a lock so primary-key order stays
     deterministic.
     """
-    global _last_ms, _last_rand
+    return _CALL_ULIDS.at(instant)
+
+
+def floor_ulid(instant: datetime) -> str:
+    """Return the lowest ULID at *instant*'s millisecond (zero random bits); older milliseconds sort strictly below."""
     ms = _epoch_ms(instant)
-    with _ID_LOCK:
-        if ms == _last_ms:
-            next_rand = (_last_rand + 1) & _RAND_80_MASK
-            if next_rand == 0:
-                ms = min(ms + 1, _MAX_ULID_MS)
-                _last_ms = ms
-            _last_rand = next_rand
-        else:
-            _last_ms = ms
-            _last_rand = int.from_bytes(os.urandom(10), "big") & _RAND_79_MASK
-        rand = _last_rand
-    return str(ULID.from_bytes(ms.to_bytes(6, "big") + rand.to_bytes(10, "big")))
+    return str(ULID.from_bytes(ms.to_bytes(6, "big") + b"\x00" * 10))
 
 
 def current_call() -> Call | None:
