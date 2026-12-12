@@ -14,6 +14,7 @@ This work directory holds the reviews of pull request 130 (`policy-allow-deny-an
 | `probes-review-3/` | `v01` to `v06`, the probes of the review of the fixes since the merge check | `c27fc2c7` |
 | `probes-review-4/` | `w01` to `w12`, the probes of the review of the three waves, and four helpers they run (`_trees.py`, `_cli_dump.py`, `_surface_dump.py`, `_open_check.py`) | `98800d18` |
 | `probes-review-5/` | `x01` to `x12`, the probes of the review of the fixes for W1 to W5 | `5e43d0e8` |
+| `probes-review-6/` | `y01` and `y02`, the probes of the check of the path a policy judges; each is run with the checkout's root on `PYTHONPATH` | `707fd3e5` |
 
 Every probe is run from the root of a checkout of the branch as `uv run --no-sync python <path to the probe>`, with the MCP extra installed. `r06` reads its standard input and is given `< /dev/null`. `r18` takes the path of an older tree as its first argument and prints its usage line without one. `r11` takes an optional file path to write its digest lines to. A probe that opens a live HTTP server binds a free loopback port and stops it itself.
 
