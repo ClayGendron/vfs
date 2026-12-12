@@ -32,7 +32,7 @@ from vfs.storage.backends.database.dialects import SQLITE, SQLITE_VEC_PROBE
 from vfs.storage.backends.database.engine import STATISTICS_FINGERPRINT
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterator, Mapping
+    from collections.abc import Awaitable, Callable, Generator, Mapping
     from pathlib import Path
 
     from sqlalchemy.ext.asyncio import AsyncEngine
@@ -321,7 +321,7 @@ async def collect_what_was_dropped() -> None:
 
 
 @contextmanager
-def reports_of_the_loop() -> Iterator[list[dict[str, Any]]]:
+def reports_of_the_loop() -> Generator[list[dict[str, Any]]]:
     """What the running loop is asked to report as unhandled while the block runs.
 
     A task that ended with an exception nobody read is reported when it is

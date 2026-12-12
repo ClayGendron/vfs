@@ -69,9 +69,7 @@ class Graph(Outcome):
     # -------------------------------------------------------------------
 
     @classmethod
-    def merge(  # ty: ignore[invalid-method-override]
-        cls, results: Iterable[Self], *, op: str | None = None
-    ) -> Self:
+    def merge(cls, results: Iterable[Self], *, op: str | None = None) -> Self:
         """Join *results* into one graph: nodes by path, edges by source, type and target.
 
         Two nodes of one path fuse by the mask, the first winning every

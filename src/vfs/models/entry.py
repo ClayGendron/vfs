@@ -597,7 +597,7 @@ class EntryRow(Row):
     # Joining two rows of one path, and leaving the bytes behind
     # -----------------------------------------------------------------------
 
-    def fused_with(self, other: Self) -> Self:  # ty: ignore[invalid-method-override]
+    def fused_with(self, other: Self) -> Self:
         """Mask-driven fill: this row wins every field it fetched; *other*
         fills only fields absent from this row's mask; masks union.
 

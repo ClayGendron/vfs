@@ -77,7 +77,7 @@ from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
     import pathlib
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import AsyncGenerator, Awaitable, Callable
 
 # The answer of whichever verb a helper is handed.
 A = TypeVar("A", bound=Outcome)
@@ -858,6 +858,7 @@ class TestAppendLock:
                 async def while_locked() -> None:
                     # The append has locked its row and read its body, and has not committed; a call
                     # that waits on that lock never returns, and the run's deadline ends the test.
+                    seams.clear("write:before-apply")
                     calls = (
                         beside.read(path=Path("/log.txt")),
                         beside.stat(path=Path("/log.txt")),
@@ -867,8 +868,7 @@ class TestAppendLock:
                     results = await asyncio.gather(*calls)
                     returned.extend(result.success for result in results)
 
-                handler, _ = _self_clearing("write:before-apply", while_locked)
-                with seams.installed("write:before-apply", handler):
+                with seams.installed("write:before-apply", while_locked):
                     grown = await storage.write(entries=[Entry(path=Path("/log.txt"), content="two\n")], append=True)
                 assert grown.success is True, grown.errors
                 assert returned == [True, True, True, True]
@@ -933,6 +933,7 @@ class TestEditLock:
                 returned: list[bool] = []
 
                 async def while_locked() -> None:
+                    seams.clear("write:before-apply")
                     calls = (
                         beside.read(path=Path("/doc.txt")),
                         beside.stat(path=Path("/doc.txt")),
@@ -942,8 +943,7 @@ class TestEditLock:
                     results = await asyncio.gather(*calls)
                     returned.extend(result.success for result in results)
 
-                handler, _ = _self_clearing("write:before-apply", while_locked)
-                with seams.installed("write:before-apply", handler):
+                with seams.installed("write:before-apply", while_locked):
                     edited = await storage.edit(path=Path("/doc.txt"), edits=[EditOperation(old="old", new="new")])
                 assert edited.success is True, edited.errors
                 assert returned == [True, True, True, True]
@@ -2890,7 +2890,7 @@ def _grant_world_calls(storage: DatabaseStorage) -> dict[str, tuple[str, Any]]:
 @asynccontextmanager
 async def _retention_storage(
     env_var: str | None, tmp_path: pathlib.Path, *, trash_days: int = 0
-) -> AsyncIterator[tuple[DatabaseStorage, DatabaseStorage]]:
+) -> AsyncGenerator[tuple[DatabaseStorage, DatabaseStorage]]:
     """Open a pair of handles to the same mount (local SQLite when *env_var* is None, else the server leg)."""
     if env_var is None:
         url = _url(tmp_path)

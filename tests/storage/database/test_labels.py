@@ -56,7 +56,7 @@ from vfs.storage.grants import LEVEL_RANK, GrantRow, Posture, cover, normalise
 from vfs.storage.replace import EditOperation
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator
 
     from sqlalchemy.engine import Dialect
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -617,7 +617,7 @@ class TestProof:
 
 
 @asynccontextmanager
-async def _leg_storage(env_var: str | None) -> AsyncIterator[DatabaseStorage]:
+async def _leg_storage(env_var: str | None) -> AsyncGenerator[DatabaseStorage]:
     """A fresh storage on SQLite in memory, or on the server *env_var* names."""
     if env_var is not None:
         async with server_storage(env_var) as storage:

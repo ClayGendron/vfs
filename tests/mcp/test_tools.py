@@ -18,7 +18,7 @@ from vfs.mcp import HttpTransport, http_app
 from vfs.mcp.verb_tool import WIRE_LIST_ROWS
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator
     from pathlib import Path as FilePath
 
 PNG_1X1 = base64.b64decode(
@@ -47,7 +47,7 @@ def _spy_kwargs(monkeypatch: pytest.MonkeyPatch, target: Any, attr: str) -> list
 
 
 @contextlib.asynccontextmanager
-async def _verbs_session(app: Any, token: str) -> AsyncIterator[ClientSession]:
+async def _verbs_session(app: Any, token: str) -> AsyncGenerator[ClientSession]:
     async with (
         mcp_http_client(app, headers={"Authorization": f"Bearer {token}"}) as hc,
         streamable_http_client("http://127.0.0.1:8000/mcp/verbs", http_client=hc) as (read_s, write_s),

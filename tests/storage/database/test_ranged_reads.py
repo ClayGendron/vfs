@@ -34,7 +34,7 @@ from vfs.storage.backends.database.descent import targets_with_ancestors
 from vfs.storage.slicing import RANGE_FIELDS
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator
 
 TEXT = "aé€😀" * 7 + "z" * 7
 RAW = bytes(range(256)) * 64
@@ -54,7 +54,9 @@ def _oracle(offset: int, length: int) -> tuple[str, int, int]:
 
 
 @asynccontextmanager
-async def _mounted(env_var: str | None, tmp_path: Any, *, sliced: bool = True) -> AsyncIterator[AsyncVirtualFileSystem]:
+async def _mounted(
+    env_var: str | None, tmp_path: Any, *, sliced: bool = True
+) -> AsyncGenerator[AsyncVirtualFileSystem]:
     """A kernel over one storage holding ``/m/t.txt`` and ``/m/b.bin``; *sliced* False takes the generic floor."""
     async with _storage(env_var, tmp_path) as storage:
         if not sliced:
@@ -67,7 +69,7 @@ async def _mounted(env_var: str | None, tmp_path: Any, *, sliced: bool = True) -
 
 
 @asynccontextmanager
-async def _storage(env_var: str | None, tmp_path: Any) -> AsyncIterator[DatabaseStorage]:
+async def _storage(env_var: str | None, tmp_path: Any) -> AsyncGenerator[DatabaseStorage]:
     if env_var is None:
         storage = DatabaseStorage(url=_fresh_url(tmp_path))
         try:

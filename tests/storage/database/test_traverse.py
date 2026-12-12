@@ -30,7 +30,7 @@ from vfs.storage.backends.database.traverse import TRAVERSE_OPS, GraphRequest, S
 from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterator
+    from collections.abc import AsyncIterator, Generator
 
     from vfs.results import Graph
 
@@ -73,7 +73,7 @@ class Recorded:
 
 
 @contextmanager
-def recording(storage: InMemoryStorage) -> Iterator[Recorded]:
+def recording(storage: InMemoryStorage) -> Generator[Recorded]:
     recorded = Recorded()
 
     def record(conn, cursor, statement, parameters, context, executemany) -> None:

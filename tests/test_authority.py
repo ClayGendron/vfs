@@ -222,7 +222,7 @@ def test_replace_is_refused_like_a_bare_construction() -> None:
 @pytest.mark.skipif(sys.version_info < (3, 13), reason="copy.replace exists from Python 3.13")
 def test_copy_replace_is_refused_like_a_bare_construction() -> None:
     with pytest.raises(TypeError) as refusal:
-        copy.replace(Authority.of(ALICE))  # ty: ignore[unresolved-attribute]
+        copy.replace(Authority.of(ALICE))  # ty: ignore[missing-attribute]
     assert _names_every_door(refusal)
 
 

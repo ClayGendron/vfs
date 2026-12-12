@@ -21,7 +21,7 @@ from vfs.storage.backends.database.dialects import POSTGRESQL, SQLITE
 from vfs.storage.backends.database.durability import Durability, probe_durability
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator
 
 
 class _Answer:
@@ -42,7 +42,7 @@ class _Sessions:
         self.statements: list[str] = []
 
     @asynccontextmanager
-    async def __call__(self) -> AsyncIterator[_Sessions]:
+    async def __call__(self) -> AsyncGenerator[_Sessions]:
         self.opened += 1
         yield self
 

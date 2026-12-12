@@ -34,6 +34,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.compiler import SQLCompiler
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -43,7 +44,6 @@ if TYPE_CHECKING:
     from sqlalchemy.dialects.sqlite import Insert as SQLiteInsert
     from sqlalchemy.engine import Dialect
     from sqlalchemy.sql import ClauseElement
-    from sqlalchemy.sql.compiler import SQLCompiler
 
 # ---------------------------------------------------------------------------
 # Stale-snapshot signal
@@ -745,7 +745,7 @@ R = TypeVar("R")
 
 
 def statement_budget(
-    build: Callable[[Sequence[R]], ClauseElement[Any]],
+    build: Callable[[Sequence[R]], ClauseElement],
     probe_row: R,
     dialect: Dialect,
     *,
@@ -769,8 +769,8 @@ def statement_budget(
     an optional additional ceiling (the membership budget, where a
     caller also bounds row count).
     """
-    one = len(build([probe_row]).compile(dialect=dialect).bind_names)
-    two = len(build([probe_row, probe_row]).compile(dialect=dialect).bind_names)
+    one = _bind_count(build([probe_row]), dialect)
+    two = _bind_count(build([probe_row, probe_row]), dialect)
     per_row = two - one
     if per_row > row_width:
         raise AssertionError(f"declared row width {row_width} < compiled per-row bind delta {per_row}")
@@ -1007,3 +1007,10 @@ def _sqlstate_of(origin: object) -> str | None:
     if isinstance(first, str) and len(first) == _SQLSTATE_LENGTH:
         return first
     return None
+
+
+def _bind_count(statement: ClauseElement, dialect: Dialect) -> int:
+    """How many bind parameters *statement* compiles to on *dialect*."""
+    compiled = statement.compile(dialect=dialect)
+    assert isinstance(compiled, SQLCompiler)
+    return len(compiled.bind_names)

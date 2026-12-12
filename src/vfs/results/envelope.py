@@ -644,7 +644,7 @@ class Rows(Outcome, Generic[R]):
     # Sequence protocol
     # -------------------------------------------------------------------
 
-    def __iter__(self) -> Iterator[R]:  # ty: ignore[invalid-method-override]
+    def __iter__(self) -> Iterator[R]:  # ty: ignore[incompatible-method-override]
         # Overrides BaseModel's (key, value) iteration: an answer of rows reads as a
         # sequence of rows. model_dump/model_dump_json are unaffected.
         return iter(self.rows)
@@ -737,7 +737,7 @@ class Rows(Outcome, Generic[R]):
     # -------------------------------------------------------------------
 
     @classmethod
-    def merge(  # ty: ignore[invalid-method-override]
+    def merge(
         cls,
         results: Iterable[Self],
         *,

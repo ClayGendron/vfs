@@ -378,6 +378,6 @@ def test_a_policy_failure_is_logged_on_the_decisions_logger_from_where_it_was_fo
         "policy bad raised on edit",
     )
     assert warned.exc_info is None
-    assert errored.exc_info is not None and errored.exc_info[0] is RuntimeError
+    assert isinstance(errored.exc_info, tuple) and errored.exc_info[0] is RuntimeError
     this_test = "test_a_policy_failure_is_logged_on_the_decisions_logger_from_where_it_was_found"
     assert {warned.funcName, errored.funcName} == {this_test}

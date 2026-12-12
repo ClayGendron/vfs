@@ -13,7 +13,7 @@ no such caveat.
 from __future__ import annotations
 
 import re
-from re import _parser as sre_parse  # ty: ignore[unresolved-import]
+from re import _parser as sre_parse  # ty: ignore[missing-module-member]
 from time import monotonic
 from typing import TYPE_CHECKING, Final
 

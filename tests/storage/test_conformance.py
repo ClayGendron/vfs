@@ -68,7 +68,7 @@ from vfs.storage.backends.sqlite import SQLiteStorage
 
 if TYPE_CHECKING:
     import pathlib
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator
     from contextlib import AbstractAsyncContextManager
 
     from sqlalchemy import Connection, Table
@@ -207,7 +207,7 @@ class TestStatisticsStatements:
 
 
 @asynccontextmanager
-async def _closing(storage: DatabaseStorage) -> AsyncIterator[DatabaseStorage]:
+async def _closing(storage: DatabaseStorage) -> AsyncGenerator[DatabaseStorage]:
     try:
         yield storage
     finally:

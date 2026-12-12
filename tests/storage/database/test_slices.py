@@ -28,7 +28,7 @@ from vfs.storage.backends.database.dialects import POSTGRESQL, SQLITE, membershi
 from vfs.storage.backends.database.slices import SQL_INT_MAX, content_slice, data_slice
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncGenerator, Callable
 
     from sqlalchemy import ColumnElement, Table
     from sqlalchemy.engine import Dialect
@@ -273,7 +273,7 @@ def _bodies(storage: DatabaseStorage) -> tuple[Table, Table]:
 
 
 @asynccontextmanager
-async def _provisioned(env_var: str | None, tmp_path) -> AsyncIterator[DatabaseStorage]:
+async def _provisioned(env_var: str | None, tmp_path) -> AsyncGenerator[DatabaseStorage]:
     """A provisioned storage: a fresh SQLite file, or a schema of its own on the named server."""
     if env_var is None:
         storage = DatabaseStorage(url=_fresh_url(tmp_path))
