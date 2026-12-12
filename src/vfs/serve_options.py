@@ -217,12 +217,21 @@ def _parse_stdio_serve_args(args: argparse.Namespace, tools: str | frozenset[str
     return StdioServeOptions(authority=authority, tools=tools, allow_open=bool(args.allow_open))
 
 
+def normalize_bind_host(host: str) -> str:
+    """Strip surrounding whitespace and optional IPv6 brackets from a bind *host*."""
+    cleaned = host.strip()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1].strip()
+    return cleaned
+
+
 def _parse_http_serve_args(args: argparse.Namespace, tools: str | frozenset[str] | None) -> HttpServeOptions:
     if args.as_principal is not None or args.actor is not None:
         msg = "--as and --actor may only be used with --transport stdio"
         raise ValueError(msg)
-    host = args.host if args.host is not None else "127.0.0.1"
-    if not host.strip():
+    raw_host = args.host if args.host is not None else "127.0.0.1"
+    host = normalize_bind_host(raw_host)
+    if not host:
         msg = "--host must not be blank"
         raise ValueError(msg)
     port = 8000
