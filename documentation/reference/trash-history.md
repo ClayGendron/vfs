@@ -4,7 +4,7 @@ The trash history records every committed change to a mount's trash, written in 
 
 Anyone who may read the mount's database may read the trash history. On Postgres, a role needs `SELECT` on all three tables (`vfs_trash_history`, `vfs_trash_history_subjects`, and `vfs_trash_history_entries`; a grant on every table in the mount's schema includes all three, while a grant on `vfs_entries` alone does not). On SQLite, anyone who can open the database file can read all three tables. A reader sees who deleted, restored, replaced by move, destroyed, and expired each file, on whose behalf they acted, and the paths of files that have since been destroyed.
 
-The example queries below read one short run. Alice (`alice@example.com`) writes `/reports/q3.md`, `/reports/notes.md`, and `/reports/draft.md`, deletes `/reports/q3.md`, and restores it to `/reports/q3-final.md`. An agent (`agent-7`) acting for Alice replaces `/reports/notes.md` with a move and deletes `/reports/draft.md`, and Bob (`bob@example.com`) destroys `/reports/draft.md` from trash.
+The example queries below read one short run. Alice (`alice@example.com`) writes `/reports/q3.md`, `/reports/summary.md`, `/reports/notes.md`, and `/reports/draft.md`, deletes `/reports/q3.md` and `/reports/summary.md` in one call, and restores `/reports/q3.md` to `/reports/q3-final.md`. An agent (`agent-7`) acting for Alice replaces `/reports/notes.md` with a move and deletes `/reports/draft.md`, and Bob (`bob@example.com`) destroys `/reports/draft.md` from trash.
 
 ## `vfs_trash_history`
 
@@ -13,7 +13,7 @@ One row for each committed trash change.
 | Column | Type | Null | What it holds |
 |---|---|---|---|
 | `change_id` | id, key | no | The change's id, made from `changed_at`, so the key's order is time order. |
-| `changed_at` | time | no | The reading of the clock the change stamped on its files. |
+| `changed_at` | time | no | When the change was made; matches `deleted_at` on `delete` and replacing `move`, and `updated_at` on a moved `restore`. |
 | `verb` | text | no | `delete`, `move`, `restore`, `destroy`, or `expire`. |
 | `actor` | text | no | The caller's actor name (`authority.actor.sub`). |
 | `actor_kind` | text | no | The actor's kind: `user`, `service`, `system`, or `anonymous`. |
@@ -61,11 +61,11 @@ One short row for each file or deleted root a trash change acted on.
 | text | `text` or `varchar` (`COLLATE "C"` on `path` and `to_path`) | `TEXT` |
 | time | `timestamp with time zone` | `TEXT` in UTC (`YYYY-MM-DD HH:MM:SS.ffffff`, no zone suffix) |
 
-Every `change_id` and `entry_id` is stored in big-endian byte order, so sorting or ranging by `change_id` follows chronological order on both engines without joining `changed_at`. On SQLite, compare `changed_at` against UTC literals formatted as `YYYY-MM-DD HH:MM:SS.ffffff` (with a space, not `T` or `Z`).
+Every `change_id` and `entry_id` is stored in big-endian byte order, so sorting or ranging by `change_id` follows chronological order on both engines without joining `changed_at`; the first twelve hex digits encode the UTC millisecond, and SQLite displays raw id bytes cleanly with `hex(change_id)`. On SQLite, compare `changed_at` against UTC literals formatted as `YYYY-MM-DD HH:MM:SS.ffffff` (with a space, not `T` or `Z`).
 
 On Postgres, all three tables live in the mount's schema; set `search_path` to that schema or qualify each table name. In the queries below, any colon-prefixed token such as `:entry_id` or `:change_id` is a parameter whose value you supply.
 
-To turn a 26-character ULID string into a SQL literal for either engine:
+To convert a 26-character ULID string into SQL literals for either engine and back from hex bytes:
 
 ```python
 from uuid import UUID
@@ -74,6 +74,7 @@ from ulid import ULID
 raw = ULID.from_str("01J9X7M4P0K2N8Q5R6S7T8V9W0").bytes
 pg_literal = f"'{UUID(bytes=raw)}'::uuid"
 sqlite_literal = f"x'{raw.hex()}'"
+back = str(ULID.from_bytes(bytes.fromhex(raw.hex())))
 ```
 
 ## Queries

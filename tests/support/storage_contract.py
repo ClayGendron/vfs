@@ -4377,7 +4377,7 @@ class StorageContract:
         assert storage.traits().get("transfer_replace") == "undoable"
 
     # ------------------------------------------------------------------
-    # Trash history (Part 4 of spec 2)
+    # Trash history
     # ------------------------------------------------------------------
 
     @staticmethod
@@ -4844,8 +4844,9 @@ class StorageContract:
         assert isinstance(ns["pg_literal"], str) and ns["pg_literal"].endswith("::uuid")
         assert isinstance(ns["sqlite_literal"], str) and ns["sqlite_literal"].startswith("x'")
         assert ns["sqlite_literal"] == f"x'{ns['raw'].hex()}'"
+        assert ns["back"] == "01J9X7M4P0K2N8Q5R6S7T8V9W0"
 
-        # Seed the documented run.
+        # Seed the documented run, deleting /reports/summary.md and /reports/q3.md in one call to pin path tie-breaks.
         alice = Authority.of(Principal("alice@example.com"))
         bob = Authority.of(Principal("bob@example.com"))
         agent = Authority.on_behalf_of(
@@ -4853,12 +4854,20 @@ class StorageContract:
             actor=Principal("agent-7", kind="service"),
             source_identity="idp|agent-7",
         )
-        for p in ("/reports/q3.md", "/reports/notes.md", "/reports/draft.md", "/reports/new-notes.md"):
+        for p in (
+            "/reports/q3.md",
+            "/reports/summary.md",
+            "/reports/notes.md",
+            "/reports/draft.md",
+            "/reports/new-notes.md",
+        ):
             assert (
                 await storage.write(entries=[Entry(path=Path(p), content=p)], parents=True, authority=alice)
             ).success is True
         q3_id = await self._entry_id_at(storage, "/reports/q3.md")
-        assert (await storage.delete(path=Path("/reports/q3.md"), authority=alice)).success is True
+        assert (
+            await storage.delete(paths=[Path("/reports/summary.md"), Path("/reports/q3.md")], authority=alice)
+        ).success is True
         assert (
             await storage.restore(path=Path("/reports/q3.md"), to=Path("/reports/q3-final.md"), authority=alice)
         ).success is True
@@ -4907,14 +4916,17 @@ class StorageContract:
         ]
         assert results["Every trash change one actor made"][1] == [
             ("delete", "alice@example.com", "file", "/reports/q3.md", None),
+            ("delete", "alice@example.com", "file", "/reports/summary.md", None),
             ("restore", "alice@example.com", "file", "/reports/q3.md", "/reports/q3-final.md"),
         ]
         assert results["Every trash change made for one principal"][1] == [
             ("delete", "alice@example.com", "user", "file", "/reports/q3.md", None),
+            ("delete", "alice@example.com", "user", "file", "/reports/summary.md", None),
             ("restore", "alice@example.com", "user", "file", "/reports/q3.md", "/reports/q3-final.md"),
             ("move", "agent-7", "service", "file", "/reports/notes.md", None),
             ("delete", "agent-7", "service", "file", "/reports/draft.md", None),
         ]
         assert results["The files of one change"][1] == [
             ("file", "/reports/q3.md", None),
+            ("file", "/reports/summary.md", None),
         ]

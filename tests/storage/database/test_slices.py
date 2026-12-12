@@ -30,6 +30,7 @@ from vfs.results import ErrorKind, ResultError, Rows, classified
 from vfs.storage.backends.database import DatabaseStorage, slices
 from vfs.storage.backends.database import retention as retention_module
 from vfs.storage.backends.database import trash_history as trash_history_module
+from vfs.storage.backends.database.cutoffs import as_utc
 from vfs.storage.backends.database.dialects import (
     POSTGRESQL,
     SQLITE,
@@ -533,18 +534,26 @@ async def test_history_is_kept_while_the_trash_window_runs(env_var: str | None, 
         assert rebuilt.retention.destroyed == 1
         assert rebuilt.retention.history_removed == 1
         async with storage._host.engine.connect() as conn:
-            verbs = (await conn.execute(select(h.c.verb))).scalars().all()
-        assert verbs == ["expire"]
+            remaining = (await conn.execute(select(h.c.verb, h.c.changed_at))).all()
+        assert len(remaining) == 1 and remaining[0].verb == "expire"
+        assert as_utc(remaining[0].changed_at) == as_utc(rebuilt.retention.ran_at)
 
 
 async def test_trash_history_edge_cases_retries_and_gating(tmp_path) -> None:
     """Direct pins for empty record, invalid limit, monotonic/past ULIDs, exact-boundary slice, retry, and gating."""
-    # Same-millisecond monotonicity and non-clamping of synthetic past timestamps.
+    # Same-millisecond monotonicity, non-clamping of synthetic past timestamps, and equal-path destination suppression.
     same_ts = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
     ids = [trash_history_module.change_id_at(same_ts) for _ in range(10)]
     assert ids == sorted(ids) and len(set(ids)) == 10
     past_ts = datetime(2020, 1, 1, 0, 0, 0, tzinfo=UTC)
     assert trash_history_module.change_id_at(past_ts) < trash_history_module.floor_ulid(same_ts)
+    sample_eid = str(ULID())
+    assert (
+        trash_history_module.file_rows(
+            ids[0], [{"entry_id": sample_eid, "kind": "file", "path": "/p"}], to={sample_eid: "/p"}
+        )[0]["to_path"]
+        is None
+    )
 
     storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0, history_days=0)
     assert (await storage.first_touch()).success is True
@@ -595,7 +604,7 @@ async def test_trash_history_edge_cases_retries_and_gating(tmp_path) -> None:
         async def wrapped(session: AsyncSession) -> Rows[Change]:
             nonlocal attempts_seen
             res_inner = await fn(session)
-            if attempts_seen == 0 and res_inner.success:
+            if isinstance(fn, retention_module._HistorySlice) and attempts_seen == 0 and res_inner.success:
                 attempts_seen += 1
                 raise StaleSnapshot("force retry")
             return res_inner
@@ -612,6 +621,26 @@ async def test_trash_history_edge_cases_retries_and_gating(tmp_path) -> None:
         instant=same_ts,
     )
     assert outcome.result.success is True and attempts_seen == 1 and outcome.history_removed == 2
+
+    # Threading instant into destroy_expired_roots stamps expire at instant so Phase 5 never deletes Phase 1's row.
+    assert (await storage.write(entries=[Entry(path=Path("/future.txt"), content="f")], authority=alice)).success
+    assert (await storage.delete(path=Path("/future.txt"), authority=alice)).success is True
+    future = datetime.now(UTC) + timedelta(days=10)
+    future_outcome = await retention_module.run_retention(
+        lambda fn: storage._mutate("destroy", fn, top_options, Rows[Change]),
+        tables,
+        storage._host.profile,
+        storage._host.membership_budget,
+        authority=Authority.system(),
+        mint=storage._host.mint,
+        instant=future,
+    )
+    assert future_outcome.result.success is True and len(future_outcome.result.rows) == 1
+    assert future_outcome.history_removed == 1
+    async with storage._host.engine.connect() as conn:
+        future_rows = (await conn.execute(select(tables.trash_history.c.verb, tables.trash_history.c.changed_at))).all()
+    assert len(future_rows) == 1 and future_rows[0].verb == "expire"
+    assert as_utc(future_rows[0].changed_at) == future
 
     # reclaim_history gate refusal, open_only posture refusal, and missing-meta cutoff refusal.
     async def refusing_gate(_session: AsyncSession) -> list[ResultError]:

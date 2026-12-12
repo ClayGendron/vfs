@@ -1653,7 +1653,7 @@ class AsyncVirtualFileSystem(Kernel):
 
         Every committed destroy and every expired-root retention slice records its caller and destroyed roots in the
         mount's trash history, kept for the mount's ``history_days`` (365 by default, and never shorter than
-        ``trash_days``); the retention pass removes older trash-history rows in bounded slices as its final phase.
+        ``trash_days``). The retention pass removes older trash-history rows in bounded slices as its final phase.
         """
         call: dict[str, object] = {"path": path, "authority": authority}
         if (wrong := self._gate_params("destroy", **call)) is not None:

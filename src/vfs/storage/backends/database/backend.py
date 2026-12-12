@@ -194,10 +194,10 @@ class DatabaseStorage:
     and only the ``set_posture`` verb changes it.
 
     *trash_days* is the trash retention window in days (90 by default) seeded at first touch. *history_days* is the
-    trash history lifetime in days (365 by default, and never shorter than *trash_days*) seeded at first touch: every
+    trash history lifetime in days (365 by default, and never shorter than *trash_days*) seeded at first touch. Every
     committed delete, replacing move, restore, destroy, and retention expiry writes its caller once and one row per
     acted-on file into ``vfs_trash_history`` and its two child tables, removed in bounded slices after that lifetime.
-    An existing mount keeps its stored values across every process; a constructor passing a different value logs one
+    An existing mount keeps its stored values across every process. A constructor passing a different value logs one
     ``WARNING`` on the ``vfs.storage.backends.database.engine`` logger and obeys the stored period. Call
     :meth:`set_trash_days` or :meth:`set_history_days` to change the stored periods afterward.
 

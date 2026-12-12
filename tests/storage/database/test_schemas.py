@@ -293,7 +293,7 @@ def test_the_schema_named_is_the_argument_else_the_dialects_default() -> None:
 
 
 async def test_each_history_lookup_reads_its_index(tmp_path: pathlib.Path) -> None:
-    """Every decision-4 lookup and every remove_expired statement uses its index with zero table scans or temp sorts."""
+    """Every trash-history lookup and every remove_expired statement uses its index with no scans or temp sorts."""
     db_file = tmp_path / "trash_history_plans.db"
     storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{db_file}")
     assert (await storage.first_touch()).success is True
@@ -373,7 +373,7 @@ async def test_each_history_lookup_reads_its_index(tmp_path: pathlib.Path) -> No
 
     event.listen(storage._host.engine.sync_engine, "before_cursor_execute", spy)
     try:
-        # Run each decision-4 lookup so SQLAlchemy binds real ULIDKey bytes, then run two remove_expired slices
+        # Run each trash-history lookup so SQLAlchemy binds real ULIDKey bytes, then run two remove_expired slices
         # (len(peek) == 2 and len(peek) < 2) inside a rolled-back transaction so table stats hold.
         async with storage._host.session_factory() as session:
             for _label, stmt, _idx in lookups:
