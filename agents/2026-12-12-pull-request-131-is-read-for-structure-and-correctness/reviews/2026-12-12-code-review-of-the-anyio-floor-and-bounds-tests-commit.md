@@ -28,6 +28,8 @@ L1 (Tests, `test_review` low). `tests/storage/database/test_slices.py:205-208` r
 
 L2 (Contract, `decay`, added at the re-read on `e408d469`). The docstring of `test_a_present_empty_body_answers_what_its_engine_answers` (`tests/storage/database/test_slices.py:188`) ends in an unfinished sentence: "Postgres answers empty bytes, and that is." Fix text: "Postgres answers empty bytes, and that answer is written here."
 
+At the re-read on `597b69be` (`tests/test_suite_guards.py` only), no finding was ranked; the Tests ledger below says what was checked.
+
 ## Lenses
 
 ### Contract
@@ -57,6 +59,12 @@ Mutants run in a scratch copy of the tip (`review131/mut`), never in the checkou
 The cancel-scope pins go red on `anyio` 4.15.1 (EXECUTED). The new clock helper never reads the runner's clock and the fixture of `test_listing_bounds.py` pins `monotonic` to 0.0; no test asserts on elapsed time. `answers_cut_at_each_read` restores a still clock in `finally`, and `monkeypatch` undoes it at teardown.
 
 Clean: the three new MCP tests assert exact messages and kinds; the `Content-Length` test asserts 413 and two reads for both an unreadable number and non-ASCII bytes; the history tests pin order, messages and the continuation key. Gap: L1. Not reached: the mutant ledger replay (`context/standards/mutant-ledger.md`), for the box.
+
+Re-read on `597b69be`, "Read the guard tests' child runs by their outcome counts, not by one literal line". `git show 597b69be` touches only `tests/test_suite_guards.py`: four count assertions become `_outcomes(...) == {...}` and the helper `_outcomes` is added at `:428-436`. READ, the CI log of `test (3.14)` on `3cd7347d`: the three failures are the children's last lines "4 failed, 1 passed, 4 warnings, 1 error in 9.59s", "3 passed, 2 warnings, 1 error in 0.49s" and "1 failed, 2 warnings in 0.04s", each with the guard's own outcome present, so the message's cause holds. EXECUTED, `review131/p2_outcomes.py`: `_outcomes` reads those three lines as `{failed: 4, passed: 1, error: 1}`, `{passed: 3, error: 1}` and `{failed: 1}`, reads "2 errors" and a trailing "(0:01:05)" correctly, and raises `ValueError` on a last line that is not a quiet summary ("== 1 failed in 0.1s ==", "no tests ran", empty output), so a child that ends any other way turns the test red rather than passing it.
+
+Strength of each changed pin: exact equality of the counts is stricter than the old substrings, which also matched "14 failed, 1 passed, 1 error" or a line with an extra outcome kind; a hung test that did not fail alone, a read-then-write that did not error at teardown, or a gate left shut that adds an error each change the counts and go red. The text assertions beside them (the crash line, the teardown error's name and message, the dumped stacks) are unchanged. One check is dropped: the gate test no longer asserts that the word " error" appears nowhere in the child's output, only that no error is counted. EXECUTED in the scratch copy at `597b69be`: with `thread_gate`'s `gate.set()` removed from `tests/conftest.py`, the gate test did not finish within a 200-second deadline (the child waits on the shut gate until the 300-second `RUN_BACKSTOP_SECONDS`, whose `TimeoutExpired` fails the test, INFERRED from `_run_child` at `:423-425`); the copy was restored from a backup and compared identical, and no child process was left. No way was found for a shut gate to print " error" without a counted error, so the dropped check is noted and not ranked.
+
+EXECUTED at `597b69be`: the four changed guard tests pass on Python 3.13 (4 passed, 16 deselected); `ruff check`, `ruff format --check` and `ty check` on the file are zero. Not reached: Python 3.14 (CI's), the reads-then-writes and hang guards under a mutation of their own hooks (the counts and text assertions were read instead).
 
 ### Ownership
 
@@ -122,3 +130,5 @@ Does not land yet: M1, the trash head's two wall checks (`listings.py:530-532`, 
 2026-12-12, re-read on e408d469: Lands; M1 is closed by two tests that each mutant fails, L1 is pinned for Postgres pending CI's engine legs, and the Security and standards surface left open by the first box was read and adds only L2, a Low.
 
 2026-12-12, re-read on 3cd7347d: Lands; the commit changes only the docstring L2 named, to the fix text, and no finding stands.
+
+2026-12-12, re-read on 597b69be: Lands; the guard tests now pin exact outcome counts, which is stricter than the substrings they replace, and a child that ends any other way still turns them red, so no finding stands.
