@@ -1,6 +1,6 @@
 # Every call is a row, and a change to rights or to the trash keeps its caller's name: the work in nine parts
 
-A plan, written on 2026-12-12 against `dev` at `e1a5c77f`. It is not a spec, it is not reviewed, and nothing is built. It writes out spec 2 of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md), "Every call is a row", as nine parts. Part 1 is this page. Each of parts 2 to 9 is a spec in this folder, written to [the spec template](../templates/spec.md) in the order below, and each reads this page first. The work is converted from four earlier specs, which stay as sources: [the action log](../2026-12-05-every-verb-call-leaves-one-row-in-a-documented-table-kept-a-year/spec.md), [the rights history](../2026-12-05-a-rights-change-leaves-a-history-row-in-its-own-transaction/spec.md), [the trash history](../2026-12-05-a-delete-a-restore-and-a-destroy-leave-their-callers-name-in-the-mount/spec.md) and [how a principal id is printed](../2026-12-04-a-principal-id-is-printed-as-signed-control-characters-included/spec.md). All four were checked against a `dev` of 2026-12-05, and the tree has moved since; what moved is listed below.
+A plan, written on 2026-12-12 against `dev` at `e1a5c77f` and accepted the same day, with its four choices ruled on the side taken. It is not a spec, and nothing is built. It writes out spec 2 of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md), "Every call is a row", as nine parts. Part 1 is this page. Each of parts 2 to 9 is a spec in this folder, written to [the spec template](../templates/spec.md) in the order below, and each reads this page first. The work is converted from four earlier specs, which stay as sources: [the action log](../2026-12-05-every-verb-call-leaves-one-row-in-a-documented-table-kept-a-year/spec.md), [the rights history](../2026-12-05-a-rights-change-leaves-a-history-row-in-its-own-transaction/spec.md), [the trash history](../2026-12-05-a-delete-a-restore-and-a-destroy-leave-their-callers-name-in-the-mount/spec.md) and [how a principal id is printed](../2026-12-04-a-principal-id-is-printed-as-signed-control-characters-included/spec.md). All four were checked against a `dev` of 2026-12-05, and the tree has moved since; what moved is listed below.
 
 ## The outcome wanted
 
@@ -135,7 +135,7 @@ The multiplier that decides the design is per verb call. Nothing in parts 5 to 8
 
 ## Choices to confirm
 
-These are the plan's own. Each is taken on the side named.
+These are the plan's own. Each was ruled on 2026-12-12 on the side named.
 
 1. **New specs in this folder, or the four sources edited in place.** Taken: new specs here, each converted from its source and checked against `dev` today. A source is marked superseded at its top when the part that replaces it is fit to build. The other side keeps one document a behaviour, and leaves a 148 KB spec that was checked against a tree a week older to be corrected line by line.
 2. **Nine parts, or fewer.** Taken: nine, so that each spec is short enough to read in one sitting and each pull request does one thing. The other side joins parts 3 and 4, which share five columns and a landing would raise the mount's format once and not twice; before a release a format number costs nothing.
