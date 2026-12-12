@@ -15,13 +15,15 @@ import functools
 import inspect
 import json
 import logging
+import math
 import os
 import socket
 import weakref
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeVar
+from itertools import islice
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeVar, assert_never
 
 from vfs.authority import Authority, effective_caller, lawful_name, owner_key
 from vfs.call_ids import (
@@ -33,11 +35,18 @@ from vfs.call_ids import (
     ulid_at,
 )
 from vfs.deadline import Stopwatch
-from vfs.kernel_store.calls import SUBJECTS_FIELD, CallFlushSnapshot, calls_kind
-from vfs.ops import ALL_OPS, FRONT_METHODS, KEYED_OPS, READ_OPS, Op
+from vfs.kernel_store.behind import FLUSH_ROWS
+from vfs.kernel_store.calls import SUBJECTS_FIELD, CallFlushSnapshot, calls_kind, storable
+from vfs.models import EntryRow
+from vfs.ops import ALL_OPS, FRONT_METHODS, KEYED_OPS, LOGGED_TEXT, READ_OPS, Op
+from vfs.params import PARAMS, ParamKind
 from vfs.paths import resolve_path
+from vfs.permissions import PermissionMap
+from vfs.result_errors import ENGINE_ERROR_KEY, ErrorKind, ResultError, kind_family
 from vfs.results import Outcome, Rows, Run
+from vfs.storage.replace import EditOperation
 from vfs.storage.request_keys import request_key_violation
+from vfs.vid import is_vid
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -53,8 +62,20 @@ LOG_PATHS: Final = 16
 LOG_PATHS_CHARS: Final = 2_048
 """Maximum JSON character length retained in ``vfs_calls.paths``."""
 
+LOG_TEXT_CHARS: Final = 8_192
+"""Maximum character length retained in each text column of ``vfs_calls``."""
+
+_MIN_CUT_CHARS: Final = 64
+_MAX_INT_BITS: Final = 1_024
+_INT32_MIN: Final = -(2**31)
+_INT32_MAX: Final = 2**31 - 1
+_SHED_WAITING: Final = FLUSH_ROWS
 _MAX_ERROR_KIND_LENGTH: Final = 64
 _MAX_HOST_LENGTH: Final = 255
+_UNAVAILABLE_PREFIX: Final = f"{ErrorKind.unavailable.value}."
+_EDIT_MULTI_MATCH_MARKER: Final = "\n\nMatch at line "
+_EMPTY_NAMES: Final[frozenset[str]] = frozenset()
+_OMIT: Final = object()
 
 LossReason = Literal["bound", "never_lands", "refused", "close", "failed"]
 """Why a batch of call-log records was lost, as stored in ``vfs_call_losses.reason``."""
@@ -117,6 +138,20 @@ CALL_PATHS: Final[dict[str, PathShape]] = {
     "update_mount": PathShape(one="path"),
 }
 """Path parameter shapes for every logged method on the kernel."""
+
+_OP_PARAM_KINDS: Final[dict[Op, dict[str, ParamKind]]] = {
+    op: {spec.name: spec.kind for spec in specs} for op, specs in PARAMS.items()
+}
+_OP_PATH_COLS: Final[dict[Op, frozenset[str]]] = {
+    op: frozenset(name for name in (shape.one, shape.target, shape.batch) if name is not None)
+    for op, shape in OP_PATHS.items()
+}
+_NON_OP_OMIT: Final[dict[str, frozenset[str]]] = {
+    "cli": frozenset({"line", "cwd", "authority"}),
+    "add_mount": frozenset({"path", "authority"}),
+    "remove_mount": frozenset({"path", "authority"}),
+    "update_mount": frozenset({"path", "authority"}),
+}
 
 
 class _CallerFields(NamedTuple):
@@ -281,31 +316,406 @@ def _validated_client() -> str | None:
     return str.__str__(raw)
 
 
+class _CutState:
+    """Mutable per-pass flag recording whether any string or key was cut to fit."""
+
+    __slots__ = ("cut",)
+
+    def __init__(self) -> None:
+        self.cut = False
+
+
+class _OutcomeSummary(NamedTuple):
+    """Extracted outcome fields, single-entry version/vid, and first fatal error for one call."""
+
+    status: str
+    error_kind: str | None
+    exit_code: int | None
+    rows: int | None
+    rows_changed: int | None
+    version: int | None
+    vid: str | None
+    first_fatal: ResultError | None
+
+
+def _clip_text(raw: str) -> tuple[str, bool]:
+    """Cut *raw* to :data:`LOG_TEXT_CHARS`, make it storable, and return ``(text, was_clipped)``."""
+    plain = str.__str__(raw)
+    if len(plain) > LOG_TEXT_CHARS:
+        return (storable(plain[:LOG_TEXT_CHARS]), True)
+    return (storable(plain), False)
+
+
+def _cut_text(raw: str, limit: int, state: _CutState) -> object:
+    """Encode *raw* as storable text up to *limit* characters, marking *state* when cut."""
+    plain = str.__str__(raw)
+    if len(plain) <= limit:
+        return storable(plain)
+    state.cut = True
+    return {"cut": storable(plain[:limit]), "chars": len(plain)}
+
+
+def _type_tag(item: object, limit: int, state: _CutState) -> dict[str, object]:
+    """Encode an opaque or malformed value as its bounded type name."""
+    return {"type": _cut_text(type(item).__name__, limit, state)}
+
+
+def _size_only(item: object, limit: int, state: _CutState) -> dict[str, object]:
+    """Encode a body, binary value, or environment value strictly by its size."""
+    if isinstance(item, memoryview):
+        return {"bytes": item.nbytes}
+    if isinstance(item, (bytes, bytearray)):
+        return {"bytes": len(item)}
+    if isinstance(item, str):
+        return {"chars": len(item)}
+    return _type_tag(item, limit, state)
+
+
+def _cut_key(key: object, limit: int, state: _CutState) -> object:
+    """Encode a mapping key without leaking bytes or invoking untrusted ``__str__``."""
+    if isinstance(key, str):
+        return _cut_text(key, limit, state)
+    if isinstance(key, (bytes, bytearray, memoryview)):
+        return _size_only(key, limit, state)
+    return _type_tag(key, limit, state)
+
+
+def _encode_int(item: int) -> object:
+    """Unwrap an integer, bounding huge values so ``json.dumps`` never hits digit caps."""
+    value = int.__int__(item)
+    bits = value.bit_length()
+    if bits > _MAX_INT_BITS:
+        return {"type": "int", "bits": bits}
+    return value
+
+
+def _encode_permission_map(item: PermissionMap, limit: int, state: _CutState) -> dict[str, object]:
+    """Encode a :class:`~vfs.permissions.PermissionMap` bounded to :data:`LOG_PATHS` overrides."""
+    return {
+        "default": _cut_text(item.default, limit, state),
+        "overrides": {
+            "length": len(item.overrides),
+            "first": [
+                [_cut_text(prefix, limit, state), _cut_text(perm, limit, state)]
+                for prefix, perm in islice(item.overrides, LOG_PATHS)
+            ],
+        },
+    }
+
+
+def _take_collection(item: Collection[object]) -> Sequence[object]:
+    """Take at most :data:`LOG_PATHS` items from *item* without walking past 16 elements."""
+    if isinstance(item, (set, frozenset)) and len(item) <= LOG_PATHS:
+        taken = list(item)
+        if all(isinstance(el, str) for el in taken):
+            return sorted(str.__str__(el) for el in taken)
+        return taken
+    return list(islice(item, LOG_PATHS))
+
+
+def _encode_str_collection(item: object, limit: int, state: _CutState) -> dict[str, object]:
+    """Encode a sized collection of strings as its length and up to :data:`LOG_PATHS` elements."""
+    if isinstance(item, Collection) and not isinstance(item, (str, bytes, bytearray, memoryview, Mapping)):
+        taken = _take_collection(item)
+        return {
+            "length": len(item),
+            "first": [
+                _cut_text(el, limit, state) if isinstance(el, str) else _type_tag(el, limit, state) for el in taken
+            ],
+        }
+    return _type_tag(item, limit, state)
+
+
+def _encode_edit(item: object, limit: int, state: _CutState) -> dict[str, object]:
+    """Encode one :class:`~vfs.storage.replace.EditOperation` with ``old`` and ``new`` as sizes."""
+    if isinstance(item, EditOperation):
+        return {
+            "old": _size_only(item.old, limit, state),
+            "new": _size_only(item.new, limit, state),
+            "replace_all": bool(item.replace_all),
+        }
+    return _type_tag(item, limit, state)
+
+
+def _encode_tool_value(item: object, limit: int, state: _CutState, *, depth: int) -> object:
+    """Encode a tool's argument value as given, one collection level inside the top object."""
+    if item is None:
+        return None
+    if isinstance(item, bool):
+        return bool(item)
+    if isinstance(item, int):
+        return _encode_int(item)
+    if isinstance(item, float):
+        unwrapped = float.__float__(item)
+        return unwrapped if math.isfinite(unwrapped) else str(unwrapped)
+    if isinstance(item, str):
+        return _cut_text(item, limit, state)
+    if isinstance(item, (bytes, bytearray, memoryview)):
+        return _size_only(item, limit, state)
+    if isinstance(item, Mapping):
+        if depth >= 2:
+            return {"type": _cut_text(type(item).__name__, limit, state), "length": len(item)}
+        pairs = [
+            [_cut_key(k, limit, state), _encode_tool_value(v, limit, state, depth=depth + 1)]
+            for k, v in islice(item.items(), LOG_PATHS)
+        ]
+        return {"length": len(item), "first": pairs}
+    if isinstance(item, Collection):
+        if depth >= 2:
+            return {"type": _cut_text(type(item).__name__, limit, state), "length": len(item)}
+        taken = _take_collection(item)
+        return {"length": len(item), "first": [_encode_tool_value(v, limit, state, depth=depth + 1) for v in taken]}
+    return _type_tag(item, limit, state)
+
+
+def _encode_param(
+    op: Op,
+    name: str,
+    kind: ParamKind,
+    item: object,
+    path_cols: frozenset[str],
+    limit: int,
+    state: _CutState,
+) -> object:
+    """Encode one parameter of routed *op* by its :data:`~vfs.params.ParamKind`."""
+    match kind:
+        case "path":
+            if name in path_cols:
+                return _OMIT
+            return _cut_text(item, limit, state) if isinstance(item, str) else _type_tag(item, limit, state)
+        case "path_seq" | "entries" | "pairs" | "edges" | "authority" | "request_key":
+            return _OMIT
+        case "bool":
+            return bool(item) if isinstance(item, bool) else _type_tag(item, limit, state)
+        case "int":
+            return (
+                _encode_int(item)
+                if isinstance(item, int) and not isinstance(item, bool)
+                else _type_tag(item, limit, state)
+            )
+        case "vid" | "version_key":
+            return _cut_text(item, limit, state) if isinstance(item, str) else _type_tag(item, limit, state)
+        case "range":
+            if isinstance(item, (tuple, list)) and len(item) == 2:
+                start, length = item
+                if (
+                    isinstance(start, int)
+                    and not isinstance(start, bool)
+                    and isinstance(length, int)
+                    and not isinstance(length, bool)
+                ):
+                    return [_encode_int(start), _encode_int(length)]
+            return _type_tag(item, limit, state)
+        case "str":
+            if name in LOGGED_TEXT.get(op, _EMPTY_NAMES):
+                return _cut_text(item, limit, state) if isinstance(item, str) else _type_tag(item, limit, state)
+            return _size_only(item, limit, state)
+        case "bytes":
+            return _size_only(item, limit, state)
+        case "str_seq":
+            if name in path_cols:
+                return _OMIT
+            return _encode_str_collection(item, limit, state)
+        case "str_set":
+            return _encode_str_collection(item, limit, state)
+        case "vids":
+            if isinstance(item, Mapping):
+                pairs = [
+                    [
+                        _cut_key(k, limit, state),
+                        _cut_text(v, limit, state) if isinstance(v, str) else _type_tag(v, limit, state),
+                    ]
+                    for k, v in islice(item.items(), LOG_PATHS)
+                ]
+                return {"length": len(item), "first": pairs}
+            return _type_tag(item, limit, state)
+        case "str_map":
+            if isinstance(item, Mapping):
+                pairs = [
+                    [_cut_key(k, limit, state), _size_only(v, limit, state)] for k, v in islice(item.items(), LOG_PATHS)
+                ]
+                return {"length": len(item), "first": pairs}
+            return _type_tag(item, limit, state)
+        case "edits":
+            if isinstance(item, Collection) and not isinstance(item, (str, bytes, bytearray, memoryview, Mapping)):
+                return {"length": len(item), "first": [_encode_edit(e, limit, state) for e in islice(item, LOG_PATHS)]}
+            return _type_tag(item, limit, state)
+        case "dict":
+            return _encode_tool_value(item, limit, state, depth=0)
+        case _:
+            assert_never(kind)
+
+
+def _encode_non_op(name: str, item: object, limit: int, state: _CutState) -> object:
+    """Encode one non-column argument for ``cli`` or a mount-table mutation."""
+    if name == "stdin":
+        return _size_only(item, limit, state)
+    if name == "limits":
+        return _encode_tool_value(item, limit, state, depth=0)
+    if name == "storage":
+        return _cut_text(type(item).__name__, limit, state)
+    if name in ("parents", "no_overlay", "owned", "refresh_caps"):
+        return bool(item) if isinstance(item, bool) else _type_tag(item, limit, state)
+    if name == "posture":
+        return _cut_text(item, limit, state) if isinstance(item, str) else _type_tag(item, limit, state)
+    if name == "permissions":
+        if isinstance(item, str):
+            return _cut_text(item, limit, state)
+        if isinstance(item, PermissionMap):
+            return _encode_permission_map(item, limit, state)
+        return _type_tag(item, limit, state)
+    if name == "deny_ops":
+        return _encode_str_collection(item, limit, state)
+    return _OMIT
+
+
+def _dump_json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _encode_arguments(
+    verb: str,
+    arguments: Mapping[str, object],
+    defaults: Mapping[str, object],
+) -> tuple[str | None, bool]:
+    """Encode non-default arguments of *verb* as bounded compact JSON and return ``(json_or_none, clipped)``."""
+    op_kinds = _OP_PARAM_KINDS.get(verb)
+    non_op_omit = _NON_OP_OMIT.get(verb)
+    if op_kinds is None and non_op_omit is None:
+        return (None, False)
+
+    selected: list[tuple[str, object]] = []
+    for name, item in arguments.items():
+        if name == "self" or item is None:
+            continue
+        if name in defaults:
+            default = defaults[name]
+            if type(item) is type(default) and item == default:
+                continue
+        if op_kinds is not None:
+            if name not in op_kinds:
+                continue
+        elif non_op_omit is not None and name in non_op_omit:
+            continue
+        selected.append((name, item))
+
+    if not selected:
+        return (None, False)
+
+    path_cols = _OP_PATH_COLS.get(verb, _EMPTY_NAMES)
+    limit = LOG_TEXT_CHARS
+    while True:
+        state = _CutState()
+        out: dict[str, object] = {}
+        for name, item in selected:
+            if op_kinds is not None:
+                encoded = _encode_param(
+                    verb,  # ty: ignore[invalid-argument-type]
+                    name,
+                    op_kinds[name],
+                    item,
+                    path_cols,
+                    limit,
+                    state,
+                )
+            else:
+                encoded = _encode_non_op(name, item, limit, state)
+            if encoded is not _OMIT:
+                out[name] = encoded
+        if not out:
+            return (None, False)
+        made = _dump_json(out)
+        if len(made) <= LOG_TEXT_CHARS or limit <= _MIN_CUT_CHARS:
+            break
+        limit //= 2
+
+    omitted: set[str] = set()
+    while len(made) > LOG_TEXT_CHARS:
+        remaining = [k for k in out if k not in omitted]
+        if not remaining:
+            return (None, True)
+        longest_key = remaining[0]
+        longest_len = len(_dump_json(out[longest_key]))
+        for key in remaining[1:]:
+            key_len = len(_dump_json(out[key]))
+            if key_len > longest_len:
+                longest_key = key
+                longest_len = key_len
+        out[longest_key] = {"omitted_chars": longest_len}
+        omitted.add(longest_key)
+        state.cut = True
+        made = _dump_json(out)
+
+    return (made, state.cut)
+
+
+def _extract_error_message(
+    verb: str,
+    outcome_kind: Literal["returned", "raised", "cancelled"],
+    answer: object,
+    first_fatal: ResultError | None,
+) -> tuple[str | None, bool]:
+    """Return ``(error_message, clipped)`` keeping only core non-engine messages and raised class names."""
+    if outcome_kind == "raised" and isinstance(answer, BaseException):
+        return _clip_text(type(answer).__name__)
+    if outcome_kind != "returned" or first_fatal is None:
+        return (None, False)
+    family = kind_family(str.__str__(first_fatal.kind))
+    if family is None:
+        return (None, False)
+    if (
+        family in (ErrorKind.internal, ErrorKind.unsupported)
+        or family is ErrorKind.unavailable
+        or family.value.startswith(_UNAVAILABLE_PREFIX)
+    ):
+        return (None, False)
+    if isinstance(first_fatal.data, Mapping) and ENGINE_ERROR_KEY in first_fatal.data:
+        return (None, False)
+    raw_msg = str.__str__(first_fatal.message)
+    if verb == "edit" and family is ErrorKind.invalid and _EDIT_MULTI_MATCH_MARKER in raw_msg:
+        raw_msg = raw_msg.partition(_EDIT_MULTI_MATCH_MARKER)[0]
+    return _clip_text(raw_msg)
+
+
 def _outcome_fields(
     verb: str,
     outcome_kind: Literal["returned", "raised", "cancelled"],
     answer: object,
-) -> tuple[str, str | None, int | None, int | None, int | None]:
-    """Return ``(status, error_kind, exit_code, rows, rows_changed)`` for one finished call."""
+) -> _OutcomeSummary:
+    """Return the extracted outcome summary for one finished call."""
     if outcome_kind != "returned":
-        return (outcome_kind, None, None, None, None)
+        return _OutcomeSummary(outcome_kind, None, None, None, None, None, None, None)
     if not isinstance(answer, Outcome):
-        return ("ok", None, None, None, None)
+        return _OutcomeSummary("ok", None, None, None, None, None, None, None)
     status = "ok" if answer.success else "error"
     first_fatal = next((err for err in answer.errors if err.is_fatal), None)
-    error_kind = None if first_fatal is None else str.__str__(first_fatal.kind)[:_MAX_ERROR_KIND_LENGTH]
+    error_kind = None if first_fatal is None else storable(str.__str__(first_fatal.kind)[:_MAX_ERROR_KIND_LENGTH])
     exit_code = answer.exit_code if isinstance(answer, Run) else None
+    rows_count: int | None = None
+    rows_changed: int | None = None
+    version: int | None = None
+    vid: str | None = None
     if isinstance(answer, Rows):
-        rows_count: int | None = len(answer)
-        rows_changed: int | None = (
-            None
-            if verb in READ_OPS
-            else sum(1 for row in answer.rows if getattr(row, "status", None) in _CHANGED_STATUSES)
-        )
-    else:
-        rows_count = None
-        rows_changed = None
-    return (status, error_kind, exit_code, rows_count, rows_changed)
+        rows_count = len(answer)
+        if verb not in READ_OPS:
+            changed = 0
+            only_changed: object = None
+            for row in answer.rows:
+                if getattr(row, "status", None) in _CHANGED_STATUSES:
+                    changed += 1
+                    if changed == 1:
+                        only_changed = row
+            rows_changed = changed
+            if changed == 1 and isinstance(only_changed, EntryRow):
+                raw_ver = only_changed.version
+                if isinstance(raw_ver, int) and not isinstance(raw_ver, bool):
+                    unwrapped_ver = int.__int__(raw_ver)
+                    if _INT32_MIN <= unwrapped_ver <= _INT32_MAX:
+                        version = unwrapped_ver
+                raw_vid = only_changed.vid
+                if raw_vid is not None and is_vid(raw_vid):
+                    vid = str.__str__(raw_vid)
+    return _OutcomeSummary(status, error_kind, exit_code, rows_count, rows_changed, version, vid, first_fatal)
 
 
 # ---------------------------------------------------------------------------
@@ -625,8 +1035,9 @@ _LIVE_LOGS: Final[weakref.WeakSet[CallLog]] = weakref.WeakSet()
 class CallLog:
     """Per-kernel call-log coordinator registering the calls behind kind and tracking loss accounting."""
 
-    def __init__(self, store: KernelStore) -> None:
+    def __init__(self, store: KernelStore, *, log_text: bool = True) -> None:
         self._store = store
+        self._log_text = log_text
         self._warned_failure = False
         self._account = CallAccount(safe_now=self._safe_now)
         self._kind = calls_kind(self._account)
@@ -697,6 +1108,7 @@ class CallLog:
         watch: Stopwatch,
         verb: str,
         arguments: Mapping[str, object],
+        defaults: Mapping[str, object],
         default_authority: Authority | None,
         outcome_kind: Literal["returned", "raised", "cancelled"],
         answer: object,
@@ -710,21 +1122,60 @@ class CallLog:
                 default_authority,
             )
             who = _caller_fields(caller)
-            status, error_kind, exit_code, rows_count, rows_changed = _outcome_fields(verb, outcome_kind, answer)
+            outcome = _outcome_fields(verb, outcome_kind, answer)
             mounts_count = len(call.mounts)
             mount_path = next(iter(call.mounts)) if mounts_count == 1 else None
             path_val, target_val, path_count, paths_json = _summarize_paths(verb, arguments)
+
+            stdout_chars: int | None = None
+            stderr_chars: int | None = None
+            raw_stdout: str | None = None
+            raw_stderr: str | None = None
+            if outcome_kind == "returned" and isinstance(answer, Run):
+                raw_stdout = str.__str__(answer.stdout)
+                raw_stderr = str.__str__(answer.stderr)
+                stdout_chars = len(raw_stdout)
+                stderr_chars = len(raw_stderr)
+
+            arguments_json: str | None = None
+            line_text: str | None = None
+            stdout_text: str | None = None
+            stderr_text: str | None = None
+            error_msg: str | None = None
+            clipped = False
+
+            if not self._log_text:
+                clipped = False
+            elif self._account.waiting_count >= _SHED_WAITING:
+                clipped = True
+            else:
+                arguments_json, args_clipped = _encode_arguments(verb, arguments, defaults)
+                clipped = args_clipped
+                if verb == "cli":
+                    raw_line = arguments.get("line")
+                    if isinstance(raw_line, str):
+                        line_text, line_clipped = _clip_text(raw_line)
+                        clipped = clipped or line_clipped
+                if raw_stdout is not None:
+                    stdout_text, out_clipped = _clip_text(raw_stdout)
+                    clipped = clipped or out_clipped
+                if raw_stderr is not None:
+                    stderr_text, err_clipped = _clip_text(raw_stderr)
+                    clipped = clipped or err_clipped
+                error_msg, msg_clipped = _extract_error_message(verb, outcome_kind, answer, outcome.first_fatal)
+                clipped = clipped or msg_clipped
+
             record: dict[str, object] = {
                 "call_id": call.call_id,
                 "parent_call_id": call.parent_call_id,
                 "started_at": started_at,
                 "elapsed_ns": elapsed_ns,
                 "verb": verb,
-                "status": status,
-                "error_kind": error_kind,
-                "exit_code": exit_code,
-                "rows": rows_count,
-                "rows_changed": rows_changed,
+                "status": outcome.status,
+                "error_kind": outcome.error_kind,
+                "exit_code": outcome.exit_code,
+                "rows": outcome.rows,
+                "rows_changed": outcome.rows_changed,
                 "actor": who.actor,
                 "actor_kind": who.actor_kind,
                 "provenance": who.provenance,
@@ -741,16 +1192,16 @@ class CallLog:
                 "job_id": call.job_id,
                 "request_key": call.request_key,
                 "client": call.client,
-                "arguments": None,
-                "line": None,
-                "stdout": None,
-                "stderr": None,
-                "error_message": None,
-                "stdout_chars": None,
-                "stderr_chars": None,
-                "clipped": False,
-                "version": None,
-                "vid": None,
+                "arguments": arguments_json,
+                "line": line_text,
+                "stdout": stdout_text,
+                "stderr": stderr_text,
+                "error_message": error_msg,
+                "stdout_chars": stdout_chars,
+                "stderr_chars": stderr_chars,
+                "clipped": clipped,
+                "version": outcome.version,
+                "vid": outcome.vid,
                 SUBJECTS_FIELD: who.subjects,
             }
             self._account.put_record(call.call_id, started_at)
@@ -779,6 +1230,11 @@ if hasattr(os, "register_at_fork"):
 def _wrap_method(name: str, method: Callable[..., Any]) -> Callable[..., Any]:
     """Wrap one kernel coroutine in call-id scoping and behind logging."""
     signature = inspect.signature(method)
+    defaults: dict[str, object] = {
+        param_name: param.default
+        for param_name, param in signature.parameters.items()
+        if param.default is not inspect.Parameter.empty
+    }
     shape = CALL_PATHS[name]
 
     @functools.wraps(method)
@@ -822,8 +1278,9 @@ def _wrap_method(name: str, method: Callable[..., Any]) -> Callable[..., Any]:
         except asyncio.CancelledError:
             outcome_kind = "cancelled"
             raise
-        except BaseException:
+        except BaseException as exc:
             outcome_kind = "raised"
+            answer = exc
             raise
         finally:
             call_log.finish(
@@ -832,6 +1289,7 @@ def _wrap_method(name: str, method: Callable[..., Any]) -> Callable[..., Any]:
                 watch=watch,
                 verb=name,
                 arguments=arguments,
+                defaults=defaults,
                 default_authority=self._default_authority,
                 outcome_kind=outcome_kind,
                 answer=answer,

@@ -1,6 +1,8 @@
 # Call Log
 
-The call log records every call made through an open kernel — every routed verb, every `cli` shell line, and every mount-table change (`add_mount`, `remove_mount`, `update_mount`). Each call leaves one row in `vfs_calls` and one row per authority subject in `vfs_call_subjects`, kept in the kernel store at the root storage's database. Beside them, `vfs_call_writers` records each writer's completeness watermark and lifecycle, and `vfs_call_losses` records every episode of dropped rows. Keep one file system instance for a process rather than building a new file system per request, so the process writes one writer row for its life instead of one per request. Rows are written behind the call after it returns so no call waits on its log row; meanwhile, every version row (`vfs_versions`), trash change (`vfs_trash_history`), and rights change (`vfs_rights_history`) on a mount stamps the same `call_id` inside the change's own transaction so that link commits atomically even if a call-log row is lost.
+The call log keeps what callers typed: a shell line's text, a pattern, a query, and a tool's arguments; any secret typed there is stored. It also keeps the first 8,192 characters a shell line or a program printed, a file's text included; that copy outlives a `destroy` of the file and is read by whoever may read the table. A body passed to a write or an edit is never stored; the row gives its size and names the version instead. An environment's values are never stored. Pass `log_text=False` to store none of the text while keeping counts, lengths, and version links.
+
+Every call made through an open kernel — every routed verb, every `cli` shell line, and every mount-table change (`add_mount`, `remove_mount`, `update_mount`) — leaves one row in `vfs_calls` and one row per authority subject in `vfs_call_subjects`, kept in the kernel store at the root storage's database. Beside them, `vfs_call_writers` records each writer's completeness watermark and lifecycle, and `vfs_call_losses` records every episode of dropped rows. Keep one file system instance for a process rather than building a new file system per request, so the process writes one writer row for its life instead of one per request. Rows are written behind the call after it returns so no call waits on its log row; meanwhile, every version row (`vfs_versions`), trash change (`vfs_trash_history`), and rights change (`vfs_rights_history`) on a mount stamps the same `call_id` inside the change's own transaction so that link commits atomically even if a call-log row is lost.
 
 Anyone who may read the root's database may read the call log. On Postgres, a role needs `SELECT` on `vfs_calls`, `vfs_call_subjects`, `vfs_call_writers`, and `vfs_call_losses` in the root's schema. On SQLite, anyone who can open the root's database file can read all four tables. A reader sees every verb called, who called it and on whose behalf, which paths and mounts it touched, how long it took, whether it succeeded, failed, raised, or was cancelled, and whether the record for any time window is complete, has known losses, or has an unclosed writer gap.
 
@@ -38,16 +40,16 @@ One row for each call to a routed verb, `cli`, or a mount-table mutation on an o
 | `job_id` | text | yes | Job id when a job made the call; null until jobs are built. |
 | `request_key` | text | yes | Valid caller `request_key` on keyed verbs; null when absent, unkeyed, or invalid. |
 | `client` | text | yes | Unverified `name/version` (or `name`) self-reported by an MCP client when lawful; null otherwise. |
-| `arguments` | text | yes | Reserved for bounded argument text; null until logged text is enabled. |
-| `line` | text | yes | Reserved for bounded `cli` command text; null until logged text is enabled. |
-| `stdout` | text | yes | Reserved for bounded `Run.stdout` text; null until logged text is enabled. |
-| `stderr` | text | yes | Reserved for bounded `Run.stderr` text; null until logged text is enabled. |
-| `error_message` | text | yes | Reserved for bounded error text; null until logged text is enabled. |
-| `stdout_chars` | integer | yes | Reserved for original `stdout` character length; null until logged text is enabled. |
-| `stderr_chars` | integer | yes | Reserved for original `stderr` character length; null until logged text is enabled. |
-| `clipped` | boolean | no | Whether any text column was clipped; `false` until logged text is enabled. |
-| `version` | integer | yes | Reserved for the new entry version of a single-file change; null until populated. |
-| `vid` | text | yes | Reserved for the new version identifier of a single-file change; null until populated. |
+| `arguments` | text | yes | Compact JSON object (at most 8,192 characters) of non-default call arguments, with bodies and environment values as sizes; null when none, shed, or `log_text=False`. |
+| `line` | text | yes | Shell line text handed to `cli`, cut at 8,192 characters; null for other calls, when shed, or when `log_text=False`. |
+| `stdout` | text | yes | First 8,192 characters printed to standard output by `cli` or `exec`; null for other calls, when shed, or when `log_text=False`. |
+| `stderr` | text | yes | First 8,192 characters printed to standard error by `cli` or `exec`; null for other calls, when shed, or when `log_text=False`. |
+| `error_message` | text | yes | First fatal core-vocabulary error message (excluding internal, unsupported, unavailable, engine, and edit-body context) or raised exception class name, cut at 8,192 characters; null otherwise, when shed, or when `log_text=False`. |
+| `stdout_chars` | integer | yes | Unclipped character length of standard output for a `cli` or `exec` run; null otherwise. |
+| `stderr_chars` | integer | yes | Unclipped character length of standard error for a `cli` or `exec` run; null otherwise. |
+| `clipped` | boolean | no | Whether any text column was cut, omitted to fit 8,192 characters, or shed under backpressure; `false` when `log_text=False`. |
+| `version` | integer | yes | New entry version number when the call changed exactly one entry; null otherwise. |
+| `vid` | text | yes | New 20-character version identifier when the call changed exactly one entry; null otherwise. |
 
 ## `vfs_call_subjects`
 
@@ -215,7 +217,7 @@ UPDATE vfs_call_writers
 
 ## What the record does not say
 
-Call-log rows are written behind through a bounded buffer so a call never blocks on its own audit row. A process crash, a full behind buffer, a permanent flush error, or a close timeout can drop buffered rows from `vfs_calls` and `vfs_call_subjects`. By contrast, `call_id` on `vfs_versions`, `vfs_trash_history`, and `vfs_rights_history` commits in the change's own transaction and survives even when the call's row in `vfs_calls` was dropped.
+Call-log rows are written behind through a bounded buffer so a call never blocks on its own audit row. A process crash, a full behind buffer, a permanent flush error, or a close timeout can drop buffered rows from `vfs_calls` and `vfs_call_subjects`. While 1,024 or more records wait to flush (including any flush in flight), newly recorded rows shed `arguments`, `line`, `stdout`, `stderr`, and `error_message` with `clipped` set to true while keeping counts, lengths, and version links. By contrast, `call_id` on `vfs_versions`, `vfs_trash_history`, and `vfs_rights_history` commits in the change's own transaction and survives even when the call's row in `vfs_calls` was dropped.
 
 Two cases read as complete in the completeness query even though calls were lost:
 

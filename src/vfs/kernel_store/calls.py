@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import re
 from typing import TYPE_CHECKING, Final, NamedTuple, Protocol, cast
 
 from vfs.kernel_store.behind import BehindAccount, BehindKind
@@ -14,6 +15,14 @@ if TYPE_CHECKING:
 
 SUBJECTS_FIELD: Final = "subjects"
 """Buffered record key carrying subject principal names alongside the call row columns."""
+
+_UNSTORABLE: Final = re.compile("[\x00\ud800-\udfff]")
+
+
+def storable(text: str) -> str:
+    """Replace each NUL character and unpaired UTF-16 surrogate in *text* with U+FFFD."""
+    return _UNSTORABLE.sub("\ufffd", str.__str__(text))
+
 
 _WRITER_UPDATE_COLUMNS: Final = (
     "written_at",

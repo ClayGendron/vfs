@@ -311,14 +311,24 @@ async def test_a_read_is_a_row_and_a_refused_call_is_a_row(tmp_path: Path, monke
     ]
     assert all(r["elapsed_ns"] == 2_500_000 for r in tail)
     assert all(r["clipped"] is False for r in tail)
+    assert [r["arguments"] for r in tail] == [
+        None,
+        '{"limit":1}',
+        None,
+        None,
+        '{"content":{"chars":4}}',
+    ]
+    assert tail[0]["error_message"] is None
+    assert tail[1]["error_message"] is None
+    assert isinstance(tail[2]["error_message"], str) and tail[2]["error_message"].startswith("Invalid")
+    assert isinstance(tail[3]["error_message"], str) and tail[3]["error_message"].startswith("Invalid")
+    assert tail[4]["error_message"] == "Permission denied"
     for col in (
         "turn_id",
         "job_id",
-        "arguments",
         "line",
         "stdout",
         "stderr",
-        "error_message",
         "stdout_chars",
         "stderr_chars",
         "version",

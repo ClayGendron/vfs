@@ -130,6 +130,7 @@ class VirtualFileSystem(Kernel):
         default_authority: Authority | None = None,
         policies: Iterable[Policy] = (),
         shell_budgets: Mapping[str, int] | None = None,
+        log_text: bool = True,
     ) -> None:
         # Construction binds nothing to a loop, so it runs here and a refused
         # argument raises the router's own error with no thread left behind.
@@ -147,6 +148,7 @@ class VirtualFileSystem(Kernel):
             default_authority=default_authority,
             policies=policies,
             shell_budgets=shell_budgets,
+            log_text=log_text,
         )
         self._attach(router)
 

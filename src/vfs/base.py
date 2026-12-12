@@ -308,7 +308,8 @@ class AsyncVirtualFileSystem(Kernel):
     on ``vfs.authority``. ``policies`` are the ordered host policies (each marked with :func:`~vfs.policy`) asked
     before each matching verb runs. ``shell_budgets`` sets by name, above or below its default, each budget of every
     line ``cli`` runs here, and ``lines``, how many run at once (``vfs.shell.host.HOST_BUDGETS``); a ``cli`` call may
-    only lower a budget.
+    only lower a budget. ``log_text`` keeps bounded arguments, shell lines, stream outputs, and error messages in the
+    call log when true, and leaves all five text columns null when false.
 
     A ``storage`` that cannot be read or is a kernel, or a reranker with no ``rerank`` method, raises ``TypeError``. A
     ``deny_ops`` that masks a read operation, or a ``shell_budgets`` that names no budget or no count, raises
@@ -363,7 +364,11 @@ class AsyncVirtualFileSystem(Kernel):
         default_authority: Authority | None = None,
         policies: Iterable[Policy] = (),
         shell_budgets: Mapping[str, int] | None = None,
+        log_text: bool = True,
     ) -> None:
+        if not isinstance(log_text, bool):
+            msg = f"log_text must be a bool, got {type(log_text).__name__}"
+            raise TypeError(msg)
         self._lines = router_lines(shell_budgets)
         if storage is None:
             storage = InMemoryStorage()
@@ -398,7 +403,7 @@ class AsyncVirtualFileSystem(Kernel):
         self._rebuild_sorted_mounts()
         # The kernel's own records, in the place the root storage names; built with no I/O.
         self._kernel_store = store_for_root(storage, mounted=lambda: [mount.storage for mount in self._mounts.values()])
-        self._call_log = CallLog(self._kernel_store)
+        self._call_log = CallLog(self._kernel_store, log_text=log_text)
         self._class_name = self.__class__.__name__
         warn_if_system_default(default_authority)
 
@@ -1658,6 +1663,8 @@ class AsyncVirtualFileSystem(Kernel):
         Every committed destroy and every expired-root retention slice records its caller and destroyed roots in the
         mount's trash history, kept for the mount's ``history_days`` (365 by default, and never shorter than
         ``trash_days``). The retention pass removes older trash-history rows in bounded slices as its final phase.
+        Text printed by a shell line or program and kept in ``vfs_calls`` (up to 8,192 characters per stream) is
+        not removed when the file is destroyed; pass ``log_text=False`` to keep no printed text.
         """
         call: dict[str, object] = {"path": path, "authority": authority}
         if (wrong := self._gate_params("destroy", **call)) is not None:

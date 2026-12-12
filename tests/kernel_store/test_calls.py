@@ -21,6 +21,7 @@ from vfs import AsyncVirtualFileSystem, PostgresStorage, RecordPlace, SQLiteStor
 from vfs.authority import Authority, Principal, owner_key
 from vfs.call_ids import ulid_at
 from vfs.kernel_store import CALLS, KernelStore, KernelStoreUnavailable
+from vfs.kernel_store import calls as calls_mod
 from vfs.kernel_store.calls import SUBJECTS_FIELD, write_calls
 from vfs.models.kernel_rows import KERNEL_FORMAT_VERSION, build_kernel_tables
 from vfs.models.rows import ULIDKey
@@ -455,3 +456,21 @@ async def test_the_call_log_reference_queries_run(place: RecordPlace) -> None:
         assert await run_update(fences["Ending a writer known to be gone"]) == 1
     finally:
         await fs.close()
+
+
+def test_storable_replaces_nul_and_lone_surrogates() -> None:
+    """storable replaces every NUL and lone surrogate 1-for-1 with U+FFFD while keeping valid Unicode."""
+
+    class _HostileStr(str):
+        __slots__ = ()
+
+        def __str__(self) -> str:
+            raise AssertionError("custom __str__ must not be called")
+
+    raw = "a\x00b\ud800c\udfffd\U0001f600e"
+    cleaned = calls_mod.storable(_HostileStr(raw))
+    assert type(cleaned) is str
+    assert cleaned == "a\ufffdb\ufffdc\ufffdd\U0001f600e"
+    assert len(cleaned) == len(raw)
+    assert cleaned.encode("utf-8")
+    assert calls_mod.storable("plain ascii") == "plain ascii"
