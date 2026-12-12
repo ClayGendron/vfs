@@ -166,7 +166,7 @@ Reason: the row names the authority the storage acted as, as every record of the
 
 Decided 2026-12-12: the trash history is kept for the call log's lifetime, not for the life of the mount. After it, nothing in the mount says a destroyed file existed.
 
-- **The lifetime is a value of the mount, `history_days`, 365 by default.** `DatabaseStorage(history_days=365)` seeds it at first touch into `vfs_meta.history_days`, and `set_history_days(days)` changes it, as `trash_days` is seeded and changed (`backend.py:234`, `:1463-1487`; `rows.py:691-693`). Reason: a rebuild runs the retention pass on a storage with no file system in reach, so the value must be the mount's. Its default is the call log's default. Whether a file system given `log_lifetime` also sets it on its mounts is part 8's.
+- **The lifetime is a value of the mount, `history_days`, 365 by default.** `DatabaseStorage(history_days=365)` seeds it at first touch into `vfs_meta.history_days`, and `set_history_days(days)` changes it, as `trash_days` is seeded and changed (`backend.py:234`, `:1463-1487`; `rows.py:691-693`). Reason: a rebuild runs the retention pass on a storage with no file system in reach, so the value must be the mount's. Its default is the call log's default. A file system given `log_lifetime` does not set it on its mounts: ruled on 2026-12-12, part 8's decision 9.
 - **A row is never removed before the trash window ends.** The cutoff is the later of `history_days` and `trash_days` before now. Reason: a file still in the trash keeps the row of its delete.
 - **The pass gains a fifth phase, `history`, after the four it has.** It runs last, so a root destroyed in this pass has its `expire` row written before any old row is removed.
 - **A history slice removes at most 5,000 file rows, oldest first, in a commit of its own.** It reads the 5,000th file row older than the cutoff, in key order. It deletes the file rows up to and including that one, then the subject rows and the change rows whose `change_id` is below it. When fewer than 5,000 are left it deletes every row below the cutoff and the phase ends. Each statement carries at most three binds.
@@ -257,7 +257,7 @@ In: the source files of decision 14, the tests above, and a section of the refer
 Out:
 
 - **`call_id`.** Part 5.
-- **Whether a file system's `log_lifetime` sets a mount's `history_days`.** Part 8.
+- **Whether a file system's `log_lifetime` sets a mount's `history_days`.** Part 8 holds the ruling: it does not.
 - **A verb or a listing that reads the history.** No spec; it is additive later.
 - **An authority that names the caller of an unmount.** No spec.
 

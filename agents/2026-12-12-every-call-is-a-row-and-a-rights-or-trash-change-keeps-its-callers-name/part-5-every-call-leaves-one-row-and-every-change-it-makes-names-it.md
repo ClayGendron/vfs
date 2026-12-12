@@ -241,7 +241,7 @@ Measured at 1,000,000 standing calls: a flush of 1,024 calls with their subjects
 | Index | On | Serves |
 |---|---|---|
 | the key of `vfs_calls` | `call_id` | The resend, and a lookup by id. |
-| `ix_vfs_calls_started_at` | `started_at` | Part 8's removal, and every query that names a time. |
+| `ix_vfs_calls_started_at` | `started_at` | Every query that names a time. Part 8's removal goes by the key. |
 | `ix_vfs_calls_actor` | `actor`, `started_at` | Every call one actor made, newest first or in a window. |
 | the key of `vfs_call_subjects` | `call_id`, `principal_id` | The resend, and the subjects of one call. |
 | `ix_vfs_call_subjects_principal` | `principal_id`, `started_at` | Every call made for one principal. |
@@ -254,9 +254,11 @@ No index is made on `parent_call_id`, `session_id`, `job_id` or `request_key`. T
 
 The wrapper builds the row after the verb has answered, raised or been cancelled, and returns the answer or re-raises exactly as it found it. A failure while building or putting the row is logged once at `WARNING` and the row is dropped. Until part 6 lands, a dropped row is counted in `KernelStore.dropped` (`store.py:209-211`) and in the process's log, as the plan says.
 
-### 16. Where there is no durable kernel store, there is no log
+### 16. The log is kept where the kernel store keeps its records
 
-A file system whose kernel store is not durable keeps no log, and the wrapper does nothing but pass the call on. Part 8 decides what such a place says, and adds `log=False` and the removal of old rows. Until part 8 lands, the log is on wherever the store is durable and nothing removes a row.
+Changed on 2026-12-12 by a ruling that [part 8](part-8-a-calls-row-is-kept-a-year-and-removed-by-destroy-and-a-host-may-keep-no-log.md) holds (its decision 3). The first form kept no log where the kernel store is not durable, and had the wrapper do nothing there.
+
+The log's tables are the kernel store's, and they are made and written wherever the store is, in memory too. The wrapper gives every call an id and makes it the current call, whether or not a row is written (part 8, decision 2). Part 8 adds `log=False` and the removal of old rows. Until part 8 lands, the log is on everywhere and nothing removes a row.
 
 ### 17. Where the code lives
 
@@ -349,7 +351,7 @@ Not in scope:
 
 - **Counting lost rows.** Part 6.
 - **The text columns, and `version` and `vid`.** Part 7.
-- **`log=False`, `log_lifetime`, the removal of old rows, and a place that is not durable.** Part 8.
+- **`log=False`, `log_lifetime` and the removal of old rows.** Part 8.
 - **Filling `job_id` and `turn_id`.** The specs that build the job and the turn.
 - **A method that reads the log.** The tables are read with plain SQL (the action log's decision 20, ruled).
 
