@@ -1,0 +1,7 @@
+{"engine": "postgres", "label": "warm", "adapter": 1, "selected": 0, "phase_seconds": {}, "seconds": 0.00114, "rss_kib": 128136, "warnings": []}
+{"engine": "postgres", "label": "control", "trial": 1, "adapter": 1, "selected": 0, "phase_seconds": {}, "seconds": 0.00033, "rss_kib": 128136, "warnings": []}
+{"engine": "postgres", "label": "seek", "trial": 1, "adapter": 1, "selected": 1, "heap": 1, "visits": 1, "idx_sample": 1, "phase_seconds": {}, "seconds": 0.00073, "rss_kib": 128136, "warnings": []}
+{"engine": "postgres", "label": "filter", "trial": 1, "adapter": 1, "selected": 333, "heap": 1000, "visits": 1000, "seq_sample": 1000, "phase_seconds": {}, "seconds": 0.00109, "rss_kib": 128264, "warnings": []}
+{"engine": "postgres", "label": "control", "trial": 2, "adapter": 1, "selected": 0, "phase_seconds": {}, "seconds": 0.00029, "rss_kib": 128264, "warnings": []}
+{"engine": "postgres", "label": "seek", "trial": 2, "adapter": 1, "selected": 1, "heap": 1, "visits": 1, "idx_sample": 1, "phase_seconds": {}, "seconds": 0.00036, "rss_kib": 128264, "warnings": []}
+{"engine": "postgres", "label": "filter", "trial": 2, "adapter": 1, "selected": 333, "heap": 1000, "visits": 1000, "seq_sample": 1000, "phase_seconds": {}, "seconds": 0.00049, "rss_kib": 128264, "warnings": []}

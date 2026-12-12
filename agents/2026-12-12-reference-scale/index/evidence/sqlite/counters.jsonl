@@ -1,0 +1,7 @@
+{"engine": "sqlite", "label": "warm", "adapter": 2, "selected": 0, "visits": 2, "profile_events": 11, "phase_seconds": {}, "seconds": 0.01101, "rss_kib": 131920, "warnings": []}
+{"engine": "sqlite", "label": "control", "trial": 1, "adapter": 2, "selected": 0, "visits": 1, "profile_events": 4, "phase_seconds": {}, "seconds": 0.00079, "rss_kib": 131920, "warnings": []}
+{"engine": "sqlite", "label": "seek", "trial": 1, "adapter": 2, "selected": 1, "visits": 2, "profile_events": 4, "phase_seconds": {}, "seconds": 0.00098, "rss_kib": 131920, "warnings": []}
+{"engine": "sqlite", "label": "filter", "trial": 1, "adapter": 2, "selected": 333, "visits": 1001, "profile_events": 4, "phase_seconds": {}, "seconds": 0.00084, "rss_kib": 131920, "warnings": []}
+{"engine": "sqlite", "label": "control", "trial": 2, "adapter": 2, "selected": 0, "visits": 1, "profile_events": 4, "phase_seconds": {}, "seconds": 0.00055, "rss_kib": 131920, "warnings": []}
+{"engine": "sqlite", "label": "seek", "trial": 2, "adapter": 2, "selected": 1, "visits": 2, "profile_events": 4, "phase_seconds": {}, "seconds": 0.00047, "rss_kib": 131920, "warnings": []}
+{"engine": "sqlite", "label": "filter", "trial": 2, "adapter": 2, "selected": 333, "visits": 1001, "profile_events": 4, "phase_seconds": {}, "seconds": 0.0006, "rss_kib": 131920, "warnings": []}

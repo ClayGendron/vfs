@@ -1,0 +1,3 @@
+{"engine": "postgres", "label": "after_stop", "pointer": 1, "generation": 2, "lease_present": true}
+{"engine": "postgres", "label": "before_retry", "vfs_chunks": 42453, "vfs_grams_posting_list": 13776, "vfs_lex_docs": 42453, "vfs_lex_postings": 87178, "vfs_lex_df": 22590, "vfs_lex_stats": 2, "vfs_gram_epochs": 2, "gram_bytes": 22186138, "chunks_in_stats": 44626}
+{"engine": "postgres", "label": "early_retry", "success": false, "errors": ["Conflict: an index run is already running (lease heartbeat 50s ago); retry after it finishes"]}

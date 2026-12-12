@@ -1,0 +1,4 @@
+{"engine": "postgres", "label": "plan", "details": ["Limit", "  ->  Index Scan using vfs_chunks_pkey on vfs_chunks", "        Index Cond: (id > 50000)"]}
+{"engine": "postgres", "label": "lexical", "files": 10000, "adapter": 405, "copy": 23, "lexical_docs": 100000, "heap": 100013, "visits": 100013, "idx_vfs_chunks": 100013, "phase_seconds": {"_fed": 9.67912, "_drained": 0.26473, "build_lexical_epoch": 9.99987}, "seconds": 10.00836, "rss_kib": 158056, "warnings": []}
+{"engine": "postgres", "label": "lexical_rows", "vfs_chunks": 100000, "vfs_grams_posting_list": 0, "vfs_lex_docs": 100000, "vfs_lex_postings": 12720, "vfs_lex_df": 1005, "vfs_lex_stats": 1, "vfs_gram_epochs": 0, "gram_bytes": null, "chunks_in_stats": 100000}
+{"engine": "postgres", "label": "keyset", "pages": 392, "returned": 100000, "bindings": 1599000, "block_docs": 1599000, "characters": 39089000, "client_cpu_seconds": 2.68349}

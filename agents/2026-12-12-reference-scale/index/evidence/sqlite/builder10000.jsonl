@@ -1,0 +1,4 @@
+{"engine": "sqlite", "label": "plan", "details": ["SEARCH vfs_chunks USING INTEGER PRIMARY KEY (rowid>?)"]}
+{"engine": "sqlite", "label": "lexical", "files": 10000, "adapter": 417, "lexical_docs": 100000, "planner": 25, "visits": 100183, "profile_events": 114162, "phase_seconds": {"_fed": 12.28468, "_drained": 0.39363, "build_lexical_epoch": 12.72946}, "seconds": 12.87333, "rss_kib": 229528, "warnings": []}
+{"engine": "sqlite", "label": "lexical_rows", "vfs_chunks": 100000, "vfs_grams_posting_list": 0, "vfs_lex_docs": 100000, "vfs_lex_postings": 12720, "vfs_lex_df": 1005, "vfs_lex_stats": 1, "vfs_gram_epochs": 0, "gram_bytes": null, "chunks_in_stats": 100000}
+{"engine": "sqlite", "label": "keyset", "pages": 392, "returned": 100000, "bindings": 1599000, "block_docs": 1599000, "characters": 39089000, "client_cpu_seconds": 2.58277}
