@@ -227,7 +227,7 @@ def test_a_leak_is_an_error(pytestconfig: pytest.Config) -> None:
 def test_a_hung_test_fails_alone_and_leaves_every_stack_in_a_file(tmp_path: Path) -> None:
     hangs = _run_child(tmp_path, HANGING, "-n", "1")
     assert hangs.returncode == 1, hangs.stdout
-    assert "4 failed, 1 passed, 1 error" in hangs.stdout, hangs.stdout
+    assert _outcomes(hangs) == {"failed": 4, "passed": 1, "error": 1}, hangs.stdout
     [log] = sorted((tmp_path / "hangs").iterdir())
     dumped = log.read_text(encoding="utf-8")
     for test, frame in (
@@ -248,7 +248,7 @@ def test_a_test_that_swallows_its_deadline_is_ended_with_its_worker(tmp_path: Pa
     assert "crashed while running 'test_hanging.py::test_a_test_that_swallows_its_deadline'" in ended.stdout, (
         ended.stdout
     )
-    assert "1 failed, 1 passed" in ended.stdout, ended.stdout
+    assert _outcomes(ended) == {"failed": 1, "passed": 1}, ended.stdout
     dumped = "".join(log.read_text(encoding="utf-8") for log in sorted((tmp_path / "hangs").iterdir()))
     assert "Timeout (0:00:04)!" in dumped, dumped
     assert " in test_a_test_that_swallows_its_deadline" in dumped, dumped
@@ -297,7 +297,7 @@ def test_a_driver_thread_stopped_unawaited_ends_on_its_tests_loop(tmp_path: Path
 def test_a_plain_transaction_that_reads_then_writes_fails_its_test(tmp_path: Path) -> None:
     ran = _run_child(tmp_path, READS_THEN_WRITES, "-n", "0", deadline=QUIET_DEADLINE_SECONDS)
     assert ran.returncode == 1, ran.stdout
-    assert "3 passed, 1 error" in ran.stdout, ran.stdout
+    assert _outcomes(ran) == {"passed": 3, "error": 1}, ran.stdout
     assert "ERROR at teardown of test_a_plain_session_that_reads_then_writes" in ran.stdout, ran.stdout
     assert "a plain SQLite transaction read and then wrote" in ran.stdout, ran.stdout
     assert "'UPDATE vfs_meta SET grant_revision = grant_revision'" in ran.stdout, ran.stdout
@@ -308,7 +308,7 @@ def test_a_plain_transaction_that_reads_then_writes_fails_its_test(tmp_path: Pat
 def test_a_test_that_fails_before_it_opens_a_gate_frees_the_thread_waiting_there(tmp_path: Path) -> None:
     ran = _run_child(tmp_path, GATED, "-n", "0", deadline=QUIET_DEADLINE_SECONDS)
     assert ran.returncode == 1, ran.stdout
-    assert "1 failed in" in ran.stdout and " error" not in ran.stdout, ran.stdout
+    assert _outcomes(ran) == {"failed": 1}, ran.stdout
 
 
 @pytest.fixture(scope="module")
@@ -423,3 +423,14 @@ def _run_child(
     return subprocess.run(
         command, capture_output=True, text=True, env=environment, timeout=RUN_BACKSTOP_SECONDS, check=False
     )
+
+
+def _outcomes(child: subprocess.CompletedProcess[str]) -> dict[str, int]:
+    """How many tests of *child* ended each way, read from the last line it printed.
+
+    A warning is no outcome of a test, and how many a run counts moves with the interpreter and
+    with pytest: one a plugin gives as it is imported is counted by some and not by others.
+    """
+    counts = child.stdout.rstrip().rpartition("\n")[2].partition(" in ")[0]
+    found = (part.split(" ", 1) for part in counts.split(", "))
+    return {name.removesuffix("s"): int(count) for count, name in found if not name.startswith("warning")}
