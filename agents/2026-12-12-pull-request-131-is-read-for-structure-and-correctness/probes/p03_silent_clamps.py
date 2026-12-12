@@ -2,6 +2,8 @@
 
 Each ceiling is lowered to a small number so the probe is quick; the code path is the merged one.
 A caller is told of a cut by an error of kind vfs.budget_exhausted.truncated, or by a next key.
+This is the probe as run at the fix commit ebcf5edc, where the bounds are one table; the first
+review's form, which lowered the three constants, is in this file's history.
 """
 
 from __future__ import annotations
@@ -26,9 +28,11 @@ async def main() -> None:
         for near, far in zip(chain, chain[1:], strict=False):
             assert (await fs.mkedge(source=near, target=far, edge_type="cites", authority=SYSTEM)).success
 
+        # The bounds are read from one table at the fix commit; the constants alone no longer steer parse.
         verb_tool.WIRE_LIST_ROWS = 3
-        verb_tool.WIRE_TRAVERSE_DEPTH = 2
-        verb_tool.WIRE_TRAVERSE_LIMIT = 100
+        bound = verb_tool._WireBound
+        verb_tool._WIRE_BOUNDS["glob"] = {"limit": bound(3, clamp_when_pageable=True), "max_count": bound(3)}
+        verb_tool._WIRE_BOUNDS["traverse"] = {"limit": bound(100, allow_null=False), "depth": bound(2, allow_null=False)}
 
         asked = await wire(fs, "glob", {"pattern": "/many/*.txt", "max_count": 6}, ALICE)
         print(f"glob max_count=6 over 8 matches, ceiling 3: rows={len(asked.rows)} errors={kinds(asked)} next_after={asked.next_after}")
@@ -39,6 +43,8 @@ async def main() -> None:
             walked = await wire(fs, "traverse", {"method": "outbound", "path": chain[0], "depth": depth}, ALICE)
             nodes = sorted(str(node.path) for node in walked.nodes)
             print(f"traverse depth={depth} over a 6-node chain, depth ceiling 2: nodes={len(nodes)} errors={kinds(walked)}")
+        unsaid = await wire(fs, "traverse", {"method": "outbound", "path": chain[0]}, ALICE)
+        print(f"traverse with depth and limit left out: nodes={len(unsaid.nodes)} errors={kinds(unsaid)}")
         plain = await fs.traverse("outbound", chain[0], depth=None, authority=ALICE)
         print(f"the same walk in process, depth=None: nodes={len(plain.nodes)} errors={kinds(plain)}")
     finally:

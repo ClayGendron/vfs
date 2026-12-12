@@ -4,7 +4,8 @@ With a row ceiling set and a caller whose rights are partial, ls_rows lists each
 _bounded_visible_children; with no ceiling it lists through the chunked parent_id statements. The probe
 builds a tree with hidden files, a hidden directory on the road to a grant, deleted trees and the
 metadata root, asks one batch ls as bob on each path with a ceiling far above the row count, and
-compares the answers and the statements issued.
+compares the answers and the statements issued. At the fix commit ebcf5edc the two paths are one;
+the first pair of counts includes the statements a storage issues once on its first call.
 """
 
 from __future__ import annotations
