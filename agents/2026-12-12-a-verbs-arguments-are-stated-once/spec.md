@@ -54,7 +54,7 @@ Beside the four behaviours stands a cost. The policy spec says a file system wit
 ## Decisions
 
 1. No behaviour changes without a ruling. The four behaviours above are public: an error kind, the order of two refusals, the rule a path is resolved under and the cost of a call with no policy. AGENTS.md has an autonomous pass fix what keeps behaviour and report what would change it, so the refactor as decided is not built and is reported here.
-2. The drift the findings fear is pinned now, by one test over all 28 verbs, named under Tests. It is the smallest change that makes the silent failure loud, and it holds whichever choice is ruled.
+2. The drift the findings fear is pinned now, in two places named under Tests: one test over all 28 verbs holds the dict each verb hands its gate, and the tests of the store-back sites hold what four verbs write into that dict after the gate. It is the smallest change that makes the silent failure loud, and it holds whichever choice is ruled.
 3. The test reads the call dict where the verb hands it to the gate. Reason: every verb passes the same dict to the gate and to its route, the gate is the first thing every verb calls, and stopping there needs no valid arguments, so the test is driven by each verb's signature and the parameter table and by no second hand-written list of calls.
 4. Q17's five places are left as they are. Three of them are held to one another by tests already (the storage verb's signature, the typed call and the step class), and the frozen fixture is the pin itself. A change there is part of choice (a) or (b) and not of this pin.
 
@@ -73,11 +73,15 @@ Two of the four were caught by nothing, and the two that were caught were caught
 
 A step class whose fields drift from the verb's parameters was already caught: a field dropped from `VersionsStep`, and a field of it renamed, each fail `tests/test_params.py::test_every_verb_signature_matches_the_table` and `tests/test_steps.py::test_the_table_built_equals_the_frozen_table` (EXECUTED).
 
+The test above reads the dict at the gate and does not see the store-back sites, where a verb writes a listed value back into the dict after the gate (`src/vfs/base.py:1384` for `edit`, `:3237` for `move` and `copy`, `:3372` for `write`, `:3471` for `mkedge` and `rmedge`). A key misspelt there leaves a policy judging a step that lacks what the storage is handed: with `call["edit"] = ops`, a policy on `EditStep` was shown no edits while the storage applied one, and the test above and 4,299 others passed (EXECUTED, in [the review of the fixes for W1 to W5](../2026-12-11-pull-request-130-is-read-from-three-angles-and-each-finding-is-checked/reviews/2026-12-12-review-of-the-fixes-for-w1-to-w5.md), X1). Each site is held by a test in `tests/base/test_policies.py` that hands the verb a generator and reads the step a policy is shown: `test_a_generator_of_edits_reaches_the_policy_as_the_edits_applied`, `test_a_generator_of_pairs_reaches_the_policy_as_the_pairs_routed` for `move` and `copy`, `test_a_generator_of_edges_reaches_the_policy_as_the_edges_changed` for `mkedge` and `rmedge`, and `test_a_generator_of_entries_is_read_once`, which stood before. Seven mutants were run against them, each undone from a backup copy kept outside the tree (EXECUTED): the key misspelt and the line removed at the `edit` site, at the pair site and at the edge site, and the key misspelt at the `write` site. Each fails the test of its site, on both verbs where the site serves two.
+
+The fifth store-back, `call["cwd"] = directory.path` in `exec` (`src/vfs/base.py:2391`), is held by no test, because removing it changes nothing a policy or the storage is shown: the step resolves `cwd` itself. `test_the_policy_and_the_storage_are_shown_one_resolved_exec_cwd` hands `exec` the text `x//y/./z`, reads `/x/y/z` in the step and in the storage's call, and passes with the line removed (EXECUTED).
+
 A build of choice (a) or (b) adds its own tests; they are named when a choice is ruled.
 
 ## Scope
 
-In: `tests/test_params.py`, the one test above. Under choice (a): `src/vfs/steps.py`, `src/vfs/base.py`, `src/vfs/params.py`, the step reference pages and the policy spec's decision 3. Under choice (b): `src/vfs/base.py` and `src/vfs/params.py`.
+In: `tests/test_params.py`, the one test above, and `tests/base/test_policies.py`, the tests of the store-back sites. Under choice (a): `src/vfs/steps.py`, `src/vfs/base.py`, `src/vfs/params.py`, the step reference pages and the policy spec's decision 3. Under choice (b): `src/vfs/base.py` and `src/vfs/params.py`.
 
 Out: the database backend's keyed calls and judgement functions (Q17's five places), which the typed storage calls and their test already hold; the per-mount argument dicts of a plan slot, which are derived inside the routes; the wire schema, which is built from the parameter table and not from the call dict.
 
@@ -85,6 +89,7 @@ Out: the database backend's keyed calls and judgement functions (Q17's five plac
 
 - The four mutations were run against `tests/test_params.py`, `tests/test_steps.py`, `tests/storage/test_calls.py`, `tests/base`, `tests/mcp`, `tests/shell`, `tests/kernel_store` and `tests/test_sync.py`; the rest of the suite was not run against them.
 - The test reads the dict at the gate. A verb that gated one dict and handed its route another would pass it; no verb was read to do so, and the 28 dicts are one for each of the 28 verbs (EXECUTED: the `grep -c` above).
+- Whether the `exec` store-back of `cwd` is dead code was not decided; the line is kept, and no test fails without it.
 - The cost of choice (a) is INFERRED from the validation of S2; no count of path constructions was taken.
 - Postgres was not run; nothing here reaches a storage.
 

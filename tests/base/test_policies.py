@@ -18,10 +18,12 @@ from vfs import (
     Decision,
     DeleteStep,
     Edge,
+    EditOperation,
     EditStep,
     Entry,
     ErrorKind,
     ExecStep,
+    MkedgeStep,
     MoveStep,
     Mutation,
     Path,
@@ -29,9 +31,11 @@ from vfs import (
     Principal,
     ReadStep,
     RestoreStep,
+    RmedgeStep,
     Run,
     StatStep,
     Step,
+    TwoPathOperation,
     VersionsStep,
     WriteStep,
     policy,
@@ -1017,6 +1021,92 @@ async def test_a_generator_of_entries_is_read_once() -> None:
     assert res.success is True
     assert seen_len == 100
     assert len(res.rows) == 100
+
+
+async def test_a_generator_of_edits_reaches_the_policy_as_the_edits_applied() -> None:
+    seen: list[object] = []
+
+    @policy
+    async def watch(step: EditStep) -> Decision:
+        seen.append(step.edits)
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(policies=[watch])
+    assert (await fs.write(path="/a.md", content="one two", authority=SYSTEM)).success
+    ops = [EditOperation(old="one", new="uno"), EditOperation(old="two", new="dos")]
+    read_once: Any = (op for op in ops)
+    res = await fs.edit("/a.md", edits=read_once, authority=ALICE)
+    assert res.success is True
+    assert seen == [tuple(ops)]
+    assert (await fs.read("/a.md", authority=SYSTEM)).rows[0].content == "uno dos"
+
+
+@pytest.mark.parametrize("op", ["move", "copy"])
+async def test_a_generator_of_pairs_reaches_the_policy_as_the_pairs_routed(op: Op) -> None:
+    seen: list[object] = []
+
+    @policy
+    async def watch(step: Mutation) -> Decision:
+        if isinstance(step, MoveStep):
+            seen.append(step.moves)
+        if isinstance(step, CopyStep):
+            seen.append(step.copies)
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(policies=[watch])
+    assert (await fs.write(path="/a.txt", content="a", authority=SYSTEM)).success
+    assert (await fs.write(path="/b.txt", content="b", authority=SYSTEM)).success
+    pairs = [("/a.txt", "/a2.txt"), ("/b.txt", "/b2.txt")]
+    read_once: Any = (pair for pair in pairs)
+    if op == "move":
+        res = await fs.move(moves=read_once, authority=ALICE)
+    else:
+        res = await fs.copy(copies=read_once, authority=ALICE)
+    assert res.success is True
+    assert seen == [tuple(TwoPathOperation(src=src, dest=dest) for src, dest in pairs)]
+    assert [str(row.path) for row in res.rows] == ["/a2.txt", "/b2.txt"]
+
+
+@pytest.mark.parametrize("op", ["mkedge", "rmedge"])
+async def test_a_generator_of_edges_reaches_the_policy_as_the_edges_changed(op: Op) -> None:
+    seen: list[object] = []
+
+    @policy
+    async def watch(step: Mutation) -> Decision:
+        if isinstance(step, (MkedgeStep, RmedgeStep)):
+            seen.append((step.verb, step.edges))
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(policies=[watch])
+    for name in ("a", "b", "c"):
+        assert (await fs.write(path=f"/{name}.txt", content=name, authority=SYSTEM)).success
+    edges = [
+        Edge(source=Path("/a.txt"), target=Path("/b.txt"), edge_type="ref"),
+        Edge(source=Path("/a.txt"), target=Path("/c.txt"), edge_type="ref"),
+    ]
+    made: Any = (edge for edge in edges)
+    assert (await fs.mkedge(edges=made, authority=ALICE)).success
+    if op == "rmedge":
+        removed: Any = (edge for edge in edges)
+        assert (await fs.rmedge(edges=removed, authority=ALICE)).success
+    assert seen[-1] == (op, tuple(edges))
+    assert len(seen) == (1 if op == "mkedge" else 2)
+
+
+async def test_the_policy_and_the_storage_are_shown_one_resolved_exec_cwd() -> None:
+    seen: list[object] = []
+
+    @policy
+    async def watch(step: ExecStep) -> Decision:
+        seen.append(step.cwd)
+        return Decision.allow()
+
+    runner = RunnerStorage()
+    fs = AsyncVirtualFileSystem(storage=runner, policies=[watch])
+    ans = await fs.exec("/tool", ["arg"], cwd="x//y/./z", authority=ALICE)
+    assert ans.success is True
+    assert seen == [Path("/x/y/z")]
+    assert [kwargs["cwd"] for _, kwargs in runner.calls] == [Path("/x/y/z")]
 
 
 async def test_grant_storage_without_admits_refuses_policied_change() -> None:
