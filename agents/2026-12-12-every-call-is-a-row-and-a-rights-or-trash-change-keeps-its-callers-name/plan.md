@@ -49,7 +49,7 @@ Each was ruled on 2026-12-05 unless dated, and is recorded in [the rulings write
 
 ## What moved in the tree since the four specs were checked
 
-Each fact was read at `e1a5c77f`. None was run: the Python environment was not built when this page was written.
+Each fact was read at `e1a5c77f`. Two were then run: the counts of ops, step classes and keyed verbs, and the three gates' answers to an odd name, which [part 2's probe](probes/part_2_output.md) records.
 
 - **There are 28 routed ops, where the action log counted 25.** `ALL_OPS` is twelve mutations, nine reads, `exec` and six rights ops (`src/vfs/ops.py:71-88`, `:120`, `:131`, `:134`, `:294`). `run` is renamed `exec`, and `versions`, `chmod` and `accept_body` are new.
 - **An answer is an `Outcome` or a `Rows`, not a `Result` with observations** (`src/vfs/results/envelope.py:147`, `:507`). The action log's decision 9, which counts rows and reads the first fatal kind, is read against the new types.
@@ -144,7 +144,7 @@ These are the plan's own. Each is taken on the side named.
 
 ## Not checked
 
-- Nothing was run. Every fact under "What moved" was read.
+- Every fact under "What moved" was read, and only the two named there were run.
 - The four sources were not reread in full for this page. The action log's decisions were read by their headings, with decisions 3 and 23, its Scope and its Choices read whole. The rights history's outcome and choices were read; its decisions were read by heading. The trash history and the principal-id spec were read whole to their choices.
 - The two reviews of 2026-12-05 were not read.
 - No Postgres claim of any source has been run, by its own account.
