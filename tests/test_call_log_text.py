@@ -261,6 +261,25 @@ class _CountingSequence(Sequence[str]):
             yield f"ext{idx}"
 
 
+class _CountingEdits(Sequence[EditOperation]):
+    """Sized edit sequence counting every iteration step."""
+
+    def __init__(self, size: int) -> None:
+        self._size = size
+        self.steps = 0
+
+    def __len__(self) -> int:
+        return self._size
+
+    def __getitem__(self, index: Any) -> Any:
+        return EditOperation(old=f"old-secret-{index}", new=f"new-secret-{index}")
+
+    def __iter__(self) -> Iterator[EditOperation]:
+        for idx in range(self._size):
+            self.steps += 1
+            yield EditOperation(old=f"old-secret-{idx}", new=f"new-secret-{idx}")
+
+
 # ---------------------------------------------------------------------------
 # Spec-named tests (all 19)
 # ---------------------------------------------------------------------------
@@ -532,16 +551,51 @@ async def test_a_collection_is_not_walked_past_sixteen(place: RecordPlace, monke
     big_set = frozenset(f"col{idx}" for idx in range(200))
     res5 = await fs.read("/missing.txt", columns=big_set, authority=SYSTEM)
     assert not res5.success
+
+    # exec.env, edit.edits, and PermissionMap.overrides are each capped at 16 without walking past 16.
+    counting_env_direct = _CountingMapping(1_000)
+    encoded_env, env_clipped = call_log._encode_arguments("exec", {"env": counting_env_direct}, {})
+    assert counting_env_direct.steps == 16
+    assert encoded_env is not None and env_clipped is False
+    assert (json.loads(encoded_env)["env"]["length"], len(json.loads(encoded_env)["env"]["first"])) == (1_000, 16)
+
+    big_env = {f"VAR_{idx:04d}": f"secret-{idx}" for idx in range(1_000)}
+    res6 = await fs.exec(123, env=big_env, authority=SYSTEM)  # ty: ignore[invalid-argument-type]
+    assert not res6.success
+
+    counting_edits_direct = _CountingEdits(1_000)
+    encoded_edits, edits_clipped = call_log._encode_arguments("edit", {"edits": counting_edits_direct}, {})
+    assert counting_edits_direct.steps == 16
+    assert encoded_edits is not None and edits_clipped is False
+    assert (json.loads(encoded_edits)["edits"]["length"], len(json.loads(encoded_edits)["edits"]["first"])) == (
+        1_000,
+        16,
+    )
+
+    big_edits = [EditOperation(old=f"old-secret-{idx}", new=f"new-secret-{idx}") for idx in range(1_000)]
+    res7 = await fs.edit(123, edits=big_edits, authority=SYSTEM)  # ty: ignore[invalid-argument-type]
+    assert not res7.success
+
+    big_pmap = read_only(write=[f"/p/{idx:04d}" for idx in range(500)])
+    await fs.add_mount(InMemoryStorage(name="pm500"), "/pm500", permissions=big_pmap, authority=SYSTEM)
     await fs.close()
 
-    rows = await _fetch_calls(place)
-    assert len(rows) == 5
+    rows = [r for r in await _fetch_calls(place) if r["parent_call_id"] is None]
+    assert len(rows) == 8
     assert json.loads(rows[0]["arguments"])["if_vids"]["length"] == 10_000
     assert json.loads(rows[1]["arguments"])["arguments"]["length"] == 5_000
     assert json.loads(rows[2]["arguments"])["ext"]["length"] == 5_000
     assert json.loads(rows[3]["arguments"])["ext"] == {"type": "generator"}
     assert json.loads(rows[4]["arguments"])["columns"]["length"] == 200
     assert len(json.loads(rows[4]["arguments"])["columns"]["first"]) == 16
+
+    env_args = json.loads(rows[5]["arguments"])["env"]
+    assert (env_args["length"], len(env_args["first"]), rows[5]["clipped"]) == (1_000, 16, False)
+    edits_args = json.loads(rows[6]["arguments"])["edits"]
+    assert (edits_args["length"], len(edits_args["first"]), rows[6]["clipped"]) == (1_000, 16, False)
+    assert "secret" not in rows[6]["arguments"]
+    pmap_overrides = json.loads(rows[7]["arguments"])["permissions"]["overrides"]
+    assert (pmap_overrides["length"], len(pmap_overrides["first"]), rows[7]["clipped"]) == (500, 16, False)
 
 
 @pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
@@ -644,6 +698,17 @@ async def test_arguments_over_the_bound_cut_their_text_and_keep_every_name(
     huge_cls = type("C" * 12_000, (), {})
     await fs.exec("/tools/run", arguments={"k": huge_cls(), "short": "ok"}, authority=SYSTEM)
 
+    # Multi-step halving fitting at 2,048: exact 2,048 strings stay plain while the 4,500-char string is cut.
+    await fs.exec(
+        "/tools/run",
+        arguments={"a": "a" * 2_048, "b": "b" * 2_048, "c": "c" * 4_500},
+        authority=SYSTEM,
+    )
+
+    # Multi-step halving all the way down to 64: 12 keys x 5 strings of 200 chars exceeds 8,192 at 128, fits at 64.
+    fit_at_64 = {f"k{i:02d}": ["v" * 200 for _ in range(5)] for i in range(12)}
+    await fs.exec("/tools/run", arguments=fit_at_64, authority=SYSTEM)
+
     # Nested exec arguments (16 keys x 16 strings of 100 chars) exceed 8,192 even at 64-char cuts -> Step 2 omission.
     nested_big = {f"k{i:02d}": ["x" * 100 for _ in range(16)] for i in range(16)}
     await fs.exec("/tools/run", arguments=nested_big, args=("--keep",), authority=SYSTEM)
@@ -668,12 +733,31 @@ async def test_arguments_over_the_bound_cut_their_text_and_keep_every_name(
     assert e0["short"] == "ok"
     assert e0["k"]["type"]["chars"] == 12_000
 
-    # Step 2 omission when even 64-char cuts exceed LOG_TEXT_CHARS: arguments omitted, sibling args kept.
+    # Halving to 2,048 keeps every key, preserves exact-limit strings without wrapping, and never omits whole args.
     assert len(exec_rows[1]["arguments"]) <= call_log.LOG_TEXT_CHARS
     assert exec_rows[1]["clipped"] is True
-    e1 = json.loads(exec_rows[1]["arguments"])
-    assert "omitted_chars" in e1["arguments"]
-    assert e1["args"] == {"length": 1, "first": ["--keep"]}
+    e1_top = json.loads(exec_rows[1]["arguments"])
+    assert "omitted_chars" not in e1_top["arguments"]
+    e1 = dict(e1_top["arguments"]["first"])
+    assert e1["a"] == "a" * 2_048
+    assert e1["b"] == "b" * 2_048
+    assert e1["c"] == {"cut": "c" * 2_048, "chars": 4_500}
+
+    # Halving down to 64 keeps all 12 keys and their 64-character string heads without falling into Step 2 omission.
+    assert len(exec_rows[2]["arguments"]) <= call_log.LOG_TEXT_CHARS
+    assert exec_rows[2]["clipped"] is True
+    e2_top = json.loads(exec_rows[2]["arguments"])
+    assert "omitted_chars" not in e2_top["arguments"]
+    e2 = dict(e2_top["arguments"]["first"])
+    assert list(e2) == [f"k{i:02d}" for i in range(12)]
+    assert e2["k00"]["first"][0] == {"cut": "v" * 64, "chars": 200}
+
+    # Step 2 omission when even 64-char cuts exceed LOG_TEXT_CHARS: arguments omitted, sibling args kept.
+    assert len(exec_rows[3]["arguments"]) <= call_log.LOG_TEXT_CHARS
+    assert exec_rows[3]["clipped"] is True
+    e3 = json.loads(exec_rows[3]["arguments"])
+    assert "omitted_chars" in e3["arguments"]
+    assert e3["args"] == {"length": 1, "first": ["--keep"]}
 
 
 @pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
@@ -743,6 +827,14 @@ async def test_a_lines_text_and_each_stream_are_cut_at_the_bound_and_counted_who
     assert r2.success and r2.exit_code == 0
     clock.step(1)
 
+    # Single-stream overflow on stdout alone and stderr alone each set clipped=True independently.
+    r2_out = await fs.cli("cat /over.txt", authority=ALICE)
+    assert r2_out.success and r2_out.exit_code == 0
+    clock.step(1)
+    r2_err = await fs.cli("cat /over.txt >&2", authority=ALICE)
+    assert r2_err.success and r2_err.exit_code == 0
+    clock.step(1)
+
     # Line > 8,192 chars -> line cut at 8,192, clipped=True.
     long_line = "true " + ("z" * call_log.LOG_TEXT_CHARS)
     r3 = await fs.cli(long_line, authority=ALICE)
@@ -756,7 +848,7 @@ async def test_a_lines_text_and_each_stream_are_cut_at_the_bound_and_counted_who
 
     rows = await _fetch_calls(place)
     cli_rows = [r for r in rows if r["verb"] == "cli"]
-    assert len(cli_rows) == 3
+    assert len(cli_rows) == 5
 
     assert cli_rows[0]["line"] == "cat /exact.txt"
     assert cli_rows[0]["stdout"] == exact_text
@@ -780,8 +872,16 @@ async def test_a_lines_text_and_each_stream_are_cut_at_the_bound_and_counted_who
         "limits": {"length": 1, "first": [["verb_calls", 500]]},
     }
 
-    assert len(cli_rows[2]["line"]) == call_log.LOG_TEXT_CHARS
-    assert cli_rows[2]["clipped"] is True
+    assert len(cli_rows[2]["stdout"]) == call_log.LOG_TEXT_CHARS
+    assert cli_rows[2]["stdout_chars"] == call_log.LOG_TEXT_CHARS + 5
+    assert (cli_rows[2]["stderr"], cli_rows[2]["stderr_chars"], cli_rows[2]["clipped"]) == ("", 0, True)
+
+    assert (cli_rows[3]["stdout"], cli_rows[3]["stdout_chars"]) == ("", 0)
+    assert len(cli_rows[3]["stderr"]) == call_log.LOG_TEXT_CHARS
+    assert (cli_rows[3]["stderr_chars"], cli_rows[3]["clipped"]) == (call_log.LOG_TEXT_CHARS + 5, True)
+
+    assert len(cli_rows[4]["line"]) == call_log.LOG_TEXT_CHARS
+    assert cli_rows[4]["clipped"] is True
 
 
 @pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
@@ -794,15 +894,29 @@ async def test_an_execs_output_is_kept_as_a_lines_is(place: RecordPlace, monkeyp
         exec_stderr="e" * (call_log.LOG_TEXT_CHARS + 20),
         exec_exit_code=0,
     )
+    stdout_only_exec = _ExecDoubleStorage(
+        exec_stdout="o" * (call_log.LOG_TEXT_CHARS + 1),
+        exec_stderr="ok",
+        exec_exit_code=0,
+    )
+    stderr_only_exec = _ExecDoubleStorage(
+        exec_stdout="ok",
+        exec_stderr="e" * (call_log.LOG_TEXT_CHARS + 1),
+        exec_exit_code=0,
+    )
     await fs.add_mount(short_exec, "/t1", authority=SYSTEM)
     await fs.add_mount(long_exec, "/t2", authority=SYSTEM)
+    await fs.add_mount(stdout_only_exec, "/t3", authority=SYSTEM)
+    await fs.add_mount(stderr_only_exec, "/t4", authority=SYSTEM)
 
     assert (await fs.exec("/t1/bin", authority=SYSTEM)).exit_code == 3
     assert (await fs.exec("/t2/bin", authority=SYSTEM)).exit_code == 0
+    assert (await fs.exec("/t3/bin", authority=SYSTEM)).exit_code == 0
+    assert (await fs.exec("/t4/bin", authority=SYSTEM)).exit_code == 0
     await fs.close()
 
     rows = [r for r in await _fetch_calls(place) if r["verb"] == "exec"]
-    assert len(rows) == 2
+    assert len(rows) == 4
     assert rows[0]["line"] is None
     assert (rows[0]["stdout"], rows[0]["stderr"], rows[0]["stdout_chars"], rows[0]["stderr_chars"]) == (
         "short-out",
@@ -819,6 +933,18 @@ async def test_an_execs_output_is_kept_as_a_lines_is(place: RecordPlace, monkeyp
     assert rows[1]["stdout_chars"] == call_log.LOG_TEXT_CHARS + 10
     assert rows[1]["stderr_chars"] == call_log.LOG_TEXT_CHARS + 20
     assert rows[1]["clipped"] is True
+
+    assert rows[2]["stdout"] == "o" * call_log.LOG_TEXT_CHARS
+    assert (rows[2]["stdout_chars"], rows[2]["stderr"], rows[2]["stderr_chars"], rows[2]["clipped"]) == (
+        call_log.LOG_TEXT_CHARS + 1,
+        "ok",
+        2,
+        True,
+    )
+
+    assert (rows[3]["stdout"], rows[3]["stdout_chars"]) == ("ok", 2)
+    assert rows[3]["stderr"] == "e" * call_log.LOG_TEXT_CHARS
+    assert (rows[3]["stderr_chars"], rows[3]["clipped"]) == (call_log.LOG_TEXT_CHARS + 1, True)
 
 
 @pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
@@ -1012,15 +1138,21 @@ async def test_a_one_file_change_names_its_version_and_a_batch_names_none(
     d1 = await fs.delete("/b2.txt", authority=SYSTEM)
     assert d1.success and len(d1.rows) == 1
 
-    # Malformed storage vid / out-of-range version must not poison Postgres flush.
-    bad_change = Change(path="/bad/x.txt", status="created", version=2**40, vid="not-a-valid-vid-at-all-too-long")
+    # Malformed storage vid / out-of-range positive and negative versions must not poison Postgres flush.
+    valid_vid = "0" * 20
+    bad_changes = {
+        "/x.txt": Change(path="/bad/x.txt", status="created", version=2**40, vid="not-a-valid-vid-at-all-too-long"),
+        "/neg.txt": Change(path="/bad/neg.txt", status="created", version=-(2**40), vid=valid_vid),
+    }
 
     class _BadWriteStorage(InMemoryStorage):
-        async def write(self, **_kwargs: Any) -> Rows[Change]:
-            return Rows[Change](ops=("write",), rows=(bad_change,))
+        async def write(self, **kwargs: Any) -> Rows[Change]:
+            rel = str(kwargs["entries"][0].path) if kwargs.get("entries") else str(kwargs.get("path", "/x.txt"))
+            return Rows[Change](ops=("write",), rows=(bad_changes[rel],))
 
     await fs.add_mount(_BadWriteStorage(name="bad-write"), "/bad", authority=SYSTEM)
     assert (await fs.write(path="/bad/x.txt", content="x", authority=SYSTEM)).success
+    assert (await fs.write(path="/bad/neg.txt", content="x", authority=SYSTEM)).success
     await fs.close()
 
     rows = await _fetch_calls(place)
@@ -1040,6 +1172,8 @@ async def test_a_one_file_change_names_its_version_and_a_batch_names_none(
     assert (del_row["version"], del_row["vid"]) == (d1.rows[0].version, d1.rows[0].vid)
     bad_row = next(r for r in rows if r["verb"] == "write" and r["path"] == "/bad/x.txt")
     assert (bad_row["version"], bad_row["vid"]) == (None, None)
+    neg_row = next(r for r in rows if r["verb"] == "write" and r["path"] == "/bad/neg.txt")
+    assert (neg_row["version"], neg_row["vid"]) == (None, valid_vid)
 
 
 @pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
@@ -1142,6 +1276,8 @@ async def test_text_is_shed_while_1024_records_wait_and_kept_below(
             assert shed_write.success
             shed_cli = await fs.cli("cat /s.txt", authority=ALICE)
             assert shed_cli.success
+            shed_missing = await fs.read("/missing.txt", authority=ALICE)
+            assert not shed_missing.success
         finally:
             flight_gate.open()
         await fs._kernel_store.drain()
@@ -1166,6 +1302,14 @@ async def test_text_is_shed_while_1024_records_wait_and_kept_below(
     assert cli_row["clipped"] is True
     assert cli_row["stdout_chars"] == len(shed_cli.stdout)
     assert cli_row["stderr_chars"] == len(shed_cli.stderr)
+
+    missing_row = next(r for r in rows if r["verb"] == "read" and r["path"] == "/missing.txt")
+    assert (missing_row["status"], missing_row["error_kind"], missing_row["error_message"], missing_row["clipped"]) == (
+        "error",
+        "vfs.not_found",
+        None,
+        True,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1272,6 +1416,65 @@ async def test_defensive_argument_encoding_branches(place: RecordPlace, monkeypa
         "first": [{"type": "dict"}],
     }
     assert call_log._encode_param("restore", "to", "path", 123, frozenset(), 64, state) == {"type": "int"}
+    # Undeclared str parameters fail closed as sizes rather than text.
+    assert call_log._encode_param("write", "unlisted_body", "str", "SECRET", frozenset(), 64, state) == {"chars": 6}
+    # Exact-limit strings stay plain without setting cut.
+    exact_state = call_log._CutState()
+    assert call_log._cut_text("a" * 64, 64, exact_state) == "a" * 64
+    assert exact_state.cut is False
+
+    # Exact-type default filtering rejects bool/int equality and hostile __eq__ without raising.
+    class _HostileEq:
+        def __eq__(self, _other: object) -> bool:
+            raise RuntimeError("hostile __eq__")
+
+    assert call_log._encode_arguments("read", {"verify": 1}, {"verify": True}) == ('{"verify":{"type":"int"}}', False)
+    assert call_log._encode_arguments("read", {"verify": _HostileEq()}, {"verify": True}) == (
+        '{"verify":{"type":"_HostileEq"}}',
+        False,
+    )
+
+    # Hostile __len__ on str/bytes/bytearray subclasses, overflowing collections/mappings, and non-bool replace_all.
+    class _HostileLenStr(str):
+        __slots__ = ()
+
+        def __len__(self) -> int:
+            raise RuntimeError("hostile str __len__")
+
+    class _LyingLenStr(str):
+        __slots__ = ()
+
+        def __len__(self) -> int:
+            return 999_999
+
+    class _HostileLenBytes(bytes):
+        __slots__ = ()
+
+        def __len__(self) -> int:
+            raise RuntimeError("hostile bytes __len__")
+
+    class _HostileLenBytearray(bytearray):
+        def __len__(self) -> int:
+            raise RuntimeError("hostile bytearray __len__")
+
+    class _BadLenMapping(Mapping[str, str]):
+        def __len__(self) -> int:
+            raise OverflowError("too large")
+
+        def __getitem__(self, key: str) -> str:
+            raise KeyError(key)
+
+        def __iter__(self) -> Iterator[str]:
+            return iter(())
+
+    class _HostileBool:
+        def __bool__(self) -> bool:
+            raise RuntimeError("hostile __bool__")
+
+    assert call_log._size_only(_HostileLenStr("secret"), 64, state) == {"chars": 6}
+    assert call_log._size_only(_LyingLenStr("secret"), 64, state) == {"chars": 6}
+    assert call_log._size_only(_HostileLenBytes(b"abcd"), 64, state) == {"bytes": 4}
+    assert call_log._size_only(_HostileLenBytearray(b"abcde"), 64, state) == {"bytes": 5}
 
     # Tool-value depth-2 collections, non-str dict keys, hostile str set sorting, and empty-remaining tiny bound.
     class _HostileSortStr(str):
@@ -1285,6 +1488,8 @@ async def test_defensive_argument_encoding_branches(place: RecordPlace, monkeypa
             "s": {_HostileSortStr("b"), _HostileSortStr("a")},
             "big_s": frozenset(range(20)),
             "deep_l": [[1, 2]],
+            "deep_range": [range(10**100)],
+            "bad_map": _BadLenMapping(),
             123: "int-key",
         },
         64,
@@ -1297,6 +1502,8 @@ async def test_defensive_argument_encoding_branches(place: RecordPlace, monkeypa
     assert ["s", {"length": 2, "first": ["a", "b"]}] in tool_pairs
     assert [{"type": "int"}, "int-key"] in tool_pairs
     assert ["deep_l", {"length": 1, "first": [{"type": "list", "length": 2}]}] in tool_pairs
+    assert ["deep_range", {"length": 1, "first": [{"type": "range"}]}] in tool_pairs
+    assert ["bad_map", {"type": "_BadLenMapping"}] in tool_pairs
 
     # Non-op fallback rules (add_mount bad permissions/posture/bool, unknown param names, cli non-str line).
     encoded_non_op, _ = call_log._encode_arguments(
@@ -1319,10 +1526,54 @@ async def test_defensive_argument_encoding_branches(place: RecordPlace, monkeypa
         m.setattr(call_log, "LOG_TEXT_CHARS", 5)
         assert call_log._encode_arguments("grep", {"pattern": "hello"}, {}) == (None, True)
 
-    # Non-str line on cli (refused call) leaves line=None without raising.
+    # End-to-end hardening: range(10**100), hostile __len__, bad-len mappings, non-bool replace_all, verify=1, cli 123.
     fs, _ = _make_fs(place, monkeypatch)
+    await fs.add_mount(_ExecDoubleStorage(), "/tools", authority=SYSTEM)
+    assert (await fs.exec("/tools/run", arguments={"r": range(10**100)}, authority=SYSTEM)).success
+    assert (await fs.exec("/tools/run", env={"K": _HostileLenStr("secret")}, authority=SYSTEM)).success
+    assert (await fs.write(path="/ll.txt", content=_LyingLenStr("secret"), authority=SYSTEM)).success
+    assert not (await fs.grep("x", ext=range(10**100), authority=SYSTEM)).success  # ty: ignore[invalid-argument-type]
+    with pytest.raises(OverflowError):
+        await fs.edit("/ll.txt", edits=range(10**100), authority=SYSTEM)  # ty: ignore[invalid-argument-type]
+    bad_edits = [
+        EditOperation("a", "b", replace_all="false"),  # ty: ignore[invalid-argument-type]
+        EditOperation("c", "d", replace_all=_HostileBool()),  # ty: ignore[invalid-argument-type]
+    ]
+    assert not (await fs.edit("/ll.txt", edits=bad_edits, authority=SYSTEM)).success
+    assert not (await fs.write(content=123, if_vids=_BadLenMapping(), authority=SYSTEM)).success  # ty: ignore[invalid-argument-type]
+    assert not (await fs.exec("/tools/run", args=123, env=_BadLenMapping(), authority=SYSTEM)).success  # ty: ignore[invalid-argument-type]
+    assert not (await fs.read("/ll.txt", verify=1, authority=SYSTEM)).success  # ty: ignore[invalid-argument-type]
     res = await fs.cli(123, authority=SYSTEM)  # ty: ignore[invalid-argument-type]
     assert not res.success
     await fs.close()
+
+    assert await _fetch_losses(place) == []
     rows = await _fetch_calls(place)
-    assert rows[0]["verb"] == "cli" and rows[0]["line"] is None
+    exec_rows = [r for r in rows if r["verb"] == "exec"]
+    assert dict(json.loads(exec_rows[0]["arguments"])["arguments"]["first"])["r"] == {"type": "range"}
+    assert json.loads(exec_rows[1]["arguments"])["env"] == {"length": 1, "first": [["K", {"chars": 6}]]}
+    assert json.loads(exec_rows[2]["arguments"])["env"] == {"type": "_BadLenMapping"}
+
+    write_rows = [r for r in rows if r["verb"] == "write"]
+    assert json.loads(write_rows[0]["arguments"]) == {"content": {"chars": 6}}
+    assert json.loads(write_rows[1]["arguments"])["if_vids"] == {"type": "_BadLenMapping"}
+
+    grep_row = next(r for r in rows if r["verb"] == "grep")
+    assert json.loads(grep_row["arguments"])["ext"] == {"type": "range"}
+
+    edit_rows = [r for r in rows if r["verb"] == "edit"]
+    assert json.loads(edit_rows[0]["arguments"]) == {"edits": {"type": "range"}}
+    assert json.loads(edit_rows[1]["arguments"]) == {
+        "edits": {
+            "length": 2,
+            "first": [
+                {"old": {"chars": 1}, "new": {"chars": 1}, "replace_all": {"type": "str"}},
+                {"old": {"chars": 1}, "new": {"chars": 1}, "replace_all": {"type": "_HostileBool"}},
+            ],
+        }
+    }
+
+    read_row = next(r for r in rows if r["verb"] == "read")
+    assert read_row["arguments"] == '{"verify":{"type":"int"}}'
+    cli_row = next(r for r in rows if r["verb"] == "cli")
+    assert cli_row["line"] is None

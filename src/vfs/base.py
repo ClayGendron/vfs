@@ -311,9 +311,10 @@ class AsyncVirtualFileSystem(Kernel):
     only lower a budget. ``log_text`` keeps bounded arguments, shell lines, stream outputs, and error messages in the
     call log when true, and leaves all five text columns null when false.
 
-    A ``storage`` that cannot be read or is a kernel, or a reranker with no ``rerank`` method, raises ``TypeError``. A
-    ``deny_ops`` that masks a read operation, or a ``shell_budgets`` that names no budget or no count, raises
-    ``ValueError``. A router serves one event loop: from a second, a line that waits its turn raises ``RuntimeError``.
+    A ``storage`` that cannot be read or is a kernel, a reranker with no ``rerank`` method, or a ``log_text`` that is
+    not a ``bool`` raises ``TypeError``. A ``deny_ops`` that masks a read operation, or a ``shell_budgets`` that names
+    no budget or no count, raises ``ValueError``. A router serves one event loop: from a second, a line that waits its
+    turn raises ``RuntimeError``.
 
     Every verb takes ``authority``, which names the caller. With none, the caller is
     ``default_authority``, or else the anonymous caller. Every verb returns an :class:`Outcome` of its
@@ -1664,7 +1665,7 @@ class AsyncVirtualFileSystem(Kernel):
         mount's trash history, kept for the mount's ``history_days`` (365 by default, and never shorter than
         ``trash_days``). The retention pass removes older trash-history rows in bounded slices as its final phase.
         Text printed by a shell line or program and kept in ``vfs_calls`` (up to 8,192 characters per stream) is
-        not removed when the file is destroyed; pass ``log_text=False`` to keep no printed text.
+        not removed when the file is destroyed. Pass ``log_text=False`` to keep no printed text.
         """
         call: dict[str, object] = {"path": path, "authority": authority}
         if (wrong := self._gate_params("destroy", **call)) is not None:

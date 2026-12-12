@@ -19,7 +19,7 @@ import math
 import os
 import socket
 import weakref
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence, Sized
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import islice
@@ -360,14 +360,24 @@ def _type_tag(item: object, limit: int, state: _CutState) -> dict[str, object]:
     return {"type": _cut_text(type(item).__name__, limit, state)}
 
 
+def _safe_len(item: Sized) -> int | None:
+    """Return ``len(item)``, or ``None`` if ``__len__`` overflows or raises."""
+    try:
+        return len(item)
+    except Exception:
+        return None
+
+
 def _size_only(item: object, limit: int, state: _CutState) -> dict[str, object]:
     """Encode a body, binary value, or environment value strictly by its size."""
     if isinstance(item, memoryview):
         return {"bytes": item.nbytes}
-    if isinstance(item, (bytes, bytearray)):
-        return {"bytes": len(item)}
+    if isinstance(item, bytes):
+        return {"bytes": bytes.__len__(item)}
+    if isinstance(item, bytearray):
+        return {"bytes": bytearray.__len__(item)}
     if isinstance(item, str):
-        return {"chars": len(item)}
+        return {"chars": str.__len__(item)}
     return _type_tag(item, limit, state)
 
 
@@ -403,9 +413,9 @@ def _encode_permission_map(item: PermissionMap, limit: int, state: _CutState) ->
     }
 
 
-def _take_collection(item: Collection[object]) -> Sequence[object]:
+def _take_collection(item: Collection[object], length: int) -> Sequence[object]:
     """Take at most :data:`LOG_PATHS` items from *item* without walking past 16 elements."""
-    if isinstance(item, (set, frozenset)) and len(item) <= LOG_PATHS:
+    if type(item) in (set, frozenset) and length <= LOG_PATHS:
         taken = list(item)
         if all(isinstance(el, str) for el in taken):
             return sorted(str.__str__(el) for el in taken)
@@ -416,9 +426,12 @@ def _take_collection(item: Collection[object]) -> Sequence[object]:
 def _encode_str_collection(item: object, limit: int, state: _CutState) -> dict[str, object]:
     """Encode a sized collection of strings as its length and up to :data:`LOG_PATHS` elements."""
     if isinstance(item, Collection) and not isinstance(item, (str, bytes, bytearray, memoryview, Mapping)):
-        taken = _take_collection(item)
+        length = _safe_len(item)
+        if length is None:
+            return _type_tag(item, limit, state)
+        taken = _take_collection(item, length)
         return {
-            "length": len(item),
+            "length": length,
             "first": [
                 _cut_text(el, limit, state) if isinstance(el, str) else _type_tag(el, limit, state) for el in taken
             ],
@@ -432,7 +445,11 @@ def _encode_edit(item: object, limit: int, state: _CutState) -> dict[str, object
         return {
             "old": _size_only(item.old, limit, state),
             "new": _size_only(item.new, limit, state),
-            "replace_all": bool(item.replace_all),
+            "replace_all": (
+                bool(item.replace_all)
+                if isinstance(item.replace_all, bool)
+                else _type_tag(item.replace_all, limit, state)
+            ),
         }
     return _type_tag(item, limit, state)
 
@@ -453,18 +470,24 @@ def _encode_tool_value(item: object, limit: int, state: _CutState, *, depth: int
     if isinstance(item, (bytes, bytearray, memoryview)):
         return _size_only(item, limit, state)
     if isinstance(item, Mapping):
+        length = _safe_len(item)
+        if length is None:
+            return _type_tag(item, limit, state)
         if depth >= 2:
-            return {"type": _cut_text(type(item).__name__, limit, state), "length": len(item)}
+            return {"type": _cut_text(type(item).__name__, limit, state), "length": length}
         pairs = [
             [_cut_key(k, limit, state), _encode_tool_value(v, limit, state, depth=depth + 1)]
             for k, v in islice(item.items(), LOG_PATHS)
         ]
-        return {"length": len(item), "first": pairs}
+        return {"length": length, "first": pairs}
     if isinstance(item, Collection):
+        length = _safe_len(item)
+        if length is None:
+            return _type_tag(item, limit, state)
         if depth >= 2:
-            return {"type": _cut_text(type(item).__name__, limit, state), "length": len(item)}
-        taken = _take_collection(item)
-        return {"length": len(item), "first": [_encode_tool_value(v, limit, state, depth=depth + 1) for v in taken]}
+            return {"type": _cut_text(type(item).__name__, limit, state), "length": length}
+        taken = _take_collection(item, length)
+        return {"length": length, "first": [_encode_tool_value(v, limit, state, depth=depth + 1) for v in taken]}
     return _type_tag(item, limit, state)
 
 
@@ -496,7 +519,7 @@ def _encode_param(
         case "vid" | "version_key":
             return _cut_text(item, limit, state) if isinstance(item, str) else _type_tag(item, limit, state)
         case "range":
-            if isinstance(item, (tuple, list)) and len(item) == 2:
+            if isinstance(item, (tuple, list)) and _safe_len(item) == 2:
                 start, length = item
                 if (
                     isinstance(start, int)
@@ -520,6 +543,9 @@ def _encode_param(
             return _encode_str_collection(item, limit, state)
         case "vids":
             if isinstance(item, Mapping):
+                length = _safe_len(item)
+                if length is None:
+                    return _type_tag(item, limit, state)
                 pairs = [
                     [
                         _cut_key(k, limit, state),
@@ -527,18 +553,24 @@ def _encode_param(
                     ]
                     for k, v in islice(item.items(), LOG_PATHS)
                 ]
-                return {"length": len(item), "first": pairs}
+                return {"length": length, "first": pairs}
             return _type_tag(item, limit, state)
         case "str_map":
             if isinstance(item, Mapping):
+                length = _safe_len(item)
+                if length is None:
+                    return _type_tag(item, limit, state)
                 pairs = [
                     [_cut_key(k, limit, state), _size_only(v, limit, state)] for k, v in islice(item.items(), LOG_PATHS)
                 ]
-                return {"length": len(item), "first": pairs}
+                return {"length": length, "first": pairs}
             return _type_tag(item, limit, state)
         case "edits":
             if isinstance(item, Collection) and not isinstance(item, (str, bytes, bytearray, memoryview, Mapping)):
-                return {"length": len(item), "first": [_encode_edit(e, limit, state) for e in islice(item, LOG_PATHS)]}
+                length = _safe_len(item)
+                if length is None:
+                    return _type_tag(item, limit, state)
+                return {"length": length, "first": [_encode_edit(e, limit, state) for e in islice(item, LOG_PATHS)]}
             return _type_tag(item, limit, state)
         case "dict":
             return _encode_tool_value(item, limit, state, depth=0)
