@@ -1,0 +1,69 @@
+{
+  "postgres": {
+    "race": {
+      "batch": 8,
+      "returned": 0,
+      "bumps_attempted": 1,
+      "observed": 8,
+      "observed_under_parent": 0,
+      "cursor_statements": 44,
+      "errors": [
+        "vfs.not_found",
+        "vfs.not_found",
+        "vfs.not_found",
+        "vfs.not_found",
+        "vfs.not_found",
+        "vfs.not_found",
+        "vfs.not_found",
+        "vfs.not_found"
+      ]
+    },
+    "current": {
+      "batch": 10000,
+      "returned": 10000,
+      "bumps_attempted": 1,
+      "observed": 10000,
+      "observed_under_parent": 10000,
+      "cursor_statements": 43,
+      "errors": []
+    },
+    "late": {
+      "batch": 10000,
+      "returned": 10000,
+      "bumps_attempted": 1,
+      "observed": 10000,
+      "observed_under_parent": 0,
+      "cursor_statements": 43,
+      "errors": []
+    }
+  },
+  "sqlite": {
+    "race": {
+      "batch": 8,
+      "returned": 8,
+      "bumps_attempted": 2,
+      "observed": 16,
+      "observed_under_parent": 0,
+      "cursor_statements": 42,
+      "errors": []
+    },
+    "current": {
+      "batch": 10000,
+      "returned": 10000,
+      "bumps_attempted": 1,
+      "observed": 10000,
+      "observed_under_parent": 10000,
+      "cursor_statements": 53,
+      "errors": []
+    },
+    "late": {
+      "batch": 10000,
+      "returned": 10000,
+      "bumps_attempted": 1,
+      "observed": 10000,
+      "observed_under_parent": 0,
+      "cursor_statements": 53,
+      "errors": []
+    }
+  }
+}

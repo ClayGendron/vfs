@@ -1,0 +1,59 @@
+{
+  "postgres": {
+    "n": 10000,
+    "bytes_per_file": 4096,
+    "update_calls": {
+      "entries": 8,
+      "history": 5
+    },
+    "committed": 2,
+    "entries": {
+      "old_bodies_returned": 2,
+      "entry_locks": {
+        "No Key Update": 1362
+      },
+      "nonconflicting_chmod": 1,
+      "wait": {
+        "locktype": "transactionid",
+        "mode": "ShareLock",
+        "wait_event": "transactionid",
+        "relation": ""
+      },
+      "blocked_sql": "SELECT vfs_entries.entry_id, vfs_entries.path, vfs_entries.kind, vfs_entries.version, vfs_entries.executable, vfs_entrie",
+      "held_chmod": 1
+    },
+    "history": {
+      "old_bodies_returned": 2,
+      "entry_locks": {
+        "No Key Update": 10000
+      },
+      "nonconflicting_chmod": 1,
+      "earlier_chmod_still_waiting": 1,
+      "wait": {
+        "locktype": "transactionid",
+        "mode": "ShareLock",
+        "wait_event": "transactionid",
+        "relation": ""
+      },
+      "blocked_sql": "SELECT vfs_entries.entry_id, vfs_entries.path, vfs_entries.kind, vfs_entries.version, vfs_entries.executable, vfs_entrie",
+      "held_chmod": 2
+    }
+  },
+  "sqlite": {
+    "n": 10000,
+    "bytes_per_file": 4096,
+    "update_calls": {
+      "entries": 1,
+      "history": 5
+    },
+    "committed": 2,
+    "entries": {
+      "old_bodies_returned": 2,
+      "busy": 1
+    },
+    "history": {
+      "old_bodies_returned": 2,
+      "busy": 1
+    }
+  }
+}

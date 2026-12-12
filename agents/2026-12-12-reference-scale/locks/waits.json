@@ -1,0 +1,895 @@
+{
+  "postgres": {
+    "create:parent": {
+      "held_after": "UPDATE vfs_entries SET version=(vfs_entries.version + $1::BIGINT) FROM (VALUES ($2::UUID, $3::VARCHAR)) AS incoming (v_id, v_path) WHERE vfs",
+      "ordinal": 21,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "unrelated": 1,
+      "wait": {
+        "locktype": "transactionid",
+        "mode": "ShareLock",
+        "wait_event": "transactionid",
+        "relation": ""
+      },
+      "blocked_sql": "UPDATE vfs_entries SET version=(vfs_entries.version + $1::BIGINT) FROM (VALUES ($2::UUID, $3::VARCHAR)) AS incoming (v_i",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "create:share": {
+      "held_after": "SELECT vfs_principal_revisions.revision FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id = $1::VARCHAR FOR SHARE",
+      "ordinal": 23,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "unrelated": 1,
+      "wait": {
+        "locktype": "relation",
+        "mode": "ExclusiveLock",
+        "wait_event": "relation",
+        "relation": "vfs_principal_revisions"
+      },
+      "blocked_sql": "LOCK TABLE vfs_principal_revisions IN EXCLUSIVE MODE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "create:unique": {
+      "held_after": "INSERT INTO vfs_entries (entry_id, parent_id, path, name, kind, version, body_version, content_hash, mime_type, ext, lines, size_bytes, exec",
+      "ordinal": 14,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "wait": {
+        "locktype": "transactionid",
+        "mode": "ShareLock",
+        "wait_event": "transactionid",
+        "relation": ""
+      },
+      "blocked_sql": "INSERT INTO vfs_entries (entry_id, parent_id, path, name, kind, version, body_version, content_hash, mime_type, ext, lin",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "vfs.exists"
+      ]
+    },
+    "create:key": {
+      "held_after": "INSERT INTO vfs_replays (request_id, answer_id, op, fingerprint, created_at, expires_at) VALUES ($1::VARCHAR, $2::UUID, $3::VARCHAR, $4::VAR",
+      "ordinal": 4,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "wait": {
+        "locktype": "transactionid",
+        "mode": "ShareLock",
+        "wait_event": "transactionid",
+        "relation": ""
+      },
+      "blocked_sql": "INSERT INTO vfs_replays (request_id, answer_id, op, fingerprint, created_at, expires_at) VALUES ($1::VARCHAR, $2::UUID, ",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "renew:key": {
+      "held_after": "UPDATE vfs_replays SET answer_id=$1::UUID, op=$2::VARCHAR, fingerprint=$3::VARCHAR, created_at=$4::TIMESTAMP WITH TIME ZONE, expires_at=$5::",
+      "ordinal": 4,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "skip_locked_statements": 2,
+      "wait": {
+        "locktype": "transactionid",
+        "mode": "ShareLock",
+        "wait_event": "transactionid",
+        "relation": ""
+      },
+      "blocked_sql": "UPDATE vfs_replays SET answer_id=$1::UUID, op=$2::VARCHAR, fingerprint=$3::VARCHAR, created_at=$4::TIMESTAMP WITH TIME Z",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "overwrite:target": {
+      "held_after": "UPDATE vfs_entries SET kind=incoming.v_kind, version=incoming.v_ver, body_version=CAST(incoming.v_body_ver AS BIGINT), content_hash=incoming",
+      "ordinal": 2,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "wait": {
+        "locktype": "transactionid",
+        "mode": "ShareLock",
+        "wait_event": "transactionid",
+        "relation": ""
+      },
+      "blocked_sql": "SELECT vfs_entries.entry_id, vfs_entries.path, vfs_entries.kind, vfs_entries.version, vfs_entries.executable, vfs_entrie",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "edit:target": {
+      "held_after": "SELECT vfs_entries.entry_id, vfs_entries.path, vfs_entries.kind, vfs_entries.source, vfs_entries.owner_id, vfs_entries.everyone_level FROM v",
+      "ordinal": 10,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "wait": {
+        "locktype": "transactionid",
+        "mode": "ShareLock",
+        "wait_event": "transactionid",
+        "relation": ""
+      },
+      "blocked_sql": "SELECT vfs_entries.entry_id, vfs_entries.path, vfs_entries.kind, vfs_entries.source, vfs_entries.owner_id, vfs_entries.e",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "topology": {
+      "held_after": "SELECT vfs_lock.id FROM vfs_lock WHERE vfs_lock.id = $1::INTEGER FOR UPDATE",
+      "ordinal": 1,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "unrelated": 1,
+      "wait": {
+        "locktype": "transactionid",
+        "mode": "ShareLock",
+        "wait_event": "transactionid",
+        "relation": ""
+      },
+      "blocked_sql": "SELECT vfs_lock.id FROM vfs_lock WHERE vfs_lock.id = $1::INTEGER FOR UPDATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "admin": {
+      "held_after": "UPDATE vfs_meta SET grant_revision=(vfs_meta.grant_revision + $1::BIGINT) WHERE vfs_meta.id = $2::INTEGER",
+      "ordinal": 1,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "unrelated": 1,
+      "wait": {
+        "locktype": "transactionid",
+        "mode": "ShareLock",
+        "wait_event": "transactionid",
+        "relation": ""
+      },
+      "blocked_sql": "UPDATE vfs_meta SET grant_revision=(vfs_meta.grant_revision + $1::BIGINT) WHERE vfs_meta.id = $2::INTEGER",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "posture": {
+      "held_after": "LOCK TABLE vfs_principal_revisions IN EXCLUSIVE MODE",
+      "ordinal": 4,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "edits": 3,
+      "wait": {
+        "locktype": "relation",
+        "mode": "RowShareLock",
+        "wait_event": "relation",
+        "relation": "vfs_principal_revisions"
+      },
+      "blocked_sql": "SELECT vfs_principal_revisions.revision FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id = $1::VA",
+      "sibling": {
+        "wait": {
+          "locktype": "transactionid",
+          "mode": "ShareLock",
+          "wait_event": "transactionid",
+          "relation": ""
+        },
+        "blocked_sql": "UPDATE vfs_entries SET version=(vfs_entries.version + $1::BIGINT) WHERE vfs_entries.entry_id IN ($2::UUID)"
+      },
+      "remote": {
+        "wait": {
+          "locktype": "transactionid",
+          "mode": "ShareLock",
+          "wait_event": "transactionid",
+          "relation": ""
+        },
+        "blocked_sql": "SELECT vfs_lock.id FROM vfs_lock WHERE vfs_lock.id = $1::INTEGER FOR UPDATE"
+      },
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "vfs.permission_denied",
+        "ok",
+        "ok"
+      ]
+    },
+    "relabel": {
+      "held_after": "UPDATE vfs_entries SET everyone_level=$1::SMALLINT FROM unnest($2::TEXT[], $3::TEXT[]) AS anon_1(lo, hi) WHERE vfs_entries.path > (anon_1.lo",
+      "ordinal": 17,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "wait": {
+        "locktype": "transactionid",
+        "mode": "ShareLock",
+        "wait_event": "transactionid",
+        "relation": ""
+      },
+      "blocked_sql": "UPDATE vfs_entries SET kind=incoming.v_kind, version=incoming.v_ver, body_version=CAST(incoming.v_body_ver AS BIGINT), c",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "edge:endpoints": {
+      "held_after": "SELECT vfs_entries.path, vfs_entries.entry_id, vfs_entries.deleted_at, vfs_entries.kind, vfs_entries.owner_id, vfs_entries.everyone_level FR",
+      "ordinal": 1,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "wait": {
+        "locktype": "transactionid",
+        "mode": "ShareLock",
+        "wait_event": "transactionid",
+        "relation": ""
+      },
+      "blocked_sql": "UPDATE vfs_entries SET version=(vfs_entries.version + $1::BIGINT), encoded=CASE WHEN (vfs_entries.kind = $2::VARCHAR) TH",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "accept:body": {
+      "held_after": "SELECT vfs_content.entry_id FROM vfs_content WHERE vfs_content.entry_id = $1::UUID AND convert_to(vfs_content.content, 'UTF8') = $2::BYTEA F",
+      "ordinal": 4,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "wait": {
+        "locktype": "transactionid",
+        "mode": "ShareLock",
+        "wait_event": "transactionid",
+        "relation": ""
+      },
+      "blocked_sql": "SELECT vfs_entries.entry_id, vfs_entries.path, vfs_entries.kind, vfs_entries.version, vfs_entries.executable, vfs_entrie",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "lease": {
+      "held_after": "UPDATE vfs_index_state SET lease_holder=$1::VARCHAR, lease_heartbeat=$2::BIGINT WHERE vfs_index_state.id = $3::INTEGER AND (vfs_index_state.",
+      "ordinal": 1,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "unrelated": 1,
+      "wait": {
+        "locktype": "transactionid",
+        "mode": "ShareLock",
+        "wait_event": "transactionid",
+        "relation": ""
+      },
+      "blocked_sql": "UPDATE vfs_index_state SET lease_holder=$1::VARCHAR, lease_heartbeat=$2::BIGINT WHERE vfs_index_state.id = $3::INTEGER A",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "vfs.conflict"
+      ]
+    },
+    "refresh:chunks": {
+      "held_after": "UPDATE vfs_entries SET chunked=$1::BOOLEAN, indexable=$2::BOOLEAN, chunk_source_hash=vfs_entries.content_hash, chunk_generation=$3::VARCHAR,",
+      "ordinal": 8,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "wait": {
+        "locktype": "transactionid",
+        "mode": "ShareLock",
+        "wait_event": "transactionid",
+        "relation": ""
+      },
+      "blocked_sql": "UPDATE vfs_entries SET kind=incoming.v_kind, version=incoming.v_ver, body_version=CAST(incoming.v_body_ver AS BIGINT), c",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "refresh:publish": {
+      "held_after": "UPDATE vfs_entries SET encoded=CASE WHEN (vfs_entries.version = incoming.v_ver AND vfs_entries.deleted_at IS NULL) THEN $1::BOOLEAN ELSE vfs",
+      "ordinal": 28,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "unrelated": 1,
+      "wait": {
+        "locktype": "transactionid",
+        "mode": "ShareLock",
+        "wait_event": "transactionid",
+        "relation": ""
+      },
+      "blocked_sql": "UPDATE vfs_entries SET kind=incoming.v_kind, version=incoming.v_ver, body_version=CAST(incoming.v_body_ver AS BIGINT), c",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "rebuild:publish": {
+      "held_after": "UPDATE vfs_entries SET encoded=CASE WHEN (vfs_entries.version = incoming.v_ver AND vfs_entries.deleted_at IS NULL) THEN $1::BOOLEAN ELSE vfs",
+      "ordinal": 27,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "wait": {
+        "locktype": "transactionid",
+        "mode": "ShareLock",
+        "wait_event": "transactionid",
+        "relation": ""
+      },
+      "blocked_sql": "UPDATE vfs_entries SET kind=incoming.v_kind, version=incoming.v_ver, body_version=CAST(incoming.v_body_ver AS BIGINT), c",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "rebuild:segments": {
+      "held_after": "SELECT vfs_entries.entry_id, vfs_entries.path FROM vfs_entries WHERE vfs_entries.entry_id IN ($1::UUID) FOR UPDATE",
+      "ordinal": 13,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "wait": {
+        "locktype": "transactionid",
+        "mode": "ShareLock",
+        "wait_event": "transactionid",
+        "relation": ""
+      },
+      "blocked_sql": "UPDATE vfs_entries SET kind=incoming.v_kind, version=incoming.v_ver, body_version=CAST(incoming.v_body_ver AS BIGINT), c",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "rebuild:edges": {
+      "held_after": "SELECT vfs_entries.entry_id, vfs_entries.parent_id FROM vfs_entries WHERE vfs_entries.entry_id IN ($1::UUID) FOR UPDATE",
+      "ordinal": 15,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "wait": {
+        "locktype": "transactionid",
+        "mode": "ShareLock",
+        "wait_event": "transactionid",
+        "relation": ""
+      },
+      "blocked_sql": "UPDATE vfs_entries SET kind=incoming.v_kind, version=incoming.v_ver, body_version=CAST(incoming.v_body_ver AS BIGINT), c",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "rebuild:retention": {
+      "held_after": "SELECT vfs_lock.id FROM vfs_lock WHERE vfs_lock.id = $1::INTEGER FOR UPDATE",
+      "ordinal": 43,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "wait": {
+        "locktype": "transactionid",
+        "mode": "ShareLock",
+        "wait_event": "transactionid",
+        "relation": ""
+      },
+      "blocked_sql": "SELECT vfs_lock.id FROM vfs_lock WHERE vfs_lock.id = $1::INTEGER FOR UPDATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "first_touch": {
+      "held_after": "SELECT pg_advisory_xact_lock($1::BIGINT) AS pg_advisory_xact_lock_1",
+      "ordinal": 2,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "wait": {
+        "locktype": "advisory",
+        "mode": "ExclusiveLock",
+        "wait_event": "advisory",
+        "relation": ""
+      },
+      "blocked_sql": "SELECT pg_advisory_xact_lock($1::BIGINT) AS pg_advisory_xact_lock_1",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    }
+  },
+  "sqlite": {
+    "create:parent": {
+      "held_after": "BEGIN IMMEDIATE",
+      "ordinal": 1,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "busy": 1,
+      "blocked_sql": "BEGIN IMMEDIATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "create:share": {
+      "held_after": "BEGIN IMMEDIATE",
+      "ordinal": 1,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "busy": 1,
+      "blocked_sql": "BEGIN IMMEDIATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "create:unique": {
+      "held_after": "BEGIN IMMEDIATE",
+      "ordinal": 1,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "busy": 1,
+      "blocked_sql": "BEGIN IMMEDIATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "vfs.exists"
+      ]
+    },
+    "create:key": {
+      "held_after": "BEGIN IMMEDIATE",
+      "ordinal": 3,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "busy": 1,
+      "blocked_sql": "BEGIN IMMEDIATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "renew:key": {
+      "held_after": "BEGIN IMMEDIATE",
+      "ordinal": 3,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "busy": 1,
+      "blocked_sql": "BEGIN IMMEDIATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "overwrite:target": {
+      "held_after": "BEGIN IMMEDIATE",
+      "ordinal": 1,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "busy": 1,
+      "blocked_sql": "BEGIN IMMEDIATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "edit:target": {
+      "held_after": "BEGIN IMMEDIATE",
+      "ordinal": 1,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "busy": 1,
+      "blocked_sql": "BEGIN IMMEDIATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "topology": {
+      "held_after": "BEGIN IMMEDIATE",
+      "ordinal": 1,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "busy": 1,
+      "blocked_sql": "BEGIN IMMEDIATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "admin": {
+      "held_after": "BEGIN IMMEDIATE",
+      "ordinal": 1,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "busy": 1,
+      "blocked_sql": "BEGIN IMMEDIATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "posture": {
+      "held_after": "BEGIN IMMEDIATE",
+      "ordinal": 1,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "busy": 1,
+      "blocked_sql": "BEGIN IMMEDIATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "vfs.permission_denied"
+      ]
+    },
+    "relabel": {
+      "held_after": "BEGIN IMMEDIATE",
+      "ordinal": 1,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "busy": 1,
+      "blocked_sql": "BEGIN IMMEDIATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "edge:endpoints": {
+      "held_after": "BEGIN IMMEDIATE",
+      "ordinal": 1,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "busy": 1,
+      "blocked_sql": "BEGIN IMMEDIATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "accept:body": {
+      "held_after": "BEGIN IMMEDIATE",
+      "ordinal": 4,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "busy": 1,
+      "blocked_sql": "BEGIN IMMEDIATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "lease": {
+      "held_after": "BEGIN IMMEDIATE",
+      "ordinal": 1,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "busy": 1,
+      "blocked_sql": "BEGIN IMMEDIATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "vfs.conflict"
+      ]
+    },
+    "refresh:chunks": {
+      "held_after": "BEGIN IMMEDIATE",
+      "ordinal": 1,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "busy": 1,
+      "blocked_sql": "BEGIN IMMEDIATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "refresh:publish": {
+      "held_after": "BEGIN IMMEDIATE",
+      "ordinal": 1,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "busy": 1,
+      "blocked_sql": "BEGIN IMMEDIATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "rebuild:publish": {
+      "held_after": "BEGIN IMMEDIATE",
+      "ordinal": 1,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "busy": 1,
+      "blocked_sql": "BEGIN IMMEDIATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "rebuild:segments": {
+      "held_after": "BEGIN IMMEDIATE",
+      "ordinal": 1,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "busy": 1,
+      "blocked_sql": "BEGIN IMMEDIATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "rebuild:edges": {
+      "held_after": "BEGIN IMMEDIATE",
+      "ordinal": 1,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "busy": 1,
+      "blocked_sql": "BEGIN IMMEDIATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "rebuild:retention": {
+      "held_after": "BEGIN IMMEDIATE",
+      "ordinal": 1,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "busy": 1,
+      "blocked_sql": "BEGIN IMMEDIATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    },
+    "first_touch": {
+      "held_after": "BEGIN IMMEDIATE",
+      "ordinal": 6,
+      "reads": {
+        "read": 3,
+        "ls": 3,
+        "glob": 3,
+        "grep": 3,
+        "search": 3
+      },
+      "busy": 1,
+      "blocked_sql": "BEGIN IMMEDIATE",
+      "completed_before_release": 0,
+      "after_release": [
+        "ok",
+        "ok"
+      ]
+    }
+  }
+}

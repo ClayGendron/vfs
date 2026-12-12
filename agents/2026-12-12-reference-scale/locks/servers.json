@@ -1,0 +1,46 @@
+{
+  "15.20 (Debian 15.20-1.pgdg13+1)|0.8.7": {
+    "sha256": "950a006f49da30ef496ffa56241fea78fd2936224365a3f4f2f9bb90b927b5fe",
+    "changed_cases": {
+      "create:key": {
+        "held_after": "INSERT INTO vfs_replays (request_id, answer_id, op, fingerprint, created_at, expires_at) VALUES ($1::VARCHAR, $2::UUID, $3::VARCHAR, $4::VAR",
+        "ordinal": 4,
+        "reads": {
+          "read": 3,
+          "ls": 3,
+          "glob": 3,
+          "grep": 3,
+          "search": 3
+        },
+        "wait": {
+          "locktype": "transactionid",
+          "mode": "ShareLock",
+          "wait_event": "transactionid",
+          "relation": ""
+        },
+        "blocked_sql": "INSERT INTO vfs_replays (request_id, answer_id, op, fingerprint, created_at, expires_at) VALUES ($1::VARCHAR, $2::UUID, ",
+        "completed_before_release": 0,
+        "after_release": [
+          "ok",
+          "vfs.conflict"
+        ]
+      }
+    }
+  },
+  "16.16 (Debian 16.16-1.pgdg13+1)|0.8.7": {
+    "sha256": "bd6120dc92f52724a9761c231f98f3d2d9a3c31320a504a220a1794a27ee90fa",
+    "changed_cases": {}
+  },
+  "17.12 (Debian 17.12-0+deb13u1)|0.8.0": {
+    "sha256": "bd6120dc92f52724a9761c231f98f3d2d9a3c31320a504a220a1794a27ee90fa",
+    "changed_cases": {}
+  },
+  "18.7 (Debian 18.7-1.pgdg13+5)|0.8.7": {
+    "sha256": "bd6120dc92f52724a9761c231f98f3d2d9a3c31320a504a220a1794a27ee90fa",
+    "changed_cases": {}
+  },
+  "19.0 (Debian 19.0-2.pgdg13+1)|0.8.7": {
+    "sha256": "bd6120dc92f52724a9761c231f98f3d2d9a3c31320a504a220a1794a27ee90fa",
+    "changed_cases": {}
+  }
+}

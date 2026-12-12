@@ -1,0 +1,1931 @@
+{
+  "sqlite": {
+    "version": "3.46.1",
+    "calls": {
+      "cold": {
+        "count": 28,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 28,
+        "ends": [
+          "28 commit"
+        ],
+        "sql": [
+          "BEGIN IMMEDIATE",
+          "SELECT vfs_meta.grant_revision FROM vfs_meta WHERE vfs_meta.id = ?",
+          "SELECT vfs_meta.grant_revision FROM vfs_meta WHERE vfs_meta.id = ?",
+          "SELECT vfs_memberships.principal_id, vfs_memberships.group_id FROM vfs_memberships WHERE vfs_memberships.principal_id IN (?)",
+          "SELECT max(vfs_principal_revisions.revision) AS max_1 FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id IN (?)",
+          "SELECT vfs_relabels.path_prefix, vfs_relabels.revision FROM vfs_relabels ORDER BY vfs_relabels.path_prefix",
+          "SELECT vfs_grants.principal_id, vfs_grants.path_prefix, vfs_grants.level FROM vfs_grants WHERE vfs_grants.principal_id IN (?)",
+          "SELECT vfs_meta.grant_revision FROM vfs_meta WHERE vfs_meta.id = ?",
+          "SELECT vfs_entries.path, vfs_entries.kind, vfs_entries.deleted_at, vfs_entries.everyone_level, vfs_entries.owner_id FROM vfs_entries WHERE vfs_entries.path IN (?, ?, ?) AND vfs_entries.deleted_at IS NULL",
+          "SELECT vfs_grants.path_prefix, vfs_grants.level FROM vfs_grants WHERE vfs_grants.principal_id = ? AND vfs_grants.path_prefix IN (?, ?, ?)",
+          "SELECT vfs_entries.entry_id, vfs_entries.path, vfs_entries.kind, vfs_entries.version, vfs_entries.body_version, vfs_entries.ext, vfs_entries.mime_type, vfs_entries.owner_id, vfs_entries.everyone_level, vfs_entries.source, vfs_entries.size_bytes, vfs_entries.content_hash, vfs_entries.executable FROM vfs_entries WHERE vfs_entries.path IN (?, ?, ?) AND vfs_entries.deleted_at IS NULL",
+          "SELECT vfs_principal_revisions.revision FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id = ?",
+          "SELECT vfs_grants.path_prefix, vfs_grants.level FROM vfs_grants WHERE vfs_grants.principal_id = ? AND vfs_grants.path_prefix IN (?, ?, ?)",
+          "SAVEPOINT sa_savepoint_1",
+          "INSERT INTO vfs_entries (entry_id, parent_id, path, name, kind, version, body_version, content_hash, mime_type, ext, lines, size_bytes, executable, chunked, encoded, indexable, source, render_source_hash, render_generation, render_status, render_detail, render_units, media_width, media_height, owner_id, everyone_level, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (parent_id, name_generation, name) DO NOTHING RETURNING entry_id, path, version",
+          "RELEASE SAVEPOINT sa_savepoint_1",
+          "INSERT INTO vfs_segments (segment, entry_id) VALUES (?, ?)",
+          "INSERT INTO vfs_edges (source_id, target_id, edge_type, provenance) VALUES (?, ?, ?, ?)",
+          "INSERT INTO vfs_versions (entry_id, version_number, payload_kind, content_hash, lines, size_bytes, actor, provenance, source_identity, grant_revision, created_at, source, lines_added, lines_removed, accepted_as_version, content, version_diff, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO vfs_version_subjects (entry_id, version_number, principal_id) VALUES (?, ?, ?)",
+          "INSERT INTO vfs_content (entry_id, created_at, content) VALUES (?, ?, ?)",
+          "UPDATE vfs_entries SET version=(vfs_entries.version + ?) WHERE vfs_entries.entry_id = ? AND vfs_entries.path = ? AND vfs_entries.deleted_at IS NULL",
+          "SELECT max(vfs_principal_revisions.revision) AS max_1 FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id IN (?, ?)",
+          "SELECT vfs_principal_revisions.revision FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id = ?",
+          "SAVEPOINT vfs_statistics",
+          "PRAGMA \"main\".optimize = 0x10003",
+          "PRAGMA \"main\".index_list(\"vfs_version_subjects\")",
+          "RELEASE vfs_statistics"
+        ]
+      },
+      "write": {
+        "count": 23,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 23,
+        "ends": [
+          "23 commit"
+        ],
+        "sql": [
+          "BEGIN IMMEDIATE",
+          "SELECT vfs_meta.grant_revision FROM vfs_meta WHERE vfs_meta.id = ?",
+          "SELECT max(vfs_principal_revisions.revision) AS max_1 FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id IN (?)",
+          "SELECT vfs_relabels.path_prefix, vfs_relabels.revision FROM vfs_relabels ORDER BY vfs_relabels.path_prefix",
+          "SELECT vfs_entries.path, vfs_entries.kind, vfs_entries.deleted_at, vfs_entries.everyone_level, vfs_entries.owner_id FROM vfs_entries WHERE vfs_entries.path IN (?, ?, ?) AND vfs_entries.deleted_at IS NULL",
+          "SELECT vfs_grants.path_prefix, vfs_grants.level FROM vfs_grants WHERE vfs_grants.principal_id = ? AND vfs_grants.path_prefix IN (?, ?, ?)",
+          "SELECT vfs_entries.entry_id, vfs_entries.path, vfs_entries.kind, vfs_entries.version, vfs_entries.body_version, vfs_entries.ext, vfs_entries.mime_type, vfs_entries.owner_id, vfs_entries.everyone_level, vfs_entries.source, vfs_entries.size_bytes, vfs_entries.content_hash, vfs_entries.executable FROM vfs_entries WHERE vfs_entries.path IN (?, ?, ?) AND vfs_entries.deleted_at IS NULL",
+          "SELECT vfs_principal_revisions.revision FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id = ?",
+          "SELECT vfs_grants.path_prefix, vfs_grants.level FROM vfs_grants WHERE vfs_grants.principal_id = ? AND vfs_grants.path_prefix IN (?, ?, ?)",
+          "SAVEPOINT sa_savepoint_1",
+          "INSERT INTO vfs_entries (entry_id, parent_id, path, name, kind, version, body_version, content_hash, mime_type, ext, lines, size_bytes, executable, chunked, encoded, indexable, source, render_source_hash, render_generation, render_status, render_detail, render_units, media_width, media_height, owner_id, everyone_level, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (parent_id, name_generation, name) DO NOTHING RETURNING entry_id, path, version",
+          "RELEASE SAVEPOINT sa_savepoint_1",
+          "INSERT INTO vfs_segments (segment, entry_id) VALUES (?, ?)",
+          "INSERT INTO vfs_edges (source_id, target_id, edge_type, provenance) VALUES (?, ?, ?, ?)",
+          "INSERT INTO vfs_versions (entry_id, version_number, payload_kind, content_hash, lines, size_bytes, actor, provenance, source_identity, grant_revision, created_at, source, lines_added, lines_removed, accepted_as_version, content, version_diff, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO vfs_version_subjects (entry_id, version_number, principal_id) VALUES (?, ?, ?)",
+          "INSERT INTO vfs_content (entry_id, created_at, content) VALUES (?, ?, ?)",
+          "UPDATE vfs_entries SET version=(vfs_entries.version + ?) WHERE vfs_entries.entry_id = ? AND vfs_entries.path = ? AND vfs_entries.deleted_at IS NULL",
+          "SELECT max(vfs_principal_revisions.revision) AS max_1 FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id IN (?, ?)",
+          "SELECT vfs_principal_revisions.revision FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id = ?",
+          "SAVEPOINT vfs_statistics",
+          "PRAGMA \"main\".optimize = 0x10003",
+          "RELEASE vfs_statistics"
+        ]
+      },
+      "overwrite": {
+        "count": 21,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 21,
+        "ends": [
+          "21 commit"
+        ],
+        "sql": [
+          "BEGIN IMMEDIATE",
+          "SELECT vfs_meta.grant_revision FROM vfs_meta WHERE vfs_meta.id = ?",
+          "SELECT max(vfs_principal_revisions.revision) AS max_1 FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id IN (?)",
+          "SELECT vfs_relabels.path_prefix, vfs_relabels.revision FROM vfs_relabels ORDER BY vfs_relabels.path_prefix",
+          "SELECT vfs_entries.path, vfs_entries.kind, vfs_entries.deleted_at, vfs_entries.everyone_level, vfs_entries.owner_id FROM vfs_entries WHERE vfs_entries.path IN (?, ?, ?) AND vfs_entries.deleted_at IS NULL",
+          "SELECT vfs_grants.path_prefix, vfs_grants.level FROM vfs_grants WHERE vfs_grants.principal_id = ? AND vfs_grants.path_prefix IN (?, ?, ?)",
+          "SELECT vfs_entries.entry_id, vfs_entries.path, vfs_entries.kind, vfs_entries.version, vfs_entries.body_version, vfs_entries.ext, vfs_entries.mime_type, vfs_entries.owner_id, vfs_entries.everyone_level, vfs_entries.source, vfs_entries.size_bytes, vfs_entries.content_hash, vfs_entries.executable FROM vfs_entries WHERE vfs_entries.path IN (?, ?, ?) AND vfs_entries.deleted_at IS NULL",
+          "SAVEPOINT sa_savepoint_1",
+          "UPDATE vfs_entries SET kind=?, version=?, body_version=?, content_hash=?, mime_type=?, ext=?, lines=?, size_bytes=?, executable=coalesce(?, vfs_entries.executable), chunked=?, encoded=?, indexable=?, source=?, render_source_hash=?, render_generation=?, render_status=?, render_detail=?, render_units=?, media_width=?, media_height=?, updated_at=? WHERE vfs_entries.entry_id = ? AND vfs_entries.version = ? AND vfs_entries.path = ? AND vfs_entries.deleted_at IS NULL",
+          "RELEASE SAVEPOINT sa_savepoint_1",
+          "SELECT vfs_entries.entry_id, CAST(vfs_content.content AS BLOB) AS content, vfs_blobs.data FROM vfs_entries LEFT OUTER JOIN vfs_content ON vfs_content.entry_id = vfs_entries.entry_id LEFT OUTER JOIN vfs_blobs ON vfs_blobs.entry_id = vfs_entries.entry_id WHERE vfs_entries.entry_id IN (?)",
+          "UPDATE vfs_versions SET payload_kind=?, content_hash=?, lines=?, size_bytes=?, content=CAST(? AS TEXT), data=? WHERE vfs_versions.entry_id = ? AND vfs_versions.version_number = ?",
+          "INSERT INTO vfs_versions (entry_id, version_number, payload_kind, content_hash, lines, size_bytes, actor, provenance, source_identity, grant_revision, created_at, source, lines_added, lines_removed, accepted_as_version, content, version_diff, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO vfs_version_subjects (entry_id, version_number, principal_id) VALUES (?, ?, ?)",
+          "DELETE FROM vfs_content WHERE vfs_content.entry_id IN (?)",
+          "DELETE FROM vfs_blobs WHERE vfs_blobs.entry_id IN (?)",
+          "INSERT INTO vfs_content (entry_id, created_at, content) VALUES (?, ?, ?)",
+          "SELECT max(vfs_principal_revisions.revision) AS max_1 FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id IN (?, ?)",
+          "SAVEPOINT vfs_statistics",
+          "PRAGMA \"main\".optimize = 0x10003",
+          "RELEASE vfs_statistics"
+        ]
+      },
+      "unchanged": {
+        "count": 12,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 12,
+        "ends": [
+          "12 commit"
+        ]
+      },
+      "root": {
+        "count": 22,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 22,
+        "ends": [
+          "22 commit"
+        ]
+      },
+      "keyed": {
+        "count": 29,
+        "commit": 1,
+        "rollback": 1,
+        "busy": 27,
+        "ends": [
+          "2 rollback",
+          "29 commit"
+        ]
+      },
+      "resend": {
+        "count": 2,
+        "commit": 0,
+        "rollback": 1,
+        "busy": 0,
+        "ends": [
+          "2 rollback"
+        ]
+      },
+      "lookup_replay": {
+        "count": 2,
+        "commit": 0,
+        "rollback": 1,
+        "busy": 0,
+        "ends": [
+          "2 rollback"
+        ]
+      },
+      "admits": {
+        "count": 5,
+        "commit": 0,
+        "rollback": 1,
+        "busy": 0,
+        "ends": [
+          "5 rollback"
+        ]
+      },
+      "open_postures": {
+        "count": 2,
+        "commit": 0,
+        "rollback": 1,
+        "busy": 0,
+        "ends": [
+          "2 rollback"
+        ]
+      },
+      "system": {
+        "count": 17,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 17,
+        "ends": [
+          "17 commit"
+        ]
+      },
+      "append": {
+        "count": 22,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 22,
+        "ends": [
+          "22 commit"
+        ]
+      },
+      "edit": {
+        "count": 21,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 21,
+        "ends": [
+          "21 commit"
+        ]
+      },
+      "multi_edit": {
+        "count": 20,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 20,
+        "ends": [
+          "20 commit"
+        ]
+      },
+      "chmod": {
+        "count": 12,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 12,
+        "ends": [
+          "12 commit"
+        ]
+      },
+      "mkdir": {
+        "count": 20,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 20,
+        "ends": [
+          "20 commit"
+        ]
+      },
+      "rebuild": {
+        "count": 121,
+        "commit": 13,
+        "rollback": 6,
+        "busy": 109,
+        "ends": [
+          "5 commit",
+          "7 rollback",
+          "9 rollback",
+          "11 rollback",
+          "24 commit",
+          "44 commit",
+          "50 commit",
+          "61 commit",
+          "64 rollback",
+          "67 rollback",
+          "69 rollback",
+          "75 commit",
+          "83 commit",
+          "91 commit",
+          "98 commit",
+          "106 commit",
+          "111 commit",
+          "116 commit",
+          "121 commit"
+        ]
+      },
+      "refresh": {
+        "count": 55,
+        "commit": 5,
+        "rollback": 2,
+        "busy": 49,
+        "ends": [
+          "5 commit",
+          "9 rollback",
+          "11 rollback",
+          "23 commit",
+          "41 commit",
+          "50 commit",
+          "55 commit"
+        ]
+      },
+      "read": {
+        "count": 4,
+        "commit": 0,
+        "rollback": 1,
+        "busy": 0,
+        "ends": [
+          "4 rollback"
+        ]
+      },
+      "stat": {
+        "count": 4,
+        "commit": 0,
+        "rollback": 1,
+        "busy": 0,
+        "ends": [
+          "4 rollback"
+        ]
+      },
+      "versions": {
+        "count": 6,
+        "commit": 0,
+        "rollback": 1,
+        "busy": 0,
+        "ends": [
+          "6 rollback"
+        ]
+      },
+      "ls": {
+        "count": 5,
+        "commit": 0,
+        "rollback": 1,
+        "busy": 0,
+        "ends": [
+          "5 rollback"
+        ]
+      },
+      "tree": {
+        "count": 5,
+        "commit": 0,
+        "rollback": 1,
+        "busy": 0,
+        "ends": [
+          "5 rollback"
+        ]
+      },
+      "glob": {
+        "count": 4,
+        "commit": 0,
+        "rollback": 1,
+        "busy": 0,
+        "ends": [
+          "4 rollback"
+        ]
+      },
+      "grep": {
+        "count": 10,
+        "commit": 0,
+        "rollback": 1,
+        "busy": 0,
+        "ends": [
+          "10 rollback"
+        ]
+      },
+      "search": {
+        "count": 13,
+        "commit": 0,
+        "rollback": 1,
+        "busy": 0,
+        "ends": [
+          "13 rollback"
+        ]
+      },
+      "historical": {
+        "count": 6,
+        "commit": 0,
+        "rollback": 1,
+        "busy": 0,
+        "ends": [
+          "6 rollback"
+        ]
+      },
+      "mkedge": {
+        "count": 16,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 16,
+        "ends": [
+          "16 commit"
+        ]
+      },
+      "traverse": {
+        "count": 7,
+        "commit": 0,
+        "rollback": 1,
+        "busy": 0,
+        "ends": [
+          "7 rollback"
+        ]
+      },
+      "rmedge": {
+        "count": 14,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 14,
+        "ends": [
+          "14 commit"
+        ]
+      },
+      "copy": {
+        "count": 31,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 31,
+        "ends": [
+          "31 commit"
+        ]
+      },
+      "move": {
+        "count": 31,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 31,
+        "ends": [
+          "31 commit"
+        ]
+      },
+      "delete": {
+        "count": 14,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 14,
+        "ends": [
+          "14 commit"
+        ]
+      },
+      "restore": {
+        "count": 16,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 16,
+        "ends": [
+          "16 commit"
+        ]
+      },
+      "set_trash_days": {
+        "count": 5,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 5,
+        "ends": [
+          "5 commit"
+        ]
+      },
+      "destroy_one": {
+        "count": 18,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 18,
+        "ends": [
+          "18 commit"
+        ]
+      },
+      "destroy": {
+        "count": 48,
+        "commit": 6,
+        "rollback": 0,
+        "busy": 48,
+        "ends": [
+          "18 commit",
+          "25 commit",
+          "31 commit",
+          "38 commit",
+          "43 commit",
+          "48 commit"
+        ]
+      },
+      "accept_body": {
+        "count": 13,
+        "commit": 1,
+        "rollback": 1,
+        "busy": 10,
+        "ends": [
+          "3 rollback",
+          "13 commit"
+        ]
+      },
+      "grant": {
+        "count": 11,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 11,
+        "ends": [
+          "11 commit"
+        ]
+      },
+      "grants": {
+        "count": 2,
+        "commit": 0,
+        "rollback": 1,
+        "busy": 0,
+        "ends": [
+          "2 rollback"
+        ]
+      },
+      "holds": {
+        "count": 4,
+        "commit": 0,
+        "rollback": 1,
+        "busy": 0,
+        "ends": [
+          "4 rollback"
+        ]
+      },
+      "revoke": {
+        "count": 9,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 9,
+        "ends": [
+          "9 commit"
+        ]
+      },
+      "add_member": {
+        "count": 12,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 12,
+        "ends": [
+          "12 commit"
+        ]
+      },
+      "remove_member": {
+        "count": 8,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 8,
+        "ends": [
+          "8 commit"
+        ]
+      },
+      "set_posture": {
+        "count": 35,
+        "commit": 3,
+        "rollback": 0,
+        "busy": 35,
+        "ends": [
+          "13 commit",
+          "28 commit",
+          "35 commit"
+        ]
+      },
+      "rebuild_dirty": {
+        "count": 117,
+        "commit": 13,
+        "rollback": 6,
+        "busy": 103,
+        "ends": [
+          "5 commit",
+          "7 rollback",
+          "9 rollback",
+          "11 rollback",
+          "23 commit",
+          "40 commit",
+          "46 commit",
+          "57 commit",
+          "60 rollback",
+          "63 rollback",
+          "65 rollback",
+          "71 commit",
+          "79 commit",
+          "87 commit",
+          "94 commit",
+          "102 commit",
+          "107 commit",
+          "112 commit",
+          "117 commit"
+        ]
+      },
+      "blob": {
+        "count": 24,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 24,
+        "ends": [
+          "24 commit"
+        ]
+      },
+      "blob_read": {
+        "count": 4,
+        "commit": 0,
+        "rollback": 1,
+        "busy": 0,
+        "ends": [
+          "4 rollback"
+        ]
+      },
+      "blob_replace": {
+        "count": 21,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 21,
+        "ends": [
+          "21 commit"
+        ]
+      },
+      "subtree_move": {
+        "count": 25,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 25,
+        "ends": [
+          "25 commit"
+        ]
+      },
+      "subtree_delete": {
+        "count": 10,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 10,
+        "ends": [
+          "10 commit"
+        ]
+      },
+      "subtree_restore": {
+        "count": 14,
+        "commit": 1,
+        "rollback": 0,
+        "busy": 14,
+        "ends": [
+          "14 commit"
+        ]
+      },
+      "install_extensions": {
+        "count": 1,
+        "commit": 0,
+        "rollback": 1,
+        "busy": 0,
+        "ends": [
+          "1 rollback"
+        ]
+      }
+    }
+  },
+  "postgres": {
+    "version": "17.12 (Debian 17.12-0+deb13u1)",
+    "calls": {
+      "cold": {
+        "count": 28,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 5,
+        "locks": [
+          "1 AccessShareLock vfs_meta",
+          "3 AccessShareLock vfs_memberships",
+          "4 AccessShareLock vfs_principal_revisions",
+          "5 AccessShareLock vfs_relabels",
+          "6 AccessShareLock vfs_grants",
+          "8 AccessShareLock vfs_entries",
+          "14 RowExclusiveLock vfs_entries",
+          "17 AccessShareLock vfs_segments",
+          "17 RowExclusiveLock vfs_segments",
+          "19 AccessShareLock vfs_edges",
+          "19 RowExclusiveLock vfs_edges",
+          "21 AccessShareLock vfs_versions",
+          "21 RowExclusiveLock vfs_versions",
+          "23 AccessShareLock vfs_version_subjects",
+          "23 RowExclusiveLock vfs_version_subjects",
+          "25 AccessShareLock vfs_content",
+          "25 RowExclusiveLock vfs_content",
+          "26 No Key Update vfs_entries x1",
+          "28 RowShareLock vfs_principal_revisions",
+          "28 For Share vfs_principal_revisions x1",
+          "28 commit"
+        ],
+        "sql": [
+          "SELECT vfs_meta.grant_revision FROM vfs_meta WHERE vfs_meta.id = $1::INTEGER",
+          "SELECT vfs_meta.grant_revision FROM vfs_meta WHERE vfs_meta.id = $1::INTEGER",
+          "SELECT vfs_memberships.principal_id, vfs_memberships.group_id FROM vfs_memberships WHERE vfs_memberships.principal_id IN ($1::VARCHAR)",
+          "SELECT max(vfs_principal_revisions.revision) AS max_1 FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id IN ($1::VARCHAR)",
+          "SELECT vfs_relabels.path_prefix, vfs_relabels.revision FROM vfs_relabels ORDER BY vfs_relabels.path_prefix",
+          "SELECT vfs_grants.principal_id, vfs_grants.path_prefix, vfs_grants.level FROM vfs_grants WHERE vfs_grants.principal_id IN ($1::VARCHAR)",
+          "SELECT vfs_meta.grant_revision FROM vfs_meta WHERE vfs_meta.id = $1::INTEGER",
+          "SELECT vfs_entries.path, vfs_entries.kind, vfs_entries.deleted_at, vfs_entries.everyone_level, vfs_entries.owner_id FROM vfs_entries WHERE vfs_entries.path IN ($1::VARCHAR, $2::VARCHAR, $3::VARCHAR) AND vfs_entries.deleted_at IS NULL",
+          "SELECT vfs_grants.path_prefix, vfs_grants.level FROM vfs_grants WHERE vfs_grants.principal_id = $1::VARCHAR AND vfs_grants.path_prefix IN ($2::VARCHAR, $3::VARCHAR, $4::VARCHAR)",
+          "SELECT vfs_entries.entry_id, vfs_entries.path, vfs_entries.kind, vfs_entries.version, vfs_entries.body_version, vfs_entries.ext, vfs_entries.mime_type, vfs_entries.owner_id, vfs_entries.everyone_level, vfs_entries.source, vfs_entries.size_bytes, vfs_entries.content_hash, vfs_entries.executable FROM vfs_entries WHERE vfs_entries.path IN ($1::VARCHAR, $2::VARCHAR, $3::VARCHAR) AND vfs_entries.deleted_at IS NULL",
+          "SELECT vfs_principal_revisions.revision FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id = $1::VARCHAR",
+          "SELECT vfs_grants.path_prefix, vfs_grants.level FROM vfs_grants WHERE vfs_grants.principal_id = $1::VARCHAR AND vfs_grants.path_prefix IN ($2::VARCHAR, $3::VARCHAR, $4::VARCHAR)",
+          "SAVEPOINT sa_savepoint_1",
+          "INSERT INTO vfs_entries (entry_id, parent_id, path, name, kind, version, body_version, content_hash, mime_type, ext, lines, size_bytes, executable, chunked, encoded, indexable, source, render_source_hash, render_generation, render_status, render_detail, render_units, media_width, media_height, owner_id, everyone_level, created_at, updated_at) VALUES ($1::UUID, $2::UUID, $3::VARCHAR, $4::VARCHAR, $5::VARCHAR, $6::BIGINT, $7::BIGINT, $8::VARCHAR, $9::VARCHAR, $10::VARCHAR, $11::INTEGER, $12::INTEGER, $13::BOOLEAN, $14::BOOLEAN, $15::BOOLEAN, $16::BOOLEAN, $17::VARCHAR, $18::VARCHAR, $19::VARCHAR, $20::VARCHAR, $21::VARCHAR, $22::VARCHAR, $23::INTEGER, $24::INTEGER, $25::VARCHAR, $26::SMALLINT, $27::TIMESTAMP WITH TIME ZONE, $28::TIMESTAMP WITH TIME ZONE) ON CONFLICT (parent_id, name_generation, name) DO NOTHING RETURNING vfs_entries.entry_id, vfs_entries.path, vfs_entries.version",
+          "RELEASE SAVEPOINT sa_savepoint_1",
+          "SELECT 1",
+          "COPY vfs_segments FROM STDIN BINARY (1 rows)",
+          "SELECT 1",
+          "COPY vfs_edges FROM STDIN BINARY (1 rows)",
+          "SELECT 1",
+          "COPY vfs_versions FROM STDIN BINARY (1 rows)",
+          "SELECT 1",
+          "COPY vfs_version_subjects FROM STDIN BINARY (1 rows)",
+          "SELECT 1",
+          "COPY vfs_content FROM STDIN BINARY (1 rows)",
+          "UPDATE vfs_entries SET version=(vfs_entries.version + $1::BIGINT) FROM (VALUES ($2::UUID, $3::VARCHAR)) AS incoming (v_id, v_path) WHERE vfs_entries.entry_id = incoming.v_id AND vfs_entries.path = incoming.v_path AND vfs_entries.deleted_at IS NULL RETURNING vfs_entries.entry_id",
+          "SELECT max(vfs_principal_revisions.revision) AS max_1 FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id IN ($1::VARCHAR, $2::VARCHAR)",
+          "SELECT vfs_principal_revisions.revision FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id = $1::VARCHAR FOR SHARE"
+        ]
+      },
+      "write": {
+        "count": 24,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 5,
+        "locks": [
+          "1 AccessShareLock vfs_meta",
+          "2 AccessShareLock vfs_principal_revisions",
+          "3 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_entries",
+          "5 AccessShareLock vfs_grants",
+          "10 RowExclusiveLock vfs_entries",
+          "13 AccessShareLock vfs_segments",
+          "13 RowExclusiveLock vfs_segments",
+          "15 AccessShareLock vfs_edges",
+          "15 RowExclusiveLock vfs_edges",
+          "17 AccessShareLock vfs_versions",
+          "17 RowExclusiveLock vfs_versions",
+          "19 AccessShareLock vfs_version_subjects",
+          "19 RowExclusiveLock vfs_version_subjects",
+          "21 AccessShareLock vfs_content",
+          "21 RowExclusiveLock vfs_content",
+          "22 No Key Update vfs_entries x1",
+          "24 RowShareLock vfs_principal_revisions",
+          "24 For Share vfs_principal_revisions x1",
+          "24 commit"
+        ],
+        "sql": [
+          "SELECT vfs_meta.grant_revision FROM vfs_meta WHERE vfs_meta.id = $1::INTEGER",
+          "SELECT max(vfs_principal_revisions.revision) AS max_1 FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id IN ($1::VARCHAR)",
+          "SELECT vfs_relabels.path_prefix, vfs_relabels.revision FROM vfs_relabels ORDER BY vfs_relabels.path_prefix",
+          "SELECT vfs_entries.path, vfs_entries.kind, vfs_entries.deleted_at, vfs_entries.everyone_level, vfs_entries.owner_id FROM vfs_entries WHERE vfs_entries.path IN ($1::VARCHAR, $2::VARCHAR, $3::VARCHAR) AND vfs_entries.deleted_at IS NULL",
+          "SELECT vfs_grants.path_prefix, vfs_grants.level FROM vfs_grants WHERE vfs_grants.principal_id = $1::VARCHAR AND vfs_grants.path_prefix IN ($2::VARCHAR, $3::VARCHAR, $4::VARCHAR)",
+          "SELECT vfs_entries.entry_id, vfs_entries.path, vfs_entries.kind, vfs_entries.version, vfs_entries.body_version, vfs_entries.ext, vfs_entries.mime_type, vfs_entries.owner_id, vfs_entries.everyone_level, vfs_entries.source, vfs_entries.size_bytes, vfs_entries.content_hash, vfs_entries.executable FROM vfs_entries WHERE vfs_entries.path IN ($1::VARCHAR, $2::VARCHAR, $3::VARCHAR) AND vfs_entries.deleted_at IS NULL",
+          "SELECT vfs_principal_revisions.revision FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id = $1::VARCHAR",
+          "SELECT vfs_grants.path_prefix, vfs_grants.level FROM vfs_grants WHERE vfs_grants.principal_id = $1::VARCHAR AND vfs_grants.path_prefix IN ($2::VARCHAR, $3::VARCHAR, $4::VARCHAR)",
+          "SAVEPOINT sa_savepoint_1",
+          "INSERT INTO vfs_entries (entry_id, parent_id, path, name, kind, version, body_version, content_hash, mime_type, ext, lines, size_bytes, executable, chunked, encoded, indexable, source, render_source_hash, render_generation, render_status, render_detail, render_units, media_width, media_height, owner_id, everyone_level, created_at, updated_at) VALUES ($1::UUID, $2::UUID, $3::VARCHAR, $4::VARCHAR, $5::VARCHAR, $6::BIGINT, $7::BIGINT, $8::VARCHAR, $9::VARCHAR, $10::VARCHAR, $11::INTEGER, $12::INTEGER, $13::BOOLEAN, $14::BOOLEAN, $15::BOOLEAN, $16::BOOLEAN, $17::VARCHAR, $18::VARCHAR, $19::VARCHAR, $20::VARCHAR, $21::VARCHAR, $22::VARCHAR, $23::INTEGER, $24::INTEGER, $25::VARCHAR, $26::SMALLINT, $27::TIMESTAMP WITH TIME ZONE, $28::TIMESTAMP WITH TIME ZONE) ON CONFLICT (parent_id, name_generation, name) DO NOTHING RETURNING vfs_entries.entry_id, vfs_entries.path, vfs_entries.version",
+          "RELEASE SAVEPOINT sa_savepoint_1",
+          "SELECT 1",
+          "COPY vfs_segments FROM STDIN BINARY (1 rows)",
+          "SELECT 1",
+          "COPY vfs_edges FROM STDIN BINARY (1 rows)",
+          "SELECT 1",
+          "COPY vfs_versions FROM STDIN BINARY (1 rows)",
+          "SELECT 1",
+          "COPY vfs_version_subjects FROM STDIN BINARY (1 rows)",
+          "SELECT 1",
+          "COPY vfs_content FROM STDIN BINARY (1 rows)",
+          "UPDATE vfs_entries SET version=(vfs_entries.version + $1::BIGINT) FROM (VALUES ($2::UUID, $3::VARCHAR)) AS incoming (v_id, v_path) WHERE vfs_entries.entry_id = incoming.v_id AND vfs_entries.path = incoming.v_path AND vfs_entries.deleted_at IS NULL RETURNING vfs_entries.entry_id",
+          "SELECT max(vfs_principal_revisions.revision) AS max_1 FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id IN ($1::VARCHAR, $2::VARCHAR)",
+          "SELECT vfs_principal_revisions.revision FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id = $1::VARCHAR FOR SHARE"
+        ]
+      },
+      "overwrite": {
+        "count": 18,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 3,
+        "locks": [
+          "1 AccessShareLock vfs_meta",
+          "2 AccessShareLock vfs_principal_revisions",
+          "3 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_entries",
+          "5 AccessShareLock vfs_grants",
+          "7 RowExclusiveLock vfs_entries",
+          "7 No Key Update vfs_entries x1",
+          "8 AccessShareLock vfs_blobs",
+          "8 AccessShareLock vfs_content",
+          "9 RowExclusiveLock vfs_versions",
+          "9 No Key Update vfs_versions x1",
+          "11 AccessShareLock vfs_versions",
+          "13 AccessShareLock vfs_version_subjects",
+          "13 RowExclusiveLock vfs_version_subjects",
+          "14 RowExclusiveLock vfs_content",
+          "14 Update vfs_content x1",
+          "15 RowExclusiveLock vfs_blobs",
+          "18 commit"
+        ],
+        "sql": [
+          "SELECT vfs_meta.grant_revision FROM vfs_meta WHERE vfs_meta.id = $1::INTEGER",
+          "SELECT max(vfs_principal_revisions.revision) AS max_1 FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id IN ($1::VARCHAR)",
+          "SELECT vfs_relabels.path_prefix, vfs_relabels.revision FROM vfs_relabels ORDER BY vfs_relabels.path_prefix",
+          "SELECT vfs_entries.path, vfs_entries.kind, vfs_entries.deleted_at, vfs_entries.everyone_level, vfs_entries.owner_id FROM vfs_entries WHERE vfs_entries.path IN ($1::VARCHAR, $2::VARCHAR, $3::VARCHAR) AND vfs_entries.deleted_at IS NULL",
+          "SELECT vfs_grants.path_prefix, vfs_grants.level FROM vfs_grants WHERE vfs_grants.principal_id = $1::VARCHAR AND vfs_grants.path_prefix IN ($2::VARCHAR, $3::VARCHAR, $4::VARCHAR)",
+          "SELECT vfs_entries.entry_id, vfs_entries.path, vfs_entries.kind, vfs_entries.version, vfs_entries.body_version, vfs_entries.ext, vfs_entries.mime_type, vfs_entries.owner_id, vfs_entries.everyone_level, vfs_entries.source, vfs_entries.size_bytes, vfs_entries.content_hash, vfs_entries.executable FROM vfs_entries WHERE vfs_entries.path IN ($1::VARCHAR, $2::VARCHAR, $3::VARCHAR) AND vfs_entries.deleted_at IS NULL",
+          "UPDATE vfs_entries SET kind=incoming.v_kind, version=incoming.v_ver, body_version=CAST(incoming.v_body_ver AS BIGINT), content_hash=incoming.v_content_hash, mime_type=incoming.v_mime_type, ext=incoming.v_ext, lines=CAST(incoming.v_lines AS INTEGER), size_bytes=CAST(incoming.v_size_bytes AS INTEGER), executable=coalesce(CAST(incoming.v_executable AS BOOLEAN), vfs_entries.executable), chunked=CAST(incoming.v_chunked AS BOOLEAN), encoded=CAST(incoming.v_encoded AS BOOLEAN), indexable=CAST(incoming.v_indexable AS BOOLEAN), source=incoming.v_source, render_source_hash=incoming.v_render_source_hash, render_generation=incoming.v_render_generation, render_status=incoming.v_render_status, render_detail=incoming.v_render_detail, render_units=incoming.v_render_units, media_width=CAST(incoming.v_media_width AS INTEGER), media_height=CAST(incoming.v_media_height AS INTEGER), updated_at=CAST(incoming.v_updated_at AS TIMESTAMP WITH TIME ZONE) FROM (VALUES ($1::UUID, $2::BIGINT, $3::BIGINT, $4::BIGINT, $5::VARCHAR, NULL, $6::VARCHAR, $7::VARCHAR, NULL, $8::VARCHAR, $9::INTEGER, $10::INTEGER, $11::BOOLEAN, $12::BOOLEAN, $13::BOOLEAN, $14::VARCHAR, NULL, NULL, NULL, NULL, NULL, NULL, NULL, $15::TIMESTAMP WITH TIME ZONE)) AS incoming (v_id, v_base, v_ver, v_body_ver, v_path, v_executable, v_kind, v_content_hash, v_mime_type, v_ext, v_lines, v_size_bytes, v_chunked, v_encoded, v_indexable, v_source, v_render_status, v_render_source_hash, v_render_generation, v_render_detail, v_render_units, v_media_width, v_media_height, v_updated_at) WHERE vfs_entries.entry_id = incoming.v_id AND vfs_entries.path = incoming.v_path AND vfs_entries.deleted_at IS NULL AND vfs_entries.version = incoming.v_base RETURNING vfs_entries.entry_id, vfs_entries.version",
+          "SELECT vfs_entries.entry_id, vfs_content.content, vfs_blobs.data FROM vfs_entries LEFT OUTER JOIN vfs_content ON vfs_content.entry_id = vfs_entries.entry_id LEFT OUTER JOIN vfs_blobs ON vfs_blobs.entry_id = vfs_entries.entry_id WHERE vfs_entries.entry_id IN ($1::UUID)",
+          "UPDATE vfs_versions SET payload_kind=incoming.v_kind, content_hash=incoming.v_hash, lines=CAST(incoming.v_lines AS INTEGER), size_bytes=CAST(incoming.v_size AS INTEGER), content=incoming.v_content, data=CAST(incoming.v_data AS BYTEA) FROM (VALUES ($1::UUID, $2::INTEGER, $3::VARCHAR, $4::VARCHAR, $5::INTEGER, $6::INTEGER, $7::VARCHAR, NULL)) AS incoming (v_eid, v_ver, v_kind, v_hash, v_lines, v_size, v_content, v_data) WHERE vfs_versions.entry_id = incoming.v_eid AND vfs_versions.version_number = incoming.v_ver RETURNING vfs_versions.entry_id, vfs_versions.version_number",
+          "SELECT 1",
+          "COPY vfs_versions FROM STDIN BINARY (1 rows)",
+          "SELECT 1",
+          "COPY vfs_version_subjects FROM STDIN BINARY (1 rows)",
+          "DELETE FROM vfs_content WHERE vfs_content.entry_id IN ($1::UUID)",
+          "DELETE FROM vfs_blobs WHERE vfs_blobs.entry_id IN ($1::UUID)",
+          "SELECT 1",
+          "COPY vfs_content FROM STDIN BINARY (1 rows)",
+          "SELECT max(vfs_principal_revisions.revision) AS max_1 FROM vfs_principal_revisions WHERE vfs_principal_revisions.principal_id IN ($1::VARCHAR, $2::VARCHAR)"
+        ]
+      },
+      "unchanged": {
+        "count": 8,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 0,
+        "locks": [
+          "1 AccessShareLock vfs_meta",
+          "2 AccessShareLock vfs_principal_revisions",
+          "3 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_entries",
+          "5 AccessShareLock vfs_grants",
+          "7 AccessShareLock vfs_blobs",
+          "7 AccessShareLock vfs_content",
+          "8 commit"
+        ]
+      },
+      "root": {
+        "count": 22,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 4,
+        "locks": [
+          "1 AccessShareLock vfs_meta",
+          "2 AccessShareLock vfs_principal_revisions",
+          "3 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_entries",
+          "5 AccessShareLock vfs_grants",
+          "10 RowExclusiveLock vfs_entries",
+          "13 AccessShareLock vfs_edges",
+          "13 RowExclusiveLock vfs_edges",
+          "15 AccessShareLock vfs_versions",
+          "15 RowExclusiveLock vfs_versions",
+          "17 AccessShareLock vfs_version_subjects",
+          "17 RowExclusiveLock vfs_version_subjects",
+          "19 AccessShareLock vfs_content",
+          "19 RowExclusiveLock vfs_content",
+          "20 No Key Update vfs_entries x1",
+          "22 RowShareLock vfs_principal_revisions",
+          "22 For Share vfs_principal_revisions x1",
+          "22 commit"
+        ]
+      },
+      "keyed": {
+        "count": 30,
+        "commit": 1,
+        "rollback": 1,
+        "copies": 5,
+        "locks": [
+          "1 AccessShareLock vfs_replay_pages",
+          "1 AccessShareLock vfs_replays",
+          "1 rollback",
+          "4 RowExclusiveLock vfs_replays",
+          "6 AccessShareLock vfs_meta",
+          "7 AccessShareLock vfs_principal_revisions",
+          "8 AccessShareLock vfs_relabels",
+          "9 AccessShareLock vfs_entries",
+          "10 AccessShareLock vfs_grants",
+          "15 RowExclusiveLock vfs_entries",
+          "18 AccessShareLock vfs_segments",
+          "18 RowExclusiveLock vfs_segments",
+          "20 AccessShareLock vfs_edges",
+          "20 RowExclusiveLock vfs_edges",
+          "22 AccessShareLock vfs_versions",
+          "22 RowExclusiveLock vfs_versions",
+          "24 AccessShareLock vfs_version_subjects",
+          "24 RowExclusiveLock vfs_version_subjects",
+          "26 AccessShareLock vfs_content",
+          "26 RowExclusiveLock vfs_content",
+          "27 No Key Update vfs_entries x1",
+          "28 RowExclusiveLock vfs_replay_pages",
+          "30 RowShareLock vfs_principal_revisions",
+          "30 For Share vfs_principal_revisions x1",
+          "30 commit"
+        ]
+      },
+      "resend": {
+        "count": 1,
+        "commit": 0,
+        "rollback": 1,
+        "copies": 0,
+        "locks": [
+          "1 AccessShareLock vfs_replay_pages",
+          "1 AccessShareLock vfs_replays",
+          "1 rollback"
+        ]
+      },
+      "lookup_replay": {
+        "count": 1,
+        "commit": 0,
+        "rollback": 1,
+        "copies": 0,
+        "locks": [
+          "1 AccessShareLock vfs_replay_pages",
+          "1 AccessShareLock vfs_replays",
+          "1 rollback"
+        ]
+      },
+      "admits": {
+        "count": 4,
+        "commit": 0,
+        "rollback": 1,
+        "copies": 0,
+        "locks": [
+          "1 AccessShareLock vfs_principal_revisions",
+          "2 AccessShareLock vfs_relabels",
+          "3 AccessShareLock vfs_entries",
+          "4 AccessShareLock vfs_grants",
+          "4 rollback"
+        ]
+      },
+      "open_postures": {
+        "count": 1,
+        "commit": 0,
+        "rollback": 1,
+        "copies": 0,
+        "locks": [
+          "1 AccessShareLock vfs_grants",
+          "1 rollback"
+        ]
+      },
+      "system": {
+        "count": 17,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 4,
+        "locks": [
+          "1 AccessShareLock vfs_entries",
+          "2 AccessShareLock vfs_principal_revisions",
+          "3 AccessShareLock vfs_grants",
+          "5 RowExclusiveLock vfs_entries",
+          "8 AccessShareLock vfs_segments",
+          "8 RowExclusiveLock vfs_segments",
+          "10 AccessShareLock vfs_edges",
+          "10 RowExclusiveLock vfs_edges",
+          "11 AccessShareLock vfs_meta",
+          "13 AccessShareLock vfs_versions",
+          "13 RowExclusiveLock vfs_versions",
+          "15 AccessShareLock vfs_content",
+          "15 RowExclusiveLock vfs_content",
+          "16 No Key Update vfs_entries x1",
+          "17 RowShareLock vfs_principal_revisions",
+          "17 For Share vfs_principal_revisions x1",
+          "17 commit"
+        ]
+      },
+      "append": {
+        "count": 19,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 3,
+        "locks": [
+          "1 AccessShareLock vfs_meta",
+          "2 AccessShareLock vfs_principal_revisions",
+          "3 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_entries",
+          "5 AccessShareLock vfs_grants",
+          "6 RowShareLock vfs_entries",
+          "6 For Update vfs_entries x1",
+          "7 AccessShareLock vfs_blobs",
+          "7 AccessShareLock vfs_content",
+          "8 RowExclusiveLock vfs_entries",
+          "8 Update vfs_entries x1",
+          "9 AccessShareLock vfs_versions",
+          "10 RowExclusiveLock vfs_versions",
+          "10 No Key Update vfs_versions x1",
+          "14 AccessShareLock vfs_version_subjects",
+          "14 RowExclusiveLock vfs_version_subjects",
+          "15 RowExclusiveLock vfs_content",
+          "15 Update vfs_content x1",
+          "16 RowExclusiveLock vfs_blobs",
+          "19 commit"
+        ]
+      },
+      "edit": {
+        "count": 18,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 3,
+        "locks": [
+          "1 AccessShareLock vfs_meta",
+          "2 AccessShareLock vfs_principal_revisions",
+          "3 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_entries",
+          "5 AccessShareLock vfs_grants",
+          "6 RowShareLock vfs_entries",
+          "6 For Update vfs_entries x1",
+          "7 AccessShareLock vfs_content",
+          "8 RowExclusiveLock vfs_entries",
+          "8 Update vfs_entries x1",
+          "9 RowExclusiveLock vfs_versions",
+          "9 No Key Update vfs_versions x1",
+          "11 AccessShareLock vfs_versions",
+          "13 AccessShareLock vfs_version_subjects",
+          "13 RowExclusiveLock vfs_version_subjects",
+          "14 RowExclusiveLock vfs_content",
+          "14 Update vfs_content x1",
+          "15 RowExclusiveLock vfs_blobs",
+          "18 commit"
+        ]
+      },
+      "multi_edit": {
+        "count": 17,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 3,
+        "locks": [
+          "1 AccessShareLock vfs_meta",
+          "2 AccessShareLock vfs_principal_revisions",
+          "3 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_entries",
+          "5 AccessShareLock vfs_grants",
+          "6 AccessShareLock vfs_content",
+          "7 RowExclusiveLock vfs_entries",
+          "7 No Key Update vfs_entries x2",
+          "8 RowExclusiveLock vfs_versions",
+          "8 No Key Update vfs_versions x2",
+          "10 AccessShareLock vfs_versions",
+          "12 AccessShareLock vfs_version_subjects",
+          "12 RowExclusiveLock vfs_version_subjects",
+          "13 RowExclusiveLock vfs_content",
+          "13 Update vfs_content x2",
+          "14 RowExclusiveLock vfs_blobs",
+          "17 commit"
+        ]
+      },
+      "chmod": {
+        "count": 8,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 0,
+        "locks": [
+          "1 RowShareLock vfs_entries",
+          "1 For Update vfs_entries x1",
+          "2 AccessShareLock vfs_meta",
+          "3 AccessShareLock vfs_principal_revisions",
+          "4 AccessShareLock vfs_relabels",
+          "5 AccessShareLock vfs_entries",
+          "6 AccessShareLock vfs_grants",
+          "7 RowExclusiveLock vfs_entries",
+          "7 Update vfs_entries x1",
+          "8 commit"
+        ]
+      },
+      "mkdir": {
+        "count": 18,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 2,
+        "locks": [
+          "1 AccessShareLock vfs_meta",
+          "2 AccessShareLock vfs_principal_revisions",
+          "3 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_entries",
+          "5 AccessShareLock vfs_grants",
+          "10 RowExclusiveLock vfs_entries",
+          "13 AccessShareLock vfs_segments",
+          "13 RowExclusiveLock vfs_segments",
+          "15 AccessShareLock vfs_edges",
+          "15 RowExclusiveLock vfs_edges",
+          "16 No Key Update vfs_entries x1",
+          "18 RowShareLock vfs_principal_revisions",
+          "18 For Share vfs_principal_revisions x1",
+          "18 commit"
+        ]
+      },
+      "rebuild": {
+        "count": 62,
+        "commit": 13,
+        "rollback": 6,
+        "copies": 5,
+        "locks": [
+          "1 RowExclusiveLock vfs_index_state",
+          "1 No Key Update vfs_index_state x1",
+          "1 commit",
+          "2 AccessShareLock vfs_entries",
+          "2 rollback",
+          "3 AccessShareLock vfs_entries",
+          "3 rollback",
+          "4 AccessShareLock vfs_entries",
+          "4 rollback",
+          "5 AccessShareLock vfs_content",
+          "5 AccessShareLock vfs_entries",
+          "7 RowExclusiveLock vfs_entries",
+          "7 No Key Update vfs_entries x8",
+          "9 AccessShareLock vfs_chunks",
+          "10 RowExclusiveLock vfs_chunks",
+          "13 RowExclusiveLock vfs_index_state",
+          "13 No Key Update vfs_index_state x1",
+          "13 commit",
+          "14 AccessShareLock vfs_index_state",
+          "15 AccessShareLock vfs_gram_epochs",
+          "16 AccessShareLock vfs_content",
+          "16 AccessShareLock vfs_entries",
+          "18 AccessShareLock vfs_grams_posting_list",
+          "18 RowExclusiveLock vfs_grams_posting_list",
+          "19 AccessShareLock vfs_chunks",
+          "22 AccessShareLock vfs_lex_docs",
+          "22 RowExclusiveLock vfs_lex_docs",
+          "23 RowExclusiveLock vfs_lex_stats",
+          "25 AccessShareLock vfs_lex_df",
+          "25 RowExclusiveLock vfs_lex_df",
+          "27 AccessShareLock vfs_lex_postings",
+          "27 RowExclusiveLock vfs_lex_postings",
+          "28 RowExclusiveLock vfs_gram_epochs",
+          "28 commit",
+          "29 RowExclusiveLock vfs_entries",
+          "29 No Key Update vfs_entries x8",
+          "30 RowExclusiveLock vfs_index_state",
+          "30 No Key Update vfs_index_state x1",
+          "30 commit",
+          "31 AccessShareLock vfs_index_state",
+          "32 RowExclusiveLock vfs_grams_posting_list",
+          "33 RowExclusiveLock vfs_lex_docs",
+          "34 RowExclusiveLock vfs_lex_postings",
+          "35 RowExclusiveLock vfs_lex_df",
+          "36 RowExclusiveLock vfs_lex_stats",
+          "37 RowExclusiveLock vfs_gram_epochs",
+          "37 commit",
+          "38 AccessShareLock vfs_segments",
+          "39 AccessShareLock vfs_entries",
+          "39 rollback",
+          "40 AccessShareLock vfs_entries",
+          "41 AccessShareLock vfs_edges",
+          "41 rollback",
+          "42 AccessShareLock vfs_entries",
+          "42 rollback",
+          "43 RowExclusiveLock vfs_signals",
+          "44 RowExclusiveLock vfs_signal_epochs",
+          "44 commit",
+          "45 RowShareLock vfs_lock",
+          "45 For Update vfs_lock x1",
+          "46 AccessShareLock vfs_meta",
+          "47 AccessShareLock vfs_entries",
+          "48 RowExclusiveLock vfs_index_state",
+          "48 No Key Update vfs_index_state x1",
+          "48 commit",
+          "49 RowShareLock vfs_lock",
+          "49 For Update vfs_lock x1",
+          "50 AccessShareLock vfs_content",
+          "51 AccessShareLock vfs_entries",
+          "52 RowExclusiveLock vfs_index_state",
+          "52 No Key Update vfs_index_state x1",
+          "52 commit",
+          "53 RowShareLock vfs_lock",
+          "53 For Update vfs_lock x1",
+          "54 AccessShareLock vfs_blobs",
+          "55 RowExclusiveLock vfs_index_state",
+          "55 No Key Update vfs_index_state x1",
+          "55 commit",
+          "56 RowShareLock vfs_lock",
+          "56 For Update vfs_lock x1",
+          "57 AccessShareLock vfs_versions",
+          "58 AccessShareLock vfs_entries",
+          "59 RowExclusiveLock vfs_index_state",
+          "59 No Key Update vfs_index_state x1",
+          "59 commit",
+          "60 RowExclusiveLock vfs_replays",
+          "60 RowShareLock vfs_replays",
+          "60 commit",
+          "61 AccessShareLock vfs_replays",
+          "61 RowExclusiveLock vfs_replay_pages",
+          "61 RowShareLock vfs_replay_pages",
+          "61 commit",
+          "62 RowExclusiveLock vfs_index_state",
+          "62 No Key Update vfs_index_state x1",
+          "62 commit"
+        ]
+      },
+      "refresh": {
+        "count": 38,
+        "commit": 5,
+        "rollback": 2,
+        "copies": 5,
+        "locks": [
+          "1 RowExclusiveLock vfs_index_state",
+          "1 No Key Update vfs_index_state x1",
+          "1 commit",
+          "2 AccessShareLock vfs_index_state",
+          "3 AccessShareLock vfs_lex_stats",
+          "4 AccessShareLock vfs_gram_epochs",
+          "4 rollback",
+          "5 AccessShareLock vfs_entries",
+          "5 rollback",
+          "6 AccessShareLock vfs_content",
+          "6 AccessShareLock vfs_entries",
+          "8 RowExclusiveLock vfs_entries",
+          "8 No Key Update vfs_entries x1",
+          "10 AccessShareLock vfs_chunks",
+          "11 RowExclusiveLock vfs_chunks",
+          "14 RowExclusiveLock vfs_index_state",
+          "14 No Key Update vfs_index_state x1",
+          "14 commit",
+          "15 AccessShareLock vfs_index_state",
+          "16 AccessShareLock vfs_entries",
+          "17 AccessShareLock vfs_gram_epochs",
+          "18 AccessShareLock vfs_content",
+          "20 AccessShareLock vfs_grams_posting_list",
+          "20 RowExclusiveLock vfs_grams_posting_list",
+          "21 AccessShareLock vfs_chunks",
+          "24 AccessShareLock vfs_lex_docs",
+          "24 RowExclusiveLock vfs_lex_docs",
+          "25 AccessShareLock vfs_lex_stats",
+          "26 AccessShareLock vfs_lex_df",
+          "27 RowExclusiveLock vfs_lex_stats",
+          "29 RowExclusiveLock vfs_lex_df",
+          "31 AccessShareLock vfs_lex_postings",
+          "31 RowExclusiveLock vfs_lex_postings",
+          "32 RowExclusiveLock vfs_gram_epochs",
+          "32 commit",
+          "33 RowExclusiveLock vfs_entries",
+          "33 No Key Update vfs_entries x1",
+          "34 AccessShareLock vfs_gram_epochs",
+          "35 RowExclusiveLock vfs_lex_docs",
+          "36 RowExclusiveLock vfs_gram_epochs",
+          "36 No Key Update vfs_gram_epochs x1",
+          "37 RowExclusiveLock vfs_index_state",
+          "37 No Key Update vfs_index_state x1",
+          "37 commit",
+          "38 RowExclusiveLock vfs_index_state",
+          "38 No Key Update vfs_index_state x1",
+          "38 commit"
+        ]
+      },
+      "read": {
+        "count": 4,
+        "commit": 0,
+        "rollback": 1,
+        "copies": 0,
+        "locks": [
+          "1 AccessShareLock vfs_principal_revisions",
+          "2 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_content",
+          "4 AccessShareLock vfs_entries",
+          "4 rollback"
+        ]
+      },
+      "stat": {
+        "count": 4,
+        "commit": 0,
+        "rollback": 1,
+        "copies": 0,
+        "locks": [
+          "1 AccessShareLock vfs_principal_revisions",
+          "2 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_entries",
+          "4 rollback"
+        ]
+      },
+      "versions": {
+        "count": 6,
+        "commit": 0,
+        "rollback": 1,
+        "copies": 0,
+        "locks": [
+          "1 AccessShareLock vfs_principal_revisions",
+          "2 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_entries",
+          "5 AccessShareLock vfs_versions",
+          "6 AccessShareLock vfs_version_subjects",
+          "6 rollback"
+        ]
+      },
+      "ls": {
+        "count": 5,
+        "commit": 0,
+        "rollback": 1,
+        "copies": 0,
+        "locks": [
+          "1 AccessShareLock vfs_principal_revisions",
+          "2 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_entries",
+          "5 rollback"
+        ]
+      },
+      "tree": {
+        "count": 5,
+        "commit": 0,
+        "rollback": 1,
+        "copies": 0,
+        "locks": [
+          "1 AccessShareLock vfs_principal_revisions",
+          "2 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_entries",
+          "5 rollback"
+        ]
+      },
+      "glob": {
+        "count": 4,
+        "commit": 0,
+        "rollback": 1,
+        "copies": 0,
+        "locks": [
+          "1 AccessShareLock vfs_principal_revisions",
+          "2 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_entries",
+          "4 rollback"
+        ]
+      },
+      "grep": {
+        "count": 10,
+        "commit": 0,
+        "rollback": 1,
+        "copies": 0,
+        "locks": [
+          "1 AccessShareLock vfs_principal_revisions",
+          "2 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_entries",
+          "4 AccessShareLock vfs_index_state",
+          "5 AccessShareLock vfs_gram_epochs",
+          "6 AccessShareLock vfs_grams_posting_list",
+          "10 AccessShareLock vfs_content",
+          "10 rollback"
+        ]
+      },
+      "search": {
+        "count": 13,
+        "commit": 0,
+        "rollback": 1,
+        "copies": 0,
+        "locks": [
+          "1 AccessShareLock vfs_principal_revisions",
+          "2 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_entries",
+          "4 AccessShareLock vfs_index_state",
+          "5 AccessShareLock vfs_gram_epochs",
+          "6 AccessShareLock vfs_lex_df",
+          "7 AccessShareLock vfs_lex_stats",
+          "8 AccessShareLock vfs_lex_docs",
+          "9 AccessShareLock vfs_lex_postings",
+          "13 AccessShareLock vfs_chunks",
+          "13 rollback"
+        ]
+      },
+      "historical": {
+        "count": 6,
+        "commit": 0,
+        "rollback": 1,
+        "copies": 0,
+        "locks": [
+          "1 AccessShareLock vfs_principal_revisions",
+          "2 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_entries",
+          "5 AccessShareLock vfs_versions",
+          "6 rollback"
+        ]
+      },
+      "mkedge": {
+        "count": 13,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 1,
+        "locks": [
+          "1 AccessShareLock vfs_meta",
+          "2 AccessShareLock vfs_principal_revisions",
+          "3 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_entries",
+          "5 AccessShareLock vfs_grants",
+          "7 RowShareLock vfs_entries",
+          "7 For Update vfs_entries x2",
+          "8 AccessShareLock vfs_edges",
+          "11 RowExclusiveLock vfs_edges",
+          "13 commit"
+        ]
+      },
+      "traverse": {
+        "count": 7,
+        "commit": 0,
+        "rollback": 1,
+        "copies": 0,
+        "locks": [
+          "1 AccessShareLock vfs_principal_revisions",
+          "2 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_entries",
+          "5 AccessShareLock vfs_edges",
+          "7 rollback"
+        ]
+      },
+      "rmedge": {
+        "count": 10,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 0,
+        "locks": [
+          "1 AccessShareLock vfs_meta",
+          "2 AccessShareLock vfs_principal_revisions",
+          "3 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_entries",
+          "5 AccessShareLock vfs_grants",
+          "8 AccessShareLock vfs_edges",
+          "9 RowExclusiveLock vfs_edges",
+          "9 Update vfs_edges x1",
+          "10 commit"
+        ]
+      },
+      "copy": {
+        "count": 33,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 6,
+        "locks": [
+          "1 RowShareLock vfs_lock",
+          "1 For Update vfs_lock x1",
+          "2 AccessShareLock vfs_meta",
+          "3 AccessShareLock vfs_principal_revisions",
+          "4 AccessShareLock vfs_relabels",
+          "5 AccessShareLock vfs_entries",
+          "7 AccessShareLock vfs_grants",
+          "17 RowExclusiveLock vfs_entries",
+          "20 AccessShareLock vfs_segments",
+          "20 RowExclusiveLock vfs_segments",
+          "22 AccessShareLock vfs_edges",
+          "22 RowExclusiveLock vfs_edges",
+          "23 AccessShareLock vfs_blobs",
+          "23 AccessShareLock vfs_content",
+          "25 RowExclusiveLock vfs_content",
+          "27 AccessShareLock vfs_versions",
+          "27 RowExclusiveLock vfs_versions",
+          "29 AccessShareLock vfs_version_subjects",
+          "29 RowExclusiveLock vfs_version_subjects",
+          "30 No Key Update vfs_entries x1",
+          "33 RowShareLock vfs_principal_revisions",
+          "33 For Share vfs_principal_revisions x1",
+          "33 commit"
+        ]
+      },
+      "move": {
+        "count": 27,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 0,
+        "locks": [
+          "1 RowShareLock vfs_lock",
+          "1 For Update vfs_lock x1",
+          "2 AccessShareLock vfs_meta",
+          "3 AccessShareLock vfs_principal_revisions",
+          "4 AccessShareLock vfs_relabels",
+          "5 AccessShareLock vfs_entries",
+          "6 AccessShareLock vfs_grants",
+          "18 RowExclusiveLock vfs_entries",
+          "20 RowExclusiveLock vfs_edges",
+          "20 Update vfs_edges x1",
+          "21 RowExclusiveLock vfs_segments",
+          "21 Update vfs_segments x1",
+          "23 No Key Update vfs_entries x1",
+          "24 No Key Update vfs_entries x2",
+          "27 RowShareLock vfs_principal_revisions",
+          "27 For Share vfs_principal_revisions x1",
+          "27 commit"
+        ]
+      },
+      "delete": {
+        "count": 10,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 0,
+        "locks": [
+          "1 RowShareLock vfs_lock",
+          "1 For Update vfs_lock x1",
+          "2 AccessShareLock vfs_meta",
+          "3 AccessShareLock vfs_principal_revisions",
+          "4 AccessShareLock vfs_relabels",
+          "5 AccessShareLock vfs_entries",
+          "6 AccessShareLock vfs_grants",
+          "8 RowExclusiveLock vfs_entries",
+          "8 Update vfs_entries x1",
+          "9 No Key Update vfs_entries x1",
+          "10 commit"
+        ]
+      },
+      "restore": {
+        "count": 12,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 0,
+        "locks": [
+          "1 RowShareLock vfs_lock",
+          "1 For Update vfs_lock x1",
+          "2 AccessShareLock vfs_meta",
+          "3 AccessShareLock vfs_principal_revisions",
+          "4 AccessShareLock vfs_relabels",
+          "5 AccessShareLock vfs_entries",
+          "8 RowExclusiveLock vfs_entries",
+          "10 No Key Update vfs_entries x1",
+          "12 commit"
+        ]
+      },
+      "set_trash_days": {
+        "count": 1,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 0,
+        "locks": [
+          "1 RowExclusiveLock vfs_meta",
+          "1 No Key Update vfs_meta x1",
+          "1 commit"
+        ]
+      },
+      "destroy_one": {
+        "count": 14,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 0,
+        "locks": [
+          "1 RowShareLock vfs_lock",
+          "1 For Update vfs_lock x1",
+          "2 AccessShareLock vfs_entries",
+          "5 RowExclusiveLock vfs_entries",
+          "5 Update vfs_entries x1",
+          "6 RowExclusiveLock vfs_content",
+          "6 Update vfs_content x1",
+          "7 RowExclusiveLock vfs_blobs",
+          "8 RowExclusiveLock vfs_versions",
+          "8 Update vfs_versions x2",
+          "9 RowExclusiveLock vfs_version_subjects",
+          "9 Update vfs_version_subjects x1",
+          "10 RowExclusiveLock vfs_chunks",
+          "10 Update vfs_chunks x1",
+          "11 RowExclusiveLock vfs_segments",
+          "11 Update vfs_segments x1",
+          "12 RowExclusiveLock vfs_edges",
+          "13 Update vfs_edges x1",
+          "14 commit"
+        ]
+      },
+      "destroy": {
+        "count": 24,
+        "commit": 6,
+        "rollback": 0,
+        "copies": 0,
+        "locks": [
+          "1 RowShareLock vfs_lock",
+          "1 For Update vfs_lock x1",
+          "2 AccessShareLock vfs_meta",
+          "3 AccessShareLock vfs_entries",
+          "5 RowExclusiveLock vfs_entries",
+          "5 Update vfs_entries x1",
+          "6 RowExclusiveLock vfs_content",
+          "6 Update vfs_content x1",
+          "7 RowExclusiveLock vfs_blobs",
+          "8 RowExclusiveLock vfs_versions",
+          "8 Update vfs_versions x1",
+          "9 RowExclusiveLock vfs_version_subjects",
+          "9 Update vfs_version_subjects x1",
+          "10 RowExclusiveLock vfs_chunks",
+          "11 RowExclusiveLock vfs_segments",
+          "11 Update vfs_segments x1",
+          "12 RowExclusiveLock vfs_edges",
+          "13 Update vfs_edges x1",
+          "14 commit",
+          "15 RowShareLock vfs_lock",
+          "15 For Update vfs_lock x1",
+          "16 AccessShareLock vfs_content",
+          "17 AccessShareLock vfs_entries",
+          "17 commit",
+          "18 RowShareLock vfs_lock",
+          "18 For Update vfs_lock x1",
+          "19 AccessShareLock vfs_blobs",
+          "19 commit",
+          "20 RowShareLock vfs_lock",
+          "20 For Update vfs_lock x1",
+          "21 AccessShareLock vfs_versions",
+          "22 AccessShareLock vfs_entries",
+          "22 commit",
+          "23 RowExclusiveLock vfs_replays",
+          "23 RowShareLock vfs_replays",
+          "23 commit",
+          "24 AccessShareLock vfs_replays",
+          "24 RowExclusiveLock vfs_replay_pages",
+          "24 RowShareLock vfs_replay_pages",
+          "24 commit"
+        ]
+      },
+      "accept_body": {
+        "count": 8,
+        "commit": 1,
+        "rollback": 1,
+        "copies": 0,
+        "locks": [
+          "1 AccessShareLock vfs_entries",
+          "2 AccessShareLock vfs_content",
+          "2 rollback",
+          "3 RowShareLock vfs_entries",
+          "3 For Update vfs_entries x1",
+          "4 RowShareLock vfs_content",
+          "4 For Update vfs_content x1",
+          "5 AccessShareLock vfs_meta",
+          "6 RowExclusiveLock vfs_versions",
+          "6 No Key Update vfs_versions x1",
+          "8 RowExclusiveLock vfs_entries",
+          "8 Update vfs_entries x1",
+          "8 commit"
+        ]
+      },
+      "grant": {
+        "count": 7,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 0,
+        "locks": [
+          "1 RowExclusiveLock vfs_meta",
+          "1 No Key Update vfs_meta x1",
+          "2 AccessShareLock vfs_meta",
+          "3 AccessShareLock vfs_grants",
+          "4 RowExclusiveLock vfs_principal_revisions",
+          "6 RowExclusiveLock vfs_grants",
+          "7 commit"
+        ]
+      },
+      "grants": {
+        "count": 1,
+        "commit": 0,
+        "rollback": 1,
+        "copies": 0,
+        "locks": [
+          "1 AccessShareLock vfs_grants",
+          "1 rollback"
+        ]
+      },
+      "holds": {
+        "count": 3,
+        "commit": 0,
+        "rollback": 1,
+        "copies": 0,
+        "locks": [
+          "1 AccessShareLock vfs_principal_revisions",
+          "2 AccessShareLock vfs_relabels",
+          "3 AccessShareLock vfs_grants",
+          "3 rollback"
+        ]
+      },
+      "revoke": {
+        "count": 5,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 0,
+        "locks": [
+          "1 RowExclusiveLock vfs_meta",
+          "1 No Key Update vfs_meta x1",
+          "2 AccessShareLock vfs_meta",
+          "3 AccessShareLock vfs_grants",
+          "4 RowExclusiveLock vfs_grants",
+          "4 Update vfs_grants x1",
+          "5 RowExclusiveLock vfs_principal_revisions",
+          "5 No Key Update vfs_principal_revisions x1",
+          "5 commit"
+        ]
+      },
+      "add_member": {
+        "count": 7,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 0,
+        "locks": [
+          "1 RowExclusiveLock vfs_meta",
+          "1 No Key Update vfs_meta x1",
+          "2 AccessShareLock vfs_meta",
+          "3 AccessShareLock vfs_memberships",
+          "6 RowExclusiveLock vfs_principal_revisions",
+          "6 No Key Update vfs_principal_revisions x1",
+          "7 RowExclusiveLock vfs_memberships",
+          "7 commit"
+        ]
+      },
+      "remove_member": {
+        "count": 4,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 0,
+        "locks": [
+          "1 RowExclusiveLock vfs_meta",
+          "1 No Key Update vfs_meta x1",
+          "2 AccessShareLock vfs_meta",
+          "3 RowExclusiveLock vfs_memberships",
+          "3 Update vfs_memberships x1",
+          "4 RowExclusiveLock vfs_principal_revisions",
+          "4 No Key Update vfs_principal_revisions x1",
+          "4 commit"
+        ]
+      },
+      "set_posture": {
+        "count": 23,
+        "commit": 3,
+        "rollback": 0,
+        "copies": 0,
+        "locks": [
+          "1 RowExclusiveLock vfs_meta",
+          "1 No Key Update vfs_meta x1",
+          "2 AccessShareLock vfs_meta",
+          "3 AccessShareLock vfs_grants",
+          "4 ExclusiveLock vfs_principal_revisions",
+          "5 RowExclusiveLock vfs_principal_revisions",
+          "5 No Key Update vfs_principal_revisions x1",
+          "6 RowExclusiveLock vfs_relabels",
+          "8 RowExclusiveLock vfs_grants",
+          "9 commit",
+          "10 RowExclusiveLock vfs_meta",
+          "10 No Key Update vfs_meta x1",
+          "11 AccessShareLock vfs_meta",
+          "12 AccessShareLock vfs_relabels",
+          "13 AccessShareLock vfs_grants",
+          "15 AccessShareLock vfs_entries",
+          "16 RowExclusiveLock vfs_entries",
+          "16 No Key Update vfs_entries x1",
+          "17 No Key Update vfs_entries x9",
+          "18 RowExclusiveLock vfs_relabels",
+          "18 Update vfs_relabels x1",
+          "20 commit",
+          "21 RowExclusiveLock vfs_meta",
+          "21 No Key Update vfs_meta x1",
+          "22 AccessShareLock vfs_meta",
+          "23 AccessShareLock vfs_relabels",
+          "23 commit"
+        ]
+      },
+      "rebuild_dirty": {
+        "count": 64,
+        "commit": 13,
+        "rollback": 6,
+        "copies": 5,
+        "locks": [
+          "1 RowExclusiveLock vfs_index_state",
+          "1 No Key Update vfs_index_state x1",
+          "1 commit",
+          "2 AccessShareLock vfs_entries",
+          "2 rollback",
+          "3 AccessShareLock vfs_entries",
+          "3 rollback",
+          "4 AccessShareLock vfs_entries",
+          "4 rollback",
+          "5 AccessShareLock vfs_content",
+          "5 AccessShareLock vfs_entries",
+          "7 RowExclusiveLock vfs_entries",
+          "7 No Key Update vfs_entries x1",
+          "9 AccessShareLock vfs_chunks",
+          "10 RowExclusiveLock vfs_chunks",
+          "10 Update vfs_chunks x1",
+          "13 RowExclusiveLock vfs_index_state",
+          "13 No Key Update vfs_index_state x1",
+          "13 commit",
+          "14 AccessShareLock vfs_index_state",
+          "15 AccessShareLock vfs_gram_epochs",
+          "18 AccessShareLock vfs_content",
+          "18 AccessShareLock vfs_entries",
+          "20 AccessShareLock vfs_grams_posting_list",
+          "20 RowExclusiveLock vfs_grams_posting_list",
+          "21 AccessShareLock vfs_chunks",
+          "24 AccessShareLock vfs_lex_docs",
+          "24 RowExclusiveLock vfs_lex_docs",
+          "25 RowExclusiveLock vfs_lex_stats",
+          "27 AccessShareLock vfs_lex_df",
+          "27 RowExclusiveLock vfs_lex_df",
+          "29 AccessShareLock vfs_lex_postings",
+          "29 RowExclusiveLock vfs_lex_postings",
+          "30 RowExclusiveLock vfs_gram_epochs",
+          "30 commit",
+          "31 RowExclusiveLock vfs_entries",
+          "31 No Key Update vfs_entries x8",
+          "32 RowExclusiveLock vfs_index_state",
+          "32 No Key Update vfs_index_state x1",
+          "32 commit",
+          "33 AccessShareLock vfs_index_state",
+          "34 RowExclusiveLock vfs_grams_posting_list",
+          "34 Update vfs_grams_posting_list x33",
+          "35 RowExclusiveLock vfs_lex_docs",
+          "35 Update vfs_lex_docs x9",
+          "36 RowExclusiveLock vfs_lex_postings",
+          "36 Update vfs_lex_postings x7",
+          "37 RowExclusiveLock vfs_lex_df",
+          "37 Update vfs_lex_df x7",
+          "38 RowExclusiveLock vfs_lex_stats",
+          "38 Update vfs_lex_stats x2",
+          "39 RowExclusiveLock vfs_gram_epochs",
+          "39 Update vfs_gram_epochs x2",
+          "39 commit",
+          "40 AccessShareLock vfs_segments",
+          "41 AccessShareLock vfs_entries",
+          "41 rollback",
+          "42 AccessShareLock vfs_entries",
+          "43 AccessShareLock vfs_edges",
+          "43 rollback",
+          "44 AccessShareLock vfs_entries",
+          "44 rollback",
+          "45 RowExclusiveLock vfs_signals",
+          "46 RowExclusiveLock vfs_signal_epochs",
+          "46 commit",
+          "47 RowShareLock vfs_lock",
+          "47 For Update vfs_lock x1",
+          "48 AccessShareLock vfs_meta",
+          "49 AccessShareLock vfs_entries",
+          "50 RowExclusiveLock vfs_index_state",
+          "50 No Key Update vfs_index_state x1",
+          "50 commit",
+          "51 RowShareLock vfs_lock",
+          "51 For Update vfs_lock x1",
+          "52 AccessShareLock vfs_content",
+          "53 AccessShareLock vfs_entries",
+          "54 RowExclusiveLock vfs_index_state",
+          "54 No Key Update vfs_index_state x1",
+          "54 commit",
+          "55 RowShareLock vfs_lock",
+          "55 For Update vfs_lock x1",
+          "56 AccessShareLock vfs_blobs",
+          "57 RowExclusiveLock vfs_index_state",
+          "57 No Key Update vfs_index_state x1",
+          "57 commit",
+          "58 RowShareLock vfs_lock",
+          "58 For Update vfs_lock x1",
+          "59 AccessShareLock vfs_versions",
+          "60 AccessShareLock vfs_entries",
+          "61 RowExclusiveLock vfs_index_state",
+          "61 No Key Update vfs_index_state x1",
+          "61 commit",
+          "62 RowExclusiveLock vfs_replays",
+          "62 RowShareLock vfs_replays",
+          "62 commit",
+          "63 AccessShareLock vfs_replays",
+          "63 RowExclusiveLock vfs_replay_pages",
+          "63 RowShareLock vfs_replay_pages",
+          "63 commit",
+          "64 RowExclusiveLock vfs_index_state",
+          "64 No Key Update vfs_index_state x1",
+          "64 commit"
+        ]
+      },
+      "blob": {
+        "count": 24,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 5,
+        "locks": [
+          "1 AccessShareLock vfs_meta",
+          "2 AccessShareLock vfs_principal_revisions",
+          "3 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_entries",
+          "5 AccessShareLock vfs_grants",
+          "10 RowExclusiveLock vfs_entries",
+          "13 AccessShareLock vfs_segments",
+          "13 RowExclusiveLock vfs_segments",
+          "15 AccessShareLock vfs_edges",
+          "15 RowExclusiveLock vfs_edges",
+          "17 AccessShareLock vfs_versions",
+          "17 RowExclusiveLock vfs_versions",
+          "19 AccessShareLock vfs_version_subjects",
+          "19 RowExclusiveLock vfs_version_subjects",
+          "21 AccessShareLock vfs_blobs",
+          "21 RowExclusiveLock vfs_blobs",
+          "22 No Key Update vfs_entries x1",
+          "24 RowShareLock vfs_principal_revisions",
+          "24 For Share vfs_principal_revisions x1",
+          "24 commit"
+        ]
+      },
+      "blob_read": {
+        "count": 4,
+        "commit": 0,
+        "rollback": 1,
+        "copies": 0,
+        "locks": [
+          "1 AccessShareLock vfs_principal_revisions",
+          "2 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_blobs",
+          "4 AccessShareLock vfs_entries",
+          "4 rollback"
+        ]
+      },
+      "blob_replace": {
+        "count": 18,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 3,
+        "locks": [
+          "1 AccessShareLock vfs_meta",
+          "2 AccessShareLock vfs_principal_revisions",
+          "3 AccessShareLock vfs_relabels",
+          "4 AccessShareLock vfs_entries",
+          "5 AccessShareLock vfs_grants",
+          "7 RowExclusiveLock vfs_entries",
+          "7 No Key Update vfs_entries x1",
+          "8 AccessShareLock vfs_blobs",
+          "8 AccessShareLock vfs_content",
+          "9 RowExclusiveLock vfs_versions",
+          "9 No Key Update vfs_versions x1",
+          "11 AccessShareLock vfs_versions",
+          "13 AccessShareLock vfs_version_subjects",
+          "13 RowExclusiveLock vfs_version_subjects",
+          "14 RowExclusiveLock vfs_content",
+          "15 RowExclusiveLock vfs_blobs",
+          "15 Update vfs_blobs x1",
+          "18 commit"
+        ]
+      },
+      "subtree_move": {
+        "count": 21,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 0,
+        "locks": [
+          "1 RowShareLock vfs_lock",
+          "1 For Update vfs_lock x1",
+          "2 AccessShareLock vfs_entries",
+          "7 AccessShareLock vfs_principal_revisions",
+          "8 AccessShareLock vfs_grants",
+          "11 RowExclusiveLock vfs_entries",
+          "13 RowExclusiveLock vfs_edges",
+          "13 No Key Update vfs_edges x1",
+          "15 Update vfs_entries x1",
+          "16 RowExclusiveLock vfs_segments",
+          "16 Update vfs_segments x1",
+          "18 No Key Update vfs_entries x1",
+          "21 RowShareLock vfs_principal_revisions",
+          "21 For Share vfs_principal_revisions x1",
+          "21 commit"
+        ]
+      },
+      "subtree_delete": {
+        "count": 6,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 0,
+        "locks": [
+          "1 RowShareLock vfs_lock",
+          "1 For Update vfs_lock x1",
+          "2 AccessShareLock vfs_entries",
+          "3 RowExclusiveLock vfs_entries",
+          "3 Update vfs_entries x1",
+          "4 Update vfs_entries x2",
+          "6 No Key Update vfs_entries x1",
+          "6 commit"
+        ]
+      },
+      "subtree_restore": {
+        "count": 10,
+        "commit": 1,
+        "rollback": 0,
+        "copies": 0,
+        "locks": [
+          "1 RowShareLock vfs_lock",
+          "1 For Update vfs_lock x1",
+          "2 AccessShareLock vfs_entries",
+          "6 RowExclusiveLock vfs_entries",
+          "9 No Key Update vfs_entries x1",
+          "10 commit"
+        ]
+      },
+      "install_extensions": {
+        "count": 4,
+        "commit": 1,
+        "rollback": 1,
+        "copies": 0,
+        "locks": [
+          "3 commit",
+          "4 rollback"
+        ]
+      }
+    }
+  }
+}
