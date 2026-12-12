@@ -440,6 +440,7 @@ class CallAccount:
 
     def prepare_flush(self, records: Sequence[Mapping[str, object]]) -> CallFlushSnapshot | None:
         """Build the absolute writer and open-episode rows for one flush transaction."""
+        self._last_sent = None
         try:
             return self._on_prepare_flush(records)
         except Exception:
@@ -552,7 +553,6 @@ class CallAccount:
         self._closing = True
 
     def _on_prepare_flush(self, records: Sequence[Mapping[str, object]]) -> CallFlushSnapshot | None:
-        self._last_sent = None
         if not self._active:
             return None
         now = self._safe_now()

@@ -625,6 +625,9 @@ class BehindWriter:
                 _log.info(_BOUND_CLEARED, self._label, self._bound_dropped)
                 self._bound_warned = False
                 self._bound_dropped = 0
+        elif self._bound_warned and not self._buffer:
+            self._bound_warned = False
+            self._bound_dropped = 0
         failed = [(entry, whole or lost[entry.kind.name]) for entry in batch if whole or entry.kind.name in lost]
         for entry in batch:
             del self._flight[entry.number]

@@ -1344,12 +1344,12 @@ async def test_a_kind_that_owes_is_flushed_with_no_rows_once_each_wake(
 
 @pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
 async def test_the_rows_left_at_close_are_dropped_before_the_last_write(
+    place: RecordPlace,
     stores: Callable[..., KernelStore],
 ) -> None:
-    """When a flush at close fails with never_lands, remaining buffered rows drop with close before the final write."""
+    """Remaining rows drop before Step 3's final write on never_lands, and Step 3 skips when Step 1 is held/refused."""
     store = stores()
     table = await probe_table(store)
-    account = _SpyAccount()
     events: list[tuple[Any, ...]] = []
 
     async def write_or_fail(owner: KernelStore, transaction: Transaction, rows: Sequence[Mapping[str, object]]) -> None:
@@ -1392,9 +1392,77 @@ async def test_the_rows_left_at_close_are_dropped_before_the_last_write(
         (5, "close"),
     ]
 
+    # When Step 1 is held at close, Step 3 must not issue another flush even though the account owes.
+    store_held = stores()
+    table_held = await probe_table(store_held)
+    without_waiting(store_held)
+    held_account = _CloseAccount()
+    held_kind = BehindKind(name="held_no_step3", write=probe_kind(table_held).write, account=held_account)
+    store_held.register_behind(held_kind)
+    held_flushes = 0
+
+    async def count_held_flushes() -> None:
+        nonlocal held_flushes
+        held_flushes += 1
+
+    holder = HeldWriter(sqlite_file_of(place))
+    holder.hold()
+    try:
+        store_held.put_behind(held_kind, probe_rows(FLUSH_ROWS + 2, owner="hclose"))
+        with pytest.raises(KernelStoreUnavailable):
+            await store_held.drain()
+        with seams.installed("kernel-store:before-flush", count_held_flushes):
+            await asyncio.wait_for(store_held.close(within=10), timeout=_DEADLINE)
+    finally:
+        holder.release()
+    assert held_flushes == 1
+    assert [(len(rows), reason) for rows, reason in held_account.dropped_calls] == [
+        (FLUSH_ROWS, "close"),
+        (2, "close"),
+    ]
+
+    # When Step 1 is refused at close (wrong format), Step 3 must not issue another flush either.
+    bumper = stores()
+    await bumper.ensure_ready()
+
+    async def bump_ver(transaction: Transaction) -> None:
+        await transaction.execute(update(bumper.tables.meta).values(format_version=KERNEL_FORMAT_VERSION + 1))
+
+    await bumper.commit(bump_ver)
+    await bumper.close()
+
+    store_ref = stores()
+    ref_account = _CloseAccount()
+    ref_kind = BehindKind(name="ref_no_step3", write=probe_kind(table_held).write, account=ref_account)
+    store_ref.register_behind(ref_kind)
+    ref_flushes = 0
+
+    async def count_ref_flushes() -> None:
+        nonlocal ref_flushes
+        ref_flushes += 1
+
+    try:
+        for row in probe_rows(FLUSH_ROWS + 2, owner="rclose"):
+            store_ref._writer._add(ref_kind, row, None)
+        with seams.installed("kernel-store:before-flush", count_ref_flushes):
+            await asyncio.wait_for(store_ref.close(within=10), timeout=_DEADLINE)
+    finally:
+        repair_engine = create_async_engine(f"sqlite+aiosqlite:///{sqlite_file_of(place)}")
+        try:
+            async with repair_engine.begin() as conn:
+                await conn.execute(text(f"UPDATE vfs_kernel_meta SET format_version = {KERNEL_FORMAT_VERSION}"))
+        finally:
+            await repair_engine.dispose()
+    assert ref_flushes == 1
+    assert [(len(rows), reason) for rows, reason in ref_account.dropped_calls] == [
+        (FLUSH_ROWS, "refused"),
+        (2, "close"),
+    ]
+
 
 @pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
 async def test_a_drop_by_the_bound_alone_is_said_once_and_counted_when_the_buffer_empties(
+    place: RecordPlace,
     stores: Callable[..., KernelStore],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -1449,6 +1517,102 @@ async def test_a_drop_by_the_bound_alone_is_said_once_and_counted_when_the_buffe
         await store.drain()
     assert len(records(caplog, "WARNING")) == 1
     assert len(records(caplog, "INFO")) == 1 and "1" in records(caplog, "INFO")[0]
+
+    # Multi-flush drain: INFO fires only once the buffer is completely empty, not after the first flush.
+    caplog.clear()
+    store_big = stores(behind_capacity=FLUSH_ROWS + 4)
+    table_big = await probe_table(store_big)
+    kind_big = probe_kind(table_big)
+    store_big.register_behind(kind_big)
+    first_gate = Gate()
+    second_gate = Gate()
+    flush_seen = 0
+
+    async def step_flushes() -> None:
+        nonlocal flush_seen
+        flush_seen += 1
+        if flush_seen == 1:
+            await first_gate()
+        elif flush_seen == 2:
+            await second_gate()
+
+    with seams.installed("kernel-store:before-flush", step_flushes):
+        store_big.put_behind(kind_big, probe_rows(FLUSH_ROWS + 10, owner="multi"))
+        assert len(records(caplog, "WARNING")) == 1
+        assert records(caplog, "INFO") == []
+        first_gate.open()
+        await second_gate.reached.wait()
+        assert len(store_big._writer._buffer) == 4
+        assert records(caplog, "INFO") == []
+        second_gate.open()
+        await store_big.drain()
+    infos_multi = records(caplog, "INFO")
+    assert len(infos_multi) == 1 and "6" in infos_multi[0]
+
+    # Bound overflow while a flush is already held emits no bound WARNING or bound-cleared INFO.
+    caplog.clear()
+    store_held = stores(behind_capacity=4)
+    table_held = await probe_table(store_held)
+    without_waiting(store_held)
+    kind_held = probe_kind(table_held)
+    store_held.register_behind(kind_held)
+    holder = HeldWriter(sqlite_file_of(place))
+    holder.hold()
+    try:
+        store_held.put_behind(kind_held, probe_rows(2, owner="hold1"))
+        with pytest.raises(KernelStoreUnavailable):
+            await store_held.drain()
+        assert len(records(caplog, "WARNING")) == 1
+        caplog.clear()
+        store_held.put_behind(kind_held, probe_rows(6, owner="hold_ovf"))
+        assert records(caplog, "WARNING") == []
+    finally:
+        holder.release()
+    await store_held.drain()
+    held_infos = records(caplog, "INFO")
+    assert len(held_infos) == 1 and "is written again" in held_infos[0]
+
+    # A refused flush emptying the buffer resets bound-warning state so the next overflow warns cleanly.
+    caplog.clear()
+    bumper = stores()
+    await bumper.ensure_ready()
+
+    async def bump_ver(transaction: Transaction) -> None:
+        await transaction.execute(update(bumper.tables.meta).values(format_version=KERNEL_FORMAT_VERSION + 1))
+
+    await bumper.commit(bump_ver)
+    await bumper.close()
+
+    store_ref = stores(behind_capacity=4)
+    kind_ref = probe_kind(table)
+    store_ref.register_behind(kind_ref)
+    ref_gate = Gate()
+    try:
+        with seams.installed("kernel-store:before-flush", ref_gate):
+            store_ref.put_behind(kind_ref, probe_rows(6, owner="ref1"))
+            assert len(records(caplog, "WARNING")) == 1
+            ref_gate.open()
+            with pytest.raises(KernelStoreUnavailable) as exc:
+                await store_ref.drain()
+            assert exc.value.error.kind is ErrorKind.schema_mismatch
+        assert records(caplog, "INFO") == []
+    finally:
+        repair_engine = create_async_engine(f"sqlite+aiosqlite:///{sqlite_file_of(place)}")
+        try:
+            async with repair_engine.begin() as conn:
+                await conn.execute(text(f"UPDATE vfs_kernel_meta SET format_version = {KERNEL_FORMAT_VERSION}"))
+        finally:
+            await repair_engine.dispose()
+
+    caplog.clear()
+    ref_gate2 = Gate()
+    with seams.installed("kernel-store:before-flush", ref_gate2):
+        store_ref.put_behind(kind_ref, probe_rows(5, owner="ref2"))
+        assert len(records(caplog, "WARNING")) == 1
+        ref_gate2.open()
+        await store_ref.drain()
+    infos_ref = records(caplog, "INFO")
+    assert len(infos_ref) == 1 and "1" in infos_ref[0]
 
 
 # ---------------------------------------------------------------------------

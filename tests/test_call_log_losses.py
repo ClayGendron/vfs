@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import bindparam, select, text, update
+from sqlalchemy.ext.asyncio import create_async_engine
 from ulid import ULID
 
 from tests.support.cancelled_callers import turns_of_the_loop
@@ -562,6 +563,7 @@ async def test_a_close_out_of_budget_reads_lost_or_unknown_and_never_complete(
 
     # Step past the finite close budget as soon as the first close flush commits while more rows remain.
     clock.step(5)
+    first_unflushed_ts = START + timedelta(seconds=5, milliseconds=FLUSH_ROWS)
     gate = Gate()
     with seams.installed("kernel-store:before-flush", gate):
         batch: list[dict[str, object]] = []
@@ -571,6 +573,8 @@ async def test_a_close_out_of_budget_reads_lost_or_unknown_and_never_complete(
             fs._call_log._account.put_record(str(rec["call_id"]), ts)
             batch.append(rec)
         fs._kernel_store.put_behind(fs._call_log._kind, batch)
+        # Advance the clock well past the buffered timestamps before Flush 1 runs.
+        clock.step(60)
 
         async def expire_budget() -> None:
             mono.now += 60.0
@@ -581,9 +585,15 @@ async def test_a_close_out_of_budget_reads_lost_or_unknown_and_never_complete(
             gate.open()
             await closing
 
-    found = await _reader_query(place, START, START + timedelta(hours=1))
-    assert found
-    assert all(row["state"] in ("lost", "unknown") for row in found)
+    writers = await _fetch_writers(place)
+    assert len(writers) == 1
+    assert writers[0]["ended_at"] is None
+    assert _normalize_dt(writers[0]["complete_through"]) == first_unflushed_ts
+    assert await _reader_query(place, START, first_unflushed_ts) == []
+    found = await _reader_query(place, START, first_unflushed_ts + timedelta(seconds=1))
+    assert len(found) == 1
+    assert found[0]["state"] == "unknown"
+    assert found[0]["since"] == first_unflushed_ts
 
 
 @pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
@@ -685,12 +695,13 @@ async def test_a_clock_stepped_back_stamps_no_start_below_the_promise(
     found = await _reader_query(place, t_high, t_high + timedelta(seconds=60))
     assert len(found) == 1 and found[0]["state"] == "unknown" and found[0]["since"] == t_high
 
-    # Also verify a live flush after a backwards step writes started_at == t_high and never lowers complete_through.
+    # Also verify a live flush after a backwards step writes started_at == t2 and never lowers complete_through.
     fs2, clock2 = _make_fs(place, monkeypatch)
     clock2.step(40)
     t2 = clock2()
     assert (await fs2.write(path="/b.txt", content="v2", authority=SYSTEM)).success
     await fs2._kernel_store.drain()
+    writer2 = fs2._call_log.writer
     clock2.step(-15)
     assert (await fs2.read("/b.txt", authority=SYSTEM)).success
     await fs2.close()
@@ -699,6 +710,11 @@ async def test_a_clock_stepped_back_stamps_no_start_below_the_promise(
     read_rows = [c for c in calls if c["verb"] == "read" and c["path"] == "/b.txt"]
     assert len(read_rows) == 1
     assert _normalize_dt(read_rows[0]["started_at"]) == t2
+    writers = await _fetch_writers(place)
+    w2 = next(w for w in writers if w["writer"] == writer2)
+    assert _normalize_dt(w2["complete_through"]) == t2
+    assert _normalize_dt(w2["ended_at"]) == t2
+    assert all(row["writer"] != writer2 for row in await _reader_query(place, START, t2 + timedelta(seconds=60)))
 
 
 _FORK_CHILD_SCRIPT = """
@@ -751,6 +767,9 @@ else:
     _, status = os.waitpid(pid, 0)
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"child exited {status}"
     async def parent_work():
+        # Mint two calls at the same START millisecond after fork so any unreset child ULID state collides.
+        assert (await fs.ls("/", authority=Authority.system())).success
+        assert (await fs.ls("/", authority=Authority.system())).success
         await fs._kernel_store.drain()
         await fs.close()
     asyncio.run(parent_work())
@@ -808,8 +827,9 @@ async def test_a_forked_child_is_a_new_writer_and_ignores_the_parents_records(
     assert len(writers) == 2
     assert len({w["writer"] for w in writers}) == 2
     assert len({w["pid"] for w in writers}) == 2
-    assert sorted((w["rows_put"], w["rows_written"], w["rows_dropped"]) for w in writers) == [(1, 1, 0), (1, 1, 0)]
-    assert len(calls) == 2
+    assert sorted((w["rows_put"], w["rows_written"], w["rows_dropped"]) for w in writers) == [(1, 1, 0), (3, 3, 0)]
+    assert len(calls) == 4
+    assert {w["writer"] for w in writers}.isdisjoint({c["call_id"] for c in calls})
     assert await _reader_query(place, START, START + timedelta(hours=1)) == []
 
 
@@ -911,7 +931,7 @@ async def test_a_defect_in_the_account_is_counted_and_stops_no_flush(
     assert [c["verb"] for c in await _fetch_calls(place)] == ["write", "read"]
     assert len(await _fetch_writers(place)) == 1
 
-    # Cover inactive prepare_flush returning None, out-of-order episode start widening, and _host_name guards.
+    # Cover inactive prepare_flush returning None, episode start widening, account edge cases, and _host_name guards.
     fresh_acct = call_log.CallAccount(safe_now=lambda: START)
     assert fresh_acct.prepare_flush(()) is None
     rec_late = _synthetic_call(START + timedelta(seconds=10))
@@ -925,6 +945,31 @@ async def test_a_defect_in_the_account_is_counted_and_stops_no_flush(
         START + timedelta(seconds=2),
         START + timedelta(seconds=10),
     )
+
+    # A failure after put_record pops from _waiting without double-counting rows_put.
+    put_fail_acct = call_log.CallAccount(safe_now=lambda: START)
+    fail_cid = ulid_at(START)
+    put_fail_acct.put_record(fail_cid, START)
+    put_fail_acct.record_failed(fail_cid, START)
+    assert (
+        put_fail_acct._rows_put,
+        put_fail_acct._rows_written,
+        put_fail_acct._rows_dropped,
+        put_fail_acct.waiting_count,
+    ) == (1, 0, 1, 0)
+
+    # A prior _last_sent is cleared at the start of prepare_flush even if _on_prepare_flush raises.
+    stale_acct = call_log.CallAccount(safe_now=lambda: START)
+    stale_acct.enter_call(ulid_at(START), START)
+    assert stale_acct.prepare_flush(()) is not None
+    assert stale_acct._last_sent is not None
+    with monkeypatch.context() as m:
+        m.setattr(stale_acct, "_on_prepare_flush", boom)
+        assert stale_acct.prepare_flush(()) is None
+    assert stale_acct._last_sent is None
+    stale_acct.landed(())
+    assert stale_acct._writer_confirmed is False
+
     with monkeypatch.context() as m:
         m.setattr(call_log.socket, "gethostname", lambda: "bad\x00host")
         assert call_log._host_name() == "badhost"
@@ -975,7 +1020,19 @@ async def test_a_writer_that_never_landed_a_flush_is_not_seen(
     await bumper.close()
 
     fs2, _ = _make_fs(place, monkeypatch)
-    assert (await fs2.ls("/", authority=SYSTEM)).success
-    with pytest.raises(KernelStoreUnavailable):
-        await fs2._kernel_store.drain()
-    await fs2.close()
+    try:
+        assert (await fs2.ls("/", authority=SYSTEM)).success
+        with pytest.raises(KernelStoreUnavailable):
+            await fs2._kernel_store.drain()
+        await fs2.close()
+    finally:
+        repair_engine = create_async_engine(f"sqlite+aiosqlite:///{sqlite_file_of(place)}")
+        try:
+            async with repair_engine.begin() as conn:
+                await conn.execute(text(f"UPDATE vfs_kernel_meta SET format_version = {KERNEL_FORMAT_VERSION}"))
+        finally:
+            await repair_engine.dispose()
+
+    assert await _fetch_writers(place) == []
+    assert await _fetch_losses(place) == []
+    assert await _reader_query(place, START, START + timedelta(hours=1)) == []
