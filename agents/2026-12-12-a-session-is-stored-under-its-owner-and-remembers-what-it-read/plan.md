@@ -1,0 +1,159 @@
+# A session is stored under its owner and its id, and remembers what it was shown: the work in ten parts
+
+A plan, written on 2026-12-12 against `dev` at `e1a5c77f`. It is not a spec, and nothing is built. It writes out spec 4 of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md), "A session is stored and remembers", as ten parts. Part 1 is this page. Each of parts 2 to 10 is a spec in this folder, written to [the spec template](../templates/spec.md) in the order below, and each reads this page first. The work is converted from five earlier specs, which stay as sources: [the session's row](../2026-12-06-a-sessions-row-is-kept-under-an-id-unique-across-the-file-system/spec.md), [clipped output](../2026-12-05-clipped-output-is-saved-as-a-normal-file-in-a-temporary-directory/spec.md), [what a session remembers](../2026-11-22-the-session-remembers-what-it-read/spec.md), [turns, rewind and fork](../2026-11-22-a-session-works-in-turns-and-rewinds-or-forks-at-one/spec.md) and [a rewind that puts files back](../2026-11-22-a-rewind-puts-a-sessions-files-back/spec.md). [The overview of 2026-11-22](../2026-11-22-the-specs-for-jobs-and-sessions/overview.md) maps them, and [the first cut of the session spec](../2026-11-22-a-session-is-stored-named-and-forked/spec.md), the handle, is built. Eight rulings of 2026-12-12 change the sources, and they are listed below with what each reverses. Spec 2 of the ten is not on `dev`: it is specified on the branch `every-call-is-a-row-and-a-rights-or-trash-change-keeps-its-callers-name` at `2ab0bf04`, under `agents/2026-12-12-every-call-is-a-row-and-a-rights-or-trash-change-keeps-its-callers-name/`, and is cited here by its part numbers.
+
+## The outcome wanted
+
+A host that runs a chat application passes vfs two ids it already has: the id of the conversation and the id of the user's message. vfs keeps everything else, in the database the host already runs, so the next request can be served by another process.
+
+- The conversation's id names a session. `fs.session(authority, id)` is the same call on the first message and the hundredth, does no I/O, and has nothing to open or close.
+- A session remembers each file version it was shown. A change to a file that moved on since is refused, and the host carries no version from a read to a write.
+- A session has a folder of its own under `/tmp`. Output a shell line prints beyond what its reply holds is saved there as a normal file.
+- Each user message starts a turn. A session is rewound to before a turn, with or without the files it changed, and forked at one.
+- No part of this relies on the host's agent framework to keep state. The same calls serve LangGraph, the Vercel AI SDK, AG-UI or a loop a host wrote itself.
+
+## The one idea: a session is its owner and its id
+
+The owner of a session is the whole authority it was made for: the actor and the people it acts for. `owner_key(authority)` is built and gives 64 hexadecimal characters for it (`src/vfs/authority.py:496-517`).
+
+A session is named by its owner key and its id together. Two owners that say one id have two sessions, and neither reaches anything of the other's. Nothing is claimed and nothing is refused, because two owners never meet at one name.
+
+| What a session keeps | Where | Named by |
+|---|---|---|
+| Its row, its people, its turns and what it was shown | the kernel store, in the root storage's own database | owner key and id, then an integer key |
+| Its folder and the files in it | the mount, as ordinary rows | the path `/tmp/<owner key>/<id>` |
+| The grant that lets its people use the folder | the mount, as ordinary grant rows | the path `/tmp/<owner key>`, once for each owner |
+| What it changed in each turn | the mount, written with the change | the session and the turn, on the change's own record |
+| Its calls | the call log of spec 2 | `session_id` and `turn_id` on a call's row, read with the call's caller |
+
+The folder is protected by the rights on it, judged in the transaction of each save. A set of subjects holds a right only when every member does (`src/vfs/storage/grants.py:6-9`), so a room's folder is opened only by an authority whose every person holds the grant.
+
+## Rulings made on 2026-12-12
+
+Each is written into the part that owns it as a decision with its reason.
+
+1. Decided 2026-12-12: turns, rewind and fork are part of 0.1.0, and vfs keeps every piece of a session's state. A host passes ids and nothing else. Reason: vfs must serve any agent framework, and a design that leans on one framework's checkpoints serves only that framework.
+2. Decided 2026-12-12: a session is stored under its owner key and its id together, and its folder is `/tmp/<owner key>/<id>`. The grant that opens the folder is made on `/tmp/<owner key>`, once for each owner. No call checks who holds an id, and no id is refused as taken by another owner. A session is carried to a changed set of people by a fork to the new authority, and the fork may keep the id. Reason: the global id existed so that `/tmp/<id>` named one folder, and it cost a check on every changing call that three reviews each found unsafe; the folder is already protected by its rights; and a grant for each owner is one rights change for each pair of an actor and its people, where a grant for each session is 2,000 to 5,000 a day.
+3. Decided 2026-12-12: a session never refuses a change because the file was not shown to it. The kind `vfs.conflict.unread` is not made. `vfs.conflict.changed` stands. Reason: [the study of eight agent harnesses](research/2026-12-12-what-eight-agent-harnesses-do-with-a-file-the-agent-has-not-read.md) found one that refuses, one that asks a person and six that do neither, and the one that built the refusal as a stored record deleted it in April 2026.
+4. Decided 2026-12-12: the record of what a session changed in a turn is written with the change, in the change's own transaction on the mount. Reason: a rewind that puts files back reads this record, and a row lost between a change and its record is a file the rewind silently leaves; spec 2 ruled that a record that must be certain is written with its change, by the mount.
+5. Decided 2026-12-12: a session lives one year after its last use by default, and a host sets `session_lifetime` for less, for more, or for none. One year is the standard lifetime before vfs destroys anything for good by default. The trash's default becomes one year as well, which is [a spec of its own](../2026-12-12-a-deleted-file-is-kept-a-year-before-it-is-destroyed-for-good/spec.md). Reason: one figure a host can state, the figure the call log and the histories of spec 2 already keep, and a session with no lifetime leaves rows, stamps and files that nothing ever removes.
+6. Decided 2026-12-12: the people a session was made for are stored in a table of their own, one row for each, and not as a list in one text column. Reason: "which sessions involve this person" is then one indexed query, the shape spec 2 ruled for a call's subjects and for the two histories.
+7. Decided 2026-12-12: the argument that names where a rewind or a fork cuts is `before_turn`. The named turn is left out, and everything earlier is kept. Reason: a chat application holds the id of the message it throws away, a cut before the first turn can be said, and the name states both that the value is a turn and that the turn is excluded.
+8. Decided 2026-12-12: a session's folder is kept. Reason: an agent needs one place where it is certain it may write, and the rest of a long output must be somewhere it can read.
+
+## Rulings in force
+
+Each was ruled before 2026-12-12 and stands, as amended by the rulings above where noted.
+
+- A session is a stored record and never a context manager. It is asked for with an authority and an id, and the same call names the same session whether or not it existed (the overview, rulings 10 and 11).
+- An id may be given or made. A given id may hold anything one segment of a vfs path allows (the clipped output spec, ruling 6). The rule and the made id are built (`src/vfs/session_ids.py:41-80`).
+- An anonymous caller owns no session, and the system authority is one owner (the first cut, decisions 5 and 6, built).
+- A session stores no right. Every call is judged against its authority at the time of the call (the first cut, decision 4, built).
+- Only a session is guarded, by one argument, `write_guard`, and a bare `fs.cli` line is not (the overview, ruling 16). Ruling 3 above leaves the guard one refusal.
+- A turn is started with `start_turn(id)` (the overview, ruling 12). A rewind restores what earlier turns saw (ruling 13). A rewind that puts files back is all or nothing (ruling 20).
+- `/tmp` is a special directory that exists in every vfs, a session has an attribute `temp_path`, and output is saved only where it was cut (the clipped output spec, rulings 1, 2 and 4).
+- A call over MCP uses no session, and the session of a call is chosen in code and never by the model (the clipped output spec, rulings 7 and 9). A line with no session saves nothing (its choice 10).
+- The name `fs.session` is kept (the overview, ruling 18).
+- An order is a counter and never a clock, and a read adds no synchronous statement for any record (the overview, "Times and counters" and "Reads never write synchronously").
+
+## What the tree holds on `dev`
+
+Read at `e1a5c77f`.
+
+- **The handle is built.** `fs.session(authority=None, id=None)` returns an `AsyncSession` with no I/O (`src/vfs/base.py:774-791`). The handle holds three slots, its authority, its file system and its id (`src/vfs/session.py:66`), and forwards every verb, `cli` and `exec` (`session.py:95-472`). The synchronous face has its twin (`src/vfs/sync_session.py:34`).
+- **A vid and its precondition are built.** `write` takes `if_vid` and `if_vids` (`src/vfs/base.py:1198-1199`).
+- **An earlier version is read whole.** `read` takes `version` (`src/vfs/base.py:970`) and `versions` lists them (`base.py:1046`).
+- **The kernel store is built and holds one table.** `query`, `commit`, `upsert_rows`, `delete_where`, `put_behind`, `drain`, `register_destroyer` and `destroy_expired` are at `src/vfs/kernel_store/store.py:231`, `:243`, `:298`, `:353`, `:404`, `:446`, `:460` and `:466`. `KERNEL_FORMAT_VERSION` is 1 and the family holds `vfs_kernel_meta` alone (`src/vfs/models/kernel_rows.py:27`, `:54-70`).
+- **A host's policies are built on the file system,** and none on a session (`src/vfs/base.py:805-824`).
+- **A line's output has a budget and no place to save what is cut.** `output_bytes` bounds a line (`src/vfs/shell/budgets.py:70`). No `/tmp` directory is special, no `TMPDIR` is set, and the served line tool states that it saves no clipped output (`src/vfs/mcp/line_tool.py:7`).
+- **Nothing of a session is stored.** No table, no stamp, no turn, no `write_guard`, no `temp_path`, no `start_turn`, `rewind`, `fork`, `sessions` or `remove_session`.
+- **The pages describe the design of before these rulings.** [The planned API page](../../documentation/reference/planned-api/sessions-and-turns.md) and the guides [Keep a Session for Each Conversation](../../documentation/how-to/keep-a-session-for-each-conversation.md) and [Rewind a Conversation and Put Its Files Back](../../documentation/how-to/rewind-a-conversation-and-put-its-files-back.md) state the global id, both refusals, `before=` and a session that does not expire.
+
+## The ten parts
+
+Each sentence is what is true when the part is done.
+
+| # | Part | What is true when it is done | Converted from |
+|---|---|---|---|
+| 1 | The plan | This page is accepted, and every choice the five sources leave is assigned to the part that rules it. | none |
+| 2 | A session's row | The first record a session keeps stores the session under its owner key and its id, with one row for each of its people; a host lists its sessions, asks whether one exists and removes one; and a session unused for a year is removed by `destroy`. | the session's row, decisions 1 to 3, 8 to 14, 16 and 18 |
+| 3 | A session's folder | `/tmp` is a directory only the kernel changes, a session's folder is `/tmp/<owner key>/<id>`, its people hold `read_write` there by one grant on the owner's folder, a line is told the folder, and the folder ends with its session. | clipped output, decisions 1 to 4, 7 and 8 |
+| 4 | Cut output is a file | A stream a line through a session prints beyond its reply is saved under the folder's `output/` as a normal file, the reply names the whole path, and a line with no session is told that nothing was saved. | clipped output, decisions 5, 6 and 9 |
+| 5 | What a session was shown | A session keeps the version of each file it was shown, a read writes that behind, a change through the session is sent with the version shown, and a change to a file that moved on is refused as `vfs.conflict.changed`. | what a session remembers |
+| 6 | Turns | `start_turn` stores a turn at once, everything a handle does is filed under a turn, a session keeps its shell's directory and exported variables from one line to the next, and a call's row names its turn. | turns, decisions 1 to 11, 20 to 22 and 25 |
+| 7 | A rewind of memory | `rewind(before_turn=)` removes that turn and every later one with what they were shown, puts the shell where the last kept turn left it, and changes no file. | turns, decisions 12 to 15 |
+| 8 | A fork | `fork(id, before_turn=, authority=)` makes a new session that holds the turns before the cut, what they were shown and the shell's state, shares every file, and may belong to a new owner that shares a person with the old. | turns, decisions 16 to 19; the session's row, decision 17 |
+| 9 | What a session changed | Every entry a session changes in a turn is recorded in the change's own transaction on the mount, with what it was before, so that no change of a session is ever missing from its record. | a rewind that puts files back, decisions 1 to 4 |
+| 10 | A rewind puts files back | `rewind(before_turn=, files=True)` puts back every file the session changed in the removed turns, all or nothing, only where nobody else changed it since, and `preview=True` reports the same and changes nothing. | a rewind that puts files back, decisions 5 to 18 |
+
+No part is the pages alone. Each part trues its own sections of the planned API page and the two guides as it lands, and removes the "designed and not yet built" notice from a section once what it describes is built.
+
+## The order, and what waits on what
+
+- Part 2 is first. Every other part stores its records under the row.
+- Parts 3 and 4 follow part 2, in that order. They land as one track: the row, the folder and the saved output.
+- Part 5 follows part 2 and shares no code with parts 3 and 4, so the two tracks can be built side by side. Until part 6 lands, every stamp is filed under turn number 0.
+- Part 6 follows part 5. Parts 7 and 8 follow part 6. Part 8 also follows part 3, for the folder a fork is given.
+- Part 9 follows part 6, and waits for spec 2's part 5 to land on `dev`: the record of a change rides beside the id of the call that made it, which that part adds to a version's row.
+- Part 10 follows parts 7 and 9.
+- The job of spec 3's second part is not built. Parts 7 and 8 state what a rewind and a fork do to a session's waiting jobs, and the spec that builds the job carries it out.
+
+Each part is one pull request that leaves the tree green.
+
+## What each part owns
+
+A name, a table or a rule is decided by exactly one part. Every other part cites it and does not decide it again.
+
+- **Part 2** owns `vfs_sessions` and `vfs_session_subjects`, the key of a session, when the row is first written, `fs.sessions`, `session.exists`, `fs.remove_session`, `session_lifetime` and its default, the expiry and its destroyer, and the order in which a removed session's dependent rows are reclaimed.
+- **Part 3** owns the rules of `/tmp`, the form of the owner's segment of the path, `session.temp_path`, when the folder and the grant are made, what a host may mount at `/tmp`, the shell's `TMPDIR`, and how a folder is ended for good.
+- **Part 4** owns the names of the saved files, the words of the marker in a reply, what a line with no session is told, and how long a saved file lives.
+- **Part 5** owns `vfs_session_stamps`, which calls leave a stamp and for how many rows, the write behind, how a session fills in a precondition, `write_guard`, the kind `vfs.conflict.changed` and its words, the bound on what one session remembers, and the session of a line run through a handle.
+- **Part 6** owns `vfs_session_turns`, the rule for a turn id, `start_turn`, `turns`, the turn a handle files its records under, the shell state a session keeps, and what fills `turn_id` on a call's row.
+- **Part 7** owns `rewind` without files, what it removes, what it does to waiting jobs, and that it cannot be undone.
+- **Part 8** owns `fork`, the lineage columns, what is copied, shared and left behind, and the rule for a fork to another owner.
+- **Part 9** owns where the session and the turn are written on a mount, what a storage reports of each entry a mutation changed, and what of this record a `destroy` removes.
+- **Part 10** owns the walk that undoes a session's changes, the rule that an entry is put back only as the session left it, the report, the preview, and how the policies see a rollback.
+
+## What each part rules that its source left
+
+- **Part 2:** when a session is first stored now that no call claims an id; what a listing shows the system authority; what an expired row answers; how often `last_used_at` is moved.
+- **Part 3:** whether the owner's segment is the whole key or a shorter form; whether the folder is made with the row or at first use; whether a file in the folder is indexed and versioned as any other.
+- **Part 4:** one file or two for a line's two streams; the extension; whether the blocks a tool call returns are saved the same way.
+- **Part 5:** whether a listing, a glob, a grep or a search leaves stamps now that no refusal reads "not shown"; what a stamp the session has forgotten means; whether an append is held to a stamp; the size of the bound.
+- **Part 6:** the characters of a turn id; what two handles of one session in two turns do; whether the shell's history is kept.
+- **Part 7:** what a rewind to a turn the session does not have answers; what a handle in a removed turn is answered.
+- **Part 8:** what a fork to an id its new owner already uses answers; whether a fork is given anything of its parent's folder.
+- **Part 9:** whether the record is a column on a version's row, a table of the mount, or both; what is recorded for an entry that has no version, a directory or an edge.
+- **Part 10:** how a made entry that stands where an older step needs the path is moved aside; whether a rollback is one step to a policy; what a destroyed version costs a rollback.
+
+## Cost at the reference deployment
+
+Sessions are 2 to 5 a person a day for 1,000 people, about 3,500 a day, and agent verb calls about 150,000 a day, of which about 37,500 change something (the session's row spec, "Cost").
+
+- **The check that is not built.** The source read one row on every changing call and wrote a claim or a touch on some: about 37,500 reads and up to 48,000 writes a day. Ruling 2 removes all of it.
+- **Grants.** The source made one grant row for each subject of each session that ran a line, 2,000 to 5,000 rights changes a day, each with a row of rights history under spec 2. Ruling 2 makes one for each owner, the first time that owner's folder is needed. A caller's compiled rights then grow by one prefix for each owner it is a person of, and not by one for each session.
+- **Rows standing at a year.** About 3,500 sessions a day is about 1,300,000 session rows standing, each with its turns and its stamps. Part 2 costs the row and its removal, and part 5 the stamps, which are the larger.
+- **A lock.** No part takes a lock that a read waits behind. Part 2 states which writes of the kernel store a changing call may wait for, and for how long, on each engine.
+
+## Earlier decisions this reverses
+
+- **The clipped output spec, rulings 3 and 5 of 2026-12-05:** a grant on a path of the session's own, and an id unique across the whole vfs. Ruling 2.
+- **The session's row spec, decisions 4 to 7 and 15:** the check of a changing call, the claim, the refusal `vfs.exists` for an id another owner holds, the requirement on a save under `/tmp/<id>`, and the order of freeing an id. Ruling 2. Its decision 2, subjects as one text column, is reversed by ruling 6.
+- **The overview's ruling 16 and the read memory spec's decision 12:** `write_guard` as two refusals, and the kind `vfs.conflict.unread`. Ruling 3.
+- **The ruling of 2026-11-23 on `session_lifetime`:** a session never expires unless a host sets a lifetime. Ruling 5.
+- **The turns spec, decisions 12 and 16:** the argument `before`, and "there is no fork to another owner". Rulings 7 and 2.
+- **The rewind spec, decisions 3 and 4:** `vfs_session_changes` in the kernel store, written after the change commits. Ruling 4.
+- **The trash's 90 days** (`src/vfs/storage/backends/database/retention.py:66`). Ruling 5, in its own spec.
+
+## Not checked
+
+- Nothing was run. No statement of any part was probed on either engine.
+- How a grant on `/tmp/<owner key>` is judged for an authority of several subjects was read from the module's docstring and not run.
+- The longest folder path is 5 bytes of `/tmp/`, 64 of the key, one separator and 255 of the id, 325 bytes, under the 1,024 a path may hold (`src/vfs/paths.py:41`). What is left for a file's own name beneath it was not worked out against the shell's programs.
+- Whether spec 2's parts land on `dev` as written. Parts 6 and 9 name its columns `turn_id` and `call_id` from its branch at `2ab0bf04`.
+- The five sources were read for their decisions and their tables. Their tests, costs and "Not checked" sections were not read line by line; each part reads its own source whole.
+- No part has been reviewed.
+
+## One line
+
+A session is its owner and its id, kept in the host's own database with what it was shown, its turns and what it changed, with a folder under `/tmp`, and it is rewound and forked by the turn.

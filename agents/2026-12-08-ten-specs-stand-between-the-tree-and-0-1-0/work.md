@@ -178,6 +178,8 @@ The inventory and the check found these. No directory owns them, but for the two
 - The study of whether wasiverse hosts QuickJS-NG. Spec 6.
 - The preview of a change has no design beyond the job's own. Spec 3.
 - A decision of the sync session twin is recorded on a closed pull request only, about twenty specs' first paragraphs say "not built" of work that is on `dev`, and a tokenizer change can lose search results until the next rebuild. Spec 10 for the first two, spec 9 for the third.
+- Added 2026-12-12: a principal holds a `sub` and no display name, and three pages of designs not yet built already pass one. Ruled on 2026-12-12: a principal has an id and an optional display name, a reply prints the name where there is one and the id where there is none, the name is never an identity, and it holds nothing a path refuses and no space. [A directory](../2026-12-12-a-principal-has-an-id-and-an-optional-display-name-that-a-reply-prints/spec.md) owns it and is not written out. Spec 10 for the public name; spec 2's tables and spec 3's denial and cancel print a principal.
+- Added 2026-12-12: the trash keeps a deleted file 90 days by default, where a session, a row of the call log and a row of a history are each kept a year. Ruled on 2026-12-12: a year is the standard lifetime before anything is destroyed for good, the trash included. [A directory](../2026-12-12-a-deleted-file-is-kept-a-year-before-it-is-destroyed-for-good/spec.md) owns it. Spec 7, whose retention is built.
 
 ## What waits until after 0.1.0
 
