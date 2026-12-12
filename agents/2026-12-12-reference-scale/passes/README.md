@@ -90,6 +90,8 @@ done
 
 **READ** · [proof.py](proof.py) separately reads each stored folded table, checks row counts and hashes every key and value, including metadata. Its `direct` mode generates the clean final versions from scratch, once, using the production native extractors without reading the older postings, running the fold or loading its masks. The group-by-group digest comparison checks the complete ordered serialization at each boundary. This tests codec equivalence. The independent literal and scoring oracle is the separate smaller durable replay.
 
+**EXECUTED** · [The full comparison](results/checked.jsonl) read all 26,211,850 rows back on both engines and independently extracted all 100,000,000 final chunk documents. All three streams agreed through the last leaf. The terminal SHA-256 over all keys and values, framed in leaf order, was `865b0425c6f814b5eaee9079de14e0970a86381085ef4c15c6579f5c55f61b50`. The verifier checks each group and prints every tenth one. These clocks are outside the build and fold.
+
 ```bash
 createdb estate
 for db in "$out/estate.db" dbname=estate; do
@@ -103,4 +105,19 @@ for db in "$out/estate.db" dbname=estate; do
   timeout 900 uv run --no-sync python "$p/proof.py" "$db" "$out/estate-$key.jsonl"
 done
 timeout 3600 uv run --no-sync python "$p/proof.py" direct "$out/estate-pg.jsonl"
+```
+
+## Changes that do not rewrite the body
+
+**EXECUTED** · [membership.py](membership.py) ran paired ordinary and instrumented VFS operations against populated disposable stores. It intercepts assignments to path, owner, everyone level and deletion time to add two columns to the same SQL update. The scratch table has a partial pending index and defaults new entries to pending. Each experiment moves 500 files, moves them back, opens and closes read posture, soft-deletes and restores the subtree, creates one file and rewrites it. Calls use system authority. The [trace](results/membership.jsonl) counts executed adapter statements separately from statistics maintenance. The eight adapter counts in order were 21, 21, 23, 22, 6, 10, 13 and 9 on PostgreSQL and 22, 22, 25, 24, 7, 11, 14 and 12 on SQLite with and without the change. SQLite maintenance counts can vary separately.
+
+**EXECUTED** · The first six transitions each changed every file's membership inputs with **zero** changes to file id or version on both engines. For the first four, all 500 entries stayed chunked and encoded. For delete and restore all 500 were unencoded. The changed assignments invalidated every affected file. Clearing by the preceding generation affected zero, clearing the new generation affected all 500. The hook checks one homogeneous cohort and issues the two simulated publication statements outside the write counter. This does not test a mixed transaction or the latency, storage cost, grant-only changes, owner transfer, or all ways of updating a row.
+
+**READ** · Use a disposable database with schema creation rights. The shared harness uses the project's uv environment and the repository test helpers.
+
+```bash
+b=agents/2026-12-12-reference-scale
+export PYTHONPATH="$b/reads:." READS_URL="postgresql+asyncpg://$PGUSER@/passes?host=$PGHOST&port=$PGPORT"
+timeout 120 uv run --no-sync python "$b/passes/membership.py"
+timeout 30 uv run --no-sync python "$b/passes/membership.py" --check
 ```

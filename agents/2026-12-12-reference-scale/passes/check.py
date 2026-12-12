@@ -127,6 +127,31 @@ def pages():
             assert pg["chunks"] == sq["chunks"] == 10 * pg["files"]
 
 
+def reference():
+    runs = rows(RESULTS / "estate-pg.jsonl") + rows(RESULTS / "estate-sqlite.jsonl")
+    assert len(runs) == 400
+    expected = {(phase, group) for phase in ("cold", "folded") for group in range(1, 101)}
+    assert {(r["phase"], r["group"]) for r in runs} == expected
+    for a, b in compare_arms(runs, ["phase", "group"]):
+        for key in ["framed_bytes", "rows", "digest", "files", "checks"]:
+            assert a[key] == b[key]
+        assert a["files"] == 100000 * a["group"] and a["checks"] == a["group"]
+        assert a["calls"] == a["group"] * (505 if a["phase"] == "cold" else 513)
+    folded = {r["group"]: r for r in runs if r["phase"] == "folded" and r["engine"] == "pg"}
+    proof = rows(RESULTS / "checked.jsonl")
+    assert len(proof) == 30
+    assert {(r["source"], r["checks"]) for r in proof} == {
+        (source, g) for source in ("sqlite", "pg", "direct") for g in range(10, 101, 10)
+    }
+    for r in proof:
+        for key in ("files", "rows", "framed_bytes", "digest"):
+            assert r[key] == folded[r["checks"]][key]
+        assert r["pages"] == r["checks"] * 100
+        assert r["chunks"] == 10 * r["files"]
+    assert folded[100]["files"] == 10000000
+    assert folded[100]["rows"] == 26211850
+
+
 def vocabulary():
     observations = {}
     for file, widths in [("wide", {250, 1000, 2000}), ("spool", {250, 500, 1000, 2000})]:
@@ -176,4 +201,5 @@ if __name__ == "__main__":
     pages()
     persistence()
     vocabulary()
+    reference()
     sides()
