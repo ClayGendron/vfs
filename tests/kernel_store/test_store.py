@@ -656,7 +656,11 @@ async def test_first_touch_on_postgres_takes_a_lock_of_its_own() -> None:
             RecordPlace(url="sqlite+aiosqlite:////srv/k.db", label="/srv/k.db"),
             "close every process that uses /srv/k.db",
         ),
-        (POSTGRES_PLACE, "drop these tables in schema tenant_a: vfs_call_subjects, vfs_calls, vfs_kernel_meta"),
+        (
+            POSTGRES_PLACE,
+            "drop these tables in schema tenant_a: vfs_call_losses, vfs_call_writers, "
+            "vfs_call_subjects, vfs_calls, vfs_kernel_meta",
+        ),
         (RecordPlace(url="postgresql+asyncpg://app@db/vfs", label="the default schema"), "in the default schema"),
     ],
     ids=["sqlite", "postgres", "postgres-default-schema"],

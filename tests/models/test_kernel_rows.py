@@ -27,16 +27,29 @@ def test_no_mount_table_begins_with_a_kernel_prefix() -> None:
 def test_the_family_takes_its_schema_and_names_its_tables_to_drop() -> None:
     """Guards a family that ignores its schema, or names its tables in an order a drop would refuse."""
     tables = build_kernel_tables(schema="tenant_a")
-    assert (tables.meta.schema, tables.calls.schema, tables.call_subjects.schema) == ("tenant_a",) * 3
-    assert tables.names_to_drop() == ("vfs_call_subjects", "vfs_calls", "vfs_kernel_meta")
+    assert (
+        tables.meta.schema,
+        tables.calls.schema,
+        tables.call_subjects.schema,
+        tables.call_writers.schema,
+        tables.call_losses.schema,
+    ) == ("tenant_a",) * 5
+    assert tables.names_to_drop() == (
+        "vfs_call_losses",
+        "vfs_call_writers",
+        "vfs_call_subjects",
+        "vfs_calls",
+        "vfs_kernel_meta",
+    )
     assert build_kernel_tables(schema="tenant_a") is tables
-    assert KERNEL_FORMAT_VERSION == 2
+    assert KERNEL_FORMAT_VERSION == 3
 
 
 def test_the_call_tables_keep_all_columns_types_and_five_indexes() -> None:
-    """Guards column order, types, nullability, principal widths, and the five indexes of the call log."""
+    """Guards column order, types, nullability, principal widths, and the indexes of the four call-log tables."""
     tables = build_kernel_tables()
     calls, subjects = tables.calls, tables.call_subjects
+    writers, losses = tables.call_writers, tables.call_losses
 
     assert [c.name for c in calls.columns] == [
         "call_id",
@@ -117,3 +130,49 @@ def test_the_call_tables_keep_all_columns_types_and_five_indexes() -> None:
         "ix_vfs_call_subjects_principal": ["principal_id", "started_at"],
     }
     assert isinstance(calls.c.rows.type, Integer)
+
+    assert [c.name for c in writers.columns] == [
+        "writer",
+        "host",
+        "pid",
+        "started_at",
+        "written_at",
+        "complete_through",
+        "ended_at",
+        "rows_put",
+        "rows_written",
+        "rows_dropped",
+    ]
+    assert [c.name for c in writers.primary_key.columns] == ["writer"]
+    assert {c.name for c in writers.columns if c.nullable} == {"host", "pid", "ended_at"}
+    assert isinstance(writers.c.writer.type, ULIDKey)
+    assert isinstance(writers.c.host.type, String) and writers.c.host.type.length == 255
+    assert isinstance(writers.c.pid.type, Integer)
+    for ts_col in ("started_at", "written_at", "complete_through", "ended_at"):
+        col_type = writers.c[ts_col].type
+        assert isinstance(col_type, DateTime) and col_type.timezone is True
+    for count_col in ("rows_put", "rows_written", "rows_dropped"):
+        assert isinstance(writers.c[count_col].type, BigInteger)
+    assert not writers.indexes
+    assert not writers.foreign_keys
+
+    assert [c.name for c in losses.columns] == [
+        "writer",
+        "episode",
+        "reason",
+        "rows",
+        "first_started_at",
+        "last_started_at",
+        "recorded_at",
+    ]
+    assert [c.name for c in losses.primary_key.columns] == ["writer", "episode"]
+    assert not [c.name for c in losses.columns if c.nullable]
+    assert isinstance(losses.c.writer.type, ULIDKey)
+    assert isinstance(losses.c.episode.type, Integer)
+    assert isinstance(losses.c.reason.type, String) and losses.c.reason.type.length == 16
+    assert isinstance(losses.c.rows.type, Integer)
+    for ts_col in ("first_started_at", "last_started_at", "recorded_at"):
+        col_type = losses.c[ts_col].type
+        assert isinstance(col_type, DateTime) and col_type.timezone is True
+    assert not losses.indexes
+    assert not losses.foreign_keys

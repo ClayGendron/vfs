@@ -525,6 +525,8 @@ async def test_a_failed_pass_is_a_warning_on_the_destroy(
     fs = AsyncVirtualFileSystem(storage=storage)
     store = fs._kernel_store
     store.clock = SteppedClock(LATER)
+    assert (await fs.ls("/")).success
+    await store.drain()
     table = await _expiring(store, expired=3)
     store.register_destroyer("probe", _probe_destroyer(table))
     without_waiting(store)

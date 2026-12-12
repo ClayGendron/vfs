@@ -356,6 +356,8 @@ async def test_the_call_log_reference_queries_run(place: RecordPlace) -> None:
         "Every call one actor made",
         "Every call made for one principal",
         "The files one call wrote",
+        "Whether a window is complete",
+        "Ending a writer known to be gone",
     ]
     assert len(py_fences) == 1
     ns: dict[str, Any] = {}
@@ -384,21 +386,38 @@ async def test_the_call_log_reference_queries_run(place: RecordPlace) -> None:
         await fs._kernel_store.drain()
 
         calls = fs._kernel_store.tables.calls
+        writers = fs._kernel_store.tables.call_writers
 
         async def first_call(transaction: Transaction) -> str:
             res = await transaction.execute(select(calls.c.call_id).where(calls.c.verb == "write").limit(1))
             return str(res.scalar_one())
 
         write_call_id = await fs._kernel_store.query(first_call)
+        writer_id = fs._call_log.writer
         is_pg = fs._kernel_store.engine.dialect.name == "postgresql"
         schema = fs._kernel_store.tables.calls.schema
+        ts_type = writers.c.complete_through.type
+        param_types = {
+            "call_id": ULIDKey(),
+            "w": ULIDKey(),
+            "a": ts_type,
+            "b": ts_type,
+            "gone": ts_type,
+        }
+        param_values: dict[str, object] = {
+            "call_id": write_call_id,
+            "w": writer_id,
+            "a": START,
+            "b": START + timedelta(seconds=10),
+            "gone": START + timedelta(seconds=10),
+        }
 
-        async def run_fence(sql: str) -> list[tuple[object, ...]]:
+        async def run_select(sql: str) -> list[tuple[object, ...]]:
             wanted = sorted(set(re.findall(r"(?<!:):([a-z_]+)", sql)))
             stmt = text(sql.rstrip().rstrip(";"))
             if wanted:
-                stmt = stmt.bindparams(*(bindparam(name, type_=ULIDKey()) for name in wanted))
-            params = dict.fromkeys(wanted, write_call_id)
+                stmt = stmt.bindparams(*(bindparam(name, type_=param_types[name]) for name in wanted))
+            params = {name: param_values[name] for name in wanted}
 
             async def query_fn(transaction: Transaction) -> list[tuple[object, ...]]:
                 if is_pg and schema is not None:
@@ -407,9 +426,32 @@ async def test_the_call_log_reference_queries_run(place: RecordPlace) -> None:
 
             return await fs._kernel_store.query(query_fn)
 
-        by_heading = {h: await run_fence(sql) for h, sql in sql_fences}
-        assert len(by_heading["Every call one actor made"]) == 1
-        assert len(by_heading["Every call made for one principal"]) == 2
-        assert by_heading["The files one call wrote"] == [("/reports/q3.md", 1)]
+        async def run_update(sql: str) -> int:
+            wanted = sorted(set(re.findall(r"(?<!:):([a-z_]+)", sql)))
+            stmt = text(sql.rstrip().rstrip(";")).bindparams(
+                *(bindparam(name, type_=param_types[name]) for name in wanted)
+            )
+            params = {name: param_values[name] for name in wanted}
+            updated = 0
+
+            async def write_fn(transaction: Transaction) -> None:
+                nonlocal updated
+                async with transaction.begin_nested() as savepoint:
+                    if is_pg and schema is not None:
+                        await transaction.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+                    res = await transaction.execute(stmt, params)
+                    updated = int(res.rowcount)  # ty: ignore[unresolved-attribute]
+                    await savepoint.rollback()
+
+            await fs._kernel_store.commit(write_fn)
+            return updated
+
+        fences = dict(sql_fences)
+        assert len(await run_select(fences["Every call one actor made"])) == 1
+        assert len(await run_select(fences["Every call made for one principal"])) == 2
+        assert await run_select(fences["The files one call wrote"]) == [("/reports/q3.md", 1)]
+        completeness = await run_select(fences["Whether a window is complete"])
+        assert len(completeness) == 1 and completeness[0][0] == "unknown"
+        assert await run_update(fences["Ending a writer known to be gone"]) == 1
     finally:
         await fs.close()

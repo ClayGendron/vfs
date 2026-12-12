@@ -38,7 +38,7 @@ from sqlalchemy import (
 
 from vfs.models.rows import MAX_PATH_LENGTH, MAX_PRINCIPAL_ID_LENGTH, BytewiseString, ULIDKey
 
-KERNEL_FORMAT_VERSION: Final = 2
+KERNEL_FORMAT_VERSION: Final = 3
 """The shape of the kernel's tables that this build keeps; a store made by another is refused."""
 
 KERNEL_TABLE_PREFIXES: Final = ("vfs_kernel_", "vfs_session", "vfs_job", "vfs_call")
@@ -58,10 +58,18 @@ class KernelTables(NamedTuple):
     meta: Table
     calls: Table
     call_subjects: Table
+    call_writers: Table
+    call_losses: Table
 
     def names_to_drop(self) -> tuple[str, ...]:
         """Every table's name in drop order, with child tables first and ``vfs_kernel_meta`` last."""
-        return (self.call_subjects.name, self.calls.name, self.meta.name)
+        return (
+            self.call_losses.name,
+            self.call_writers.name,
+            self.call_subjects.name,
+            self.calls.name,
+            self.meta.name,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -138,4 +146,38 @@ def build_kernel_tables(schema: str | None = None) -> KernelTables:
         Index("ix_vfs_call_subjects_principal", "principal_id", "started_at"),
         schema=schema,
     )
-    return KernelTables(metadata=metadata, meta=meta, calls=calls, call_subjects=call_subjects)
+    call_writers = Table(
+        "vfs_call_writers",
+        metadata,
+        Column("writer", ULIDKey(), primary_key=True),
+        Column("host", String(_MAX_LABEL_LENGTH), nullable=True),
+        Column("pid", Integer, nullable=True),
+        Column("started_at", DateTime(timezone=True), nullable=False),
+        Column("written_at", DateTime(timezone=True), nullable=False),
+        Column("complete_through", DateTime(timezone=True), nullable=False),
+        Column("ended_at", DateTime(timezone=True), nullable=True),
+        Column("rows_put", BigInteger, nullable=False),
+        Column("rows_written", BigInteger, nullable=False),
+        Column("rows_dropped", BigInteger, nullable=False),
+        schema=schema,
+    )
+    call_losses = Table(
+        "vfs_call_losses",
+        metadata,
+        Column("writer", ULIDKey(), primary_key=True),
+        Column("episode", Integer, primary_key=True, autoincrement=False),
+        Column("reason", String(16), nullable=False),
+        Column("rows", Integer, nullable=False),
+        Column("first_started_at", DateTime(timezone=True), nullable=False),
+        Column("last_started_at", DateTime(timezone=True), nullable=False),
+        Column("recorded_at", DateTime(timezone=True), nullable=False),
+        schema=schema,
+    )
+    return KernelTables(
+        metadata=metadata,
+        meta=meta,
+        calls=calls,
+        call_subjects=call_subjects,
+        call_writers=call_writers,
+        call_losses=call_losses,
+    )

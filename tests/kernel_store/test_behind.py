@@ -1112,6 +1112,346 @@ async def test_a_deferred_task_runs_once_after_its_rows(probe: Probe) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Behind accounts and bound-only drop logging
+# ---------------------------------------------------------------------------
+
+
+class _SpyAccount:
+    """In-memory BehindAccount recording every callback in order."""
+
+    def __init__(self, *, initially_owes: bool = False, sticky_owes: bool = False) -> None:
+        self.events: list[tuple[str, Any]] = []
+        self.dropped_calls: list[tuple[list[dict[str, object]], str]] = []
+        self.landed_calls: list[list[dict[str, object]]] = []
+        self.closing_calls = 0
+        self.owed = initially_owes
+        self.sticky_owes = sticky_owes
+
+    def dropped(self, rows: Sequence[Mapping[str, object]], reason: str) -> None:
+        copied = [dict(row) for row in rows]
+        self.dropped_calls.append((copied, reason))
+        self.events.append(("dropped", (len(copied), reason)))
+
+    def landed(self, rows: Sequence[Mapping[str, object]]) -> None:
+        copied = [dict(row) for row in rows]
+        self.landed_calls.append(copied)
+        self.events.append(("landed", len(copied)))
+        if not self.sticky_owes:
+            self.owed = False
+
+    def owes(self) -> bool:
+        return self.owed
+
+    def closing(self) -> None:
+        self.closing_calls += 1
+        self.events.append(("closing", self.closing_calls))
+
+
+@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+async def test_each_road_that_drops_tells_the_account_with_its_reason(
+    place: RecordPlace,
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Every one of the six drop roads notifies the kind's account with the dropped rows and its reason."""
+    # Road 1: bound overflow, Road 2: put after close.
+    store = stores(behind_capacity=3)
+    table = await probe_table(store)
+    account = _SpyAccount()
+    kind = BehindKind(name="acct", write=probe_kind(table).write, account=account)
+    store.register_behind(kind)
+    gate = Gate()
+    with seams.installed("kernel-store:before-flush", gate):
+        store.put_behind(kind, probe_rows(5))
+        gate.open()
+        await store.drain()
+    await store.close()
+    store.put_behind(kind, probe_rows(2, owner="after"))
+    assert [(len(rows), reason) for rows, reason in account.dropped_calls] == [(2, "bound"), (2, "close")]
+    assert [r["name"] for r in account.dropped_calls[0][0]] == ["n00000", "n00001"]
+
+    # Road 3: flush whose kind can never land.
+    store2 = stores()
+    table2 = await probe_table(store2)
+    account2 = _SpyAccount()
+    kind2 = BehindKind(name="bad", write=probe_kind(table2).write, account=account2)
+    store2.register_behind(kind2)
+    store2.put_behind(kind2, _rows_with(None, 2))
+    with pytest.raises(KernelStoreUnavailable):
+        await store2.drain()
+    assert [(len(rows), reason) for rows, reason in account2.dropped_calls] == [(2, "never_lands")]
+
+    # Road 4: flush refused for a store of another format.
+    store3 = stores()
+    await store3.ensure_ready()
+
+    async def bump_format(transaction: Transaction) -> None:
+        await transaction.execute(update(store3.tables.meta).values(format_version=KERNEL_FORMAT_VERSION + 1))
+
+    await store3.commit(bump_format)
+    await store3.close()
+    store4 = stores()
+    account4 = _SpyAccount()
+    kind4 = BehindKind(name="fmt", write=probe_kind(table2).write, account=account4)
+    store4.register_behind(kind4)
+    store4.put_behind(kind4, probe_rows(3))
+    with pytest.raises(KernelStoreUnavailable) as exc:
+        await store4.drain()
+    assert exc.value.error.kind is ErrorKind.schema_mismatch
+    assert [(len(rows), reason) for rows, reason in account4.dropped_calls] == [(3, "refused")]
+    await store4.close()
+
+    # Restore format version for Roads 5 and 6 on the same SQLite file.
+    repair = sqlite_file_of(place)
+    repair_engine = create_async_engine(f"sqlite+aiosqlite:///{repair}")
+    try:
+        async with repair_engine.begin() as conn:
+            await conn.execute(text(f"UPDATE vfs_kernel_meta SET format_version = {KERNEL_FORMAT_VERSION}"))
+    finally:
+        await repair_engine.dispose()
+
+    # Road 5: flush held at close (SQLite writer held by another connection) and Road 6: buffer dropped at close.
+    store5 = stores()
+    table5 = await probe_table(store5)
+    without_waiting(store5)
+    account5 = _SpyAccount()
+    kind5 = BehindKind(name="held_close", write=probe_kind(table5).write, account=account5)
+    store5.register_behind(kind5)
+    holder = HeldWriter(repair)
+    holder.hold()
+    try:
+        store5.put_behind(kind5, probe_rows(FLUSH_ROWS + 4))
+        with pytest.raises(KernelStoreUnavailable):
+            await store5.drain()
+        await store5.close()
+    finally:
+        holder.release()
+    assert [(len(rows), reason) for rows, reason in account5.dropped_calls] == [
+        (FLUSH_ROWS, "close"),
+        (4, "close"),
+    ]
+
+
+@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+async def test_landed_is_told_only_of_a_flush_that_committed_for_the_kind(
+    place: RecordPlace,
+    stores: Callable[..., KernelStore],
+) -> None:
+    """landed fires on committed flushes only, never on held, refused, or lost kinds (while siblings still land)."""
+    store = stores()
+    table = await probe_table(store)
+    without_waiting(store)
+    good_account = _SpyAccount()
+    bad_account = _SpyAccount()
+    good = BehindKind(name="good", write=probe_kind(table, name="good").write, account=good_account)
+    bad = BehindKind(name="bad", write=probe_kind(table, name="bad").write, account=bad_account)
+    store.register_behind(good)
+    store.register_behind(bad)
+
+    # Held flush: neither kind receives landed.
+    holder = HeldWriter(sqlite_file_of(place))
+    holder.hold()
+    try:
+        store.put_behind(good, probe_rows(2, owner="held"))
+        with pytest.raises(KernelStoreUnavailable):
+            await store.drain()
+        assert good_account.landed_calls == []
+    finally:
+        holder.release()
+
+    # Flush succeeds after writer released: good receives landed(2).
+    await store.drain()
+    assert [len(batch) for batch in good_account.landed_calls] == [2]
+
+    # Mixed flush: bad fails with never_lands, good commits under savepoint and receives landed.
+    gate = Gate()
+    with seams.installed("kernel-store:before-flush", gate):
+        store.put_behind(good, probe_rows(3, owner="mix-ok"))
+        store.put_behind(bad, _rows_with(None, 2, owner="mix-bad"))
+        gate.open()
+        with pytest.raises(KernelStoreUnavailable):
+            await store.drain()
+    assert [len(batch) for batch in good_account.landed_calls] == [2, 3]
+    assert bad_account.landed_calls == []
+    assert [(len(rows), reason) for rows, reason in bad_account.dropped_calls] == [(2, "never_lands")]
+
+
+@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+async def test_a_kind_that_owes_is_flushed_with_no_rows_once_each_wake(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """An owing kind with an empty buffer flushes once per wake, never spins, and closes/drains without deadlock."""
+    store = stores()
+    await store.ensure_ready()
+    writes: list[int] = []
+
+    async def write_empty(_owner: KernelStore, _transaction: Transaction, rows: Sequence[Mapping[str, object]]) -> None:
+        writes.append(len(rows))
+
+    account = _SpyAccount(initially_owes=True, sticky_owes=True)
+    kind = BehindKind(name="owing", write=write_empty, account=account)
+    store.register_behind(kind)
+
+    # First wake triggers one empty-row flush and stops even though owes() stays True.
+    store.wake_behind()
+    await asyncio.wait_for(store.drain(), timeout=_DEADLINE)
+    await turns_of_the_loop()
+    assert writes == [0]
+    assert account.landed_calls == [[]]
+
+    # A second wake triggers one more empty-row flush.
+    store.wake_behind()
+    await asyncio.wait_for(store.drain(), timeout=_DEADLINE)
+    await turns_of_the_loop()
+    assert writes == [0, 0]
+
+    # wake_behind() with nothing owing is a no-op; empty groups after before-flush return cleanly.
+    account.owed = False
+    store.wake_behind()
+    gate = Gate()
+    with seams.installed("kernel-store:before-flush", gate):
+        account.owed = True
+        store.wake_behind()
+        await gate.reached.wait()
+        account.owed = False
+        gate.open()
+        await turns_of_the_loop()
+        await asyncio.wait_for(store.drain(), timeout=_DEADLINE)
+    assert writes == [0, 0]
+
+    # Closing twice calls closing() once and runs at most one last empty-row flush; post-close wake/drain never hang.
+    account.owed = True
+    await asyncio.wait_for(store.close(), timeout=_DEADLINE)
+    await asyncio.wait_for(store.close(), timeout=_DEADLINE)
+    store.wake_behind()
+    await asyncio.wait_for(store.drain(), timeout=_DEADLINE)
+    assert account.closing_calls == 1
+    assert writes == [0, 0, 0]
+
+    # cut_short while _flush_at_close is paused at before-flush breaks cleanly on None return.
+    store2 = stores()
+    table2 = await probe_table(store2)
+    kind2 = probe_kind(table2)
+    store2.register_behind(kind2)
+    store2._writer._add(kind2, probe_rows(1)[0], None)
+    close_gate = Gate()
+    with seams.installed("kernel-store:before-flush", close_gate):
+        closing2 = asyncio.ensure_future(store2.close())
+        await close_gate.reached.wait()
+        store2._writer.cut_short()
+        close_gate.open()
+        await asyncio.wait_for(closing2, timeout=_DEADLINE)
+
+
+@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+async def test_the_rows_left_at_close_are_dropped_before_the_last_write(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """When a flush at close fails with never_lands, remaining buffered rows drop with close before the final write."""
+    store = stores()
+    table = await probe_table(store)
+    account = _SpyAccount()
+    events: list[tuple[Any, ...]] = []
+
+    async def write_or_fail(owner: KernelStore, transaction: Transaction, rows: Sequence[Mapping[str, object]]) -> None:
+        events.append(("write", len(rows), list(account.dropped_calls)))
+        if rows:
+            raise ValueError("bad batch at close")
+        await owner.insert_rows(transaction, table, [])
+
+    class _CloseAccount(_SpyAccount):
+        def dropped(self, rows: Sequence[Mapping[str, object]], reason: str) -> None:
+            super().dropped(rows, reason)
+            self.owed = True
+            events.append(("dropped", len(rows), reason))
+
+        def closing(self) -> None:
+            super().closing()
+            self.owed = True
+
+    account = _CloseAccount()
+    kind = BehindKind(name="close_order", write=write_or_fail, account=account)
+    store.register_behind(kind)
+
+    gate = Gate()
+    with seams.installed("kernel-store:before-flush", gate):
+        store.put_behind(kind, probe_rows(FLUSH_ROWS + 5))
+        closing = asyncio.ensure_future(store.close(within=10))
+        await turns_of_the_loop()
+        gate.open()
+        await asyncio.wait_for(closing, timeout=_DEADLINE)
+
+    # First batch failed (never_lands), remaining 5 dropped (close), then final empty-row write saw both drops.
+    assert [(len(rows), reason) for rows, reason in account.dropped_calls] == [
+        (FLUSH_ROWS, "never_lands"),
+        (5, "close"),
+    ]
+    final_write = [e for e in events if e[0] == "write" and e[1] == 0]
+    assert len(final_write) == 1
+    assert [(len(rows), reason) for rows, reason in final_write[0][2]] == [
+        (FLUSH_ROWS, "never_lands"),
+        (5, "close"),
+    ]
+
+
+@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+async def test_a_drop_by_the_bound_alone_is_said_once_and_counted_when_the_buffer_empties(
+    stores: Callable[..., KernelStore],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Bound drops with no held flush log one WARNING and one INFO when the buffer empties, once per episode."""
+    store = stores(behind_capacity=4)
+    table = await probe_table(store)
+    kind = probe_kind(table)
+    store.register_behind(kind)
+    caplog.set_level(logging.INFO, logger="vfs.kernel_store")
+
+    # Episode 1: overflow by 6 rows across two puts -> 1 WARNING, then 1 INFO naming 6 when drained.
+    gate = Gate()
+    with seams.installed("kernel-store:before-flush", gate):
+        store.put_behind(kind, probe_rows(7, owner="ep1a"))
+        store.put_behind(kind, probe_rows(3, owner="ep1b"))
+        assert len(records(caplog, "WARNING")) == 1
+        assert len(records(caplog, "INFO")) == 0
+        gate.open()
+        await store.drain()
+    assert len(records(caplog, "WARNING")) == 1
+    infos = records(caplog, "INFO")
+    assert len(infos) == 1 and "6" in infos[0]
+
+    # Episode 2: a fresh overflow logs a second WARNING/INFO pair with its own count.
+    caplog.clear()
+    gate2 = Gate()
+    with seams.installed("kernel-store:before-flush", gate2):
+        store.put_behind(kind, probe_rows(6, owner="ep2"))
+        assert len(records(caplog, "WARNING")) == 1
+        gate2.open()
+        await store.drain()
+    assert len(records(caplog, "WARNING")) == 1
+    infos2 = records(caplog, "INFO")
+    assert len(infos2) == 1 and "2" in infos2[0]
+
+    # Discarding the buffer resets bound-warning state without logging a spurious INFO.
+    caplog.clear()
+    gate3 = Gate()
+    with seams.installed("kernel-store:before-flush", gate3):
+        store.put_behind(kind, probe_rows(6, owner="ep3"), scope="sc")
+        assert store.discard_behind(kind, scope="sc") == 4
+        gate3.open()
+        await store.drain()
+    assert len(records(caplog, "WARNING")) == 1
+    assert len(records(caplog, "INFO")) == 0
+    # Next overflow after discard logs a fresh WARNING.
+    caplog.clear()
+    gate4 = Gate()
+    with seams.installed("kernel-store:before-flush", gate4):
+        store.put_behind(kind, probe_rows(5, owner="ep4"))
+        gate4.open()
+        await store.drain()
+    assert len(records(caplog, "WARNING")) == 1
+    assert len(records(caplog, "INFO")) == 1 and "1" in records(caplog, "INFO")[0]
+
+
+# ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
 

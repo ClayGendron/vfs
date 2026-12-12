@@ -215,6 +215,15 @@ class KernelStore:
         self._writer.dropped += count
 
     @property
+    def is_closing(self) -> bool:
+        """Whether :meth:`close` has begun on this store."""
+        return self._closing
+
+    def wake_behind(self) -> None:
+        """Start and wake the behind task when any registered kind's account owes a flush."""
+        self._writer.wake()
+
+    @property
     def parameter_budget(self) -> int:
         """Bind parameters one statement may carry on the place's dialect."""
         return self._engine_core().parameter_budget

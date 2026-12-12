@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import threading
+import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -30,11 +31,20 @@ _MAX_ULID_MS: Final = (1 << 48) - 1
 _RAND_79_MASK: Final = (1 << 79) - 1
 _RAND_80_MASK: Final = (1 << 80) - 1
 
+_GENERATORS: Final[weakref.WeakSet[MonotonicUlid]] = weakref.WeakSet()
+
 
 class MonotonicUlid:
     """Thread-safe ULID generator strictly rising within each millisecond."""
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._last_ms = -1
+        self._last_rand = 0
+        _GENERATORS.add(self)
+
+    def reset_after_fork(self) -> None:
+        """Replace the lock and clear cached state so a forked child draws fresh entropy."""
         self._lock = threading.Lock()
         self._last_ms = -1
         self._last_rand = 0
@@ -54,6 +64,16 @@ class MonotonicUlid:
                 self._last_rand = int.from_bytes(os.urandom(10), "big") & _RAND_79_MASK
             rand = self._last_rand
         return str(ULID.from_bytes(ms.to_bytes(6, "big") + rand.to_bytes(10, "big")))
+
+
+def _reset_generators_after_fork() -> None:
+    """Reset every live :class:`MonotonicUlid` after ``os.fork()``."""
+    for generator in list(_GENERATORS):
+        generator.reset_after_fork()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_generators_after_fork)
 
 
 _CALL_ULIDS: Final = MonotonicUlid()
