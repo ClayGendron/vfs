@@ -53,6 +53,8 @@ Each is written into the part that owns it as a decision with its reason.
 
 Rulings 13 to 16 are not yet carried into the parts below or into part 2, which still say owner key. The noun for the new principal of ruling 15 is not ruled. [The probe of a name for a set](probes/part_3_a_name_for_a_set_of_principals_as_one_path_segment.py) and [its output](probes/part_3_output.md) show one readable encoding that gave 469 hostile sets 469 different ids, each a lawful path segment.
 
+Rulings 14, 15 and 16 were put in doubt on 2026-12-12, the day they were made, and none of the three is carried anywhere until they are ruled again. [The study of a principal, a group and several people in one call](research/2026-12-12-how-other-systems-model-a-principal-a-group-and-several-people-in-one-call.md) read eleven systems and ran vfs on `dev`. It supports ruling 14 and the id of ruling 15, finds no system that makes the set a principal, finds that vfs already names the set a room, and finds ruling 16 to be a narrowing that no part of this work needs.
+
 ## Rulings in force
 
 Each was ruled before 2026-12-12 and stands, as amended by the rulings above where noted.
