@@ -64,6 +64,8 @@ Rulings 13, 14, 17 to 20 and 22 are not yet carried into the parts below or into
 
 Ruling 15 is replaced by ruling 17, ruling 16 by ruling 25 and ruling 21 by ruling 22. Ruling 14 stands and is read with ruling 17. Rulings 23 to 25 are for a spec of the list of principals that is not yet written. [The study of a principal, a group and several people in one call](research/2026-12-12-how-other-systems-model-a-principal-a-group-and-several-people-in-one-call.md) read eleven systems and ran vfs on `dev`.
 
+[The reference on principals, groups, service principals and parties](reference-how-principals-groups-service-principals-and-parties-work.md) shows these rulings as code and output. Each example is marked as running on `dev`, as planned by a ruling, or as proposed there with no ruling; its section 9 lists the thirteen proposals.
+
 ## Rulings in force
 
 Each was ruled before 2026-12-12 and stands, as amended by the rulings above where noted.
