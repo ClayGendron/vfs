@@ -140,7 +140,7 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 36
+SCHEMA_FORMAT_VERSION: Final = 37
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
@@ -347,6 +347,8 @@ class VFSTables(NamedTuple):
     signal_epochs: Table
     grants: Table
     memberships: Table
+    rights_history: Table
+    rights_history_subjects: Table
     embed_refusals: Table
     relabels: Table
     principal_revisions: Table
@@ -887,6 +889,37 @@ def build_vfs_tables(
         schema=schema,
     )
 
+    # Append-only rights history: one row per committed change to grants or memberships,
+    # and one child row per authority subject so lookups by subject hit a single index.
+    rights_history = Table(
+        "vfs_rights_history",
+        metadata,
+        Column("revision", BigInteger, primary_key=True, autoincrement=False),
+        Column("ordinal", Integer, primary_key=True, autoincrement=False),
+        Column("changed_at", _timestamp(), nullable=False),
+        Column("verb", String(16), nullable=False),
+        Column("path_prefix", BytewiseString(MAX_PATH_LENGTH), nullable=True),
+        Column("principal_id", String(MAX_PRINCIPAL_ID_LENGTH), nullable=False),
+        Column("group_id", String(MAX_PRINCIPAL_ID_LENGTH), nullable=True),
+        Column("level", String(16), nullable=True),
+        Column("previous_level", String(16), nullable=True),
+        Column("previous_revision", BigInteger, nullable=True),
+        Column("actor", String(MAX_PRINCIPAL_ID_LENGTH), nullable=False),
+        Column("actor_kind", String(16), nullable=False),
+        Column("provenance", String(16), nullable=False),
+        Column("source_identity", String(MAX_PRINCIPAL_ID_LENGTH), nullable=True),
+        schema=schema,
+    )
+    rights_history_subjects = Table(
+        "vfs_rights_history_subjects",
+        metadata,
+        Column("revision", BigInteger, primary_key=True, autoincrement=False),
+        Column("ordinal", Integer, primary_key=True, autoincrement=False),
+        Column("principal_id", String(MAX_PRINCIPAL_ID_LENGTH), primary_key=True),
+        Index("ix_vfs_rights_history_subjects_principal", "principal_id"),
+        schema=schema,
+    )
+
     # Posture rows whose relabel has not settled: the path, the revision the mark was
     # planted under (it keys every compile made meanwhile), and the last path rewritten.
     relabels = Table(
@@ -955,6 +988,8 @@ def build_vfs_tables(
         signal_epochs=signal_epochs,
         grants=grants,
         memberships=memberships,
+        rights_history=rights_history,
+        rights_history_subjects=rights_history_subjects,
         embed_refusals=embed_refusals,
         relabels=relabels,
         principal_revisions=principal_revisions,

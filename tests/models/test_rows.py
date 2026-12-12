@@ -15,6 +15,7 @@ from sqlalchemy import (
     DateTime,
     Double,
     Engine,
+    Integer,
     LargeBinary,
     MetaData,
     String,
@@ -81,6 +82,8 @@ TABLE_ATTRS = (
     "lex_postings",
     "lex_df",
     "lex_stats",
+    "rights_history",
+    "rights_history_subjects",
 )
 
 # Postgres truncates identifiers past 63 bytes; the tightest cap among the engines.
@@ -222,6 +225,8 @@ class TestBuildVFSTables:
             "vfs_signal_epochs",
             "vfs_grants",
             "vfs_memberships",
+            "vfs_rights_history",
+            "vfs_rights_history_subjects",
             "vfs_relabels",
             "vfs_principal_revisions",
             "vfs_embed_refusals",
@@ -246,9 +251,57 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_index_pending"] == ["encoded", "chunked", "indexable", "deleted_at", "id"]
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
 
-    def test_the_schema_format_is_36(self) -> None:
-        # Stored vfs_meta.trash_days beside body_version and explicit payload_kind: refuses an older database.
-        assert SCHEMA_FORMAT_VERSION == 36
+    def test_the_schema_format_is_37(self) -> None:
+        # Adds vfs_rights_history and vfs_rights_history_subjects: refuses an older database.
+        assert SCHEMA_FORMAT_VERSION == 37
+
+    def test_the_rights_history_tables_key_their_changes_and_index_their_subjects(self, tables: VFSTables) -> None:
+        """Breaks if a history column drifts in order, type, nullability, key, or subject index."""
+        history, subjects = tables.rights_history, tables.rights_history_subjects
+        assert [c.name for c in history.columns] == [
+            "revision",
+            "ordinal",
+            "changed_at",
+            "verb",
+            "path_prefix",
+            "principal_id",
+            "group_id",
+            "level",
+            "previous_level",
+            "previous_revision",
+            "actor",
+            "actor_kind",
+            "provenance",
+            "source_identity",
+        ]
+        assert [c.name for c in history.primary_key.columns] == ["revision", "ordinal"]
+        assert not history.indexes
+        assert not history.foreign_keys
+        nullable = {c.name for c in history.columns if c.nullable}
+        assert nullable == {
+            "path_prefix",
+            "group_id",
+            "level",
+            "previous_level",
+            "previous_revision",
+            "source_identity",
+        }
+        assert isinstance(history.c.revision.type, BigInteger)
+        assert isinstance(history.c.ordinal.type, Integer)
+        assert isinstance(history.c.changed_at.type, DateTime) and history.c.changed_at.type.timezone is True
+        assert isinstance(history.c.path_prefix.type, BytewiseString)
+        assert isinstance(history.c.previous_revision.type, BigInteger)
+        assert [c.name for c in subjects.columns] == ["revision", "ordinal", "principal_id"]
+        assert [c.name for c in subjects.primary_key.columns] == ["revision", "ordinal", "principal_id"]
+        assert not [c.name for c in subjects.columns if c.nullable]
+        assert not subjects.foreign_keys
+        indexes = {str(index.name): [c.name for c in index.columns] for index in subjects.indexes}
+        assert indexes == {"ix_vfs_rights_history_subjects_principal": ["principal_id"]}
+        for table in (history, subjects):
+            for dialect in (postgresql.dialect(), sqlite.dialect()):
+                assert table.name in str(CreateTable(table).compile(dialect=dialect))
+                for index in table.indexes:
+                    assert "principal_id" in str(CreateIndex(index).compile(dialect=dialect))
 
     def test_the_replay_tables_key_their_answers_and_index_their_expiry(self, tables: VFSTables) -> None:
         """Breaks if a head can name two answers, a page lacks its key, or a reclaim must scan for expiry."""
@@ -803,6 +856,11 @@ def test_every_identity_column_takes_the_one_principal_id_length(tables: VFSTabl
         tables.grants.c.principal_id,
         tables.memberships.c.principal_id,
         tables.memberships.c.group_id,
+        tables.rights_history.c.principal_id,
+        tables.rights_history.c.group_id,
+        tables.rights_history.c.actor,
+        tables.rights_history.c.source_identity,
+        tables.rights_history_subjects.c.principal_id,
     )
     widths = [getattr(column.type, "length", None) for column in columns]
     assert widths == [vfs.authority.MAX_PRINCIPAL_ID_LENGTH] * len(columns)

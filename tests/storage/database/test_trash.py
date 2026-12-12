@@ -39,7 +39,7 @@ from tests.support.vids import vid_in, vids_in
 from vfs import AsyncVirtualFileSystem, PostgresStorage, SQLiteStorage, VirtualFileSystem
 from vfs.authority import ATTEST_MEMBERS_SCOPE, Authority, Principal, authority_from_attestation, authority_from_token
 from vfs.models import Change, Edge, Entry
-from vfs.models.rows import build_vfs_tables
+from vfs.models.rows import SCHEMA_FORMAT_VERSION, build_vfs_tables
 from vfs.paths import MAX_PATH_LENGTH, TRASH_ROOT, Path
 from vfs.pattern_matching import compile_gates
 from vfs.results import ErrorKind, ResultError, RetentionReport, Rows, Severity, classified
@@ -3813,5 +3813,5 @@ class TestStoredTrashRetention:
         refused = await legacy_storage.first_touch()
         assert refused.success is False
         assert refused.errors[0].kind == ErrorKind.schema_mismatch
-        assert refused.errors[0].data == {"found": 35, "expected": 36}
+        assert refused.errors[0].data == {"found": 35, "expected": SCHEMA_FORMAT_VERSION}
         await legacy_storage.close()

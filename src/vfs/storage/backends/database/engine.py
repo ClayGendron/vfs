@@ -84,6 +84,7 @@ from vfs.storage.backends.database.durability import probe_durability
 from vfs.storage.backends.database.failures import engine_error_data
 from vfs.storage.backends.database.retention import DEFAULT_TRASH_DAYS, checked_trash_days
 from vfs.storage.backends.database.rights import posture_row
+from vfs.storage.backends.database.rights_history import first_touch_row
 from vfs.storage.backends.database.schemas import (
     SchemaStep,
     ensure_schema,
@@ -697,6 +698,7 @@ class EngineHost(EngineCore):
         await conn.execute(insert(self.tables.index_state).values(id=1))
         await conn.execute(insert(self.tables.lock).values(id=1))
         await conn.execute(insert(self.tables.grants).values(**posture_row(self.posture, now)))
+        await conn.execute(insert(self.tables.rights_history).values(**first_touch_row(self.posture, now)))
         await conn.execute(insert(self.tables.principal_revisions).values(principal_id=EVERYONE_NAME, revision=0))
         await conn.execute(
             insert(self.tables.entry).values(

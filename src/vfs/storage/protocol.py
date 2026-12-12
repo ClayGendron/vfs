@@ -611,6 +611,10 @@ class SupportsGrants(Protocol):
     ``set_posture`` fill its ``grants``, ``add_member`` and
     ``remove_member`` its ``members``, and ``set_posture`` its
     ``relabel`` once the labels beneath the path are rewritten.
+
+    A storage that keeps grants keeps a record of each change to them,
+    committed with the change. The database storage keeps that record in
+    ``vfs_rights_history`` and ``vfs_rights_history_subjects``.
     """
 
     async def grant(

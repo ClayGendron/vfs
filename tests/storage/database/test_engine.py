@@ -550,6 +550,58 @@ class TestFirstTouch:
         assert result.errors[0].data == {"found": 28, "expected": SCHEMA_FORMAT_VERSION}
         await stale.close()
 
+    async def test_first_touch_writes_the_history_s_first_row(self, tmp_path) -> None:
+        """First touch records revision 0 for the root posture with matching instant and zero subjects."""
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), posture="list")
+        assert (await storage.first_touch()).success is True
+        tables = storage._host.tables
+        async with storage._host.engine.connect() as conn:
+            history = (await conn.execute(select(tables.rights_history))).mappings().all()
+            subjects = (await conn.execute(select(tables.rights_history_subjects))).all()
+            grants = (await conn.execute(select(tables.grants))).mappings().all()
+        assert len(history) == 1 and subjects == [] and len(grants) == 1
+        row = history[0]
+        assert (
+            row["revision"],
+            row["ordinal"],
+            row["verb"],
+            row["path_prefix"],
+            row["principal_id"],
+            row["group_id"],
+            row["level"],
+            row["previous_level"],
+            row["previous_revision"],
+            row["actor"],
+            row["actor_kind"],
+            row["provenance"],
+            row["source_identity"],
+        ) == (0, 0, "first_touch", "/", EVERYONE_NAME, None, "list", None, None, "system", "system", "system", None)
+        assert row["changed_at"] == grants[0]["granted_at"]
+        await storage.close()
+
+    async def test_a_mount_of_the_earlier_format_is_refused(self, tmp_path) -> None:
+        """A mount provisioned under format 36 is refused without creating any new tables."""
+        seeded = DatabaseStorage(url=_fresh_url(tmp_path))
+        await seeded.first_touch()
+        meta = seeded._host.tables.meta
+        async with writer_engine(seeded._host.engine).begin() as conn:
+            await conn.execute(update(meta).values(schema_format_version=36))
+        await seeded.close()
+        stale = DatabaseStorage(url=_fresh_url(tmp_path))
+        statements: list[str] = []
+        event.listen(
+            stale._host.engine.sync_engine,
+            "before_cursor_execute",
+            lambda _c, _cur, sql, *_rest: statements.append(sql.lstrip().upper()),
+        )
+        result = await stale.first_touch()
+        assert result.success is False
+        assert [error.kind for error in result.errors] == [ErrorKind.schema_mismatch]
+        assert "re-provision the mount" in result.errors[0].message
+        assert result.errors[0].data == {"found": 36, "expected": SCHEMA_FORMAT_VERSION}
+        assert not [sql for sql in statements if sql.startswith("CREATE")]
+        await stale.close()
+
     async def test_the_first_routed_op_triggers_first_touch(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_fresh_url(tmp_path))
         result = await storage.stat(path=Path("/"))

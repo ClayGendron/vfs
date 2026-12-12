@@ -30,7 +30,17 @@ import pytest
 from sqlalchemy import and_, event, insert, select, text, update
 
 from tests.support.database_helpers import begin_as_writer
-from vfs.authority import EVERYONE_NAME, GROUP_NAME_PREFIX, MAX_PRINCIPAL_ID_LENGTH, Authority, Principal
+from tests.support.tokens import lawful_claims, sign, verifier
+from vfs.authority import (
+    ATTEST_MEMBERS_SCOPE,
+    EVERYONE_NAME,
+    GROUP_NAME_PREFIX,
+    MAX_PRINCIPAL_ID_LENGTH,
+    Authority,
+    Principal,
+    authority_from_attestation,
+    authority_from_token,
+)
 from vfs.models import Edge, Entry, EntryRow
 from vfs.paths import TRASH_ROOT, Path
 from vfs.pattern_matching import ScopeChannel
@@ -55,8 +65,8 @@ from vfs.storage import (
     WriteCall,
     changing_call,
 )
+from vfs.storage.backends.database import DatabaseStorage, rights
 from vfs.storage.backends.database import grep as grep_module
-from vfs.storage.backends.database import rights
 from vfs.storage.backends.database import search as search_module
 from vfs.storage.backends.database.labels import Relabeller, mark_relabel
 from vfs.storage.backends.database.revision import bump_revision
@@ -1484,8 +1494,10 @@ class GrantsContract:
         with _grants_selects(storage) as dave_reads:
             granted = await storage.grant(path=Path("/open"), principal="eve", level="read", authority=DAVE)
         assert granted.success is True
-        assert len(system_reads) == 1
-        assert len(dave_reads) == 3
+        assert len(system_reads) == 2
+        assert len(dave_reads) == 4
+        assert _hole_reads(system_reads) == 0
+        assert _hole_reads(dave_reads) == 1
 
     # ------------------------------------------------------------------
     # Groups
@@ -2376,6 +2388,546 @@ class GrantsContract:
         )
         assert _kind(cp_unauth) == ErrorKind.unauthenticated
 
+    # ------------------------------------------------------------------
+    # Rights history — every committed change leaves one certain row
+    # ------------------------------------------------------------------
+
+    @needs("grant", "revoke", "set_posture", "add_member", "remove_member")
+    async def test_each_rights_change_writes_one_history_row(self, storage: GrantsBackend) -> None:
+        """Every row of Decision 5 appends one history row with all fourteen columns and matching instant."""
+        if not isinstance(storage, DatabaseStorage):
+            pytest.skip("backend exposes no database tables")
+        assert (await storage.first_touch()).success is True
+        history0, subjects0 = await _rights_history_rows(storage)
+        assert len(history0) == 1 and subjects0 == []
+        grants0 = await _grant_table_rows(storage)
+        first = history0[0]
+        assert (
+            first["revision"],
+            first["ordinal"],
+            first["verb"],
+            first["path_prefix"],
+            first["principal_id"],
+            first["group_id"],
+            first["level"],
+            first["previous_level"],
+            first["previous_revision"],
+            first["actor"],
+            first["actor_kind"],
+            first["provenance"],
+            first["source_identity"],
+        ) == (
+            0,
+            0,
+            "first_touch",
+            "/",
+            EVERYONE_NAME,
+            None,
+            "read_write",
+            None,
+            None,
+            "system",
+            "system",
+            "system",
+            None,
+        )
+        assert first["changed_at"] == grants0[(EVERYONE_NAME, "/")]["granted_at"]
+
+        assert (await storage.grant(path=Path("/eng"), principal="bob", level="read", authority=SYSTEM)).success is True
+        history1, _ = await _rights_history_rows(storage)
+        grants1 = await _grant_table_rows(storage)
+        assert len(history1) == 2
+        row = history1[-1]
+        g = grants1[("bob", "/eng")]
+        assert (
+            row["revision"],
+            row["ordinal"],
+            row["verb"],
+            row["path_prefix"],
+            row["principal_id"],
+            row["group_id"],
+            row["level"],
+            row["previous_level"],
+            row["previous_revision"],
+            row["actor"],
+            row["actor_kind"],
+            row["provenance"],
+            row["source_identity"],
+        ) == (g["revision"], 0, "grant", "/eng", "bob", None, "read", None, None, "system", "system", "system", None)
+        assert row["changed_at"] == g["granted_at"]
+
+        # Same-level re-grant still writes a row recording the prior level and revision.
+        assert (await storage.grant(path=Path("/eng"), principal="bob", level="read", authority=ANN)).success is True
+        history2, subjects2 = await _rights_history_rows(storage)
+        grants2 = await _grant_table_rows(storage)
+        assert len(history2) == 3
+        row = history2[-1]
+        g2 = grants2[("bob", "/eng")]
+        assert (row["verb"], row["level"], row["previous_level"], row["previous_revision"], row["actor"]) == (
+            "grant",
+            "read",
+            "read",
+            g["revision"],
+            "ann",
+        )
+        assert row["changed_at"] == g2["granted_at"]
+        assert [(s["revision"], s["ordinal"], s["principal_id"]) for s in subjects2] == [(g2["revision"], 0, "ann")]
+
+        assert (await storage.revoke(path=Path("/eng"), principal="bob", authority=ANN)).success is True
+        history3, _ = await _rights_history_rows(storage)
+        assert len(history3) == 4
+        row = history3[-1]
+        assert (
+            row["ordinal"],
+            row["verb"],
+            row["path_prefix"],
+            row["principal_id"],
+            row["group_id"],
+            row["level"],
+            row["previous_level"],
+            row["previous_revision"],
+            row["actor"],
+            row["actor_kind"],
+            row["provenance"],
+            row["source_identity"],
+        ) == (0, "revoke", "/eng", "bob", None, None, "read", g2["revision"], "ann", "user", "constructed", None)
+
+        assert (await storage.set_posture(path=Path("/eng"), posture="read", authority=ANN)).success is True
+        history4, _ = await _rights_history_rows(storage)
+        grants4 = await _grant_table_rows(storage)
+        assert len(history4) == 5
+        row = history4[-1]
+        p1 = grants4[(EVERYONE_NAME, "/eng")]
+        assert (
+            row["revision"],
+            row["ordinal"],
+            row["verb"],
+            row["path_prefix"],
+            row["principal_id"],
+            row["group_id"],
+            row["level"],
+            row["previous_level"],
+            row["previous_revision"],
+            row["actor"],
+        ) == (p1["revision"], 0, "set_posture", "/eng", EVERYONE_NAME, None, "read", None, None, "ann")
+        assert row["changed_at"] == p1["granted_at"]
+
+        # Same-posture set_posture also records a row because the posture row is rewritten.
+        assert (await storage.set_posture(path=Path("/eng"), posture="read", authority=SYSTEM)).success is True
+        history5, _ = await _rights_history_rows(storage)
+        grants5 = await _grant_table_rows(storage)
+        assert len(history5) == 6
+        p2 = grants5[(EVERYONE_NAME, "/eng")]
+        assert (history5[-1]["verb"], history5[-1]["level"], history5[-1]["previous_level"]) == (
+            "set_posture",
+            "read",
+            "read",
+        )
+        assert history5[-1]["previous_revision"] == p1["revision"]
+        assert history5[-1]["changed_at"] == p2["granted_at"]
+
+        assert (await storage.add_member(group="group:eng", member="bob", authority=SYSTEM)).success is True
+        history6, _ = await _rights_history_rows(storage)
+        members6 = await _membership_table_rows(storage)
+        assert len(history6) == 7
+        row = history6[-1]
+        m = members6[("bob", "group:eng")]
+        assert (
+            row["ordinal"],
+            row["verb"],
+            row["path_prefix"],
+            row["principal_id"],
+            row["group_id"],
+            row["level"],
+            row["previous_level"],
+            row["previous_revision"],
+            row["actor"],
+            row["actor_kind"],
+            row["provenance"],
+            row["source_identity"],
+        ) == (0, "add_member", None, "bob", "group:eng", None, None, None, "system", "system", "system", None)
+        assert row["changed_at"] == m["granted_at"]
+
+        assert (await storage.remove_member(group="group:eng", member="bob", authority=SYSTEM)).success is True
+        history7, _ = await _rights_history_rows(storage)
+        assert len(history7) == 8
+        row = history7[-1]
+        assert (
+            row["ordinal"],
+            row["verb"],
+            row["path_prefix"],
+            row["principal_id"],
+            row["group_id"],
+            row["level"],
+            row["previous_level"],
+            row["previous_revision"],
+            row["actor"],
+            row["actor_kind"],
+            row["provenance"],
+            row["source_identity"],
+        ) == (0, "remove_member", None, "bob", "group:eng", None, None, None, "system", "system", "system", None)
+
+    @needs("grant", "revoke", "set_posture", "add_member", "remove_member")
+    async def test_a_change_that_changes_no_row_writes_no_history_row(self, storage: GrantsBackend) -> None:
+        """No-op calls, refused calls, and resent keyed calls leave both history tables untouched."""
+        if not isinstance(storage, DatabaseStorage):
+            pytest.skip("backend exposes no database tables")
+        await _world(storage)
+        assert (
+            await storage.grant(path=Path("/eng"), principal="dave", level="read", request_key="rk-g1", authority=ANN)
+        ).success is True
+        assert (await storage.add_member(group="group:eng", member="bob", authority=SYSTEM)).success is True
+        before = await _rights_history_rows(storage)
+
+        # No-op calls: revoke of absent grant, duplicate add_member, absent remove_member.
+        r_missing = await storage.revoke(path=Path("/eng"), principal="zed", authority=ANN)
+        assert r_missing.success is True and r_missing.errors[0].severity == Severity.warning
+        assert (await storage.add_member(group="group:eng", member="bob", authority=SYSTEM)).success is True
+        rm_missing = await storage.remove_member(group="group:eng", member="zed", authority=SYSTEM)
+        assert rm_missing.success is True and rm_missing.errors[0].severity == Severity.warning
+
+        # Refused calls across all five verbs (DAVE holds no read_write on /eng).
+        assert (await storage.grant(path=Path("/eng"), principal="zed", level="read", authority=DAVE)).success is False
+        assert (await storage.revoke(path=Path("/eng"), principal="dave", authority=DAVE)).success is False
+        assert (await storage.set_posture(path=Path("/eng"), posture="read", authority=DAVE)).success is False
+        assert (await storage.add_member(group="group:eng", member="zed", authority=ANN)).success is False
+        assert (await storage.remove_member(group="group:eng", member="bob", authority=ANN)).success is False
+
+        # Resent keyed grant changes nothing and replays its kept answer.
+        replayed_grant = await storage.grant(
+            path=Path("/eng"), principal="dave", level="read", request_key="rk-g1", authority=ANN
+        )
+        assert replayed_grant.success is True and [e.kind for e in replayed_grant.errors] == [ErrorKind.replayed]
+        assert await _rights_history_rows(storage) == before
+
+        # Keyed revoke writes once, then its resend writes nothing.
+        revoked = await storage.revoke(path=Path("/eng"), principal="dave", request_key="rk-r1", authority=ANN)
+        assert revoked.success is True and not revoked.errors
+        after_revoke = await _rights_history_rows(storage)
+        assert len(after_revoke[0]) == len(before[0]) + 1
+        replayed_revoke = await storage.revoke(path=Path("/eng"), principal="dave", request_key="rk-r1", authority=ANN)
+        assert replayed_revoke.success is True and [e.kind for e in replayed_revoke.errors] == [ErrorKind.replayed]
+        assert await _rights_history_rows(storage) == after_revoke
+
+    @needs("grant", "revoke", "set_posture")
+    async def test_a_grant_made_again_records_what_it_replaced(self, storage: GrantsBackend) -> None:
+        """Each replacement and revoke records the prior row's level and revision, joining back to the prior row."""
+        if not isinstance(storage, DatabaseStorage):
+            pytest.skip("backend exposes no database tables")
+        assert (await storage.first_touch()).success is True
+        assert (await storage.grant(path=Path("/eng"), principal="bob", level="read", authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/eng"), principal="bob", level="contribute", authority=ANN)).success
+        assert (await storage.grant(path=Path("/eng"), principal="bob", level="contribute", authority=ANN)).success
+        assert (await storage.revoke(path=Path("/eng"), principal="bob", authority=ANN)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="list", authority=SYSTEM)).success is True
+        history, _ = await _rights_history_rows(storage)
+        by_key = {(r["revision"], r["principal_id"], r["path_prefix"]): r for r in history}
+        bob_rows = [r for r in history if r["principal_id"] == "bob"]
+        assert len(bob_rows) == 4
+        r0, r1, r2, r3 = bob_rows
+        assert (r0["level"], r0["previous_level"], r0["previous_revision"]) == ("read", None, None)
+        assert (r1["level"], r1["previous_level"], r1["previous_revision"]) == ("contribute", "read", r0["revision"])
+        assert by_key[(r1["previous_revision"], r1["principal_id"], r1["path_prefix"])] == r0
+        assert (r2["level"], r2["previous_level"], r2["previous_revision"]) == (
+            "contribute",
+            "contribute",
+            r1["revision"],
+        )
+        assert by_key[(r2["previous_revision"], r2["principal_id"], r2["path_prefix"])] == r1
+        assert (r3["verb"], r3["level"], r3["previous_level"], r3["previous_revision"]) == (
+            "revoke",
+            None,
+            "contribute",
+            r2["revision"],
+        )
+        assert by_key[(r3["previous_revision"], r3["principal_id"], r3["path_prefix"])] == r2
+        root_postures = [r for r in history if r["principal_id"] == EVERYONE_NAME and r["path_prefix"] == "/"]
+        assert len(root_postures) == 2
+        assert (root_postures[1]["previous_level"], root_postures[1]["previous_revision"]) == ("read_write", 0)
+
+    @needs("grant", "revoke", "set_posture", "add_member", "remove_member")
+    async def test_a_replay_of_the_history_gives_back_the_rights_tables(self, storage: GrantsBackend) -> None:
+        """Replaying vfs_rights_history in key order reproduces vfs_grants and vfs_memberships column for column."""
+        if not isinstance(storage, DatabaseStorage):
+            pytest.skip("backend exposes no database tables")
+        assert (await storage.first_touch()).success is True
+        steps = [
+            await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM),
+            await storage.grant(path=Path("/eng"), principal="ann", level="read_write", authority=SYSTEM),
+            await storage.grant(path=Path("/eng"), principal="bob", level="read", authority=ANN),
+            await storage.grant(path=Path("/eng"), principal="bob", level="contribute", authority=ANN),
+            await storage.grant(path=Path("/eng"), principal="bob", level="contribute", authority=SYSTEM),
+            await storage.grant(path=Path("/eng/sub"), principal="carol", level="list", authority=ANN),
+            await storage.revoke(path=Path("/eng/sub"), principal="carol", authority=ANN),
+            await storage.revoke(path=Path("/eng/sub"), principal="carol", authority=ANN),
+            await storage.grant(path=Path("/pub"), principal="group:eng", level="read", authority=SYSTEM),
+            await storage.set_posture(path=Path("/pub"), posture="list", authority=SYSTEM),
+            await storage.set_posture(path=Path("/pub"), posture="list", authority=SYSTEM),
+            await storage.add_member(group="group:eng", member="ann", authority=SYSTEM),
+            await storage.add_member(group="group:eng", member="bob", authority=SYSTEM),
+            await storage.add_member(group="group:eng", member="bob", authority=SYSTEM),
+            await storage.remove_member(group="group:eng", member="bob", authority=SYSTEM),
+            await storage.remove_member(group="group:eng", member="bob", authority=SYSTEM),
+            await storage.add_member(group="group:eng", member="carol", authority=SYSTEM),
+        ]
+        assert all(step.success for step in steps)
+        # Include refused calls that must not disturb replay parity.
+        assert (await storage.grant(path=Path("/eng"), principal="zed", level="read", authority=BOB)).success is False
+        assert (await storage.add_member(group="group:eng", member="zed", authority=ANN)).success is False
+
+        history, _ = await _rights_history_rows(storage)
+        replayed_grants: dict[tuple[str, str], dict[str, object]] = {}
+        replayed_members: dict[tuple[str, str], dict[str, object]] = {}
+        for row in history:
+            verb = row["verb"]
+            if verb in ("first_touch", "grant", "set_posture"):
+                replayed_grants[(row["principal_id"], row["path_prefix"])] = {
+                    "principal_id": row["principal_id"],
+                    "path_prefix": row["path_prefix"],
+                    "level": row["level"],
+                    "granted_by": row["actor"],
+                    "granted_at": row["changed_at"],
+                    "revision": row["revision"],
+                }
+            elif verb == "revoke":
+                replayed_grants.pop((row["principal_id"], row["path_prefix"]))
+            elif verb == "add_member":
+                replayed_members[(row["principal_id"], row["group_id"])] = {
+                    "principal_id": row["principal_id"],
+                    "group_id": row["group_id"],
+                    "granted_by": row["actor"],
+                    "granted_at": row["changed_at"],
+                }
+            elif verb == "remove_member":
+                replayed_members.pop((row["principal_id"], row["group_id"]))
+        assert replayed_grants == await _grant_table_rows(storage)
+        assert replayed_members == await _membership_table_rows(storage)
+
+    @needs("grant", "revoke")
+    async def test_the_history_names_who_made_the_change(self, storage: GrantsBackend) -> None:
+        """Edge-token, attested, constructed, and system authorities record actor, kind, provenance, and subjects."""
+        if not isinstance(storage, DatabaseStorage):
+            pytest.skip("backend exposes no database tables")
+        assert (await storage.first_touch()).success is True
+        # Direct edge-verified service (no act claim) may attest room members.
+        token = sign(lawful_claims(sub="svc-bridge", kind="service", scope=ATTEST_MEMBERS_SCOPE))
+        verified = await verifier().verify_token(token)
+        assert not isinstance(verified, ResultError)
+        edge_service = authority_from_token(verified)
+        assert isinstance(edge_service, Authority)
+        attested = authority_from_attestation(edge_service, ["ann", "bob"])
+        assert isinstance(attested, Authority)
+        constructed = Authority.on_behalf_of(
+            {Principal("ann"), Principal("bob")},
+            actor=Principal("bot", kind="service"),
+            source_identity="issuer|bot-7",
+        )
+        # Edge-proven delegated token (one subject, service actor).
+        delegated_token = sign(lawful_claims(sub="ann", act={"sub": "agent-edge", "kind": "service"}))
+        verified_del = await verifier().verify_token(delegated_token)
+        assert not isinstance(verified_del, ResultError)
+        edge_delegated = authority_from_token(verified_del)
+        assert isinstance(edge_delegated, Authority)
+
+        assert (await storage.grant(path=Path("/a"), principal="carol", level="read", authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/b"), principal="carol", level="read", authority=edge_delegated)).success
+        assert (await storage.grant(path=Path("/c"), principal="carol", level="read", authority=attested)).success
+        assert (await storage.grant(path=Path("/d"), principal="carol", level="read", authority=constructed)).success
+        assert (await storage.revoke(path=Path("/d"), principal="carol", authority=constructed)).success is True
+
+        history, subjects = await _rights_history_rows(storage)
+        by_rev: dict[tuple[int, int], list[str]] = {}
+        for s in subjects:
+            by_rev.setdefault((s["revision"], s["ordinal"]), []).append(s["principal_id"])
+
+        rows = {
+            (r["verb"], r["path_prefix"]): (r, sorted(by_rev.get((r["revision"], r["ordinal"]), []))) for r in history
+        }
+        sys_row, sys_subs = rows[("grant", "/a")]
+        assert (sys_row["actor"], sys_row["actor_kind"], sys_row["provenance"], sys_row["source_identity"]) == (
+            "system",
+            "system",
+            "system",
+            None,
+        )
+        assert sys_subs == []
+
+        edge_row, edge_subs = rows[("grant", "/b")]
+        assert (edge_row["actor"], edge_row["actor_kind"], edge_row["provenance"], edge_row["source_identity"]) == (
+            "agent-edge",
+            "service",
+            "edge",
+            edge_delegated.source_identity,
+        )
+        assert edge_subs == ["ann"]
+
+        att_row, att_subs = rows[("grant", "/c")]
+        assert (att_row["actor"], att_row["actor_kind"], att_row["provenance"], att_row["source_identity"]) == (
+            "svc-bridge",
+            "service",
+            "attested",
+            attested.source_identity,
+        )
+        assert att_subs == ["ann", "bob"]
+
+        for verb in ("grant", "revoke"):
+            con_row, con_subs = rows[(verb, "/d")]
+            assert (con_row["actor"], con_row["actor_kind"], con_row["provenance"], con_row["source_identity"]) == (
+                "bot",
+                "service",
+                "constructed",
+                "issuer|bot-7",
+            )
+            assert con_subs == ["ann", "bob"]
+
+    @needs("grant")
+    async def test_every_change_made_for_one_principal_is_found_by_its_name(self, storage: GrantsBackend) -> None:
+        """Joining vfs_rights_history_subjects by principal_id returns exactly the changes made for that subject."""
+        if not isinstance(storage, DatabaseStorage):
+            pytest.skip("backend exposes no database tables")
+        host = storage._host
+        assert (await storage.first_touch()).success is True
+        alice = Authority.of(Principal("alice"))
+        bob = Authority.of(Principal("bob"))
+        both = Authority.on_behalf_of({Principal("alice"), Principal("bob")}, actor=Principal("bot", kind="service"))
+        assert (await storage.grant(path=Path("/one"), principal="carol", level="read", authority=alice)).success
+        assert (await storage.grant(path=Path("/two"), principal="carol", level="read", authority=both)).success
+        assert (await storage.grant(path=Path("/three"), principal="carol", level="read", authority=bob)).success
+
+        tables = host.tables
+        h, s = tables.rights_history, tables.rights_history_subjects
+        stmt = (
+            select(h.c.path_prefix, h.c.actor)
+            .select_from(s.join(h, and_(h.c.revision == s.c.revision, h.c.ordinal == s.c.ordinal)))
+            .where(s.c.principal_id == "alice")
+            .order_by(h.c.revision, h.c.ordinal)
+        )
+        async with host.session_factory() as session:
+            found = [(row.path_prefix, row.actor) for row in (await session.execute(stmt)).all()]
+        assert found == [("/one", "alice"), ("/two", "bot")]
+
+    @needs("grant", "revoke", "set_posture", "add_member", "remove_member", "write", "delete")
+    async def test_the_rights_history_reference_queries_run(self, storage: GrantsBackend) -> None:
+        """Every SQL fence on documentation/reference/rights-history.md runs on both engines with exact rows."""
+        if not isinstance(storage, DatabaseStorage):
+            pytest.skip("backend exposes no database tables")
+        host = storage._host
+        page = FsPath(__file__).resolve().parents[2] / "documentation" / "reference" / "rights-history.md"
+        text_body = page.read_text(encoding="utf-8")
+        fences: list[tuple[str, str]] = []
+        heading = ""
+        in_fence = False
+        lang = ""
+        buf: list[str] = []
+        for line in text_body.splitlines():
+            if not in_fence:
+                if line.startswith("#"):
+                    heading = line.lstrip("# ").strip()
+                elif line.startswith("```"):
+                    in_fence = True
+                    lang = line[3:].strip()
+                    buf = []
+            elif line.startswith("```"):
+                if lang == "sql":
+                    fences.append((heading, "\n".join(buf)))
+                in_fence = False
+            else:
+                buf.append(line)
+        assert [h for h, _ in fences] == [
+            "Every change to one principal",
+            "Every change made for one principal",
+            "The rights in force at a past revision",
+            "Who granted a grant that stands today",
+            "The grants in force when a file version was written",
+        ]
+
+        # Seed the scenario: include a deleted-then-recreated /reports/q3.md to pin deleted_at IS NULL.
+        alice = Authority.of(Principal("alice@example.com"))
+        agent = Authority.on_behalf_of(
+            {Principal("alice@example.com")},
+            actor=Principal("agent-7", kind="service"),
+            source_identity="idp|agent-7",
+        )
+        assert (await storage.first_touch()).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        assert (await storage.grant(path=Path("/reports"), principal="alice@example.com", level="read_write")).success
+        assert (
+            await storage.grant(path=Path("/reports"), principal="bob@example.com", level="read", authority=alice)
+        ).success
+        assert (await storage.add_member(group="group:eng", member="alice@example.com", authority=SYSTEM)).success
+        # Tombstoned older entry at /reports/q3.md before the live one.
+        assert (await storage.write(entries=[Entry(path=Path("/reports/q3.md"), content="old")], parents=True)).success
+        assert (await storage.delete(path=Path("/reports/q3.md"), authority=SYSTEM)).success is True
+        past_rev = (await _rights_history_rows(storage))[0][-1]["revision"]
+        # Live entry written at past_rev, followed by a later sub-grant by agent-7, revoke, and membership removal.
+        assert (
+            await storage.write(entries=[Entry(path=Path("/reports/q3.md"), content="live")], authority=alice)
+        ).success
+        assert (
+            await storage.grant(path=Path("/reports/notes"), principal="bob@example.com", level="read", authority=agent)
+        ).success
+        assert (await storage.revoke(path=Path("/reports"), principal="bob@example.com", authority=alice)).success
+        assert (await storage.remove_member(group="group:eng", member="alice@example.com", authority=SYSTEM)).success
+
+        binds: dict[str, object] = {"revision": past_rev}
+        is_pg = host.profile.name == "postgresql"
+        tables = host.tables
+        results: dict[str, tuple[list[str], list[tuple[object, ...]]]] = {}
+        async with host.session_factory() as session, session.begin():
+            if is_pg and tables.entry.schema is not None:
+                await session.execute(text(f'SET LOCAL search_path TO "{tables.entry.schema}"'))
+            for name, sql in fences:
+                wanted = set(re.findall(r"(?<!:):([a-z_]+)", sql))
+                params = {k: binds[k] for k in wanted}
+                res = await session.execute(text(sql.rstrip().rstrip(";")), params)
+                results[name] = (list(res.keys()), [tuple(r) for r in res.all()])
+
+        # Query 1: every change to alice@example.com (grant + add_member + remove_member).
+        cols1, rows1 = results["Every change to one principal"]
+        assert "changed_at" not in cols1
+        assert [(r[1], r[2], r[3], r[4], r[5], r[6]) for r in rows1] == [
+            ("grant", "/reports", None, "read_write", None, "system"),
+            ("add_member", None, "group:eng", None, None, "system"),
+            ("remove_member", None, "group:eng", None, None, "system"),
+        ]
+
+        # Query 2: every change made for alice@example.com (grant bob /reports, grant bob /reports/notes, revoke).
+        cols2, rows2 = results["Every change made for one principal"]
+        assert "changed_at" not in cols2
+        assert [(r[1], r[2], r[3], r[4], r[5]) for r in rows2] == [
+            ("grant", "/reports", "bob@example.com", "read", "alice@example.com"),
+            ("grant", "/reports/notes", "bob@example.com", "read", "agent-7"),
+            ("revoke", "/reports", "bob@example.com", None, "alice@example.com"),
+        ]
+
+        # Query 3: rights in force at past_rev (both grants + posture + group:eng membership, NULLS LAST order).
+        cols3, rows3 = results["The rights in force at a past revision"]
+        assert "changed_at" not in cols3
+        assert rows3 == [
+            ("/", "*", None, "none"),
+            ("/reports", "alice@example.com", None, "read_write"),
+            ("/reports", "bob@example.com", None, "read"),
+            (None, "alice@example.com", "group:eng", None),
+        ]
+
+        # Query 4: who granted every grant standing today.
+        cols4, rows4 = results["Who granted a grant that stands today"]
+        assert "changed_at" not in cols4
+        assert rows4 == [
+            ("/", "*", "none", "system", "system", "system", None),
+            ("/reports", "alice@example.com", "read_write", "system", "system", "system", None),
+            ("/reports/notes", "bob@example.com", "read", "agent-7", "service", "constructed", "idp|agent-7"),
+        ]
+
+        # Query 5: grants in force when live /reports/q3.md version 1 was written (includes bob on /reports).
+        cols5, rows5 = results["The grants in force when a file version was written"]
+        assert "changed_at" not in cols5
+        assert rows5 == [
+            ("/", "*", "none"),
+            ("/reports", "alice@example.com", "read_write"),
+            ("/reports", "bob@example.com", "read"),
+        ]
+
 
 # ---------------------------------------------------------------------------
 # Internal helpers
@@ -2511,13 +3063,63 @@ async def _table_snapshot(storage: GrantsBackend) -> tuple[Any, ...]:
                 )
             )
         ).all()
+        history = (
+            await session.execute(
+                select(tables.rights_history).order_by(
+                    tables.rights_history.c.revision, tables.rights_history.c.ordinal
+                )
+            )
+        ).all()
+        history_subjects = (
+            await session.execute(
+                select(tables.rights_history_subjects).order_by(
+                    tables.rights_history_subjects.c.revision,
+                    tables.rights_history_subjects.c.ordinal,
+                    tables.rights_history_subjects.c.principal_id,
+                )
+            )
+        ).all()
     return (
         [tuple(r) for r in entries],
         [tuple(r) for r in grants],
         [tuple(r) for r in members],
         [tuple(r) for r in meta],
         [tuple(r) for r in principal_revs],
+        [tuple(r) for r in history],
+        [tuple(r) for r in history_subjects],
     )
+
+
+async def _rights_history_rows(storage: GrantsBackend) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Every row of ``vfs_rights_history`` and ``vfs_rights_history_subjects``, in key order."""
+    host = getattr(storage, "_host", None)
+    assert host is not None
+    h, s = host.tables.rights_history, host.tables.rights_history_subjects
+    async with host.session_factory() as session:
+        rows = (await session.execute(select(h).order_by(h.c.revision, h.c.ordinal))).mappings().all()
+        subs = (await session.execute(select(s).order_by(s.c.revision, s.c.ordinal, s.c.principal_id))).mappings().all()
+    return [dict(r) for r in rows], [dict(r) for r in subs]
+
+
+async def _grant_table_rows(storage: GrantsBackend) -> dict[tuple[str, str], dict[str, Any]]:
+    """Every non-surrogate column of ``vfs_grants``, keyed by ``(principal_id, path_prefix)``."""
+    host = getattr(storage, "_host", None)
+    assert host is not None
+    g = host.tables.grants
+    cols = (g.c.principal_id, g.c.path_prefix, g.c.level, g.c.granted_by, g.c.granted_at, g.c.revision)
+    async with host.session_factory() as session:
+        rows = (await session.execute(select(*cols))).mappings().all()
+    return {(r["principal_id"], r["path_prefix"]): dict(r) for r in rows}
+
+
+async def _membership_table_rows(storage: GrantsBackend) -> dict[tuple[str, str], dict[str, Any]]:
+    """Every column of ``vfs_memberships``, keyed by ``(principal_id, group_id)``."""
+    host = getattr(storage, "_host", None)
+    assert host is not None
+    m = host.tables.memberships
+    async with host.session_factory() as session:
+        rows = (await session.execute(select(m))).mappings().all()
+    return {(r["principal_id"], r["group_id"]): dict(r) for r in rows}
 
 
 async def _labels(storage: GrantsBackend) -> dict[str, int]:
