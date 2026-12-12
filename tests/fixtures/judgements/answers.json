@@ -629,6 +629,9 @@
       "WITH",
       "SELECT",
       "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
       "DELETE",
       "DELETE",
       "DELETE",
@@ -638,6 +641,7 @@
       "DELETE",
       "DELETE",
       "DELETE",
+      "SELECT",
       "SELECT",
       "SELECT"
     ]
@@ -2132,6 +2136,7 @@
       "SELECT",
       "SELECT",
       "SELECT",
+      "SELECT",
       "SELECT"
     ]
   },
@@ -2154,6 +2159,8 @@
       "SELECT",
       "SELECT",
       "SELECT",
+      "SELECT",
+      "SELECT",
       "DELETE",
       "DELETE",
       "DELETE",
@@ -2163,6 +2170,7 @@
       "DELETE",
       "DELETE",
       "DELETE",
+      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",
@@ -2207,6 +2215,7 @@
       ]
     },
     "statements": [
+      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",

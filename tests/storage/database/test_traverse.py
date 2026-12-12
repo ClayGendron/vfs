@@ -20,10 +20,12 @@ from tests.support.oracles import graph_walk, meeting_subgraph
 from tests.support.statements import is_statistics_statement
 from tests.support.vids import TEST_MINT
 from vfs.authority import Authority, Principal
+from vfs.deadline import Deadline
 from vfs.models import Edge, Entry
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import Path
 from vfs.results import ErrorKind, Severity
+from vfs.storage.backends.database import traverse as traverse_module
 from vfs.storage.backends.database.dialects import PROFILES
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.traverse import TRAVERSE_OPS, GraphRequest, Site, hop_statement
@@ -445,3 +447,16 @@ async def test_a_seed_in_paths_starts_the_walk_and_columns_narrow_the_rows(stora
     rows = result.nodes
     assert all(o.populated == {"path", "kind", "version", "vid", "size_bytes", "depth"} for o in rows)
     assert all(o.content is None and o.size_bytes == 1 for o in rows)
+
+
+async def test_traverse_stops_with_wall_truncation_warning_when_deadline_expires(
+    storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An expired deadline cuts a multi-hop traverse short and emits a truncation warning."""
+    await _chain(storage)
+    orig_after = Deadline.after
+    monkeypatch.setattr(traverse_module.Deadline, "after", classmethod(lambda _cls, _secs: orig_after(0.0)))
+    result = await storage.traverse(method="outbound", path=Path(CHAIN[0]), depth=5)
+    assert result.success is True
+    assert any(e.kind is ErrorKind.truncated and e.severity is Severity.warning for e in result.errors)
+    assert CHAIN[2] not in _nodes(result)

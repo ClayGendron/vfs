@@ -301,7 +301,7 @@ async def judge_delete(
     async def check(gate: WriteGate) -> Judged[None]:
         if refusals := await gate.targets(session, targets, "modify"):
             return Judged(gate, tuple(refusals))
-        subtree = await gate.subtrees(session, targets, gate.needs.primary) if cascade else []
+        subtree = await gate.subtrees(session, targets, gate.needs.primary, live_only=True) if cascade else []
         return Judged(gate, tuple(subtree))
 
     return await _with_gate(session, gate_for, who, VERB_RUNGS["delete"], check)
@@ -610,7 +610,9 @@ def _restore_permit(gate: WriteGate, *, parents: bool) -> RestorePermit:
             return None
         refusal = gate.row(target, row["path"], row["owner_id"], row["everyone_level"], gate.needs.primary)
         if refusal is None and row["kind"] == "directory":
-            beneath = await gate.subtrees(session, [Path._brand(row["path"])], gate.needs.primary)
+            beneath = await gate.subtrees(
+                session, [Path._brand(row["path"])], gate.needs.primary, trash_root_id=row["trash_root_id"]
+            )
             refusal = denied(target) if beneath else None
         if refusal is None and dest != Path._brand(row["path"]):
             dest_refusals = await gate.targets(session, [dest], "create", parents=parents)

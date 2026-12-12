@@ -26,7 +26,7 @@ import copy
 import functools
 import math
 from collections.abc import Callable, Collection, Mapping, Sequence
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, NamedTuple
 
 from pydantic import BaseModel, ValidationError
 
@@ -41,6 +41,7 @@ from vfs.mcp.strict_base64 import decode_strict_base64
 from vfs.models import Edge, Entry
 from vfs.ops import AGENT_OPS, DESTRUCTIVE_OPS, EXEC_OPS, READ_OPS, ByteRange, Op, TwoPathOperation
 from vfs.params import INT_CEILING, PARAMS, ParamKind, ParamSpec, require_all_param_kinds
+from vfs.paths import Path, resolve_path
 from vfs.result_errors import ErrorKind, classified
 from vfs.results import ANSWERS, Outcome, refused
 from vfs.results.envelope import validation_message
@@ -60,6 +61,23 @@ MEDIA_METADATA_COLUMNS: Final[frozenset[str]] = frozenset(
     {"path", "kind", "source", "mime_type", "size_bytes", "version", "vid", "updated_at"}
 )
 """Metadata columns fetched alongside ``data`` so media blocks and resource links stay complete."""
+
+WIRE_MAX_RAW_BYTES: Final[int] = 4 << 20
+"""Maximum decoded binary or cumulative batch entry payload size accepted on the MCP wire (4 MiB)."""
+
+WIRE_MAX_ENTRIES: Final[int] = 1_000
+"""Maximum number of entries accepted in a single MCP ``write.entries`` call."""
+
+
+class RawWireEntry(NamedTuple):
+    """A wire-validated ``write.entries`` item before ``Entry`` construction and SHA-256 measurement."""
+
+    path: Path
+    content: str | None
+    data: bytes | None
+    executable: bool | None
+    byte_size: int
+
 
 _VID_PATTERN: Final[str] = rf"^(?:[0-9a-f]{{{VID_LENGTH}}}|{ABSENT})$"
 _VERSION_KEY_PATTERN: Final[str] = rf"^[1-9][0-9]*\.[0-9a-f]{{{VID_LENGTH}}}$"
@@ -225,7 +243,7 @@ def fetch_columns(columns: frozenset[str] | None) -> frozenset[str] | None:
 # ---------------------------------------------------------------------------
 
 
-def call_args(op: Op, arguments: Mapping[str, Any] | None) -> dict[str, Any] | Outcome:
+def call_args(op: Op, arguments: Mapping[str, Any] | None, *, defer_entries: bool = False) -> dict[str, Any] | Outcome:
     """Strictly validate MCP JSON *arguments* for *op*, returning router kwargs or a bounded ``vfs.invalid`` refusal."""
     _require_agent_op(op)
     if arguments is None:
@@ -254,7 +272,10 @@ def call_args(op: Op, arguments: Mapping[str, Any] | None) -> dict[str, Any] | O
                 return _invalid(op, f"{op}.{name}: null is not allowed")
             kwargs[name] = None
             continue
-        parsed, error = _parse_param(op, spec, value)
+        if defer_entries and spec.kind == "entries":
+            parsed, error = _parse_raw_entries(f"{op}.{spec.name}", value)
+        else:
+            parsed, error = _parse_param(op, spec, value)
         if error is not None:
             return _invalid(op, error)
         kwargs[name] = parsed
@@ -570,10 +591,11 @@ def _invalid(op: Op, detail: str) -> Outcome:
     return run_of(answer) if op == "exec" else answer
 
 
-def _decode_wire_base64(label: str, value: Any) -> tuple[bytes | None, str | None]:
+def _decode_wire_base64(label: str, value: Any, *, max_raw_bytes: int | None = None) -> tuple[bytes | None, str | None]:
     if not isinstance(value, str):
         return None, f"{label}: must be a base64 string"
-    decoded, err, _ = decode_strict_base64(value, alphabet="standard", subject="standard")
+    limit = WIRE_MAX_RAW_BYTES if max_raw_bytes is None else max_raw_bytes
+    decoded, err, _ = decode_strict_base64(value, alphabet="standard", max_raw_bytes=limit, subject="standard")
     if decoded is None:
         return None, f"{label}: {err or 'must be valid padded standard base64'}"
     return decoded, None
@@ -707,10 +729,13 @@ def _parse_range(label: str, spec: ParamSpec, value: Any) -> tuple[ByteRange | N
     return ByteRange(offset, length), None
 
 
-def _parse_entries(label: str, _spec: ParamSpec, value: Any) -> tuple[list[Entry] | None, str | None]:
+def _parse_raw_entries(label: str, value: Any) -> tuple[tuple[RawWireEntry, ...] | None, str | None]:
     if not isinstance(value, list):
         return None, f"{label}: must be an array of entry objects"
-    out: list[Entry] = []
+    if len(value) > WIRE_MAX_ENTRIES:
+        return None, f"{label}: exceeds {WIRE_MAX_ENTRIES}-entry wire limit"
+    out: list[RawWireEntry] = []
+    remaining = WIRE_MAX_RAW_BYTES
     for idx, item in enumerate(value):
         item_label = f"{label}[{idx}]"
         if not isinstance(item, Mapping):
@@ -721,6 +746,9 @@ def _parse_entries(label: str, _spec: ParamSpec, value: Any) -> tuple[list[Entry
         path = item.get("path")
         if not isinstance(path, str):
             return None, f"{item_label}.path: must be a string"
+        resolved = resolve_path(path, mutation=True)
+        if resolved.path is None:
+            return None, f"{item_label}.path: {resolved.error or 'invalid path'}"
         content = item.get("content")
         raw_data = item.get("data")
         has_content = content is not None
@@ -730,22 +758,45 @@ def _parse_entries(label: str, _spec: ParamSpec, value: Any) -> tuple[list[Entry
         executable = item.get("executable")
         if executable is not None and not isinstance(executable, bool):
             return None, f"{item_label}.executable: must be a boolean or null"
-        entry_kwargs: dict[str, Any] = {"path": path}
         if has_content:
             if not isinstance(content, str):
                 return None, f"{item_label}.content: must be a string"
-            entry_kwargs["content"] = content
+            if len(content) > remaining:
+                return None, f"{item_label}.content: batch payload exceeds {WIRE_MAX_RAW_BYTES}-byte wire limit"
+            try:
+                encoded_len = len(content.encode("utf-8"))
+            except UnicodeEncodeError:
+                return None, f"{item_label}.content: must be valid UTF-8 text"
+            if encoded_len > remaining:
+                return None, f"{item_label}.content: batch payload exceeds {WIRE_MAX_RAW_BYTES}-byte wire limit"
+            remaining -= encoded_len
+            out.append(RawWireEntry(resolved.path, content, None, executable, encoded_len))
         else:
-            decoded, err = _decode_wire_base64(f"{item_label}.data", raw_data)
-            if err is not None:
-                return None, err
-            entry_kwargs["data"] = decoded
-        if executable is not None:
-            entry_kwargs["executable"] = executable
+            decoded, err = _decode_wire_base64(f"{item_label}.data", raw_data, max_raw_bytes=remaining)
+            if err is not None or decoded is None:
+                return None, err or f"{item_label}.data: invalid base64"
+            remaining -= len(decoded)
+            out.append(RawWireEntry(resolved.path, None, decoded, executable, len(decoded)))
+    return tuple(out), None
+
+
+def _parse_entries(label: str, _spec: ParamSpec, value: Any) -> tuple[list[Entry] | None, str | None]:
+    raw_entries, err = _parse_raw_entries(label, value)
+    if err is not None or raw_entries is None:
+        return None, err
+    out: list[Entry] = []
+    for idx, raw in enumerate(raw_entries):
+        entry_kwargs: dict[str, Any] = {"path": raw.path}
+        if raw.content is not None:
+            entry_kwargs["content"] = raw.content
+        else:
+            entry_kwargs["data"] = raw.data
+        if raw.executable is not None:
+            entry_kwargs["executable"] = raw.executable
         try:
             out.append(Entry(**entry_kwargs))
         except ValidationError as exc:
-            return None, f"{item_label}: {validation_message(exc)}"
+            return None, f"{label}[{idx}]: {validation_message(exc)}"
     return out, None
 
 

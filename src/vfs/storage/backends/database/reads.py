@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from sqlalchemy import LargeBinary, and_, cast, or_, select, type_coerce
 
-from vfs.deadline import WALL_TIME_BUDGET, Deadline
+from vfs.deadline import WALL_TIME_BUDGET, Deadline, current_row_ceiling
 from vfs.models import CONTENT_KINDS, EntryRow
 from vfs.models.rows import ULIDBytes, vid_at
 from vfs.offload import judge_rows, wall_truncation
@@ -63,7 +63,7 @@ from vfs.pattern_matching import (
     derive_ext,
     expand_channel,
 )
-from vfs.results import ErrorKind, ResultError, Rows, classified, refused, wrong_kind
+from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused, wrong_kind
 from vfs.storage.backends.database.addressing import address_channel, literal_prefix
 from vfs.storage.backends.database.descent import (
     LIKE_ESCAPE,
@@ -570,15 +570,48 @@ async def glob_rows(
         return [observed[path] for path in sorted(observed, key=page_order)]
 
     key: Path | None = None
+    cap = current_row_ceiling()
+    capped = False
     if paged:
         streams = statement_streams(session, entry, entry_columns(entry, queried), builders, twinned)
         found = await filled(streams, judged, after=after, limit=limit, cut=lambda: cut[0])
         served, key = keyed(found.rows, found.frontier, after=after, limit=limit)
+    elif max_count is not None or cap is not None:
+        bound = min(x for x in (max_count, cap) if x is not None)
+        collected: list[EntryRow] = []
+
+        async def judged_unpaged(candidates: Sequence[RowMapping]) -> list[EntryRow]:
+            if not finished[0]:
+                return []
+            got = await judged(candidates)
+            collected.extend(got)
+            return got
+
+        streams = statement_streams(session, entry, entry_columns(entry, queried), builders, twinned)
+        found = await filled(streams, judged_unpaged, after=None, limit=bound, cut=lambda: cut[0])
+        if finished[0]:
+            served = found.rows[:bound]
+        else:
+            unique = {row.path: row for row in collected}
+            served = [unique[path] for path in sorted(unique, key=page_order)][:bound]
+        capped = (
+            finished[0]
+            and cap is not None
+            and (max_count is None or cap < max_count)
+            and (len(found.rows) > bound or found.frontier is not None)
+        )
     else:
         wheres = [build(None) for build in builders]
         served = await judged(await merged_statements(session, entry_columns(entry, queried), wheres))
-        served = served if max_count is None else served[:max_count]
     errors = [] if finished[0] else [wall_truncation(GLOB_REFINE_GUIDANCE)]
+    if capped and cap is not None:
+        errors.append(
+            classified(
+                ErrorKind.truncated,
+                severity=Severity.warning,
+                detail=f"glob reached the {cap}-row ceiling; pass limit and after to page",
+            )
+        )
     return Rows[EntryRow](ops=("glob",), rows=served, errors=errors, next_after=key)
 
 

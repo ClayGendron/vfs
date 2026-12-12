@@ -792,7 +792,15 @@ class WriteGate:
             found |= await self.view.road(session, doors)
         return found
 
-    async def subtrees(self, session: AsyncSession, roots: Sequence[Path], rung: Rung) -> list[ResultError]:
+    async def subtrees(
+        self,
+        session: AsyncSession,
+        roots: Sequence[Path],
+        rung: Rung,
+        *,
+        live_only: bool = False,
+        trash_root_id: str | None = None,
+    ) -> list[ResultError]:
         """``permission_denied`` for each root with a row beneath it this authority does not hold *rung* on.
 
         A root the caller's own pieces cover whole passes without a
@@ -808,6 +816,12 @@ class WriteGate:
         rights = self.resolution.at(rung)
         errors: list[ResultError] = []
         entry = self._tables.entry
+        extra: list[ColumnElement[bool]] = []
+        if live_only:
+            extra.append(tombstone_side(entry, trashed=False))
+        elif trash_root_id is not None:
+            extra.append(entry.c.trash_root_id == trash_root_id)
+            extra.append(tombstone_side(entry, trashed=True))
         per_chunk = arm_budget(self._profile, self._parameter_budget, 2)
         unlabelled = [entry.c.everyone_level < rights.need]
         unlabelled += [
@@ -815,27 +829,38 @@ class WriteGate:
             for chunk in chunked(_piece_units(entry.c.path, rights.ranges().holes), per_chunk)
         ]
         for root in dict.fromkeys(roots):
-            known = self._known.get(str(root))
+            known = None if trash_root_id is not None else self._known.get(str(root))
             covered = rights.whole or rights.covers_subtree(str(root))
             if covered or (known is not None and known["kind"] != "directory"):
                 continue
             for filtered in unlabelled:
-                if await self._refused_beneath(session, root, rights, filtered):
+                if await self._refused_beneath(session, root, rights, filtered, extra):
                     errors.append(denied(root))
                     break
         return errors
 
     async def _refused_beneath(
-        self, session: AsyncSession, root: Path, rights: Rights, filtered: ColumnElement[bool]
+        self,
+        session: AsyncSession,
+        root: Path,
+        rights: Rights,
+        filtered: ColumnElement[bool],
+        extra: Sequence[ColumnElement[bool]] = (),
     ) -> bool:
-        """Whether a row under *root* passing *filtered*, read in pages, fails *rights*."""
+        """Whether a row under *root* passing *filtered* and *extra*, read in pages, fails *rights*."""
         entry = self._tables.entry
-        last = str(root)
+        last_path = str(root)
+        last_id: int | None = None
         while True:
+            cursor = (
+                entry.c.path > last_path
+                if last_id is None
+                else and_(entry.c.path >= last_path, or_(entry.c.path > last_path, entry.c.id > last_id))
+            )
             stmt = (
-                select(*judged_columns(entry))
-                .where(descendant_filter(entry, str(root), self._profile), filtered, entry.c.path > last)
-                .order_by(entry.c.path)
+                select(entry.c.id, *judged_columns(entry))
+                .where(descendant_filter(entry, str(root), self._profile), filtered, cursor, *extra)
+                .order_by(entry.c.path, entry.c.id)
                 .limit(_SUBTREE_PAGE)
             )
             page = (await session.execute(stmt)).mappings().all()
@@ -843,7 +868,8 @@ class WriteGate:
                 return True
             if len(page) < _SUBTREE_PAGE:
                 return False
-            last = page[-1]["path"]
+            last_path = page[-1]["path"]
+            last_id = page[-1]["id"]
 
     def row(
         self, named: Path, judged: str, owner_id: str | None, everyone_level: int, rung: Rung

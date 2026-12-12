@@ -26,10 +26,12 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from sqlalchemy import and_, func, or_, select
 
+from vfs.deadline import WALL_TIME_BUDGET, Deadline, current_row_ceiling
 from vfs.models import EntryRow
 from vfs.models.rows import LIVE_CHILDREN_INDEX, LIVE_PATH_INDEX
+from vfs.offload import wall_truncation
 from vfs.paths import METADATA_ROOT, TRASH_ROOT, Path, address_of, trash_path_of
-from vfs.results import Rows, refused
+from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused
 from vfs.storage.backends.database.descent import (
     descendant_filter,
     liveness_filters,
@@ -112,23 +114,40 @@ async def ls_rows(
         return await _ls_page(
             session, tables, profile, membership_budget, targets[0], columns, view, after, limit, mint
         )
+    deadline = Deadline.after(WALL_TIME_BUDGET)
+    cap = current_row_ceiling()
     fetched = effective_columns(columns, content=False)
     found = await mappings_by_path(
         session, tables, profile, membership_budget, targets, fetched, with_entry_id=True, judged=view is not None
     )
     shown, road, missing = await screen(session, tables, profile, membership_budget, targets, found, view)
     directories = [t for t in targets if t in road or ((f := shown.get(t)) is not None and f["kind"] == "directory")]
-    children = await _children_by_parent(
-        session, tables.entry, profile, membership_budget, directories, found.by_target, fetched, view=view, mint=mint
+    children, capped, walled = await _children_by_parent(
+        session,
+        tables.entry,
+        profile,
+        membership_budget,
+        directories,
+        found.by_target,
+        fetched,
+        view=view,
+        mint=mint,
+        row_limit=cap,
+        deadline=deadline,
     )
     roots: list[EntryRow] | None = None
     rows: list[EntryRow] = []
-    errors = []
+    errors: list[ResultError] = []
     for target in targets:
         mapping = shown.get(target)
         if target == TRASH_ROOT:
             if roots is None:
-                roots = await _trash_roots(session, tables, profile, fetched, view, mint)
+                remaining = None if cap is None else max(0, cap - len(rows))
+                roots, root_capped, root_walled = await _trash_roots(
+                    session, tables, profile, fetched, view, mint, row_limit=remaining, deadline=deadline
+                )
+                capped = capped or root_capped
+                walled = walled or root_walled
             rows.extend(roots)
         elif mapping is None and target not in road:
             errors.append(missing[target])
@@ -139,6 +158,20 @@ async def ls_rows(
             if target == METADATA_ROOT:
                 listed = _with_trash_view(listed)
             rows.extend(listed)
+        if cap is not None and len(rows) > cap:
+            rows = rows[:cap]
+            capped = True
+            break
+    if walled:
+        errors.append(wall_truncation("ls reached the wall-time budget; list one directory with limit and after"))
+    elif capped and cap is not None:
+        errors.append(
+            classified(
+                ErrorKind.truncated,
+                severity=Severity.warning,
+                detail=f"ls batch reached the {cap}-row ceiling; list one directory with limit and after",
+            )
+        )
     return Rows[EntryRow](ops=("ls",), rows=rows, errors=errors)
 
 
@@ -490,6 +523,72 @@ def _shown_by(view: Visibility | None, fetched: frozenset[str], mint: VidMint) -
     return emit
 
 
+def _deadline_fetch(fetch: Fetch, deadline: Deadline | None, walled: list[bool]) -> Fetch:
+    """Wrap *fetch* so an expired *deadline* marks *walled* and ends the stream cleanly."""
+    if deadline is None:
+        return fetch
+
+    async def checked(position: str | None, batch: int | None) -> Sequence[RowMapping]:
+        if deadline.expired():
+            walled[0] = True
+            return ()
+        return await fetch(position, batch)
+
+    return checked
+
+
+async def _bounded_visible_children(
+    session: AsyncSession,
+    entry: Table,
+    profile: DialectProfile,
+    directories: Sequence[Path],
+    found: dict[str, RowMapping],
+    fetched: frozenset[str],
+    view: Visibility,
+    mint: VidMint,
+    *,
+    row_limit: int,
+    deadline: Deadline | None,
+) -> tuple[dict[str, list[EntryRow]], bool, bool]:
+    """Stream visible children per directory under *view*, stopping only after *row_limit* visible rows."""
+    wanted = fetched | {"deleted_at"} | RIGHTS_FIELDS
+    children: dict[str, list[EntryRow]] = {}
+    collected = 0
+    capped = False
+    walled = [False]
+    seen_parents: set[str] = set()
+    for target in directories:
+        parent_id = found[str(target)]["entry_id"]
+        if parent_id in seen_parents:
+            continue
+        seen_parents.add(parent_id)
+        if deadline is not None and deadline.expired():
+            walled[0] = True
+            break
+        remaining = max(0, row_limit - collected)
+        address = address_of(str(target))
+        stream = _deadline_fetch(_children_page(session, entry, profile, parent_id, address, wanted), deadline, walled)
+        emit = _children_shown(session, view, fetched, mint, trashed=address.trashed)
+        found_rows = await filled([stream], emit, after=None, limit=remaining)
+        if walled[0]:
+            kept = found_rows.rows[:remaining]
+            if kept:
+                children[parent_id] = kept
+                collected += len(kept)
+            break
+        if len(found_rows.rows) > remaining or found_rows.frontier is not None:
+            kept = found_rows.rows[:remaining]
+            if kept:
+                children[parent_id] = kept
+                collected += len(kept)
+            capped = True
+            break
+        if found_rows.rows:
+            children[parent_id] = found_rows.rows
+            collected += len(found_rows.rows)
+    return children, capped, walled[0]
+
+
 async def _children_by_parent(
     session: AsyncSession,
     entry: Table,
@@ -501,7 +600,9 @@ async def _children_by_parent(
     *,
     view: Visibility | None = None,
     mint: VidMint,
-) -> dict[str, list[EntryRow]]:
+    row_limit: int | None = None,
+    deadline: Deadline | None = None,
+) -> tuple[dict[str, list[EntryRow]], bool, bool]:
     """Chunked ``parent_id IN`` children selects, regrouped per parent.
 
     One scope per liveness class: meta-addressed targets see meta rows,
@@ -514,6 +615,10 @@ async def _children_by_parent(
     as a bare name when it is on the road, and every other hidden child
     drops.
     """
+    if view is not None and row_limit is not None:
+        return await _bounded_visible_children(
+            session, entry, profile, directories, found, fetched, view, mint, row_limit=row_limit, deadline=deadline
+        )
     wanted = fetched | {"deleted_at"} | (RIGHTS_FIELDS if view is not None else frozenset())
     scopes: dict[tuple[bool, bool], dict[str, str]] = {}
     for target in directories:
@@ -521,11 +626,17 @@ async def _children_by_parent(
         key = address.stored if address.trashed else found[str(target)]["entry_id"]
         scopes.setdefault((address.meta, address.trashed), {})[key] = found[str(target)]["entry_id"]
     children: dict[str, list[EntryRow]] = {}
+    collected = 0
+    capped = False
+    walled = False
     for (include_meta, trashed), parents in sorted(scopes.items()):
         listed: dict[str, list[RowMapping]] = {}
         sided = liveness_filters(entry, profile, include_meta=include_meta, trashed=trashed)
         size = arms_within(profile, membership_budget, _LEVEL_BINDS) if trashed else membership_budget
         for chunk in chunked(sorted(parents), size):
+            if deadline is not None and deadline.expired():
+                walled = True
+                break
             if trashed:
                 where = or_(*(_one_level(entry, stored) for stored in chunk))
                 stmt = select(*entry_columns(entry, wanted)).where(where, *sided).order_by(entry.c.path)
@@ -533,11 +644,22 @@ async def _children_by_parent(
                 stmt = select(entry.c.parent_id, *entry_columns(entry, wanted))
                 stmt = stmt.where(membership(entry.c.parent_id, chunk, profile), *sided)
                 stmt = stmt.order_by(entry.c.parent_id, entry.c.name)
-            for mapping in (await session.execute(stmt)).mappings():
+            if row_limit is not None:
+                stmt = stmt.limit(max(0, row_limit - collected) + 1)
+            batch_rows = (await session.execute(stmt)).mappings().all()
+            if row_limit is not None and collected + len(batch_rows) > row_limit:
+                batch_rows = batch_rows[: max(0, row_limit - collected)]
+                capped = True
+            for mapping in batch_rows:
                 key = (mapping["path"].rsplit("/", 1)[0] or "/") if trashed else mapping["parent_id"]
                 listed.setdefault(parents[key], []).append(mapping)
+                collected += 1
+            if capped:
+                break
         if view is None:
             children |= {parent: [observe(m, fetched, mint) for m in rows] for parent, rows in listed.items()}
+            if walled or capped:
+                break
             continue
         mappings = [m for rows in listed.values() for m in rows]
         hidden = [m["path"] for m in mappings if m["kind"] == "directory" and not view.shows(m)]
@@ -548,7 +670,9 @@ async def _children_by_parent(
                     children.setdefault(parent, []).append(observe_for(view, mapping, fetched, mint))
                 elif mapping["path"] in road:
                     children.setdefault(parent, []).append(road_observation(reported_path(mapping)))
-    return children
+        if walled or capped:
+            break
+    return children, capped, walled
 
 
 async def _visible_rows(
@@ -589,14 +713,31 @@ async def _trash_roots(
     fetched: frozenset[str],
     view: Visibility | None,
     mint: VidMint,
-) -> list[EntryRow]:
+    *,
+    row_limit: int | None = None,
+    deadline: Deadline | None = None,
+) -> tuple[list[EntryRow], bool, bool]:
     """``ls`` of the trash view's head: every tombstoned root, at its own path, in path order."""
+    if deadline is not None and deadline.expired():
+        return [], False, True
     wanted = fetched | {"deleted_at"} | (RIGHTS_FIELDS if view is not None else frozenset())
     stmt = _trash_roots_statement(tables.entry, profile, wanted)
     if view is None:
-        return [observe(mapping, fetched, mint) for mapping in (await session.execute(stmt)).mappings()]
-    visible = await _visible_rows(session, stmt, view, None)
-    return [observe_for(view, visible[path], fetched, mint) for path in sorted(visible)]
+        if row_limit is not None:
+            stmt = stmt.limit(row_limit + 1)
+        found = (await session.execute(stmt)).mappings().all()
+        capped = row_limit is not None and len(found) > row_limit
+        kept = found[:row_limit] if capped and row_limit is not None else found
+        return [observe(mapping, fetched, mint) for mapping in kept], capped, False
+    if row_limit is None:
+        visible = await _visible_rows(session, stmt, view, None)
+        return [observe_for(view, visible[path], fetched, mint) for path in sorted(visible)], False, False
+    walled = [False]
+    narrowed = _narrowed(session, lambda position, batch: _after(stmt, tables.entry, position, batch), view, None)
+    streams = [_deadline_fetch(stream, deadline, walled) for stream in narrowed]
+    found_rows = await filled(streams, _shown_by(view, fetched, mint), after=None, limit=row_limit)
+    capped = not walled[0] and (len(found_rows.rows) > row_limit or found_rows.frontier is not None)
+    return found_rows.rows[:row_limit], capped, walled[0]
 
 
 def _with_trash_view(listed: list[EntryRow]) -> list[EntryRow]:

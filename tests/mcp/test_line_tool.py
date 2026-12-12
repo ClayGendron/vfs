@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import mcp_types
 import mcp_types.methods
 import pytest
+from sqlalchemy import select
 
 from vfs import AsyncVirtualFileSystem
 from vfs.authority import Authority, Principal
@@ -28,6 +29,7 @@ from vfs.mcp.line_tool import (
 from vfs.mcp.reply import STRUCTURED_REVISIONS, TEXT_ONLY_REVISIONS, Revision
 from vfs.results import ErrorKind, Run
 from vfs.shell import host as host_module
+from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -315,3 +317,32 @@ def test_cli_names_its_extra_when_mcp_types_is_missing(monkeypatch: pytest.Monke
     monkeypatch.delitem(sys.modules, "vfs.mcp.line_tool", raising=False)
     with pytest.raises(ImportError, match=r"vfs-py\[mcp\]"):
         importlib.import_module("vfs.mcp.line_tool")
+
+
+async def test_cli_mkedge_stamps_agent_or_user_provenance_never_system() -> None:
+    """MCP ``cli`` ``edge add`` records ``agent`` for service actors and ``user`` for human actors, never ``system``."""
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    try:
+        for name in ("/a.md", "/b.md", "/c.md"):
+            assert (await fs.write(path=name, content="x", authority=SYSTEM)).success
+        svc_reply = await call_cli(
+            fs, {"line": "mkedge -t relates /a.md /b.md"}, authority=ALICE, revision="2025-11-25"
+        )
+        assert svc_reply.is_error is False
+        human = Authority.of(Principal("alice"))
+        human_reply = await call_cli(
+            fs, {"line": "mkedge -t cites /a.md /c.md"}, authority=human, revision="2025-11-25"
+        )
+        assert human_reply.is_error is False
+        async with storage._host.session_factory() as session:
+            edges = storage._host.tables.edges
+            rows = (
+                (await session.execute(select(edges.c.edge_type, edges.c.provenance).where(edges.c.edge_type != "fs")))
+                .mappings()
+                .all()
+            )
+        by_type = {row["edge_type"]: row["provenance"] for row in rows}
+        assert by_type == {"relates": "agent", "cites": "user"}
+    finally:
+        await fs.close()

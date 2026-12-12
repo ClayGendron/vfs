@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import json
 import logging
 from collections.abc import Awaitable, Callable, Collection, Mapping
@@ -59,7 +60,7 @@ try:
     from mcp.server.lowlevel.server import Server, ServerRequestContext
     from mcp.server.stdio import stdio_server
     from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
-    from mcp.server.transport_security import TransportSecuritySettings
+    from mcp.server.transport_security import DEFAULT_MAX_REQUEST_BODY_SIZE, TransportSecuritySettings
     from mcp.shared.exceptions import MCPError
     from starlette.applications import Starlette
     from starlette.routing import Route
@@ -93,7 +94,6 @@ ATTEST_MEMBERS_META_KEY: Final[str] = "dev.vfs/members"
 """MCP ``params._meta`` key carrying room member identifiers on an attested HTTP request."""
 
 _SHIELDED_OPS: Final[frozenset[Op]] = WRITE_GATED_OPS | EXEC_OPS
-_LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"127.0.0.1", "localhost", "::1"})
 _SCOPE_AUTH_KEY: Final[str] = "vfs.mcp.request_auth"
 
 _CACHE_HINTS: Final[dict[CacheableMethod, CacheHint]] = {
@@ -178,9 +178,11 @@ class HttpTransport:
         if not isinstance(self.host, str):
             msg = f"host must be a non-empty string, got {type(self.host).__name__}"
             raise TypeError(msg)
-        if not self.host.strip():
+        normalized_host = _normalize_host(self.host)
+        if not normalized_host:
             msg = "host must be a non-empty string"
             raise ValueError(msg)
+        object.__setattr__(self, "host", normalized_host)
         if type(self.port) is not int:
             msg = f"port must be an integer between 0 and 65535, got {self.port!r}"
             raise TypeError(msg)
@@ -538,6 +540,22 @@ def _internal_auth_payload() -> dict[str, Any]:
     return {"error": {"kind": "vfs.internal", "message": "authentication error"}}
 
 
+def _payload_too_large_payload() -> dict[str, Any]:
+    return {"error": classified(ErrorKind.invalid, detail="request body too large").model_dump(mode="json")}
+
+
+def _declared_content_length_exceeds(scope: Scope, max_bytes: int) -> bool:
+    for name, val in scope.get("headers", ()):
+        if name.lower() != b"content-length":
+            continue
+        try:
+            if int(val.decode("ascii").strip()) > max_bytes:
+                return True
+        except (UnicodeDecodeError, ValueError):
+            continue
+    return False
+
+
 def _session_owner(authority: Authority) -> AuthenticatedUser:
     """The SDK user a legacy session is bound to: the request's subjects and its actor.
 
@@ -564,7 +582,7 @@ def _parse_bearer(raw_header: bytes) -> str | None:
 
 
 class _HTTPAuthMiddleware:
-    """Authenticate every HTTP request before any MCP SDK handler or storage call runs."""
+    """Authenticate every HTTP request and enforce a body-size cap before any MCP SDK handler runs."""
 
     def __init__(
         self,
@@ -574,12 +592,14 @@ class _HTTPAuthMiddleware:
         allow_anonymous: bool,
         actor_for_client: Callable[[str], str] | None,
         tracker: _MutationTracker,
+        max_request_bytes: int = DEFAULT_MAX_REQUEST_BODY_SIZE,
     ) -> None:
         self._app = app
         self._verifier = token_verifier
         self._allow_anonymous = allow_anonymous
         self._actor_for_client = actor_for_client
         self._tracker = tracker
+        self._max_request_bytes = max_request_bytes
 
     def lifespan(self) -> Any:
         """Async context manager running the inner Starlette app's lifespan."""
@@ -608,6 +628,10 @@ class _HTTPAuthMiddleware:
             if req_auth_or_sent is None:
                 return
             req_auth = req_auth_or_sent
+
+        if _declared_content_length_exceeds(scope, self._max_request_bytes):
+            await _send_json_error(send, 413, _payload_too_large_payload())
+            return
 
         scope[_SCOPE_AUTH_KEY] = req_auth
         if not req_auth.authority.is_anonymous:
@@ -779,21 +803,50 @@ class _SessionManagerASGI:
         await self._manager.handle_request(scope, receive, send)
 
 
+def _normalize_host(host: str) -> str:
+    """Strip whitespace and optional surrounding IPv6 brackets from *host*."""
+    cleaned = host.strip()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1].strip()
+    return cleaned
+
+
+def _loopback_literals(host: str) -> tuple[str, ...] | None:
+    """Return extra Host literals for a loopback bind *host*, or ``None`` when non-loopback."""
+    cleaned = _normalize_host(host)
+    if not cleaned:
+        return None
+    lower = cleaned.lower()
+    if lower in {"localhost", "localhost."}:
+        return (lower,) if lower != "localhost" else ()
+    try:
+        addr = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return None
+    mapped = addr.ipv4_mapped if isinstance(addr, ipaddress.IPv6Address) else None
+    if not (addr.is_loopback or (mapped is not None and mapped.is_loopback)):
+        return None
+    if isinstance(addr, ipaddress.IPv6Address):
+        literals = [f"[{addr.compressed}]", f"[{lower}]"]
+        if mapped is not None:
+            literals.append(str(mapped))
+        return tuple(dict.fromkeys(literals))
+    return (str(addr),)
+
+
 def _security_settings_for(host: str) -> TransportSecuritySettings | None:
-    if host.lower() in _LOOPBACK_HOSTS:
-        return TransportSecuritySettings(
-            enable_dns_rebinding_protection=True,
-            allowed_hosts=["127.0.0.1", "127.0.0.1:*", "localhost", "localhost:*", "[::1]", "[::1]:*"],
-            allowed_origins=[
-                "http://127.0.0.1",
-                "http://127.0.0.1:*",
-                "http://localhost",
-                "http://localhost:*",
-                "http://[::1]",
-                "http://[::1]:*",
-            ],
-        )
-    return None
+    extras = _loopback_literals(host)
+    if extras is None:
+        return None
+    base_hosts = ["127.0.0.1", "localhost", "[::1]"]
+    for literal in extras:
+        if literal not in base_hosts:
+            base_hosts.append(literal)
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=[item for literal in base_hosts for item in (literal, f"{literal}:*")],
+        allowed_origins=[item for literal in base_hosts for item in (f"http://{literal}", f"http://{literal}:*")],
+    )
 
 
 def _build_http_app(
@@ -821,8 +874,13 @@ def _build_http_app(
         tracker=tracker,
     )
     security = _security_settings_for(config.host)
-    cli_manager = StreamableHTTPSessionManager(app=cli_server, security_settings=security)
-    verbs_manager = StreamableHTTPSessionManager(app=verbs_server, security_settings=security)
+    max_body = DEFAULT_MAX_REQUEST_BODY_SIZE
+    cli_manager = StreamableHTTPSessionManager(
+        app=cli_server, security_settings=security, max_request_body_size=max_body
+    )
+    verbs_manager = StreamableHTTPSessionManager(
+        app=verbs_server, security_settings=security, max_request_body_size=max_body
+    )
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette) -> Any:
@@ -848,6 +906,7 @@ def _build_http_app(
         allow_anonymous=config.allow_anonymous,
         actor_for_client=config.actor_for_client,
         tracker=tracker,
+        max_request_bytes=max_body,
     )
 
 

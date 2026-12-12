@@ -221,8 +221,11 @@ def _parse_http_serve_args(args: argparse.Namespace, tools: str | frozenset[str]
     if args.as_principal is not None or args.actor is not None:
         msg = "--as and --actor may only be used with --transport stdio"
         raise ValueError(msg)
-    host = args.host if args.host is not None else "127.0.0.1"
-    if not host.strip():
+    raw_host = args.host if args.host is not None else "127.0.0.1"
+    host = raw_host.strip()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1].strip()
+    if not host:
         msg = "--host must not be blank"
         raise ValueError(msg)
     port = 8000

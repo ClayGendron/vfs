@@ -13,13 +13,16 @@ from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import and_, column, func, select, true, values
 
+from vfs.deadline import WALL_TIME_BUDGET, Deadline, current_row_ceiling
 from vfs.models import VersionRow
 from vfs.models.rows import ULIDKey, vid_at
+from vfs.offload import wall_truncation
 from vfs.results import (
     HISTORY_BATCH_PAGE_ROWS,
     HISTORY_PAGE_ROWS,
     ErrorKind,
     ResultError,
+    Severity,
     Versions,
     classified,
     refused,
@@ -86,6 +89,8 @@ async def version_rows(
         return refused("versions", bad, answer=Versions)
     parsed_after = None if after is None else parse_version_key(after)
     page_size = limit if limit is not None else (HISTORY_BATCH_PAGE_ROWS if is_batch else HISTORY_PAGE_ROWS)
+    cap = current_row_ceiling()
+    deadline = Deadline.after(WALL_TIME_BUDGET)
 
     unique = list(dict.fromkeys(targets))
     if not unique:
@@ -113,7 +118,7 @@ async def version_rows(
         return Versions(ops=("versions",), errors=errors)
 
     boundary_num = None if parsed_after is None else parsed_after[0]
-    fetched = await _fetch_version_metadata(
+    emitted, next_versions, capped, walled = await _collect_version_pages(
         session,
         tables,
         profile,
@@ -121,19 +126,20 @@ async def version_rows(
         admitted,
         page_size=page_size,
         boundary_version=boundary_num,
+        mint=mint,
+        row_limit=cap,
+        deadline=deadline,
     )
-
-    emitted: list[tuple[Path, str, RowMapping]] = []
-    next_versions: dict[Path, str] = {}
-    for target, entry_id in admitted:
-        entry_rows = fetched.get(entry_id, [])
-        has_more = len(entry_rows) > page_size
-        page = entry_rows[:page_size]
-        emitted.extend((target, entry_id, row) for row in page)
-        if has_more and page:
-            last = page[-1]
-            last_num: int = last["version_number"]
-            next_versions[target] = format_version_key(last_num, vid_at(mint, entry_id, last_num))
+    if walled:
+        errors.append(wall_truncation("versions reached the wall-time budget; request fewer paths or a smaller limit"))
+    elif capped and cap is not None:
+        errors.append(
+            classified(
+                ErrorKind.truncated,
+                severity=Severity.warning,
+                detail=f"versions batch reached the {cap}-row ceiling; request fewer paths or a smaller limit",
+            )
+        )
 
     pairs = [(entry_id, int(row["version_number"])) for _, entry_id, row in emitted]
     subjects = await _fetch_subjects(session, tables, profile, parameter_budget, membership_budget, pairs)
@@ -258,7 +264,7 @@ def _meta_columns(tables: VFSTables) -> tuple[Any, ...]:
     )
 
 
-async def _fetch_version_metadata(
+async def _collect_version_pages(
     session: AsyncSession,
     tables: VFSTables,
     profile: DialectProfile,
@@ -267,26 +273,71 @@ async def _fetch_version_metadata(
     *,
     page_size: int,
     boundary_version: int | None,
-) -> dict[str, list[RowMapping]]:
-    """Fetch up to ``page_size + 1`` body-free version rows per admitted entry, newest first."""
+    mint: VidMint,
+    row_limit: int | None,
+    deadline: Deadline,
+) -> tuple[list[tuple[Path, str, RowMapping]], dict[Path, str], bool, bool]:
+    """Fetch bounded version pages per admitted entry, stopping at *row_limit* or *deadline*."""
     versions = tables.versions
     cols = _meta_columns(tables)
-    grouped: dict[str, list[RowMapping]] = {}
+    emitted: list[tuple[Path, str, RowMapping]] = []
+    next_versions: dict[Path, str] = {}
+    capped = False
+    walled = False
     if len(admitted) == 1:
-        _, entry_id = admitted[0]
+        if deadline.expired():
+            return emitted, next_versions, False, True
+        target, entry_id = admitted[0]
+        effective = min(page_size, row_limit) if row_limit is not None else page_size
         stmt = select(*cols).where(versions.c.entry_id == entry_id)
         if boundary_version is not None:
             stmt = stmt.where(versions.c.version_number < boundary_version)
-        stmt = stmt.order_by(versions.c.version_number.desc()).limit(page_size + 1)
-        grouped[entry_id] = list((await session.execute(stmt)).mappings())
-        return grouped
+        stmt = stmt.order_by(versions.c.version_number.desc()).limit(effective + 1)
+        entry_rows = list((await session.execute(stmt)).mappings())
+        has_more = len(entry_rows) > effective
+        page = entry_rows[:effective]
+        emitted.extend((target, entry_id, row) for row in page)
+        if has_more and page:
+            last_num: int = page[-1]["version_number"]
+            next_versions[target] = format_version_key(last_num, vid_at(mint, entry_id, last_num))
+            if row_limit is not None and effective < page_size:
+                capped = True
+        return emitted, next_versions, capped, False
 
-    entry_ids = [entry_id for _, entry_id in admitted]
-    for ids in chunked(entry_ids, membership_budget):
+    per_chunk = membership_budget
+    if row_limit is not None:
+        per_chunk = min(membership_budget, max(1, row_limit // max(1, page_size + 1)))
+    for group in chunked(admitted, per_chunk):
+        if deadline.expired():
+            walled = True
+            break
+        ids = [entry_id for _, entry_id in group]
         batch_stmt = batch_version_meta_statement(tables, profile, ids, page_size=page_size)
+        grouped: dict[str, list[RowMapping]] = {}
         for row in (await session.execute(batch_stmt)).mappings():
             grouped.setdefault(row["entry_id"], []).append(row)
-    return grouped
+        for target, entry_id in group:
+            entry_rows = grouped.get(entry_id, [])
+            if not entry_rows:
+                continue
+            has_more = len(entry_rows) > page_size
+            page = entry_rows[:page_size]
+            if row_limit is not None and len(emitted) + len(page) > row_limit:
+                remaining = max(0, row_limit - len(emitted))
+                kept = page[:remaining]
+                emitted.extend((target, entry_id, row) for row in kept)
+                if kept:
+                    last_num = kept[-1]["version_number"]
+                    next_versions[target] = format_version_key(last_num, vid_at(mint, entry_id, last_num))
+                capped = True
+                break
+            emitted.extend((target, entry_id, row) for row in page)
+            if has_more and page:
+                last_num = page[-1]["version_number"]
+                next_versions[target] = format_version_key(last_num, vid_at(mint, entry_id, last_num))
+        if capped:
+            break
+    return emitted, next_versions, capped, walled
 
 
 async def _fetch_subjects(

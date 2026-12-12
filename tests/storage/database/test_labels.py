@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -650,3 +651,38 @@ async def _relabel_root_to_none(storage: DatabaseStorage, *, relabel_rows: int) 
         if done is None:
             return steps
         steps.append(done)
+
+
+async def test_destroy_trash_path_refuses_during_inflight_lowered_posture_for_named_and_anonymous() -> None:
+    """A committed lowered posture whose relabel has not settled must refuse non-system and anonymous destroy."""
+    storage = InMemoryStorage()
+    try:
+        entries = [Entry(path=Path("/dir/open.txt"), content="o"), Entry(path=Path("/dir/sub/secret.txt"), content="s")]
+        assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+        assert (await storage.delete(path=Path("/dir"), cascade=True, authority=SYSTEM)).success is True
+        # Commit a lowered posture on /dir/sub with an open relabel mark, leaving everyone_level stale at open.
+        host = storage._host
+        grants = host.tables.grants
+        async with host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            revision = await bump_revision(session, host.tables)
+            await open_relabel(session, host.tables, host.profile, "/dir/sub", revision)
+            await session.execute(
+                grants.insert().values(
+                    principal_id=EVERYONE_NAME,
+                    path_prefix="/dir/sub",
+                    level="none",
+                    granted_by="system",
+                    granted_at=datetime.now(UTC),
+                    revision=revision,
+                )
+            )
+        for caller in (BOB, ANONYMOUS):
+            refused = await storage.destroy(path=Path("/.vfs/trash/dir"), authority=caller)
+            assert refused.success is False
+            assert [error.kind for error in refused.errors] == [ErrorKind.permission_denied]
+        # System actor can still destroy, and the tombstoned secret survived both refused calls.
+        survived = await storage.read(path=Path("/.vfs/trash/dir/sub/secret.txt"), authority=SYSTEM)
+        assert survived.success is True and survived.rows[0].content == "s"
+    finally:
+        await storage.close()

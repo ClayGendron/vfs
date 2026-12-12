@@ -14,8 +14,12 @@ from mcp.client.streamable_http import streamable_http_client
 from tests.mcp.conftest import SYSTEM, mcp_http_client
 from tests.support.tokens import lawful_claims, sign, verifier
 from vfs import AsyncVirtualFileSystem, DatabaseStorage, InMemoryStorage
+from vfs import offload as offload_mod
 from vfs.mcp import HttpTransport, http_app
+from vfs.mcp import verb_tool as verb_tool_mod
 from vfs.mcp.verb_tool import WIRE_LIST_ROWS
+from vfs.models import version as version_mod
+from vfs.params import INT_CEILING
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -285,3 +289,171 @@ async def test_versions_tool_pages_a_long_history_with_every_version_once(
             arguments = {"path": "/log.txt", "limit": 420, "after": key}
     assert cut_pages >= 1
     assert seen == list(range(450, 0, -1))
+
+
+async def test_non_pageable_verb_schemas_and_dispatch_enforce_wire_ceilings(
+    verbs_fs: AsyncVirtualFileSystem,
+    verbs_app: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen_glob = _spy_kwargs(monkeypatch, verbs_fs, "glob")
+    seen_traverse = _spy_kwargs(monkeypatch, verbs_fs, "traverse")
+    seen_versions = _spy_kwargs(monkeypatch, verbs_fs, "versions")
+    seen_search = _spy_kwargs(monkeypatch, verbs_fs, "search")
+
+    async with verbs_app.lifespan(), _verbs_session(verbs_app, _service_token()) as session:
+        listed = await session.list_tools()
+        by_name = {tool.name: tool for tool in listed.tools}
+        assert by_name["glob"].input_schema["properties"]["max_count"]["maximum"] == WIRE_LIST_ROWS
+        assert by_name["traverse"].input_schema["properties"]["limit"]["maximum"] == verb_tool_mod.WIRE_TRAVERSE_LIMIT
+        assert by_name["traverse"].input_schema["properties"]["depth"]["maximum"] == verb_tool_mod.WIRE_TRAVERSE_DEPTH
+        assert by_name["versions"].input_schema["properties"]["limit"]["maximum"] == verb_tool_mod.WIRE_VERSIONS_LIMIT
+        assert by_name["search"].input_schema["properties"]["limit"]["maximum"] == verb_tool_mod.WIRE_SEARCH_LIMIT
+
+        await session.call_tool("glob", {"pattern": "**/*", "max_count": INT_CEILING})
+        await session.call_tool(
+            "traverse", {"method": "outbound", "path": "/", "edge_types": ["fs"], "depth": None, "limit": None}
+        )
+        await session.call_tool(
+            "traverse", {"method": "outbound", "path": "/", "depth": INT_CEILING, "limit": INT_CEILING}
+        )
+        await session.call_tool("versions", {"path": "/doc.md", "limit": None})
+        await session.call_tool("versions", {"path": "/doc.md", "limit": INT_CEILING})
+        await session.call_tool("search", {"query": "v1", "limit": INT_CEILING})
+
+    assert seen_glob[-1]["max_count"] == WIRE_LIST_ROWS
+    assert seen_traverse[0]["depth"] == verb_tool_mod.WIRE_TRAVERSE_DEPTH
+    assert seen_traverse[0]["limit"] == verb_tool_mod.WIRE_TRAVERSE_LIMIT
+    assert seen_traverse[1]["depth"] == verb_tool_mod.WIRE_TRAVERSE_DEPTH
+    assert seen_traverse[1]["limit"] == verb_tool_mod.WIRE_TRAVERSE_LIMIT
+    assert seen_versions[0]["limit"] == verb_tool_mod.WIRE_VERSIONS_LIMIT
+    assert seen_versions[1]["limit"] == verb_tool_mod.WIRE_VERSIONS_LIMIT
+    assert seen_search[-1]["limit"] == verb_tool_mod.WIRE_SEARCH_LIMIT
+
+
+async def test_batch_ls_over_mcp_is_bounded_by_wire_list_rows(
+    verbs_fs: AsyncVirtualFileSystem,
+    verbs_app: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for i in range(6):
+        assert (await verbs_fs.write(path=f"/many/f{i}.txt", content="x", parents=True, authority=SYSTEM)).success
+    monkeypatch.setattr(verb_tool_mod, "WIRE_LIST_ROWS", 3)
+    async with verbs_app.lifespan(), _verbs_session(verbs_app, _service_token()) as session:
+        res = await session.call_tool("ls", {"paths": ["/many"]})
+    assert res.structured_content is not None
+    assert len(res.structured_content["rows"]) <= 3
+    assert any(err["kind"] == "vfs.budget_exhausted.truncated" for err in res.structured_content["errors"])
+
+
+async def test_batch_ls_over_mcp_never_leaks_or_starves_visible_rows_behind_hidden_siblings(
+    verbs_fs: AsyncVirtualFileSystem,
+    verbs_app: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert (await verbs_fs.mkdir("/shared", authority=SYSTEM)).success
+    assert (await verbs_fs.set_posture("/shared", "list", authority=SYSTEM)).success
+    for i in range(5):
+        path = f"/shared/a{i}.txt"
+        assert (await verbs_fs.write(path=path, content="secret", authority=SYSTEM)).success
+        assert (await verbs_fs.set_posture(path, "none", authority=SYSTEM)).success
+    bob_token = sign(lawful_claims(sub="bob"))
+    monkeypatch.setattr(verb_tool_mod, "WIRE_LIST_ROWS", 3)
+    async with verbs_app.lifespan():
+        # With zero visible files, Bob must not receive a truncation warning revealing >3 hidden siblings.
+        async with _verbs_session(verbs_app, bob_token) as session:
+            empty = await session.call_tool("ls", {"paths": ["/shared"]})
+        assert empty.structured_content is not None
+        assert empty.structured_content["rows"] == []
+        assert empty.structured_content["errors"] == []
+
+        # A visible file sorting after >WIRE_LIST_ROWS hidden siblings must still be returned, untruncated.
+        assert (await verbs_fs.write(path="/shared/zzz_bob.txt", content="mine", authority=SYSTEM)).success
+        async with _verbs_session(verbs_app, bob_token) as session:
+            found = await session.call_tool("ls", {"paths": ["/shared"]})
+        assert found.structured_content is not None
+        assert [row["path"] for row in found.structured_content["rows"]] == ["/shared/zzz_bob.txt"]
+        assert found.structured_content["errors"] == []
+
+
+async def test_batch_versions_over_mcp_respects_wire_row_ceiling(
+    verbs_fs: AsyncVirtualFileSystem,
+    verbs_app: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = [f"/hist/f{i}.txt" for i in range(3)]
+    for path in paths:
+        for v in range(3):
+            assert (await verbs_fs.write(path=path, content=f"v{v}", parents=True, authority=SYSTEM)).success
+    monkeypatch.setattr(verb_tool_mod, "WIRE_LIST_ROWS", 4)
+    async with verbs_app.lifespan(), _verbs_session(verbs_app, _service_token()) as session:
+        res = await session.call_tool("versions", {"paths": paths, "limit": 10})
+    assert res.structured_content is not None
+    assert len(res.structured_content["rows"]) == 4
+    assert any(err["kind"] == "vfs.budget_exhausted.truncated" for err in res.structured_content["errors"])
+
+
+async def test_mcp_write_entries_skips_hashing_for_readonly_caller_and_offloads_large_batches(
+    verbs_fs: AsyncVirtualFileSystem,
+    verbs_app: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Read-only caller (no grant on /; root posture is read) sending a large write.entries batch must not hash.
+    readonly_token = sign(lawful_claims(sub="reader-only"))
+    hash_calls = 0
+    real_measure = version_mod.measure_text
+
+    def spy_measure(text: str) -> Any:
+        nonlocal hash_calls
+        hash_calls += 1
+        return real_measure(text)
+
+    monkeypatch.setattr(version_mod, "measure_text", spy_measure)
+    monkeypatch.setattr(offload_mod, "MEASURE_OFFLOAD_BYTES", 64)
+    big_entries = [{"path": "/denied.txt", "content": "x" * 128}]
+    allowed_entries = [{"path": "/allowed.txt", "content": "y" * 128}]
+    async with verbs_app.lifespan():
+        async with _verbs_session(verbs_app, readonly_token) as session:
+            denied = await session.call_tool("write", {"entries": big_entries})
+        assert denied.is_error is True
+        assert hash_calls == 0
+
+        # Invalid parameter combinations still fail with vfs.invalid before storage authz.
+        async with _verbs_session(verbs_app, readonly_token) as session:
+            bad_params = await session.call_tool("write", {"entries": big_entries, "append": True})
+        assert bad_params.is_error is True
+        assert bad_params.structured_content is not None
+        assert bad_params.structured_content["errors"][0]["kind"] == "vfs.invalid"
+        assert hash_calls == 0
+
+        # An authorized caller still succeeds and hashes the batch normally.
+        async with _verbs_session(verbs_app, _service_token()) as session:
+            allowed = await session.call_tool("write", {"entries": allowed_entries})
+        assert allowed.is_error is False
+        assert hash_calls >= 1
+
+
+async def test_mcp_write_entries_admits_add_rung_caller_on_large_if_absent_and_absent_if_vids(
+    verbs_fs: AsyncVirtualFileSystem,
+    verbs_app: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert (await verbs_fs.mkdir("/inbox", authority=SYSTEM)).success
+    assert (await verbs_fs.set_posture("/inbox", "none", authority=SYSTEM)).success
+    assert (await verbs_fs.grant("/inbox", "adder", "add", authority=SYSTEM)).success
+    adder_token = sign(lawful_claims(sub="adder"))
+    monkeypatch.setattr(offload_mod, "MEASURE_OFFLOAD_BYTES", 64)
+    async with verbs_app.lifespan(), _verbs_session(verbs_app, adder_token) as session:
+        r1 = await session.call_tool(
+            "write",
+            {"entries": [{"path": "/inbox/one.txt", "content": "a" * 128}], "if_absent": True},
+        )
+        assert r1.is_error is False
+        r2 = await session.call_tool(
+            "write",
+            {
+                "entries": [{"path": "/inbox/two.txt", "content": "b" * 128}],
+                "if_vids": {"/inbox/two.txt": "absent"},
+            },
+        )
+        assert r2.is_error is False

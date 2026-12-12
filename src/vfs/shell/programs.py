@@ -435,10 +435,22 @@ async def _edge(caller: Caller, name: str, asked: Invocation) -> Ran:
     source, target = named
     cwd = asked.cwd
     typed = {absolute(cwd, source): source, absolute(cwd, target): target}
-    verb = caller.fs.mkedge if name == "mkedge" else caller.fs.rmedge
-    result = await verb(
-        source=absolute(cwd, source), target=absolute(cwd, target), edge_type=edge_type, authority=caller.authority
-    )
+    if name == "mkedge":
+        provenance = "agent" if caller.authority.actor.kind == "service" else "user"
+        result = await caller.fs.mkedge(
+            source=absolute(cwd, source),
+            target=absolute(cwd, target),
+            edge_type=edge_type,
+            provenance=provenance,
+            authority=caller.authority,
+        )
+    else:
+        result = await caller.fs.rmedge(
+            source=absolute(cwd, source),
+            target=absolute(cwd, target),
+            edge_type=edge_type,
+            authority=caller.authority,
+        )
     return _acted(caller, name, result, typed)
 
 

@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
     from vfs.authority import Authority
     from vfs.models import Change, EdgeChange, EntryRow, GrepHit
-    from vfs.ops import CaseMode, GrepOutputMode, Rung
+    from vfs.ops import AuthoredProvenance, CaseMode, GrepOutputMode, Rung
     from vfs.paths import ObjectKind
     from vfs.results import Grants, Graph, Outcome, Ranking, ResultError, Rows, Versions
 
@@ -217,7 +217,13 @@ class Router(Protocol):
     async def chmod(self, path: str, /, *, executable: bool, authority: Authority | None) -> Rows[Change]: ...
 
     async def mkedge(
-        self, *, source: str, target: str, edge_type: str, authority: Authority | None
+        self,
+        *,
+        source: str,
+        target: str,
+        edge_type: str,
+        provenance: AuthoredProvenance = "system",
+        authority: Authority | None,
     ) -> Rows[EdgeChange]: ...
 
     async def rmedge(
