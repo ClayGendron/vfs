@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.support.clocks import LateClock
 from vfs import deadline as deadline_module
 from vfs.deadline import Deadline
 from vfs.paths import Path, address_of
@@ -37,18 +38,6 @@ ARMS = ("src/**", "*.py", "Makefile", "[ab]/**", "0/**", "/.vfs/trash/**", "tras
 
 # Six arms with six literal directories, so 70 roots make 420 distinct judged paths.
 SIX_ARMS = tuple(f"d{index}/**" for index in range(6))
-
-
-class _CountedClock:
-    """A fake monotonic clock: 0.0 until its *late_from*-th read, past any wall from then on."""
-
-    def __init__(self, late_from: int) -> None:
-        self.late_from = late_from
-        self.reads = 0
-
-    def __call__(self) -> float:
-        self.reads += 1
-        return 0.0 if self.reads < self.late_from else 2.0
 
 
 def _stored(paths: Sequence[str] | None) -> set[str]:
@@ -132,7 +121,7 @@ def test_scope_judged_stops_at_each_check(
     an expired gate with no entry-wide pattern answers no path at all; and
     without the pairs check a stop inside the product answers the 64 paths
     joined so far. Each is a part of the call judged as the whole."""
-    clock = _CountedClock(late_from)
+    clock = LateClock(late_from)
     monkeypatch.setattr(deadline_module, "monotonic", clock)
     assert scope_judged(patterns, scope, deadline=Deadline(at=at)) is None
     assert clock.reads == reads

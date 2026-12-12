@@ -46,7 +46,7 @@ To expose an intentionally open mount (for a local demo or a public dropbox), pa
 
 ## Step 2: Serve Over Streamable HTTP
 
-On HTTP, `serve()` binds to `127.0.0.1:8000` by default (with DNS-rebinding protection enabled on loopback hosts) and requires a `token_verifier`:
+On HTTP, `serve()` binds to `127.0.0.1:8000` by default, with DNS-rebinding protection enabled on loopback hosts. The protection is on when `host` is `localhost` or a loopback address written as a literal, in any of its forms (`127.0.0.1`, `127.1`, `::1`). It is not on for any other name that resolves to a loopback address, such as a machine's own host name: the name is not resolved to decide it, so bind such a server by the literal. HTTP serving requires a `token_verifier`:
 
 ```python
 from vfs import AsyncVirtualFileSystem, SQLiteStorage

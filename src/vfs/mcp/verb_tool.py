@@ -107,13 +107,10 @@ def verb_tool_definitions(
         bounds = _WIRE_BOUNDS.get(cast("Op", tool.name))
         if not bounds:
             continue
-        props = tool.input_schema.get("properties")
-        if not isinstance(props, dict):
-            continue
+        props = tool.input_schema["properties"]
         for field_name, bound in bounds.items():
-            field_schema = props.get(field_name)
-            if not isinstance(field_schema, dict):
-                continue
+            # A bound on a field its verb's schema lacks is a mistake in the table, and fails here by name.
+            field_schema = props[field_name]
             current_max = field_schema.get("maximum")
             field_schema["maximum"] = min(current_max, bound.maximum) if type(current_max) is int else bound.maximum
             if not bound.allow_null:
@@ -155,9 +152,11 @@ class VerbCall:
 
         Columns are fetched by their storage names and shown in the order the caller gave them;
         ``mkedge`` records provenance via :func:`~vfs.authority.authored_provenance`; pageable listing
-        limits default to and cap at :data:`WIRE_LIST_ROWS`; non-pageable wire bounds reject values
-        past their advertised maximum (and ``null`` where disallowed) with ``vfs.invalid``; and batch
-        ``write.entries`` defer ``Entry`` measurement to :meth:`run`.
+        limits default to and cap at :data:`WIRE_LIST_ROWS`, and a limit on a listing call that does
+        not page is left to the verb, which refuses it at any size; non-pageable wire bounds reject
+        values past their advertised maximum (and ``null`` where disallowed) with ``vfs.invalid``,
+        naming the field as ``<verb>.<field>``; and batch ``write.entries`` defer ``Entry``
+        measurement to :meth:`run`.
         """
         parsed = call_args(op, arguments, defer_entries=(op == "write"))
         if isinstance(parsed, Outcome):
@@ -175,9 +174,10 @@ class VerbCall:
             or (op == "glob" and parsed.get("max_count") is None)
         )
         for field_name, bound in _WIRE_BOUNDS.get(op, {}).items():
-            if bound.clamp_when_pageable and pageable:
-                value = parsed.get(field_name)
-                if value is None or value > bound.maximum:
+            if bound.clamp_when_pageable:
+                # A call that does not page takes no limit of any size, and its verb refuses it as that.
+                given = parsed.get(field_name)
+                if pageable and (given is None or given > bound.maximum):
                     parsed[field_name] = bound.maximum
                 continue
             if field_name not in parsed:
@@ -185,10 +185,10 @@ class VerbCall:
             value = parsed[field_name]
             if value is None:
                 if not bound.allow_null:
-                    detail = f"{field_name}: must be an integer <= {bound.maximum} (null is not allowed over MCP)"
-                    return refused(op, classified(ErrorKind.invalid, detail=detail))
+                    wanted = f"must be an integer <= {bound.maximum} (null is not allowed over MCP)"
+                    return refused(op, classified(ErrorKind.invalid, detail=f"{op}.{field_name}: {wanted}"))
             elif value > bound.maximum:
-                detail = f"{field_name}: must be <= {bound.maximum} over MCP"
+                detail = f"{op}.{field_name}: must be <= {bound.maximum} over MCP"
                 return refused(op, classified(ErrorKind.invalid, detail=detail))
         return cls(
             op=op,

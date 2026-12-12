@@ -2394,3 +2394,46 @@ async def test_http_middleware_rejects_oversized_content_length_and_streamed_bod
         await app(cast("Any", scope_stream), cast("Any", stream_receive), cast("Any", send))
     assert sent[0]["status"] == 413
     assert stream_reads == 2
+
+
+@pytest.mark.parametrize("declared", [b"many", b"\xff"], ids=["not a number", "not ASCII"])
+async def test_a_content_length_that_is_no_number_leaves_the_body_bounded_as_it_streams(
+    read_fs: AsyncVirtualFileSystem,
+    monkeypatch: pytest.MonkeyPatch,
+    declared: bytes,
+) -> None:
+    """Guards the declared-length check: a header it cannot read must not raise, nor lift the bound on the body."""
+    monkeypatch.setattr(serve_mod, "DEFAULT_MAX_REQUEST_BODY_SIZE", 128)
+    app = await http_app(read_fs, HttpTransport(token_verifier=verifier(), allow_anonymous=True))
+    sent: list[dict[str, Any]] = []
+    chunks = iter(
+        [
+            {"type": "http.request", "body": b"a" * 80, "more_body": True},
+            {"type": "http.request", "body": b"b" * 80, "more_body": True},
+            {"type": "http.request", "body": b"c" * 80, "more_body": False},
+        ]
+    )
+    reads = 0
+
+    async def send(msg: dict[str, Any]) -> None:
+        sent.append(msg)
+
+    async def receive() -> dict[str, Any]:
+        nonlocal reads
+        reads += 1
+        return next(chunks)
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/mcp/verbs",
+        "headers": [
+            (b"content-length", declared),
+            (b"content-type", b"application/json"),
+            (b"host", b"127.0.0.1:8000"),
+        ],
+    }
+    async with app.lifespan():
+        await app(cast("Any", scope), cast("Any", receive), cast("Any", send))
+    assert sent[0]["status"] == 413
+    assert reads == 2

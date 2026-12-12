@@ -452,6 +452,7 @@ def test_output_schema_derives_field_types_from_row_models() -> None:
         ("write", {"entries": [{"path": "/a", "data": "bad!"}]}),
         ("write", {"entries": [{"path": "/a", "content": "x", "executable": "yes"}]}),
         ("write", {"entries": [{"path": "/bad\x00path", "content": "x"}]}),
+        ("write", {"entries": [{"path": "/a", "content": "null\x00byte"}]}),
         ("edit", {"path": "/a", "edits": "not-list"}),
         ("edit", {"path": "/a", "edits": ["not-obj"]}),
         ("edit", {"path": "/a", "edits": [{"old": "a", "new": "b", "extra": 1}]}),

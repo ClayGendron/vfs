@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from sqlalchemy import event, func, insert, literal, select, union_all
+from sqlalchemy import LargeBinary, event, func, insert, literal, literal_column, select, union_all
 from sqlalchemy.dialects import postgresql, sqlite
 from ulid import ULID
 
@@ -182,7 +182,11 @@ async def test_an_empty_slice_is_empty_bytes_and_no_body_is_null(env_var: str | 
 
 @pytest.mark.parametrize("env_var", EITHER_ENGINE)
 async def test_a_present_empty_body_answers_what_its_engine_answers(env_var: str | None, tmp_path) -> None:
-    """SQLite's ``substr`` of a zero-length BLOB is ``NULL``; Postgres answers empty bytes. Presence is the key."""
+    """Each slice of an empty body is what the engine's own ``substr`` of it answers. Presence is the key.
+
+    An older SQLite answers ``NULL`` and a newer one empty bytes, as Postgres does, so the
+    answer is asked of the engine and never written here.
+    """
     async with _provisioned(env_var, tmp_path) as storage:
         empty = await _seed(storage, content="", data=b"")
         absent = str(ULID())
@@ -198,7 +202,10 @@ async def test_a_present_empty_body_answers_what_its_engine_answers(env_var: str
             )
         ]
         rows = await _by_key(storage, [*columns, content.c.entry_id, blobs.c.entry_id], [empty, absent])
-        answer = None if env_var is None else b""
+        first_byte = (literal_column("1"), literal_column("1"))
+        own = select(func.substr(blobs.c.data, *first_byte, type_=LargeBinary)).where(blobs.c.entry_id == empty)
+        answer = await _one(storage, own)
+        assert answer in (None, b"")
         assert list(rows[empty]) == [answer] * len(columns) + [empty, empty]
         assert list(rows[absent]) == [None] * (len(columns) + 2)
 

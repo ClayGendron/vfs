@@ -345,6 +345,67 @@ async def test_non_pageable_verb_schemas_and_dispatch_enforce_wire_ceilings(
     assert [call["limit"] for call in seen_search] == [5]
 
 
+async def test_a_wire_bound_refusal_names_its_field_as_every_other_refusal_of_an_argument_does(
+    verbs_app: Any,
+) -> None:
+    """Guards one label form, ``<verb>.<field>``: a caller matches a refusal to the argument it sent by it."""
+    depth, rows = verb_tool_mod.WIRE_TRAVERSE_DEPTH, WIRE_LIST_ROWS
+    refused_calls = [
+        ("glob", {"pattern": "**/*", "max_count": INT_CEILING}, f"glob.max_count: must be <= {rows} over MCP"),
+        (
+            "traverse",
+            {"method": "outbound", "path": "/", "depth": INT_CEILING},
+            f"traverse.depth: must be <= {depth} over MCP",
+        ),
+        (
+            "traverse",
+            {"method": "outbound", "path": "/", "depth": None},
+            f"traverse.depth: must be an integer <= {depth} (null is not allowed over MCP)",
+        ),
+        ("traverse", {"method": "outbound", "path": "/", "depth": 0}, "traverse.depth: must be >= 1"),
+    ]
+    async with verbs_app.lifespan(), _verbs_session(verbs_app, _service_token()) as session:
+        for op_name, args, detail in refused_calls:
+            res = await session.call_tool(op_name, args)
+            assert res.structured_content is not None
+            assert res.structured_content["errors"][0]["message"] == f"Invalid: {detail}", (op_name, args)
+
+
+@pytest.mark.parametrize(
+    "op_name, args",
+    [("ls", {"paths": ["/"]}), ("glob", {"pattern": "*.md", "max_count": 1})],
+    ids=["a batch ls", "a glob with max_count"],
+)
+async def test_a_limit_on_a_call_that_does_not_page_is_refused_as_that_whatever_its_size(
+    verbs_app: Any, op_name: str, args: dict[str, Any]
+) -> None:
+    """Guards the reason given: a limit past the wire's ceiling refused for its size, where none is taken at all."""
+    async with verbs_app.lifespan(), _verbs_session(verbs_app, _service_token()) as session:
+        small = await session.call_tool(op_name, {**args, "limit": 10})
+        large = await session.call_tool(op_name, {**args, "limit": WIRE_LIST_ROWS + 1})
+    assert small.is_error is True and large.is_error is True
+    assert small.structured_content is not None and large.structured_content is not None
+    assert large.structured_content["errors"] == small.structured_content["errors"]
+    assert "over MCP" not in small.structured_content["errors"][0]["message"]
+
+
+async def test_a_write_entry_the_wire_admits_and_the_model_refuses_is_invalid_and_reaches_no_storage(
+    verbs_fs: AsyncVirtualFileSystem,
+    verbs_app: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guards the deferred measurement: an entry that fails as it is built must answer a refusal, not raise."""
+    seen_write = _spy_kwargs(monkeypatch, verbs_fs, "write")
+    entries = [{"path": "/fine.txt", "content": "fine"}, {"path": "/null.txt", "content": "null\x00byte"}]
+    async with verbs_app.lifespan(), _verbs_session(verbs_app, _service_token()) as session:
+        res = await session.call_tool("write", {"entries": entries})
+    assert res.is_error is True
+    assert res.structured_content is not None
+    assert res.structured_content["errors"][0]["kind"] == "vfs.invalid"
+    assert "null bytes" in res.structured_content["errors"][0]["message"]
+    assert seen_write == []
+
+
 async def test_batch_ls_over_mcp_is_bounded_by_wire_list_rows(
     verbs_fs: AsyncVirtualFileSystem,
     verbs_app: Any,

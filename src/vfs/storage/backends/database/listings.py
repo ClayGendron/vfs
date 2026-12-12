@@ -523,10 +523,8 @@ def _shown_by(view: Visibility | None, fetched: frozenset[str], mint: VidMint) -
     return emit
 
 
-def _deadline_fetch(fetch: Fetch, deadline: Deadline | None, walled: list[bool]) -> Fetch:
+def _deadline_fetch(fetch: Fetch, deadline: Deadline, walled: list[bool]) -> Fetch:
     """Wrap *fetch* so an expired *deadline* marks *walled* and ends the stream cleanly."""
-    if deadline is None:
-        return fetch
 
     async def checked(position: str | None, batch: int | None) -> Sequence[RowMapping]:
         if deadline.expired():
@@ -614,7 +612,7 @@ async def _children_by_parent(
     view: Visibility | None = None,
     mint: VidMint,
     row_limit: int | None = None,
-    deadline: Deadline | None = None,
+    deadline: Deadline,
 ) -> tuple[dict[str, list[EntryRow]], bool, bool]:
     """Chunked ``parent_id IN`` children selects, regrouped per parent.
 
@@ -649,7 +647,7 @@ async def _children_by_parent(
             batch = None if row_limit is None else min(max(row_limit - collected + 1, 64), LISTING_FILL_CEILING)
             cursor_key: tuple[str, Any] | None = None
             while True:
-                if deadline is not None and deadline.expired():
+                if deadline.expired():
                     walled = True
                     break
                 stmt = _children_chunk_statement(
@@ -719,10 +717,10 @@ async def _trash_roots(
     mint: VidMint,
     *,
     row_limit: int | None = None,
-    deadline: Deadline | None = None,
+    deadline: Deadline,
 ) -> tuple[list[EntryRow], bool, bool]:
     """``ls`` of the trash view's head: every tombstoned root, at its own path, in path order."""
-    if deadline is not None and deadline.expired():
+    if deadline.expired():
         return [], False, True
     wanted = fetched | {"deleted_at"} | (RIGHTS_FIELDS if view is not None else frozenset())
     stmt = _trash_roots_statement(tables.entry, profile, wanted)

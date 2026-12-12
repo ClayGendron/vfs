@@ -88,8 +88,8 @@ dev = [
     "pytest-timeout>=2.3",
     # scripts/bump_version.py parses and orders versions with it
     "packaging>=24",
-    # the cancelled-call tests cancel a call from a cancel scope, which knows its own cancellation by its message
-    "anyio>=4.0",
+    # the cancelled-call tests pin what a cancel scope does with a second canceller's request, which 4.16 changed
+    "anyio>=4.16",
     # tests/scripts/test_docs_export.py runs the docs export
     { include-group = "docs" },
     # the Postgres leg on psycopg 3 runs the conformance contract on the second async driver
