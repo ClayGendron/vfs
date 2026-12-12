@@ -1,0 +1,69 @@
+fixture	mode	per_thousand	entry_recall	chunk_recall	worst_entry_recall	entry_bar
+model	probe	1	0.403125	0.6875	0.0	below 0.95
+model	probe	10	0.884375	0.909375	0.2	below 0.95
+model	probe	100	0.915625	0.96875	0.5	below 0.95
+model	probe	500	0.778125	0.821875	0.3	below 0.95
+model	current	1	1.0	1.0	1.0	pass
+model	current	10	1.0	1.0	1.0	pass
+model	current	100	0.915625	0.96875	0.5	below 0.95
+model	current	500	0.778125	0.821875	0.3	below 0.95
+model	off	1	0.003125	0.03125	0.0	below 0.95
+model	off	10	0.021875	0.04375	0.0	below 0.95
+model	off	100	0.071875	0.1625	0.0	below 0.95
+model	off	500	0.3	0.5375	0.0	below 0.95
+model	larger	1	1.0	1.0	1.0	pass
+model	larger	10	0.9875	0.996875	0.9	pass
+model	larger	100	0.934375	0.96875	0.6	below 0.95
+model	larger	500	0.846875	0.9	0.3	below 0.95
+model	sqlite	1	1.0	1.0	1.0	pass
+model	sqlite	10	1.0	1.0	1.0	pass
+model	sqlite	100	1.0	0.996875	1.0	pass
+model	sqlite	500	0.996875	0.99375	0.9	pass
+vec1m	probe	1	0.984375	0.9875	0.9	pass
+vec1m	probe	10	1.0	1.0	1.0	pass
+vec1m	probe	100	1.0	1.0	1.0	pass
+vec1m	probe	500	1.0	1.0	1.0	pass
+vec1m	current	1	1.0	1.0	1.0	pass
+vec1m	current	10	1.0	1.0	1.0	pass
+vec1m	current	100	1.0	1.0	1.0	pass
+vec1m	current	500	1.0	1.0	1.0	pass
+vec1m	off	1	0.003125	0.003125	0.0	below 0.95
+vec1m	off	10	0.0375	0.0375	0.0	below 0.95
+vec1m	off	100	0.33125	0.33125	0.1	below 0.95
+vec1m	off	500	1.0	1.0	1.0	pass
+vec1m	larger	1	1.0	1.0	1.0	pass
+vec1m	larger	10	1.0	1.0	1.0	pass
+vec1m	larger	100	1.0	1.0	1.0	pass
+vec1m	larger	500	1.0	1.0	1.0	pass
+vec10m	probe	1	0.975	0.978125	0.7	pass
+vec10m	probe	10	1.0	1.0	1.0	pass
+vec10m	probe	100	1.0	1.0	1.0	pass
+vec10m	probe	500	1.0	1.0	1.0	pass
+vec10m	current	1	1.0	1.0	1.0	pass
+vec10m	current	10	1.0	1.0	1.0	pass
+vec10m	current	100	1.0	1.0	1.0	pass
+vec10m	current	500	1.0	1.0	1.0	pass
+vec10m	off	1	0.0	0.0	0.0	below 0.95
+vec10m	off	10	0.059375	0.059375	0.0	below 0.95
+vec10m	off	100	0.415625	0.415625	0.0	below 0.95
+vec10m	off	500	1.0	1.0	1.0	pass
+vec10m	larger	1	1.0	1.0	1.0	pass
+vec10m	larger	10	1.0	1.0	1.0	pass
+vec10m	larger	100	1.0	1.0	1.0	pass
+vec10m	larger	500	1.0	1.0	1.0	pass
+vecmem	probe	1	0.978125	0.98125	0.7	pass
+vecmem	probe	10	1.0	1.0	1.0	pass
+vecmem	probe	100	1.0	1.0	1.0	pass
+vecmem	probe	500	1.0	1.0	1.0	pass
+vecmem	current	1	1.0	1.0	1.0	pass
+vecmem	current	10	1.0	1.0	1.0	pass
+vecmem	current	100	1.0	1.0	1.0	pass
+vecmem	current	500	1.0	1.0	1.0	pass
+vecmem	off	1	0.0	0.0	0.0	below 0.95
+vecmem	off	10	0.059375	0.059375	0.0	below 0.95
+vecmem	off	100	0.415625	0.415625	0.0	below 0.95
+vecmem	off	500	1.0	1.0	1.0	pass
+vecmem	larger	1	1.0	1.0	1.0	pass
+vecmem	larger	10	1.0	1.0	1.0	pass
+vecmem	larger	100	1.0	1.0	1.0	pass
+vecmem	larger	500	1.0	1.0	1.0	pass

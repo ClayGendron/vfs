@@ -24,6 +24,16 @@
 
 **EXECUTED** · The original [10M build](ddl/build.sql) used one parallel maintenance worker in addition to its leader, with 2,000 MiB for maintenance. A preliminary diagnostic attempting a filtered distinct count over all ten million rows was canceled because its memory use grew. The loader now checks uniqueness only on the first ten thousand. The read-only diagnostic ran after loading and before starting HNSW. [The matched build](ddl/memory.sql) copies all ten million chunks in ID order into a separate unlogged table, shares the same entries through a view and builds the same graph definition with one backend and 7,500 MiB. Its queries reuse all the exact reference lists because no vector, ID or grant has changed. The [build transcripts](runs/ddl/) retain timings from the individual DDL statements.
 
+**EXECUTED** · [The two statement snapshots](runs/ddl/) came from `pg_stat_statements` immediately after each 10M graph finished. Both returned one call with the same query ID, separate `stats_since` epochs and matching statement durations in the build transcripts. For serial replication, record counters for the named utility command before and after each build. Difference them if the same statistics epoch persists. Retain the new values directly only when that row has one call in the new epoch.
+
+```sql
+SELECT now() AS captured, stats_since, calls, queryid, total_exec_time, shared_blks_hit,
+       shared_blks_read, shared_blks_dirtied, shared_blks_written, temp_blks_written, wal_bytes, query
+FROM pg_stat_statements
+WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+  AND query LIKE 'CREATE INDEX ix_vfs_chunks_embedding ON chunks USING hnsw%';
+```
+
 **INFERRED** · The two large constructions differ in concurrency, machine load, maintenance memory and insertion order on the graph. Their duration ratio cannot measure the effect of memory alone. [The smaller alternating experiment](ddl/spill.py) isolates the setting more closely. It uses one backend, warms the same unlogged table for every trial and rolls each graph back inside a savepoint. The statement counters come directly from `pg_stat_statements` for each distinct index creation command. Shared hits count accesses, including revisits, and do not measure disk bytes.
 
 **EXECUTED** · [The fixed-set check](fixed.py) holds the first thousand entry IDs, their 10,000 vectors and the queries constant. Its graph diagnostic adds zero to the owner ID in the filter to allow a distance-driven plan. An indexed owner-range exact query provides the control. The same SQLite file serves both 10M graph comparisons. [The answer example](answer.py) searches for a window that is full and below the declared entry-recall bar, then replays the candidate and reference lists through a scratch response function.

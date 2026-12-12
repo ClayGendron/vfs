@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import sys
 from itertools import product
@@ -113,7 +114,22 @@ def setting_cells(root: Path) -> None:
         assert (r["first_fetch_over"] is not None) == (r["high_allocated"] > r["threshold"])
 
 
+def build_stats(root: Path) -> None:
+    snapshots = []
+    for tag in ("10m", "mem"):
+        with (root / f"stat{tag}.csv").open() as source:
+            (row,) = csv.DictReader(source)
+        assert int(row["calls"]) == 1 and int(row["temp_blks_written"]) == 0
+        snapshots.append(row)
+    spill, fit = snapshots
+    assert spill["query"] == fit["query"] and spill["queryid"] == fit["queryid"]
+    for field in ("shared_blks_hit", "shared_blks_read"):
+        assert int(spill[field]) > int(fit[field]) > 0
+
+
 def check(root: Path) -> None:
+    if root == Path(__file__).with_name("runs"):
+        build_stats(root / "ddl")
     answer.check(records(root, "answer")[0])
     builds = records(root, "spill")
     assert [r["mb"] for r in builds] == [128, 16, 16, 128]

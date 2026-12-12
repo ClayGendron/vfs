@@ -1,0 +1,75 @@
+Timing is on.
+CREATE SCHEMA
+Time: 1.270 ms
+SET
+Time: 0.079 ms
+SET
+Time: 0.039 ms
+SET
+Time: 0.055 ms
+ setseed
+---------
+
+(1 row)
+
+Time: 0.469 ms
+CREATE TABLE
+Time: 3.063 ms
+INSERT 0 1000000
+Time: 1445.291 ms (00:01.445)
+CREATE INDEX
+Time: 674.449 ms
+CREATE TABLE
+Time: 2.068 ms
+INSERT 0 10000000
+Time: 24114.582 ms (00:24.115)
+CREATE INDEX
+Time: 2323.535 ms (00:02.324)
+ANALYZE
+Time: 65.213 ms
+ANALYZE
+Time: 147.163 ms
+psql:build.sql:34: ERROR:  canceling statement due to user request
+Time: 20885.944 ms (00:20.886)
+Timing is on.
+SET
+Time: 0.255 ms
+SET
+Time: 0.085 ms
+SET
+Time: 0.062 ms
+  count
+----------
+ 10000000
+(1 row)
+
+Time: 238.346 ms
+ count
+-------
+ 10000
+(1 row)
+
+Time: 198.880 ms
+NOTICE:  hnsw graph no longer fits into maintenance_work_mem after 2930731 tuples
+DETAIL:  Building will take significantly more time.
+HINT:  Increase maintenance_work_mem to speed up builds.
+CREATE INDEX
+Time: 16271769.697 ms (04:31:11.770)
+         relname         |   bytes
+-------------------------+------------
+ chunk_owner             |   94519296
+ chunks                  |  765607936
+ entries                 |   44285952
+ entries_pkey            |   22487040
+ entry_kind              |    6955008
+ entry_level             |   32473088
+ entry_owner             |    6955008
+ entry_path              |   31653888
+ entry_rights            |   22487040
+ ix_vfs_chunks_embedding | 3342295040
+ vfs_chunks              |          0
+ vfs_entries             |  101228544
+ vfs_entries_pkey        |   22487040
+(13 rows)
+
+Time: 6.952 ms

@@ -4,7 +4,7 @@
 
 **READ** · The [reference](../../AGENTS.md) has ten million files, about a hundred million chunks and a thousand people with agents. The night asks for a million files in six hours, with a working test of 50 files/s and ten embeddings per file. PostgreSQL is the server and SQLite the local engine.
 
-**EXECUTED** · All work is under this directory on a research branch based on `dev` at `e1a5c77ff1d25def1517b4d40378d5058a9a2d26`, one commit after the brief's `85936954`. The [intervening change](https://github.com/ClayGendron/vfs/commit/e1a5c77ff1d25def1517b4d40378d5058a9a2d26) added policy and serving behavior. All implemented alternatives run against disposable stores or as in-process research hooks. Shipping sources and tests are unchanged.
+**EXECUTED** · All committed work is under this directory on a research branch based on `dev` at `e1a5c77ff1d25def1517b4d40378d5058a9a2d26`, one commit after the brief's `85936954`. The [intervening change](https://github.com/ClayGendron/vfs/commit/e1a5c77ff1d25def1517b4d40378d5058a9a2d26) added policy and serving behavior. All implemented alternatives run against disposable stores or as in-process research hooks. Shipping sources and tests are unchanged.
 
 ## Read the three decisions
 
@@ -28,8 +28,9 @@
 | Can the embedding path keep up? | The stock two-batch creates passed. Twelve paced overwrite batches with pending repair reached **47.57 files/s** with live PostgreSQL HNSW and 53.04 on SQLite. Deferring the small graph achieved 51.01 including its build. The repair prototype also recovered 9,888 missed vectors after interruption. | [Provider and pipeline](embedding/README.md) and [vector writes](landing/README.md) |
 | Are read costs independent of hidden rows? | Only point read was flat from 100k to 1M files at fixed visibility. A fixed 100-visible cohort needed 18,520,297 PostgreSQL visits for one scoped search at 1M files. | [Full matrices](reads/README.md) |
 | Does filtering preserve nearest neighbors? | With 25,000 visible files, adding 25,000 closer hidden vectors changed ten PostgreSQL results to zero without a warning. Exhaustive controls kept all fields. | [Vector runs](vector/README.md) |
-| Does the planner protect recall? | The captured query reached 320/320 per cell on the 1M and in-memory-built 10M eight-dimensional graphs. A 256-dimensional local model at 100k fell to 249/320 at 50% visibility despite full windows. | [Recall and plans](visibility.md#a-filtered-graph-can-lose-all-ten-answers) |
+| Does the planner protect recall? | The captured query reached 320/320 per cell on the 1M and both 10M eight-dimensional graphs. A 256-dimensional local model at 100k fell to 249/320 at 50% visibility despite full windows. | [Recall and plans](visibility.md#a-filtered-graph-can-lose-all-ten-answers) |
 | Does a mixed workload complete? | Each engine completed 6,900 reads and 2,300 foreground writes alongside two 10,000-file batches. At 16 PostgreSQL callers, 311/320 sibling creates queued. | [Traffic](load/README.md) |
+| Can the load and the model run together? | With 1,021,273 initial vectors and exact reads, both engines cleared the two refresh windows. Repeating with an overlapping rebuild left 10,000 later notebook revisions pending on both. SQLite rejected 64 foreground writes. | [Combined runs](landing/mix/README.md) |
 | What serializes calls? | Forced wait probes on PostgreSQL 15 through 19 verified 23 dependencies on each of five server versions. All 1,575 PostgreSQL and 315 SQLite held-section read controls completed. | [Inventory and statement ledger](locks/README.md) |
 
 **INFERRED** · Passing a burst, a fixture or an exact sample cannot certify a deployment. No measurement combines ten million realistic files, a populated hundred-million-vector graph, six hours of writes, real access skew, foreground traffic and the production provider. No new user-facing size limit follows from a slow result.
@@ -37,3 +38,5 @@
 ## How to read the evidence
 
 **READ** · EXECUTED means an observation from a run. READ means a cited source, contract or code path. INFERRED means a design choice, extrapolation or conclusion. A label on a paragraph covers the following table. A label on a heading applies to its section unless superseded. The experiment notes link to replay commands, inputs and raw observations. Run live commands only in fresh disposable stores. They create, alter and drop their own fixtures.
+
+**READ** · From the checkout root with the locked project environment installed, run `uv run --no-sync python agents/2026-12-12-reference-scale/check.py` to validate the committed counts, result digests and local links. The [checker](check.py) needs no provider, database or network. The study-specific instructions cover rerunning the live workloads. Exact timing and queue lengths can change on replay.

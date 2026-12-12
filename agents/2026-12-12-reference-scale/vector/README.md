@@ -27,7 +27,7 @@
 
 ## One million and ten million chunks
 
-**EXECUTED** · The [1M](runs/search1m.jsonl) and [10M in-memory graph](runs/searchmem.jsonl) at eight dimensions passed the 304-hit bar on all four captured cells. The exhaustive references are [gold1m](runs/gold1m.jsonl) and [gold10m](runs/gold10m.jsonl). The single-key walk has no entry join. Its results isolate graph traversal and rejection of filtered points. The table reports entry hits out of 320, with captured chunk hits after the slash. Counts of fetched chunk tuples are from the first query of the captured statement.
+**EXECUTED** · The [1M](runs/search1m.jsonl), [10M with a spill](runs/search10m.jsonl) and [10M built in memory](runs/searchmem.jsonl) graphs at eight dimensions passed the 304-hit bar on all four captured cells. [All grades](runs/grades.tsv) include worst-case entry recall per cell and chunk recall. The exhaustive references are [gold1m](runs/gold1m.jsonl) and [gold10m](runs/gold10m.jsonl). The single-key walk has no entry join. Its results isolate graph traversal and rejection of filtered points. The table reports entry hits out of 320, with captured chunk hits after the slash. Counts of fetched chunk tuples are from the first query of the captured statement.
 
 | Chunks | Visible | Plan | Captured entry / chunk hits | Fetched chunks | Walk off | Relaxed walk | Larger walk |
 |---:|---:|---|---:|---:|---:|---:|---:|
@@ -35,6 +35,10 @@
 | 1M | 1% | HNSW | 320 / 320 | 9,553 | 12 | 320 | 320 |
 | 1M | 10% | HNSW | 320 / 320 | 1,116 | 106 | 320 | 320 |
 | 1M | 50% | HNSW | 320 / 320 | 181 | 320 | 320 | 320 |
+| 10M spill | 0.1% | Sort | 320 / 320 | 10,000 | 0 | 312 | 320 |
+| 10M spill | 1% | Sort | 320 / 320 | 100,000 | 19 | 320 | 320 |
+| 10M spill | 10% | HNSW | 320 / 320 | 975 | 133 | 320 | 320 |
+| 10M spill | 50% | HNSW | 320 / 320 | 192 | 320 | 320 |
 | 10M in memory | 0.1% | Sort | 320 / 320 | 10,000 | 0 | 313 | 320 |
 | 10M in memory | 1% | Sort | 320 / 320 | 100,000 | 19 | 320 | 320 |
 | 10M in memory | 10% | HNSW | 320 / 320 | 975 | 133 | 320 | 320 |
@@ -42,7 +46,7 @@
 
 **EXECUTED** · At one million chunks and 0.1%, the relaxed walk returned 13 to 29 candidates for a requested 100. It hit all ten distinct entries on 27 queries and nine on five. The first probe read 24 accepted and 20,036 rejected rows. The larger walk filled all windows, but its first probe examined 102,225 rejected rows and recorded 418,945 shared block references. At 1% the captured statement read 9,553 chunks for a 100-chunk window and recorded 61,577 shared block references. Iteration helps fill lists at the price of more hidden work.
 
-**EXECUTED** · At 10M and 0.1%, the matched graph's relaxed walk returned 9 to 31 of the 100 requested candidates. The mean entry recall of 313/320 passed, while the worst query scored 7/10. The first query rejected 20,094 tuples to return 30. The larger walk filled all 32 windows, rejecting 82,644 rows and touching 398,597 shared blocks on the first query. Median time rose from 702 to 3,513 ms. The captured SQL chose the exact plan, took a median 9 ms and touched 5,107 blocks on the first query. At 1% the 10M plan also sorted exact distances, while the 1M query walked the graph.
+**EXECUTED** · At 10M and 0.1%, the relaxed walks returned 9 to 31 of the 100 requested candidates on both graphs. All 32 windows were short on each. The two mean entry recalls of 312/320 and 313/320 passed, while the worst query on each scored 7/10. The first query rejected 20,088 tuples to return 28 on the original and 20,094 to return 30 on the matched graph. On the matched graph the larger walk filled all 32 windows, rejecting 82,644 rows and touching 398,597 shared blocks on the first query. Median time rose from 702 to 3,513 ms. The captured SQL chose the exact plan, took a median 9 ms and touched 5,107 blocks on the first query. At 1% the 10M plan also sorted exact distances, while the 1M query walked the graph.
 
 **INFERRED** · A result on the current statement can reflect an exact sort. The separate walks establish what filtered HNSW itself achieved. “In memory” refers only to graph construction. The index is a normal Postgres relation when queried.
 
@@ -131,6 +135,10 @@
 
 **INFERRED** · The alternative removes a dependence on hidden files in this fixture at an explicit cost in visible rows. The projection for the experiment is an input fixture, built only to hold grants fixed. The query can run against existing entry and chunk indexes. The alternative returns only IDs and distances. A full verb would also need to fetch and authorize the selected metadata.
 
+**EXECUTED** · [A separate graph-only control](runs/controls/fixed.jsonl) held the first 10,000 vectors eligible at each scale. The exact owner-range scans read 10,000 rows on each engine at both sizes and agreed on every ordered top ten. A relaxed walk through the smaller graph found 320/320 entries. Both 10M graphs found 315/320. Five of 32 ordered top tens changed from the smaller graph to the original 10M graph. Three changed between the two 10M constructions on identical input data.
+
+**INFERRED** · The graph-only comparison changes graph construction as well as hidden cardinality. It cannot attribute the five changed lists exclusively to hidden additions. Equal aggregate recall can also conceal different misses. The paired VFS test and the fixed-grant work counts remain separate evidence.
+
 ## Why graph construction slows down
 
 **EXECUTED** · [Four matched builds](runs/spill.jsonl) used the first 100,000 eight-dimensional vectors on one warm unlogged table, HNSW defaults, one backend, no parallel maintenance workers. [The harness](ddl/spill.py) varied only the maintenance memory setting between builds and rolled the index back after each measurement. Postgres statement counters and graph notices show the change.
@@ -142,7 +150,14 @@
 | 16 | 22,472 | 149,927,297 | 999 | 91.94 |
 | 128 | None | 100,063 | 971 | 25.89 |
 
-**EXECUTED** · Statement-level temporary block writes were zero even on the slow path. Shared hits alone grew by about 1,500 times and mean duration by 3.3 times. The one-million build used 790 MiB and completed without a spill. Its index occupied 334,381,056 bytes. The 10M build with 2,000 MiB and one parallel worker reported spill at 2,930,731 tuples. The [matched serial 10M build](runs/ddl/buildmem.txt) used 7,500 MiB and completed without a spill in 4,753.57 s. Its index occupied 3,344,384,000 bytes. [The statement counter](runs/ddl/statmem.csv) recorded 9,591,835 shared block hits, 501,774 reads and zero temporary writes.
+**EXECUTED** · Statement-level temporary block writes were zero even on the slow path. Shared hits alone grew by about 1,500 times and mean duration by 3.3 times. The one-million build used 790 MiB and completed without a spill. Its index occupied 334,381,056 bytes. At 10M the two builds produced nearly equal index sizes. Both recorded zero temporary writes. The build that spilled had **753 times** as many shared hits plus reads, counting repeated visits.
+
+| 10M build | Backends | First spill, tuples | Shared hits | Shared reads | Index bytes | Time, s |
+|---|---:|---:|---:|---:|---:|---:|
+| [2,000 MiB](runs/ddl/build10m.txt), [counts](runs/ddl/stat10m.csv) | 2 | 2,930,731 | 5,764,325,668 | 1,838,832,363 | 3,342,295,040 | 16,271.77 |
+| [7,500 MiB](runs/ddl/buildmem.txt), [counts](runs/ddl/statmem.csv) | 1 | None | 9,591,835 | 501,774 | 3,344,384,000 | 4,753.57 |
+
+**INFERRED** · The large builds overlapped under different machine load and used different worker counts. The smaller alternating experiment is the stronger test of changing memory alone. A shared read can be satisfied by the operating system's cache. These counts cannot identify physical disk traffic.
 
 **READ** · In [pgvector's build code](https://github.com/pgvector/pgvector/blob/v0.8.0/src/hnswbuild.c#L492-L534), reaching the graph's memory budget calls `FlushPages`, then switches to `HnswInsertTupleOnDisk` for subsequent tuples.
 
