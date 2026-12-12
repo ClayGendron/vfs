@@ -130,7 +130,7 @@ Each figure is rows standing or statements added, at the centre of the reference
 | the call log's subjects | about 150,000, one for each subject of each call | about 55 million at a year | none in any call; one more insert in the flush the task already sends |
 | `vfs_call_writers`, `vfs_call_losses` | a few for each process | thousands | written inside a flush the task already sends |
 | `vfs_rights_history` and its subjects | a few | thousands | one key lookup and at most two inserts in each rights change |
-| `vfs_trash_history` | about 10,000 | about 3.7 million a year, kept for the life of the mount | one chunked insert for each chunk of roots a trash verb already sends |
+| `vfs_trash_history` | about 10,000 | about 3.7 million, kept for the call log's lifetime, a year by default | one chunked insert for each chunk of roots a trash verb already sends |
 
 The multiplier that decides the design is per verb call. Nothing in parts 5 to 8 may add a statement, an awaited lock or a wait to a call. The per-file-write multiplier binds part 4: a 10,000-root delete adds one bounded insert a chunk, never one a row.
 
@@ -142,6 +142,10 @@ The multiplier that decides the design is per verb call. Nothing in parts 5 to 8
 - Decided 2026-12-12: a membership change is recorded under the system actor, and who may change a membership is not changed. Held by part 3, decision 8.
 - Decided 2026-12-12: the subjects of a call, of a rights change and of a trash change are rows of a child table, one row for each subject, as `vfs_version_subjects` keeps a version's, and the parent row keeps no JSON copy. This reverses the first clause of ruling 26. Reason: a lookup by principal is the common question, and as rows it is an equality that an index serves on both engines. Held by part 3, decision 3, for the rights history; part 4 and part 5 hold it for their tables.
 - Decided 2026-12-12: in the call log, a lookup of every call one actor made and a lookup of every call made for one subject are each served by an index over the whole log. This adds to the action log's decision 15, which made two indexes and no more. Part 5 holds it and measures what the two indexes cost. An authority has exactly one actor (`src/vfs/authority.py:185`), so the actor stays one column.
+- Decided 2026-12-12: rows of the trash history are kept for the call log's lifetime and not for the life of the mount. After it, nothing in the mount says a destroyed file existed. Part 4 holds it.
+- Decided 2026-12-12: the retention pass records every file it destroys. Part 4 holds it.
+- Decided 2026-12-12: the delete that an unmount makes is recorded under the system actor, the authority the storage acted as, and the row's `call_id` leads to the call that names the caller. Part 4 holds it.
+- Not yet decided on 2026-12-12: how the trash history is laid out for a call that acts on many files. [The research memo](research-part-4-how-others-record-who-for-a-change-to-many-objects.md) holds what other systems do and what each layout measured.
 - Decided 2026-12-12: each table of subjects carries an index that leads with the subject's name. Part 3, decision 4, holds it for the rights history, and part 4 for the trash history, where it also decides the index by actor.
 
 ## Rulings on the plan
