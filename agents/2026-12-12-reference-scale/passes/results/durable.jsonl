@@ -1,0 +1,2 @@
+{"engine": "pg", "ticks": 120, "views": 42, "mask": 49824, "roots": 4224, "tombstones": 995, "mask_scan_bytes": 2166216, "peak": 7, "after_fold": 3, "rollbacks": 1, "stale_rejected": 1, "seconds": 7.023}
+{"engine": "sqlite", "ticks": 120, "views": 42, "mask": 49824, "roots": 4224, "tombstones": 995, "mask_scan_bytes": 2166216, "peak": 7, "after_fold": 3, "rollbacks": 1, "stale_rejected": 1, "seconds": 5.84}

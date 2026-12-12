@@ -41,3 +41,23 @@ for n in 100000 1000000; do
   LD_LIBRARY_PATH="$SCANDIR:${LD_LIBRARY_PATH:-}" uv run --no-sync python "$p/route.py" "$out/leaf$n.db"
 done
 ```
+
+## Restart with old and new runs
+
+**EXECUTED** · [durable.py](durable.py) persists the missing part of the first replay. Each immutable leaf gets a separate mapping of 64-bit file ids to 32-bit fixture revisions including revision zero for a deletion. A single root names an ordered list of 32-bit page and age pairs. The same transaction writes the postings, map and root. The client disconnects after each publication and reconstructs the current view from SQL. At the largest carry (64), the first connection closes with its transaction open. The next connection checks that neither data nor pointer advanced. This tests rollback on disconnect separately from the process kill in [recover.py](recover.py).
+
+**EXECUTED** · A second oracle reads the generated texts, splits the lowercase alphanumeric words, ignores single-character tokens and computes BM25 with ordinary arithmetic. It checks literal matches, complete ordered chunk ids, scores to relative tolerance 1e-12, document frequencies and total length in three views at twelve pre-publication points, after the final tick, and again after changing the base. The client freezes the 96th root and keeps the next 24 ticks in a separate tree. The stale publication must fail. The new root incorporates the frozen prefix and keeps its suffix. Both base bytes and a subsequent fold of all runs must match fresh extraction. The simulator interleaves publications serially. There is no concurrent reader or writer in this test.
+
+**EXECUTED** · [invalidate.py](invalidate.py) isolates four classes of change and a hard purge in a 10,000-row synthetic schema. It exercises a partial index on dirty entries, a guarded revision change, and a retained coverage record whose parent becomes NULL on physical deletion. This experiment uses small integer ids and changes the storage model. It neither alters nor assumes the production schema. The paired SQLite control switches foreign-key enforcement before opening each transaction.
+
+```bash
+createdb durable
+createdb invalidate
+for db in dbname=durable "$out/durable.db"; do
+  uv run --no-sync python "$p/durable.py" "$db" --exe "$out/fold"
+done
+for db in dbname=invalidate "$out/invalidate.db"; do
+  uv run --no-sync python "$p/invalidate.py" "$db"
+done
+uv run --no-sync python "$p/check.py"
+```

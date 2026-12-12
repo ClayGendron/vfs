@@ -1,0 +1,52 @@
+{"phase": "cold_progress", "engine": "pg", "seconds": 38.8499, "client_peak_kib": 175312, "sql": 501, "files": 100000}
+{"phase": "cold", "engine": "pg", "seconds": 38.8507, "client_peak_kib": 175312, "sql": 502, "files": 100000, "chunks": 1000000, "rows": 260224, "payload": 26557815, "bytes": 46530560}
+{"phase": "fold_progress", "engine": "pg", "seconds": 26.7475, "client_peak_kib": 177288, "sql": 500, "files": 100000}
+{"phase": "fold", "engine": "pg", "seconds": 26.752, "client_peak_kib": 177288, "sql": 502, "restart": 0, "pages": 100, "rows": 260491, "payload": 26141458, "clean_pages": 4, "bytes": 92807168, "digest": "d48dbbf3de0e02ddaadfeed0115ba65ab549afba01ade08bb3e0ef3136964c49", "cpu": 4.5604, "fold_peak_kib": 2880}
+{"phase": "cold_progress", "engine": "sqlite", "seconds": 25.0363, "client_peak_kib": 183756, "sql": 1796, "files": 100000}
+{"phase": "cold", "engine": "sqlite", "seconds": 25.0381, "client_peak_kib": 183756, "sql": 1799, "files": 100000, "chunks": 1000000, "rows": 260224, "payload": 26557815, "bytes": 42352640}
+{"phase": "fold_progress", "engine": "sqlite", "seconds": 11.1946, "client_peak_kib": 185924, "sql": 1799, "files": 100000}
+{"phase": "fold", "engine": "sqlite", "seconds": 11.1954, "client_peak_kib": 185924, "sql": 1803, "restart": 0, "pages": 100, "rows": 260491, "payload": 26141458, "clean_pages": 4, "bytes": 86913024, "digest": "d48dbbf3de0e02ddaadfeed0115ba65ab549afba01ade08bb3e0ef3136964c49", "cpu": 4.8987, "fold_peak_kib": 3044}
+{"phase": "cold_progress", "engine": "pg", "seconds": 54.5195, "client_peak_kib": 174928, "sql": 501, "files": 100000}
+{"phase": "cold_progress", "engine": "pg", "seconds": 126.5867, "client_peak_kib": 174948, "sql": 1001, "files": 200000}
+{"phase": "cold_progress", "engine": "pg", "seconds": 181.6104, "client_peak_kib": 174956, "sql": 1501, "files": 300000}
+{"phase": "cold_progress", "engine": "pg", "seconds": 242.8943, "client_peak_kib": 174956, "sql": 2001, "files": 400000}
+{"phase": "cold_progress", "engine": "pg", "seconds": 311.9976, "client_peak_kib": 174956, "sql": 2501, "files": 500000}
+{"phase": "cold_progress", "engine": "pg", "seconds": 378.0976, "client_peak_kib": 174956, "sql": 3001, "files": 600000}
+{"phase": "cold_progress", "engine": "pg", "seconds": 435.2468, "client_peak_kib": 174956, "sql": 3501, "files": 700000}
+{"phase": "cold_progress", "engine": "pg", "seconds": 488.2139, "client_peak_kib": 174956, "sql": 4001, "files": 800000}
+{"phase": "cold_progress", "engine": "pg", "seconds": 536.4779, "client_peak_kib": 174956, "sql": 4501, "files": 900000}
+{"phase": "cold_progress", "engine": "pg", "seconds": 587.8993, "client_peak_kib": 174956, "sql": 5001, "files": 1000000}
+{"phase": "cold", "engine": "pg", "seconds": 587.9002, "client_peak_kib": 174956, "sql": 5002, "files": 1000000, "chunks": 10000000, "rows": 2602249, "payload": 267136097, "bytes": 468393984}
+{"phase": "fold_progress", "engine": "pg", "seconds": 31.6324, "client_peak_kib": 175980, "sql": 500, "files": 100000}
+{"phase": "fold_progress", "engine": "pg", "seconds": 65.0507, "client_peak_kib": 175980, "sql": 1000, "files": 200000}
+{"phase": "fold_progress", "engine": "pg", "seconds": 91.5646, "client_peak_kib": 175980, "sql": 1500, "files": 300000}
+{"phase": "fold_progress", "engine": "pg", "seconds": 122.7598, "client_peak_kib": 175980, "sql": 2000, "files": 400000}
+{"phase": "fold_progress", "engine": "pg", "seconds": 147.0186, "client_peak_kib": 175980, "sql": 2500, "files": 500000}
+{"phase": "fold_progress", "engine": "pg", "seconds": 167.6304, "client_peak_kib": 175980, "sql": 3000, "files": 600000}
+{"phase": "fold_progress", "engine": "pg", "seconds": 205.1027, "client_peak_kib": 175980, "sql": 3500, "files": 700000}
+{"phase": "fold_progress", "engine": "pg", "seconds": 222.2731, "client_peak_kib": 175980, "sql": 4000, "files": 800000}
+{"phase": "fold_progress", "engine": "pg", "seconds": 237.5614, "client_peak_kib": 175980, "sql": 4500, "files": 900000}
+{"phase": "fold_progress", "engine": "pg", "seconds": 254.1214, "client_peak_kib": 175980, "sql": 5000, "files": 1000000}
+{"phase": "fold", "engine": "pg", "seconds": 254.1275, "client_peak_kib": 175980, "sql": 5002, "restart": 0, "pages": 1000, "rows": 2604102, "payload": 262963316, "clean_pages": 4, "bytes": 931438592, "digest": "cf0ef3d3aaa6d1238825376505bf33508e43a0b92842397a855e5f540501d05e", "cpu": 48.6384, "fold_peak_kib": 3000}
+{"phase": "cold_progress", "engine": "sqlite", "seconds": 22.5472, "client_peak_kib": 183000, "sql": 1796, "files": 100000}
+{"phase": "cold_progress", "engine": "sqlite", "seconds": 47.953, "client_peak_kib": 183044, "sql": 3591, "files": 200000}
+{"phase": "cold_progress", "engine": "sqlite", "seconds": 78.097, "client_peak_kib": 183044, "sql": 5384, "files": 300000}
+{"phase": "cold_progress", "engine": "sqlite", "seconds": 95.9292, "client_peak_kib": 183044, "sql": 7176, "files": 400000}
+{"phase": "cold_progress", "engine": "sqlite", "seconds": 112.1455, "client_peak_kib": 183044, "sql": 8970, "files": 500000}
+{"phase": "cold_progress", "engine": "sqlite", "seconds": 127.3366, "client_peak_kib": 183044, "sql": 10763, "files": 600000}
+{"phase": "cold_progress", "engine": "sqlite", "seconds": 141.6693, "client_peak_kib": 183044, "sql": 12555, "files": 700000}
+{"phase": "cold_progress", "engine": "sqlite", "seconds": 156.259, "client_peak_kib": 183044, "sql": 14348, "files": 800000}
+{"phase": "cold_progress", "engine": "sqlite", "seconds": 168.9604, "client_peak_kib": 183044, "sql": 16140, "files": 900000}
+{"phase": "cold_progress", "engine": "sqlite", "seconds": 183.3743, "client_peak_kib": 183044, "sql": 17931, "files": 1000000}
+{"phase": "cold", "engine": "sqlite", "seconds": 183.3745, "client_peak_kib": 183044, "sql": 17934, "files": 1000000, "chunks": 10000000, "rows": 2602249, "payload": 267136097, "bytes": 436289536}
+{"phase": "fold_progress", "engine": "sqlite", "seconds": 5.7973, "client_peak_kib": 177236, "sql": 1799, "files": 100000}
+{"phase": "fold_progress", "engine": "sqlite", "seconds": 12.4373, "client_peak_kib": 177372, "sql": 3597, "files": 200000}
+{"phase": "fold_progress", "engine": "sqlite", "seconds": 21.6001, "client_peak_kib": 177520, "sql": 5393, "files": 300000}
+{"phase": "fold_progress", "engine": "sqlite", "seconds": 30.2697, "client_peak_kib": 177588, "sql": 7190, "files": 400000}
+{"phase": "fold_progress", "engine": "sqlite", "seconds": 38.8233, "client_peak_kib": 184480, "sql": 8985, "files": 500000}
+{"phase": "fold_progress", "engine": "sqlite", "seconds": 47.7239, "client_peak_kib": 184580, "sql": 10781, "files": 600000}
+{"phase": "fold_progress", "engine": "sqlite", "seconds": 56.2742, "client_peak_kib": 184580, "sql": 12580, "files": 700000}
+{"phase": "fold_progress", "engine": "sqlite", "seconds": 64.7648, "client_peak_kib": 184580, "sql": 14377, "files": 800000}
+{"phase": "fold_progress", "engine": "sqlite", "seconds": 73.193, "client_peak_kib": 184580, "sql": 16174, "files": 900000}
+{"phase": "fold_progress", "engine": "sqlite", "seconds": 82.5152, "client_peak_kib": 184600, "sql": 17971, "files": 1000000}
+{"phase": "fold", "engine": "sqlite", "seconds": 82.516, "client_peak_kib": 184600, "sql": 17975, "restart": 0, "pages": 1000, "rows": 2604102, "payload": 262963316, "clean_pages": 4, "bytes": 893771776, "digest": "cf0ef3d3aaa6d1238825376505bf33508e43a0b92842397a855e5f540501d05e", "cpu": 60.5919, "fold_peak_kib": 2984}
