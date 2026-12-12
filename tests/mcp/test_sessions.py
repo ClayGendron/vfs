@@ -139,3 +139,25 @@ async def test_the_same_subjects_and_actor_can_end_the_session(session_app: Any,
         session_id = await _open_session(client, endpoint, "tok-alice-client")
         assert await _end(client, endpoint, "tok-alice-client-again", session_id) == 200
         assert await _use(client, endpoint, "tok-alice-client", session_id) == 404
+
+
+async def test_http_session_managers_enforce_finite_session_idle_and_body_bounds(session_app: Any) -> None:
+    """Both StreamableHTTPSessionManager instances must enforce finite session, idle, and body limits."""
+    managers = [route.endpoint._manager for route in session_app._app.routes]
+    assert len(managers) == 2
+    for manager in managers:
+        assert isinstance(manager.max_sessions, int) and manager.max_sessions > 0
+        assert isinstance(manager.session_idle_timeout, (int, float)) and manager.session_idle_timeout > 0
+        assert isinstance(manager.max_request_body_size, int) and manager.max_request_body_size > 0
+    # Lowering max_sessions to 1 causes a second unclosed session open to return HTTP 503.
+    for manager in managers:
+        manager.max_sessions = 1
+    async with session_app.lifespan(), mcp_http_client(session_app) as client:
+        await _open_session(client, "/mcp", "tok-alice")
+        params = {"protocolVersion": REVISION, "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}
+        overflow = await client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": params},
+            headers=_headers("tok-bob"),
+        )
+        assert overflow.status_code == 503

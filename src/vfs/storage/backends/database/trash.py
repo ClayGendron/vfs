@@ -115,7 +115,7 @@ from vfs.storage.backends.database.descent import (
 )
 from vfs.storage.backends.database.dialects import StaleSnapshot, chunked
 from vfs.storage.backends.database.edges import insert_fs_rows, rehome_fs_rows
-from vfs.storage.backends.database.labels import label_of, labels_for
+from vfs.storage.backends.database.labels import inflight_marks, label_of, labels_for, posture_rows, watch_postures
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.rights import denied, unauthenticated_at
 from vfs.storage.backends.database.seams import seam
@@ -134,7 +134,7 @@ from vfs.storage.backends.database.serialized import (
     snapshot_columns,
 )
 from vfs.storage.backends.database.staging import occupant_exists, required_refusal
-from vfs.storage.grants import LEVEL_RANK
+from vfs.storage.grants import LEVEL_RANK, ancestors_and_self
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
@@ -286,7 +286,8 @@ async def delete_rows(
             session, entry, profile, parameter_budget, [row["path"] for row in directories], "delete's stamp"
         )
     # Judged again only where the gate judged it: without cascade a claimed directory had no live child.
-    await admit_beneath(session, [Path._brand(row["path"]) for row in directories] if cascade else [])
+    deleted_roots = {Path._brand(row["path"]): row["entry_id"] for row in directories} if cascade else {}
+    await admit_beneath(session, list(deleted_roots), trash_roots=deleted_roots)
     await bump_many(session, entry, profile, membership_budget, [row["parent_id"] for row in claims])
     return Rows[Change](ops=("delete",), rows=rows)
 
@@ -605,7 +606,7 @@ async def destroy_plan(
             return DestroyPlan(refusals=(miss,))
         scope = entry.c.trash_root_id == row["entry_id"]
         members = (await session.execute(select(*columns).where(scope).order_by(entry.c.path))).mappings().all()
-        if open_only and any(member["everyone_level"] != _OPEN for member in members):
+        if open_only and await _any_below_open(session, tables, profile, membership_budget, members):
             return DestroyPlan(refusals=(classified(ErrorKind.permission_denied, path),))
         return DestroyPlan(root_id=row["entry_id"], members=tuple(members))
     stored_days = (
@@ -659,8 +660,10 @@ async def destroy_expired_roots(
     await serialize(session, tables.lock)
     if gate is not None and (refusals := await gate(session)):
         return refused("destroy", *refusals), False
-    if open_only and await posture_below_open(session, tables):
-        return refused("destroy", classified(ErrorKind.permission_denied, path)), False
+    if open_only:
+        await watch_postures(session, tables)
+        if await posture_below_open(session, tables):
+            return refused("destroy", classified(ErrorKind.permission_denied, path)), False
     cutoff_at = cutoff if isinstance(cutoff, datetime) else await cutoff(session)
     if isinstance(cutoff_at, ResultError):
         return refused("destroy", cutoff_at), False
@@ -1336,6 +1339,24 @@ def _observe_destroyed(row: Mapping[Any, Any], mint: VidMint) -> Change:
     )
 
 
+async def _any_below_open(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    rows: Sequence[Mapping[Any, Any]],
+) -> bool:
+    """Whether any of *rows* sits below ``read_write``, checking posture rows while a relabel is in flight."""
+    if any(row["everyone_level"] != _OPEN for row in rows):
+        return True
+    await watch_postures(session, tables)
+    if not await inflight_marks(session, tables):
+        return False
+    prefixes = {ancestor for row in rows for ancestor in ancestors_and_self(row["path"])}
+    postures = await posture_rows(session, tables, profile, membership_budget, prefixes)
+    return any(label_of(postures, row["path"]) != _OPEN for row in rows)
+
+
 async def _purge(
     session: AsyncSession,
     tables: VFSTables,
@@ -1376,9 +1397,9 @@ async def _purge(
     """
     entry = tables.entry
     edges = tables.edges
-    labels = [entry.c.everyone_level] if open_only else []
+    labels = [entry.c.path, entry.c.everyone_level] if open_only else []
     while rows := (await session.execute(select(entry.c.entry_id, *labels).where(scope))).mappings().all():
-        if open_only and any(row["everyone_level"] != _OPEN for row in rows):
+        if open_only and await _any_below_open(session, tables, profile, membership_budget, rows):
             if not judged:
                 return True
             raise StaleSnapshot(BEYOND_RIGHTS)

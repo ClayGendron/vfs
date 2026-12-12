@@ -425,8 +425,8 @@ def test_paths_and_subtree_of_each_verb() -> None:
         ("grep", {"pattern": "x", "paths": ["/d1"]}, (Path("/d1"),), True),
         ("search", {"query": "q", "paths": None}, (Path("/"),), True),
         ("search", {"query": "q", "paths": ["/d1"]}, (Path("/d1"),), True),
-        ("traverse", {"method": "outbound", "path": "/a"}, (Path("/a"),), False),
-        ("traverse", {"method": "meet", "paths": ["/a", "/b"]}, (Path("/a"), Path("/b")), False),
+        ("traverse", {"method": "outbound", "path": "/a"}, (Path("/a"), Path("/")), True),
+        ("traverse", {"method": "meet", "paths": ["/a", "/b"]}, (Path("/a"), Path("/b"), Path("/")), True),
         ("exec", {"path": "/tools/t"}, (Path("/tools/t"),), False),
         ("grant", {"path": "/p", "principal": "u", "level": "read"}, (Path("/p"),), True),
         ("revoke", {"path": "/p", "principal": "u"}, (Path("/p"),), True),
@@ -502,6 +502,46 @@ def test_the_bare_trash_root_of_a_mount_shows_the_mounts_root(op: Op, mount: str
     step = steps_module.build(op, _listing_call(op, trash), authority=alice, mount_of=_deepest_of("/work"))
     assert step.reach == (Path(trash), Path(mount))
     assert step.touches(f"{prefix}/contracts") is True
+
+
+@pytest.mark.parametrize(("mount", "prefix"), [("/", ""), ("/work", "/work")])
+@pytest.mark.parametrize("op", ["ls", "tree", "glob", "grep", "search"])
+def test_the_meta_root_holding_trash_head_shows_the_mounts_root(op: Op, mount: str, prefix: str) -> None:
+    alice = Authority.of(Principal("alice"))
+    meta = f"{prefix}/.vfs"
+    step = steps_module.build(op, _listing_call(op, meta), authority=alice, mount_of=_deepest_of("/work"))
+    assert step.reach == (Path(meta), Path(mount))
+    assert step.touches(f"{prefix}/contracts") is True
+
+
+def test_traverse_reaches_subtree_for_fs_outbound_and_mount_root_otherwise() -> None:
+    alice = Authority.of(Principal("alice"))
+    mount_of = _deepest_of("/work")
+    fs_walk = steps_module.build(
+        "traverse", {"method": "outbound", "path": "/public", "edge_types": ("fs",)}, authority=alice, mount_of=mount_of
+    )
+    assert fs_walk.subtree is True and fs_walk.reach == (Path("/public"),)
+    assert fs_walk.touches("/public/secret.md") is True and fs_walk.touches("/contracts") is False
+
+    root_walk = steps_module.build(
+        "traverse", {"method": "outbound", "path": "/", "edge_types": ("fs",)}, authority=alice, mount_of=mount_of
+    )
+    assert root_walk.touches("/contracts") is True
+
+    authored = steps_module.build(
+        "traverse", {"method": "outbound", "path": "/work/public/index.md"}, authority=alice, mount_of=mount_of
+    )
+    assert authored.subtree is True and authored.reach == (Path("/work/public/index.md"), Path("/work"))
+    assert authored.touches("/work/contracts") is True and authored.touches("/other/contracts") is False
+
+    inbound_fs = steps_module.build(
+        "traverse",
+        {"method": "inbound", "path": "/work/public/index.md", "edge_types": ("fs",)},
+        authority=alice,
+        mount_of=mount_of,
+    )
+    assert inbound_fs.reach == (Path("/work/public/index.md"), Path("/work"))
+    assert inbound_fs.touches("/work/contracts") is True
 
 
 @pytest.mark.parametrize("op", ["stat", "read", "versions", "grants"])

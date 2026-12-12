@@ -640,26 +640,23 @@ class TestACallerCancelledByATimeLimitAndByACancelScope:
         assert (await fs.read("/a.txt")).one().content == "old"
 
     @ON_EVERY_HOST
-    async def test_a_cancellation_from_outside_is_lost_when_a_scope_inside_is_cancelled_in_the_same_wait(
+    async def test_a_cancellation_from_outside_ends_the_task_though_a_scope_inside_is_cancelled_in_the_same_wait(
         self, fs: AsyncVirtualFileSystem, round_trip: HeldRoundTrip
     ) -> None:
-        """Pins a loss as it is: the scope takes the error, and the canceller outside it gets nothing.
+        """The canceller outside the scope is served as a plain await serves it: the task ends cancelled.
 
-        A plain await ends the task cancelled when the outside cancellation lands first. If this fails,
-        the outside canceller is being served, and the docstring of ``run_out_of_reach`` is to say so.
+        Guards the anyio this is run on: before 4.16 a scope took any error that carried its message,
+        the task ran on past the scope, and the canceller outside it got nothing.
         """
         round_trip.hold(reads_entries)
         scopes: list[anyio.CancelScope] = []
+        ran_on: list[str] = []
 
-        async def handler() -> tuple[bool, str, int]:
+        async def handler() -> None:
             with anyio.CancelScope() as scope:
                 scopes.append(scope)
                 await fs.stat("/a.txt")
-            # The next await is not cancelled, though the outside request is still counted on the task.
-            await asyncio.sleep(0)
-            task = asyncio.current_task()
-            assert task is not None
-            return scope.cancelled_caught, "ran on to its end", task.cancelling()
+            ran_on.append("past the scope")
 
         handled = asyncio.ensure_future(handler())
         await round_trip.reached.wait()
@@ -667,34 +664,43 @@ class TestACallerCancelledByATimeLimitAndByACancelScope:
         await turns_of_the_loop()
         scopes[0].cancel()
         await turns_of_the_loop()
+        still_waiting = not handled.done()
         round_trip.let_go()
-        assert await handled == (True, "ran on to its end", 1)
+        with pytest.raises(asyncio.CancelledError):
+            await handled
+        assert (still_waiting, ran_on, scopes[0].cancelled_caught) == (True, [], False)
+        assert (await fs.read("/a.txt")).one().content == "old"
 
     @ON_EVERY_HOST
-    async def test_a_scope_inside_the_time_limit_takes_the_cancellation_and_no_timeout_is_raised(
+    async def test_a_time_limit_around_a_scope_raises_its_timeout_though_the_scope_is_cancelled_in_the_same_wait(
         self, fs: AsyncVirtualFileSystem, round_trip: HeldRoundTrip
     ) -> None:
-        """Pins the other nesting as it is: what a plain await gives when the scope's cancellation lands first."""
+        """The other nesting: the time limit outside the scope is served, as a plain await serves it.
+
+        Guards the same floor: before anyio 4.16 the scope took the error and no ``TimeoutError`` was raised.
+        """
         round_trip.hold(reads_entries)
         cancellers: list[Callable[[], Any]] = []
+        scopes: list[anyio.CancelScope] = []
 
-        async def handler() -> tuple[bool, bool, int]:
+        async def handler() -> None:
             async with asyncio.timeout(None) as limit:
                 with anyio.CancelScope() as scope:
+                    scopes.append(scope)
                     cancellers.extend([lambda: limit.reschedule(0), scope.cancel])
                     await fs.stat("/a.txt")
-                ran_on = scope.cancelled_caught
-            task = asyncio.current_task()
-            assert task is not None
-            return ran_on, limit.expired(), task.cancelling()
 
         handled = asyncio.ensure_future(handler())
         await round_trip.reached.wait()
         for cancel in cancellers:
             cancel()
             await turns_of_the_loop()
+        still_waiting = not handled.done()
         round_trip.let_go()
-        assert await handled == (True, True, 0)
+        with pytest.raises(TimeoutError):
+            await handled
+        assert (still_waiting, scopes[0].cancelled_caught) == (True, False)
+        assert (await fs.read("/a.txt")).one().content == "old"
 
 
 class TestACallerCancelledWhileItsAttemptWaitsForAConnection:

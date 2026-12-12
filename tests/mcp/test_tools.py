@@ -4,18 +4,25 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import threading
 from typing import TYPE_CHECKING, Any
 
 import mcp_types
 import pytest
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from sqlalchemy import event
 
 from tests.mcp.conftest import SYSTEM, mcp_http_client
 from tests.support.tokens import lawful_claims, sign, verifier
-from vfs import AsyncVirtualFileSystem, DatabaseStorage, InMemoryStorage
+from vfs import AsyncVirtualFileSystem, Authority, DatabaseStorage, InMemoryStorage, Principal
+from vfs import offload as offload_mod
+from vfs.deadline import row_ceiling
 from vfs.mcp import HttpTransport, http_app
+from vfs.mcp import verb_tool as verb_tool_mod
 from vfs.mcp.verb_tool import WIRE_LIST_ROWS
+from vfs.models import version as version_mod
+from vfs.params import INT_CEILING
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -285,3 +292,282 @@ async def test_versions_tool_pages_a_long_history_with_every_version_once(
             arguments = {"path": "/log.txt", "limit": 420, "after": key}
     assert cut_pages >= 1
     assert seen == list(range(450, 0, -1))
+
+
+async def test_non_pageable_verb_schemas_and_dispatch_enforce_wire_ceilings(
+    verbs_fs: AsyncVirtualFileSystem,
+    verbs_app: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen_glob = _spy_kwargs(monkeypatch, verbs_fs, "glob")
+    seen_traverse = _spy_kwargs(monkeypatch, verbs_fs, "traverse")
+    seen_versions = _spy_kwargs(monkeypatch, verbs_fs, "versions")
+    seen_search = _spy_kwargs(monkeypatch, verbs_fs, "search")
+
+    async with verbs_app.lifespan(), _verbs_session(verbs_app, _service_token()) as session:
+        listed = await session.list_tools()
+        by_name = {tool.name: tool for tool in listed.tools}
+        assert by_name["glob"].input_schema["properties"]["max_count"]["maximum"] == WIRE_LIST_ROWS
+        assert by_name["traverse"].input_schema["properties"]["limit"]["maximum"] == verb_tool_mod.WIRE_TRAVERSE_LIMIT
+        assert by_name["traverse"].input_schema["properties"]["limit"]["type"] == "integer"
+        assert by_name["traverse"].input_schema["properties"]["depth"]["maximum"] == verb_tool_mod.WIRE_TRAVERSE_DEPTH
+        assert by_name["traverse"].input_schema["properties"]["depth"]["type"] == "integer"
+        assert by_name["versions"].input_schema["properties"]["limit"]["maximum"] == verb_tool_mod.WIRE_VERSIONS_LIMIT
+        assert by_name["search"].input_schema["properties"]["limit"]["maximum"] == verb_tool_mod.WIRE_SEARCH_LIMIT
+
+        # Out-of-range non-pageable maxima and traverse null bounds are refused with vfs.invalid, never silently cut.
+        refused_calls = [
+            ("glob", {"pattern": "**/*", "max_count": INT_CEILING}),
+            ("traverse", {"method": "outbound", "path": "/", "edge_types": ["fs"], "depth": None, "limit": 10}),
+            ("traverse", {"method": "outbound", "path": "/", "edge_types": ["fs"], "depth": 2, "limit": None}),
+            ("traverse", {"method": "outbound", "path": "/", "depth": INT_CEILING, "limit": 10}),
+            ("traverse", {"method": "outbound", "path": "/", "depth": 2, "limit": INT_CEILING}),
+            ("versions", {"path": "/doc.md", "limit": INT_CEILING}),
+            ("search", {"query": "v1", "limit": INT_CEILING}),
+        ]
+        for op_name, args in refused_calls:
+            res = await session.call_tool(op_name, args)
+            assert res.is_error is True, (op_name, args)
+            assert res.structured_content is not None
+            assert res.structured_content["errors"][0]["kind"] == "vfs.invalid"
+
+        # Calls within the advertised ceilings succeed and reach storage unchanged.
+        assert not (await session.call_tool("glob", {"pattern": "**/*", "max_count": 5})).is_error
+        assert not (
+            await session.call_tool("traverse", {"method": "outbound", "path": "/", "depth": 2, "limit": 50})
+        ).is_error
+        assert not (await session.call_tool("versions", {"path": "/doc.md", "limit": 10})).is_error
+        assert not (await session.call_tool("search", {"query": "v1", "limit": 5})).is_error
+
+    assert [call["max_count"] for call in seen_glob] == [5]
+    assert [(call["depth"], call["limit"]) for call in seen_traverse] == [(2, 50)]
+    assert [call["limit"] for call in seen_versions] == [10]
+    assert [call["limit"] for call in seen_search] == [5]
+
+
+async def test_a_wire_bound_refusal_names_its_field_as_every_other_refusal_of_an_argument_does(
+    verbs_app: Any,
+) -> None:
+    """Guards one label form, ``<verb>.<field>``: a caller matches a refusal to the argument it sent by it."""
+    depth, rows = verb_tool_mod.WIRE_TRAVERSE_DEPTH, WIRE_LIST_ROWS
+    refused_calls = [
+        ("glob", {"pattern": "**/*", "max_count": INT_CEILING}, f"glob.max_count: must be <= {rows} over MCP"),
+        (
+            "traverse",
+            {"method": "outbound", "path": "/", "depth": INT_CEILING},
+            f"traverse.depth: must be <= {depth} over MCP",
+        ),
+        (
+            "traverse",
+            {"method": "outbound", "path": "/", "depth": None},
+            f"traverse.depth: must be an integer <= {depth} (null is not allowed over MCP)",
+        ),
+        ("traverse", {"method": "outbound", "path": "/", "depth": 0}, "traverse.depth: must be >= 1"),
+    ]
+    async with verbs_app.lifespan(), _verbs_session(verbs_app, _service_token()) as session:
+        for op_name, args, detail in refused_calls:
+            res = await session.call_tool(op_name, args)
+            assert res.structured_content is not None
+            assert res.structured_content["errors"][0]["message"] == f"Invalid: {detail}", (op_name, args)
+
+
+@pytest.mark.parametrize(
+    "op_name, args",
+    [("ls", {"paths": ["/"]}), ("glob", {"pattern": "*.md", "max_count": 1})],
+    ids=["a batch ls", "a glob with max_count"],
+)
+async def test_a_limit_on_a_call_that_does_not_page_is_refused_as_that_whatever_its_size(
+    verbs_app: Any, op_name: str, args: dict[str, Any]
+) -> None:
+    """Guards the reason given: a limit past the wire's ceiling refused for its size, where none is taken at all."""
+    async with verbs_app.lifespan(), _verbs_session(verbs_app, _service_token()) as session:
+        small = await session.call_tool(op_name, {**args, "limit": 10})
+        large = await session.call_tool(op_name, {**args, "limit": WIRE_LIST_ROWS + 1})
+    assert small.is_error is True and large.is_error is True
+    assert small.structured_content is not None and large.structured_content is not None
+    assert large.structured_content["errors"] == small.structured_content["errors"]
+    assert "over MCP" not in small.structured_content["errors"][0]["message"]
+
+
+async def test_a_write_entry_the_wire_admits_and_the_model_refuses_is_invalid_and_reaches_no_storage(
+    verbs_fs: AsyncVirtualFileSystem,
+    verbs_app: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guards the deferred measurement: an entry that fails as it is built must answer a refusal, not raise."""
+    seen_write = _spy_kwargs(monkeypatch, verbs_fs, "write")
+    entries = [{"path": "/fine.txt", "content": "fine"}, {"path": "/null.txt", "content": "null\x00byte"}]
+    async with verbs_app.lifespan(), _verbs_session(verbs_app, _service_token()) as session:
+        res = await session.call_tool("write", {"entries": entries})
+    assert res.is_error is True
+    assert res.structured_content is not None
+    assert res.structured_content["errors"][0]["kind"] == "vfs.invalid"
+    assert "null bytes" in res.structured_content["errors"][0]["message"]
+    assert seen_write == []
+
+
+async def test_batch_ls_over_mcp_is_bounded_by_wire_list_rows(
+    verbs_fs: AsyncVirtualFileSystem,
+    verbs_app: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for i in range(6):
+        assert (await verbs_fs.write(path=f"/many/f{i}.txt", content="x", parents=True, authority=SYSTEM)).success
+    monkeypatch.setattr(verb_tool_mod, "WIRE_LIST_ROWS", 3)
+    async with verbs_app.lifespan(), _verbs_session(verbs_app, _service_token()) as session:
+        res = await session.call_tool("ls", {"paths": ["/many"]})
+    assert res.structured_content is not None
+    assert len(res.structured_content["rows"]) <= 3
+    assert any(err["kind"] == "vfs.budget_exhausted.truncated" for err in res.structured_content["errors"])
+
+
+async def test_batch_ls_over_mcp_uses_chunked_statement_count_and_matches_uncapped() -> None:
+    """Batch ``ls`` under ``row_ceiling`` keeps chunked statement count and matches uncapped rows."""
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    try:
+        assert (await fs.set_posture("/", "list", authority=SYSTEM)).success
+        for i in range(40):
+            for j in range(2):
+                assert (await fs.write(path=f"/d{i:02d}/f{j}.txt", content="x", parents=True, authority=SYSTEM)).success
+        paths = [f"/d{i:02d}" for i in range(40)]
+
+        selects: list[str] = []
+
+        def on_exec(_conn: Any, _cursor: Any, stmt: str, *_args: Any) -> None:
+            if stmt.lstrip().upper().startswith("SELECT"):
+                selects.append(stmt)
+
+        event.listen(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
+        try:
+            for caller in (SYSTEM, Authority.of(Principal("alice"))):
+                await fs.ls(paths=paths, authority=caller)
+                selects.clear()
+                uncapped = await fs.ls(paths=paths, authority=caller)
+                uncapped_count = len(selects)
+                selects.clear()
+                with row_ceiling(WIRE_LIST_ROWS):
+                    capped = await fs.ls(paths=paths, authority=caller)
+                capped_count = len(selects)
+                assert [str(r.path) for r in capped.rows] == [str(r.path) for r in uncapped.rows]
+                assert capped_count == uncapped_count
+                assert capped_count < 10
+        finally:
+            event.remove(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
+    finally:
+        await fs.close()
+
+
+async def test_batch_ls_over_mcp_never_leaks_or_starves_visible_rows_behind_hidden_siblings(
+    verbs_fs: AsyncVirtualFileSystem,
+    verbs_app: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert (await verbs_fs.mkdir("/shared", authority=SYSTEM)).success
+    assert (await verbs_fs.set_posture("/shared", "list", authority=SYSTEM)).success
+    for i in range(5):
+        path = f"/shared/a{i}.txt"
+        assert (await verbs_fs.write(path=path, content="secret", authority=SYSTEM)).success
+        assert (await verbs_fs.set_posture(path, "none", authority=SYSTEM)).success
+    bob_token = sign(lawful_claims(sub="bob"))
+    monkeypatch.setattr(verb_tool_mod, "WIRE_LIST_ROWS", 3)
+    async with verbs_app.lifespan():
+        # With zero visible files, Bob must not receive a truncation warning revealing >3 hidden siblings.
+        async with _verbs_session(verbs_app, bob_token) as session:
+            empty = await session.call_tool("ls", {"paths": ["/shared"]})
+        assert empty.structured_content is not None
+        assert empty.structured_content["rows"] == []
+        assert empty.structured_content["errors"] == []
+
+        # A visible file sorting after >WIRE_LIST_ROWS hidden siblings must still be returned, untruncated.
+        assert (await verbs_fs.write(path="/shared/zzz_bob.txt", content="mine", authority=SYSTEM)).success
+        async with _verbs_session(verbs_app, bob_token) as session:
+            found = await session.call_tool("ls", {"paths": ["/shared"]})
+        assert found.structured_content is not None
+        assert [row["path"] for row in found.structured_content["rows"]] == ["/shared/zzz_bob.txt"]
+        assert found.structured_content["errors"] == []
+
+
+async def test_batch_versions_over_mcp_respects_wire_row_ceiling(
+    verbs_fs: AsyncVirtualFileSystem,
+    verbs_app: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = [f"/hist/f{i}.txt" for i in range(3)]
+    for path in paths:
+        for v in range(3):
+            assert (await verbs_fs.write(path=path, content=f"v{v}", parents=True, authority=SYSTEM)).success
+    monkeypatch.setattr(verb_tool_mod, "WIRE_LIST_ROWS", 4)
+    async with verbs_app.lifespan(), _verbs_session(verbs_app, _service_token()) as session:
+        res = await session.call_tool("versions", {"paths": paths, "limit": 10})
+    assert res.structured_content is not None
+    assert len(res.structured_content["rows"]) == 4
+    assert any(err["kind"] == "vfs.budget_exhausted.truncated" for err in res.structured_content["errors"])
+
+
+async def test_keyed_large_write_replays_after_revoke_and_offloads_hashing(
+    verbs_fs: AsyncVirtualFileSystem,
+    verbs_app: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Large MCP ``write.entries`` offloads hashing and still replays a keyed write after a grant revoke."""
+    assert (await verbs_fs.mkdir("/box", authority=SYSTEM)).success
+    assert (await verbs_fs.set_posture("/box", "none", authority=SYSTEM)).success
+    assert (await verbs_fs.grant("/box", "writer-1", "read_write", authority=SYSTEM)).success
+    writer_token = sign(lawful_claims(sub="writer-1"))
+
+    seen_threads: list[str] = []
+    real_measure = version_mod.measure_text
+
+    def spy_measure(text: str) -> Any:
+        seen_threads.append(threading.current_thread().name)
+        return real_measure(text)
+
+    monkeypatch.setattr(version_mod, "measure_text", spy_measure)
+    monkeypatch.setattr(offload_mod, "MEASURE_OFFLOAD_BYTES", 64)
+    payload = {
+        "entries": [{"path": "/box/big.txt", "content": "x" * 128}],
+        "request_key": "req-large-replay-1",
+    }
+    async with verbs_app.lifespan():
+        async with _verbs_session(verbs_app, writer_token) as session:
+            first = await session.call_tool("write", payload)
+        assert first.is_error is False
+        assert any(name.startswith("vfs-offload") for name in seen_threads), seen_threads
+
+        # Revoking the caller's grant must not break replay of the already-committed keyed write.
+        assert (await verbs_fs.revoke("/box", "writer-1", authority=SYSTEM)).success
+        async with _verbs_session(verbs_app, writer_token) as session:
+            replayed = await session.call_tool("write", payload)
+        assert first.structured_content is not None
+        assert replayed.is_error is False
+        assert replayed.structured_content is not None
+        assert replayed.structured_content["success"] is True
+        assert replayed.structured_content["rows"] == first.structured_content["rows"]
+        assert any(err["kind"] == "vfs.replayed" for err in replayed.structured_content["errors"])
+
+
+async def test_mcp_write_entries_admits_add_rung_caller_on_large_if_absent_and_absent_if_vids(
+    verbs_fs: AsyncVirtualFileSystem,
+    verbs_app: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert (await verbs_fs.mkdir("/inbox", authority=SYSTEM)).success
+    assert (await verbs_fs.set_posture("/inbox", "none", authority=SYSTEM)).success
+    assert (await verbs_fs.grant("/inbox", "adder", "add", authority=SYSTEM)).success
+    adder_token = sign(lawful_claims(sub="adder"))
+    monkeypatch.setattr(offload_mod, "MEASURE_OFFLOAD_BYTES", 64)
+    async with verbs_app.lifespan(), _verbs_session(verbs_app, adder_token) as session:
+        r1 = await session.call_tool(
+            "write",
+            {"entries": [{"path": "/inbox/one.txt", "content": "a" * 128}], "if_absent": True},
+        )
+        assert r1.is_error is False
+        r2 = await session.call_tool(
+            "write",
+            {
+                "entries": [{"path": "/inbox/two.txt", "content": "b" * 128}],
+                "if_vids": {"/inbox/two.txt": "absent"},
+            },
+        )
+        assert r2.is_error is False

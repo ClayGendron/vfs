@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import json
 import re
@@ -451,6 +452,7 @@ def test_output_schema_derives_field_types_from_row_models() -> None:
         ("write", {"entries": [{"path": "/a", "data": "bad!"}]}),
         ("write", {"entries": [{"path": "/a", "content": "x", "executable": "yes"}]}),
         ("write", {"entries": [{"path": "/bad\x00path", "content": "x"}]}),
+        ("write", {"entries": [{"path": "/a", "content": "null\x00byte"}]}),
         ("edit", {"path": "/a", "edits": "not-list"}),
         ("edit", {"path": "/a", "edits": ["not-obj"]}),
         ("edit", {"path": "/a", "edits": [{"old": "a", "new": "b", "extra": 1}]}),
@@ -792,3 +794,23 @@ def test_schemas_names_its_extra_when_mcp_types_is_missing(monkeypatch: pytest.M
     module = importlib.util.module_from_spec(spec)
     with pytest.raises(ImportError, match=r"vfs-py\[mcp\]"):
         spec.loader.exec_module(module)
+
+
+def test_call_args_enforces_base64_and_write_entries_caps(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(schemas_mod, "WIRE_MAX_RAW_BYTES", 16)
+
+    # Single-file base64 exceeding WIRE_MAX_RAW_BYTES is rejected before decoding.
+    oversized_b64 = base64.b64encode(b"x" * 17).decode("ascii")
+    bad_write = call_args("write", {"path": "/big.bin", "data": oversized_b64})
+    assert isinstance(bad_write, Outcome) and not bad_write.success and bad_write.errors[0].kind is ErrorKind.invalid
+
+    bad_stdin = call_args("exec", {"path": "/bin/run", "stdin": oversized_b64})
+    assert isinstance(bad_stdin, Outcome) and not bad_stdin.success and bad_stdin.errors[0].kind is ErrorKind.invalid
+
+    # Cumulative bytes across write.entries exceeding WIRE_MAX_RAW_BYTES is rejected.
+    too_big_batch = call_args(
+        "write",
+        {"entries": [{"path": "/a.txt", "content": "a" * 10}, {"path": "/b.txt", "content": "b" * 10}]},
+    )
+    assert isinstance(too_big_batch, Outcome) and not too_big_batch.success
+    assert too_big_batch.errors[0].kind is ErrorKind.invalid
