@@ -113,7 +113,7 @@ A choice is asked and ruled before its part's spec is written, so that a spec ho
 | 2 | The principal-id spec's one choice (refuse at the gates, escape where printed, or leave as is). The rights history's choice 13 (what a rights change answers for a name no column can hold). |
 | 3 | The rights history's choices 3 to 12 and 16, each taken on one side and not ruled. Whether a history row carries the id of its call, which is choice 11 seen again now that part 5 makes that id. |
 | 4 | The trash history's choices 1 to 5. Which indexes the table needs. What the sliced retention pass writes. |
-| 5 | The action log's choice 5 (no statement or byte counts). Whether a call is described by its `Step`. How a policy's refusal reads in a row. Where ruling 72's client column gets its value. Whether `request_key` is filled now. |
+| 5 | The action log's choice 5 (no statement or byte counts). Whether a call is described by its `Step`. How a policy's refusal reads in a row. Where ruling 72's client column gets its value. Whether `request_key` is filled now. Whether `call_id` is also added to `vfs_versions`, and what names a job of many calls ([the spec that asks](../2026-12-12-the-files-one-write-call-changed-are-found-by-that-call/spec.md), choices 1 and 2). |
 | 6 | The action log's choices 15, 20, 21, 22, 25, 26 and 27. |
 | 7 | The action log's choices 16, 18, 23, 28, 29, 30, 31 and 32. |
 | 8 | The action log's choices 7, 8 and 11. Whether old rows are removed by the trash's retention pass, now that a rebuild runs it. Whether a file system given `log_lifetime` also sets `history_days` on its mounts (part 4, decision 9). |
