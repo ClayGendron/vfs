@@ -6,13 +6,14 @@ This work directory holds the reviews of pull request 130 (`policy-allow-deny-an
 
 | Directory | What it holds | Head it was written against |
 |---|---|---|
-| `reviews/` | The 16 records listed under "The reviews in reading order" | each record names its own head in its first paragraph |
+| `reviews/` | The 17 records listed under "The reviews in reading order" | each record names its own head in its first paragraph |
 | `probes/` | `c1` to `c6`, one probe for each finding of the correctness and security review; nine `c_held_*` probes, the attacks that found nothing; `c_harness.py`, the live-HTTP harness they import | `8b3396a6` |
 | `probes-structural/` | `s1`, the probe of structural finding S1 over the served HTTP application | `8b3396a6` |
 | `probes-re-review/` | `r01` to `r18`, the probes of the re-review of the fix commits, named by the fix they check (F1 to F18) | `c12401fc` |
 | `probes-merge-check/` | `m01` to `m04`, the probes of the check of the merge with `dev` | `072b00de` |
 | `probes-review-3/` | `v01` to `v06`, the probes of the review of the fixes since the merge check | `c27fc2c7` |
 | `probes-review-4/` | `w01` to `w12`, the probes of the review of the three waves, and four helpers they run (`_trees.py`, `_cli_dump.py`, `_surface_dump.py`, `_open_check.py`) | `98800d18` |
+| `probes-review-5/` | `x01` to `x12`, the probes of the review of the fixes for W1 to W5 | `5e43d0e8` |
 
 Every probe is run from the root of a checkout of the branch as `uv run --no-sync python <path to the probe>`, with the MCP extra installed. `r06` reads its standard input and is given `< /dev/null`. `r18` takes the path of an older tree as its first argument and prints its usage line without one. `r11` takes an optional file path to write its digest lines to. A probe that opens a live HTTP server binds a free loopback port and stops it itself.
 
@@ -34,8 +35,9 @@ Every probe is run from the root of a checkout of the branch as `uv run --no-syn
 14. [Review of the fixes since the merge check](reviews/2026-12-11-review-of-the-fixes-since-the-merge-check.md), `072b00de..c27fc2c7`, findings V1 to V5.
 15. [The Low designs to build](reviews/2026-12-11-the-low-designs-to-build.md), the decisions, the three waves, and what was done about W1 to W5.
 16. [Review of the three waves and the review fixes](reviews/2026-12-11-review-of-the-three-waves-and-the-review-fixes.md), `c27fc2c7..98800d18`, findings W1 to W5.
+17. [Review of the fixes for W1 to W5](reviews/2026-12-12-review-of-the-fixes-for-w1-to-w5.md), `abae2499..5e43d0e8`, verdict Lands, findings X1 and X2.
 
-`ls reviews/` lists 16 files and each is in the list above once (EXECUTED).
+`ls reviews/` lists 17 files and each is in the list above once (EXECUTED).
 
 ## Names that changed under the probes
 
