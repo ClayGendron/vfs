@@ -67,6 +67,7 @@ def check(directory: Path) -> None:
                     assert b["bytes"] > 9 * a["bytes"] > 0
         check_pairs(directory, engine)
         check_routes(directory, engine)
+        check_forward(directory, engine)
 
 
 def rows(directory: Path, name: str) -> list[Row]:
@@ -122,6 +123,37 @@ def check_routes(directory: Path, engine: str) -> None:
         assert "ix_vfs_entries_owner_id" not in str(plans["free", "clipped"])
     else:
         assert "ix_vfs_entries_owner_id" in str(plans["free", "clipped"])
+
+
+def check_forward(directory: Path, engine: str) -> None:
+    data = [r for r in rows(directory, "forward") if r["engine"] == engine]
+    assert len(data) == 14
+    cases = {(r["size"], r["visible"]): r for r in data}
+    for size, cohort in [(50_000, PAIRED), (100_000, PAIRED), (1_000_000, LARGE)]:
+        for n in cohort:
+            r = cases[size, n]
+            assert r["equal"] and r["bytes"] == r["summary"] == 0
+            assert r["stmts"] == (11 if engine == "postgres" else 10)
+            assert r["source_bytes"] == cases[50_000 if n in PAIRED else size, n]["source_bytes"]
+            assert r["fetched"] == n + 8
+            assert r["visits"] == sum(r["by_stage"].values())
+            if n in PAIRED and size > 50_000:
+                standard = next(
+                    t
+                    for t in rows(directory, engine)
+                    if t["size"] == size and t["visible"] == n and t["call"] == "search"
+                )
+                assert r["visits"] < standard["visits"]
+    assert cases[100_000, 100]["visits"] == cases[1_000_000, 100]["visits"]
+    samples = cases[1_000_000, 100]["standard_join_profiles"]
+    assert [(s["params"], s["executions"]) for s in samples] == [(32668, 15), (10998, 1), (103, 1)]
+    if engine == "postgres":
+        assert any(
+            s.get("Relation Name") == "vfs_entries" and s["Node Type"] == "Seq Scan" and s["Actual Rows"] == 1000008
+            for s in samples[0]["plan"]
+        )
+    else:
+        assert all("SEARCH" in s for sample in samples for s in sample["plan"])
 
 
 def summary(directory: Path) -> None:

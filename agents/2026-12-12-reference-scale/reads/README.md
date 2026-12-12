@@ -104,7 +104,26 @@
 
 **INFERRED** · Literal-root clipping is worth specifying for selective scopes. It does not bound arbitrary wildcard expansion, large owner sets, directory traversal or global lexical statistics. The spike uses the tiny fixture's point and interval lists. A general implementation must respect bind budgets, use the engine's range source for large lists, trim only proven-safe subtrees and preserve roads, tombstones and relabel holes. The [index research](../README.md) must also price and validate live document membership and term statistics before any approximate cut. No new query limit follows from these observations.
 
-## 6. Reproduction and remaining work
+## 6. What happens if search reads authorized chunks first
+
+**EXECUTED** · [forward.py](forward.py) combined the clipped search above with a different source of lexical information. The fixture has clean chunks, no pending relabel, one live epoch, a literal scope and no vectors. The scratch hook replaces both global summary retrieval and visible lexical assembly during one call. It unions and deduplicates authorized entry ids from grants, everyone and ownership, seeks their chunks, sorts by chunk id, and invokes the ordinary native builder. PostgreSQL uses a lateral lookup with OFFSET 0. SQLite pins the existing indexes and join order. The scorer uses a safe loose maximum of `idf × (1 + k1)`. The remaining scoped search code and response construction stay in place. No extra persistent writes.
+
+**EXECUTED** · [All 28 calls](evidence/forward.jsonl) matched the full result of ordinary search scoped directly to the sole authorized marker at the earliest observation for that cohort. Within each cohort this also tests adding hidden files without changing the result. All used 11 statements on PostgreSQL and 10 on SQLite, fetched no stored posting or summary blobs and fetched as many chunk texts as visible files. The last column is text payload, excluding row framing, ids and all other response data.
+
+| Visible files | PostgreSQL visits 100k / 1M | SQLite visits 100k / 1M | Chunk text bytes |
+|---:|---:|---:|---:|
+| 100 | 221 / 221 | 211 / 211 | 1,297 |
+| 1,000 | 2,020 / 2,022 | 2,012 / 2,012 | 12,997 |
+| 10,000 | 20,019 / 20,019 | 20,013 / 20,013 | 85,012 |
+| 50,000 | 150,027 / 100,020 | 100,014 / 100,014 | 405,012 |
+| 100,000 | — / 200,021 | — / 200,015 | 805,012 |
+| 500,000 | — / 1,500,027 | — / 1,000,016 | 4,005,012 |
+
+**EXECUTED** · After the measured call for 100 visible files at one million, a separate standard search captured the original candidate-resolution joins. On both engines there were 15 joins with 32,668 parameters and one with 10,998. One more 103-parameter query hydrated visible hits. EXPLAIN of the first large PostgreSQL join showed a scan of 1,000,008 entries against 32,667 lexical documents. The shorter tail sought entries by index. SQLite sought both relations for the large and small joins. These are representative replans. The independent matrix recorded 18,007,950 sequential tuple reads in the whole PostgreSQL call.
+
+**INFERRED** · This is an exact reference path for selective, clean views in the fixture. Reading every authorized chunk and rebuilding postings during one request scales with visible text, including materialization and sort memory. PostgreSQL still switched to broader work at 50% visibility. Real files have more than one or two words. A general fallback must page or spill, consume the same corrected dirty set and use the full range and live-label machinery. This implementation has no general hidden-work proof.
+
+## 7. Reproduction and remaining work
 
 **EXECUTED** · The scripts run from the repository root after installing the project and native extension. Use a disposable Postgres database with pgvector and set `READS_URL` to its SQLAlchemy `postgresql+asyncpg` URL. Each run creates a random schema and removes that schema on exit. For the SQLite visit counts, use the `libsqlite3.so.0` built with [the scan hook](../index/visits.c) first on `LD_LIBRARY_PATH`. Run each command alone so the SQLite process counters cover only one call. [checks.py](checks.py) validates the retained evidence without a server or elapsed-time assertion.
 
@@ -118,6 +137,7 @@ do
     timeout 180s uv run --no-sync python "$R/pairs.py" "$engine"
     timeout 180s uv run --no-sync python "$R/rights.py" "$engine"
     timeout 180s uv run --no-sync python "$R/plans.py" "$engine"
+    timeout 1800s uv run --no-sync python "$R/forward.py" "$engine"
 done
 timeout 180s uv run --no-sync python "$R/seeks.py" sqlite --through 10000 --free
 timeout 180s uv run --no-sync python "$R/seeks.py" sqlite --through 10000
