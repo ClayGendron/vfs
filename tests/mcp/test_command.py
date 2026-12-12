@@ -715,6 +715,21 @@ def test_main_refuses_system_principal(sqlite_url: str) -> None:
     assert main(["--url", sqlite_url, "--transport", "stdio", "--as", "system"], stdout=out, stderr=err) == (EX_USAGE)
 
 
+def test_main_serves_a_checked_line_as_vfs_serve_does(
+    sqlite_url: str, captured_serve: list[dict[str, Any]], tracked_closes: list[bool]
+) -> None:
+    """``main`` hands a line that passes its checks to the server, with the transport ``vfs serve`` builds."""
+    argv = ["--url", sqlite_url, "--as", "alice", "--allow-open", "--tools", "verbs"]
+    out, err = io.StringIO(), io.StringIO()
+    assert main(argv, stdout=out, stderr=err) == EX_OK
+    assert _run(["serve", *argv], stdout=out, stderr=err) == EX_OK
+    assert out.getvalue() == "" and err.getvalue() == ""
+    by_main, by_vfs = (captured["transport"] for captured in captured_serve)
+    expected = StdioTransport(authority=Authority.of(Principal("alice", kind="user")), tools="verbs", allow_open=True)
+    assert by_main == by_vfs == expected
+    assert tracked_closes == [True, True]
+
+
 def test_python_m_vfs_mcp_help_matches_serve_help() -> None:
     """``python -m vfs.mcp --help`` exits ``EX_OK`` with ``--transport`` on stdout."""
     proc = subprocess.run(

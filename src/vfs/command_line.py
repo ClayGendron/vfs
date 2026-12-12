@@ -3,8 +3,10 @@
 ``vfs sh``, ``vfs rebuild`` and ``vfs serve`` read the same storage options,
 refuse the same principals, open the store the same way and report a failure
 as one line, ``<prog>: <message>``, with a BSD ``sysexits.h`` code. The ``vfs``
-command is :mod:`vfs.cli`; the serve command is :mod:`vfs.mcp.command`, which
-this module lets live beside the MCP server without the core install loading it::
+command is :mod:`vfs.cli`. The serve command is two modules: its options and
+usage checks are :mod:`vfs.serve_options`, which a core install reads, and its
+server is :mod:`vfs.mcp.command`, which lives beside the MCP server and is
+loaded only once a line has passed those checks::
 
     storage = resolve_storage_args(args)
     if not storage.url:

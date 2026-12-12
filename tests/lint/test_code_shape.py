@@ -94,6 +94,7 @@ LAYERS: Ladder = (
     ("vfs.sync",),
     ("vfs.url",),
     ("vfs.command_line",),
+    ("vfs.serve_options",),
     ("vfs.mcp",),
     ("vfs.cli",),
     ("vfs",),

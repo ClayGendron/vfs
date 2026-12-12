@@ -2,15 +2,15 @@
 
 The core install owns ``vfs --help``, ``vfs --version``, ``vfs sh``, and
 ``vfs rebuild`` without importing ``vfs.mcp``, ``mcp``, ``mcp_types``,
-``pyjwt``, ``starlette``, or ``uvicorn``. ``serve`` is named here by its help
-line alone: its options live in :mod:`vfs.mcp.command`, which is imported only
-when ``serve`` is the command chosen, and a missing ``vfs-py[mcp]`` extra then
-exits ``EX_CONFIG``.
+``pyjwt``, ``starlette``, or ``uvicorn``. It owns ``vfs serve --help`` and
+every ``serve`` usage error too: the options and their checks are
+:mod:`vfs.serve_options`. :mod:`vfs.mcp.command`, which builds the transport
+and runs the server, is imported only once a ``serve`` line has passed those
+checks, and a missing ``vfs-py[mcp]`` extra then exits ``EX_CONFIG``.
 """
 
 from __future__ import annotations
 
-import argparse
 import asyncio
 import importlib
 import sys
@@ -33,9 +33,11 @@ from vfs.command_line import (
 )
 from vfs.paths import resolve_path
 from vfs.results.render import render_errors
+from vfs.serve_options import add_serve_options, checked_serve_options
 from vfs.storage.protocol import SupportsRebuild
 
 if TYPE_CHECKING:
+    import argparse
     from collections.abc import Sequence
 
 
@@ -53,27 +55,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 # ---------------------------------------------------------------------------
 
 
-class _SubcommandParser(CommandParser):
-    """A subcommand's parser; a deferred one keeps its arguments, unparsed, for the module that owns the command."""
-
-    def __init__(self, *args: Any, deferred: bool = False, **kwargs: Any) -> None:
-        self._deferred = deferred
-        super().__init__(*args, **kwargs)
-
-    def parse_known_args(self, args: Any = None, namespace: Any = None) -> tuple[Any, list[str]]:
-        if not self._deferred:
-            return super().parse_known_args(args, namespace)
-        parsed = namespace if namespace is not None else argparse.Namespace()
-        parsed.deferred_argv = list(args) if args is not None else []
-        return parsed, []
-
-
 def _build_main_parser(*, prog: str, stdout: TextIO, stderr: TextIO) -> CommandParser:
     parser = CommandParser(prog=prog, stdout_stream=stdout, stderr_stream=stderr)
     parser.add_argument("--version", action="version", version=f"vfs {_pkg_version('vfs-py')}")
-    subparsers = parser.add_subparsers(dest="command", required=True, parser_class=_SubcommandParser)
+    subparsers = parser.add_subparsers(dest="command", required=True)
 
-    subparsers.add_parser("serve", help=_SERVE_HELP, deferred=True, stdout_stream=stdout, stderr_stream=stderr)
+    serve_p = subparsers.add_parser("serve", help=_SERVE_HELP, stdout_stream=stdout, stderr_stream=stderr)
+    add_serve_options(serve_p)
 
     sh_p = subparsers.add_parser(
         "sh",
@@ -101,20 +89,18 @@ def _build_main_parser(*, prog: str, stdout: TextIO, stderr: TextIO) -> CommandP
     return parser
 
 
-def _handle_serve(parser: CommandParser, deferred_argv: list[str], *, prog: str, stdout: TextIO, stderr: TextIO) -> int:
+def _handle_serve(args: argparse.Namespace, *, prog: str, stderr: TextIO) -> int:
+    try:
+        options = checked_serve_options(args)
+    except ValueError as exc:
+        return report_error(stderr, prog, str(exc), EX_USAGE)
+    # The usage checks are done; only now is the module that needs the MCP extra loaded.
     try:
         command = importlib.import_module(_SERVE_MODULE)
     except ImportError as exc:
         detail = str(exc) if "vfs-py[mcp]" in str(exc) else f"{exc} (install vfs-py[mcp])"
         return report_error(stderr, prog, detail, EX_CONFIG)
-    serve_parser = command.serve_parser(prog=prog, stdout=stdout, stderr=stderr)
-    try:
-        args, extras = serve_parser.parse_known_args(deferred_argv)
-        if extras:
-            parser.error(f"unrecognized arguments: {' '.join(extras)}")
-    except SystemExit as exc:
-        return exit_code(exc)
-    return command.run(args, prog=prog, stderr=stderr)
+    return command.run(options, prog=prog, stderr=stderr)
 
 
 def _write_run_output(run: Any, *, stdout: TextIO, stderr: TextIO) -> None:
@@ -278,7 +264,7 @@ def _run(
         return exit_code(exc)
 
     if args.command == "serve":
-        return _handle_serve(parser, args.deferred_argv, prog=f"{prog} serve", stdout=out_stream, stderr=err_stream)
+        return _handle_serve(args, prog=f"{prog} serve", stderr=err_stream)
     if args.command == "sh":
         return _handle_sh(args, prog=f"{prog} sh", stdin=in_stream, stdout=out_stream, stderr=err_stream)
     return _handle_rebuild(args, prog=f"{prog} rebuild", stdout=out_stream, stderr=err_stream)
