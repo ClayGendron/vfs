@@ -1,0 +1,17 @@
+{"kind": "rights", "checks": 16, "stale_memberships": 1482, "read_rank": 2}
+{"engine": "pg", "n": 100000, "kind": "local", "visits": 2500, "rows": 2500, "plans": ["Index Scan"], "blocks": 37, "sql": 6, "keys": 5632, "bytes": 659403, "seconds": 2.3969}
+{"engine": "pg", "n": 100000, "kind": "spread", "visits": 2500, "rows": 2500, "plans": ["Index Scan"], "blocks": 42, "sql": 6, "keys": 5632, "bytes": 659403, "seconds": 1.38}
+{"engine": "pg", "n": 100000, "kind": "directory", "seconds": 3.9407, "bytes": 18079744}
+{"engine": "pg", "n": 100000, "kind": "path", "visible": 100, "fences": {"rows": 2, "visits": 2}, "grams": [4, 4, 3995], "terms": [2, 2, 31614], "meta": [1, 1, 52000], "plans": ["Index Scan"]}
+{"engine": "pg", "n": 100000, "kind": "path", "visible": 1000, "fences": {"rows": 2, "visits": 2}, "grams": [4, 4, 3995], "terms": [2, 2, 31614], "meta": [1, 1, 52000], "plans": ["Index Scan"]}
+{"engine": "pg", "n": 100000, "kind": "path", "visible": 10000, "fences": {"rows": 2, "visits": 2}, "grams": [40, 40, 39979], "terms": [20, 20, 317044], "meta": [10, 10, 520000], "plans": ["Index Scan"]}
+{"engine": "pg", "n": 100000, "kind": "path", "visible": 50000, "fences": {"rows": 2, "visits": 2}, "grams": [200, 200, 200043], "terms": [100, 100, 1585752], "meta": [50, 50, 2600000], "plans": ["Bitmap Heap Scan"]}
+{"engine": "pg", "n": 100000, "kind": "owner", "visible": 100, "fences": {"visits": 100, "rows": 100, "plans": ["Bitmap Heap Scan"], "blocks": 103}, "grams": [400, 400, 400159], "terms": [200, 200, 3171606], "meta": [100, 100, 5200000], "plans": ["Bitmap Heap Scan"]}
+{"engine": "sqlite", "n": 100000, "kind": "local", "visits": 2500, "rows": 2500, "plans": ["SEARCH source USING INDEX pending (i>?)"], "blocks": null, "sql": 34, "keys": 5632, "bytes": 659403, "seconds": 1.1542}
+{"engine": "sqlite", "n": 100000, "kind": "spread", "visits": 2500, "rows": 2500, "plans": ["SEARCH source USING INDEX pending (i>?)"], "blocks": null, "sql": 34, "keys": 5632, "bytes": 659403, "seconds": 1.5564}
+{"engine": "sqlite", "n": 100000, "kind": "directory", "seconds": 1.176, "bytes": 11755520}
+{"engine": "sqlite", "n": 100000, "kind": "path", "visible": 100, "fences": {"rows": 2, "visits": 2}, "grams": [4, 4, 3995], "terms": [2, 2, 31614], "meta": [1, 1, 52000], "plans": ["SEARCH base_part USING INDEX base_lookup (k=? AND p>? AND p<?)"]}
+{"engine": "sqlite", "n": 100000, "kind": "path", "visible": 1000, "fences": {"rows": 2, "visits": 2}, "grams": [4, 4, 3995], "terms": [2, 2, 31614], "meta": [1, 1, 52000], "plans": ["SEARCH base_part USING INDEX base_lookup (k=? AND p>? AND p<?)"]}
+{"engine": "sqlite", "n": 100000, "kind": "path", "visible": 10000, "fences": {"rows": 2, "visits": 2}, "grams": [40, 40, 39979], "terms": [20, 20, 317044], "meta": [10, 10, 520000], "plans": ["SEARCH base_part USING INDEX base_lookup (k=? AND p>? AND p<?)"]}
+{"engine": "sqlite", "n": 100000, "kind": "path", "visible": 50000, "fences": {"rows": 2, "visits": 2}, "grams": [200, 200, 200043], "terms": [100, 100, 1585752], "meta": [50, 50, 2600000], "plans": ["SEARCH base_part USING INDEX base_lookup (k=? AND p>? AND p<?)"]}
+{"engine": "sqlite", "n": 100000, "kind": "owner", "visible": 100, "fences": {"visits": 100, "rows": 100, "plans": ["SEARCH routing USING INDEX by_owner (owner=?)"], "blocks": null}, "grams": [400, 400, 400159], "terms": [200, 200, 3171606], "meta": [100, 100, 5200000], "plans": ["SEARCH base_part USING INDEX base_lookup (k=? AND p>? AND p<?)"]}

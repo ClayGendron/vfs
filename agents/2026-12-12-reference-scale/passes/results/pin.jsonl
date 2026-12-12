@@ -1,0 +1,6 @@
+{"engine": "pg", "scenario": "pinned", "answered": 8, "retire_deferred": 8, "retries": 0}
+{"engine": "pg", "scenario": "dropping", "answered": 8, "retire_deferred": 0, "retries": 8}
+{"engine": "pg", "scenario": "gone", "answered": 8, "retire_deferred": 0, "retries": 8}
+{"engine": "sqlite", "scenario": "pinned", "answered": 8, "retire_deferred": 0, "retries": 0}
+{"engine": "sqlite", "scenario": "dropping", "answered": 8, "retire_deferred": 0, "retries": 0}
+{"engine": "sqlite", "scenario": "gone", "answered": 8, "retire_deferred": 0, "retries": 0}
