@@ -15,9 +15,11 @@ gives everyone.
     Authority.system()                                 # the marked exception
     Authority.anonymous()                              # nobody in particular, by name
     authority_from_token(verified_claims)              # a verified bearer, proven at the edge
+    authority_from_attestation(service_auth, ["a"])    # room members attested by a scoped service
 
-Five construction doors exist, the four classmethods above and
-:func:`authority_from_token`, and no ordinary call builds one otherwise.
+Six construction doors exist, the four classmethods above,
+:func:`authority_from_token`, and :func:`authority_from_attestation`, and
+no ordinary call builds one otherwise.
 The constructor demands the module's own token, which only
 the doors pass: called without it, or through ``dataclasses.replace``, it
 raises ``TypeError`` naming the doors. A class statement that subclasses
@@ -52,9 +54,11 @@ PrincipalKind = Literal["user", "service", "system", "anonymous"]
 ``system`` the actor of :meth:`Authority.system` and nothing else;
 ``anonymous`` the named nobody of :meth:`Authority.anonymous`."""
 
-Provenance = Literal["edge", "constructed", "system"]
+Provenance = Literal["edge", "constructed", "attested", "system"]
 """How the authority was proven: verified at the transport edge,
-constructed in process by trusted code, or the system actor itself."""
+constructed in process by trusted code, attested for room members by an
+edge-verified service carrying :data:`ATTEST_MEMBERS_SCOPE`, or the system
+actor itself."""
 
 SYSTEM_NAME: Final = "system"
 """The reserved subject name of the system principal; no other principal
@@ -84,10 +88,14 @@ MAX_TOKEN_BYTES: Final = 16 * 1024
 """The longest compact bearer token the edge admits, and the longest
 ``scope`` claim the token door reads; both are checked before any scan."""
 
+ATTEST_MEMBERS_SCOPE: Final = "vfs:attest-members"
+"""Exact OAuth scope permitting a direct edge-verified service to attest room members."""
+
 OWNER_KEY_DOMAIN: Final = "vfs.owner.v1"
 """The first item of the text an owner key hashes, so the key of an owner is never another hash's."""
 
 _INVALID_IDENTITY: Final = "invalid token identity"
+_INVALID_ATTESTED_MEMBERS: Final = "invalid attested members"
 # A NUL or an unpaired surrogate: neither can be stored in a Postgres text column.
 _UNSTORABLE: Final = re.compile(r"[\x00\ud800-\udfff]")
 # RFC 6749's scope grammar: tokens of %x21 / %x23-5B / %x5D-7E, each separated by one space.
@@ -151,6 +159,7 @@ _DOORS: Final = (
     "Authority.system",
     "Authority.anonymous",
     "authority_from_token",
+    "authority_from_attestation",
 )
 _REBUILD_DOORS: Final[tuple[str, ...]] = ()
 
@@ -165,10 +174,11 @@ class Authority:
 
     The constructor is not for callers: an authority is built through
     :meth:`of`, :meth:`on_behalf_of`, :meth:`system` or :meth:`anonymous`,
-    or from verified token claims by :func:`authority_from_token`, and a
-    call without the module's own token raises ``TypeError`` naming them.
-    ``door`` is that token and no caller's argument. A class statement
-    that subclasses it raises ``TypeError``.
+    from verified token claims by :func:`authority_from_token`, or for
+    service-attested room members by :func:`authority_from_attestation`,
+    and a call without the module's own token raises ``TypeError`` naming
+    them. ``door`` is that token and no caller's argument. A class
+    statement that subclasses it raises ``TypeError``.
     """
 
     subjects: frozenset[Principal]
@@ -283,7 +293,11 @@ _ANONYMOUS_AUTHORITY: Final = Authority.anonymous()
 # ---------------------------------------------------------------------------
 
 
-def authority_from_token(claims: Mapping[str, object]) -> Authority | ResultError:
+def authority_from_token(
+    claims: Mapping[str, object],
+    *,
+    default_actor: Principal | None = None,
+) -> Authority | ResultError:
     """The authority a verified bearer token proves, or the one ``vfs.invalid`` refusal.
 
     *claims* is the JSON object a trusted verifier returned on success, and
@@ -294,11 +308,15 @@ def authority_from_token(claims: Mapping[str, object]) -> Authority | ResultErro
     The signed ``sub`` is the one subject, kept exactly as signed, and
     ``source_identity`` is that same string. Its ``kind`` is ``user`` or
     ``service``, ``user`` when absent, and the top-level OAuth ``scope``
-    string becomes its scopes. With no ``act`` claim the subject is its own
-    actor. With ``act``, the outer actor object names the actor, with empty
-    scopes and none of its own rights; an ``iss`` it carries must equal the
-    top-level ``iss``, and actors nested inside it are history and never read.
-    The authority's provenance is ``edge`` and its narrowing is nothing.
+    string becomes its scopes. With ``act``, the outer actor object names the
+    actor, with empty scopes and none of its own rights; an ``iss`` it carries
+    must equal the top-level ``iss``, and actors nested inside it are history
+    and never read. With no ``act`` claim, a ``user`` subject runs under
+    *default_actor* when supplied (which must be a ``Principal`` with
+    ``kind == "service"``, else ``ValueError``) or as itself when
+    *default_actor* is ``None``; a direct ``service`` subject always remains
+    its own actor with its scopes intact. The authority's provenance is
+    ``edge`` and its narrowing is nothing.
 
     Groups are never read from the token: a ``groups`` claim, a display
     ``name``, a claimed provenance and every other claim are ignored, and
@@ -313,15 +331,23 @@ def authority_from_token(claims: Mapping[str, object]) -> Authority | ResultErro
     ``classified(ErrorKind.invalid, detail="invalid token identity")``,
     which names no claim value.
     """
+    if default_actor is not None and (not isinstance(default_actor, Principal) or default_actor.kind != "service"):
+        msg = "default_actor must be a Principal with kind='service'"
+        raise ValueError(msg)
     if not isinstance(claims, Mapping):
         return _invalid_identity()
-    sub = _principal_id(claims.get("sub"))
+    sub = principal_id(claims.get("sub"))
     kind = _token_kind(claims)
     scopes = _scopes(claims)
     if sub is None or kind is None or scopes is None:
         return _invalid_identity()
     subject = Principal(sub, kind=kind, scopes=scopes)
-    actor = _actor(claims) if "act" in claims else subject
+    if "act" in claims:
+        actor = _actor(claims)
+    elif default_actor is not None and subject.kind == "user":
+        actor = default_actor
+    else:
+        actor = subject
     if actor is None:
         return _invalid_identity()
     return Authority(
@@ -329,6 +355,53 @@ def authority_from_token(claims: Mapping[str, object]) -> Authority | ResultErro
         actor=actor,
         provenance="edge",
         source_identity=sub,
+        door=_DOOR,
+    )
+
+
+def authority_from_attestation(service: Authority, members: object) -> Authority | ResultError:
+    """Derive an ``attested`` room authority from a direct scoped service bearer and *members*.
+
+    *service* must be a direct, edge-verified service authority carrying
+    :data:`ATTEST_MEMBERS_SCOPE` (``provenance == "edge"``, ``actor.kind == "service"``,
+    ``subjects == {actor}``, ``source_identity == actor.sub``). Any other caller
+    returns ``classified(ErrorKind.permission_denied)`` before inspecting *members*.
+
+    *members* must be a non-empty ``list`` of at most :data:`MAX_SUBJECTS` strings
+    (bounded before element inspection or deduplication; overflow returns
+    ``classified(ErrorKind.authority_budget)``). Each element must pass the lawful
+    principal identifier rules (nonblank, at most :data:`MAX_PRINCIPAL_ID_LENGTH`
+    characters, no NUL or unpaired surrogate, not reserved or ``group:``) and may
+    not equal ``service.actor.sub``; any invalid shape or element returns
+    ``classified(ErrorKind.invalid, detail="invalid attested members")`` without
+    echoing any member string.
+    """
+    if (
+        not isinstance(service, Authority)
+        or service.provenance != "edge"
+        or service.actor.kind != "service"
+        or service.subjects != frozenset({service.actor})
+        or service.source_identity != service.actor.sub
+        or ATTEST_MEMBERS_SCOPE not in service.actor.scopes
+    ):
+        return classified(ErrorKind.permission_denied)
+    if not isinstance(members, list) or not members:
+        return classified(ErrorKind.invalid, detail=_INVALID_ATTESTED_MEMBERS)
+    if len(members) > MAX_SUBJECTS:
+        return classified(ErrorKind.authority_budget)
+    seen: dict[str, None] = {}
+    service_sub = service.actor.sub
+    for item in members:
+        sub = principal_id(item)
+        if sub is None or sub == service_sub:
+            return classified(ErrorKind.invalid, detail=_INVALID_ATTESTED_MEMBERS)
+        seen[sub] = None
+    return Authority(
+        subjects=frozenset(Principal(sub) for sub in seen),
+        actor=service.actor,
+        provenance="attested",
+        narrowing=service.narrowing,
+        source_identity=service.source_identity,
         door=_DOOR,
     )
 
@@ -378,7 +451,8 @@ def warn_if_system_default(default: Authority | None) -> None:
     """
     if default is not None and default.is_system:
         _log.warning(
-            "default_authority is the system actor, so every call that names no authority passes every rights check"
+            "default_authority is the system actor, so every call that names no authority "
+            "passes every rights check and is shown to no policy"
         )
 
 
@@ -443,15 +517,11 @@ def owner_key(authority: Authority) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Internal helpers
+# Principal identifiers
 # ---------------------------------------------------------------------------
 
 
-def _invalid_identity() -> ResultError:
-    return classified(ErrorKind.invalid, detail=_INVALID_IDENTITY)
-
-
-def _principal_id(value: object) -> str | None:
+def principal_id(value: object) -> str | None:
     """*value* when it is a lawful token principal id, else ``None``; the length is read before any scan."""
     if not isinstance(value, str) or len(value) > MAX_PRINCIPAL_ID_LENGTH:
         return None
@@ -460,6 +530,15 @@ def _principal_id(value: object) -> str | None:
     if value in _RESERVED_NAMES or value == EVERYONE_NAME or value.startswith(GROUP_NAME_PREFIX):
         return None
     return value
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _invalid_identity() -> ResultError:
+    return classified(ErrorKind.invalid, detail=_INVALID_IDENTITY)
 
 
 def _token_kind(principal: Mapping[str, object]) -> PrincipalKind | None:
@@ -487,7 +566,7 @@ def _actor(claims: Mapping[str, object]) -> Principal | None:
     act = cast("Mapping[str, object]", claims["act"])
     if "iss" in act and (not isinstance(act["iss"], str) or act["iss"] != claims.get("iss")):
         return None
-    sub = _principal_id(act.get("sub"))
+    sub = principal_id(act.get("sub"))
     kind = _token_kind(act)
     if sub is None or kind is None:
         return None

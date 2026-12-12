@@ -40,7 +40,8 @@
             "/how-to/hand-one-search-to-the-next",
             "/how-to/keep-a-session-for-each-conversation",
             "/how-to/rewind-a-conversation-and-put-its-files-back",
-            "/how-to/interrupt-a-job-and-ask-a-person"
+            "/how-to/interrupt-a-job-and-ask-a-person",
+            "/how-to/expose-over-mcp"
           ]
         }
       ]
@@ -57,6 +58,8 @@
             "/reference/python-api/entry",
             "/reference/python-api/path",
             "/reference/python-api/sessions",
+            "/reference/python-api/steps",
+            "/reference/python-api/policies",
             "/reference/python-api/operations",
             "/reference/python-api/results",
             "/reference/python-api/authority",

@@ -10,14 +10,15 @@ use super::*;
 
 pub fn exec_command<'b>(ctx: &'b Ctx<'_>, sh: &'b mut Shell, command: &'b Command) -> Exec<'b> {
     Box::pin(async move {
-        // Taken here, so a compound command's body and a command's own words never see it.
+        // Taken here, so a compound command's body and a command's own words never see them.
         let staged = std::mem::take(&mut sh.exec.stage_input);
+        let terminal_stage = std::mem::take(&mut sh.exec.terminal_stage);
         // After `set -n` the line is read and nothing more runs, as bash does.
         if sh.options.noexec {
             return Ok(0);
         }
         match command {
-            Command::Simple(simple) => exec_simple(ctx, sh, simple, staged).await,
+            Command::Simple(simple) => exec_simple(ctx, sh, simple, staged, terminal_stage).await,
             Command::Function(def) => {
                 if sh.readonly_functions.contains(&def.name) {
                     let text = format!(
@@ -403,10 +404,11 @@ pub(super) async fn exec_simple(
     sh: &mut Shell,
     simple: &SimpleCommand,
     staged: bool,
+    terminal_stage: bool,
 ) -> Status {
     sh.lineno = ctx.line_of(simple.span.start);
     sh.hub.borrow_mut().tick();
-    match exec_simple_inner(ctx, sh, simple, staged).await {
+    match exec_simple_inner(ctx, sh, simple, staged, terminal_stage).await {
         Ok(status) => {
             sh.last_status = status;
             Ok(status)
@@ -430,6 +432,7 @@ pub(super) async fn exec_simple_inner(
     sh: &mut Shell,
     simple: &SimpleCommand,
     staged: bool,
+    terminal_stage: bool,
 ) -> Status {
     sh.exec.last_sub_status = None;
     // Words first; assignments to declaration builtins are kept whole.
@@ -506,8 +509,15 @@ pub(super) async fn exec_simple_inner(
     // The mark is this command's alone: whatever it runs sets its own, and the outer one returns.
     let piped = directly_connected(&saved, staged);
     let outer = std::mem::replace(&mut sh.exec.piped, piped);
+    let terminal_capture = terminal_stage
+        && !saved.previous.iter().any(|(fd, _)| *fd == 1)
+        && matches!(sh.fds.get(&1), Some(Fd::Terminal(Stream::Stdout)))
+        && !sh.functions.contains_key(&name)
+        && sh.programs.get(&name) == Some(&ProgramKind::Library);
+    let outer_capture = std::mem::replace(&mut sh.exec.terminal_capture, terminal_capture);
     let last_arg = words.last().cloned();
     let mut result = dispatch(ctx, sh, &name, words, args).await;
+    sh.exec.terminal_capture = outer_capture;
     sh.exec.piped = outer;
     if !sh.exec.pending_outputs.is_empty()
         && let Err(flow) = run_pending_outputs(ctx, sh).await

@@ -381,6 +381,10 @@ pub struct ExecFrame {
     pub single_word: bool,
     /// Each `>(list)` of the current command: its descriptor, what was written, and the list.
     pub pending_outputs: Vec<(u32, ReadEnd, crate::syntax::ast::List)>,
+    /// Whether this command is the last stage of an executed top-level foreground pipeline.
+    pub terminal_stage: bool,
+    /// Whether the currently dispatched program is eligible to capture its terminal stdout read.
+    pub terminal_capture: bool,
     /// The status of the last command substitution, for a command of assignments alone.
     pub last_sub_status: Option<i32>,
 }
@@ -581,6 +585,19 @@ impl Shell {
         offset: u64,
         length: u64,
     ) -> Result<(RequestKey, super::Reply), Fatal> {
+        self.read_path_marked(path, open, offset, length, false)
+            .await
+    }
+
+    /// Read one chunk of `path`, setting `Request::Read.terminal` for a terminal plain `cat` open.
+    pub async fn read_path_marked(
+        &mut self,
+        path: &str,
+        open: Option<&RequestKey>,
+        offset: u64,
+        length: u64,
+        terminal: bool,
+    ) -> Result<(RequestKey, super::Reply), Fatal> {
         if offset == 0 {
             self.sync_path(path).await?;
         }
@@ -594,6 +611,7 @@ impl Shell {
                 open: handle.clone(),
                 offset,
                 length,
+                terminal,
             },
         )
         .await?;

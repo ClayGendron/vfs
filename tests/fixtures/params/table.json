@@ -1,0 +1,2458 @@
+{
+  "params": {
+    "read": [
+      {
+        "name": "path",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the entry to read"
+      },
+      {
+        "name": "paths",
+        "kind": "path_seq",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form: the entries addressed, each by its path"
+      },
+      {
+        "name": "columns",
+        "kind": "str_set",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "row fields to fetch and render"
+      },
+      {
+        "name": "verify",
+        "kind": "bool",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": true,
+        "default_type": "bool",
+        "doc": "check each served body against its recorded hash; False serves a damaged body with a warning"
+      },
+      {
+        "name": "range",
+        "kind": "range",
+        "required": false,
+        "nullable": true,
+        "minimum": 0,
+        "maximum": 2147483647,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "(offset, length) in bytes of each body"
+      },
+      {
+        "name": "version",
+        "kind": "int",
+        "required": false,
+        "nullable": true,
+        "minimum": 1,
+        "maximum": 2147483647,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "read one file at version N (resolving to the newest stored body at or below N)"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "write": [
+      {
+        "name": "entries",
+        "kind": "entries",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form: entries route by their own paths"
+      },
+      {
+        "name": "path",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "single form: the file to write"
+      },
+      {
+        "name": "content",
+        "kind": "str",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "single form: the file's text body"
+      },
+      {
+        "name": "data",
+        "kind": "bytes",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "single form: the file's bytes body; its text is a rendering"
+      },
+      {
+        "name": "if_vid",
+        "kind": "vid",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "single form: the vid of the file the write replaces, or ABSENT"
+      },
+      {
+        "name": "if_vids",
+        "kind": "vids",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form: the vid required at each named file's path, or ABSENT"
+      },
+      {
+        "name": "if_absent",
+        "kind": "bool",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": false,
+        "default_type": "bool",
+        "doc": "create only: refuse a path that is held"
+      },
+      {
+        "name": "append",
+        "kind": "bool",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": false,
+        "default_type": "bool",
+        "doc": "single form: add the body to the file's end"
+      },
+      {
+        "name": "parents",
+        "kind": "bool",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": false,
+        "default_type": "bool",
+        "doc": "mint missing ancestors, mkdir -p style"
+      },
+      {
+        "name": "executable",
+        "kind": "bool",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "single form: set or clear the file's executable bit; None keeps it"
+      },
+      {
+        "name": "request_key",
+        "kind": "request_key",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "a name for this call, so that the same call sent again after it committed gets its first answer back"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "edit": [
+      {
+        "name": "path",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the file to edit"
+      },
+      {
+        "name": "old",
+        "kind": "str",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "sugar form: text to find"
+      },
+      {
+        "name": "new",
+        "kind": "str",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "sugar form: replacement text"
+      },
+      {
+        "name": "edits",
+        "kind": "edits",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "native form: sequential, atomic EditOperation list"
+      },
+      {
+        "name": "paths",
+        "kind": "path_seq",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form: the entries addressed, each by its path"
+      },
+      {
+        "name": "replace_all",
+        "kind": "bool",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": false,
+        "default_type": "bool",
+        "doc": "replace every match of old"
+      },
+      {
+        "name": "if_vid",
+        "kind": "vid",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "single form: the vid of the file the edit changes, or ABSENT"
+      },
+      {
+        "name": "if_vids",
+        "kind": "vids",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form: the vid required at each named row's path, or ABSENT"
+      },
+      {
+        "name": "request_key",
+        "kind": "request_key",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "a name for this call, so that the same call sent again after it committed gets its first answer back"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "delete": [
+      {
+        "name": "path",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the entry to delete"
+      },
+      {
+        "name": "paths",
+        "kind": "path_seq",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form: the entries addressed, each by its path"
+      },
+      {
+        "name": "cascade",
+        "kind": "bool",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": true,
+        "default_type": "bool",
+        "doc": "delete the subtree beneath a directory"
+      },
+      {
+        "name": "if_vid",
+        "kind": "vid",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "single form: the vid of the entry the delete changes, or ABSENT"
+      },
+      {
+        "name": "if_vids",
+        "kind": "vids",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form: the vid required at each named row's path, or ABSENT"
+      },
+      {
+        "name": "request_key",
+        "kind": "request_key",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "a name for this call, so that the same call sent again after it committed gets its first answer back"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "restore": [
+      {
+        "name": "path",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the original path \u2014 or the exact trash-side path \u2014 of the row to restore"
+      },
+      {
+        "name": "paths",
+        "kind": "path_seq",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form: the entries addressed, each by its path"
+      },
+      {
+        "name": "to",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "optional destination path on the same mount for a single restored entry"
+      },
+      {
+        "name": "parents",
+        "kind": "bool",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": false,
+        "default_type": "bool",
+        "doc": "create missing live ancestor directories along the destination path"
+      },
+      {
+        "name": "if_vid",
+        "kind": "vid",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "single form: the vid of the tombstone the restore changes, or ABSENT"
+      },
+      {
+        "name": "if_vids",
+        "kind": "vids",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form: the vid required at each named row's path, or ABSENT"
+      },
+      {
+        "name": "request_key",
+        "kind": "request_key",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "a name for this call, so that the same call sent again after it committed gets its first answer back"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "destroy": [
+      {
+        "name": "path",
+        "kind": "path",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": "/.vfs/trash",
+        "default_type": "str",
+        "doc": "the trash view's head runs retention; a trash path beneath it destroys the newest deleted root there"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "accept_body": [
+      {
+        "name": "path",
+        "kind": "path",
+        "required": true,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the file whose stored body to accept"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "stat": [
+      {
+        "name": "path",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the entry to stat"
+      },
+      {
+        "name": "paths",
+        "kind": "path_seq",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form: the entries addressed, each by its path"
+      },
+      {
+        "name": "columns",
+        "kind": "str_set",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "row fields to fetch and render"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "versions": [
+      {
+        "name": "path",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the file whose versions to list"
+      },
+      {
+        "name": "paths",
+        "kind": "path_seq",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form: the entries addressed, each by its path"
+      },
+      {
+        "name": "after",
+        "kind": "version_key",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "resume after this version key: the previous page's next_versions[path]"
+      },
+      {
+        "name": "limit",
+        "kind": "int",
+        "required": false,
+        "nullable": true,
+        "minimum": 1,
+        "maximum": 2147483647,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "most rows on one page; None lists every row"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "mkdir": [
+      {
+        "name": "path",
+        "kind": "path",
+        "required": true,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the directory to create"
+      },
+      {
+        "name": "parents",
+        "kind": "bool",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": false,
+        "default_type": "bool",
+        "doc": "mint missing ancestors"
+      },
+      {
+        "name": "exist_ok",
+        "kind": "bool",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": false,
+        "default_type": "bool",
+        "doc": "forgive an existing directory"
+      },
+      {
+        "name": "request_key",
+        "kind": "request_key",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "a name for this call, so that the same call sent again after it committed gets its first answer back"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "mkedge": [
+      {
+        "name": "edges",
+        "kind": "edges",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form: validated Edge models"
+      },
+      {
+        "name": "source",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "sugar form: edge tail endpoint"
+      },
+      {
+        "name": "target",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "sugar form: edge head endpoint"
+      },
+      {
+        "name": "edge_type",
+        "kind": "str",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "sugar form: edge label, one path segment"
+      },
+      {
+        "name": "provenance",
+        "kind": "str",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": [
+          "agent",
+          "system",
+          "user"
+        ],
+        "default": "system",
+        "default_type": "str",
+        "doc": "author class stamped on every edge in the call; 'extracted' is reserved to rebuild"
+      },
+      {
+        "name": "request_key",
+        "kind": "request_key",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "a name for this call, so that the same call sent again after it committed gets its first answer back"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "rmedge": [
+      {
+        "name": "edges",
+        "kind": "edges",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form: validated Edge models"
+      },
+      {
+        "name": "source",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "sugar form: edge tail endpoint"
+      },
+      {
+        "name": "target",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "sugar form: edge head endpoint"
+      },
+      {
+        "name": "edge_type",
+        "kind": "str",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "sugar form: edge label, one path segment"
+      },
+      {
+        "name": "request_key",
+        "kind": "request_key",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "a name for this call, so that the same call sent again after it committed gets its first answer back"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "move": [
+      {
+        "name": "src",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "single form: source path"
+      },
+      {
+        "name": "dest",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "single form: destination path"
+      },
+      {
+        "name": "moves",
+        "kind": "pairs",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form: (src, dest) pairs"
+      },
+      {
+        "name": "replace",
+        "kind": "bool",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": false,
+        "default_type": "bool",
+        "doc": "land on an occupied file: a move deletes it, restorably; a copy writes over it"
+      },
+      {
+        "name": "if_vid",
+        "kind": "vid",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "single form: the vid required at the source, or ABSENT"
+      },
+      {
+        "name": "if_vids",
+        "kind": "vids",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form: the vid required at each named source, or ABSENT"
+      },
+      {
+        "name": "if_dest_vid",
+        "kind": "vid",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "single form (with replace=True): the vid required at the destination, or ABSENT"
+      },
+      {
+        "name": "if_dest_vids",
+        "kind": "vids",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form (with replace=True): the vid required at each named destination, or ABSENT"
+      },
+      {
+        "name": "request_key",
+        "kind": "request_key",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "a name for this call, so that the same call sent again after it committed gets its first answer back"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "copy": [
+      {
+        "name": "src",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "single form: source path"
+      },
+      {
+        "name": "dest",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "single form: destination path"
+      },
+      {
+        "name": "copies",
+        "kind": "pairs",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form: (src, dest) pairs"
+      },
+      {
+        "name": "replace",
+        "kind": "bool",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": false,
+        "default_type": "bool",
+        "doc": "land on an occupied file: a move deletes it, restorably; a copy writes over it"
+      },
+      {
+        "name": "if_vid",
+        "kind": "vid",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "single form: the vid required at the source, or ABSENT"
+      },
+      {
+        "name": "if_vids",
+        "kind": "vids",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form: the vid required at each named source, or ABSENT"
+      },
+      {
+        "name": "if_dest_vid",
+        "kind": "vid",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "single form (with replace=True): the vid required at the destination, or ABSENT"
+      },
+      {
+        "name": "if_dest_vids",
+        "kind": "vids",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form (with replace=True): the vid required at each named destination, or ABSENT"
+      },
+      {
+        "name": "request_key",
+        "kind": "request_key",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "a name for this call, so that the same call sent again after it committed gets its first answer back"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "chmod": [
+      {
+        "name": "path",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the file whose executable bit is set or cleared"
+      },
+      {
+        "name": "paths",
+        "kind": "path_seq",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form: the entries addressed, each by its path"
+      },
+      {
+        "name": "executable",
+        "kind": "bool",
+        "required": true,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "True sets the file's executable bit, False clears it"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "ls": [
+      {
+        "name": "path",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the directory to list"
+      },
+      {
+        "name": "paths",
+        "kind": "path_seq",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form: the entries addressed, each by its path"
+      },
+      {
+        "name": "after",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "resume after this row's path: the previous page's next_after"
+      },
+      {
+        "name": "limit",
+        "kind": "int",
+        "required": false,
+        "nullable": true,
+        "minimum": 1,
+        "maximum": 2147483647,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "most rows on one page; None lists every row"
+      },
+      {
+        "name": "columns",
+        "kind": "str_set",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "row fields to fetch and render"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "tree": [
+      {
+        "name": "path",
+        "kind": "path",
+        "required": true,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the region root"
+      },
+      {
+        "name": "max_depth",
+        "kind": "int",
+        "required": false,
+        "nullable": true,
+        "minimum": 1,
+        "maximum": 2147483647,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "depth budget; None is unbounded"
+      },
+      {
+        "name": "after",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "resume after this row's path: the previous page's next_after"
+      },
+      {
+        "name": "limit",
+        "kind": "int",
+        "required": false,
+        "nullable": true,
+        "minimum": 1,
+        "maximum": 2147483647,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "most rows on one page; None lists every row"
+      },
+      {
+        "name": "columns",
+        "kind": "str_set",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "row fields to fetch and render"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "glob": [
+      {
+        "name": "pattern",
+        "kind": "str",
+        "required": true,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "glob: * within a segment, ** across; a / anchors at each scope root"
+      },
+      {
+        "name": "paths",
+        "kind": "str_seq",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the roots to look beneath; None reaches every mount, and an empty sequence finds nothing"
+      },
+      {
+        "name": "ext",
+        "kind": "str_seq",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": [],
+        "default_type": "tuple",
+        "doc": "keep only these extensions"
+      },
+      {
+        "name": "ext_not",
+        "kind": "str_seq",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": [],
+        "default_type": "tuple",
+        "doc": "drop these extensions"
+      },
+      {
+        "name": "globs_not",
+        "kind": "str_seq",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": [],
+        "default_type": "tuple",
+        "doc": "drop paths matching these globs"
+      },
+      {
+        "name": "case_mode",
+        "kind": "str",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": [
+          "insensitive",
+          "sensitive",
+          "smart"
+        ],
+        "default": "sensitive",
+        "default_type": "str",
+        "doc": "case sensitivity"
+      },
+      {
+        "name": "kind",
+        "kind": "str",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": [
+          "directory",
+          "file"
+        ],
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "keep only rows of this kind; None keeps both"
+      },
+      {
+        "name": "max_count",
+        "kind": "int",
+        "required": false,
+        "nullable": true,
+        "minimum": 1,
+        "maximum": 2147483647,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "bound per entry and on the merged result"
+      },
+      {
+        "name": "after",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "resume after this row's path: the previous page's next_after"
+      },
+      {
+        "name": "limit",
+        "kind": "int",
+        "required": false,
+        "nullable": true,
+        "minimum": 1,
+        "maximum": 2147483647,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "most rows on one page; None lists every row"
+      },
+      {
+        "name": "columns",
+        "kind": "str_set",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "row fields to fetch and render"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "grep": [
+      {
+        "name": "pattern",
+        "kind": "str",
+        "required": true,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "regex (or literal with fixed_strings)"
+      },
+      {
+        "name": "paths",
+        "kind": "str_seq",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the roots to look beneath; None reaches every mount, and an empty sequence finds nothing"
+      },
+      {
+        "name": "ext",
+        "kind": "str_seq",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": [],
+        "default_type": "tuple",
+        "doc": "keep only these extensions"
+      },
+      {
+        "name": "ext_not",
+        "kind": "str_seq",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": [],
+        "default_type": "tuple",
+        "doc": "drop these extensions"
+      },
+      {
+        "name": "globs",
+        "kind": "str_seq",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": [],
+        "default_type": "tuple",
+        "doc": "keep only paths matching these globs"
+      },
+      {
+        "name": "globs_not",
+        "kind": "str_seq",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": [],
+        "default_type": "tuple",
+        "doc": "drop paths matching these globs"
+      },
+      {
+        "name": "case_mode",
+        "kind": "str",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": [
+          "insensitive",
+          "sensitive",
+          "smart"
+        ],
+        "default": "sensitive",
+        "default_type": "str",
+        "doc": "case sensitivity"
+      },
+      {
+        "name": "fixed_strings",
+        "kind": "bool",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": false,
+        "default_type": "bool",
+        "doc": "treat pattern as a literal"
+      },
+      {
+        "name": "word_regexp",
+        "kind": "bool",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": false,
+        "default_type": "bool",
+        "doc": "match whole words only"
+      },
+      {
+        "name": "invert_match",
+        "kind": "bool",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": false,
+        "default_type": "bool",
+        "doc": "report non-matching lines"
+      },
+      {
+        "name": "before_context",
+        "kind": "int",
+        "required": false,
+        "nullable": false,
+        "minimum": 0,
+        "maximum": 2147483647,
+        "choices": null,
+        "default": 0,
+        "default_type": "int",
+        "doc": "context lines before a match"
+      },
+      {
+        "name": "after_context",
+        "kind": "int",
+        "required": false,
+        "nullable": false,
+        "minimum": 0,
+        "maximum": 2147483647,
+        "choices": null,
+        "default": 0,
+        "default_type": "int",
+        "doc": "context lines after a match"
+      },
+      {
+        "name": "output_mode",
+        "kind": "str",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": [
+          "count",
+          "files",
+          "lines"
+        ],
+        "default": "lines",
+        "default_type": "str",
+        "doc": "row shape"
+      },
+      {
+        "name": "max_count",
+        "kind": "int",
+        "required": false,
+        "nullable": true,
+        "minimum": 1,
+        "maximum": 2147483647,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "matches per file, ripgrep's -m"
+      },
+      {
+        "name": "allow_scan",
+        "kind": "bool",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": false,
+        "default_type": "bool",
+        "doc": "opt into an unindexed scan tier"
+      },
+      {
+        "name": "columns",
+        "kind": "str_set",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "row fields to fetch and render"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "search": [
+      {
+        "name": "query",
+        "kind": "str",
+        "required": true,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "ranked-search text"
+      },
+      {
+        "name": "limit",
+        "kind": "int",
+        "required": false,
+        "nullable": false,
+        "minimum": 1,
+        "maximum": 2147483647,
+        "choices": null,
+        "default": 10,
+        "default_type": "int",
+        "doc": "bound per entry and on the merged result"
+      },
+      {
+        "name": "paths",
+        "kind": "str_seq",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the roots to look beneath; None reaches every mount, and an empty sequence finds nothing"
+      },
+      {
+        "name": "ext",
+        "kind": "str_seq",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": [],
+        "default_type": "tuple",
+        "doc": "keep only these extensions"
+      },
+      {
+        "name": "ext_not",
+        "kind": "str_seq",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": [],
+        "default_type": "tuple",
+        "doc": "drop these extensions"
+      },
+      {
+        "name": "globs",
+        "kind": "str_seq",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": [],
+        "default_type": "tuple",
+        "doc": "keep only paths matching these globs"
+      },
+      {
+        "name": "globs_not",
+        "kind": "str_seq",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": [],
+        "default_type": "tuple",
+        "doc": "drop paths matching these globs"
+      },
+      {
+        "name": "columns",
+        "kind": "str_set",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "row fields to fetch and render"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "traverse": [
+      {
+        "name": "method",
+        "kind": "str",
+        "required": true,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": [
+          "inbound",
+          "meet",
+          "neighborhood",
+          "outbound"
+        ],
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "inbound, outbound or neighborhood from the seeds; meet joins them"
+      },
+      {
+        "name": "path",
+        "kind": "path",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the seed node"
+      },
+      {
+        "name": "paths",
+        "kind": "path_seq",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "batch form: the entries addressed, each by its path"
+      },
+      {
+        "name": "depth",
+        "kind": "int",
+        "required": false,
+        "nullable": true,
+        "minimum": 1,
+        "maximum": 2147483647,
+        "choices": null,
+        "default": 1,
+        "default_type": "int",
+        "doc": "hops from the nearest seed; None walks until nothing new is reached"
+      },
+      {
+        "name": "edge_types",
+        "kind": "str_seq",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": [],
+        "default_type": "tuple",
+        "doc": "follow only these edge types; empty follows every authored type; name fs to follow the tree"
+      },
+      {
+        "name": "edge_types_not",
+        "kind": "str_seq",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": [],
+        "default_type": "tuple",
+        "doc": "never follow these edge types"
+      },
+      {
+        "name": "minimal",
+        "kind": "bool",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": false,
+        "default_type": "bool",
+        "doc": "meet only: prune to the nodes needed to keep the seeds connected"
+      },
+      {
+        "name": "limit",
+        "kind": "int",
+        "required": false,
+        "nullable": true,
+        "minimum": 1,
+        "maximum": 2147483647,
+        "choices": null,
+        "default": 128,
+        "default_type": "int",
+        "doc": "nodes to return, nearest first; None returns every node"
+      },
+      {
+        "name": "columns",
+        "kind": "str_set",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "row fields to fetch and render"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "exec": [
+      {
+        "name": "path",
+        "kind": "path",
+        "required": true,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the thing to run, a full path that is never searched for"
+      },
+      {
+        "name": "args",
+        "kind": "str_seq",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": [],
+        "default_type": "tuple",
+        "doc": "the words handed to it, without its own name"
+      },
+      {
+        "name": "arguments",
+        "kind": "dict",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "an object for a thing with a schema; the same call as the words --json and the object as JSON"
+      },
+      {
+        "name": "stdin",
+        "kind": "bytes",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the input; None leaves it unconnected and b'' connects it empty"
+      },
+      {
+        "name": "cwd",
+        "kind": "path",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": "/",
+        "default_type": "str",
+        "doc": "the directory it runs in, a path of the whole file system"
+      },
+      {
+        "name": "env",
+        "kind": "str_map",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "its environment, names to values; None hands none"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "grant": [
+      {
+        "name": "path",
+        "kind": "path",
+        "required": true,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the prefix the grant covers, itself and below"
+      },
+      {
+        "name": "principal",
+        "kind": "str",
+        "required": true,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "a user's sub or a group:<name> id"
+      },
+      {
+        "name": "level",
+        "kind": "str",
+        "required": true,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": [
+          "add",
+          "contribute",
+          "list",
+          "read",
+          "read_write"
+        ],
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "what the principal may do there"
+      },
+      {
+        "name": "request_key",
+        "kind": "request_key",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "a name for this call, so that the same call sent again after it committed gets its first answer back"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "revoke": [
+      {
+        "name": "path",
+        "kind": "path",
+        "required": true,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the prefix whose grant is removed"
+      },
+      {
+        "name": "principal",
+        "kind": "str",
+        "required": true,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "a user's sub or a group:<name> id"
+      },
+      {
+        "name": "request_key",
+        "kind": "request_key",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "a name for this call, so that the same call sent again after it committed gets its first answer back"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "grants": [
+      {
+        "name": "path",
+        "kind": "path",
+        "required": true,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "list the grants on this path and its ancestors"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "set_posture": [
+      {
+        "name": "path",
+        "kind": "path",
+        "required": true,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the prefix whose everyone row is set"
+      },
+      {
+        "name": "posture",
+        "kind": "str",
+        "required": true,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": [
+          "add",
+          "contribute",
+          "list",
+          "none",
+          "read",
+          "read_write"
+        ],
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "what everyone holds there and below"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "add_member": [
+      {
+        "name": "group",
+        "kind": "str",
+        "required": true,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the group id, group:<name>"
+      },
+      {
+        "name": "member",
+        "kind": "str",
+        "required": true,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "a user's sub or a nested group:<name> id"
+      },
+      {
+        "name": "path",
+        "kind": "path",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": "/",
+        "default_type": "str",
+        "doc": "any path on the mount whose memberships change"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ],
+    "remove_member": [
+      {
+        "name": "group",
+        "kind": "str",
+        "required": true,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the group id, group:<name>"
+      },
+      {
+        "name": "member",
+        "kind": "str",
+        "required": true,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "a user's sub or a nested group:<name> id"
+      },
+      {
+        "name": "path",
+        "kind": "path",
+        "required": false,
+        "nullable": false,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": "/",
+        "default_type": "str",
+        "doc": "any path on the mount whose memberships change"
+      },
+      {
+        "name": "authority",
+        "kind": "authority",
+        "required": false,
+        "nullable": true,
+        "minimum": null,
+        "maximum": null,
+        "choices": null,
+        "default": null,
+        "default_type": "NoneType",
+        "doc": "the verified authority behind the call; never on the wire"
+      }
+    ]
+  },
+  "rules": {
+    "read": [
+      "ShapeRule(groups=(('path',), ('paths',)), exactly_one=True, msg_both='Exactly one of path or paths must be provided', msg_missing='Exactly one of path or paths must be provided')",
+      "ShapeRule(groups=(('version',), ('paths',)), exactly_one=False, msg_both='read version takes one path, not paths', msg_missing='')",
+      "ShapeRule(groups=(('version',), ('range',)), exactly_one=False, msg_both='read version takes no range', msg_missing='')"
+    ],
+    "stat": [
+      "ShapeRule(groups=(('path',), ('paths',)), exactly_one=True, msg_both='Exactly one of path or paths must be provided', msg_missing='Exactly one of path or paths must be provided')"
+    ],
+    "versions": [
+      "ShapeRule(groups=(('path',), ('paths',)), exactly_one=True, msg_both='Exactly one of path or paths must be provided', msg_missing='Exactly one of path or paths must be provided')",
+      "ShapeRule(groups=(('after',), ('paths',)), exactly_one=False, msg_both='after pages one file; it takes no paths', msg_missing='')"
+    ],
+    "ls": [
+      "ShapeRule(groups=(('path',), ('paths',)), exactly_one=True, msg_both='Exactly one of path or paths must be provided', msg_missing='Exactly one of path or paths must be provided')",
+      "ShapeRule(groups=(('after', 'limit'), ('paths',)), exactly_one=False, msg_both='after and limit page one listing; they take no paths', msg_missing='')"
+    ],
+    "delete": [
+      "ShapeRule(groups=(('path',), ('paths',)), exactly_one=True, msg_both='Exactly one of path or paths must be provided', msg_missing='Exactly one of path or paths must be provided')",
+      "ShapeRule(groups=(('if_vid',), ('paths',)), exactly_one=False, msg_both='delete takes if_vid with path, and if_vids with paths', msg_missing='')",
+      "ShapeRule(groups=(('if_vids',), ('path',)), exactly_one=False, msg_both='delete takes if_vid with path, and if_vids with paths', msg_missing='')"
+    ],
+    "restore": [
+      "ShapeRule(groups=(('path',), ('paths',)), exactly_one=True, msg_both='Exactly one of path or paths must be provided', msg_missing='Exactly one of path or paths must be provided')",
+      "ShapeRule(groups=(('to',), ('paths',)), exactly_one=False, msg_both='restore to applies to a single path, not paths', msg_missing='')",
+      "ShapeRule(groups=(('if_vid',), ('paths',)), exactly_one=False, msg_both='restore takes if_vid with path, and if_vids with paths', msg_missing='')",
+      "ShapeRule(groups=(('if_vids',), ('path',)), exactly_one=False, msg_both='restore takes if_vid with path, and if_vids with paths', msg_missing='')"
+    ],
+    "traverse": [
+      "ShapeRule(groups=(('path',), ('paths',)), exactly_one=True, msg_both='Exactly one of path or paths must be provided', msg_missing='Exactly one of path or paths must be provided')"
+    ],
+    "edit": [
+      "ShapeRule(groups=(('path',), ('paths',)), exactly_one=True, msg_both='Exactly one of path or paths must be provided', msg_missing='Exactly one of path or paths must be provided')",
+      "ShapeRule(groups=(('edits',), ('old', 'new')), exactly_one=True, msg_both='edit takes old/new or an edits list, not both', msg_missing='edit requires old and new strings, or an edits list')",
+      "ShapeRule(groups=(('if_vid',), ('paths',)), exactly_one=False, msg_both='edit takes if_vid with path, and if_vids with paths', msg_missing='')",
+      "ShapeRule(groups=(('if_vids',), ('path',)), exactly_one=False, msg_both='edit takes if_vid with path, and if_vids with paths', msg_missing='')"
+    ],
+    "write": [
+      "ShapeRule(groups=(('entries',), ('path', 'content', 'data')), exactly_one=False, msg_both='write takes entries or path/content, not both', msg_missing='')",
+      "ShapeRule(groups=(('content',), ('data',)), exactly_one=False, msg_both='write takes content or data, not both', msg_missing='')",
+      "ShapeRule(groups=(('if_vid',), ('entries',)), exactly_one=False, msg_both='write takes if_vid with path, and if_vids with entries', msg_missing='')",
+      "ShapeRule(groups=(('if_vids',), ('path', 'content', 'data')), exactly_one=False, msg_both='write takes if_vid with path, and if_vids with entries', msg_missing='')",
+      "ShapeRule(groups=(('executable',), ('entries',)), exactly_one=False, msg_both='write takes executable with path; an entry states its own', msg_missing='')"
+    ],
+    "chmod": [
+      "ShapeRule(groups=(('path',), ('paths',)), exactly_one=True, msg_both='Exactly one of path or paths must be provided', msg_missing='Exactly one of path or paths must be provided')"
+    ],
+    "move": [
+      "ShapeRule(groups=(('moves',), ('src', 'dest')), exactly_one=True, msg_both='move takes src/dest or a batch list, not both', msg_missing='move requires src and dest, or a batch list')",
+      "ShapeRule(groups=(('if_vid',), ('moves',)), exactly_one=False, msg_both='move takes if_vid with src and dest, and if_vids with moves', msg_missing='')",
+      "ShapeRule(groups=(('if_vids',), ('src', 'dest')), exactly_one=False, msg_both='move takes if_vid with src and dest, and if_vids with moves', msg_missing='')",
+      "ShapeRule(groups=(('if_dest_vid',), ('moves',)), exactly_one=False, msg_both='move takes if_dest_vid with src and dest, and if_dest_vids with moves', msg_missing='')",
+      "ShapeRule(groups=(('if_dest_vids',), ('src', 'dest')), exactly_one=False, msg_both='move takes if_dest_vid with src and dest, and if_dest_vids with moves', msg_missing='')"
+    ],
+    "copy": [
+      "ShapeRule(groups=(('copies',), ('src', 'dest')), exactly_one=True, msg_both='copy takes src/dest or a batch list, not both', msg_missing='copy requires src and dest, or a batch list')",
+      "ShapeRule(groups=(('if_vid',), ('copies',)), exactly_one=False, msg_both='copy takes if_vid with src and dest, and if_vids with copies', msg_missing='')",
+      "ShapeRule(groups=(('if_vids',), ('src', 'dest')), exactly_one=False, msg_both='copy takes if_vid with src and dest, and if_vids with copies', msg_missing='')",
+      "ShapeRule(groups=(('if_dest_vid',), ('copies',)), exactly_one=False, msg_both='copy takes if_dest_vid with src and dest, and if_dest_vids with copies', msg_missing='')",
+      "ShapeRule(groups=(('if_dest_vids',), ('src', 'dest')), exactly_one=False, msg_both='copy takes if_dest_vid with src and dest, and if_dest_vids with copies', msg_missing='')"
+    ],
+    "glob": [
+      "ShapeRule(groups=(('after', 'limit'), ('max_count',)), exactly_one=False, msg_both='glob takes a page (after and limit) or max_count, not both', msg_missing='')"
+    ],
+    "mkedge": [
+      "ShapeRule(groups=(('edges',), ('source', 'target', 'edge_type')), exactly_one=True, msg_both='mkedge takes edges or source/target/edge_type, not both', msg_missing='mkedge requires edges, or source, target, and edge_type')"
+    ],
+    "rmedge": [
+      "ShapeRule(groups=(('edges',), ('source', 'target', 'edge_type')), exactly_one=True, msg_both='rmedge takes edges or source/target/edge_type, not both', msg_missing='rmedge requires edges, or source, target, and edge_type')"
+    ],
+    "exec": [
+      "ShapeRule(groups=(('args',), ('arguments',)), exactly_one=False, msg_both='exec takes words in args or an object in arguments, not both', msg_missing='')"
+    ]
+  },
+  "value_rules": {
+    "read": [
+      "OneBody(param='range', columns='columns')"
+    ],
+    "move": [
+      "Requires(param='if_dest_vid', other='replace', allowed=True, msg='move takes if_dest_vid only with replace=True: a move without it lands only on a free path')",
+      "Requires(param='if_dest_vids', other='replace', allowed=True, msg='move takes if_dest_vids only with replace=True: a move without it lands only on a free path')"
+    ],
+    "copy": [
+      "Requires(param='if_dest_vid', other='replace', allowed=True, msg='copy takes if_dest_vid only with replace=True: a copy without it lands only on a free path')",
+      "Requires(param='if_dest_vids', other='replace', allowed=True, msg='copy takes if_dest_vids only with replace=True: a copy without it lands only on a free path')"
+    ],
+    "traverse": [
+      "OnlyWith(param='minimal', value=True, other='method', allowed='meet', msg=\"traverse minimal=True is lawful only with method='meet'\")",
+      "Disjoint(left='edge_types', right='edge_types_not', msg='traverse edge_types and edge_types_not must not share a type')",
+      "Segments(param='edge_types')",
+      "Segments(param='edge_types_not')"
+    ],
+    "write": [
+      "OnlyWith(param='if_absent', value=True, other='if_vid', allowed=None, msg='write if_absent=True takes no if_vid or if_vids: an absent file has no vid')",
+      "OnlyWith(param='if_absent', value=True, other='if_vids', allowed=None, msg='write if_absent=True takes no if_vid or if_vids: an absent file has no vid')",
+      "OnlyWith(param='append', value=True, other='entries', allowed=None, msg='write append=True takes one file: path with content or data')",
+      "NotBoth(left='append', right='if_absent', msg='write takes append or if_absent, not both: an append to an absent path already creates it')",
+      "NotWith(param='append', value=True, other='if_vid', forbidden='absent', msg='write takes append or if_absent, not both: an append to an absent path already creates it')",
+      "OnlyWith(param='append', value=True, other='executable', allowed=None, msg=\"an append keeps the file's executable bit; chmod sets it\")"
+    ],
+    "exec": [
+      "Words(param='args')",
+      "Environment(param='env')"
+    ]
+  }
+}

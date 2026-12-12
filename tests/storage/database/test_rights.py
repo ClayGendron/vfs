@@ -1400,6 +1400,53 @@ async def test_a_claimed_group_and_a_delegated_actor_disclose_no_hidden_rows(tmp
     await storage.close()
 
 
+async def test_open_postures_scan_only_everyone_rows(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = DatabaseStorage(url=_url(tmp_path), posture="read")
+    assert (await storage.first_touch()).success is True
+    assert (
+        await storage.write(entries=[Entry(path=Path("/nested/a.md"), content="x")], parents=True, authority=SYSTEM)
+    ).success
+    assert (await storage.set_posture(path=Path("/"), posture="read", authority=SYSTEM)).success
+    assert (await storage.set_posture(path=Path("/nested"), posture="add", authority=SYSTEM)).success
+    assert (await storage.set_posture(path=Path("/contrib"), posture="contribute", authority=SYSTEM)).success
+    assert (await storage.set_posture(path=Path("/rw"), posture="read_write", authority=SYSTEM)).success
+    assert (await storage.set_posture(path=Path("/sealed"), posture="none", authority=SYSTEM)).success
+    assert (await storage.grant(path=Path("/named"), principal="alice", level="read_write", authority=SYSTEM)).success
+    assert (
+        await storage.grant(path=Path("/grouped"), principal="group:eng", level="read_write", authority=SYSTEM)
+    ).success
+
+    statements: list[str] = []
+
+    def on_execute(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        if not is_statistics_statement(statement):
+            statements.append(statement)
+
+    event.listen(storage.engine.sync_engine, "before_cursor_execute", on_execute)
+    try:
+        rows = await storage.open_postures()
+    finally:
+        event.remove(storage.engine.sync_engine, "before_cursor_execute", on_execute)
+
+    assert [(str(prefix), level) for prefix, level in rows] == [
+        ("/contrib", "contribute"),
+        ("/nested", "add"),
+        ("/rw", "read_write"),
+    ]
+    selects = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
+    assert len(selects) == 1
+    assert "vfs_content" not in selects[0] and "vfs_blobs" not in selects[0]
+    assert not any(s.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")) for s in statements)
+
+    async def broken_ready() -> ResultError:
+        return ResultError(kind=ErrorKind.backend_unavailable, message="provisioning failed")
+
+    monkeypatch.setattr(storage._host, "ensure_ready", broken_ready)
+    with pytest.raises(RuntimeError, match="provisioning failed"):
+        await storage.open_postures()
+    await storage.close()
+
+
 async def test_a_refused_retention_pass_names_no_row_and_destroys_nothing(tmp_path: pathlib.Path) -> None:
     """A non-system caller on a mount with a posture below open is refused at /.vfs/trash without leaking or purging."""
     storage = DatabaseStorage(url=_url(tmp_path))

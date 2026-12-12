@@ -24,6 +24,7 @@ fn every_request_reads_back_as_itself() {
             open: key(4),
             offset: 3,
             length: 9,
+            terminal: true,
         },
         Request::Write {
             path: "/w".to_owned(),
@@ -258,6 +259,7 @@ fn a_steps_statuses_read_back_as_themselves() {
         requests: Vec::new(),
         status: Status::Done(3),
         statuses: vec![vec![1, 0], vec![255], Vec::new()],
+        terminal: None,
     };
     let read = wire::decode_step(&wire::encode_step(&step, 7)).unwrap();
     assert_eq!(read.statuses, step.statuses);
@@ -397,17 +399,25 @@ fn integers_above_2_to_53_and_negative_values_cross_the_wire_unchanged() {
         open: key(1),
         offset: huge_u64,
         length: u64::MAX - 1,
+        terminal: false,
+    };
+    let span = shell::machine::TerminalSpan {
+        open: key(1),
+        start: 12,
+        end: huge_u64,
     };
     let step = Step {
         output: Vec::new(),
         requests: vec![(key(2), read_req.clone())],
         status: Status::Done(-1),
         statuses: vec![vec![-1, 0, 127]],
+        terminal: Some(span.clone()),
     };
     let decoded_step = wire::decode_step(&wire::encode_step(&step, 0)).unwrap();
     assert_eq!(decoded_step.requests, vec![(key(2), read_req)]);
     assert_eq!(decoded_step.status, wire::WireStatus::Done(-1));
     assert_eq!(decoded_step.statuses, vec![vec![-1, 0, 127]]);
+    assert_eq!(decoded_step.terminal, Some(span));
 
     let replies = vec![
         (
@@ -468,6 +478,7 @@ fn every_value_kind_and_fatal_variant_roundtrips_as_structured_wire_data() {
             requests: Vec::new(),
             status: Status::Ended(fatal.clone(), code),
             statuses: Vec::new(),
+            terminal: None,
         };
         let encoded = wire::encode_step(&step, 12);
         assert!(

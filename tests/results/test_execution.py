@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -10,7 +11,7 @@ from pydantic import ValidationError
 from vfs.models import EntryRow
 from vfs.paths import Path
 from vfs.results import ErrorKind, ResultError, Rows, Run, Severity, classified
-from vfs.results.execution import exit_status, fit_run, run_of
+from vfs.results.execution import NOT_RUN, exit_status, fit_run, run_of
 from vfs.results.render import render_errors
 
 _MARKER = re.compile(r"\[output truncated: (\d+) characters? removed, (\d+) rows? remaining(?:; [^\]]+)?\]")
@@ -53,7 +54,7 @@ def _errors() -> list[ResultError]:
 
 def test_exit_status_reads_the_kind_and_its_parents() -> None:
     members = list(ErrorKind)
-    assert len(members) == 28
+    assert len(members) == 29
     assert {kind: exit_status(kind) for kind in members} == {kind: _EXPECTED.get(kind, 126) for kind in members}
     assert exit_status("vfs.invalid.unindexable_pattern") == 2
     assert exit_status("vfs.budget_exhausted.truncated") == 137
@@ -256,3 +257,76 @@ def test_the_lift_keeps_the_streams_and_status_of_a_type_that_declares_them() ->
     assert (run_of(failed).stdout, run_of(failed).exit_code) == ("half\n", 124)
     with pytest.raises(ValidationError):
         run_of(_Printed(exit_code=300))
+
+
+def test_a_run_read_from_a_damaged_payload_fails_with_nonzero_status() -> None:
+    """Every damaged or failing Run payload fails closed with nonzero exit_code."""
+    damaged_fields: list[dict[str, Any]] = [
+        {"ops": ["exec"], "exit_code": "boom", "stdout": "out"},
+        {"ops": ["cli"], "exit_code": 256, "stdout": "out"},
+        {"ops": ["cli"], "exit_code": -1, "stdout": "out"},
+        {"ops": ["cli"], "exit_code": False, "stdout": "out"},
+        {"ops": ["cli"], "exit_code": True, "stdout": "out"},
+        {"ops": ["exec"], "stdout": 123, "exit_code": 1},
+        {"ops": ["exec"], "stderr": ["x"], "exit_code": 1},
+        {"ops": ["cli"], "statuses": "nope", "exit_code": 1},
+        {"ops": ["cli"], "statuses": [[True]], "exit_code": 0},
+        {"ops": ["cli"], "statuses": [{True}], "exit_code": 0},
+        {"ops": ["cli"], "statuses": (frozenset({False}),), "exit_code": 0},
+        {"ops": ["cli"], "statuses": [123], "exit_code": 0},
+        {"ops": ["cli"], "fuel_used": "many", "exit_code": 0},
+        {"ops": ["cli"], "fuel_used": True, "exit_code": 0},
+        {"ops": 42, "exit_code": 1},
+    ]
+    for payload in damaged_fields:
+        ans = Run.from_payload(payload)
+        assert ans.success is False, payload
+        assert ans.exit_code == NOT_RUN, payload
+        assert any(e.is_fatal and "vfs.quarantine" in (e.data or {}) for e in ans.errors), payload
+
+    # Failure paths without damaged fields also never report exit_code == 0.
+    unbacked = Run.from_payload({"ops": ["exec"], "success": False, "exit_code": 0})
+    assert unbacked.success is False and unbacked.exit_code == NOT_RUN
+    assert any("vfs.claim" in (e.data or {}) for e in unbacked.errors)
+
+    non_map = Run.from_payload(["x"])
+    assert non_map.success is False and non_map.exit_code == NOT_RUN
+
+    old_shape = Run.from_payload({"ops": ["exec"], "observations": []})
+    assert old_shape.success is False and old_shape.exit_code == NOT_RUN
+
+    bad_err = Run.from_payload({"ops": ["exec"], "exit_code": 0, "errors": [{"bad": 1}]})
+    assert bad_err.success is False and bad_err.exit_code == NOT_RUN
+
+    fatal_invalid = Run.from_payload(
+        {"ops": ["exec"], "exit_code": 0, "errors": [{"kind": "vfs.invalid", "message": "bad"}]}
+    )
+    assert fatal_invalid.success is False and fatal_invalid.exit_code == 2
+
+    # Valid statuses (including iterables) and nonzero failure exit codes stay intact.
+    ok_zero = Run.from_payload(
+        {"ops": ["cli"], "stdout": "ok\n", "exit_code": 0, "statuses": ((0, 1) for _ in range(1))}
+    )
+    assert (
+        ok_zero.success is True
+        and ok_zero.exit_code == 0
+        and ok_zero.statuses == ((0, 1),)
+        and ok_zero.stdout == "ok\n"
+    )
+
+    ok_one = Run.from_payload({"ops": ["cli"], "stderr": "no\n", "exit_code": 1, "statuses": [[1]]})
+    assert ok_one.success is True and ok_one.exit_code == 1
+
+    fail_nine = Run.from_payload(
+        {"ops": ["exec"], "exit_code": 9, "errors": [{"kind": "vfs.invalid", "message": "bad"}]}
+    )
+    assert fail_nine.success is False and fail_nine.exit_code == 9
+
+    with pytest.raises(ValidationError):
+        Run.from_payload({"ops": ["cli"], "exit_code": False}, strict=True)
+    with pytest.raises(ValidationError):
+        Run.from_payload({"ops": ["cli"], "fuel_used": True}, strict=True)
+    with pytest.raises(ValidationError):
+        Run.from_payload({"ops": ["cli"], "statuses": [[False]]}, strict=True)
+    with pytest.raises(ValidationError):
+        Run.from_payload({"ops": ["cli"], "statuses": [{True}]}, strict=True)

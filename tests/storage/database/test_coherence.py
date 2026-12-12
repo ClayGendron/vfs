@@ -44,7 +44,13 @@ from vfs.storage.backends.database.seams import clear, installed
 from vfs.storage.backends.database.serialized import claim
 from vfs.storage.backends.database.staging import PreImage, StagedEntry, WritePlan
 from vfs.storage.backends.database.topology import transfer_rows
-from vfs.storage.backends.database.trash import delete_rows, destroy_rows, restore_rows
+from vfs.storage.backends.database.trash import (
+    delete_rows,
+    destroy_plan,
+    destroy_rows,
+    restore_plan,
+    restore_rows,
+)
 from vfs.storage.backends.database.writes import (
     _CLOBBER_COLUMNS,
     _bump_by_values,
@@ -362,6 +368,20 @@ class TestWriteVsTopologyCoherence:
                     .values(deleted_at=None, trash_root_id=None, name_generation=0, version=entry.c.version + 1)
                 )
 
+            async def _judge_restore(s):
+                plan = await restore_plan(
+                    s,
+                    host.tables,
+                    host.profile,
+                    host.parameter_budget,
+                    host.membership_budget,
+                    targets=[Path("/d/f.txt")],
+                    authority=None,
+                    hint=lambda s2, errors: hinted(s2, entry, errors, host.profile, host.membership_budget),
+                    mint=host.mint,
+                )
+                return plan.refusals, plan
+
             with installed("restore:post-resolve", rival), pytest.raises(StaleSnapshot):
                 await restore_rows(
                     session,
@@ -369,9 +389,7 @@ class TestWriteVsTopologyCoherence:
                     host.profile,
                     host.parameter_budget,
                     host.membership_budget,
-                    targets=[Path("/d/f.txt")],
-                    authority=None,
-                    hint=lambda session, errors: hinted(session, entry, errors, host.profile, host.membership_budget),
+                    judge=_judge_restore,
                     mint=host.mint,
                 )
             await session.rollback()
@@ -393,6 +411,20 @@ class TestWriteVsTopologyCoherence:
                 made |= {"entry_id": str(ULID()), "deleted_at": None, "trash_root_id": None}
                 await session.execute(insert(entry).values({**made, "name_generation": 0}))
 
+            async def _judge_restore(s):
+                plan = await restore_plan(
+                    s,
+                    host.tables,
+                    host.profile,
+                    host.parameter_budget,
+                    host.membership_budget,
+                    targets=[Path("/d/f.txt")],
+                    authority=None,
+                    hint=lambda s2, errors: hinted(s2, entry, errors, host.profile, host.membership_budget),
+                    mint=host.mint,
+                )
+                return plan.refusals, plan
+
             with installed("restore:post-resolve", rival), pytest.raises(StaleSnapshot, match="took the name"):
                 await restore_rows(
                     session,
@@ -400,9 +432,7 @@ class TestWriteVsTopologyCoherence:
                     host.profile,
                     host.parameter_budget,
                     host.membership_budget,
-                    targets=[Path("/d/f.txt")],
-                    authority=None,
-                    hint=lambda session, errors: hinted(session, entry, errors, host.profile, host.membership_budget),
+                    judge=_judge_restore,
                     mint=host.mint,
                 )
             await session.rollback()
@@ -427,6 +457,19 @@ class TestWriteVsTopologyCoherence:
                     insert(tables.content).values(entry_id=f_id, created_at=datetime.now(UTC), content="fresh")
                 )
 
+            async def _judge_destroy(s):
+                plan = await destroy_plan(
+                    s,
+                    tables,
+                    host.profile,
+                    host.membership_budget,
+                    path=Path("/.vfs/trash/d"),
+                    authority=Authority.system(),
+                    shows=None,
+                    trash_days=90,
+                )
+                return plan.refusals, plan
+
             with installed("purge:pre-entry-delete", rival):
                 result = await destroy_rows(
                     session,
@@ -435,6 +478,7 @@ class TestWriteVsTopologyCoherence:
                     host.membership_budget,
                     path=Path("/.vfs/trash/d"),
                     authority=Authority.system(),
+                    judge=_judge_destroy,
                     mint=host.mint,
                 )
             assert result.success is True
@@ -634,6 +678,19 @@ class TestWriteVsTopologyCoherence:
                 clear("purge:pre-entry-delete")
                 await session.execute(delete(entry).where(entry.c.path == "/d/a.txt"))
 
+            async def _judge_destroy(s):
+                plan = await destroy_plan(
+                    s,
+                    host.tables,
+                    host.profile,
+                    host.membership_budget,
+                    path=Path("/.vfs/trash/d"),
+                    authority=Authority.system(),
+                    shows=None,
+                    trash_days=90,
+                )
+                return plan.refusals, plan
+
             with installed("purge:pre-entry-delete", rival), pytest.raises(StaleSnapshot):
                 await destroy_rows(
                     session,
@@ -642,6 +699,7 @@ class TestWriteVsTopologyCoherence:
                     host.membership_budget,
                     path=Path("/.vfs/trash/d"),
                     authority=Authority.system(),
+                    judge=_judge_destroy,
                     mint=host.mint,
                 )
             await session.rollback()

@@ -31,9 +31,18 @@ from vfs.results import (
     render,
 )
 from vfs.results.cut import RENDER_CHARACTER_BUDGET, Body
-from vfs.results.grants import Grant
+from vfs.results.grants import Grant, Membership
 from vfs.results.projection import KNOWN_FUNCTIONS
-from vfs.results.render import _verb_for, is_bytes_sourced, render_placeholder
+from vfs.results.render import (
+    FileKeys,
+    _verb_for,
+    fit_grants,
+    fit_graph,
+    fit_result,
+    is_bytes_sourced,
+    more_lines,
+    render_placeholder,
+)
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
 
@@ -123,6 +132,19 @@ class TestErrorRendering:
         assert first.startswith("ERROR /a.md: gone — ")
         # unknown kind: no hint, no retry — bare beats wrong
         assert second == "ERROR mount /m: odd"
+
+    def test_policy_denied_renders_its_exact_line(self) -> None:
+        error = classified(
+            ErrorKind.policy_denied,
+            Path("/contracts/acme.md"),
+            detail="Contracts are frozen until Friday. (policy contracts_are_frozen)",
+            data={"policy": "contracts_are_frozen"},
+        )
+        assert refused("edit", error).to_str() == (
+            "ERROR /contracts/acme.md: Refused by a policy: Contracts are frozen until Friday. "
+            "(policy contracts_are_frozen) — A rule of this file system refused this step, so "
+            "nothing was changed. Do not retry it or make the change another way. (retry: never)"
+        )
 
     def test_errors_group_by_severity_tier(self) -> None:
         # Fatal first, then warnings, then info — whatever the input order.
@@ -1503,6 +1525,246 @@ class TestRenderBudget:
             assert rolled[1].endswith("[+4 more rolled up]")
             assert len([line for line in answer.to_str().split("\n") if "WARNING" in line]) == 5
             assert len(answer.errors) == len(warnings) + (0 if answer.success else 1)
+
+
+def test_fit_result_reports_exact_kept_indices_across_arrangements() -> None:
+    # 1. Path list & Markdown table with unsorted & duplicate paths keep distinct indices.
+    rows = [
+        entry("/z.txt", kind="file", version=1),
+        entry("/a.txt", kind="file", version=1),
+        entry("/a.txt", kind="file", version=2),
+    ]
+    ls_fit = fit_result(Rows[EntryRow](ops=("ls",), rows=rows), errors_text="")
+    assert ls_fit.kept_indices == (0, 1, 2)
+    tbl_fit = fit_result(Rows[EntryRow](ops=("ls",), rows=rows), projection=("path", "version"), errors_text="")
+    assert tbl_fit.kept_indices == (0, 1, 2)
+
+    # 2. Block format (stat) and verbatim read (empty single file and multi-row).
+    stat_fit = fit_result(Rows[EntryRow](ops=("stat",), rows=rows[:2]), errors_text="")
+    assert stat_fit.kept_indices == (0, 1)
+    empty_read = fit_result(Rows[EntryRow](ops=("read",), rows=[entry("/e.txt", content="")]), errors_text="")
+    assert (empty_read.text, empty_read.kept_indices) == ("", (0,))
+    multi_read = fit_result(
+        Rows[EntryRow](ops=("read",), rows=[entry("/b.txt", content="two"), entry("/a.txt", content="one")]),
+        errors_text="",
+    )
+    assert multi_read.kept_indices == (0, 1)
+
+    # 3. Grep: lines, files-only, and unrendered hit (no lines + content-only projection).
+    hit_with_line = GrepHit(path=Path("/a.txt"), lines=(GrepLine(number=1, start=1, end=1, content="hi"),))
+    hit_empty = GrepHit(path=Path("/b.txt"), lines=())
+    grep_fit = fit_result(
+        Rows[GrepHit](ops=("grep",), rows=[hit_empty, hit_with_line]),
+        projection=("content",),
+        errors_text="",
+    )
+    assert grep_fit.kept_indices == (1,)
+    grep_files = fit_result(
+        Rows[GrepHit](ops=("grep",), rows=[hit_empty, hit_with_line]),
+        projection=("path",),
+        errors_text="",
+    )
+    assert grep_files.kept_indices == (0, 1)
+
+    # 4. Search (Ranking) preserves rank order indices.
+    ranked = Ranking(
+        ops=("search",), rows=[SearchHit(path=Path("/b.md"), score=0.9), SearchHit(path=Path("/a.md"), score=0.5)]
+    )
+    assert fit_result(ranked, errors_text="").kept_indices == (0, 1)
+
+    # 5. Tree with ancestors and duplicate paths keeps all matching indices.
+    tree_rows = [
+        entry("/t/a-c.md", kind="file"),
+        entry("/t/a/b.md", kind="file"),
+        entry("/t/a/b.md", kind="file", version=2),
+    ]
+    tree_fit = fit_result(Rows[EntryRow](ops=("tree",), rows=tree_rows), errors_text="")
+    assert tree_fit.kept_indices == (0, 1, 2)
+
+    # 6. Graph walk: root, child (node+edge), further edge, closing count, unprinted edge omitted.
+    n0 = node("/a.md", 0)
+    n1 = node("/b.md", 1)
+    e_tree = EdgeRow(source=Path("/a.md"), target=Path("/b.md"), type="links")
+    e_cycle = EdgeRow(source=Path("/b.md"), target=Path("/a.md"), type="back")
+    e_orphan = EdgeRow(source=Path("/missing.md"), target=Path("/a.md"), type="orphan")
+    graph = Graph(ops=("traverse",), nodes=(n0, n1), edges=(e_tree, e_cycle, e_orphan))
+    gfit = fit_graph(graph, errors_text="")
+    assert gfit.kept_indices == (0, 1)
+    assert gfit.kept_secondary_indices == (0, 1)
+
+    # 7. Grants (grants, members, failed grants).
+    g1 = Grants(ops=("grants",), grants=(Grant(principal_id="ada", path_prefix="/a", level="read"),))
+    assert fit_grants(g1, errors_text="").kept_indices == (0,)
+    g2 = Grants(ops=("add_member",), members=(Membership(group_id="group:eng", principal_id="ada"),))
+    assert fit_grants(g2, errors_text="").kept_indices == (0,)
+    g_fail = Grants(
+        ops=("grants",),
+        grants=(Grant(principal_id="ada", path_prefix="/a", level="read"),),
+        errors=[classified(ErrorKind.permission_denied, detail="no")],
+    )
+    assert fit_grants(g_fail, errors_text="ERROR: no").kept_indices == ()
+
+    # 8. Single vs batch write and single vs batch action one-liner.
+    w1 = Rows[Change](ops=("write",), rows=[change("/a.txt", kind="file")])
+    assert fit_result(w1, errors_text="").kept_indices == (0,)
+    assert fit_result(w1, errors_text="", accept=lambda _b: False).kept_indices == ()
+    w2 = Rows[Change](ops=("write",), rows=[change("/a.txt", kind="file"), change("/b.txt", kind="file")])
+    assert fit_result(w2, errors_text="").kept_indices == ()
+    w_empty = Rows[Change](ops=("write",), rows=[])
+    assert (fit_result(w_empty, errors_text="").text, fit_result(w_empty, errors_text="").kept_indices) == (
+        "write: nothing to do",
+        (),
+    )
+    d1 = Rows[Change](ops=("delete",), rows=[change("/a.txt", kind="file")])
+    assert fit_result(d1, errors_text="").kept_indices == (0,)
+    d2 = Rows[Change](ops=("delete",), rows=[change("/a.txt", kind="file"), change("/b.txt", kind="file")])
+    assert fit_result(d2, errors_text="").kept_indices == ()
+
+
+def test_fit_result_emits_resume_key_on_pageable_cut_final_page() -> None:
+    # Tree drawing order (/t/a, /t/a/b.md, /t/a-c.md) differs from path order (/t/a < /t/a-c.md < /t/a/b.md).
+    tree_rows = [
+        entry("/t/a", kind="directory"),
+        entry("/t/a/b.md", kind="file"),
+        entry("/t/a-c.md", kind="file"),
+    ]
+    ans = Rows[EntryRow](ops=("tree",), rows=tree_rows, next_after=None)
+    # Cut after 2 row blocks (/t/a and /t/a/b.md) via accept so /t/a-c.md is omitted.
+    seen = 0
+
+    def take_two(block: Any) -> bool:
+        nonlocal seen
+        if block.indices:
+            if seen >= 2:
+                return False
+            seen += 1
+        return True
+
+    paged = fit_result(ans, budget=500, pageable=True, errors_text="", accept=take_two)
+    assert paged.truncated is True
+    assert paged.next_after == "/t/a"
+    assert "more: after=/t/a" in paged.text
+
+    # Without pageable=True on a final page (next_after=None), no cursor is emitted.
+    seen = 0
+    unpaged = fit_result(ans, budget=500, pageable=False, errors_text="", accept=take_two)
+    assert unpaged.truncated is True
+    assert unpaged.next_after is None
+    assert "more: after=" not in unpaged.text
+
+    # When the first path in path order was not kept, no cursor is emitted even under pageable=True.
+    none_kept = fit_result(ans, budget=500, pageable=True, errors_text="", accept=lambda b: not b.indices)
+    assert none_kept.truncated is True
+    assert none_kept.next_after is None
+    assert "more: after=" not in none_kept.text
+
+
+def test_fit_result_draws_file_keys_where_a_listing_draws_its_more_line() -> None:
+    files = [f"/h/f{n}.md" for n in range(4)]
+    rows = [entry(path, version=version) for path in files for version in (2, 1)]
+    ans = Rows[EntryRow](ops=("versions",), rows=rows)
+
+    def keys_of(kept: tuple[int, ...]) -> dict[str, str]:
+        """A file's key names its last row kept, so a test reads which rows the key was drawn for."""
+        return {str(rows[index].path): f"row{index}" for index in kept}
+
+    file_keys = FileKeys(dict.fromkeys(files, "whole"), "row-widest", keys_of)
+    whole = fit_result(ans, projection=("path",), errors_text="", file_keys=file_keys)
+    assert whole.truncated is False and whole.kept_indices == tuple(range(8))
+    assert whole.text.endswith("\n\n" + "\n".join(f"more: {path} after=whole" for path in files))
+
+    # With no budget the gate alone cuts: seven rows stay, and every line they bring is drawn.
+    gated = fit_result(
+        ans, projection=("path",), errors_text="", accept=lambda b: 7 not in b.indices, file_keys=file_keys
+    )
+    assert gated.truncated is True and gated.kept_indices == tuple(range(7))
+    assert [line for line in gated.text.splitlines() if line.startswith("more: ")] == [
+        "more: /h/f0.md after=row1",
+        "more: /h/f1.md after=row3",
+        "more: /h/f2.md after=row5",
+        "more: /h/f3.md after=row6",
+    ]
+
+    # Under a budget a row is kept only while the line its file may add fits too, charged at the widest key.
+    for budget in range(60, 260):
+        cut = fit_result(ans, projection=("path",), budget=budget, errors_text="", file_keys=file_keys)
+        assert len(cut.text) <= budget or not cut.truncated
+        if cut.truncated:
+            assert cut.text.endswith(more_lines(keys_of(cut.kept_indices))) or not cut.kept_indices
+    some = fit_result(ans, projection=("path",), budget=150, errors_text="", file_keys=file_keys)
+    assert some.truncated is True and 0 < len(some.kept_indices) < 8
+    assert more_lines({}) == ""
+
+
+def test_fit_result_tiny_budget_handles_accept_rejection_and_shorter_whole() -> None:
+    # A short 2-row answer under a tiny budget (4 chars < len("/a\n/b") == 5): cut+marker is longer than whole.
+    short = Rows[EntryRow](ops=("ls",), rows=[entry("/a"), entry("/b")])
+    # Without accept rejection, keeps whole answer un-truncated.
+    kept_whole = fit_result(short, budget=4, errors_text="", accept=lambda _b: True)
+    assert kept_whole.truncated is False and kept_whole.kept_indices == (0, 1)
+    # When accept rejects the second row during cut_body (allowance fits rows 0+1 while len(whole) > budget).
+    med = Rows[EntryRow](ops=("ls",), rows=[entry(f"/{c}" * 20) for c in "abcde"])
+    rej_in_cut = fit_result(med, budget=200, errors_text="", accept=lambda b: 1 not in b.indices)
+    assert rej_in_cut.truncated is True and rej_in_cut.kept_indices == (0,)
+    # When allowance is 0 so cut_body never calls accept on row 1, the fallback check still enforces accept.
+    rej_fallback = fit_result(short, budget=4, errors_text="", accept=lambda b: 1 not in b.indices)
+    assert rej_fallback.truncated is True and rej_fallback.kept_indices == ()
+    # A failed empty Graph returns only errors_text with empty kept indices.
+    failed_graph = Graph(
+        ops=("traverse",),
+        errors=[ResultError(kind=ErrorKind.permission_denied, message="denied", severity=Severity.error)],
+    )
+    fg = fit_graph(failed_graph, errors_text="ERROR: denied")
+    assert fg.text == "ERROR: denied" and fg.kept_indices == () and fg.kept_secondary_indices == ()
+
+
+def test_fit_result_fallback_lines_stay_within_budget_and_preserve_table_structure() -> None:
+    rows = [
+        entry(f"/m/a{i:02d}.mp3", kind="file", source="bytes", mime_type="audio/mpeg", size_bytes=10 + i, version=1)
+        for i in range(10)
+    ]
+    ans = Rows[EntryRow](ops=("ls",), rows=rows)
+
+    # Empty fallback_lines callback matches fallback_lines=None identically.
+    plain = fit_result(ans, projection=("path", "kind"), budget=500, pageable=True, errors_text="")
+    empty_fb = fit_result(
+        ans, projection=("path", "kind"), budget=500, pageable=True, errors_text="", fallback_lines=lambda _b: ()
+    )
+    assert empty_fb == plain
+
+    # Non-empty fallback lines stay within budget, preserve GFM table header/divider, and emit exact resume key.
+    def fb(block: Any) -> tuple[str, ...]:
+        return tuple(render_placeholder(rows[i]) for i in block.indices)
+
+    fitted = fit_result(ans, projection=("path", "kind"), budget=360, pageable=True, errors_text="", fallback_lines=fb)
+    assert fitted.truncated is True
+    assert len(fitted.text) <= 360
+    assert "| path" in fitted.text and "| kind |" in fitted.text and "| ---" in fitted.text
+    assert "[binary /m/a00.mp3 audio/mpeg 10B v1]" in fitted.text
+    assert fitted.next_after is not None and f"more: after={fitted.next_after}" in fitted.text
+
+    # Uncut fallback lines also work when accept stops early under unlimited budget and when gate rejects in cut.
+    accepted_one = fit_result(
+        ans,
+        projection=("path",),
+        budget=None,
+        errors_text="",
+        accept=lambda b: not b.indices or b.indices[0] == 0,
+        fallback_lines=fb,
+    )
+    assert accepted_one.truncated is True and accepted_one.kept_indices == (0,)
+    assert "[binary /m/a00.mp3 audio/mpeg 10B v1]" in accepted_one.text
+
+    gate_cut = fit_result(
+        ans,
+        projection=("path",),
+        budget=300,
+        errors_text="",
+        accept=lambda b: not b.indices or b.indices[0] < 1,
+        fallback_lines=fb,
+    )
+    assert gate_cut.truncated is True and gate_cut.kept_indices == (0,)
+    assert fit_grants(Grants(ops=("grants",), grants=()), errors_text="").text == "No grants"
 
 
 def test_read_marks_each_slice_with_only_known_bounds() -> None:

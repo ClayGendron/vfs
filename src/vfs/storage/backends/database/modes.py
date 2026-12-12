@@ -29,7 +29,7 @@ from vfs.storage.backends.database.membership import locked_lookup, membership
 from vfs.storage.backends.database.seams import seam
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Awaitable, Callable, Sequence
 
     from sqlalchemy import Column, Table
     from sqlalchemy.engine import CursorResult, RowMapping
@@ -38,7 +38,6 @@ if TYPE_CHECKING:
     from vfs.models.rows import VFSTables
     from vfs.paths import Path
     from vfs.storage.backends.database.dialects import DialectProfile
-    from vfs.storage.backends.database.rights import WriteGate
     from vfs.vid import VidMint
 
 # The columns the lock reads: identity, what the ladder judges, and the bit the update compares.
@@ -66,26 +65,26 @@ async def chmod_rows(
     *,
     targets: Sequence[Path],
     executable: bool,
-    gate: WriteGate,
+    gate: Callable[[AsyncSession], Awaitable[list[ResultError]]],
     mint: VidMint,
 ) -> Rows[Change]:
     """Set every target's executable bit to *executable*, or refuse the whole call.
 
     The live rows at the targets are locked first, in sorted chunks, so
-    rival lockers lock in one order, and the ladder then judges the
-    locked rows as ``edit`` judges a file, the owner floor included. A
-    target the lock did not find is ``not_found``, with the trashed hint
-    where a deleted row stands: for a named caller the ladder has
-    already said so, and for the system actor, whose ladder reads
-    nothing, this step does. A directory is ``wrong_kind``. One refusal
-    refuses every target, and nothing is written.
+    rival lockers lock in one order, and *gate* then judges the locked
+    rows as ``edit`` judges a file, the owner floor included. A target
+    the lock did not find is ``not_found``, with the trashed hint where
+    a deleted row stands: for a named caller the ladder has already said
+    so, and for the system actor, whose ladder reads nothing, this step
+    does. A directory is ``wrong_kind``. One refusal refuses every
+    target, and nothing is written.
 
     A locked row the update does not return raises
     :class:`StaleSnapshot`, and the call runs again from its first statement.
     """
     entry = tables.entry
     locked = await _lock(session, entry, profile, membership_budget, targets)
-    if refusals := await gate.targets(session, targets, "modify"):
+    if refusals := await gate(session):
         return refused("chmod", *refusals)
     ordered = list(dict.fromkeys(targets))
     errors: list[ResultError] = [classified(ErrorKind.not_found, t) for t in ordered if str(t) not in locked]

@@ -261,6 +261,7 @@ pub enum Request {
         open: RequestKey,
         offset: u64,
         length: u64,
+        terminal: bool,
     },
     Write {
         path: String,
@@ -545,6 +546,14 @@ pub enum Status {
     Ended(Fatal, i32),
 }
 
+/// The raw stdout byte range written by a completed terminal plain `cat` open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalSpan {
+    pub open: RequestKey,
+    pub start: u64,
+    pub end: u64,
+}
+
 #[derive(Debug)]
 pub struct Step {
     /// What the line printed since the last step, in order.
@@ -554,6 +563,8 @@ pub struct Step {
     pub status: Status,
     /// The `PIPESTATUS` of each pipeline of the line's top level that ended since the last step.
     pub statuses: Vec<Vec<i32>>,
+    /// The completed terminal plain `cat` stdout byte range, present only on `Status::Done`.
+    pub terminal: Option<TerminalSpan>,
 }
 
 /// Why a line could not start.
@@ -622,10 +633,16 @@ impl Machine {
                 requests: Vec::new(),
                 status: status.clone(),
                 statuses: Vec::new(),
+                terminal: None,
             };
         }
         self.hub.borrow_mut().begin_step(replies);
         let status = self.run();
+        let terminal = if matches!(status, Status::Done(_)) {
+            self.hub.borrow_mut().take_terminal()
+        } else {
+            None
+        };
         let batch = self.hub.borrow_mut().finish_step();
         if !matches!(status, Status::Running) {
             self.finished = Some(status.clone());
@@ -636,6 +653,7 @@ impl Machine {
             requests: batch.requests,
             status,
             statuses: batch.statuses,
+            terminal,
         }
     }
 

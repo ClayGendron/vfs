@@ -642,13 +642,14 @@ def _describe_member(
     members: list[dict[str, Any]] = []
     if target.is_class and not nested and target.path not in exported:
         members = [_describe_member(member, terms, exported, nested=True) for member in _public_members(target)]
+    value = _clean_field_default(attribute.value, target) if attribute is not None and valued else None
     return {
         "name": target.name,
         "kind": target.kind.value,
         "labels": sorted(target.labels),
         "signature": _signature_of(target),
         "annotation": None if attribute is None or attribute.annotation is None else str(attribute.annotation),
-        "value": str(attribute.value) if attribute is not None and valued else None,
+        "value": value,
         "doc": _markdown(target, terms),
         "members": members,
     }
@@ -688,6 +689,81 @@ def _is_public(name: str) -> bool:
     return not name.startswith("_") or (name.startswith("__") and name.endswith("__"))
 
 
+_FACTORY_CACHE: dict[Path, dict[str, ast.Call]] = {}
+
+
+def _param_factories(module: griffe.Module) -> dict[str, ast.Call]:
+    """Map helper functions in *module* that directly return a ``param(...)`` call to that AST call."""
+    filepath = module.filepath
+    if not isinstance(filepath, Path) or not filepath.is_file():
+        return {}
+    cached = _FACTORY_CACHE.get(filepath)
+    if cached is not None:
+        return cached
+    factories: dict[str, ast.Call] = {}
+    tree = ast.parse(filepath.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if (
+            isinstance(node, ast.FunctionDef)
+            and len(node.body) == 1
+            and isinstance(node.body[0], ast.Return)
+            and isinstance(node.body[0].value, ast.Call)
+            and isinstance(node.body[0].value.func, ast.Name)
+            and node.body[0].value.func.id == "param"
+        ):
+            factories[node.name] = node.body[0].value
+    _FACTORY_CACHE[filepath] = factories
+    return factories
+
+
+def _param_call_default(call: ast.Call) -> str | None:
+    """Return the rendered default for a ``param(...)`` call, or ``None`` when the field is required."""
+    default_node: ast.expr | None = None
+    for kw in call.keywords:
+        if kw.arg == "required" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+            return None
+        if kw.arg == "default":
+            default_node = kw.value
+    return "None" if default_node is None else ast.unparse(default_node)
+
+
+def _clean_field_default(expr: str | griffe.Expr | None, owner: griffe.Object) -> str | None:
+    """Normalize ``param(...)``, row-factory calls, and ``field(init=False)`` into plain Python defaults."""
+    if expr is None:
+        return None
+    text = str(expr)
+    if not isinstance(expr, griffe.ExprCall):
+        return text
+    try:
+        node = ast.parse(text, mode="eval").body
+    except SyntaxError:
+        return text
+    if not isinstance(node, ast.Call):
+        return text
+    fn_name = (
+        node.func.id
+        if isinstance(node.func, ast.Name)
+        else node.func.attr
+        if isinstance(node.func, ast.Attribute)
+        else None
+    )
+    if fn_name == "field":
+        default_node: ast.expr | None = None
+        for kw in node.keywords:
+            if kw.arg == "init" and isinstance(kw.value, ast.Constant) and kw.value.value is False:
+                return None
+            if kw.arg == "default":
+                default_node = kw.value
+        return text if default_node is None else ast.unparse(default_node)
+    if fn_name == "param":
+        return _param_call_default(node)
+    if fn_name is not None and owner.module is not None:
+        factory_call = _param_factories(owner.module).get(fn_name)
+        if factory_call is not None:
+            return _param_call_default(factory_call)
+    return text
+
+
 def _signature_of(target: griffe.Object) -> str | None:
     """A function's signature, a class's constructor signature when it writes one, and null for the rest."""
     if isinstance(target, griffe.Function):
@@ -717,7 +793,9 @@ def _signature(function: griffe.Function) -> str:
         if parameter.annotation is not None:
             text += f": {parameter.annotation}"
         if parameter.default is not None and parameter.kind not in (kinds.var_positional, kinds.var_keyword):
-            text += f" = {parameter.default}"
+            cleaned = _clean_field_default(parameter.default, function)
+            if cleaned is not None:
+                text += f" = {cleaned}"
         parts.append(text)
         last_positional_only = parameter.kind is kinds.positional_only and (
             index + 1 == len(parameters) or parameters[index + 1].kind is not kinds.positional_only

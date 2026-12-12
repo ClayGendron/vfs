@@ -5,8 +5,9 @@ each path that a storage is attached at, the root included. ``mounts()`` hands t
 back. Before the kernel's table changes, a mount change passes the checks here. They judge the path,
 the mask, the posture, the caller's rights, the gate, the mount point and the table, and the
 :class:`Kernel` marker by which the storage check refuses either face of the kernel.
-:class:`Location` and :class:`EdgeLocation` say where a path lives. What the listing verbs show at a
-mount point is in ``vfs.listing``, which builds on this module.
+:class:`Location` and :class:`EdgeLocation` say where a path lives, and :class:`OpenMount` names a mount
+that may let anyone write. What the listing verbs show at a mount point is in ``vfs.listing``, which
+builds on this module.
 
 ```python
 for mount in fs.mounts():
@@ -29,20 +30,26 @@ from vfs.permissions import check_writable_composed
 from vfs.results import ErrorKind, Grants, ResultError, Rows, classified, refused
 from vfs.results.kinds import kind_family
 from vfs.storage import (
+    ADMITS,
     HOLDS,
     StorageBackend,
+    SupportsAdmits,
     SupportsGrants,
     SupportsHolds,
+    SupportsOpenPostures,
     SupportsRead,
+    SupportsReplayLookup,
     SupportsTraits,
     TransportError,
+    changing_call,
+    keyed_call,
 )
 from vfs.storage.request_keys import keeps_answers
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence, Set
 
-    from vfs.ops import Op
+    from vfs.ops import Op, Rung
     from vfs.paths import ResolvedPath
     from vfs.permissions import PermissionLayer, PermissionMap, PermissionsPayload
     from vfs.results import A, Outcome
@@ -410,6 +417,53 @@ async def rights_refusal(owner: Mount, mount_path: Path, who: Authority) -> Outc
     return None
 
 
+async def admits_refusal(mount: Mount, op: Op, who: Authority, arguments: Mapping[str, Any]) -> Outcome | None:
+    """Return why *who* is refused to run changing verb *op* on *mount*, or ``None`` when admitted.
+
+    A storage implementing :class:`~vfs.storage.SupportsAdmits` runs the verb's
+    own judgement function in a read session (with ``request_key`` stripped). A
+    storage that declares grant verbs without implementing ``SupportsAdmits``
+    refuses with ``unsupported``; a storage that keeps no grants returns ``None``.
+    """
+    storage = mount.storage
+    if isinstance(storage, SupportsAdmits):
+        call = changing_call(op, arguments)
+        try:
+            answer = await storage.admits(call, authority=who)
+        except TransportError as exc:
+            fact = classified(ErrorKind.backend_unavailable, ROOT, detail=f"the transport failed: {exc}")
+            answer = refused(ADMITS, fact)
+        return None if answer.success else answer.with_mount(mount.path)
+    if mount.declared_caps & GRANT_OPS:
+        detail = "the storage here keeps grants and cannot judge a step before a policy is asked"
+        return refused(ADMITS, classified(ErrorKind.unsupported, mount.path, detail=detail))
+    return None
+
+
+async def replay_lookup(
+    mount: Mount, op: Op, who: Authority, request_key: str, arguments: Mapping[str, Any]
+) -> Outcome | None:
+    """Return a kept answer or replay refusal from *mount* for keyed *op*, or ``None`` on a miss.
+
+    A storage implementing :class:`~vfs.storage.SupportsReplayLookup` runs a
+    read-only, lock-free lookup with ``request_key`` passed explicitly and
+    stripped from *arguments*. A :class:`~vfs.storage.TransportError` becomes
+    ``backend_unavailable`` rebased to *mount*'s path. A storage that does not
+    implement ``SupportsReplayLookup`` returns ``None`` so the kernel falls
+    through to rights proofs, policies, and dispatch.
+    """
+    storage = mount.storage
+    if isinstance(storage, SupportsReplayLookup):
+        call = keyed_call(op, arguments)
+        try:
+            answer = await storage.lookup_replay(call, request_key=request_key, authority=who)
+        except TransportError as exc:
+            fact = classified(ErrorKind.backend_unavailable, ROOT, detail=f"the transport failed: {exc}")
+            answer = refused(op, fact)
+        return None if answer is None else answer.with_mount(mount.path)
+    return None
+
+
 async def require_mount_rights(
     mounts: Mapping[Path, Mount], mount_path: Path, who: Authority, change: str
 ) -> MountJudgement | None:
@@ -618,6 +672,47 @@ class EdgeLocation(NamedTuple):
     target: Location
     same_storage: bool
     reason: str | None
+
+
+# ---------------------------------------------------------------------------
+# Where anyone may write
+# ---------------------------------------------------------------------------
+
+
+class OpenMount(NamedTuple):
+    """A :term:`mount` that may let anyone write, as ``open_mounts`` reports it. Every field is JSON-native.
+
+    ``mount`` is the mount's path. ``postures`` lists each prefix whose posture lets everyone add,
+    contribute or write, as its full path and its rung, in path order. ``unverified`` is ``None`` when
+    the storage was asked; otherwise it says why the mount could not be checked, and ``postures`` is empty.
+    """
+
+    mount: str
+    postures: tuple[tuple[str, Rung], ...]
+    unverified: str | None
+
+
+async def open_mount_of(mount: Mount) -> OpenMount | None:
+    """Ask *mount*'s storage which of its prefixes let anyone write; ``None`` when none does.
+
+    A storage that keeps no grants, or that keeps grants but cannot list its open postures, cannot be
+    checked and is reported with the reason. A storage that fails the inspection raises ``RuntimeError``
+    naming the mount.
+    """
+    storage = mount.storage
+    label = str(mount.path)
+    if "grants" not in storage.capabilities() and not isinstance(storage, SupportsGrants):
+        return OpenMount(mount=label, postures=(), unverified="no grant enforcement")
+    if not isinstance(storage, SupportsOpenPostures):
+        unverified = "grants storage is unverified (no SupportsOpenPostures)"
+        return OpenMount(mount=label, postures=(), unverified=unverified)
+    try:
+        rows = await storage.open_postures()
+    except Exception as exc:
+        msg = f"failed to inspect open postures on mount {label}: {exc}"
+        raise RuntimeError(msg) from exc
+    postures = tuple(sorted((str(prefix.with_mount(mount.path)), level) for prefix, level in rows))
+    return OpenMount(mount=label, postures=postures, unverified=None) if postures else None
 
 
 # ---------------------------------------------------------------------------

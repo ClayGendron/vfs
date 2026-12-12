@@ -64,6 +64,7 @@ only where no posture of the mount is below it.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol, cast
 
@@ -97,6 +98,7 @@ from vfs.storage.backends.database.authorized import (
     live_beneath,
 )
 from vfs.storage.backends.database.bulk import bulk_insert
+from vfs.storage.backends.database.cutoffs import retention_cutoff
 from vfs.storage.backends.database.descent import (
     ancestor_chain,
     bound_descendants,
@@ -382,7 +384,7 @@ class _RestoreLadder:
                 self._restored[mapped] = member["entry_id"]
 
 
-class _Permit(Protocol):
+class RestorePermit(Protocol):
     """The caller's say on one restore target, asked before the ladder's refusal is worded.
 
     It is given the target, its destination, the row the caller is
@@ -484,7 +486,18 @@ class _RestorePlan(NamedTuple):
     moved: _MovedRestore | None
 
 
-async def restore_rows(
+@dataclass(frozen=True, slots=True)
+class RestorePlan:
+    """The read-and-judge result of :func:`restore_plan`: either refusals or a validated restore plan."""
+
+    refusals: tuple[ResultError, ...] = ()
+    call: _Restore | None = None
+    live: Mapping[str, RowMapping] | None = None
+    judged: _Judged | None = None
+    plan: _RestorePlan | None = None
+
+
+async def restore_plan(
     session: AsyncSession,
     tables: VFSTables,
     profile: DialectProfile,
@@ -495,49 +508,126 @@ async def restore_rows(
     to: Path | None = None,
     parents: bool = False,
     authority: Authority | None,
-    gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
-    permit: _Permit | None = None,
+    permit: RestorePermit | None = None,
     reach: Admits | None = None,
     hint: Callable[[AsyncSession, Sequence[ResultError]], Awaitable[list[ResultError]]],
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
     mint: VidMint,
-) -> Rows[Change]:
-    """Bring back the newest deleted row at each target's path, in place or at *to*, judged in request order.
-
-    Both deleted roots and members inside deleted directories can be
-    restored individually. With *parents*, missing live ancestor
-    directories along each destination are minted shallowest-first while
-    leaving deleted directories untouched in trash. With *to*, a single
-    deleted entry (and its delete-set descendants when a directory) is
-    restored at *to* with its labels, ``vfs_segments`` postings, and fs
-    edge updated synchronously.
-
-    The call runs in phases: read what the ladder judges against, judge
-    every target, plan what the claims will write, and only then write.
-    """
+) -> RestorePlan:
+    """Read live and deleted rows for *targets*, judge rights, ladder, ``to``/``parents``, and ``if_vids``."""
     owner = None if authority is None or authority.is_system else authority.owner_subject
     call = _Restore(session, tables, profile, parameter_budget, membership_budget, authority, owner, mint)
-    await serialize(session, tables.lock)
-    if gate is not None and (refusals := await gate(session)):
-        return refused("restore", *refusals)
     reached = await _read_reached(call, targets, to, reach)
     judged = await _judge_targets(call, reached, targets, permit, if_vids or {}, parents=parents)
     errors = [*judged.errors]
     if not errors:
         plan = await _plan_restore(call, judged)
         if isinstance(plan, _RestorePlan):
-            return await _apply_restore(call, reached.live, judged, plan)
+            return RestorePlan(call=call, live=reached.live, judged=judged, plan=plan)
         errors.append(plan)
     # The ladder's own answers, which no permit reworded, carry the hint; one lookup for all of them.
     answers = await hint(session, [errors[n] for n in sorted(judged.ladder_answers)])
     for n, answer in zip(sorted(judged.ladder_answers), answers, strict=True):
         errors[n] = answer
-    return refused("restore", *errors)
+    return RestorePlan(refusals=tuple(errors))
+
+
+async def restore_rows(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    parameter_budget: int,
+    membership_budget: int,
+    *,
+    judge: Callable[[AsyncSession], Awaitable[tuple[tuple[ResultError, ...], RestorePlan | None]]],
+    mint: VidMint,
+) -> Rows[Change]:
+    """Bring back the newest deleted row at each target's path, in place or at *to*, judged in request order.
+
+    *judge* runs right after the serialization point and returns the plan's
+    refusals or claims (built via :func:`restore_plan` under the caller's
+    rights, ``to``/``parents`` rules, and preconditions).
+    """
+    del profile, parameter_budget, membership_budget, mint
+    await serialize(session, tables.lock)
+    refusals, plan = await judge(session)
+    if refusals:
+        return refused("restore", *refusals)
+    assert plan is not None and plan.call is not None and plan.live is not None
+    assert plan.judged is not None and plan.plan is not None
+    return await _apply_restore(plan.call, plan.live, plan.judged, plan.plan)
 
 
 # ---------------------------------------------------------------------------
 # Destroy
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class DestroyPlan:
+    """The read-and-judge result of :func:`destroy_plan`: refusals, trash-path members, or head cutoff."""
+
+    refusals: tuple[ResultError, ...] = ()
+    root_id: str | None = None
+    members: tuple[RowMapping, ...] = ()
+    cutoff: datetime | None = None
+
+
+async def destroy_plan(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    *,
+    path: Path,
+    authority: Authority,
+    shows: Admits | None,
+    trash_days: int,
+) -> DestroyPlan:
+    """Judge a ``destroy`` at *path* without mutating: trash-path set or head posture and expiry check.
+
+    The branch for the trash head serves :meth:`DatabaseStorage.admits` alone. The verb at the head
+    runs the sliced retention pass instead, which judges each slice under the same cutoff rule; this
+    branch answers the same refusals in one bounded read, writing nothing and taking no lock, as a
+    pre-flight must. It stays beside the trash-path branch so ``judge_destroy`` has one plan to ask.
+    """
+    entry = tables.entry
+    open_only = not authority.is_system
+    if path != TRASH_ROOT:
+        stored = address_of(str(path)).stored
+        columns = snapshot_columns(entry, _TOMBSTONE_COLUMNS)
+        row = (await newest_deleted(session, entry, [stored], columns, profile, membership_budget)).get(stored)
+        if row is None or (shows is not None and not shows(row)):
+            return DestroyPlan(refusals=(classified(ErrorKind.not_found, path),))
+        if row["trash_root_id"] != row["entry_id"]:
+            hint = {**trashed_hint(row["deleted_at"]), TRASH_ROOT_KEY: row["trash_root_id"]}
+            miss = classified(ErrorKind.not_found, path, detail="inside a deleted tree; destroy its root", data=hint)
+            return DestroyPlan(refusals=(miss,))
+        scope = entry.c.trash_root_id == row["entry_id"]
+        members = (await session.execute(select(*columns).where(scope).order_by(entry.c.path))).mappings().all()
+        if open_only and any(member["everyone_level"] != _OPEN for member in members):
+            return DestroyPlan(refusals=(classified(ErrorKind.permission_denied, path),))
+        return DestroyPlan(root_id=row["entry_id"], members=tuple(members))
+    stored_days = (
+        await session.execute(select(tables.meta.c.trash_days).where(tables.meta.c.id == 1))
+    ).scalar_one_or_none()
+    days = trash_days if stored_days is None else int(stored_days)
+    if not open_only:
+        return DestroyPlan(cutoff=retention_cutoff(datetime.now(UTC), days))
+    if await posture_below_open(session, tables):
+        return DestroyPlan(refusals=(classified(ErrorKind.permission_denied, path),))
+    cutoff = retention_cutoff(datetime.now(UTC), days)
+    # One bounded read checks whether any expired tombstoned set holds a row below read_write.
+    root = entry.alias("expired_root")
+    below_open = (
+        select(entry.c.entry_id)
+        .select_from(entry.join(root, entry.c.trash_root_id == root.c.entry_id))
+        .where(root.c.deleted_at < cutoff, tombstoned_roots(root), entry.c.everyone_level != _OPEN)
+        .limit(1)
+    )
+    if (await session.execute(below_open)).first() is not None:
+        return DestroyPlan(refusals=(classified(ErrorKind.permission_denied, path),))
+    return DestroyPlan(cutoff=cutoff)
 
 
 async def destroy_expired_roots(
@@ -604,30 +694,28 @@ async def destroy_rows(
     *,
     path: Path,
     authority: Authority,
-    gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
-    shows: Admits | None = None,
+    judge: Callable[[AsyncSession], Awaitable[tuple[tuple[ResultError, ...], DestroyPlan | None]]],
     mint: VidMint,
 ) -> Rows[Change]:
     """Remove the newest deleted root at a trash path beneath ``/.vfs/trash`` with its set.
 
-    Any address outside the trash view is ``invalid``. The head
-    ``/.vfs/trash`` is routed through :mod:`vfs.storage.backends.database.retention`
-    in bounded slices. A trash path beneath the head names the newest
-    deleted row at its stored path: absent, or one *shows* hides from the
-    caller, is ``not_found``; a member is ``not_found`` naming its root;
-    a root purges with its set, every row observed. No parent is bumped.
-
-    A caller other than the system actor (*authority*) removes only rows
-    whose everyone label is ``read_write``; one row below it refuses the
-    call whole with ``permission_denied``.
+    The head ``/.vfs/trash`` is routed through :mod:`vfs.storage.backends.database.retention`
+    in bounded slices. *judge* runs right after the serialization point and
+    returns refusals or the :class:`DestroyPlan` (built via :func:`destroy_plan`).
     """
     if not is_trash_path(str(path)) or path == TRASH_ROOT:
         return refused("destroy", classified(ErrorKind.invalid, path, detail=DESTROY_ADDRESS))
+    entry = tables.entry
     open_only = not authority.is_system
     await serialize(session, tables.lock)
-    if gate is not None and (refusals := await gate(session)):
+    refusals, plan = await judge(session)
+    if refusals:
         return refused("destroy", *refusals)
-    return await _destroy_newest(session, tables, profile, membership_budget, path, open_only, shows, mint)
+    assert plan is not None and plan.root_id is not None
+    scope = entry.c.trash_root_id == plan.root_id
+    proof = tombstone_side(entry, trashed=True)
+    await _purge(session, tables, profile, membership_budget, scope, proof, open_only=open_only, judged=True)
+    return Rows[Change](ops=("destroy",), rows=[_observe_destroyed(member, mint) for member in plan.members])
 
 
 async def tombstone_roots(
@@ -712,7 +800,7 @@ async def _judge_targets(
     call: _Restore,
     reached: _Reached,
     targets: list[Path],
-    permit: _Permit | None,
+    permit: RestorePermit | None,
     required: Mapping[Path, VidOrAbsent],
     *,
     parents: bool,
@@ -1233,36 +1321,6 @@ async def _restore_moved_entry(
         ]
         await session.execute(desc_stmt, params)
     return None
-
-
-async def _destroy_newest(
-    session: AsyncSession,
-    tables: VFSTables,
-    profile: DialectProfile,
-    membership_budget: int,
-    path: Path,
-    open_only: bool,
-    shows: Admits | None,
-    mint: VidMint,
-) -> Rows[Change]:
-    """Destroy the newest deleted root at trash path *path* with its set, or the refusal that stops it."""
-    entry = tables.entry
-    stored = address_of(str(path)).stored
-    columns = snapshot_columns(entry, _TOMBSTONE_COLUMNS)
-    row = (await newest_deleted(session, entry, [stored], columns, profile, membership_budget)).get(stored)
-    if row is None or (shows is not None and not shows(row)):
-        return refused("destroy", classified(ErrorKind.not_found, path))
-    if row["trash_root_id"] != row["entry_id"]:
-        hint = {**trashed_hint(row["deleted_at"]), TRASH_ROOT_KEY: row["trash_root_id"]}
-        miss = classified(ErrorKind.not_found, path, detail="inside a deleted tree; destroy its root", data=hint)
-        return refused("destroy", miss)
-    scope = entry.c.trash_root_id == row["entry_id"]
-    members = (await session.execute(select(*columns).where(scope).order_by(entry.c.path))).mappings().all()
-    if open_only and any(member["everyone_level"] != _OPEN for member in members):
-        return refused("destroy", classified(ErrorKind.permission_denied, path))
-    proof = tombstone_side(entry, trashed=True)
-    await _purge(session, tables, profile, membership_budget, scope, proof, open_only=open_only, judged=True)
-    return Rows[Change](ops=("destroy",), rows=[_observe_destroyed(member, mint) for member in members])
 
 
 def _observe_destroyed(row: Mapping[Any, Any], mint: VidMint) -> Change:

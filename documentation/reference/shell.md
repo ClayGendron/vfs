@@ -339,7 +339,7 @@ A line runs under budgets. A host sets them for every line on its router at cons
 | Verb calls: every request the line sends its host but a clock reading and a builtin's next output, and every verb a builtin the host runs (`find`, `grep -r`, `search`) calls, on one count | 10,000 |
 | Instructions executed (`fuel`) | 20,000,000,000, about five seconds of work |
 | Memory of the module | 256 MiB |
-| Seconds from the line's start to its end, its verbs included | 30 |
+| Wall time from the line's start to its end, its verbs and queue wait included (`deadline_ms`, host-configurable, lowerable by `cli(..., limits=...)`, minimum 1 ms) | 30,000 ms (30 s) |
 | Lines one router runs at once (`lines`, set by its host only) | four a core of the machine |
 
 Moving bytes between the interpreter and vfs costs instructions too: about 270 for each byte `cat` reads, and about 1,100 for each byte `grep` searches. So under the default budget a line reads tens of megabytes, not more. A served `grep -r` moves what it matches, and a served `find` what its first `-name` matches, or every entry beneath its start when it has none; it holds all of it before the line reads the first, so `| head` does not make it stop early, as it does the shell's own `grep` or `find`. A form the shell's own `grep` or `find` runs reads every entry beneath its root, which bounds it to thousands of files a line.

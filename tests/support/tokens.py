@@ -36,6 +36,12 @@ def other_private_key() -> rsa.RSAPrivateKey:
     return rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
+@cache
+def third_private_key() -> rsa.RSAPrivateKey:
+    """A third key, untrusted in two-key rotation tests."""
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
 def public_pem(key: rsa.RSAPrivateKey | None = None) -> bytes:
     """The PEM of *key*'s public half, the process key by default."""
     chosen = private_key() if key is None else key

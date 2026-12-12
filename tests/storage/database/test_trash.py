@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 import pytest
 from sqlalchemy import delete, event, func, insert, select, text, true, update
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import IntegrityError
 from ulid import ULID
 
 from tests.support.commit_worlds import ALICE, EVE, attempts, clearing, drop_world, land, paths_under, row_at
@@ -35,15 +36,15 @@ from tests.support.server_schemas import server_storage
 from tests.support.statements import is_statistics_statement, recorded
 from tests.support.tokens import lawful_claims, sign, verifier
 from tests.support.vids import vid_in, vids_in
-from vfs import AsyncVirtualFileSystem, VirtualFileSystem
-from vfs.authority import Authority, Principal, authority_from_token
+from vfs import AsyncVirtualFileSystem, PostgresStorage, SQLiteStorage, VirtualFileSystem
+from vfs.authority import ATTEST_MEMBERS_SCOPE, Authority, Principal, authority_from_attestation, authority_from_token
 from vfs.models import Change, Edge, Entry
 from vfs.models.rows import build_vfs_tables
-from vfs.paths import MAX_PATH_LENGTH, Path
+from vfs.paths import MAX_PATH_LENGTH, TRASH_ROOT, Path
 from vfs.pattern_matching import compile_gates
 from vfs.results import ErrorKind, ResultError, RetentionReport, Rows, Severity, classified
 from vfs.results.kinds import DELETED_AT_KEY, TRASHED_KEY
-from vfs.storage import ResolvedPair
+from vfs.storage import DestroyCall, ResolvedPair, RestoreCall
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import authorized as authorized_module
 from vfs.storage.backends.database import backend as backend_module
@@ -63,6 +64,7 @@ from vfs.storage.backends.database.dialects import (
     topology_execution_options,
 )
 from vfs.storage.backends.database.engine import EngineHost
+from vfs.storage.backends.database.judgements import judge_restore
 from vfs.storage.backends.database.scope import passes_gates
 from vfs.storage.backends.database.seams import clear, installed
 from vfs.storage.backends.database.serialized import Claim, claim_rows
@@ -1931,6 +1933,193 @@ class TestRequiredVid:
         await storage.close()
 
 
+class TestDestroyAndRestoreJudgements:
+    """Head pre-purge judgement, shared cutoff, restore_plan agreement, and refused proof read profile."""
+
+    async def test_a_destroy_at_the_head_refuses_before_it_purges(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
+        assert (await storage.write(entries=[Entry(path=Path("/d/a.txt"), content="a")], parents=True)).success
+        assert (await storage.write(entries=[Entry(path=Path("/d/b.txt"), content="b")], parents=True)).success
+        assert (await storage.delete(path=Path("/d"))).success
+        # Lower one member's label directly while posture stays open, and backdate deleted_at so the set is expired.
+        entry = storage._host.tables.entry
+        past = datetime.now(UTC) - timedelta(days=2)
+        async with storage._host.session_factory() as session:
+            await begin_as_writer(session)
+            await session.execute(update(entry).where(entry.c.deleted_at.is_not(None)).values(deleted_at=past))
+            await session.execute(
+                update(entry).where(entry.c.path == "/d/b.txt").values(everyone_level=LEVEL_RANK["read"])
+            )
+            await session.commit()
+        await storage._host.settle_statistics()
+        statements = recorded(storage)
+        result = await storage.destroy(path=Path(TRASH_ROOT), authority=ANN)
+        assert [(e.kind, e.path) for e in result.errors] == [(ErrorKind.permission_denied, TRASH_ROOT)]
+        assert "DELETE" not in statements.verbs()
+        await storage.close()
+
+    async def test_the_heads_read_and_the_purge_share_one_cutoff(self, tmp_path, monkeypatch) -> None:
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=30)
+        assert (await storage.write(entries=[Entry(path=Path("/old.txt"), content="o")])).success
+        assert (await storage.write(entries=[Entry(path=Path("/new.txt"), content="n")])).success
+        assert (await storage.delete(path=Path("/old.txt"))).success
+        assert (await storage.delete(path=Path("/new.txt"))).success
+        pinned = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+        calls: list[int] = []
+
+        def spy_cutoff(_instant: datetime, trash_days: int) -> datetime:
+            calls.append(trash_days)
+            return pinned
+
+        monkeypatch.setattr(retention_module, "retention_cutoff", spy_cutoff)
+        entry = storage._host.tables.entry
+        # /old.txt sits before cutoff (expired, open); /new.txt sits after cutoff (unexpired, closed).
+        async with storage._host.session_factory() as session:
+            await begin_as_writer(session)
+            await session.execute(
+                update(entry).where(entry.c.path == "/old.txt").values(deleted_at=pinned - timedelta(seconds=1))
+            )
+            await session.execute(
+                update(entry)
+                .where(entry.c.path == "/new.txt")
+                .values(deleted_at=pinned + timedelta(seconds=1), everyone_level=LEVEL_RANK["read"])
+            )
+            await session.commit()
+        # Because /new.txt is after the shared cutoff, the head's retention purge skips it and removes only /old.txt.
+        result = await storage.destroy(path=Path(TRASH_ROOT), authority=ANN)
+        assert result.success is True, result.errors
+        assert calls == [30]
+        assert [str(r.path) for r in result.rows] == ["/.vfs/trash/old.txt"]
+        assert await row_at(storage, "/old.txt") is None
+        assert await row_at(storage, "/new.txt") is not None
+        # Once the shared cutoff moves past /new.txt, the purge's rights check meets it and refuses before purging.
+        calls.clear()
+        pinned = datetime(2026, 6, 1, 12, 0, 5, tzinfo=UTC)
+        refused = await storage.destroy(path=Path(TRASH_ROOT), authority=ANN)
+        assert calls == [30]
+        assert [(e.kind, e.path) for e in refused.errors] == [(ErrorKind.permission_denied, TRASH_ROOT)]
+        assert await row_at(storage, "/new.txt") is not None
+        await storage.close()
+
+    async def test_a_restore_plan_and_the_verb_agree(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        system = Authority.system()
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=system)).success
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="a")], authority=system)).success
+        assert (await storage.write(entries=[Entry(path=Path("/b.txt"), content="b")], authority=system)).success
+        assert (await storage.write(entries=[Entry(path=Path("/c.txt"), content="c")], authority=system)).success
+        assert (await storage.grant(path=Path("/a.txt"), principal="ann", level="read_write", authority=system)).success
+        assert (await storage.grant(path=Path("/b.txt"), principal="ann", level="read", authority=system)).success
+        assert (await storage.delete(path=Path("/a.txt"), authority=system)).success
+        assert (await storage.delete(path=Path("/b.txt"), authority=system)).success
+        assert (await storage.delete(path=Path("/c.txt"), authority=system)).success
+        stale = "0" * 20
+        cases: list[tuple[Authority, dict[str, Any]]] = [
+            (ANN, {"path": Path("/a.txt")}),
+            (ANN, {"path": Path("/b.txt")}),
+            (ANN, {"path": Path("/c.txt")}),
+            (ANN, {"path": Path("/missing.txt")}),
+            (ANN, {"paths": [Path("/b.txt"), Path("/a.txt")], "if_vids": {Path("/a.txt"): stale}}),
+            (ANN, {"paths": [Path("/a.txt"), Path("/b.txt")], "if_vids": {Path("/a.txt"): stale}}),
+            (Authority.anonymous(), {"path": Path("/a.txt")}),
+        ]
+        for who, kwargs in cases:
+            async with storage._host.session_factory() as session:
+                judged = await judge_restore(session, storage._host, storage._gate, who, **kwargs)
+            actual = await storage.restore(**kwargs, authority=who)
+            if actual.success:
+                assert judged.refusals == ()
+                assert (
+                    judged.plan is not None
+                    and judged.plan.judged is not None
+                    and len(judged.plan.judged.claims) == len(actual.rows)
+                )
+                # Put back into trash so later cases see the same state.
+                assert (await storage.delete(path=Path("/a.txt"), authority=system)).success
+            else:
+                expected = [(e.kind, e.path, e.severity, e.message, e.retryable) for e in actual.errors]
+                got = [(e.kind, e.path, e.severity, e.message, e.retryable) for e in judged.refusals]
+                assert got == expected
+        await storage.close()
+
+    async def test_a_refused_restore_proof_grows_by_four_reads_a_target(self, tmp_path) -> None:
+        storage = DatabaseStorage(url=_url(tmp_path))
+        system = Authority.system()
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=system)).success
+        paths = [Path(f"/hidden/f{i:02}.txt") for i in range(10)]
+        assert (
+            await storage.write(entries=[Entry(path=p, content="x") for p in paths], parents=True, authority=system)
+        ).success
+        assert (await storage.delete(paths=paths, authority=system)).success
+        # Warm ANN's rights cache first.
+        assert (await storage.stat(path=Path("/hidden/f00.txt"), authority=ANN)).success is False
+        await storage._host.settle_statistics()
+        statements = recorded(storage)
+
+        proof_one = await storage.admits(RestoreCall(paths=paths[:1]), authority=ANN)
+        assert [e.kind for e in proof_one.errors] == [ErrorKind.not_found]
+        proof_one_count = len(statements.verbs())
+
+        statements.clear()
+        verb_one = await storage.restore(paths=paths[:1], authority=ANN)
+        assert [e.kind for e in verb_one.errors] == [ErrorKind.not_found]
+        verb_one_count = len(statements.verbs())
+
+        statements.clear()
+        proof_ten = await storage.admits(RestoreCall(paths=paths), authority=ANN)
+        assert [e.kind for e in proof_ten.errors] == [ErrorKind.not_found] * 10
+        proof_ten_count = len(statements.verbs())
+
+        assert proof_one_count == 9
+        assert proof_ten_count == 45
+        assert proof_ten_count - proof_one_count == 36
+        assert proof_one_count == verb_one_count - 2
+        await storage.close()
+
+
+async def _assert_room_overwrite_records_attested_proof(storage: DatabaseStorage) -> None:
+    assert (await storage.write(entries=[Entry(path=Path("/shared.txt"), content="v1")])).success is True
+    edge_svc = authority_from_token(lawful_claims(sub="bridge", kind="service", scope=ATTEST_MEMBERS_SCOPE))
+    assert isinstance(edge_svc, Authority)
+    room = authority_from_attestation(edge_svc, ["b", "a", "a"])
+    assert isinstance(room, Authority)
+
+    assert (await storage.write(entries=[Entry(path=Path("/shared.txt"), content="v2")], authority=edge_svc)).success
+    assert (await storage.write(entries=[Entry(path=Path("/shared.txt"), content="v3")], authority=room)).success
+    # Identical rewrite mints zero additional version rows.
+    assert (await storage.write(entries=[Entry(path=Path("/shared.txt"), content="v3")], authority=room)).success
+
+    rows = await _versions(storage, "/shared.txt")
+    assert len(rows) == 3
+    assert rows[0]["provenance"] == "system"
+    assert rows[0]["actor"] == "system"
+    assert rows[0]["subjects"] == []
+    assert rows[1]["provenance"] == "edge"
+    assert rows[1]["actor"] == "bridge"
+    assert rows[1]["source_identity"] == "bridge"
+    assert rows[1]["subjects"] == ["bridge"]
+    assert rows[2]["provenance"] == "attested"
+    assert rows[2]["actor"] == "bridge"
+    assert rows[2]["source_identity"] == "bridge"
+    assert rows[2]["subjects"] == ["a", "b"]
+
+
+async def test_room_overwrite_records_attested_proof_and_only_its_members(tmp_path: Any) -> None:
+    """Overwriting once as the edge service and once as an attested room records exact provenance and subjects."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        await _assert_room_overwrite_records_attested_proof(storage)
+    finally:
+        await storage.close()
+
+
+@pytest.mark.postgres
+async def test_room_overwrite_records_attested_proof_and_only_its_members_postgres() -> None:
+    """PostgreSQL leg: attested room overwrite records provenance='attested' and only its attested members."""
+    async with server_storage("VFS_TEST_POSTGRES_URL") as storage:
+        await _assert_room_overwrite_records_attested_proof(storage)
+
+
 class _TxLog:
     """Per-transaction SQL statements recorded on a SQLite engine, excluding control and statistics statements."""
 
@@ -3422,6 +3611,41 @@ class TestStoredTrashRetention:
         assert failed.success is False
         assert failed.ops == ("set_trash_days",)
         assert failed.errors[0].kind == ErrorKind.schema_mismatch
+        await storage.close()
+
+    async def test_a_negative_trash_period_is_refused_at_every_public_door_and_by_the_stored_row(
+        self, tmp_path
+    ) -> None:
+        constructors = [
+            lambda: DatabaseStorage(url=_fresh_url(tmp_path), trash_days=-1),
+            lambda: SQLiteStorage(path=tmp_path / "door.sqlite", trash_days=-1),
+            lambda: InMemoryStorage(trash_days=-1),
+            lambda: PostgresStorage(url="postgresql+asyncpg://vfs@localhost/vfs", trash_days=-1),
+            lambda: EngineHost(url=_fresh_url(tmp_path), trash_days=-1),
+        ]
+        for build in constructors:
+            with pytest.raises(ValueError, match="trash_days must be an int between 0"):
+                build()
+
+        storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=0)
+        assert (await storage.write(entries=[Entry(path=Path("/gone.txt"), content="x")])).success is True
+        assert (await storage.delete(path=Path("/gone.txt"))).success is True
+        with pytest.raises(ValueError, match="trash_days must be an int between 0"):
+            await storage.set_trash_days(-1)
+        # A statement that goes round the storage meets the row's own check, on the mount as provisioned.
+        meta = storage._host.tables.meta
+        async with storage._host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            with pytest.raises(IntegrityError, match="ck_vfs_meta_trash_days_non_negative"):
+                await conn.execute(update(meta).values(trash_days=-1))
+            await session.rollback()
+        async with storage._host.session_factory() as session:
+            assert (await session.execute(select(meta.c.trash_days))).scalar_one() == 0
+        # So the trash head judges and sweeps with a period the shared cutoff rule takes.
+        head = Path("/.vfs/trash")
+        assert (await storage.admits(DestroyCall(path=head), authority=Authority.system())).success is True
+        swept = await storage.destroy(path=head, authority=Authority.system())
+        assert swept.success is True and [str(row.path) for row in swept.rows] == ["/.vfs/trash/gone.txt"]
         await storage.close()
 
     async def test_orphans_reclaimed_is_explicit_and_does_not_double_count_retries(

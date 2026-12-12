@@ -4,10 +4,12 @@ matrix (invalid, parameter named, zero dispatch), and the precedence pins."""
 from __future__ import annotations
 
 import inspect
-from typing import TYPE_CHECKING, get_args
+from typing import TYPE_CHECKING, Any, cast, get_args
 
 import pytest
 
+import vfs.params as params_mod
+import vfs.steps as steps_mod
 from tests.base.test_authority import ALICE, CALLS
 from tests.support.base_doubles import RecorderFS, RecorderStorage
 from vfs.base import AsyncVirtualFileSystem
@@ -21,8 +23,8 @@ from vfs.ops import (
     TRAVERSE_LIMIT_DEFAULT,
     WRITE_GATED_OPS,
 )
-from vfs.params import GRANTABLE, INT_CEILING, PARAMS, POSTURES, RULES, param_violation
-from vfs.results import ErrorKind, Run
+from vfs.params import GRANTABLE, INT_CEILING, PARAMS, POSTURES, RULES, ParamKind, ParamSpec, param_violation
+from vfs.results import ErrorKind, ResultError, Run, classified
 from vfs.results.render import _PARENTS_OPS
 from vfs.session import AsyncSession
 from vfs.storage.grants import GRANTABLE_LEVELS, Posture
@@ -50,6 +52,62 @@ def test_every_verb_signature_matches_the_table() -> None:
         sig_names = {name for name in inspect.signature(verb).parameters if name != "self"}
         table_names = {spec.name for spec in specs}
         assert sig_names == table_names, f"{op}: drift on {sig_names ^ table_names}"
+
+
+@pytest.mark.parametrize("op", sorted(ALL_OPS))
+async def test_a_verb_hands_its_gate_each_argument_of_its_signature_under_its_own_name(
+    op: Op, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Breaks if a verb's call dict drops a parameter, renames one, adds one, or holds another's value.
+
+    The dict is written by hand in each verb and is what a policy's step is built from, so it is read
+    where the verb hands it to the gate and held to the verb's own signature and to the table.
+    """
+    handed: list[tuple[str, dict[str, object]]] = []
+
+    def stop_at_the_gate(_self: AsyncVirtualFileSystem, gated: str, /, **params: object) -> ResultError:
+        handed.append((gated, params))
+        return classified(ErrorKind.invalid, detail="stopped at the gate")
+
+    monkeypatch.setattr(AsyncVirtualFileSystem, "_gate_params", stop_at_the_gate)
+    fs = RecorderFS()
+    names = [name for name in inspect.signature(getattr(AsyncVirtualFileSystem, op)).parameters if name != "self"]
+    given = {name: object() for name in names}
+    answer = await getattr(fs, op)(**given)
+    assert [error.kind for error in answer.errors] == [ErrorKind.invalid]
+    assert fs.calls == []
+    ((gated, params),) = handed
+    assert gated == op
+    assert sorted(params) == sorted(names) == sorted(spec.name for spec in PARAMS[op])
+    assert [name for name in names if params[name] is not given[name]] == []
+
+
+def test_value_checkers_table_covers_every_param_kind() -> None:
+    expected = frozenset(get_args(ParamKind))
+    assert frozenset(params_mod._VALUE_CHECKERS) == expected
+
+
+def test_require_all_param_kinds_refuses_incomplete_table() -> None:
+    with pytest.raises(ValueError, match="ParamKind"):
+        params_mod.require_all_param_kinds("test", {k: v for k, v in params_mod._VALUE_CHECKERS.items() if k != "str"})
+
+
+def test_check_value_refuses_unknown_param_kind() -> None:
+    bad_spec = ParamSpec(name="mystery", kind=cast("Any", "unknown_kind"))
+    with pytest.raises(ValueError, match="unknown_kind"):
+        params_mod._check_value("read", bad_spec, "anything")
+
+
+def test_step_field_conversion_refuses_unknown_param_kind() -> None:
+    bad_spec = ParamSpec(name="mystery", kind=cast("Any", "unknown_kind"))
+    with pytest.raises(AssertionError):
+        steps_mod._convert_field(bad_spec, "mystery", "anything")
+
+
+@pytest.mark.parametrize("kind", ["str", "bytes", "int", "bool", "vid", "authority", "request_key", "version_key"])
+def test_step_field_conversion_keeps_a_scalar_kinds_value(kind: ParamKind) -> None:
+    value = object()
+    assert steps_mod._convert_field(ParamSpec(name="value", kind=kind), "value", value) is value
 
 
 def test_parents_hint_ops_match_params_table() -> None:

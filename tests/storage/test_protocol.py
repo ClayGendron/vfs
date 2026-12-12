@@ -23,11 +23,13 @@ from vfs.ops import ACCEPT_BODY_OPS, ALL_OPS, GRANT_OPS, MODE_OPS, MUTATING_OPS,
 from vfs.paths import Path
 from vfs.results import Outcome
 from vfs.storage import (
+    ADMITS,
     TRAIT_KEYS,
     TRAIT_VALUES,
     ResolvedPair,
     StorageBackend,
     SupportsAcceptBody,
+    SupportsAdmits,
     SupportsClose,
     SupportsInstallExtensions,
     SupportsModes,
@@ -35,6 +37,7 @@ from vfs.storage import (
     SupportsPatternSearch,
     SupportsRankedSearch,
     SupportsRebuild,
+    SupportsReplayLookup,
     SupportsTraits,
     SupportsTraversal,
     TransportError,
@@ -42,6 +45,8 @@ from vfs.storage import (
 )
 from vfs.storage import protocol as protocol_module
 from vfs.storage.backends.memory import InMemoryStorage
+from vfs.storage.backends.postgres import PostgresStorage
+from vfs.storage.backends.sqlite import SQLiteStorage
 from vfs.storage.protocol import METHOD_ATOMICITY, Atomicity
 
 if TYPE_CHECKING:
@@ -464,3 +469,60 @@ def test_the_seam_docstring_states_the_atomic_unit_once() -> None:
 def test_the_atomic_unit_sentence_is_written_once_under_src() -> None:
     found = sum(" ".join(module.read_text().split()).count(ATOMIC_UNIT_SENTENCE) for module in SRC.rglob("*.py"))
     assert found == 1
+
+
+async def test_the_database_storages_answer_admits(tmp_path: FilePath) -> None:
+    """SQLite, Postgres, and in-memory storages satisfy SupportsAdmits without exposing admits as a verb."""
+    sqlite = SQLiteStorage(path=str(tmp_path / "admits.sqlite"))
+    postgres = PostgresStorage(url="postgresql+asyncpg://user:pass@localhost/vfs")
+    memory = InMemoryStorage()
+    try:
+        for storage in (sqlite, postgres, memory):
+            assert isinstance(storage, SupportsAdmits)
+            assert ADMITS not in storage_ops(storage)
+            assert ADMITS not in storage.capabilities()
+    finally:
+        await sqlite.close()
+        await postgres.close()
+        await memory.close()
+
+
+async def test_the_database_storages_answer_lookup_replay(tmp_path: FilePath) -> None:
+    """SQLite, Postgres, and in-memory storages satisfy SupportsReplayLookup without exposing it as a verb."""
+    sqlite = SQLiteStorage(path=str(tmp_path / "replay_lookup.sqlite"))
+    postgres = PostgresStorage(url="postgresql+asyncpg://user:pass@localhost/vfs")
+    memory = InMemoryStorage()
+    try:
+        for storage in (sqlite, postgres, memory):
+            assert isinstance(storage, SupportsReplayLookup)
+            assert "lookup_replay" not in storage_ops(storage)
+            assert "lookup_replay" not in storage.capabilities()
+        assert "SupportsReplayLookup" in vfs.storage.__all__
+        assert "SupportsReplayLookup" not in vfs.__all__
+    finally:
+        await sqlite.close()
+        await postgres.close()
+        await memory.close()
+
+
+def test_changing_call_rejects_non_changing_op() -> None:
+    """changing_call refuses an op outside WRITE_GATED_OPS with ValueError."""
+    with pytest.raises(ValueError, match="not one"):
+        vfs.storage.changing_call("read", {"path": Path("/a")})
+
+
+def test_keyed_call_rejects_non_keyed_op() -> None:
+    """keyed_call refuses an op outside KEYED_OPS with ValueError."""
+    with pytest.raises(ValueError, match="not one"):
+        vfs.storage.keyed_call("chmod", {"path": Path("/a"), "executable": True})
+
+
+async def test_admits_destroy_rejects_non_trash_path(tmp_path: FilePath) -> None:
+    """DatabaseStorage.admits refuses DestroyCall targeting a non-trash path before opening a session."""
+    storage = SQLiteStorage(path=str(tmp_path / "destroy_prelude.sqlite"))
+    try:
+        answer = await storage.admits(vfs.storage.DestroyCall(path=Path("/live.txt")))
+        assert not answer.success
+        assert answer.errors[0].kind == "vfs.invalid"
+    finally:
+        await storage.close()

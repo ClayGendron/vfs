@@ -97,3 +97,35 @@ def test_the_cut_of_a_block_copies_its_kept_lines_once() -> None:
     cut = cut_body(Body([Block(text, 1, ())], "\n"), 1_000)
     assert cut.text == "a\n" * 499 + "a"
     assert _CountedSlices.slices == 1
+
+
+def test_cut_body_tracks_kept_indices_and_supports_whole_blocks_and_accept() -> None:
+    b0 = Block("alpha\nbeta", 1, ("/b",), (5,), (9,))
+    b1 = Block("gamma\ndelta", 1, ("/a",), (2, 5), (3,))
+    b2 = Block("epsilon", 1, ("/c",), (0,), (1,))
+    body = Body([b0, b1, b2], "\n")
+
+    # Partial lines under whole_blocks=False keep partial text without finishing b1's indices.
+    partial = cut_body(body, len("alpha\nbeta\ngamma"))
+    assert partial.text == "alpha\nbeta\ngamma"
+    assert partial.kept_indices == (5,)
+    assert partial.kept_secondary_indices == (9,)
+
+    # whole_blocks=True omits partial lines of b1 cleanly.
+    whole = cut_body(body, len("alpha\nbeta\ngamma"), whole_blocks=True)
+    assert whole.text == "alpha\nbeta"
+    assert whole.kept_indices == (5,)
+    assert whole.kept_secondary_indices == (9,)
+
+    # accept returning False stops cleanly before the rejected block and deduplicates ascending indices.
+    seen: list[tuple[int, ...]] = []
+
+    def stop_at_zero(block: Block) -> bool:
+        seen.append(block.indices)
+        return 0 not in block.indices
+
+    accepted = cut_body(body, 1_000, whole_blocks=True, accept=stop_at_zero)
+    assert accepted.text == "alpha\nbeta\ngamma\ndelta"
+    assert accepted.kept_indices == (2, 5)
+    assert accepted.kept_secondary_indices == (3, 9)
+    assert seen == [(5,), (2, 5), (0,)]

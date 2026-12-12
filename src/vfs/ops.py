@@ -122,6 +122,12 @@ READ_OPS: Final[frozenset[Op]] = frozenset(
 )
 """Ops that only observe — they must keep working on read-only mounts."""
 
+ListingOp = Literal["ls", "tree", "glob"]
+"""The listing ops that support cursor pagination with ``after`` and ``limit``."""
+
+LISTING_OPS: Final[frozenset[ListingOp]] = frozenset(get_args(ListingOp))
+"""The listing ops that support cursor pagination (``ls``, ``tree``, ``glob``)."""
+
 EXEC_OPS: Final[frozenset[Op]] = frozenset({"exec"})
 """Ops that execute a capability — not a namespace mutation, not a read."""
 
@@ -133,6 +139,9 @@ GRANT_WRITE_OPS: Final[frozenset[Op]] = GRANT_OPS - {"grants"}
 
 WRITE_GATED_OPS: Final[frozenset[Op]] = MUTATING_OPS | GRANT_WRITE_OPS
 """Every op a read-only mount refuses: the mutations and the grant writes."""
+
+DESTRUCTIVE_OPS: Final[frozenset[Op]] = frozenset({"delete", "destroy", "move", "write", "edit", "revoke", "rmedge"})
+"""Write-gated verbs that can delete, remove, or overwrite stored state."""
 
 KEYED_OPS: Final[frozenset[Op]] = frozenset(
     {"write", "edit", "mkdir", "delete", "restore", "copy", "move", "mkedge", "rmedge", "grant", "revoke"}
@@ -285,8 +294,20 @@ with the operator too."""
 ALL_OPS: Final[frozenset[Op]] = MUTATING_OPS | READ_OPS | EXEC_OPS | GRANT_OPS
 """Every routed op. The drift test pins the router's public surface to this."""
 
+AGENT_OPS: Final[frozenset[Op]] = ALL_OPS - DEVELOPER_OPS
+"""Every routed op eligible for an agent-facing MCP tool surface (never ``DEVELOPER_OPS`` and never ``cli``)."""
+
 MANAGEMENT_METHODS: Final[frozenset[str]] = frozenset(
-    {"add_mount", "remove_mount", "update_mount", "install_extensions", "close", "locate", "locate_edge"}
+    {
+        "add_mount",
+        "remove_mount",
+        "update_mount",
+        "install_extensions",
+        "close",
+        "locate",
+        "locate_edge",
+        "open_mounts",
+    }
 )
 """The router's public coroutines that manage the mount tree or a mount's storage rather than route an op."""
 
@@ -387,6 +408,9 @@ CaseMode = Literal["sensitive", "insensitive", "smart"]
 
 GrepOutputMode = Literal["lines", "files", "count"]
 """What ``grep`` returns. The matching lines, the files that hold a match, or the number of matches in each file."""
+
+AuthoredProvenance = Literal["user", "agent", "system"]
+"""Who ``mkedge`` says made its edges: a person, an agent, or the system. ``extracted`` is reserved to ``rebuild``."""
 
 SCAN_TIER_BUDGET: Final = 25_000
 """The candidate cap shared by the ``grep`` and ``search`` verbs' scan tier and the shell's scan gate."""

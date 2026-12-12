@@ -78,6 +78,7 @@ _KIND_TO_EXC: dict[ErrorKind, type[VFSError]] = {
     ErrorKind.cross_mount: WriteConflictError,
     ErrorKind.unauthenticated: UnauthenticatedError,
     ErrorKind.permission_denied: WriteConflictError,
+    ErrorKind.policy_denied: WriteConflictError,
     ErrorKind.read_only: WriteConflictError,
     ErrorKind.invalid: ValidationError,
     ErrorKind.syntax: ValidationError,

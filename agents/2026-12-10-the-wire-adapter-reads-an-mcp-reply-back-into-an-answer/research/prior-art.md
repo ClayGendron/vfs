@@ -1,0 +1,51 @@
+# Prior art: Safe inbound deserialization of MCP `CallToolResult`, untrusted base64 media, and fail-closed typed wire payloads
+
+Research conducted on 2026-12-10 for Landing 5 of the MCP wire adapter (`from_call_tool_result` and fail-closed `Run.from_payload`).
+
+## 1. Deserializing untrusted MCP `CallToolResult` replies (native structured vs foreign/unstructured)
+
+### MCP wire model across revisions (`2024-11-05` to `2026-07-28`)
+- Under the Model Context Protocol (`CallToolResult` in `2025-06-18`, `2025-11-25`, and `2026-07-28` schemas), a `tools/call` reply carries `content` (an array of typed blocks: `text`, `image`, `audio`, `resource_link`, and embedded `resource`), optional `structuredContent`, optional `isError` (default `false` when omitted), optional `_meta`, and on `2026-07-28` `resultType` (`"complete"` or `"input_required"`).
+- Two structural shifts in MCP directly constrain a client-side deserializer:
+  1. **`structuredContent` is an arbitrary JSON value on `2026-07-28`** (not restricted to JSON objects as in `2025-06-18`/`2025-11-25`), and servers returning `structuredContent` are not required to duplicate it into `content` (several tools return `content: []` alongside `structuredContent`). A foreign deserializer must therefore accept any JSON value in `structuredContent` and materialize a single `application/json` row when `content` is empty.
+  2. **Closed SDK unions reject future block types.** Probed directly on `mcp-types==2.3.0` (`probes/audit_from_payload.py`): `mcp_types.CallToolResult.model_validate` raises `ValidationError` on any block whose `type` is outside `{text, image, audio, resource_link, resource}` (for example `{"type": "video", ...}`). Accepting a raw JSON `Mapping` beside `mcp_types.CallToolResult` at the adapter boundary lets a transport capture the raw reply and preserve future block types intact instead of failing the entire tool call.
+- **Two distinct meanings of `isError: true`.** The MCP specification splits protocol errors (JSON-RPC `-32600`..`-32603`) from tool execution errors (`CallToolResult` with `isError: true`), which intentionally have no standardized error-code taxonomy (tracked as MCP spec gap `#3003`). Real MCP servers return `isError: true` interchangeably for bad arguments, rate limits, missing resources, and uncaught exceptions.
+  - For a **foreign** MCP tool, `isError: true` carries no machine-readable VFS `ErrorKind`; minting one would lie about retryability and cause. Treating it as a completed execution with `exit_code=1`, joined text blocks on `stderr`, retained `structured` extra, and zero minted fatal `ErrorKind` matches both Unix subprocess semantics and VFS's `Run` contract (`src/vfs/results/execution.py:55-75`).
+  - For a **native** VFS peer, `structuredContent` already carries classified `ResultError` evidence (`errors` + `success`), and `isError` is derived from `not success`. Reconciling `isError: true` into `claimed_success = False` preserves VFS's evidence-first rule: fatal `ResultError`s always win over a peer claiming `success: true`, and a peer setting `isError: true` (or `structuredContent["success"] = False`) without any fatal `ResultError` synthesizes one fatal `vfs.internal` carrying `data["vfs.claim"] = {"success": False}` rather than silently succeeding.
+
+## 2. Defensive decoding of untrusted base64 and media blocks
+
+### Pre-decode size guards against memory exhaustion (CWE-770 / CWE-400)
+- CWE-770 (*Allocation of Resources Without Limits or Throttling*) and CWE-400 (*Uncontrolled Resource Consumption*) identify the classic decoder vulnerability: decoding or allocating an output buffer from an untrusted encoded payload before checking its size against configured ceilings (seen repeatedly in RPC/codec CVEs, e.g. `CVE-2018-6789` and recent MCP/codec memory-exhaustion advisories).
+- For RFC 4648 padded base64, the decoded byte length is known in **O(1)** time and **O(1)** space before allocating a single output byte:
+  - A maximum raw byte budget $B$ corresponds to an encoded character ceiling of $\lceil B / 3 \rceil \times 4 = ((B + 2) // 3) \times 4$ (e.g., `1,398,104` ASCII characters for `1 MiB`).
+  - Rejecting any string with `len(s) > ((B + 2) // 3) * 4` before regex scanning or calling `base64.b64decode` prevents both CPU scanning and multi-megabyte heap allocations on hostile 10+ MiB base64 bombs.
+  - Once length is within ceiling and verified to be a multiple of 4, exact decoded length is `(len(s) // 4) * 3 - pad` (`pad` in `{0, 1, 2}`), checked against both per-block and remaining total media budgets before calling `base64.b64decode`.
+- Equally important: **error records must never echo raw base64** (cf. CWE-770 unbounded validation refusals such as `CVE-2026-129345` in `beam_mcp`). Quarantine and truncation errors record only the block/row index, decoded/limit byte counts, and a bounded reason string.
+
+### Strict RFC 4648 §4 / §3.5 validation
+- RFC 4648 §3 identifies five recurring interop and security flaws across base64 decoders: embedded line feeds (§3.1), missing padding (§3.2), silently ignoring non-alphabet characters (§3.3), confusing standard (`+/`) and URL-safe (`-_`) alphabets (§3.4), and accepting non-zero trailing pad bits (§3.5, which allows multiple encodings to decode to the same bytes and enables signature/hash or canonical-comparison confusion).
+- Live probe on Python 3.13 (`probes/prototype_inverse.py`) confirmed two subtleties:
+  1. `EntryRow.model_validate` (`val_json_bytes="base64"`, `src/vfs/models/entry.py:530`) accepts both standard and URL-safe alphabets with **no size cap**, so `from_call_tool_result` must bound and decode legacy `row["data"]` before handing rows to `EntryRow.model_validate`.
+  2. Python's `base64.b64decode(..., validate=True)` rejects non-alphabet characters, whitespace, and bad lengths, **but accepts non-canonical non-zero pad bits** (e.g. `"AB=="` silently decodes to `b"\x00"`, identical to `"AA=="`). Re-encoding only the final 1 or 2 decoded bytes (`base64.b64encode(decoded[-(3 - pad):]).decode("ascii") == encoded[-4:]`) closes RFC 4648 §3.5 in O(1) time.
+
+### Safe media-to-row reattachment (preventing row-confusion / spoofing)
+- Naive MCP/RPC attachment schemes match media blocks by positional order (`blocks[i] -> rows[i]`) or by bare filename/path. Both fail under adversarial or partial replies:
+  - Positional matching breaks whenever a row is text-only, linked rather than inlined, skipped by first-fit budgeting, or quarantined during deserialization.
+  - Bare path matching breaks on duplicate paths (e.g. version history rows at the same path) and allows a crafted block to overwrite the wrong row.
+- Landing 3 stamps reverse-DNS `_meta` keys (`dev.vfs/path`, optional `dev.vfs/version`, and disambiguating `dev.vfs/row` for duplicate paths). Safe inbound reattachment requires:
+  1. Tracking a `wire_row_index -> surviving_row_index` map across per-row quarantines so a quarantined wire row 0 never causes `_meta["dev.vfs/row"] = 0` to land on surviving row 0 (formerly wire row 1).
+  2. Requiring **all** supplied coordinates (`path`, optional `version`, optional `row`) to agree with a **unique** surviving row and its populated base MIME type.
+  3. Rejecting duplicate attachments to the same row, never mutating rows that already hold a disagreeing legacy body, and never dereferencing `ResourceLink` or embedded `resource.uri` URIs (preventing SSRF / CWE-918).
+
+## 3. Fail-closed deserialization of damaged typed payloads
+
+### Why silent zero-value defaults violate wire trust boundaries
+- In gRPC / Protocol Buffers (`proto.Unmarshal` in Go/C++/Java/Rust), a wire corruption or type mismatch (invalid wire type, bad varint, invalid UTF-8 in proto3 string, out-of-range value) returns an explicit unmarshal error (`codes.Internal` on the RPC boundary) rather than silently fabricating a zero-initialized message and reporting `OK`. Similarly, Rust's `serde` and Pydantic's `model_validate` fail closed on type/constraint violations.
+- Contrast that with `Outcome.from_payload` on `dev@4cfbc4a` (`src/vfs/results/envelope.py:390-394`):
+  - For **collection-bearing** answers (`Rows`, `Ranking`, `Graph`, `Grants`, `Maintenance`), per-item validation salvages valid rows/nodes/edges/grants/reports while recording a `Severity.warning` for a damaged envelope field (such as a bad `next_after` or `legs`). That is intentional partial-recovery leniency: the items themselves were individually validated and remain trustworthy.
+  - For **`Run`** (`src/vfs/results/execution.py:55-91`), there are **no items**. Its entire payload IS envelope-level scalar state (`stdout`, `stderr`, `exit_code`, `statuses`, `fuel_used`), where the default `exit_code=0` and empty `errors` mean **"the program ran and succeeded with status 0"**.
+  - Falling back to `Run(errors=[warning])` on a damaged field (e.g. `exit_code="boom"`, `exit_code=256`, `stdout=123`) violates fail-closed semantics twice: it drops the program's output and status, and it **fabricates a false positive** (`success=True, exit_code=0`) from Pydantic field defaults.
+  - Furthermore, live probing on `dev@4cfbc4a` (`probes/audit_from_payload.py`) revealed a second defect: even when `Run.from_payload` *does* record a fatal error (`_hopeless`, `vfs.claim`, malformed `errors` item, or a fatal `ResultError` with missing/zero `exit_code`), it returns `Run(success=False, exit_code=0)`, breaking `Run`'s own documented invariant (`run_of` at `execution.py:245`: "a failed call never reports 0") and causing callers that branch on `exit_code == 0` to treat a corrupt or failed wire reply as success.
+  - Finally, Python's `isinstance(False, int)` lets Pydantic's default non-strict `int` field coerce JSON `exit_code: false` into `0` and `exit_code: true` into `1`; rejecting `bool` on `Run.exit_code` and `Run.fuel_used` closes that coercion hole cleanly.
+- Recording `Run`'s envelope-field quarantine at **`Severity.error`** and lifting any failed `Run` whose `exit_code == 0` via `run_of` (setting `exit_code = exit_status(first_fatal.kind)`, which is `NOT_RUN = 126` for `vfs.internal` and `2` for `vfs.invalid`) restores strict fail-closed behavior at the wire boundary without disturbing lenient per-item recovery on the six collection-bearing/envelope `Outcome` types.

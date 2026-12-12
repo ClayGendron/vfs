@@ -41,12 +41,14 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, TypeVar, cast
 
+from vfs import decisions
 from vfs.deadline import Deadline
 from vfs.native import extension
 from vfs.offload import call_offloaded, shell_pool
 from vfs.results import ErrorKind, ResultError, Run, classified
 from vfs.results.execution import CARET_WINDOW as CARET_WINDOW
 from vfs.results.execution import with_caret
+from vfs.results.render import is_bytes_sourced, render_placeholder
 from vfs.shell.budgets import (
     BUDGET_STATUS as BUDGET_STATUS,
 )
@@ -58,6 +60,9 @@ from vfs.shell.budgets import (
 )
 from vfs.shell.budgets import (
     DEADLINE_STATUS as DEADLINE_STATUS,
+)
+from vfs.shell.budgets import (
+    DEFAULT_DEADLINE_MS as DEFAULT_DEADLINE_MS,
 )
 from vfs.shell.budgets import (
     HOST_BUDGETS as HOST_BUDGETS,
@@ -113,6 +118,12 @@ from vfs.shell.host_components import (
 )
 from vfs.shell.manuals import HOST_MANUALS, HOST_SPELLINGS, SHELL_BRAND
 from vfs.shell.programs import PROGRAMS
+from vfs.shell.terminal import (
+    TerminalCapture,
+    active_capture,
+    clear_active_capture,
+    restore_active_capture,
+)
 from vfs.shell.unavailable import (
     NETWORK_REFUSAL as NETWORK_REFUSAL,
 )
@@ -122,6 +133,7 @@ from vfs.shell.unavailable import (
 from vfs.shell.unavailable import (
     UNKNOWN_PROGRAMS as UNKNOWN_PROGRAMS,
 )
+from vfs.steps import Line
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -144,7 +156,7 @@ ENVIRONMENT: Final[tuple[tuple[str, str], ...]] = (
 )
 """The environment a line starts with."""
 
-DEADLINE_SECONDS: Final = 30.0
+DEADLINE_SECONDS: Final[float] = DEFAULT_DEADLINE_MS / 1000
 """The wall a line runs under, from its start to its end, the time its verbs take included."""
 
 HOST_NAME: Final = "vfs"
@@ -267,15 +279,18 @@ async def run_line(
         host_spellings=list(HOST_SPELLINGS),
     )
     held = _HELD.get()
+    via = Line(text=line, cwd=cwd)
     if turns is None or turns in held:
-        return await _driven(fs, line, authority, start, limits, deadline)
+        with decisions.in_line(via):
+            return await _driven(fs, line, authority, start, limits, deadline)
     try:
         await _within(deadline, turns.acquire)
     except _DeadlinePassedError:
         return _timed_out()
     token = _HELD.set((*held, turns))
     try:
-        return await _driven(fs, line, authority, start, limits, deadline)
+        with decisions.in_line(via):
+            return await _driven(fs, line, authority, start, limits, deadline)
     finally:
         _HELD.reset(token)
         turns.release()
@@ -314,6 +329,7 @@ async def run_cli(
         stdin=stdin,
         limits=lowered.to_limits(),
         fuel=lowered.fuel,
+        deadline=Deadline.after(lowered.deadline_ms / 1000),
         turns=lines.turns,
     )
 
@@ -328,6 +344,37 @@ def _timed_out() -> Run:
     return Run(ops=LINE_OPS, errors=[ended_fact({"kind": "timeout"})], exit_code=DEADLINE_STATUS)
 
 
+def _finalize_terminal_capture(
+    capture: TerminalCapture,
+    span: tuple[str, int, int] | None,
+    stdout: bytearray,
+) -> None:
+    """Verify *span* against *stdout* and populate *capture* for MCP wire projection."""
+    if span is None:
+        capture.release_candidate()
+        return
+    open_key, start, end = span
+    row = capture.get(open_key)
+    if row is None or not is_bytes_sourced(row):
+        capture.release_candidate()
+        return
+    if not (0 <= start <= end == len(stdout)):
+        capture.release_candidate()
+        return
+    expected_len = len(row.data) if row.data is not None else row.size_bytes
+    if expected_len is None or (end - start) != expected_len:
+        capture.release_candidate()
+        return
+    if row.data is not None and bytes(stdout[start:end]) != row.data:
+        capture.release_candidate()
+        return
+    prefix = stdout[:start].decode(errors="replace")
+    sep = "" if (not prefix or prefix.endswith("\n")) else "\n"
+    capture.row = row
+    capture.wire_stdout = f"{prefix}{sep}{render_placeholder(row)}\n"
+    capture.release_candidate()
+
+
 async def _driven(
     fs: Router,
     line: str,
@@ -337,60 +384,70 @@ async def _driven(
     deadline: Deadline,
 ) -> Run:
     """Make the machine on a worker of the shell's pool and drive it to its end, under ``deadline``."""
+    capture = active_capture()
+    reset_capture = clear_active_capture()
     try:
-        machine = await _within(deadline, partial(call_offloaded, shell_pool(), partial(_started, start, deadline)))
-    except _DeadlinePassedError:
-        return _timed_out()
-    except ValueError as error:
-        kind, message, fields = error.args
-        if kind == "timeout":
+        try:
+            machine = await _within(deadline, partial(call_offloaded, shell_pool(), partial(_started, start, deadline)))
+        except _DeadlinePassedError:
             return _timed_out()
-        data = with_caret(line, dict(fields))
-        fact = classified(_FAILURE_KIND.get(kind, ErrorKind.internal), detail=message, data=data or None)
-        where = f"line {data['line']}: " if "line" in data else ""
-        printed = f"{SHELL_NAME}: {where}{message}\n"
-        return Run(ops=LINE_OPS, errors=[fact], stdout="", stderr=printed, exit_code=2)
-    verb_calls = limits.get("verb_calls", dict(extension().SHELL_BUDGETS)["verb_calls"])
-    host = _Host(fs, authority, verb_calls, deadline)
-    stdout = bytearray()
-    stderr = bytearray()
-    statuses: list[tuple[int, ...]] = []
-    replies: list[tuple[str, str, object]] = []
-    ended_info: Mapping[str, Any] | None = None
-    try:
-        while True:
-            stepped = partial(call_offloaded, shell_pool(), partial(machine.step, replies))
-            output, requests, (state, status, ended_info), ended = await _within(deadline, stepped)
-            statuses.extend(tuple(pipeline) for pipeline in ended)
-            for stream, chunk in output:
-                (stdout if stream == 1 else stderr).extend(chunk)
-            replies = await _answered(host, requests, deadline)
-            if state != "running":
-                break
-    except asyncio.CancelledError:
-        machine.cancel()
-        raise
-    except _BudgetSpentError:
-        machine.cancel()
-        state, status = "ended", BUDGET_STATUS
-        ended_info = {"kind": "budget", "budget": "verb_calls", "limit": verb_calls}
-    except _DeadlinePassedError:
-        machine.cancel()
-        state, status = "ended", DEADLINE_STATUS
-        ended_info = {"kind": "timeout"}
-    errors = list(host.evidence)
-    if state == "ended":
-        errors.append(ended_fact(ended_info))
-        stderr.extend(budget_sentence(ended_info, shell_name=SHELL_NAME).encode())
-    return Run(
-        ops=LINE_OPS,
-        errors=errors,
-        stdout=stdout.decode(errors="replace"),
-        stderr=stderr.decode(errors="replace"),
-        exit_code=status,
-        statuses=tuple(statuses),
-        fuel_used=machine.fuel_used,
-    )
+        except ValueError as error:
+            kind, message, fields = error.args
+            if kind == "timeout":
+                return _timed_out()
+            data = with_caret(line, dict(fields))
+            fact = classified(_FAILURE_KIND.get(kind, ErrorKind.internal), detail=message, data=data or None)
+            where = f"line {data['line']}: " if "line" in data else ""
+            printed = f"{SHELL_NAME}: {where}{message}\n"
+            return Run(ops=LINE_OPS, errors=[fact], stdout="", stderr=printed, exit_code=2)
+        verb_calls = limits.get("verb_calls", dict(extension().SHELL_BUDGETS)["verb_calls"])
+        host = _Host(fs, authority, verb_calls, deadline, capture=capture)
+        stdout = bytearray()
+        stderr = bytearray()
+        statuses: list[tuple[int, ...]] = []
+        replies: list[tuple[str, str, object]] = []
+        ended_info: Mapping[str, Any] | None = None
+        try:
+            while True:
+                stepped = partial(call_offloaded, shell_pool(), partial(machine.step, replies))
+                output, requests, (state, status, ended_info), ended = await _within(deadline, stepped)
+                statuses.extend(tuple(pipeline) for pipeline in ended)
+                for stream, chunk in output:
+                    (stdout if stream == 1 else stderr).extend(chunk)
+                replies = await _answered(host, requests, deadline)
+                if state != "running":
+                    break
+        except asyncio.CancelledError:
+            machine.cancel()
+            raise
+        except _BudgetSpentError:
+            machine.cancel()
+            state, status = "ended", BUDGET_STATUS
+            ended_info = {"kind": "budget", "budget": "verb_calls", "limit": verb_calls}
+        except _DeadlinePassedError:
+            machine.cancel()
+            state, status = "ended", DEADLINE_STATUS
+            ended_info = {"kind": "timeout"}
+        if capture is not None:
+            if state == "done":
+                _finalize_terminal_capture(capture, machine.terminal_span, stdout)
+            else:
+                capture.release_candidate()
+        errors = list(host.evidence)
+        if state == "ended":
+            errors.append(ended_fact(ended_info))
+            stderr.extend(budget_sentence(ended_info, shell_name=SHELL_NAME).encode())
+        return Run(
+            ops=LINE_OPS,
+            errors=errors,
+            stdout=stdout.decode(errors="replace"),
+            stderr=stderr.decode(errors="replace"),
+            exit_code=status,
+            statuses=tuple(statuses),
+            fuel_used=machine.fuel_used,
+        )
+    finally:
+        restore_active_capture(reset_capture)
 
 
 async def _answered(host: _Host, requests: Sequence[Any], deadline: Deadline) -> list[tuple[str, str, object]]:
@@ -471,14 +528,22 @@ class _DeadlinePassedError(Exception):
 class _Host:
     """One line's answers: each request a public verb called as the line's authority."""
 
-    def __init__(self, fs: Router, authority: Authority, verb_calls: int, deadline: Deadline | None = None) -> None:
+    def __init__(
+        self,
+        fs: Router,
+        authority: Authority,
+        verb_calls: int,
+        deadline: Deadline | None = None,
+        *,
+        capture: TerminalCapture | None = None,
+    ) -> None:
         self._fs = fs
         self._authority = authority
         self._deadline = deadline or Deadline.never()
         self._verb_budget = verb_calls
         self._verb_calls = 0
         self._log = RefusalLog(limit=LINE_FACTS)
-        self._files = OpenFileCache(fs, authority, self._log, max_bytes=READING_BYTES)
+        self._files = OpenFileCache(fs, authority, self._log, max_bytes=READING_BYTES, capture=capture)
         self._programs = ProgramRunner(self._log)
 
     @property
@@ -517,7 +582,8 @@ class _Host:
         if op not in _UNCOUNTED:
             self.draw()
         if op == "read":
-            return await self._read(args["path"], args["open"], args["offset"], args["length"])
+            terminal = bool(args.get("terminal", False))
+            return await self._read(args["path"], args["open"], args["offset"], args["length"], terminal=terminal)
         if op == "stat":
             return await self._stat(args["path"])
         if op == "list":
@@ -546,8 +612,8 @@ class _Host:
         await sleep(seconds)
         return "done", None
 
-    async def _read(self, path: str, opened: str, offset: int, length: int) -> tuple[str, object]:
-        return await self._files.read(path, opened, offset, length)
+    async def _read(self, path: str, opened: str, offset: int, length: int, *, terminal: bool) -> tuple[str, object]:
+        return await self._files.read(path, opened, offset, length, terminal=terminal)
 
     async def _stat(self, path: str) -> tuple[str, object]:
         result = await self._fs.stat(path, columns=STAT_COLUMNS, authority=self._authority)

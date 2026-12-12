@@ -881,6 +881,26 @@ class TestVersionAttribution:
         row = self._row(None)
         assert (row.actor, row.subjects, row.provenance, row.source_identity) == (None, (), None, None)
 
+    def test_attested_version_survives_model_round_trip(self) -> None:
+        row = Version(
+            file=Path("/shared.md"),
+            number=1,
+            content="hello",
+            content_hash=content_digest("hello"),
+            actor="room-bridge",
+            subjects=("a", "b"),
+            provenance="attested",
+            source_identity="room-bridge",
+        )
+        restored = Version.model_validate_json(row.model_dump_json())
+        assert restored == row
+        assert restored.provenance == "attested"
+        for prov in ("edge", "constructed", "system", None):
+            v = row.model_copy(update={"provenance": prov})
+            assert Version.model_validate_json(v.model_dump_json()).provenance == prov
+        with pytest.raises(ValidationError):
+            Version.model_validate({**row.model_dump(), "provenance": "forged"})
+
 
 # ---------------------------------------------------------------------------
 # Bytes bodies — a bytes-sourced entry and its version row

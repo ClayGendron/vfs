@@ -125,6 +125,7 @@ impl FileReader {
                 open,
                 offset,
                 length: CHUNK as u64,
+                terminal: false,
             },
         )
         .await?;

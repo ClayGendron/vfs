@@ -19,21 +19,25 @@ import pytest
 from sqlalchemy.exc import DBAPIError
 
 from tests.support.base_doubles import RunnerStorage
-from vfs import AsyncVirtualFileSystem, VirtualFileSystem
+from vfs import AsyncVirtualFileSystem, Decision, Line, ReadStep, Step, VirtualFileSystem, policy
 from vfs.authority import Authority, Principal
 from vfs.deadline import Deadline
+from vfs.models.entry import EntryRow
 from vfs.native import extension
+from vfs.paths import Path as VfsPath
 from vfs.results import ErrorKind, Run
 from vfs.results.kinds import Severity
 from vfs.shell import host as host_module
 from vfs.shell import run_line
+from vfs.shell.host_components import OpenFileCache, RefusalLog
+from vfs.shell.terminal import TerminalCapture, active_capture, capture_terminal_file
 from vfs.storage.backends.database import seams
 from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from vfs.models import Change, EntryRow
+    from vfs.models import Change
     from vfs.results import A, Ranking, Rows
 
 SYSTEM = Authority.system()
@@ -542,8 +546,8 @@ async def test_a_body_read_to_its_end_is_let_go(monkeypatch: pytest.MonkeyPatch)
     held: list[int] = []
     real_read = host_module._Host._read
 
-    async def counted(self: Any, *args: Any) -> tuple[str, object]:
-        reply = await real_read(self, *args)
+    async def counted(self: Any, *args: Any, **kwargs: Any) -> tuple[str, object]:
+        reply = await real_read(self, *args, **kwargs)
         held.append(self._held)
         return reply
 
@@ -582,8 +586,8 @@ async def test_bodies_whose_readers_stopped_early_are_bounded(monkeypatch: pytes
     held: list[int] = []
     real_read = host_module._Host._read
 
-    async def counted(self: Any, *args: Any) -> tuple[str, object]:
-        reply = await real_read(self, *args)
+    async def counted(self: Any, *args: Any, **kwargs: Any) -> tuple[str, object]:
+        reply = await real_read(self, *args, **kwargs)
         held.append(self._held)
         return reply
 
@@ -853,8 +857,11 @@ async def main():
     later = [await run_line(fs, f"echo {i}", ADA) for i in range(10)]
     tickers = 0
     for task in os.listdir("/proc/self/task"):
-        with open(f"/proc/self/task/{task}/comm") as comm:
-            tickers += comm.read().strip() == "vfs-shell-epoch"
+        try:
+            with open(f"/proc/self/task/{task}/comm") as comm:
+                tickers += comm.read().strip() == "vfs-shell-epoch"
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # a thread that ended between the listing and the read is no ticker
     print(first.exit_code, [line.stdout for line in later] == [f"{i}\\n" for i in range(10)], tickers)
 
 asyncio.run(main())
@@ -1491,6 +1498,353 @@ async def test_a_sandboxed_sed_writes_no_file_through_the_router() -> None:
     result = await fs.cli("sed --sandbox 'w /work/out' /work/f.txt; echo st=$?", authority=ADA)
     assert result.stdout == "st=1\n"
     assert not (await fs.stat("/work/out", authority=SYSTEM)).rows
+
+
+async def test_each_verb_of_a_line_is_a_step_with_via() -> None:
+    seen: list[Step] = []
+
+    @policy
+    async def record(step: Step) -> Decision:
+        seen.append(step)
+        return Decision.allow()
+
+    fs = await _seeded(seed=False)
+    ok(await fs.write(path="/a", content="hello\n", authority=SYSTEM))
+    ok(await fs.write(path="/c", content="bye\n", authority=SYSTEM))
+    fs.add_policy(record)
+
+    line = "cat /a; echo x > /b; rm /c"
+    result = await fs.cli(line, authority=ADA)
+    assert result.exit_code == 0
+    assert [s.verb for s in seen] == ["stat", "read", "stat", "stat", "write", "stat", "delete"]
+    assert all(s.via == Line(text=line, cwd="/") for s in seen)
+
+    seen.clear()
+    await fs.read("/a", authority=ADA)
+    assert len(seen) == 1 and seen[0].via is None
+
+
+async def test_a_line_is_shown_to_no_policy_itself() -> None:
+    calls = 0
+
+    @policy
+    async def count(step: Step) -> Decision:
+        nonlocal calls
+        calls += 1
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(policies=[count])
+    result = await fs.cli("echo hi", authority=ADA)
+    assert result.exit_code == 0 and result.stdout == "hi\n"
+    assert calls == 0
+
+
+async def test_a_denied_step_fails_as_a_command() -> None:
+    @policy
+    async def block_contracts(step: ReadStep) -> Decision:
+        if step.touches("/contracts"):
+            return Decision.deny("no peeking")
+        return Decision.allow()
+
+    fs = await _seeded(seed=False)
+    ok(await fs.write(path="/contracts/a", content="secret\n", parents=True, authority=SYSTEM))
+    fs.add_policy(block_contracts)
+
+    result = await fs.cli("cat /contracts/a || echo fallback", authority=ADA)
+    assert result.exit_code == 0
+    assert result.stdout == "fallback\n"
+    assert "Permission denied" in result.stderr
+    assert any(e.kind is ErrorKind.policy_denied for e in result.errors)
+
+
+@pytest.mark.parametrize("mount", ["/vault", "/vault/deep"])
+@pytest.mark.parametrize("line", ["cat {address}", "head -c 6 {address}"])
+async def test_a_trash_address_on_a_mount_is_denied_as_its_original_path(mount: str, line: str) -> None:
+    @policy
+    async def block_contracts(step: ReadStep) -> Decision:
+        if step.touches(f"{mount}/contracts"):
+            return Decision.deny("no peeking")
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(policies=[block_contracts])
+    for point in ("/vault", "/vault/deep"):
+        await fs.add_mount(InMemoryStorage(), point, authority=SYSTEM)
+        ok(await fs.set_posture(point, "read_write", authority=SYSTEM))
+    ok(await fs.write(path=f"{mount}/contracts/old.md", content="SECRET\n", parents=True, authority=SYSTEM))
+    ok(await fs.delete(f"{mount}/contracts/old.md", authority=SYSTEM))
+
+    result = await fs.cli(line.format(address=f"{mount}/.vfs/trash/contracts/old.md"), authority=ADA)
+    assert result.exit_code == 1 and result.stdout == ""
+    assert "Permission denied" in result.stderr
+    assert any(e.kind is ErrorKind.policy_denied for e in result.errors)
+
+
+@pytest.mark.parametrize("mount", ["", "/vault"])
+@pytest.mark.parametrize("line", ["ls {root}", "find {root}"])
+async def test_a_listing_of_a_bare_trash_root_is_denied_as_the_same_listing_of_the_mounts_root(
+    mount: str, line: str
+) -> None:
+    @policy
+    async def block_contracts(step: Step) -> Decision:
+        if step.touches(f"{mount}/contracts"):
+            return Decision.deny("no peeking")
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(policies=[block_contracts])
+    await fs.add_mount(InMemoryStorage(), "/vault", authority=SYSTEM)
+    ok(await fs.set_posture("/vault", "read_write", authority=SYSTEM))
+    ok(await fs.write(path=f"{mount}/contracts/old.md", content="SECRET\n", parents=True, authority=SYSTEM))
+    ok(await fs.delete(f"{mount}/contracts/old.md", authority=SYSTEM))
+
+    at_root = await fs.cli(line.format(root=mount or "/"), authority=ADA)
+    at_trash = await fs.cli(line.format(root=f"{mount}/.vfs/trash"), authority=ADA)
+    for result in (at_root, at_trash):
+        assert result.exit_code != 0 and result.stdout == ""
+        assert [e.kind for e in result.errors] == [ErrorKind.policy_denied]
+    assert at_trash.exit_code == at_root.exit_code
+
+
+@pytest.mark.parametrize("mount", ["", "/vault"])
+@pytest.mark.parametrize("line", ["ls {root}", "find {root}"])
+async def test_a_listing_of_a_bare_trash_root_with_no_policy_names_the_deleted_file(mount: str, line: str) -> None:
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mount(InMemoryStorage(), "/vault", authority=SYSTEM)
+    ok(await fs.set_posture("/vault", "read_write", authority=SYSTEM))
+    ok(await fs.write(path=f"{mount}/contracts/old.md", content="SECRET\n", parents=True, authority=SYSTEM))
+    ok(await fs.delete(f"{mount}/contracts/old.md", authority=SYSTEM))
+
+    result = await fs.cli(line.format(root=f"{mount}/.vfs/trash"), authority=ADA)
+    assert result.exit_code == 0
+    assert "old.md" in result.stdout
+
+
+_PIXEL_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
+_PIXEL_PNG_MODIFIED = _PIXEL_PNG + b"MODIFIED"
+
+
+async def _terminal_capture_fs() -> AsyncVirtualFileSystem:
+    fs = await _seeded(seed=False)
+    ok(await fs.write(path="/notes/pixel.png", data=_PIXEL_PNG, parents=True, authority=SYSTEM))
+    ok(await fs.write(path="/notes/text.txt", content="hello\n", authority=SYSTEM))
+    return fs
+
+
+async def test_terminal_capture_reuses_the_authorized_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert len(_PIXEL_PNG) == 68
+    fs = await _terminal_capture_fs()
+    try:
+        read_calls = 0
+        mutate_after_first = False
+        orig_read = fs.read
+
+        async def spy_read(*args: Any, **kwargs: Any) -> Any:
+            nonlocal read_calls, mutate_after_first
+            read_calls += 1
+            res = await orig_read(*args, **kwargs)
+            if mutate_after_first:
+                mutate_after_first = False
+                ok(await fs.write(path="/notes/pixel.png", data=_PIXEL_PNG_MODIFIED, authority=SYSTEM))
+            return res
+
+        monkeypatch.setattr(fs, "read", spy_read)
+        plain = await fs.cli("cat /notes/pixel.png", authority=ADA)
+        assert plain.exit_code == 0 and read_calls == 1
+
+        read_calls = 0
+        mutate_after_first = True
+        with capture_terminal_file(max_bytes=68) as cap_exact:
+            captured = await fs.cli("cat /notes/pixel.png", authority=ADA)
+        assert captured.exit_code == 0
+        assert read_calls == 1, "capture must reuse the single authorized open with zero extra reads"
+        assert cap_exact.row is not None
+        assert cap_exact.row.version == 1
+        assert cap_exact.row.data == _PIXEL_PNG
+        assert cap_exact.wire_stdout == "[binary /notes/pixel.png image/png 68B v1]\n"
+        assert (await orig_read("/notes/pixel.png", authority=SYSTEM)).rows[0].version == 2
+        assert active_capture() is None
+    finally:
+        await fs.close()
+
+
+async def test_terminal_capture_over_budget_keeps_metadata_only() -> None:
+    fs = await _terminal_capture_fs()
+    try:
+        with capture_terminal_file(max_bytes=67) as cap_meta:
+            res_meta = await fs.cli("cat /notes/pixel.png", authority=ADA)
+        assert res_meta.exit_code == 0
+        assert cap_meta.row is not None
+        assert cap_meta.row.data is None and "data" not in cap_meta.row.populated
+        assert cap_meta.row.size_bytes == 68 and cap_meta.row.version == 1
+        assert cap_meta.wire_stdout == "[binary /notes/pixel.png image/png 68B v1]\n"
+    finally:
+        await fs.close()
+
+
+async def test_terminal_capture_ignores_text_files() -> None:
+    fs = await _terminal_capture_fs()
+    try:
+        with capture_terminal_file(max_bytes=1024) as cap_text:
+            res_text = await fs.cli("cat /notes/text.txt", authority=ADA)
+        assert res_text.exit_code == 0 and res_text.stdout == "hello\n"
+        assert cap_text.row is None and cap_text.wire_stdout is None
+    finally:
+        await fs.close()
+
+
+async def test_terminal_capture_separates_prefix_without_newline() -> None:
+    fs = await _terminal_capture_fs()
+    try:
+        with capture_terminal_file(max_bytes=1024) as cap_prefix:
+            res_prefix = await fs.cli("printf hi; cat /notes/pixel.png", authority=ADA)
+        assert res_prefix.exit_code == 0
+        assert cap_prefix.row is not None
+        assert cap_prefix.wire_stdout == "hi\n[binary /notes/pixel.png image/png 68B v1]\n"
+    finally:
+        await fs.close()
+
+
+async def test_terminal_capture_isolates_nested_policy_cli() -> None:
+    fs = await _terminal_capture_fs()
+    try:
+        nested_seen: list[Any] = []
+
+        @policy
+        async def nested_probe(step: Step) -> Decision:
+            if step.verb == "read" and step.touches("/notes/pixel.png") and not nested_seen:
+                nested_seen.append(active_capture())
+                await fs.cli("cat /notes/text.txt", authority=ADA)
+            return Decision.allow()
+
+        fs.add_policy(nested_probe)
+        with capture_terminal_file(max_bytes=1024) as cap_outer:
+            await fs.cli("cat /notes/pixel.png", authority=ADA)
+        assert nested_seen == [None]
+        assert cap_outer.row is not None and cap_outer.row.data == _PIXEL_PNG
+    finally:
+        await fs.close()
+
+
+async def test_terminal_capture_isolates_concurrent_tasks() -> None:
+    fs = await _terminal_capture_fs()
+    try:
+
+        async def run_one(line: str, cap_limit: int) -> tuple[Any, Any]:
+            with capture_terminal_file(max_bytes=cap_limit) as cap:
+                await fs.cli(line, authority=ADA)
+                return cap.row, cap.wire_stdout
+
+        (row_a, wire_a), (row_b, wire_b) = await asyncio.gather(
+            run_one("cat /notes/pixel.png", 68),
+            run_one("cat /notes/text.txt", 68),
+        )
+        assert row_a is not None and row_a.data == _PIXEL_PNG and wire_a is not None
+        assert row_b is None and wire_b is None
+    finally:
+        await fs.close()
+
+
+async def test_terminal_capture_resets_context_on_cancellation() -> None:
+    fs = await _terminal_capture_fs()
+    try:
+
+        async def run_cancelled() -> None:
+            with capture_terminal_file(max_bytes=1024):
+                await fs.cli("sleep 5", authority=ADA)
+
+        cancel_task = asyncio.create_task(run_cancelled())
+        await asyncio.sleep(0)
+        cancel_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancel_task
+        assert active_capture() is None
+    finally:
+        await fs.close()
+
+
+async def test_terminal_capture_discards_when_output_budget_ends_line() -> None:
+    fs = await _terminal_capture_fs()
+    try:
+        with capture_terminal_file(max_bytes=1024) as cap_ended:
+            ended = await fs.cli("cat /notes/pixel.png", limits={"output_bytes": 10}, authority=ADA)
+        assert not ended.success and cap_ended.row is None and cap_ended.wire_stdout is None
+    finally:
+        await fs.close()
+
+
+async def test_terminal_capture_eviction_reread_conflict_discards_open() -> None:
+    fs = await _terminal_capture_fs()
+    try:
+        cap_evict = TerminalCapture(max_bytes=1024)
+        cache = OpenFileCache(fs, ADA, RefusalLog(), max_bytes=10, capture=cap_evict)
+        assert (await cache.read("/notes/pixel.png", "0#0", 0, 10, terminal=True))[0] == "data"
+        assert cap_evict.get("0#0") is not None
+        # Force eviction of /notes/pixel.png by reading another file, then overwrite it.
+        assert (await cache.read("/notes/text.txt", "0#1", 0, 1, terminal=False))[0] == "data"
+        ok(await fs.write(path="/notes/pixel.png", data=_PIXEL_PNG_MODIFIED, authority=SYSTEM))
+        conflict = await cache.read("/notes/pixel.png", "0#0", 10, 10, terminal=True)
+        assert conflict == ("error", "invalid")
+        assert cap_evict.get("0#0") is None
+    finally:
+        await fs.close()
+
+
+async def test_terminal_capture_missing_read_discards_safely() -> None:
+    fs = await _terminal_capture_fs()
+    try:
+        cap_evict = TerminalCapture(max_bytes=1024)
+        cache = OpenFileCache(fs, ADA, RefusalLog(), max_bytes=10, capture=cap_evict)
+        assert (await cache.read("/notes/missing.bin", "0#2", 0, 10, terminal=True))[0] == "error"
+        cap_evict.discard_open("0#missing")
+    finally:
+        await fs.close()
+
+
+def test_finalize_terminal_capture_ignores_missing_span() -> None:
+    cap = TerminalCapture(max_bytes=1024)
+    host_module._finalize_terminal_capture(cap, None, bytearray(b"abc"))
+    assert cap.row is None
+
+
+def test_finalize_terminal_capture_ignores_text_row() -> None:
+    cap = TerminalCapture(max_bytes=1024)
+    text_row = EntryRow.model_validate(
+        {"path": VfsPath("/a.txt"), "kind": "file", "source": "text", "content": "abc", "populated": {"source"}}
+    )
+    cap.record("k1", text_row)
+    host_module._finalize_terminal_capture(cap, ("k1", 0, 3), bytearray(b"abc"))
+    assert cap.row is None
+
+
+@pytest.mark.parametrize(
+    ("span", "stdout_bytes"),
+    [
+        ((0, 3), b"abcd"),
+        ((1, 4), b"abcd"),
+        ((0, 4), b"wxyz"),
+    ],
+    ids=["out_of_bounds", "length_mismatch", "byte_mismatch"],
+)
+def test_finalize_terminal_capture_rejects_mismatched_span(
+    span: tuple[int, int],
+    stdout_bytes: bytes,
+) -> None:
+    cap = TerminalCapture(max_bytes=1024)
+    bin_row = EntryRow.model_validate(
+        {
+            "path": VfsPath("/a.png"),
+            "kind": "file",
+            "source": "bytes",
+            "data": b"abcd",
+            "size_bytes": 4,
+            "version": 1,
+            "populated": {"path", "kind", "source", "data", "size_bytes", "version"},
+        }
+    )
+    cap.record("k", bin_row)
+    host_module._finalize_terminal_capture(cap, ("k", span[0], span[1]), bytearray(stdout_bytes))
+    assert cap.row is None
 
 
 async def test_shell_cp_across_mounts_and_exdev_for_mv_and_cp_r() -> None:

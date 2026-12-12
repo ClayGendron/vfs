@@ -17,6 +17,7 @@ from vfs.embedding.provider import (
     estimate_tokens,
     qualified_model_id,
 )
+from vfs.embedding.spec import embedder_from_spec
 from vfs.models.vector import NativeEmbeddingConfig
 
 __all__ = [
@@ -29,6 +30,7 @@ __all__ = [
     "Model2VecEmbeddingProvider",
     "NativeEmbeddingConfig",
     "OpenAIEmbeddingProvider",
+    "embedder_from_spec",
     "estimate_tokens",
     "hash_embedding",
     "qualified_model_id",

@@ -71,9 +71,12 @@ LAYERS: Ladder = (
     ("vfs.pattern_matching",),
     ("vfs.offload",),
     ("vfs.storage", "vfs.embedding", "vfs.rendering"),
+    ("vfs.steps",),
+    ("vfs.decisions",),
     (
         "vfs.storage.backends",
         "vfs.params",
+        "vfs.judging",
         "vfs.rerank",
         "vfs.permissions",
         "vfs.exceptions",
@@ -89,7 +92,11 @@ LAYERS: Ladder = (
     ("vfs.session", "vfs.skills"),
     ("vfs.sync_session",),
     ("vfs.sync",),
+    ("vfs.url",),
+    ("vfs.command_line",),
+    ("vfs.serve_options",),
     ("vfs.mcp",),
+    ("vfs.cli",),
     ("vfs",),
 )
 # The package root: the prefix of every module, so a module it alone places has no rung of its own.

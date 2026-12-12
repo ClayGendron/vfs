@@ -19,12 +19,13 @@ from vfs import Authority, Principal
 | `SYSTEM_NAME` | `"system"` | reserved `sub` of the system principal |
 | `ANONYMOUS_NAME` | `"anon"` | reserved `sub` of the anonymous principal |
 | `MAX_SUBJECTS` | `64` | upper bound on a subject set |
+| `ATTEST_MEMBERS_SCOPE` | `"vfs:attest-members"` | OAuth scope allowing a direct HTTP service to attest room members |
 
 ## Types
 
 `PrincipalKind` is `Literal["user", "service", "system", "anonymous"]`.
 
-`Provenance` is `Literal["edge", "constructed", "system"]`.
+`Provenance` is `Literal["edge", "constructed", "attested", "system"]`.
 
 `Narrowing` is an `Enum` with one member, `Narrowing.NONE`.
 
@@ -91,7 +92,8 @@ else:
 | `Authority.on_behalf_of` | `(subjects, *, actor, source_identity=None)` | subjects `frozenset(subjects)`, actor `actor`, provenance `constructed` |
 | `Authority.system` | `()` | subjects empty, actor `Principal("system", kind="system")`, provenance `system` |
 | `Authority.anonymous` | `()` | subjects `{anon}`, actor `anon`, provenance `constructed`, where `anon` is `Principal("anon", kind="anonymous")` |
-| `authority_from_token` | `(claims)` | subjects `{sub}`, actor the outer `act` principal or the subject itself, provenance `edge`, `source_identity` the signed `sub`; or one `vfs.invalid` refusal |
+| `authority_from_token` | `(claims, *, default_actor=None)` | subjects `{sub}`, actor the outer `act` principal, `default_actor`, or the subject itself, provenance `edge`, `source_identity` the signed `sub`; or one `vfs.invalid` refusal |
+| `authority_from_attestation` | `(service, members)` | subjects distinct `kind="user"` principals from `members`, actor `service.actor`, provenance `attested`, `source_identity` `service.source_identity`; or `vfs.permission_denied`, `vfs.budget_exhausted.authority`, or `vfs.invalid` |
 
 ### From a verified token
 
@@ -119,7 +121,33 @@ assert delegated.provenance == "edge"
 assert authority_from_token({**verified, "sub": "system"}).kind == ErrorKind.invalid
 ```
 
-The verifier that produces the claims is optional and lives in `vfs.mcp`, behind the `vfs-py[mcp]` extra: `PyJWTVerifier(issuer=..., audience=..., public_key=...)` checks an RS256 signature with one configured RSA key and returns the claims or one `vfs.unauthenticated` refusal.
+### From room attestation
+
+`authority_from_attestation(service, members)` is the only door that sets provenance `attested`. Before inspecting `members`, it requires `service` to be an `Authority` with `provenance == "edge"`, `actor.kind == "service"`, `subjects == frozenset({service.actor})`, `source_identity == service.actor.sub`, and `ATTEST_MEMBERS_SCOPE in service.actor.scopes`; any failure returns `vfs.permission_denied`. It then checks `isinstance(members, list)` and `len(members) >= 1` (`vfs.invalid`), checks `len(members) <= MAX_SUBJECTS` before scanning or deduplicating (`vfs.budget_exhausted.authority`), and validates every identifier while refusing reserved names and `service.actor.sub` (`vfs.invalid`).
+
+```python
+from vfs import Authority, authority_from_attestation, authority_from_token
+from vfs.results import ErrorKind
+
+svc = authority_from_token(
+    {
+        "iss": "https://issuer.example",
+        "aud": "https://files.example/mcp",
+        "exp": 4000000000,
+        "sub": "room-bridge",
+        "kind": "service",
+        "scope": "vfs:attest-members",
+    }
+)
+assert isinstance(svc, Authority)
+room = authority_from_attestation(svc, ["alice", "bob", "alice"])
+assert isinstance(room, Authority)
+assert room.provenance == "attested"
+assert room.subject_names == ("alice", "bob")
+assert authority_from_attestation(svc, []).kind == ErrorKind.invalid
+```
+
+The verifier that produces the claims is optional and lives in `vfs.mcp`, behind the `vfs-py[mcp]` extra: `PyJWTVerifier(issuer=..., audience=..., public_key=...)` (or `public_keys=[...]` / `public_keys={"kid": ...}`, with optional `leeway=`) checks an RS256 signature with up to 8 configured RSA keys and returns the claims or one `vfs.unauthenticated` refusal.
 
 ### Rules
 

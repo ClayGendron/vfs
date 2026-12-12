@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 
     from vfs.ops import Op
     from vfs.pattern_matching import ScopeChannel
+    from vfs.storage import ChangingCall, KeyedStorageCall
 
 # The rights verbs that answer memberships, which name no path; the other four answer grants.
 _MEMBER_OPS = frozenset({"add_member", "remove_member"})
@@ -88,7 +89,7 @@ def row_of(op: str, path: Path, **facts: Any) -> Any:
         return Grant(**grant)
     if not issubclass(answer, Rows):
         return Row(path=path)
-    row = cast("type[Rows[Any]]", answer)._row_type()
+    row = cast("type[Rows[Any]]", answer).row_type()
     if row is EdgeChange:
         return EdgeChange(source=path, type="echo", target=path, status="created")
     if row is SearchHit:
@@ -135,6 +136,7 @@ class RecorderStorage:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.authorities: list[Authority | None] = []  # one per recorded call, in order
         self.trait_reads = 0
+        self.replay_answer: Outcome | None = None
 
     def capabilities(self) -> frozenset[Op]:
         return self._caps if self._caps is not None else storage_ops(self)
@@ -231,6 +233,17 @@ class RecorderStorage:
 
     async def holds(self, *, authority: Authority | None = None, **kwargs: Any) -> Outcome:
         return self._answer("holds", kwargs, authority)
+
+    async def admits(self, call: ChangingCall, *, authority: Authority | None = None) -> Outcome:
+        self._answer("admits", {"op": call.op, "call": call}, authority)
+        return Outcome(ops=(call.op,))
+
+    async def lookup_replay(
+        self, call: KeyedStorageCall, *, request_key: str, authority: Authority | None = None
+    ) -> Outcome | None:
+        self.calls.append(("lookup_replay", {"op": call.op, "request_key": request_key, "call": call}))
+        self.authorities.append(authority)
+        return self.replay_answer
 
     async def add_member(self, *, authority: Authority | None = None, **kwargs: Any) -> Grants:
         return self._answer("add_member", kwargs, authority)

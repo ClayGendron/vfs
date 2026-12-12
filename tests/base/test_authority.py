@@ -483,6 +483,22 @@ def test_only_the_token_door_mints_edge() -> None:
     assert sites == [("authority.py", "authority_from_token")]
 
 
+def test_only_the_attestation_door_mints_attested() -> None:
+    """A second constructor call that writes ``provenance="attested"``, or one outside the attestation door, fails."""
+    package = pathlib.Path(vfs.authority.__file__).parent
+    sites = [
+        (path.relative_to(package).as_posix(), _enclosing_function(tree, keyword))
+        for path in sorted(package.rglob("*.py"))
+        for tree in [ast.parse(path.read_text())]
+        for keyword in ast.walk(tree)
+        if isinstance(keyword, ast.keyword)
+        and keyword.arg == "provenance"
+        and isinstance(keyword.value, ast.Constant)
+        and keyword.value.value == "attested"
+    ]
+    assert sites == [("authority.py", "authority_from_attestation")]
+
+
 def _enclosing_function(tree: ast.Module, target: ast.AST) -> str | None:
     """The name of the function whose body holds *target*, or ``None`` at module level."""
     for node in ast.walk(tree):

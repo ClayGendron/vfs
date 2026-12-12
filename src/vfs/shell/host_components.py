@@ -23,6 +23,7 @@ from vfs.shell.invocation import (
 )
 from vfs.shell.manuals import SPELLINGS as SPELLINGS
 from vfs.shell.programs import PROGRAMS
+from vfs.shell.terminal import _TERMINAL_COLUMNS, TerminalCapture
 from vfs.shell.unavailable import REFUSED_PROGRAMS, UNKNOWN_PROGRAMS
 
 if TYPE_CHECKING:
@@ -103,11 +104,20 @@ class _Seen(NamedTuple):
 class OpenFileCache:
     """Version-pinned, byte-bounded cache of bodies held for open file descriptors in one line."""
 
-    def __init__(self, fs: Router, authority: Authority, log: RefusalLog, *, max_bytes: int = READING_BYTES) -> None:
+    def __init__(
+        self,
+        fs: Router,
+        authority: Authority,
+        log: RefusalLog,
+        *,
+        max_bytes: int = READING_BYTES,
+        capture: TerminalCapture | None = None,
+    ) -> None:
         self._fs = fs
         self._authority = authority
         self._log = log
         self._max_bytes = max_bytes
+        self._capture = capture
         self._bodies: dict[_Seen, bytes] = {}
         self._held = 0
         self._opens: dict[str, _Seen] = {}
@@ -118,7 +128,15 @@ class OpenFileCache:
         """Bytes currently held across all cached file bodies."""
         return self._held
 
-    async def read(self, path: str, opened: str, offset: int, length: int) -> tuple[str, object]:
+    async def read(
+        self,
+        path: str,
+        opened: str,
+        offset: int,
+        length: int,
+        *,
+        terminal: bool = False,
+    ) -> tuple[str, object]:
         """A slice of the body the open named ``opened`` saw. Its first read is a ``read`` of the
         whole body, judged as the caller; a later one reads it again only if it gave way, and
         refuses it if the file has moved to another version since. Opens that saw one version of
@@ -126,20 +144,27 @@ class OpenFileCache:
         seen = self._opens.get(opened)
         body = None if seen is None else self._bodies.pop(seen, None)
         if body is None:
-            result = await self._fs.read(path, columns=_BODY, authority=self._authority)
+            columns = _TERMINAL_COLUMNS if (terminal and self._capture is not None and seen is None) else _BODY
+            result = await self._fs.read(path, columns=columns, authority=self._authority)
             refusal = self._log.refusal(result)
             if refusal is not None:
                 self.close(opened)
+                if self._capture is not None:
+                    self._capture.discard_open(opened)
                 return refusal
             row = result.rows[0]
             if seen is not None and (seen.version, seen.content_hash) != (row.version, row.content_hash):
                 self.close(opened)
+                if self._capture is not None:
+                    self._capture.discard_open(opened)
                 self._log.keep(classified(ErrorKind.conflict, Path(path), detail="the file changed while it was open"))
                 return "error", "invalid"
             if seen is None:
                 seen = _Seen(path, row.version, row.content_hash)
                 self._opens[opened] = seen
                 self._sharers[seen] = self._sharers.get(seen, 0) + 1
+                if terminal and self._capture is not None and row.source == "bytes":
+                    self._capture.record(opened, row)
             self._held -= len(self._bodies.pop(seen, b""))
             body = row.data if row.data is not None else (row.content or "").encode()
         else:

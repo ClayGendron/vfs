@@ -82,7 +82,7 @@ from vfs.results import (
     Severity,
     classified,
 )
-from vfs.storage import ResolvedPair
+from vfs.storage import MkdirCall, ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.database import backend as backend_module
 from vfs.storage.backends.database import replays as replays_module
@@ -1817,6 +1817,32 @@ async def test_the_retention_pass_skips_a_head_a_renewal_holds(env_var: str, mon
         kept = {row["request_id"] for row in await heads(storage)}
         assert request_id_of(ALICE, "late") in kept and len(kept) == 2
         assert await answer_rows(storage) == (2, 2)
+
+
+async def test_lookup_replay_refuses_not_ready_and_db_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``lookup_replay`` classifies ensure_ready refusals and storage/OS errors as the verb's answer type."""
+    storage = InMemoryStorage()
+    try:
+        assert (await storage.first_touch()).success
+
+        async def not_ready() -> ResultError:
+            return classified(ErrorKind.backend_unavailable, detail="schema not ready")
+
+        monkeypatch.setattr(storage._host, "ensure_ready", not_ready)
+        unready = await storage.lookup_replay(MkdirCall(path=Path("/x")), request_key="k-unready", authority=ALICE)
+        assert isinstance(unready, Rows)
+        assert [e.kind for e in unready.errors] == [ErrorKind.backend_unavailable]
+        monkeypatch.undo()
+
+        async def broken_lookup(call: KeyedCall[Any]) -> Any:
+            raise OSError("disk read failed")
+
+        monkeypatch.setattr(storage._replays, "lookup", broken_lookup)
+        failed = await storage.lookup_replay(MkdirCall(path=Path("/x")), request_key="k-io", authority=ALICE)
+        assert isinstance(failed, Rows)
+        assert [e.kind for e in failed.errors] == [ErrorKind.unavailable]
+    finally:
+        await storage.close()
 
 
 # ---------------------------------------------------------------------------

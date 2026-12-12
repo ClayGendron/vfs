@@ -12,6 +12,7 @@
 #![allow(clippy::arithmetic_side_effects)]
 
 use shell::host::{MemoryHost, Outcome};
+use shell::machine::{Machine, Request, RequestKey, Status, Stream, TerminalSpan};
 
 fn run(source: &str) -> Outcome {
     let mut host = MemoryHost::new();
@@ -110,5 +111,130 @@ fn each_entry_is_the_pipestatus_bash_reads_after_it() {
             .collect();
         let entries = statuses(item);
         assert_eq!(entries.last(), Some(&expected), "{item}");
+    }
+}
+
+const PIXEL: &[u8] = b"\x89PNG\r\n\x1a\n12345678";
+
+/// One `Request::Read` the machine sent: the open it names, and whether it asked to be terminal.
+#[derive(Debug)]
+struct Read {
+    open: RequestKey,
+    terminal: bool,
+}
+
+struct RunTrace {
+    stdout: Vec<u8>,
+    reads: Vec<Read>,
+    terminal: Option<TerminalSpan>,
+    status: Status,
+}
+
+fn drive(source: &str) -> RunTrace {
+    let mut host = MemoryHost::new();
+    host.add_dir("/work");
+    host.add_file("/work/pixel.png", PIXEL);
+    host.add_file("/work/other.txt", b"other\n");
+    host.add_file("/work/empty.bin", b"");
+    let mut config = host.config();
+    config.cwd = "/work".to_owned();
+    let mut machine = Machine::new(source, config).unwrap();
+    let mut replies = Vec::new();
+    let mut stdout = Vec::new();
+    let mut reads = Vec::new();
+    loop {
+        let step = machine.step(std::mem::take(&mut replies));
+        for (stream, bytes) in step.output {
+            if stream == Stream::Stdout {
+                stdout.extend_from_slice(&bytes);
+            }
+        }
+        for (key, req) in step.requests {
+            if let Request::Read {
+                ref open, terminal, ..
+            } = req
+            {
+                reads.push(Read {
+                    open: open.clone(),
+                    terminal,
+                });
+            }
+            let reply = host.answer_keyed(&key, &req);
+            replies.push((key, reply));
+        }
+        if step.status == Status::Running {
+            assert_eq!(step.terminal, None, "{source}: running step had terminal");
+            continue;
+        }
+        return RunTrace {
+            stdout,
+            reads,
+            terminal: step.terminal,
+            status: step.status,
+        };
+    }
+}
+
+/// `source` prints `prefix` then `body` whole, and marks the one terminal read's open over `body`'s span.
+fn assert_captured(source: &str, prefix: &[u8], body: &[u8]) {
+    let trace = drive(source);
+    assert_eq!(trace.status, Status::Done(0), "{source}");
+    assert_eq!(trace.stdout, [prefix, body].concat(), "{source}");
+    assert_eq!(trace.reads.len(), 1, "{source}: {:?}", trace.reads);
+    let read = &trace.reads[0];
+    assert!(read.terminal, "{source}: {read:?}");
+    let start = prefix.len() as u64;
+    let span = TerminalSpan {
+        open: read.open.clone(),
+        start,
+        end: start + body.len() as u64,
+    };
+    assert_eq!(trace.terminal, Some(span), "{source}");
+}
+
+#[test]
+fn a_completed_terminal_plain_cat_marks_its_open() {
+    for (source, prefix, body) in [
+        ("cat pixel.png", &b""[..], PIXEL),
+        ("f=pixel.png; cat -- \"$f\"", b"", PIXEL),
+        ("cat *.png", b"", PIXEL),
+        ("echo hi; cat pixel.png", b"hi\n", PIXEL),
+        ("echo hi | cat pixel.png", b"", PIXEL),
+        ("cat pixel.png || echo skip", b"", PIXEL),
+        ("cat empty.bin", b"", b""),
+    ] {
+        assert_captured(source, prefix, body);
+    }
+}
+
+/// A later pipeline, downstream pipe, stdin, flag, second operand, stdout redirect, substitution, compound
+/// stage, shadowing function, device or background job marks no open; `reads_as_terminal` is the read's flag.
+#[test]
+fn a_cat_that_is_not_the_completed_terminal_marks_no_open() {
+    for (source, reads_as_terminal) in [
+        ("cat pixel.png; echo after", true),
+        ("cat pixel.png; true", true),
+        ("cat pixel.png | wc -c", false),
+        ("cat", false),
+        ("cat -", false),
+        ("cat -n pixel.png", false),
+        ("cat pixel.png other.txt", false),
+        ("cat pixel.png > out.png", false),
+        ("cat pixel.png >&1", false),
+        ("echo $(cat pixel.png)", false),
+        ("{ cat pixel.png; }", false),
+        ("cat() { :; }; cat pixel.png", false),
+        ("cat /dev/null", false),
+        ("(cat other.txt) & cat pixel.png", true),
+    ] {
+        let trace = drive(source);
+        assert_eq!(trace.terminal, None, "{source}");
+        if !reads_as_terminal {
+            assert!(
+                trace.reads.iter().all(|read| !read.terminal),
+                "{source}: {:?}",
+                trace.reads
+            );
+        }
     }
 }

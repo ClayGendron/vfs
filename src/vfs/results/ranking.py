@@ -10,10 +10,10 @@ rows, best first, with two facts about the one search that made it:
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Self
 
 from vfs.models import SearchHit
-from vfs.results.envelope import Rows
+from vfs.results.envelope import Rows, sanitize_bytes
 
 # ---------------------------------------------------------------------------
 # The answer of a search
@@ -41,3 +41,16 @@ class Ranking(Rows[SearchHit]):
 
     legs: dict[str, Any] | None = None
     lexical_stats: dict[str, Any] | None = None
+
+    def _sanitized_for_payload(self, *, include_bytes: bool) -> Self:
+        base = super()._sanitized_for_payload(include_bytes=include_bytes)
+        updates: dict[str, Any] = {}
+        if base.legs is not None:
+            sanitized_legs = sanitize_bytes(base.legs, include_bytes=include_bytes)
+            if sanitized_legs is not base.legs:
+                updates["legs"] = sanitized_legs
+        if base.lexical_stats is not None:
+            sanitized_stats = sanitize_bytes(base.lexical_stats, include_bytes=include_bytes)
+            if sanitized_stats is not base.lexical_stats:
+                updates["lexical_stats"] = sanitized_stats
+        return base.model_copy(update=updates) if updates else base

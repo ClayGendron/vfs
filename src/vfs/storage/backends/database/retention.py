@@ -23,7 +23,7 @@ Honest scale profile:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
@@ -31,6 +31,7 @@ from sqlalchemy import case, delete, func, select
 
 from vfs.paths import TRASH_ROOT, Path
 from vfs.results import Change, ErrorKind, ResultError, Rows, Severity, classified, refused
+from vfs.storage.backends.database.cutoffs import EARLIEST_UTC, as_utc, retention_cutoff
 from vfs.storage.backends.database.dialects import StaleSnapshot
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.seams import seam
@@ -68,7 +69,6 @@ DEFAULT_TRASH_DAYS: Final = 90
 META_ROW_MISSING: Final = "the mount's metadata row is missing; repair or re-provision the mount"
 """Detail of the refusal a call gives when ``vfs_meta`` holds no row, so no stored period can be read or set."""
 
-_EARLIEST_UTC: Final = datetime.min.replace(tzinfo=UTC)
 _TRASH_ROOT_PATH: Final = Path._brand(TRASH_ROOT)
 
 
@@ -94,17 +94,6 @@ def checked_trash_days(value: object) -> int:
 def meta_row_missing() -> ResultError:
     """The refusal of a call that found no ``vfs_meta`` row: not retryable, since no retry brings the row back."""
     return classified(ErrorKind.unavailable, retryable=False, detail=META_ROW_MISSING)
-
-
-def retention_cutoff(instant: datetime, trash_days: int) -> datetime:
-    """UTC cutoff ``trash_days`` before *instant*, clamped to ``datetime.min`` UTC on overflow."""
-    if trash_days < 0:
-        raise ValueError(f"trash_days must be non-negative, got {trash_days}")
-    utc = _as_utc(instant)
-    max_days = (utc - _EARLIEST_UTC).days
-    if trash_days > max_days:
-        return _EARLIEST_UTC
-    return utc - timedelta(days=trash_days)
 
 
 async def reclaim_orphans(
@@ -246,8 +235,8 @@ async def run_retention(
     failing slice's error (with zero rows or orphans counted from the failing
     slice).
     """
-    utc = _as_utc(instant)
-    fence = _EARLIEST_UTC if (utc - _EARLIEST_UTC) < ORPHAN_AGE_FENCE else utc - ORPHAN_AGE_FENCE
+    utc = as_utc(instant)
+    fence = EARLIEST_UTC if (utc - EARLIEST_UTC) < ORPHAN_AGE_FENCE else utc - ORPHAN_AGE_FENCE
     open_only = not authority.is_system
 
     committed_rows: list[Change] = []
@@ -374,16 +363,6 @@ async def _stored_cutoff(tables: VFSTables, utc: datetime, session: AsyncSession
     if stored_days is None:
         return meta_row_missing()
     return retention_cutoff(utc, int(stored_days))
-
-
-def _as_utc(instant: datetime) -> datetime:
-    """Normalize *instant* to UTC, clamping pre-year-1 positive-offset instants to ``datetime.min`` UTC."""
-    if instant.tzinfo is None:
-        return instant.replace(tzinfo=UTC)
-    try:
-        return instant.astimezone(UTC)
-    except OverflowError:
-        return _EARLIEST_UTC
 
 
 def _orphan_table(tables: VFSTables, phase: OrphanPhase) -> Table:

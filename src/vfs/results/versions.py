@@ -22,11 +22,11 @@ from vfs.results.cut import Block, Body, checked_budget, cut_body
 from vfs.results.envelope import Rows, S, _merged_envelope, _unaddressable
 from vfs.results.kinds import Severity
 from vfs.results.projection import resolve_projection, validate_projection
-from vfs.results.render import escape_table_cell, is_bytes_sourced, render_errors, render_placeholder
+from vfs.results.render import escape_table_cell, is_bytes_sourced, more_lines, render_errors, render_placeholder
 from vfs.vid import format_version_key
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Callable, Container, Iterable, Sequence
 
     from vfs.results.envelope import ResultError
 
@@ -203,6 +203,45 @@ class Versions(Rows[VersionRow]):
     # Text rendering with budget-safe continuation keys
     # -------------------------------------------------------------------
 
+    def next_versions_after(self, shown: int) -> dict[Path, str]:
+        """The continuation keys of this page once a budget leaves only its first *shown* rows.
+
+        The keys are those of :meth:`next_versions_keeping` for the rows
+        before *shown*, for a renderer that draws the rows in the order
+        this answer holds them and cuts the page at its end.
+        """
+        return self.next_versions_keeping(range(shown))
+
+    def next_versions_keeping(self, kept: Container[int]) -> dict[Path, str]:
+        """The continuation keys of this page once a budget leaves only the rows at the *kept* indices.
+
+        Each file is judged by its own rows, in the order this answer
+        holds them, wherever a renderer drew them among the rows of other
+        files. A file with every row kept keeps the key the storage gave.
+        A file with a row left out resumes behind the last row of its
+        leading run kept, and a file whose first row was left out has no
+        key, since no key resumes it without a gap. Every renderer that
+        cuts a page takes its keys from here. *kept* is asked once for
+        each row, so a set or a range keeps this linear in the page.
+        """
+        last_kept: dict[Path, VersionRow] = {}
+        cut: set[Path] = set()
+        for index, row in enumerate(self.rows):
+            if row.path in cut:
+                continue
+            if index in kept:
+                last_kept[row.path] = row
+            else:
+                cut.add(row.path)
+        keys: dict[Path, str] = {}
+        for path, row in last_kept.items():
+            if path in cut:
+                if row.version is not None and row.vid is not None:
+                    keys[path] = format_version_key(row.version, row.vid)
+            elif path in self.next_versions:
+                keys[path] = self.next_versions[path]
+        return keys
+
     def to_str(
         self,
         *,
@@ -228,11 +267,11 @@ class Versions(Rows[VersionRow]):
         blocks = [Block(f"{header}\n{sep}", 0, ())]
         blocks.extend(Block(_render_row_line(row, columns), 1, (str(row.path),)) for row in self.rows)
         body = Body(blocks, "\n")
-        more_full = _more_lines(self.next_versions)
+        more_full = more_lines(self.next_versions)
         whole = "\n\n".join(p for p in (body.text, more_full, err_text) if p)
         if limit is None or len(whole) <= limit:
             return whole
-        return _cut_versions_body(body, self.rows, self.next_versions, err_text, limit, whole)
+        return _cut_versions_body(body, self, err_text, limit, whole)
 
 
 # ---------------------------------------------------------------------------
@@ -245,15 +284,9 @@ def _version_key(row: VersionRow) -> tuple[str, str | None]:
     return (str(row.path), row.vid)
 
 
-def _cut_versions_body(
-    body: Body,
-    rows: Sequence[VersionRow],
-    existing_keys: dict[Path, str],
-    err_text: str,
-    limit: int,
-    whole: str,
-) -> str:
+def _cut_versions_body(body: Body, answer: Versions, err_text: str, limit: int, whole: str) -> str:
     """Fit the table body, marker and recomputed continuation keys inside *limit* without lengthening *whole*."""
+    rows = answer.rows
     upper = min(len(rows) - 1, max(0, len(rows) - cut_body(body, max(0, limit - len(err_text))).rows_remaining))
     for k in range(upper, -1, -1):
         if k == 0:
@@ -261,7 +294,7 @@ def _cut_versions_body(
         else:
             shown_text = "\n".join(block.text for block in body.blocks[: k + 1])
             removed = len(body.text) - len(shown_text)
-            more = _more_lines(_continuation_after_cut(rows, k, existing_keys))
+            more = more_lines(answer.next_versions_after(k))
         marker = _truncation_marker(removed, len(rows) - k)
         text = f"{shown_text}\n{marker}" if shown_text else marker
         candidate = "\n\n".join(p for p in (text, more, err_text) if p)
@@ -308,31 +341,3 @@ def _render_row_line(row: VersionRow, columns: Sequence[str]) -> str:
             val = getattr(row, col, None)
             cells.append("-" if val is None else str(val))
     return "| " + " | ".join(escape_table_cell(c) for c in cells) + " |"
-
-
-def _more_lines(next_versions: dict[Path, str]) -> str:
-    if not next_versions:
-        return ""
-    return "\n".join(f"more: {path} after={token}" for path, token in next_versions.items())
-
-
-def _continuation_after_cut(
-    rows: Sequence[VersionRow],
-    shown_count: int,
-    existing: dict[Path, str],
-) -> dict[Path, str]:
-    """Build per-path continuation keys after a budget cut leaves only the first *shown_count* rows."""
-    shown = rows[:shown_count]
-    hidden = rows[shown_count:]
-    hidden_paths = {row.path for row in hidden}
-    last_shown: dict[Path, VersionRow] = {}
-    for row in shown:
-        last_shown[row.path] = row
-    out: dict[Path, str] = {}
-    for path, row in last_shown.items():
-        if path in hidden_paths:
-            if row.version is not None and row.vid is not None:
-                out[path] = format_version_key(row.version, row.vid)
-        elif path in existing:
-            out[path] = existing[path]
-    return out

@@ -391,3 +391,57 @@ def test_shell_budgets_is_typed_and_router_lines_defers_semaphore_creation() -> 
     fs = AsyncVirtualFileSystem(shell_budgets={"lines": 3})
     assert fs._lines._turns is None
     assert fs._lines.turns is fs._lines.turns
+
+
+async def test_deadline_ms_host_budget_and_lowering(monkeypatch: pytest.MonkeyPatch, sent: list[str]) -> None:
+    defaults = host_module.ShellBudgets.from_mapping()
+    assert defaults.deadline_ms == host_module.DEFAULT_DEADLINE_MS == 30_000
+    assert "deadline_ms" in host_module.HOST_BUDGETS
+    assert "deadline_ms" in host_module.LOWERABLE
+    assert "deadline_ms" not in host_module.LIMITS
+    assert "deadline_ms" not in defaults.to_limits()
+
+    custom = host_module.ShellBudgets.from_mapping({"deadline_ms": 7_500})
+    assert custom.deadline_ms == 7_500
+    assert "deadline_ms" not in custom.to_limits()
+
+    bad_values: tuple[Any, ...] = (0, -1, True, False, 1.5, "1000")
+    for bad in bad_values:
+        with pytest.raises(ValueError, match="deadline_ms"):
+            host_module.ShellBudgets.from_mapping({"deadline_ms": bad})
+
+    lowered, detail = custom.lower({"deadline_ms": 2_500})
+    assert detail is None and lowered is not None and lowered.deadline_ms == 2_500
+    assert "deadline_ms" not in lowered.to_limits()
+
+    refused_zero, detail_zero = custom.lower({"deadline_ms": 0})
+    assert refused_zero is None and detail_zero is not None and "deadline_ms" in detail_zero
+
+    fs = AsyncVirtualFileSystem(shell_budgets={"deadline_ms": 7_500})
+    assert fs.shell_deadline_ms() == 7_500
+    over = await fs.cli("echo hi", limits={"deadline_ms": 7_501}, authority=ADA)
+    refused_as_invalid(over, "deadline_ms 7501 is above 7500")
+    assert sent == []
+
+    zero_call = await fs.cli("echo hi", limits={"deadline_ms": 0}, authority=ADA)
+    refused_as_invalid(zero_call, "deadline_ms")
+    assert sent == []
+
+    captured_seconds: list[float] = []
+    captured_deadlines: list[Any] = []
+    orig_after = host_module.Deadline.after
+
+    def spy_after(cls: Any, seconds: float) -> Any:
+        captured_seconds.append(seconds)
+        return orig_after(seconds)
+
+    async def stub_run_line(*_args: Any, **kwargs: Any) -> Run:
+        captured_deadlines.append(kwargs.get("deadline"))
+        return host_module.Run(ops=("cli",), stdout="ok\n", stderr="", exit_code=0)
+
+    monkeypatch.setattr(host_module.Deadline, "after", classmethod(spy_after))
+    monkeypatch.setattr(host_module, "run_line", stub_run_line)
+    ok = await fs.cli("echo ok", limits={"deadline_ms": 4_000}, authority=ADA)
+    assert ok.success and ok.stdout == "ok\n"
+    assert captured_seconds == [4.0]
+    assert len(captured_deadlines) == 1 and captured_deadlines[0] is not None

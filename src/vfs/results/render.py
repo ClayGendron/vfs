@@ -57,7 +57,7 @@ from vfs.results.projection import (
 from vfs.results.slice_marker import slice_marker
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     from vfs.models import EdgeRow
     from vfs.results import ResultError, Rows
@@ -71,6 +71,8 @@ R = TypeVar("R", bound=Row)
 """The row of the answer being rendered, which is any row: the verb's name alone says which arrangement reads it."""
 S = TypeVar("S", bound=Row)
 """The row an arrangement reads, which :func:`_holds` finds an answer's rows to be."""
+P = TypeVar("P", bound=str)
+"""The key type of a mapping by path: ``str``, or the ``Path`` brand of it."""
 
 _EMPTY_WORDS: dict[str, str] = {
     "ls": "(no entries)",
@@ -192,7 +194,7 @@ def render_result(
         next_after=result.next_after,
         errors=_render_errors(result.errors, ops=result.ops),
         budget=limit,
-        hint=_hint_of(result.op),
+        hint=hint_of(result.op),
     )
 
 
@@ -221,7 +223,7 @@ def render_graph(graph: Graph, *, budget: int | None = None) -> str:
     if not graph.success and not held:
         return _render_errors(graph.errors, ops=graph.ops)
     body = _render_walk(graph) if held else _word_body(_NO_ROWS)
-    return _fitted(body, errors=_render_errors(graph.errors, ops=graph.ops), budget=limit, hint=_hint_of(graph.op))
+    return _fitted(body, errors=_render_errors(graph.errors, ops=graph.ops), budget=limit, hint=hint_of(graph.op))
 
 
 def render_grants(grants: Grants, *, budget: int | None = None) -> str:
@@ -236,6 +238,164 @@ def render_grants(grants: Grants, *, budget: int | None = None) -> str:
         return _render_errors(grants.errors, ops=grants.ops)
     return _fitted(
         _render_grants_table(grants), errors=_render_errors(grants.errors, ops=grants.ops), budget=limit, hint=None
+    )
+
+
+def render_write_errors(errors: list[ResultError]) -> str:
+    """The ``write errors:`` section alone, for wire callers that pre-bound *errors*."""
+    return _render_write_errors(errors)
+
+
+class FittedAnswer(NamedTuple):
+    """What a wire-fitting entry point drew: text, kept input indices, listing cursor, and cut state."""
+
+    text: str
+    """Rendered text within the character budget and whole-block / accept constraints."""
+    kept_indices: tuple[int, ...]
+    """Primary input indices (rows, nodes, grants, members) whose block was kept whole, in ascending order."""
+    kept_secondary_indices: tuple[int, ...]
+    """Secondary input indices (graph edges) whose block was kept whole, in ascending order."""
+    next_after: str | None
+    """Safe listing resume cursor matching ``more: after=``, or ``None`` when absent."""
+    truncated: bool
+    """Whether the body was cut by the text budget or the incremental *accept* predicate."""
+    hint: str | None
+    """The narrowing hint for the verb, or ``None`` when the verb has none."""
+
+
+class FileKeys(NamedTuple):
+    """The continuation keys of a page that keys each file apart, as a ``versions`` page does.
+
+    A fitted text draws them where a listing draws its ``more: after=``
+    line, one :func:`more_lines` line for each file that goes on.
+    """
+
+    whole: Mapping[str, str]
+    """The key of each file that goes on, by its path, when every row of the page is drawn."""
+    widest: str
+    """A key no shorter than any the page gives, whole or cut: what a file's line is charged at before the cut."""
+    kept: Callable[[tuple[int, ...]], Mapping[str, str]]
+    """The keys of the page cut to the rows at these input indices."""
+
+
+def more_lines(keys: Mapping[P, str]) -> str:
+    """One ``more: <path> after=<key>`` line for each file of *keys*, in its order; empty for no key."""
+    return "\n".join(f"more: {path} after={key}" for path, key in keys.items())
+
+
+def fit_result(
+    result: Rows[R],
+    *,
+    projection: tuple[str, ...] | list[str] | None = None,
+    budget: int | None = None,
+    pageable: bool = False,
+    errors_text: str,
+    accept: Callable[[Block], bool] | None = None,
+    clip_errors: Callable[[str, int], str] | None = None,
+    fallback_lines: Callable[[Block], Sequence[str]] | None = None,
+    file_keys: FileKeys | None = None,
+) -> FittedAnswer:
+    """Fit a :class:`~vfs.results.Rows` answer for wire projection using whole blocks and incremental *accept*.
+
+    Preserves original input indices across sorted/reordered arrangements,
+    keeps ``more: after=`` and ``next_after`` aligned (honoring *pageable* on
+    cut listing pages), optionally collects per-block *fallback_lines* charged
+    against *budget* before the cut, and uses pre-bounded *errors_text*
+    (optionally clipped by *clip_errors* when non-error output plus errors
+    would exceed *budget*).
+
+    *file_keys* draws the keys of a page that keys each file apart in the
+    place of the listing's ``more:`` line: the whole page's keys under a
+    whole body, and under a cut body the keys of the rows kept. The line
+    a file may add is charged against *budget* with the first row of that
+    file, so a batch of many files keeps the rows whose lines fit and is
+    never emptied by a reserve for every file's line.
+    """
+    proj = validate_projection(projection)
+    limit = checked_budget(budget)
+    if result.op == "write" and _holds(result, Change):
+        files = [(i, o) for i, o in enumerate(result.rows) if o.kind == "file"]
+        success_block = _render_write_success(result.rows)
+        if not errors_text and not success_block:
+            return FittedAnswer("write: nothing to do", (), (), None, False, None)
+        if limit is not None and errors_text and clip_errors is not None:
+            overhead = (len(success_block) + 2) if success_block else 0
+            if len(errors_text) + overhead > limit:
+                if limit > overhead:
+                    errors_text = clip_errors(errors_text, limit - overhead)
+                else:
+                    return FittedAnswer(clip_errors(errors_text, limit), (), (), None, True, None)
+        text = "\n\n".join(b for b in (errors_text, success_block) if b)
+        kept: tuple[int, ...] = ()
+        if len(files) == 1:
+            file_idx = files[0][0]
+            if accept is None or accept(Block(success_block, 1, (), (file_idx,))):
+                kept = (file_idx,)
+        return FittedAnswer(text, kept, (), None, False, None)
+
+    hint = hint_of(result.op)
+    if not result.success and not result.rows:
+        return FittedAnswer(errors_text, (), (), None, False, hint)
+
+    resolved = resolve_projection(proj, result.op, result.rows)
+    if result.rows or result.op in _SELF_WORDED_FUNCTIONS:
+        body = _render_body(result, resolved)
+    else:
+        body = _word_body(_EMPTY_WORDS.get(result.op or "", _NO_ROWS))
+    note = _render_unpopulated_projection_note(result, proj)
+    is_listing = result.op in _MARKED_FUNCTIONS
+    return _fitted_wire(
+        body,
+        note=note,
+        next_after=result.next_after if is_listing else None,
+        pageable=pageable and is_listing,
+        errors=errors_text,
+        budget=limit,
+        hint=hint,
+        accept=accept,
+        clip_errors=clip_errors,
+        fallback_lines=fallback_lines,
+        file_keys=file_keys,
+    )
+
+
+def fit_graph(
+    graph: Graph,
+    *,
+    budget: int | None = None,
+    errors_text: str,
+    accept: Callable[[Block], bool] | None = None,
+    clip_errors: Callable[[str, int], str] | None = None,
+) -> FittedAnswer:
+    """Fit a :class:`~vfs.results.Graph` answer for wire projection using whole blocks and incremental *accept*."""
+    limit = checked_budget(budget)
+    hint = hint_of(graph.op)
+    held = bool(graph.nodes or graph.edges)
+    if not graph.success and not held:
+        return FittedAnswer(errors_text, (), (), None, False, hint)
+    body = _render_walk(graph) if held else _word_body(_NO_ROWS)
+    return _fitted_wire(body, errors=errors_text, budget=limit, hint=hint, accept=accept, clip_errors=clip_errors)
+
+
+def fit_grants(
+    grants: Grants,
+    *,
+    budget: int | None = None,
+    errors_text: str,
+    accept: Callable[[Block], bool] | None = None,
+    clip_errors: Callable[[str, int], str] | None = None,
+) -> FittedAnswer:
+    """Fit a :class:`~vfs.results.Grants` answer for wire projection using whole blocks and incremental *accept*."""
+    limit = checked_budget(budget)
+    if not grants.success:
+        return FittedAnswer(errors_text, (), (), None, False, None)
+    return _fitted_wire(
+        _render_grants_table(grants),
+        errors=errors_text,
+        budget=limit,
+        hint=None,
+        accept=accept,
+        clip_errors=clip_errors,
     )
 
 
@@ -332,6 +492,17 @@ _UNKNOWN_PART = "?"
 
 
 # ---------------------------------------------------------------------------
+# Narrowing hints
+# ---------------------------------------------------------------------------
+
+
+def hint_of(op: str | None) -> str | None:
+    """The hint of *op*'s marker, or ``None`` for a verb with no argument that narrows it."""
+    narrowing = _NARROWING.get(op or "")
+    return None if narrowing is None else narrowing.hint
+
+
+# ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
 
@@ -380,15 +551,263 @@ def _fitted(
     return text if len(text) < len(whole) else whole
 
 
+def _all_block_indices(blocks: Sequence[Block]) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """All primary and secondary indices across *blocks*, deduplicated in ascending order."""
+    primary = tuple(sorted({idx for block in blocks for idx in block.indices}))
+    secondary = tuple(sorted({idx for block in blocks for idx in block.secondary_indices}))
+    return primary, secondary
+
+
+class _WireFitter:
+    """Fits one rendered ``Body`` to a character budget and optional wire ``accept`` gate without nested closures."""
+
+    __slots__ = (
+        "_accept",
+        "_accepted_prefix",
+        "_all_fallback",
+        "_body",
+        "_budget",
+        "_can_page",
+        "_clip_errors",
+        "_drawn",
+        "_errors",
+        "_fallback_allowance",
+        "_fallback_body_len",
+        "_fallback_extra_len",
+        "_fallback_extra_lines",
+        "_fallback_gate",
+        "_fallback_kept_blocks",
+        "_fallback_lines",
+        "_file_keys",
+        "_hint",
+        "_keyed_paths",
+        "_keys_len",
+        "_more",
+        "_next_after",
+        "_note",
+        "_paths",
+        "_rejected_by_accept",
+        "_remaining",
+        "_whole",
+    )
+
+    def __init__(
+        self,
+        body: Body,
+        *,
+        note: str,
+        next_after: str | None,
+        pageable: bool,
+        errors: str,
+        budget: int | None,
+        hint: str | None,
+        accept: Callable[[Block], bool] | None,
+        clip_errors: Callable[[str, int], str] | None,
+        fallback_lines: Callable[[Block], Sequence[str]] | None,
+        file_keys: FileKeys | None,
+    ) -> None:
+        self._body = body
+        self._note = note
+        self._next_after = next_after
+        self._errors = errors
+        self._budget = budget
+        self._hint = hint
+        self._accept = accept
+        self._clip_errors = clip_errors
+        self._fallback_lines = fallback_lines
+        self._file_keys = file_keys
+
+        self._drawn = body.text
+        self._all_fallback = (
+            "\n".join(line for block in body.blocks for line in fallback_lines(block))
+            if fallback_lines is not None
+            else ""
+        )
+        if file_keys is not None:
+            self._more = more_lines(file_keys.whole)
+        else:
+            self._more = "" if next_after is None else f"{_MORE}{next_after}"
+        self._whole = _joined(self._drawn, self._all_fallback, note, self._more, errors)
+        self._can_page = next_after is not None or pageable
+        self._paths = [path for block in body.blocks for path in block.paths]
+
+        self._fallback_allowance = 0
+        self._fallback_gate: Callable[[Block], bool] | None = None
+        self._fallback_body_len = 0
+        self._fallback_kept_blocks = 0
+        self._fallback_extra_lines: list[str] = []
+        self._fallback_extra_len = 0
+        self._keyed_paths: set[str] = set()
+        self._keys_len = 0
+        self._remaining = 0
+        self._rejected_by_accept = False
+        self._accepted_prefix = 0
+
+    def _whole_answer(self) -> FittedAnswer:
+        prim, sec = _all_block_indices(self._body.blocks)
+        return FittedAnswer(self._whole, prim, sec, self._next_after, False, self._hint)
+
+    def _cut_answer(self, text: str, cut: Cut, out_next: str | None) -> FittedAnswer:
+        return FittedAnswer(text, cut.kept_indices, cut.kept_secondary_indices, out_next, True, self._hint)
+
+    def _reservation(self) -> int:
+        widths = [len(part) for part in (self._note, self._errors) if part]
+        if self._can_page:
+            max_key = max([len(self._next_after or ""), *map(len, self._paths)], default=0)
+            if max_key:
+                widths.append(len(_MORE) + max_key)
+        rows = sum(block.rows for block in self._body.blocks)
+        return 1 + len(_marker(len(self._drawn), rows, self._hint)) + sum(2 + width for width in widths)
+
+    def _key_lines_len(self, paths: Iterable[str]) -> int:
+        """The characters the key lines of *paths* take at the widest key, each line with its newline."""
+        if self._file_keys is None:
+            return 0
+        widest = self._file_keys.widest
+        return sum(len(more_lines({path: widest})) + 1 for path in paths)
+
+    def _admit_with_extras(self, block: Block) -> bool:
+        """Whether *block* fits the allowance with what it adds after the body: fallback lines and key lines."""
+        block_extras = () if self._fallback_lines is None else tuple(self._fallback_lines(block))
+        sep_len = len(self._body.separator)
+        new_body_len = self._fallback_body_len + (sep_len if self._fallback_kept_blocks > 0 else 0) + len(block.text)
+        new_extra_len = self._fallback_extra_len
+        for line in block_extras:
+            new_extra_len += (1 if new_extra_len > 0 else 0) + len(line)
+        fresh = [path for path in dict.fromkeys(block.paths) if path not in self._keyed_paths]
+        new_keys_len = self._keys_len + self._key_lines_len(fresh)
+        section_len = ((2 + new_extra_len) if new_extra_len > 0 else 0) + ((2 + new_keys_len) if new_keys_len else 0)
+        if new_body_len + section_len > self._fallback_allowance:
+            return False
+        if self._fallback_gate is not None and not self._fallback_gate(block):
+            return False
+        self._fallback_body_len = new_body_len
+        self._fallback_kept_blocks += 1
+        self._fallback_extra_lines.extend(block_extras)
+        self._fallback_extra_len = new_extra_len
+        self._keyed_paths.update(fresh)
+        self._keys_len = new_keys_len
+        return True
+
+    def _cut_with_fallback(self, allowance: int, gate: Callable[[Block], bool] | None) -> tuple[Cut, str]:
+        if self._fallback_lines is None and self._file_keys is None:
+            return cut_body(self._body, allowance, whole_blocks=True, accept=gate), ""
+        self._fallback_allowance = allowance
+        self._fallback_gate = gate
+        self._fallback_body_len = 0
+        self._fallback_kept_blocks = 0
+        self._fallback_extra_lines = []
+        self._fallback_extra_len = 0
+        self._keyed_paths = set()
+        self._keys_len = 0
+        cut_out = cut_body(self._body, allowance, whole_blocks=True, accept=self._admit_with_extras)
+        return cut_out, "\n".join(self._fallback_extra_lines)
+
+    def _take_prefix(self, _block: Block) -> bool:
+        if self._remaining <= 0:
+            return False
+        self._remaining -= 1
+        return True
+
+    def _checked_accept(self, block: Block) -> bool:
+        assert self._accept is not None
+        if self._accept(block):
+            self._accepted_prefix += 1
+            return True
+        self._rejected_by_accept = True
+        return False
+
+    def _render_cut(self, allowance: int, gate: Callable[[Block], bool] | None) -> tuple[str, Cut, str | None]:
+        cut, fallback = self._cut_with_fallback(allowance, gate)
+        out_next = resume_key(self._paths, cut.shown) if self._can_page else None
+        if self._file_keys is not None:
+            out_more = more_lines(self._file_keys.kept(cut.kept_indices))
+        else:
+            out_more = "" if out_next is None else f"{_MORE}{out_next}"
+        text = _joined(_with_marker(cut, self._hint), fallback, self._note, out_more, self._errors)
+        return text, cut, out_next
+
+    def fit(self) -> FittedAnswer:
+        if (
+            self._budget is not None
+            and self._errors
+            and self._clip_errors is not None
+            and len(self._whole) > self._budget
+        ):
+            rows = sum(block.rows for block in self._body.blocks)
+            whole_head = _joined(self._drawn, self._all_fallback, self._note, self._more)
+            cut_head = _joined(_marker(len(self._drawn), rows, self._hint), self._note)
+            floor_overhead = min(len(whole_head), len(cut_head)) + 2
+            if len(self._errors) + floor_overhead > self._budget:
+                if self._budget <= floor_overhead:
+                    return FittedAnswer(self._clip_errors(self._errors, self._budget), (), (), None, True, self._hint)
+                self._errors = self._clip_errors(self._errors, self._budget - floor_overhead)
+                self._whole = _joined(self._drawn, self._all_fallback, self._note, self._more, self._errors)
+
+        if self._budget is None or len(self._whole) <= self._budget:
+            if self._accept is None:
+                return self._whole_answer()
+            accepted_count = 0
+            for block in self._body.blocks:
+                if not self._accept(block):
+                    break
+                accepted_count += 1
+            if accepted_count == len(self._body.blocks):
+                return self._whole_answer()
+            if self._budget is None:
+                every_key = self._key_lines_len(dict.fromkeys(self._paths))
+                allowance = len(self._drawn) + sum(2 + extra for extra in (len(self._all_fallback), every_key) if extra)
+            else:
+                allowance = max(0, self._budget - self._reservation())
+            self._remaining = accepted_count
+            text, cut, out_next = self._render_cut(allowance, self._take_prefix)
+            return self._cut_answer(text, cut, out_next)
+
+        allowance = max(0, self._budget - self._reservation())
+        gate = self._checked_accept if self._accept is not None else None
+        text, cut, out_next = self._render_cut(allowance, gate)
+        if len(text) < len(self._whole) or self._rejected_by_accept:
+            return self._cut_answer(text, cut, out_next)
+        if self._accept is not None and not all(
+            self._accept(block) for block in self._body.blocks[self._accepted_prefix :]
+        ):
+            return self._cut_answer(text, cut, out_next)
+        return self._whole_answer()
+
+
+def _fitted_wire(
+    body: Body,
+    *,
+    note: str = "",
+    next_after: str | None = None,
+    pageable: bool = False,
+    errors: str,
+    budget: int | None,
+    hint: str | None,
+    accept: Callable[[Block], bool] | None = None,
+    clip_errors: Callable[[str, int], str] | None = None,
+    fallback_lines: Callable[[Block], Sequence[str]] | None = None,
+    file_keys: FileKeys | None = None,
+) -> FittedAnswer:
+    """Fit *body* for wire projection using whole blocks, optional *accept*, fallback lines, and pageable cursors."""
+    return _WireFitter(
+        body,
+        note=note,
+        next_after=next_after,
+        pageable=pageable,
+        errors=errors,
+        budget=budget,
+        hint=hint,
+        accept=accept,
+        clip_errors=clip_errors,
+        fallback_lines=fallback_lines,
+        file_keys=file_keys,
+    ).fit()
+
+
 def _joined(*parts: str) -> str:
     """The parts that are not empty, one blank line between each two."""
     return "\n\n".join(part for part in parts if part)
-
-
-def _hint_of(op: str | None) -> str | None:
-    """The hint of *op*'s marker, or ``None`` for a verb with no argument that narrows it."""
-    narrowing = _NARROWING.get(op or "")
-    return None if narrowing is None else narrowing.hint
 
 
 def _printed_lines(output: str) -> list[Block]:
@@ -667,7 +1086,13 @@ def _render_path_list(result: Rows[R], projection: tuple[str, ...]) -> Body:
     Column widths expand to fit the longest cell so pipes line up.
     """
     mark = result.op in _MARKED_FUNCTIONS
-    return _render_rows(sorted(result.rows, key=lambda x: x.path), projection, mark_directories=mark)
+    indexed = sorted(enumerate(result.rows), key=lambda pair: pair[1].path)
+    return _render_rows(
+        [row for _, row in indexed],
+        projection,
+        mark_directories=mark,
+        indices=[idx for idx, _ in indexed],
+    )
 
 
 def _render_rows(
@@ -676,6 +1101,7 @@ def _render_rows(
     *,
     mark_directories: bool = False,
     ranked: bool = False,
+    indices: Sequence[int] | None = None,
 ) -> Body:
     """*observations* in the order given — one path per line, or a Markdown table.
 
@@ -685,21 +1111,28 @@ def _render_rows(
     a block keyed by its path, after the table's header and divider.
     """
     paths = [(str(o.path),) for o in observations]
+    row_indices = [(idx,) for idx in (range(len(observations)) if indices is None else indices)]
     if projection == ("path",):
         lines = [_marked_path(o) if mark_directories else str(o.path) for o in observations]
-        return Body([Block(line, 1, path) for line, path in zip(lines, paths, strict=True)], "\n")
+        return Body(
+            [Block(line, 1, path, idx) for line, path, idx in zip(lines, paths, row_indices, strict=True)], "\n"
+        )
     rows = [
         [_row_field(o, f, mark_directories=mark_directories, rank=index if ranked else None) for f in projection]
         for index, o in enumerate(observations, start=1)
     ]
-    return _table_body(_markdown_table(list(projection), rows), paths)
+    return _table_body(_markdown_table(list(projection), rows), paths, row_indices)
 
 
-def _table_body(lines: list[str], paths: Sequence[tuple[str, ...]]) -> Body:
-    """A table's header and divider as one block of no row, then one block for each row with its *paths*."""
+def _table_body(lines: list[str], paths: Sequence[tuple[str, ...]], indices: Sequence[tuple[int, ...]]) -> Body:
+    """A table's header/divider block of no row, then one block per row with its *paths* and *indices*."""
     head, divider, *rows = lines
     return Body(
-        [Block(f"{head}\n{divider}", 0, ()), *(Block(row, 1, p) for row, p in zip(rows, paths, strict=True))], "\n"
+        [
+            Block(f"{head}\n{divider}", 0, (), ()),
+            *(Block(row, 1, p, idx) for row, p, idx in zip(rows, paths, indices, strict=True)),
+        ],
+        "\n",
     )
 
 
@@ -758,14 +1191,14 @@ def _render_block(result: Rows[R], projection: tuple[str, ...], *, mark_slices: 
         return Body([], "\n\n")
     head, *rest = projection
     blocks = []
-    for o in sorted(result.rows, key=lambda x: x.path):
+    for orig_idx, o in sorted(enumerate(result.rows), key=lambda pair: pair[1].path):
         lines = [_row_field(o, head)]
         for field in rest:
             shown = is_bytes_sourced(o) if field == "data" else getattr(o, field, None) is not None
             if shown:
                 lines.append(_format_block_field(field, _row_field(o, field)))
         footer = (slice_marker(o) or "") if mark_slices and isinstance(o, EntryRow) else ""
-        blocks.append(Block("\n".join(lines), 1, (), footer))
+        blocks.append(Block("\n".join(lines), 1, (), (orig_idx,), footer=footer))
     return Body(blocks, "\n\n")
 
 
@@ -785,10 +1218,13 @@ def _render_read(result: Rows[R], projection: tuple[str, ...]) -> Body:
         return _render_block(result, projection, mark_slices=True)
     if len(result.rows) == 1:
         row = result.one()
-        return Body([Block(_read_body(row), 1, (), slice_marker(row) or "")], "\n")
-    rows = sorted(result.rows, key=lambda x: x.path)
+        return Body([Block(_read_body(row), 1, (), (0,), footer=slice_marker(row) or "")], "\n")
+    indexed = sorted(enumerate(result.rows), key=lambda pair: pair[1].path)
     return Body(
-        [Block(f"==> {o.path} <==\n{_read_body(o)}", 1, (), slice_marker(o) or "") for o in rows],
+        [
+            Block(f"==> {o.path} <==\n{_read_body(o)}", 1, (), (orig_idx,), footer=slice_marker(o) or "")
+            for orig_idx, o in indexed
+        ],
         "\n\n",
     )
 
@@ -839,13 +1275,14 @@ def _render_grep(result: Rows[GrepHit], projection: tuple[str, ...]) -> Body:
     include_numbers = "lines" in projection
     if not include_numbers and "content" not in projection:
         # Path-only projection — the files-with-matches view, one line per row.
-        return Body([Block(path, 1, ()) for path in sorted(str(o.path) for o in result.rows)], "\n")
+        indexed = sorted(enumerate(result.rows), key=lambda pair: str(pair[1].path))
+        return Body([Block(str(o.path), 1, (), (orig_idx,)) for orig_idx, o in indexed], "\n")
 
     blocks: list[Block] = []
-    for o in result.rows:
+    for orig_idx, o in enumerate(result.rows):
         if not o.lines:
             if include_path:
-                blocks.append(Block(str(o.path), 1, ()))
+                blocks.append(Block(str(o.path), 1, (), (orig_idx,)))
             continue
 
         # Several matched lines can share one span. Emit each span once with
@@ -868,7 +1305,7 @@ def _render_grep(result: Rows[GrepHit], projection: tuple[str, ...]) -> Body:
                 pieces.append(text)
                 lines_out.append((":" if lineno in hits else "-").join(pieces))
         if lines_out:
-            blocks.append(Block("\n".join(lines_out), 1, ()))
+            blocks.append(Block("\n".join(lines_out), 1, (), (orig_idx,)))
     return Body(blocks, "\n")
 
 
@@ -914,15 +1351,15 @@ def _render_search(result: Rows[SearchHit], projection: tuple[str, ...]) -> Body
     include_score = "score" in projection
     include_regions = "regions" in projection
     blocks: list[Block] = []
-    for index, o in enumerate(result.rows, start=1):
-        header = f"{o.path}  #{index}" if include_rank else str(o.path)
+    for orig_idx, o in enumerate(result.rows):
+        header = f"{o.path}  #{orig_idx + 1}" if include_rank else str(o.path)
         if include_score:
             header = f"{header}  score={_format_field('score', o.score)}"
         lines_out = [header]
         for region in o.regions if include_regions else ():
             lines_out.append(f"{o.path}:{region.start}-{region.end}")
             lines_out.extend(f"> {line}" if line else ">" for line in _preview_lines(region))
-        blocks.append(Block("\n".join(lines_out), 1, ()))
+        blocks.append(Block("\n".join(lines_out), 1, (), (orig_idx,)))
     return Body(blocks, "\n")
 
 
@@ -944,7 +1381,13 @@ def _render_tree(result: Rows[EntryRow]) -> Body:
     """
     paths = sorted(o.path.strip("/").split("/") for o in result.rows if o.path != "/")
     directories = {tuple(o.path.strip("/").split("/")) for o in result.rows if o.kind == "directory"}
-    held = {tuple(o.path.strip("/").split("/")): str(o.path) for o in result.rows if o.path != "/"}
+    held: dict[tuple[str, ...], str] = {}
+    held_indices: dict[tuple[str, ...], list[int]] = {}
+    for orig_idx, o in enumerate(result.rows):
+        if o.path != "/":
+            key = tuple(o.path.strip("/").split("/"))
+            held[key] = str(o.path)
+            held_indices.setdefault(key, []).append(orig_idx)
     tree: dict[str, dict] = {}
     for parts in paths:
         cursor = tree
@@ -957,12 +1400,13 @@ def _render_tree(result: Rows[EntryRow]) -> Body:
         names = sorted(node)
         for index, name in enumerate(names):
             connector = "└── " if index == len(names) - 1 else "├── "
-            mark = "/" if (*parts, name) in directories else ""
+            key = (*parts, name)
+            mark = "/" if key in directories else ""
             line = f"{prefix}{connector}{name}{mark}"
-            path = held.get((*parts, name))
-            blocks.append(Block(line, 0, ()) if path is None else Block(line, 1, (path,)))
+            path = held.get(key)
+            blocks.append(Block(line, 0, (), ()) if path is None else Block(line, 1, (path,), tuple(held_indices[key])))
             extension = "    " if index == len(names) - 1 else "│   "
-            walk(node[name], (*parts, name), prefix + extension)
+            walk(node[name], key, prefix + extension)
 
     walk(tree, ())
     return Body(blocks, "\n")
@@ -985,6 +1429,8 @@ def _render_walk(graph: Graph) -> Body:
     edge's finishes one, and the closing count none.
     """
     depth: dict[str, int] = {str(node.path): node.depth for node in graph.nodes}
+    node_index: dict[str, int] = {str(node.path): i for i, node in enumerate(graph.nodes)}
+    edge_index: dict[int, int] = {id(edge): i for i, edge in enumerate(graph.edges)}
     touching: dict[str, list[tuple[str, EdgeRow]]] = {}
     for edge in graph.edges:
         source, target = str(edge.source), str(edge.target)
@@ -1015,19 +1461,25 @@ def _render_walk(graph: Graph) -> Body:
         for index, (target, edge) in enumerate(items):
             last = index == len(items) - 1
             connector = "└── " if last else "├── "
+            eidx = edge_index[id(edge)]
             if index < len(below):
                 arrow = "→" if str(edge.source) == path else "←"
                 line = f"{edge.type} {arrow} {target}  [{depth[target]}]{_edge_measures(edge)}"
-                lines.append(Block(f"{prefix}{connector}{line}", 2, ()))
+                lines.append(Block(f"{prefix}{connector}{line}", 2, (), (node_index[target],), (eidx,)))
                 walk(target, prefix + ("    " if last else "│   "), ancestors | {path})
             else:
                 mark = "↑ cycle" if target in ancestors or target == path else "↑ shown"
-                lines.append(Block(f"{prefix}{connector}{edge.type} → {target}  {mark}{_edge_measures(edge)}", 1, ()))
+                lines.append(
+                    Block(
+                        f"{prefix}{connector}{edge.type} → {target}  {mark}{_edge_measures(edge)}", 1, (), (), (eidx,)
+                    )
+                )
 
     for root in sorted(path for path in depth if path not in parent):
-        lines.append(Block(f"{root}  (seed)" if depth[root] == 0 else f"{root}  [{depth[root]}]", 1, ()))
+        label = f"{root}  (seed)" if depth[root] == 0 else f"{root}  [{depth[root]}]"
+        lines.append(Block(label, 1, (), (node_index[root],), ()))
         walk(root, "", frozenset())
-    lines.append(Block(f"edges: {len(graph.edges)} among {_pluralize('node', len(graph.nodes))}", 0, ()))
+    lines.append(Block(f"edges: {len(graph.edges)} among {_pluralize('node', len(graph.nodes))}", 0, (), (), ()))
     return Body(lines, "\n")
 
 
@@ -1066,7 +1518,7 @@ def _render_grants_table(grants: Grants) -> Body:
         cells = [
             [_format_field(c, getattr(row, c) or ("none" if c == "level" else None)) for c in shown] for row in listed
         ]
-        return _table_body(_markdown_table(shown, cells), [()] * len(listed))
+        return _table_body(_markdown_table(shown, cells), [()] * len(listed), [(i,) for i in range(len(listed))])
     return _word_body("No changes")
 
 
@@ -1077,7 +1529,7 @@ def _render_action(result: Rows[R]) -> Body:
     if count == 0:
         return _word_body("No changes")
     if count == 1:
-        return Body([Block(f"{verb} {result.one().path}", 1, ())], "\n")
+        return Body([Block(f"{verb} {result.one().path}", 1, (), (0,))], "\n")
     return _word_body(f"{verb} {count} paths")
 
 

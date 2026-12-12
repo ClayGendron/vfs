@@ -41,9 +41,11 @@ travels; text is rendered once, at the final human/agent boundary, via
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, Final, Generic, Self, TypeVar, cast, get_args, overload
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Generic, Self, TypeVar, cast, get_args, overload
 
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
@@ -168,6 +170,8 @@ class Outcome(BaseModel):
     """
 
     model_config = ConfigDict(extra="allow")
+
+    _envelope_quarantine_severity: ClassVar[Severity] = Severity.warning
 
     ops: tuple[str, ...] = ()
     errors: list[ResultError] = []
@@ -342,8 +346,17 @@ class Outcome(BaseModel):
         ``data["vfs.rollup"] = {count, sources}``. Severity is preserved
         per group, so the derived verdict is invariant under rollup.
         In-process, nothing is ever dropped.
+
+        Any ``bytes``, ``bytearray``, or ``memoryview`` outside ``EntryRow.data``
+        (in an error's ``data``, an open extra, or a ``Ranking``'s ``legs`` or
+        ``lexical_stats``) crosses as ``"[bytes <n>B]"`` by default and as
+        URL-safe base64 under ``include_bytes=True``, and never raises.
         """
-        target = (self if include_bytes else self._without_bytes())._errors_rolled_beyond(max_errors)
+        target = (
+            (self if include_bytes else self._without_bytes())
+            ._errors_rolled_beyond(max_errors)
+            ._sanitized_for_payload(include_bytes=include_bytes)
+        )
         payload = json.loads(target.model_dump_json(exclude_none=exclude_none))
         payload.pop("success", None)
         return {"success": self.success} | payload
@@ -371,14 +384,34 @@ class Outcome(BaseModel):
         """
         if strict:
             return cls.model_validate(payload)
+        return cls.from_payload_indexed(payload)[0]
+
+    @classmethod
+    def _after_from_payload(cls, result: Any) -> Self:
+        """Subclass hook applied to every answer built by lenient :meth:`from_payload`."""
+        return result
+
+    @classmethod
+    def _validated_items_indexed(cls, data: dict[str, Any]) -> tuple[dict[str, Any], list[ResultError], dict[int, int]]:
+        """Validate item collections and return a wire-to-surviving row index map (empty for non-``Rows``)."""
+        items, errors = cls._validated_items(data)
+        return items, errors, {}
+
+    @classmethod
+    def from_payload_indexed(cls, payload: Any) -> tuple[Self, dict[int, int]]:
+        """Read *payload* leniently, as :meth:`from_payload` does, and say where each row that survived came from.
+
+        Returns the answer and a map from a row's position in the payload to its position among the rows
+        the answer kept; a row that was quarantined has no entry. An answer that holds no rows maps nothing.
+        """
         try:
             if not isinstance(payload, Mapping):
                 msg = f"payload is {type(payload).__name__}, not a mapping"
-                return cls._hopeless(payload, msg)
+                return cls._after_from_payload(cls._hopeless(payload, msg)), {}
             if "observations" in payload:
-                return cls._hopeless(payload, OLD_SHAPE)
+                return cls._after_from_payload(cls._hopeless(payload, OLD_SHAPE)), {}
             data = dict(payload)
-            items, errors = cls._validated_items(data)
+            items, errors, index_map = cls._validated_items_indexed(data)
             if data.get("success") is False and not any(e.is_fatal for e in errors):
                 errors.append(
                     ResultError(
@@ -388,15 +421,21 @@ class Outcome(BaseModel):
                     )
                 )
             try:
-                return cls.model_validate(data | items | {"errors": errors})
+                built = cls.model_validate(data | items | {"errors": errors})
             except ValidationError as exc:
-                errors.append(_quarantine(dict(data), exc, Severity.warning, "envelope fields"))
-                return cls(**items, errors=errors)
+                errors.append(_quarantine(dict(data), exc, cls._envelope_quarantine_severity, "envelope fields"))
+                built = cls(**items, errors=errors)
+            return cls._after_from_payload(built), index_map
         except Exception as exc:  # the lenient boundary never raises
-            return cls._hopeless(payload, str(exc))
+            return cls._after_from_payload(cls._hopeless(payload, str(exc))), {}
 
     def to_json(self, *, include_bytes: bool = False, exclude_none: bool = True) -> str:
-        """JSON string — ``to_payload`` serialized, with no bytes unless *include_bytes*."""
+        """JSON string — ``to_payload`` serialized, never raising on stray byte buffers.
+
+        Any ``bytes``, ``bytearray``, or ``memoryview`` outside ``EntryRow.data``
+        crosses as ``"[bytes <n>B]"`` by default and as URL-safe base64 under
+        *include_bytes*.
+        """
         return json.dumps(self.to_payload(include_bytes=include_bytes, exclude_none=exclude_none))
 
     def to_str(
@@ -432,6 +471,26 @@ class Outcome(BaseModel):
     def _without_bytes(self) -> Self:
         """A copy that carries no bytes; the bare envelope carries none."""
         return self
+
+    def _sanitized_for_payload(self, *, include_bytes: bool) -> Self:
+        """A copy with byte buffers in error ``data`` and open extras sanitized; ``self`` when none exist."""
+        updates: dict[str, Any] = {}
+        if self.errors:
+            changed = False
+            new_errors: list[ResultError] = []
+            for err in self.errors:
+                clean = sanitize_error_bytes(err, include_bytes=include_bytes)
+                if clean is not err:
+                    changed = True
+                new_errors.append(clean)
+            if changed:
+                updates["errors"] = new_errors
+        if self.model_extra:
+            for key, value in self.model_extra.items():
+                sanitized = sanitize_bytes(value, include_bytes=include_bytes)
+                if sanitized is not value:
+                    updates[key] = sanitized
+        return self.model_copy(update=updates) if updates else self
 
     def _errors_rolled_beyond(self, max_errors: int | None) -> Self:
         """``self`` when *max_errors* is ``None`` or not exceeded; else a shallow copy whose errors are rolled up."""
@@ -653,8 +712,8 @@ class Rows(Outcome, Generic[R]):
         another verb holds fields this one has no place for: joined, one
         side's would be dropped without a word.
         """
-        mine = self._row_type()
-        theirs = other._row_type() if isinstance(other, Rows) else type(other)
+        mine = self.row_type()
+        theirs = other.row_type() if isinstance(other, Rows) else type(other)
         if mine is not theirs:
             msg = (
                 f"{sign} joins answers of one row type, and these hold two row types, "
@@ -664,11 +723,11 @@ class Rows(Outcome, Generic[R]):
 
     def _plain(self, ops: tuple[str, ...], rows: tuple[R, ...], errors: list[ResultError]) -> Rows[R]:
         """A plain answer of this answer's row, which carries no field a subclass adds."""
-        made = cast("type[Rows[R]]", Rows.__class_getitem__(self._row_type()))
+        made = cast("type[Rows[R]]", Rows.__class_getitem__(self.row_type()))
         return made(ops=ops, rows=rows, errors=errors)
 
     @classmethod
-    def _row_type(cls) -> type[R]:
+    def row_type(cls) -> type[R]:
         """The row this answer is parametrized with, or the base row when it names none."""
         (row, *_rest) = get_args(cls.model_fields["rows"].annotation)
         return row if isinstance(row, type) else cast("type[R]", Row)
@@ -842,11 +901,145 @@ class Rows(Outcome, Generic[R]):
         return self.model_copy(update={"rows": rows})
 
     @classmethod
-    def _validated_items(cls, data: dict[str, Any]) -> tuple[dict[str, Any], list[ResultError]]:
-        """The rows of *data* one at a time, a bad one quarantined as a warning, then the envelope's errors."""
-        rows, quarantined = _validated_each(data.pop("rows", None) or [], cls._row_type(), "row")
+    def _validated_items_indexed(cls, data: dict[str, Any]) -> tuple[dict[str, Any], list[ResultError], dict[int, int]]:
+        """Single-pass row validation returning ``(items, errors, wire_to_surviving)``."""
+        rows, quarantined, index_map = _validated_indexed(data.pop("rows", None) or [], cls.row_type(), "row")
         _, errors = super()._validated_items(data)
-        return {"rows": rows}, quarantined + errors
+        return {"rows": rows}, quarantined + errors, index_map
+
+
+# ---------------------------------------------------------------------------
+# Wire error folding
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class ExcessTierCount:
+    """Running error and distinct-group counts rolled up for one severity tier at the wire boundary."""
+
+    errors: int = 0
+    groups: int = 0
+
+
+def severity_tier(severity: object) -> Severity:
+    """Collapse any severity value to one of the three wire tiers (unknown reads as error)."""
+    if severity == Severity.warning:
+        return Severity.warning
+    if severity == Severity.info:
+        return Severity.info
+    return Severity.error
+
+
+def excess_error_summary(sev: Severity, count: int, groups: int) -> ResultError:
+    """Compact wire summary folding *count* errors across *groups* distinct kinds of severity *sev*."""
+    return ResultError(
+        kind=ErrorKind.truncated,
+        message=f"{count} more {sev.value}(s) across {groups} additional kind(s) rolled up at the wire boundary",
+        severity=sev,
+        retryable=False,
+        data={"vfs.rollup": {"count": count, "groups": groups}},
+    )
+
+
+def bound_wire_errors(errors: list[ResultError], max_errors: int) -> list[ResultError]:
+    """Fold *errors* past *max_errors* into at most ``2 * max_errors + 3`` compact wire entries."""
+    if len(errors) <= max_errors:
+        return list(errors)
+    ordered = sorted(errors, key=lambda e: _WIRE_SEVERITY_RANK.get(e.severity, 0))
+    groups: dict[tuple[str, str, bool], list[ResultError]] = {}
+    for err in ordered:
+        groups.setdefault((str(err.kind), str(err.severity), err.retryable), []).append(err)
+
+    bounded: list[ResultError] = []
+    excess: dict[Severity, ExcessTierCount] = {
+        Severity.error: ExcessTierCount(),
+        Severity.warning: ExcessTierCount(),
+        Severity.info: ExcessTierCount(),
+    }
+    for index, members in enumerate(groups.values()):
+        head, *tail = members
+        if index < max_errors:
+            bounded.append(head)
+            if tail:
+                bounded.append(
+                    ResultError(
+                        kind=head.kind,
+                        message=f"{len(tail)} more {head.kind} error(s) rolled up at the wire boundary",
+                        severity=head.severity,
+                        retryable=head.retryable,
+                        data={"vfs.rollup": {"count": len(tail)}},
+                    )
+                )
+        else:
+            tier = severity_tier(head.severity)
+            excess[tier].errors += len(members)
+            excess[tier].groups += 1
+
+    for sev in (Severity.error, Severity.warning, Severity.info):
+        totals = excess[sev]
+        if totals.errors:
+            bounded.append(excess_error_summary(sev, totals.errors, totals.groups))
+    return bounded
+
+
+# ---------------------------------------------------------------------------
+# Bytes on the wire
+# ---------------------------------------------------------------------------
+
+
+def sanitize_bytes(value: Any, *, include_bytes: bool) -> Any:
+    """Replace ``bytes``/``bytearray``/``memoryview`` recursively, copying containers only on change."""
+    if isinstance(value, memoryview):
+        if include_bytes:
+            return base64.urlsafe_b64encode(value.tobytes()).decode("ascii")
+        return f"[bytes {value.nbytes}B]"
+    if isinstance(value, (bytes, bytearray)):
+        if include_bytes:
+            return base64.urlsafe_b64encode(bytes(value)).decode("ascii")
+        return f"[bytes {len(value)}B]"
+    if isinstance(value, dict):
+        changed = False
+        out: dict[Any, Any] = {}
+        for key, item in value.items():
+            sanitized = sanitize_bytes(item, include_bytes=include_bytes)
+            if sanitized is not item:
+                changed = True
+            out[key] = sanitized
+        return out if changed else value
+    if isinstance(value, list):
+        changed = False
+        out_list: list[Any] = []
+        for item in value:
+            sanitized = sanitize_bytes(item, include_bytes=include_bytes)
+            if sanitized is not item:
+                changed = True
+            out_list.append(sanitized)
+        return out_list if changed else value
+    if isinstance(value, tuple):
+        changed = False
+        out_items: list[Any] = []
+        for item in value:
+            sanitized = sanitize_bytes(item, include_bytes=include_bytes)
+            if sanitized is not item:
+                changed = True
+            out_items.append(sanitized)
+        return tuple(out_items) if changed else value
+    return value
+
+
+def sanitize_error_bytes(err: ResultError, *, include_bytes: bool) -> ResultError:
+    """Return *err* with byte buffers in ``data`` and open extras sanitized; *err* itself when none exist."""
+    updates: dict[str, Any] = {}
+    if err.data is not None:
+        sanitized = sanitize_bytes(err.data, include_bytes=include_bytes)
+        if sanitized is not err.data:
+            updates["data"] = sanitized
+    if err.model_extra:
+        for key, value in err.model_extra.items():
+            sanitized = sanitize_bytes(value, include_bytes=include_bytes)
+            if sanitized is not value:
+                updates[key] = sanitized
+    return err.model_copy(update=updates) if updates else err
 
 
 # ---------------------------------------------------------------------------
@@ -854,6 +1047,7 @@ class Rows(Outcome, Generic[R]):
 # ---------------------------------------------------------------------------
 
 _QUARANTINE_CLIP = 512  # bound raw peer junk carried in quarantine records
+_WIRE_SEVERITY_RANK: Final[dict[str, int]] = {Severity.warning: 1, Severity.info: 2}
 
 
 def _merged_envelope(results: Iterable[Outcome], op: str | None) -> tuple[tuple[str, ...], list[ResultError]]:
@@ -889,6 +1083,23 @@ def _unaddressable(mount: Path, overflow: dict[str, str]) -> ResultError:
 _M = TypeVar("_M", bound=BaseModel)
 
 
+def _validated_indexed(
+    raw: Any, model: type[_M], what: str
+) -> tuple[tuple[_M, ...], list[ResultError], dict[int, int]]:
+    """Validate *raw* items one at a time, returning ``(valid, quarantined, wire_idx -> surviving_idx)``."""
+    items = raw if isinstance(raw, list | tuple) else [] if raw is None else [raw]
+    valid: list[_M] = []
+    quarantined: list[ResultError] = []
+    index_map: dict[int, int] = {}
+    for wire_idx, item in enumerate(items):
+        try:
+            valid.append(model.model_validate(item))
+            index_map[wire_idx] = len(valid) - 1
+        except Exception as exc:  # quarantine, never poison siblings
+            quarantined.append(_quarantine(item, exc, Severity.warning, what))
+    return tuple(valid), quarantined, index_map
+
+
 def _validated_each(raw: Any, model: type[_M], what: str) -> tuple[tuple[_M, ...], list[ResultError]]:
     """The items of *raw* that validate as *model*, and one warning for each that does not.
 
@@ -896,15 +1107,8 @@ def _validated_each(raw: Any, model: type[_M], what: str) -> tuple[tuple[_M, ...
     A bad item is quarantined under the name *what* and never costs the
     answer its siblings.
     """
-    items = raw if isinstance(raw, list | tuple) else [] if raw is None else [raw]
-    valid: list[_M] = []
-    quarantined: list[ResultError] = []
-    for item in items:
-        try:
-            valid.append(model.model_validate(item))
-        except Exception as exc:  # quarantine, never poison siblings
-            quarantined.append(_quarantine(item, exc, Severity.warning, what))
-    return tuple(valid), quarantined
+    valid, quarantined, _ = _validated_indexed(raw, model, what)
+    return valid, quarantined
 
 
 def _quarantine(item: Any, exc: Exception, severity: Severity, what: str) -> ResultError:

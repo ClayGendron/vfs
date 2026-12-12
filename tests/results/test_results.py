@@ -18,7 +18,7 @@ import vfs.results.kinds
 from tests.support.vids import vid_in
 from vfs.models import Change, Entry, EntryRow, GrepHit, GrepLine, Row, SearchHit, SearchRegion
 from vfs.paths import MAX_PATH_LENGTH, Path
-from vfs.results import ErrorKind, Ranking, ResultError, Rows, Severity, refused, stale_vid, wrong_kind
+from vfs.results import ErrorKind, Outcome, Ranking, ResultError, Rows, Severity, refused, stale_vid, wrong_kind
 from vfs.storage.backends.memory import InMemoryStorage
 
 
@@ -468,6 +468,74 @@ class TestWireContract:
             assert math.isnan(restored.rows[1].regions[0].score)
             assert all("score" in row.populated for row in restored.rows)
 
+    def test_bytes_in_an_error_or_an_extra_never_raise(self) -> None:
+        raw_err = ResultError(
+            kind=ErrorKind.internal,
+            message="binary context",
+            data={
+                "bad": b"\xff\xfe",
+                "ascii": b"abc",
+                "buf": bytearray(b"\x80"),
+                "view": memoryview(b"\x01\x02"),
+                "nested": [{"list": [b"\x00\x01", (bytearray(b"\xaa"), memoryview(b"\xbb\xcc\xdd"))]}],
+            },
+        )
+        ranking = Ranking(
+            ops=("search",),
+            errors=[raw_err],
+            legs={"raw": b"\xff\xfe", "nest": [bytearray(b"\x80"), (memoryview(b"\x01\x02"),)]},
+            lexical_stats={"digest": b"abc", "ok": 42},
+            extra_blob=b"\xff\xfe",
+            extra_nested={"arr": [bytearray(b"\x80"), (memoryview(b"\x01\x02"),)]},
+        )
+        payload = ranking.to_payload()
+        assert json.loads(ranking.to_json()) == payload
+        err_data = payload["errors"][0]["data"]
+        assert err_data["bad"] == "[bytes 2B]"
+        assert err_data["ascii"] == "[bytes 3B]"
+        assert err_data["buf"] == "[bytes 1B]"
+        assert err_data["view"] == "[bytes 2B]"
+        assert err_data["nested"] == [{"list": ["[bytes 2B]", ["[bytes 1B]", "[bytes 3B]"]]}]
+        assert payload["legs"] == {"raw": "[bytes 2B]", "nest": ["[bytes 1B]", ["[bytes 2B]"]]}
+        assert payload["lexical_stats"] == {"digest": "[bytes 3B]", "ok": 42}
+        assert payload["extra_blob"] == "[bytes 2B]"
+        assert payload["extra_nested"] == {"arr": ["[bytes 1B]", ["[bytes 2B]"]]}
+
+    def test_include_bytes_carries_bytes_outside_a_row_as_urlsafe_base64(self) -> None:
+        raw_err = ResultError(
+            kind=ErrorKind.internal,
+            message="binary context",
+            data={"raw": b"\xfb\xff", "buf": bytearray(b"\xfb\xff"), "view": memoryview(b"\xfb\xff")},
+            extra_bin=b"\xfb\xff",
+        )
+        ranking = Ranking(
+            ops=("search",),
+            errors=[raw_err],
+            legs={"sig": b"\xfb\xff"},
+            lexical_stats={"sig": [bytearray(b"\xfb\xff"), (memoryview(b"\xfb\xff"),)]},
+            extra_bytes=b"\xfb\xff",
+        )
+        payload = ranking.to_payload(include_bytes=True)
+        assert json.loads(ranking.to_json(include_bytes=True)) == payload
+        assert payload["errors"][0]["data"] == {"raw": "-_8=", "buf": "-_8=", "view": "-_8="}
+        assert payload["errors"][0]["extra_bin"] == "-_8="
+        assert payload["legs"] == {"sig": "-_8="}
+        assert payload["lexical_stats"] == {"sig": ["-_8=", ["-_8="]]}
+        assert payload["extra_bytes"] == "-_8="
+
+    def test_error_open_extras_and_typed_or_zero_dim_memoryviews_sanitize_safely(self) -> None:
+        typed_view = memoryview(b"\x01\x02\x03\x04\x05\x06\x07\x08").cast("I")
+        zero_dim = memoryview(b"a").cast("B", ())
+        err = ResultError(kind=ErrorKind.internal, message="boom", extra_bin=b"\xff\xfe", typed=typed_view)
+        ans = Outcome(ops=("ls",), errors=[err], scalar_view=zero_dim)
+        redacted = ans.to_payload()
+        assert redacted["errors"][0]["extra_bin"] == "[bytes 2B]"
+        assert redacted["errors"][0]["typed"] == "[bytes 8B]"
+        assert redacted["scalar_view"] == "[bytes 1B]"
+        carried = ans.to_payload(include_bytes=True)
+        assert carried["errors"][0]["extra_bin"] == "__4="
+        assert carried["scalar_view"] == "YQ=="
+
     def test_payload_survives_an_actual_json_wire(self) -> None:
         result = rich_result()
         wire = json.loads(json.dumps(result.to_payload(), allow_nan=False))
@@ -607,3 +675,14 @@ def test_reexported_error_objects_keep_their_identity() -> None:
         assert getattr(vfs.results, name) is getattr(vfs.result_errors, name), name
     for name in ("ErrorKind", "ResultError", "RetryClass", "Severity"):
         assert getattr(vfs, name) is getattr(vfs.result_errors, name), name
+
+
+def test_an_item_answer_with_a_bad_envelope_field_still_salvages_its_rows_with_a_warning() -> None:
+    """Item-bearing subclasses keep warning-severity envelope quarantine so valid rows survive."""
+    ans = Rows[EntryRow].from_payload({"ops": ["ls"], "rows": [{"path": "/a.txt"}], "next_after": "/\x00bad"})
+    assert ans.success is True
+    assert [str(r.path) for r in ans.rows] == ["/a.txt"]
+    assert len(ans.errors) == 1
+    assert ans.errors[0].kind == ErrorKind.internal
+    assert ans.errors[0].severity == Severity.warning
+    assert "vfs.quarantine" in (ans.errors[0].data or {})

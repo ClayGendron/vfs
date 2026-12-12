@@ -46,7 +46,7 @@ from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.pattern_matching import ScopeChannel
 from vfs.permissions import read_write
 from vfs.results import ANSWERS, ErrorKind, Outcome, ResultError, RetryClass, Rows, Severity, refused
-from vfs.storage import ResolvedPair, slicing
+from vfs.storage import MkdirCall, ResolvedPair, slicing
 from vfs.storage.backends.database import DatabaseStorage, seams
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.replace import EditOperation
@@ -2500,6 +2500,18 @@ async def test_a_vid_guards_a_restore_named_by_its_trash_path() -> None:
         vid = vid_in(await root.stat(trash))
         assert (await root.restore(paths=listed, if_vids={trash: vid})).success is True, mount
         assert await alive() == 1
+
+
+async def test_the_recorder_answers_admits() -> None:
+    recorder = RecorderStorage()
+    call = MkdirCall(path=Path("/m"))
+    answer = await recorder.admits(call, authority=ALICE)
+    assert type(answer) is Outcome
+    assert answer.ops == ("mkdir",)
+    assert answer.success is True
+    assert answer.errors == []
+    assert recorder.calls == [("admits", {"op": "mkdir", "call": call})]
+    assert recorder.authorities == [ALICE]
 
 
 async def test_non_finite_edge_values_are_refused_before_dispatch() -> None:

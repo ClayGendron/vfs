@@ -996,6 +996,55 @@ async def grant_refusal(
     return classified(ErrorKind.not_found, path)
 
 
+async def grant_refusal_for_grant(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    gate: WriteGate,
+    *,
+    path: Path,
+    principal: str,
+    level: GrantLevel,
+) -> ResultError | None:
+    """The refusal :func:`grant_refusal` gives ``grant`` of *level* to *principal* on *path* and beneath it."""
+    clean_level = cast("GrantLevel", plain(level))
+    return await grant_refusal(
+        session, tables, profile, membership_budget, "grant", gate, path, plain(principal), clean_level, subtree=True
+    )
+
+
+async def grant_refusal_for_revoke(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    gate: WriteGate,
+    *,
+    path: Path,
+    principal: str,
+) -> ResultError | None:
+    """The refusal :func:`grant_refusal` gives ``revoke`` of *principal*'s row on *path*, judged as ``grant`` is."""
+    return await grant_refusal(
+        session, tables, profile, membership_budget, "revoke", gate, path, plain(principal), "read", subtree=True
+    )
+
+
+async def grant_refusal_for_posture(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    gate: WriteGate,
+    *,
+    path: Path,
+) -> ResultError | None:
+    """The refusal :func:`grant_refusal` gives ``set_posture`` on *path*, which names no principal and no subtree."""
+    return await grant_refusal(
+        session, tables, profile, membership_budget, "set_posture", gate, path, None, "read_write", subtree=False
+    )
+
+
 async def grant_rows(
     session: AsyncSession,
     tables: VFSTables,
@@ -1018,8 +1067,8 @@ async def grant_rows(
     what it holds is what the committed rows say now. The stamp retires
     every cached compile *principal* is a subject or a group of.
     """
-    refusal = await grant_refusal(
-        session, tables, profile, membership_budget, "grant", gate, path, principal, level, subtree=True
+    refusal = await grant_refusal_for_grant(
+        session, tables, profile, membership_budget, gate, path=path, principal=principal, level=level
     )
     if refusal is not None:
         return refused("grant", refusal)
@@ -1047,8 +1096,8 @@ async def revoke_rows(
     parity: the gate already judged it.
     """
     del authority
-    refusal = await grant_refusal(
-        session, tables, profile, membership_budget, "revoke", gate, path, principal, "read", subtree=True
+    refusal = await grant_refusal_for_revoke(
+        session, tables, profile, membership_budget, gate, path=path, principal=principal
     )
     if refusal is not None:
         return refused("revoke", refusal)
@@ -1133,9 +1182,7 @@ async def set_posture(
     everyone principal is stamped, for the caller that holds the
     posture alone.
     """
-    refusal = await grant_refusal(
-        session, tables, profile, membership_budget, "set_posture", gate, path, None, "read_write", subtree=False
-    )
+    refusal = await grant_refusal_for_posture(session, tables, profile, membership_budget, gate, path=path)
     if refusal is not None:
         return refused("set_posture", refusal)
     await open_relabel(session, tables, profile, str(path), revision)
@@ -1162,7 +1209,7 @@ async def add_member_rows(
     closure is what changed, and every caller whose closure holds it
     reads its stamp, so nested members are retired through it too.
     """
-    if (refusal := _membership_refusal("add_member", group, member, authority)) is not None:
+    if (refusal := membership_refusal("add_member", group, member, authority)) is not None:
         return refused("add_member", refusal)
     revision = await bump_revision(session, tables)
     above = await _walk(session, tables, profile, membership_budget, group, upward=True)
@@ -1196,7 +1243,7 @@ async def remove_member_rows(
 
     A removed row stamps *member*, as ``add_member`` does.
     """
-    if (refusal := _membership_refusal("remove_member", group, member, authority)) is not None:
+    if (refusal := membership_refusal("remove_member", group, member, authority)) is not None:
         return refused("remove_member", refusal)
     revision = await bump_revision(session, tables)
     memberships = tables.memberships
@@ -1445,7 +1492,7 @@ async def _hole_beneath(session: AsyncSession, tables: VFSTables, rights: Rights
         last = prefixes[-1]
 
 
-def _membership_refusal(op: str, group: str, member: str, authority: Authority) -> ResultError | None:
+def membership_refusal(op: str, group: str, member: str, authority: Authority) -> ResultError | None:
     if not authority.is_system:
         return classified(ErrorKind.permission_denied, detail=f"{op} is reserved to the system actor")
     if not group.startswith(GROUP_NAME_PREFIX) or len(group) == len(GROUP_NAME_PREFIX) or not _lawful_principal(group):

@@ -24,7 +24,9 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 
-use crate::machine::exec::{BROKEN_PIPE, absolute, read_whole, sync_path, write_or_die};
+use crate::machine::exec::{
+    BROKEN_PIPE, absolute, read_whole, read_whole_terminal, sync_path, write_or_die,
+};
 use crate::machine::shell::Fd;
 use crate::machine::{Ctx, Flow, HostError, Reply, Request, Shell, io};
 use crate::manuals;
@@ -56,18 +58,23 @@ enum ProgramEntry {
 }
 
 /// One library program's single-row descriptor: its name, its `CommandSpec` (`None` only for
-/// `find`, which parses its own expression grammar), and its runner.
+/// `find`, which parses its own expression grammar), whether it may capture a terminal read, and its runner.
 pub struct ProgramDef {
     pub name: &'static str,
     pub spec: Option<&'static CommandSpec>,
+    pub terminal_capture: bool,
     entry: ProgramEntry,
 }
 
 macro_rules! std_prog {
     ($name:literal, $spec:path, $func:path) => {
+        std_prog!($name, $spec, $func, terminal_capture: false)
+    };
+    ($name:literal, $spec:path, $func:path, terminal_capture: $capture:expr) => {
         ProgramDef {
             name: $name,
             spec: Some(&$spec),
+            terminal_capture: $capture,
             entry: ProgramEntry::Standard(|prog, parsed| Box::pin($func(prog, parsed))),
         }
     };
@@ -78,6 +85,7 @@ macro_rules! ctx_prog {
         ProgramDef {
             name: $name,
             spec: Some(&$spec),
+            terminal_capture: false,
             entry: ProgramEntry::WithCtx(|ctx, prog, parsed| Box::pin($func(ctx, prog, parsed))),
         }
     };
@@ -88,6 +96,7 @@ macro_rules! raw_prog {
         ProgramDef {
             name: $name,
             spec: $spec,
+            terminal_capture: false,
             entry: ProgramEntry::Raw(|prog, args| Box::pin($func(prog, args))),
         }
     };
@@ -98,6 +107,7 @@ macro_rules! preparsed_prog {
         ProgramDef {
             name: $name,
             spec: Some(&$spec),
+            terminal_capture: false,
             entry: ProgramEntry::PreParsed(|prog, parsed| Box::pin($func(prog, parsed))),
         }
     };
@@ -106,7 +116,7 @@ macro_rules! preparsed_prog {
 /// Every library program in byte order: single source of truth for names, specs, and dispatch.
 pub const PROGRAMS: &[ProgramDef] = &[
     std_prog!("basename", specs::BASENAME, pure::basename),
-    std_prog!("cat", specs::CAT, text::cat),
+    std_prog!("cat", specs::CAT, text::cat, terminal_capture: true),
     raw_prog!("chmod", Some(&specs::CHMOD), modes::chmod),
     std_prog!("cp", specs::CP, files::cp),
     std_prog!("cut", specs::CUT, text::cut),
@@ -183,9 +193,11 @@ pub async fn run(
         return Ok(None);
     };
     let args: Vec<String> = words.into_iter().skip(1).collect();
+    let terminal_capture = sh.exec.terminal_capture && def.terminal_capture;
     let mut prog = Prog {
         sh,
         name: name.to_owned(),
+        terminal_capture,
     };
     let status = match def.entry {
         ProgramEntry::Raw(runner) => runner(&mut prog, &args).await?,
@@ -245,9 +257,48 @@ pub struct Stat {
 pub struct Prog<'s> {
     sh: &'s mut Shell,
     pub name: String,
+    terminal_capture: bool,
 }
 
 impl Prog<'_> {
+    /// Whether this program runs as the eligible terminal capture stage of the line.
+    pub fn is_terminal_capture(&self) -> bool {
+        self.terminal_capture
+    }
+
+    /// Read one plain file with `Request::Read.terminal = true`, copy it to terminal stdout,
+    /// and commit its byte span iff no competing stdout write overlapped.
+    pub async fn cat_terminal_file(&mut self, path: &str) -> Result<Result<(), HostError>, Flow> {
+        if let Some((crate::machine::EntryKind::Directory, _, _)) = self.stat(path).await? {
+            return Ok(Err(HostError::IsADirectory));
+        }
+        let absolute = self.abs(path);
+        self.sh.hub.borrow_mut().begin_terminal();
+        let outcome = self.copy_terminal_file(&absolute).await;
+        if !matches!(outcome, Ok(Ok(()))) {
+            self.sh.hub.borrow_mut().abort_terminal();
+        }
+        outcome
+    }
+
+    async fn copy_terminal_file(&mut self, absolute: &str) -> Result<Result<(), HostError>, Flow> {
+        let (open, bytes) = match read_whole_terminal(self.sh, absolute).await {
+            Ok(Ok(read)) => read,
+            Ok(Err(error)) => return Ok(Err(error)),
+            Err(fatal) => return Err(Flow::Fatal(fatal)),
+        };
+        let start = self.sh.hub.borrow().stdout_written();
+        if !bytes.is_empty() {
+            self.sh.hub.borrow_mut().set_terminal_writing(true);
+            let written = write_or_die(self.sh, 1, &bytes).await;
+            self.sh.hub.borrow_mut().set_terminal_writing(false);
+            written?;
+            io::checkpoint(&self.sh.hub).await.map_err(Flow::Fatal)?;
+        }
+        self.sh.hub.borrow_mut().finish_terminal(open, start);
+        Ok(Ok(()))
+    }
+
     /// Write to standard output; a reader that is gone ends the program as SIGPIPE does.
     pub async fn out(&mut self, bytes: &[u8]) -> Result<(), Flow> {
         if bytes.is_empty() {

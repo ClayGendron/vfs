@@ -40,14 +40,14 @@ from tests.support.commit_worlds import (
 from tests.support.database_helpers import _url, _waits_out_every_lock
 from tests.support.plan_store import PATH_KEYS
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
-from tests.support.statements import is_statistics_statement, sqlite_steps
+from tests.support.statements import is_statistics_statement, recorded, sqlite_steps
 from vfs.authority import Authority, Principal
 from vfs.models import Edge, Entry
 from vfs.models.rows import LIVE_PATH_INDEX
-from vfs.ops import MUTATING_OPS
+from vfs.ops import MUTATING_OPS, Op
 from vfs.paths import Path
 from vfs.results import ErrorKind
-from vfs.storage import ResolvedPair
+from vfs.storage import CHANGING_CALL_TYPES, ResolvedPair, WriteCall
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import authorized as authorized_module
 from vfs.storage.backends.database import rights as rights_module
@@ -849,4 +849,49 @@ class TestClosedWindows:
             assert await row_at(storage, "/g/new.txt") is not None
         if second is not storage:
             await second.close()
+        await storage.close()
+
+
+async def test_admits_for_a_write_issues_four_reads(tmp_path) -> None:
+    """A cached named caller's one-file write proof issues 4 SELECTs and zero writes on SQLite."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    await grant_world(storage)
+    # Warm bob's rights cache before measuring the steady-state proof.
+    assert (await storage.stat(path=Path("/g/d/f.txt"), authority=BOB)).success is True
+    await storage._host.settle_statistics()
+    statements = recorded(storage)
+    answer = await storage.admits(WriteCall(entries=[Entry(path=Path("/g/new.txt"), content="n")]), authority=BOB)
+    assert answer.success is True, answer.errors
+    assert statements.verbs() == ["SELECT"] * 4
+    await storage.close()
+
+
+async def test_admits_bad_arguments_open_no_session_across_all_verbs(tmp_path) -> None:
+    """Unexpected or missing call kwargs raise TypeError at construction before opening any session."""
+    db_file = tmp_path / "untouched.sqlite"
+    storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{db_file}")
+    try:
+        bad_calls: list[tuple[Op, dict[str, Any]]] = [
+            ("write", {"entries": [Entry(path=Path("/a.txt"), content="x")], "request_key": "k"}),
+            ("edit", {"path": Path("/a.txt"), "edits": [], "request_key": "k"}),
+            ("chmod", {"path": Path("/a.txt"), "executable": True, "bogus": 1}),
+            ("mkdir", {}),
+            ("mkedge", {"edges": [], "request_key": "k"}),
+            ("rmedge", {"edges": [], "request_key": "k"}),
+            ("delete", {"path": Path("/a.txt"), "request_key": "k"}),
+            ("move", {"operations": [], "request_key": "k"}),
+            ("copy", {"operations": [], "request_key": "k"}),
+            ("restore", {"path": Path("/a.txt"), "request_key": "k"}),
+            ("destroy", {"path": Path("/.vfs/trash"), "trash_days": 1}),
+            ("grant", {"path": Path("/"), "principal": "bob", "level": "read", "request_key": "k"}),
+            ("revoke", {"path": Path("/"), "principal": "bob", "request_key": "k"}),
+            ("set_posture", {"path": Path("/"), "posture": "read", "bogus": 1}),
+            ("add_member", {"group": "group:g", "member": "bob", "bogus": 1}),
+            ("remove_member", {"group": "group:g"}),
+        ]
+        for op, kwargs in bad_calls:
+            with pytest.raises(TypeError):
+                CHANGING_CALL_TYPES[op](**kwargs)
+        assert not db_file.exists()
+    finally:
         await storage.close()

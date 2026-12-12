@@ -18,7 +18,7 @@ def _hit(path: str, score: float) -> SearchHit:
 def test_a_ranking_is_rows_of_search_hits_with_two_fields_of_its_own() -> None:
     """Breaks if how a ranking was made goes back to an untyped extra, or a ranking stops being rows."""
     assert ANSWERS["search"] is Ranking
-    assert issubclass(Ranking, Rows) and Ranking._row_type() is SearchHit
+    assert issubclass(Ranking, Rows) and Ranking.row_type() is SearchHit
     assert set(Ranking.model_fields) - set(Rows[SearchHit].model_fields) == {"legs", "lexical_stats"}
     empty = refused("search", classified(ErrorKind.invalid, detail="no query"))
     assert type(empty) is Ranking

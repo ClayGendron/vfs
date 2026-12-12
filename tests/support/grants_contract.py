@@ -20,9 +20,9 @@ and bob at once, so it holds only what both hold.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from itertools import pairwise
-from typing import TYPE_CHECKING, Any, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
 
 import pytest
 from sqlalchemy import and_, event, insert, select, update
@@ -30,12 +30,18 @@ from sqlalchemy import and_, event, insert, select, update
 from tests.support.database_helpers import begin_as_writer
 from vfs.authority import EVERYONE_NAME, Authority, Principal
 from vfs.models import Edge, Entry, EntryRow
-from vfs.paths import Path
+from vfs.paths import TRASH_ROOT, Path
 from vfs.pattern_matching import ScopeChannel
-from vfs.results import ErrorKind, Grants, Rows, Severity
+from vfs.results import ErrorKind, Grants, Outcome, ResultError, Rows, Severity
 from vfs.storage import (
+    CopyCall,
+    DestroyCall,
+    MkdirCall,
+    MoveCall,
     ResolvedPair,
+    RmedgeCall,
     StorageBackend,
+    SupportsAdmits,
     SupportsClose,
     SupportsGrants,
     SupportsHolds,
@@ -44,6 +50,8 @@ from vfs.storage import (
     SupportsPatternSearch,
     SupportsRankedSearch,
     SupportsRebuild,
+    WriteCall,
+    changing_call,
 )
 from vfs.storage.backends.database import grep as grep_module
 from vfs.storage.backends.database import rights
@@ -52,12 +60,14 @@ from vfs.storage.backends.database.labels import Relabeller, mark_relabel
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.grants import LEVEL_RANK, MAX_GROUP_DEPTH, GrantLevel, GrantRow, Rights
 from vfs.storage.replace import EditOperation
+from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 
     from vfs.models import Change
-    from vfs.results import Grant, Outcome, Ranking
+    from vfs.ops import Op
+    from vfs.results import Grant, Ranking
 
 needs = pytest.mark.needs
 
@@ -122,6 +132,7 @@ class GrantsBackend(
     SupportsModes,
     SupportsGrants,
     SupportsHolds,
+    SupportsAdmits,
     SupportsClose,
     Protocol,
 ):
@@ -1567,6 +1578,440 @@ class GrantsContract:
         anonymous = await _pending_answer(storage, ANON)
         assert anonymous[-1] == [{"reason": "pending_rendering", "unrendered": 2, "exact": True}], anonymous
 
+    # ------------------------------------------------------------------
+    # Pre-flight admits — agreement with every mutating verb
+    # ------------------------------------------------------------------
+
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_agrees_with_each_verb_refusing_a_named_caller(self, storage: GrantsBackend) -> None:
+        """admits refuses a named caller without the right exactly as each of the 16 changing verbs does."""
+        await _admit_world(storage)
+        named_refused: list[tuple[Op, dict[str, Any]]] = [
+            ("write", {"entries": [Entry(path=Path("/pub/no.md"), content="x")]}),
+            ("edit", {"path": Path("/pub/readme.md"), "edits": [EditOperation("readme", "nope")]}),
+            ("chmod", {"path": Path("/pub/readme.md"), "executable": True}),
+            ("delete", {"path": Path("/pub/readme.md")}),
+            ("restore", {"path": Path("/pub/del_vis.md")}),
+            ("destroy", {"path": Path("/.vfs/trash/pub/del_vis.md")}),
+            ("mkdir", {"path": Path("/pub/no_dir")}),
+            ("mkedge", {"edges": [Edge(source=Path("/pub/readme.md"), target=Path("/pub/deep/x.md"), edge_type="r")]}),
+            ("rmedge", {"edges": [Edge(source=Path("/pub/readme.md"), target=Path("/pub/deep/x.md"), edge_type="r")]}),
+            ("move", {"operations": [ResolvedPair(Path("/pub/readme.md"), Path("/pub/moved.md"))]}),
+            ("copy", {"operations": [ResolvedPair(Path("/pub/readme.md"), Path("/pub/copied.md"))]}),
+            ("grant", {"path": Path("/pub"), "principal": "dave", "level": "read"}),
+            ("revoke", {"path": Path("/pub"), "principal": "bob"}),
+            ("set_posture", {"path": Path("/pub"), "posture": "read"}),
+            ("add_member", {"group": "group:eng", "member": "dave"}),
+            ("remove_member", {"group": "group:eng", "member": "ann"}),
+        ]
+        for op, kwargs in named_refused:
+            await _admits_agrees(storage, f"named_refused:{op}", op, BOB, kwargs, expect_success=False)
+
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_agrees_with_each_verb_refusing_an_anonymous_caller_on_a_closed_folder(
+        self, storage: GrantsBackend
+    ) -> None:
+        """admits refuses an anonymous caller on a closed folder exactly as each changing verb does."""
+        await _admit_world(storage)
+        anon_closed: list[tuple[Op, dict[str, Any]]] = [
+            ("write", {"entries": [Entry(path=Path("/pub/a_no.md"), content="x")]}),
+            ("edit", {"path": Path("/pub/readme.md"), "edits": [EditOperation("readme", "nope")]}),
+            ("chmod", {"path": Path("/pub/readme.md"), "executable": True}),
+            ("delete", {"path": Path("/pub/readme.md")}),
+            ("restore", {"path": Path("/pub/del_vis.md")}),
+            ("destroy", {"path": Path("/.vfs/trash/pub/del_vis.md")}),
+            ("mkdir", {"path": Path("/pub/a_dir")}),
+            ("mkedge", {"edges": [Edge(source=Path("/pub/readme.md"), target=Path("/pub/deep/x.md"), edge_type="r")]}),
+            ("rmedge", {"edges": [Edge(source=Path("/pub/readme.md"), target=Path("/pub/deep/x.md"), edge_type="r")]}),
+            ("move", {"operations": [ResolvedPair(Path("/pub/readme.md"), Path("/pub/amoved.md"))]}),
+            ("copy", {"operations": [ResolvedPair(Path("/pub/readme.md"), Path("/pub/acopied.md"))]}),
+            ("grant", {"path": Path("/pub"), "principal": "dave", "level": "read"}),
+            ("revoke", {"path": Path("/pub"), "principal": "bob"}),
+            ("set_posture", {"path": Path("/pub"), "posture": "read"}),
+            ("add_member", {"group": "group:eng", "member": "dave"}),
+            ("remove_member", {"group": "group:eng", "member": "ann"}),
+        ]
+        for op, kwargs in anon_closed:
+            await _admits_agrees(storage, f"anon_closed:{op}", op, ANON, kwargs, expect_success=False)
+
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_agrees_with_each_verb_admitting_a_named_caller(self, storage: GrantsBackend) -> None:
+        """admits passes a named caller with the right on each verb that then succeeds."""
+        await _admit_world(storage)
+        named_admitted: list[tuple[Op, dict[str, Any]]] = [
+            ("write", {"entries": [Entry(path=Path("/eng/admit/w.md"), content="written")]}),
+            ("edit", {"path": Path("/eng/admit/e.md"), "edits": [EditOperation("hello", "hi")]}),
+            ("chmod", {"path": Path("/eng/admit/c.md"), "executable": True}),
+            ("delete", {"path": Path("/eng/admit/d.md")}),
+            ("restore", {"path": Path("/eng/admit/r.md")}),
+            ("destroy", {"path": Path("/.vfs/trash/eng/admit/open_x/x.md")}),
+            ("mkdir", {"path": Path("/eng/admit/newdir")}),
+            (
+                "mkedge",
+                {"edges": [Edge(source=Path("/eng/admit/es.md"), target=Path("/eng/admit/et.md"), edge_type="r")]},
+            ),
+            (
+                "rmedge",
+                {"edges": [Edge(source=Path("/eng/admit/rs.md"), target=Path("/eng/admit/rt.md"), edge_type="ref")]},
+            ),
+            ("move", {"operations": [ResolvedPair(Path("/eng/admit/ms.md"), Path("/eng/admit/md.md"))]}),
+            ("copy", {"operations": [ResolvedPair(Path("/eng/admit/cs.md"), Path("/eng/admit/cd.md"))]}),
+            ("grant", {"path": Path("/eng/admit"), "principal": "dave", "level": "read"}),
+            ("revoke", {"path": Path("/eng/admit"), "principal": "dave"}),
+            ("set_posture", {"path": Path("/eng/admit/open_x"), "posture": "read"}),
+        ]
+        for op, kwargs in named_admitted:
+            await _admits_agrees(storage, f"named_admitted:{op}", op, ANN, kwargs, expect_success=True)
+
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_agrees_with_each_verb_for_an_anonymous_caller_on_an_open_folder(
+        self, storage: GrantsBackend
+    ) -> None:
+        """On an open folder admits passes an anonymous change the verb makes and refuses a membership change."""
+        await _admit_world(storage)
+        anon_open: list[tuple[Op, dict[str, Any], bool]] = [
+            ("write", {"entries": [Entry(path=Path("/open_admit/w.md"), content="written")]}, True),
+            ("edit", {"path": Path("/open_admit/e.md"), "edits": [EditOperation("hello", "hi")]}, True),
+            ("chmod", {"path": Path("/open_admit/c.md"), "executable": True}, True),
+            ("delete", {"path": Path("/open_admit/d.md")}, True),
+            ("restore", {"path": Path("/open_admit/r.md")}, True),
+            ("destroy", {"path": Path("/.vfs/trash/open_admit/x.md")}, True),
+            ("mkdir", {"path": Path("/open_admit/newdir")}, True),
+            (
+                "mkedge",
+                {"edges": [Edge(source=Path("/open_admit/es.md"), target=Path("/open_admit/et.md"), edge_type="r")]},
+                True,
+            ),
+            (
+                "rmedge",
+                {"edges": [Edge(source=Path("/open_admit/rs.md"), target=Path("/open_admit/rt.md"), edge_type="ref")]},
+                True,
+            ),
+            ("move", {"operations": [ResolvedPair(Path("/open_admit/ms.md"), Path("/open_admit/md.md"))]}, True),
+            ("copy", {"operations": [ResolvedPair(Path("/open_admit/cs.md"), Path("/open_admit/cd.md"))]}, True),
+            ("grant", {"path": Path("/open_admit"), "principal": "dave", "level": "read"}, True),
+            ("revoke", {"path": Path("/open_admit"), "principal": "dave"}, True),
+            ("set_posture", {"path": Path("/open_admit"), "posture": "read"}, True),
+            ("add_member", {"group": "group:eng", "member": "dave"}, False),
+            ("remove_member", {"group": "group:eng", "member": "ann"}, False),
+        ]
+        for op, kwargs, succeeds in anon_open:
+            await _admits_agrees(storage, f"anon_open:{op}", op, ANON, kwargs, expect_success=succeeds)
+
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_agrees_on_a_two_row_restore_with_a_refused_and_a_stale_row(
+        self, storage: GrantsBackend
+    ) -> None:
+        """A restore of a refused row and a stale row is refused alike by admits and the verb, in either order."""
+        await _admit_world(storage)
+        stale = "0" * 20
+        await _admits_agrees(
+            storage,
+            "restore_unpermitted_then_stale",
+            "restore",
+            ANN,
+            {
+                "paths": [Path("/pub/del_vis.md"), Path("/eng/admit/r2.md")],
+                "if_vids": {Path("/eng/admit/r2.md"): stale},
+            },
+            expect_success=False,
+        )
+        await _admits_agrees(
+            storage,
+            "restore_stale_then_unpermitted",
+            "restore",
+            ANN,
+            {
+                "paths": [Path("/eng/admit/r2.md"), Path("/pub/del_vis.md")],
+                "if_vids": {Path("/eng/admit/r2.md"): stale},
+            },
+            expect_success=False,
+        )
+
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_refuses_a_hidden_and_a_missing_restore_alike(self, storage: GrantsBackend) -> None:
+        """A hidden row and a missing one give the same restore proof; a visible row the caller cannot write differs."""
+        await _admit_world(storage)
+        restore_hidden = await _admits_agrees(
+            storage, "restore_hidden", "restore", BOB, {"path": Path("/hr/del_hid.md")}, expect_success=False
+        )
+        restore_missing = await _admits_agrees(
+            storage, "restore_missing", "restore", BOB, {"path": Path("/hr/no_such.md")}, expect_success=False
+        )
+        await _admits_agrees(
+            storage,
+            "restore_visible_unwritable",
+            "restore",
+            BOB,
+            {"path": Path("/pub/del_vis.md")},
+            expect_success=False,
+        )
+        assert _error_shapes(restore_hidden.errors, strip_path=True) == _error_shapes(
+            restore_missing.errors, strip_path=True
+        )
+
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_refuses_a_hidden_and_a_missing_destroy_alike(self, storage: GrantsBackend) -> None:
+        """A hidden trash row and a missing one give the same destroy proof; a visible unwritable one differs."""
+        await _admit_world(storage)
+        destroy_hidden = await _admits_agrees(
+            storage, "destroy_hidden", "destroy", BOB, {"path": Path("/.vfs/trash/hr/del_hid.md")}, expect_success=False
+        )
+        destroy_missing = await _admits_agrees(
+            storage,
+            "destroy_missing",
+            "destroy",
+            BOB,
+            {"path": Path("/.vfs/trash/hr/no_such.md")},
+            expect_success=False,
+        )
+        await _admits_agrees(
+            storage,
+            "destroy_visible_unwritable",
+            "destroy",
+            BOB,
+            {"path": Path("/.vfs/trash/pub/del_vis.md")},
+            expect_success=False,
+        )
+        assert _error_shapes(destroy_hidden.errors, strip_path=True) == _error_shapes(
+            destroy_missing.errors, strip_path=True
+        )
+
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_agrees_on_destroy_at_the_closed_trash_head_and_at_a_live_path(
+        self, storage: GrantsBackend
+    ) -> None:
+        """admits and destroy both refuse the trash head under a closed posture and an address outside the trash."""
+        await _admit_world(storage)
+        await _admits_agrees(storage, "destroy_head_closed", "destroy", ANN, {"path": TRASH_ROOT}, expect_success=False)
+        await _admits_agrees(
+            storage, "destroy_bad_addr", "destroy", ANN, {"path": Path("/eng/spec.md")}, expect_success=False
+        )
+
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_agrees_on_each_write_prelude_refusal(self, storage: GrantsBackend) -> None:
+        """A bodiless write, an append of two, an executable append and an append over ABSENT are refused alike."""
+        await _admit_world(storage)
+        await _admits_agrees(
+            storage,
+            "write_bodiless",
+            "write",
+            BOB,
+            {"entries": [Entry(path=Path("/pub/bodiless.bin"), source="bytes")]},
+            expect_success=False,
+        )
+        await _admits_agrees(
+            storage,
+            "write_append_two",
+            "write",
+            ANN,
+            {
+                "entries": [Entry(path=Path("/eng/a1.md"), content="1"), Entry(path=Path("/eng/a2.md"), content="2")],
+                "append": True,
+            },
+            expect_success=False,
+        )
+        await _admits_agrees(
+            storage,
+            "write_append_exec",
+            "write",
+            ANN,
+            {"entries": [Entry(path=Path("/eng/ae.md"), content="1", executable=True)], "append": True},
+            expect_success=False,
+        )
+        await _admits_agrees(
+            storage,
+            "write_append_absent",
+            "write",
+            ANN,
+            {
+                "entries": [Entry(path=Path("/eng/aa.md"), content="1")],
+                "append": True,
+                "if_vids": {Path("/eng/aa.md"): ABSENT},
+            },
+            expect_success=False,
+        )
+
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_passes_an_rmedge_whose_target_the_caller_cannot_name(self, storage: GrantsBackend) -> None:
+        """admits passes an rmedge with a hidden target, and the verb answers it with a warning."""
+        await _admit_world(storage)
+        hidden_edge = [Edge(source=Path("/eng/admit/es.md"), target=Path("/hr/other.md"), edge_type="ref")]
+        rmedge_proof = await storage.admits(RmedgeCall(edges=hidden_edge), authority=ANN)
+        rmedge_actual = await storage.rmedge(edges=hidden_edge, authority=ANN)
+        assert rmedge_proof.success is True and rmedge_proof.errors == []
+        assert rmedge_actual.success is True and [e.severity for e in rmedge_actual.errors] == [Severity.warning]
+
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_agrees_on_a_grant_to_an_unlawful_principal(self, storage: GrantsBackend) -> None:
+        """A grant to the principal "*" is refused alike by admits and the verb."""
+        await _admit_world(storage)
+        await _admits_agrees(
+            storage,
+            "grant_unlawful_principal",
+            "grant",
+            SYSTEM,
+            {"path": Path("/eng"), "principal": "*", "level": "read"},
+            expect_success=False,
+        )
+
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_passes_a_chained_transfer_into_a_closed_destination(self, storage: GrantsBackend) -> None:
+        """A chained copy or move into a closed destination passes admits and is refused by the transfer itself."""
+        await _admit_world(storage)
+        chain_steps = [
+            await storage.write(
+                entries=[Entry(path=Path("/chain/a/sub/f.txt"), content="x")], parents=True, authority=SYSTEM
+            ),
+            await storage.mkdir(path=Path("/chain/x"), authority=SYSTEM),
+            await storage.mkdir(path=Path("/chain/y"), authority=SYSTEM),
+            await storage.set_posture(path=Path("/chain"), posture="read_write", authority=SYSTEM),
+            await storage.set_posture(path=Path("/chain/c/sub"), posture="read", authority=SYSTEM),
+        ]
+        for step in chain_steps:
+            assert step.success is True, step.errors
+        copy_ops = [
+            ResolvedPair(Path("/chain/a/sub"), Path("/chain/x/sub")),
+            ResolvedPair(Path("/chain/x"), Path("/chain/c")),
+        ]
+        copy_proof = await storage.admits(CopyCall(operations=copy_ops), authority=BOB)
+        copy_actual = await storage.copy(operations=copy_ops, authority=BOB)
+        assert copy_proof.success is True and copy_proof.errors == []
+        assert [(e.kind, e.path) for e in copy_actual.errors] == [(ErrorKind.permission_denied, Path("/chain/c/sub"))]
+        assert (await storage.stat(path=Path("/chain/x/sub/f.txt"), authority=SYSTEM)).success is False
+
+        move_ops = [
+            ResolvedPair(Path("/chain/a/sub"), Path("/chain/y/sub")),
+            ResolvedPair(Path("/chain/y"), Path("/chain/c")),
+        ]
+        move_proof = await storage.admits(MoveCall(operations=move_ops), authority=BOB)
+        move_actual = await storage.move(operations=move_ops, authority=BOB)
+        assert move_proof.success is True and move_proof.errors == []
+        assert [(e.kind, e.path) for e in move_actual.errors] == [(ErrorKind.permission_denied, Path("/chain/c/sub"))]
+        assert (await storage.stat(path=Path("/chain/a/sub/f.txt"), authority=SYSTEM)).success is True
+
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_agrees_on_destroy_at_the_trash_head_over_an_expired_closed_member(
+        self, storage: GrantsBackend
+    ) -> None:
+        """On an open mount, a retention pass over an expired set with a closed member is refused alike."""
+        await _admit_world(storage)
+        host = getattr(storage, "_host", None)
+        if host is not None:
+            open_all = [
+                await storage.set_posture(path=Path("/"), posture="read_write", authority=SYSTEM),
+                await storage.set_posture(path=Path("/eng/admit/open_x"), posture="read_write", authority=SYSTEM),
+                await storage.set_posture(path=Path("/open_admit"), posture="read_write", authority=SYSTEM),
+                await storage.write(
+                    entries=[Entry(path=Path("/exp/m.txt"), content="m")], parents=True, authority=SYSTEM
+                ),
+                await storage.delete(path=Path("/exp"), authority=SYSTEM),
+            ]
+            for step in open_all:
+                assert step.success is True, step.errors
+            # Verify the mount posture is completely open so the test exercises destroy_plan's LIMIT 1 query.
+            assert (await storage.admits(DestroyCall(path=Path(TRASH_ROOT)), authority=ANN)).success is True
+            entry = host.tables.entry
+            old = datetime.now(UTC) - timedelta(days=365)
+            async with host.session_factory() as session:
+                await begin_as_writer(session)
+                await session.execute(
+                    update(entry)
+                    .where(entry.c.path.like("/exp%"), entry.c.deleted_at.is_not(None))
+                    .values(deleted_at=old)
+                )
+                await session.execute(
+                    update(entry).where(entry.c.path == "/exp/m.txt").values(everyone_level=LEVEL_RANK["read"])
+                )
+                await session.commit()
+            await _admits_agrees(
+                storage,
+                "destroy_head_expired_below_open",
+                "destroy",
+                ANN,
+                {"path": Path(TRASH_ROOT)},
+                expect_success=False,
+            )
+
+    @needs(
+        "grant", "write", "edit", "chmod", "delete", "restore", "destroy", "mkdir", "move", "copy", "mkedge", "rmedge"
+    )
+    async def test_admits_changes_nothing(self, storage: GrantsBackend) -> None:
+        """Calling admits across every changing verb leaves entries, grants, members, labels, and revisions intact."""
+        await _world(storage)
+        assert (await storage.delete(path=Path("/pub/readme.md"), authority=SYSTEM)).success is True
+        before = await _table_snapshot(storage)
+        calls: list[tuple[Op, Authority, dict[str, Any]]] = [
+            ("write", ANN, {"entries": [Entry(path=Path("/eng/new.md"), content="x")]}),
+            ("write", BOB, {"entries": [Entry(path=Path("/pub/new.md"), content="x")]}),
+            ("edit", ANN, {"path": Path("/eng/spec.md"), "edits": [EditOperation("spec", "doc")]}),
+            ("chmod", ANN, {"path": Path("/eng/spec.md"), "executable": True}),
+            ("delete", ANN, {"path": Path("/eng/spec.md")}),
+            ("restore", ANN, {"path": Path("/pub/readme.md")}),
+            ("destroy", ANN, {"path": Path("/.vfs/trash/pub/readme.md")}),
+            ("destroy", ANN, {"path": TRASH_ROOT}),
+            ("mkdir", ANN, {"path": Path("/eng/newdir")}),
+            ("move", ANN, {"operations": [ResolvedPair(Path("/eng/spec.md"), Path("/eng/moved.md"))]}),
+            ("copy", ANN, {"operations": [ResolvedPair(Path("/eng/spec.md"), Path("/eng/copied.md"))]}),
+            (
+                "mkedge",
+                ANN,
+                {"edges": [Edge(source=Path("/eng/spec.md"), target=Path("/pub/deep/x.md"), edge_type="r")]},
+            ),
+            (
+                "rmedge",
+                ANN,
+                {"edges": [Edge(source=Path("/eng/spec.md"), target=Path("/pub/deep/x.md"), edge_type="r")]},
+            ),
+            ("grant", ANN, {"path": Path("/eng"), "principal": "dave", "level": "read"}),
+            ("revoke", ANN, {"path": Path("/eng"), "principal": "group:eng"}),
+            ("set_posture", ANN, {"path": Path("/eng"), "posture": "read"}),
+            ("add_member", SYSTEM, {"group": "group:eng", "member": "dave"}),
+            ("remove_member", SYSTEM, {"group": "group:eng", "member": "ann"}),
+        ]
+        for op, who, kwargs in calls:
+            await storage.admits(changing_call(op, kwargs), authority=who)
+        assert await _table_snapshot(storage) == before
+
+    @needs("grant", "write")
+    async def test_admits_judges_only_changing_verbs(self, storage: GrantsBackend) -> None:
+        """Non-changing verbs are rejected by changing_call; unexpected or missing fields raise TypeError."""
+        await _world(storage)
+        with pytest.raises(ValueError, match="admits judges a changing verb; read is not one"):
+            changing_call("read", {"path": Path("/pub/readme.md")})
+        with pytest.raises(TypeError):
+            WriteCall(entries=[Entry(path=Path("/eng/k.md"), content="x")], **cast("Any", {"request_key": "k"}))
+        with pytest.raises(TypeError):
+            MkdirCall(**cast("Any", {}))
+        with pytest.raises(TypeError):
+            DestroyCall(path=Path(TRASH_ROOT), **cast("Any", {"trash_days": 1}))
+
     @needs("grant", "move", "copy", "write", "read", "stat")
     async def test_replacing_transfers_enforce_replaced_rungs_and_owner_floor(self, storage: GrantsBackend) -> None:
         await _world(storage)
@@ -1680,6 +2125,144 @@ class GrantsContract:
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+async def _admit_world(storage: GrantsBackend) -> None:
+    """The shared world, plus files, trash rows and edges for each admits case, written by the system."""
+    await _world(storage)
+    seed_entries = [
+        Entry(path=Path("/eng/admit/e.md"), content="hello world"),
+        Entry(path=Path("/eng/admit/c.md"), content="chmod me"),
+        Entry(path=Path("/eng/admit/d.md"), content="delete me"),
+        Entry(path=Path("/eng/admit/r.md"), content="restore me"),
+        Entry(path=Path("/eng/admit/r2.md"), content="restore two"),
+        Entry(path=Path("/eng/admit/es.md"), content="edge src"),
+        Entry(path=Path("/eng/admit/et.md"), content="edge tgt"),
+        Entry(path=Path("/eng/admit/rs.md"), content="rm src"),
+        Entry(path=Path("/eng/admit/rt.md"), content="rm tgt"),
+        Entry(path=Path("/eng/admit/ms.md"), content="move src"),
+        Entry(path=Path("/eng/admit/cs.md"), content="copy src"),
+        Entry(path=Path("/eng/admit/open_x/x.md"), content="destroy me"),
+        Entry(path=Path("/open_admit/e.md"), content="hello world"),
+        Entry(path=Path("/open_admit/c.md"), content="chmod me"),
+        Entry(path=Path("/open_admit/d.md"), content="delete me"),
+        Entry(path=Path("/open_admit/r.md"), content="restore me"),
+        Entry(path=Path("/open_admit/x.md"), content="destroy me"),
+        Entry(path=Path("/open_admit/es.md"), content="edge src"),
+        Entry(path=Path("/open_admit/et.md"), content="edge tgt"),
+        Entry(path=Path("/open_admit/rs.md"), content="rm src"),
+        Entry(path=Path("/open_admit/rt.md"), content="rm tgt"),
+        Entry(path=Path("/open_admit/ms.md"), content="move src"),
+        Entry(path=Path("/open_admit/cs.md"), content="copy src"),
+        Entry(path=Path("/pub/del_vis.md"), content="visible unwritable"),
+        Entry(path=Path("/hr/del_hid.md"), content="hidden row"),
+    ]
+    setup_steps = [
+        await storage.write(entries=seed_entries, parents=True, authority=SYSTEM),
+        await storage.set_posture(path=Path("/eng/admit/open_x"), posture="read_write", authority=SYSTEM),
+        await storage.set_posture(path=Path("/open_admit"), posture="read_write", authority=SYSTEM),
+        await storage.delete(path=Path("/eng/admit/r.md"), authority=SYSTEM),
+        await storage.delete(path=Path("/eng/admit/r2.md"), authority=SYSTEM),
+        await storage.delete(path=Path("/eng/admit/open_x/x.md"), authority=SYSTEM),
+        await storage.delete(path=Path("/open_admit/r.md"), authority=SYSTEM),
+        await storage.delete(path=Path("/open_admit/x.md"), authority=SYSTEM),
+        await storage.delete(path=Path("/pub/del_vis.md"), authority=SYSTEM),
+        await storage.delete(path=Path("/hr/del_hid.md"), authority=SYSTEM),
+        await storage.mkedge(
+            edges=[
+                Edge(source=Path("/eng/admit/rs.md"), target=Path("/eng/admit/rt.md"), edge_type="ref"),
+                Edge(source=Path("/open_admit/rs.md"), target=Path("/open_admit/rt.md"), edge_type="ref"),
+                Edge(source=Path("/eng/admit/es.md"), target=Path("/hr/other.md"), edge_type="ref"),
+            ],
+            authority=SYSTEM,
+        ),
+    ]
+    for step in setup_steps:
+        assert step.success is True, step.errors
+
+
+async def _admits_agrees(
+    storage: GrantsBackend, label: str, op: Op, who: Authority, kwargs: dict[str, Any], *, expect_success: bool
+) -> Outcome:
+    """Call ``admits`` and then the verb itself, and check that the proof agrees with the verb's answer."""
+    proof = await storage.admits(changing_call(op, kwargs), authority=who)
+    actual = await getattr(storage, op)(**kwargs, authority=who)
+    assert type(proof) is Outcome, label
+    assert proof.ops == (op,), label
+    assert actual.success is expect_success, (label, actual.errors)
+    if actual.success:
+        assert proof.success is True and proof.errors == [], (label, proof.errors)
+    else:
+        assert proof.success is False, (label, actual.errors)
+        assert _error_shapes(proof.errors) == _error_shapes(actual.errors), label
+    return proof
+
+
+def _error_shapes(errors: Sequence[ResultError], *, strip_path: bool = False) -> list[tuple[Any, ...]]:
+    return [
+        (
+            err.kind,
+            None if strip_path else err.path,
+            err.severity,
+            err.message if not strip_path else err.message.replace(str(err.path), "<path>"),
+            err.retryable,
+            None if strip_path else (err.data or {}).get("vfs.target"),
+            sorted((err.data or {}).keys()),
+        )
+        for err in errors
+    ]
+
+
+async def _table_snapshot(storage: GrantsBackend) -> tuple[Any, ...]:
+    """Snapshot entries (with labels), grants, group memberships, and revisions."""
+    host = getattr(storage, "_host", None)
+    if host is None:
+        pytest.skip("backend exposes no database tables")
+    tables = host.tables
+    async with host.session_factory() as session:
+        entries = (
+            await session.execute(
+                select(
+                    tables.entry.c.entry_id,
+                    tables.entry.c.path,
+                    tables.entry.c.version,
+                    tables.entry.c.deleted_at,
+                    tables.entry.c.everyone_level,
+                    tables.entry.c.executable,
+                ).order_by(tables.entry.c.id)
+            )
+        ).all()
+        grants = (
+            await session.execute(
+                select(
+                    tables.grants.c.path_prefix,
+                    tables.grants.c.principal_id,
+                    tables.grants.c.level,
+                ).order_by(tables.grants.c.path_prefix, tables.grants.c.principal_id)
+            )
+        ).all()
+        members = (
+            await session.execute(
+                select(tables.memberships.c.group_id, tables.memberships.c.principal_id).order_by(
+                    tables.memberships.c.group_id, tables.memberships.c.principal_id
+                )
+            )
+        ).all()
+        meta = (await session.execute(select(tables.meta.c.grant_revision))).all()
+        principal_revs = (
+            await session.execute(
+                select(tables.principal_revisions.c.principal_id, tables.principal_revisions.c.revision).order_by(
+                    tables.principal_revisions.c.principal_id
+                )
+            )
+        ).all()
+    return (
+        [tuple(r) for r in entries],
+        [tuple(r) for r in grants],
+        [tuple(r) for r in members],
+        [tuple(r) for r in meta],
+        [tuple(r) for r in principal_revs],
+    )
 
 
 async def _labels(storage: GrantsBackend) -> dict[str, int]:

@@ -253,7 +253,7 @@ def test_lines_defaults_to_four_a_core_and_is_a_host_budget_only() -> None:
     assert host_module.RUNNING_LINES == 4 * SHELL_WORKERS
     assert host_module.host_budgets()["lines"] == host_module.RUNNING_LINES
     assert host_module.host_budgets({"lines": 3})["lines"] == 3
-    assert host_module.BUDGETS | {"lines"} == host_module.HOST_BUDGETS
+    assert host_module.BUDGETS | {"lines", "deadline_ms"} == host_module.HOST_BUDGETS
     assert "lines" not in host_module.LOWERABLE
 
 
