@@ -33,3 +33,38 @@ for engine in pg sqlite; do
 done
 uv run --no-sync python "$b/landing/check.py"
 ```
+
+## A longer test with 120,000 overwrites
+
+**EXECUTED** · [cadence.py](cadence.py) starts on a populated store. The initial rebuild filled 200,010 vectors for two cohorts of 10,000 files and a seed file. Then six revisions per cohort arrived in alternating 10,000-file transactions, one due every 200 seconds. The inputs were generated ten-cell notebooks with distinct model inputs. Every successful commit scheduled a real refresh. The writer and the indexer used separate mounts and tasks on one event loop. The local 256-dimensional model, pending index and page-local cache came from [the provider study](../embedding/README.md). This test used the ordinary per-row vector updates. There were no other VFS callers on the fixture.
+
+**EXECUTED** · Three runs used the same provider, revisions and 12 scheduled arrivals. Each issued 588 provider requests for 1,200,000 embeddings, with zero cache hits, refusals and reported truncations. The post-drain digest over every current content hash and stored float vector matched the two independent stock 20,000-file create runs. The final revision numbers deliberately reproduce those inputs. The digest check covers the final 200,010 retained vectors. Provider and update counters cover the intervening versions. No run ended with a null vector or an unencoded entry. The sum of the lexical document counts still reached **1,400,010** while the mapping and chunk counts both stood at **200,010**.
+
+**EXECUTED** · The elapsed interval begins at the first release and ends at the final refresh. It includes idle time and producer scheduling delay. Durations exclude seeding, verification and any later graph construction. Page computation and vector update times are summed within the interval, with transaction and other work outside those stages. The RSS column includes ingest and inference, measured in the same client as seeding.
+
+| Engine | Elapsed s | Files/s | Page compute s | Vector updates s | Landing pages | Peak KiB |
+|---|---:|---:|---:|---:|---:|---:|
+| [PostgreSQL live HNSW](cadence.jsonl) | 2,522.47 | 47.57 | 257.37 | 1,755.85 | 299 | 686,312 |
+| [PostgreSQL deferred HNSW](deferred.jsonl) | 2,312.10 | 51.90 | 266.02 | 431.72 | 300 | 602,280 |
+| [SQLite](cadence.jsonl) | 2,262.56 | 53.04 | 274.87 | 38.64 | 300 | 2,275,152 |
+
+**EXECUTED** · With HNSW live, the second through eleventh pass ended with one later commit queued. The eleventh filled 200,000 missing vectors. The twelfth found none. The final completion trailed the 2,400-second service budget by 122.47 s. With no graph during ingestion, every pass finished before another committed batch entered the queue. The same held on SQLite. The PostgreSQL lock counters recorded zero waits with the live graph and one maintenance wait without it at the one-millisecond logging threshold. SQLite recorded 4,115 busy writer attempts for maintenance and 18 for the producer. Its maintenance connection surfaced three busy errors internally. All calls eventually succeeded.
+
+**EXECUTED** · The live graph grew from 273,137,664 to 1,911,783,424 bytes. Total table and index allocation went from 882,147,328 to 6,044,426,240 bytes. PostgreSQL without a graph went from 597,082,112 to 1,341,169,664 bytes. SQLite's main file went from 552,747,008 to 1,526,185,984. These samples exclude external WAL and include history and obsolete versions. They do not predict steady-state space after vacuum and retirement.
+
+**EXECUTED** · After the deferred run a separate ordinary CREATE INDEX on the quiescent private table built a 273,178,624-byte graph over the 200,010 retained vectors in 40.24 s with 768 MiB maintenance memory and no parallel workers. Adding this time to the measured interval gives **51.01 files/s**. The digest was checked again after construction. Neither workload tested concurrent service on an unpublished graph.
+
+**INFERRED** · The live-graph result fails the stricter target on a short, populated workload even though the two-batch creates passed. These runs occurred at different times on a busy host, with other index builds active. They cannot assign every second of the difference to HNSW. A deferred build over a hundred million vectors is a different operation. Use exact reads where the governance contract requires them. Price any optional graph on its eligible population, construct privately, and test publication, old-reader retention and the extra disk before treating the deferred method as deployable. Ordinary CREATE INDEX on a live relation can block writes.
+
+**READ** · Use the earlier setup with the WAL observation extension built as in [the load study](../load/method.md). The PostgreSQL database named `embed` should be disposable with vector support. The code drops the index only in the new private schema in the deferred arm.
+
+```bash
+b=agents/2026-12-12-reference-scale
+export PYTHONPATH="$b/embedding" LOAD_WAL="$out/wal.so"
+export RAYON_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+for engine in pg sqlite; do
+  timeout 5900 uv run --no-sync python "$b/landing/cadence.py" "$engine" --model "$WORK/potion"
+done > "$out/cadence.jsonl"
+timeout 6400 uv run --no-sync python "$b/landing/cadence.py" pg --model "$WORK/potion" --deferred > "$out/deferred.jsonl"
+timeout 30 uv run --no-sync python "$b/landing/check.py"
+```
