@@ -40,7 +40,7 @@ from vfs.storage.backends.database.descent import (
     tombstoned_roots,
 )
 from vfs.storage.backends.database.dialects import arms_within, chunked
-from vfs.storage.backends.database.keyset import filled, keyed, seek, stored_order
+from vfs.storage.backends.database.keyset import LISTING_FILL_CEILING, filled, keyed, seek, stored_order
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.reads import (
     effective_columns,
@@ -163,13 +163,13 @@ async def ls_rows(
             capped = True
             break
     if walled:
-        errors.append(wall_truncation("ls reached the wall-time budget; list one directory with limit and after"))
+        errors.append(wall_truncation("ls reached the wall-time budget; narrow the path"))
     elif capped and cap is not None:
         errors.append(
             classified(
                 ErrorKind.truncated,
                 severity=Severity.warning,
-                detail=f"ls batch reached the {cap}-row ceiling; list one directory with limit and after",
+                detail=f"ls reached the {cap}-row ceiling; narrow the path",
             )
         )
     return Rows[EntryRow](ops=("ls",), rows=rows, errors=errors)
@@ -537,56 +537,69 @@ def _deadline_fetch(fetch: Fetch, deadline: Deadline | None, walled: list[bool])
     return checked
 
 
-async def _bounded_visible_children(
-    session: AsyncSession,
+def _children_chunk_statement(
     entry: Table,
     profile: DialectProfile,
-    directories: Sequence[Path],
-    found: dict[str, RowMapping],
+    wanted: frozenset[str],
+    chunk: Sequence[str],
+    sided: Sequence[ColumnElement[bool]],
+    *,
+    trashed: bool,
+    paged: bool,
+    after: tuple[str, Any] | None,
+) -> Select[Any]:
+    """One chunked children query for *chunk* of parents, optionally resuming strictly past *after*."""
+    if trashed:
+        where = or_(*(_one_level(entry, stored) for stored in chunk))
+        cols = (entry.c.id, *entry_columns(entry, wanted)) if paged else entry_columns(entry, wanted)
+        stmt = select(*cols).where(where, *sided)
+        if after is not None:
+            last_path, last_id = after
+            stmt = stmt.where(and_(entry.c.path >= last_path, or_(entry.c.path > last_path, entry.c.id > last_id)))
+        return stmt.order_by(entry.c.path, entry.c.id) if paged else stmt.order_by(entry.c.path)
+    stmt = select(entry.c.parent_id, *entry_columns(entry, wanted)).where(
+        membership(entry.c.parent_id, chunk, profile), *sided
+    )
+    if after is not None:
+        last_parent, last_name = after
+        stmt = stmt.where(
+            and_(
+                entry.c.parent_id >= last_parent,
+                or_(entry.c.parent_id > last_parent, entry.c.name > last_name),
+            )
+        )
+    return stmt.order_by(entry.c.parent_id, entry.c.name)
+
+
+async def _admit_children_batch(
+    session: AsyncSession,
+    raw_rows: Sequence[RowMapping],
+    parents: dict[str, str],
     fetched: frozenset[str],
-    view: Visibility,
+    view: Visibility | None,
     mint: VidMint,
     *,
-    row_limit: int,
-    deadline: Deadline | None,
-) -> tuple[dict[str, list[EntryRow]], bool, bool]:
-    """Stream visible children per directory under *view*, stopping only after *row_limit* visible rows."""
-    wanted = fetched | {"deleted_at"} | RIGHTS_FIELDS
-    children: dict[str, list[EntryRow]] = {}
-    collected = 0
-    capped = False
-    walled = [False]
-    seen_parents: set[str] = set()
-    for target in directories:
-        parent_id = found[str(target)]["entry_id"]
-        if parent_id in seen_parents:
-            continue
-        seen_parents.add(parent_id)
-        if deadline is not None and deadline.expired():
-            walled[0] = True
-            break
-        remaining = max(0, row_limit - collected)
-        address = address_of(str(target))
-        stream = _deadline_fetch(_children_page(session, entry, profile, parent_id, address, wanted), deadline, walled)
-        emit = _children_shown(session, view, fetched, mint, trashed=address.trashed)
-        found_rows = await filled([stream], emit, after=None, limit=remaining)
-        if walled[0]:
-            kept = found_rows.rows[:remaining]
-            if kept:
-                children[parent_id] = kept
-                collected += len(kept)
-            break
-        if len(found_rows.rows) > remaining or found_rows.frontier is not None:
-            kept = found_rows.rows[:remaining]
-            if kept:
-                children[parent_id] = kept
-                collected += len(kept)
-            capped = True
-            break
-        if found_rows.rows:
-            children[parent_id] = found_rows.rows
-            collected += len(found_rows.rows)
-    return children, capped, walled[0]
+    trashed: bool,
+) -> list[tuple[str, EntryRow]]:
+    """Filter one fetched batch of child rows through *view* (preserving road directories) in row order."""
+    if view is None:
+        return [
+            (
+                parents[(m["path"].rsplit("/", 1)[0] or "/") if trashed else m["parent_id"]],
+                observe(m, fetched, mint),
+            )
+            for m in raw_rows
+        ]
+    hidden = [m["path"] for m in raw_rows if m["kind"] == "directory" and not view.shows(m)]
+    road = await view.road(session, hidden, trashed=trashed) if hidden else set()
+    emitted: list[tuple[str, EntryRow]] = []
+    for mapping in raw_rows:
+        parent_id = parents[(mapping["path"].rsplit("/", 1)[0] or "/") if trashed else mapping["parent_id"]]
+        if view.shows(mapping):
+            emitted.append((parent_id, observe_for(view, mapping, fetched, mint)))
+        elif mapping["path"] in road:
+            emitted.append((parent_id, road_observation(reported_path(mapping))))
+    return emitted
 
 
 async def _children_by_parent(
@@ -613,13 +626,13 @@ async def _children_by_parent(
     that order per parent. Under a view a child the caller holds only
     ``list`` on shows bare, a hidden child directory stays in its place
     as a bare name when it is on the road, and every other hidden child
-    drops.
+    drops. When *row_limit* is set, each chunk streams in bounded keyset
+    pages and counts only admitted visible/road rows toward *row_limit*.
     """
-    if view is not None and row_limit is not None:
-        return await _bounded_visible_children(
-            session, entry, profile, directories, found, fetched, view, mint, row_limit=row_limit, deadline=deadline
-        )
+    paged = row_limit is not None
     wanted = fetched | {"deleted_at"} | (RIGHTS_FIELDS if view is not None else frozenset())
+    if paged:
+        wanted |= {"name"}
     scopes: dict[tuple[bool, bool], dict[str, str]] = {}
     for target in directories:
         address = address_of(str(target))
@@ -630,46 +643,37 @@ async def _children_by_parent(
     capped = False
     walled = False
     for (include_meta, trashed), parents in sorted(scopes.items()):
-        listed: dict[str, list[RowMapping]] = {}
         sided = liveness_filters(entry, profile, include_meta=include_meta, trashed=trashed)
         size = arms_within(profile, membership_budget, _LEVEL_BINDS) if trashed else membership_budget
         for chunk in chunked(sorted(parents), size):
-            if deadline is not None and deadline.expired():
-                walled = True
-                break
-            if trashed:
-                where = or_(*(_one_level(entry, stored) for stored in chunk))
-                stmt = select(*entry_columns(entry, wanted)).where(where, *sided).order_by(entry.c.path)
-            else:
-                stmt = select(entry.c.parent_id, *entry_columns(entry, wanted))
-                stmt = stmt.where(membership(entry.c.parent_id, chunk, profile), *sided)
-                stmt = stmt.order_by(entry.c.parent_id, entry.c.name)
-            if row_limit is not None:
-                stmt = stmt.limit(max(0, row_limit - collected) + 1)
-            batch_rows = (await session.execute(stmt)).mappings().all()
-            if row_limit is not None and collected + len(batch_rows) > row_limit:
-                batch_rows = batch_rows[: max(0, row_limit - collected)]
-                capped = True
-            for mapping in batch_rows:
-                key = (mapping["path"].rsplit("/", 1)[0] or "/") if trashed else mapping["parent_id"]
-                listed.setdefault(parents[key], []).append(mapping)
-                collected += 1
-            if capped:
-                break
-        if view is None:
-            children |= {parent: [observe(m, fetched, mint) for m in rows] for parent, rows in listed.items()}
+            batch = None if row_limit is None else min(max(row_limit - collected + 1, 64), LISTING_FILL_CEILING)
+            cursor_key: tuple[str, Any] | None = None
+            while True:
+                if deadline is not None and deadline.expired():
+                    walled = True
+                    break
+                stmt = _children_chunk_statement(
+                    entry, profile, wanted, chunk, sided, trashed=trashed, paged=paged, after=cursor_key
+                )
+                if batch is not None:
+                    stmt = stmt.limit(batch)
+                raw_rows = (await session.execute(stmt)).mappings().all()
+                if not raw_rows:
+                    break
+                emitted = await _admit_children_batch(session, raw_rows, parents, fetched, view, mint, trashed=trashed)
+                for parent_id, row in emitted:
+                    if row_limit is not None and collected >= row_limit:
+                        capped = True
+                        break
+                    children.setdefault(parent_id, []).append(row)
+                    collected += 1
+                if capped or batch is None or len(raw_rows) < batch:
+                    break
+                last = raw_rows[-1]
+                cursor_key = (last["path"], last["id"]) if trashed else (last["parent_id"], last["name"])
+                batch = min(batch * 2, LISTING_FILL_CEILING)
             if walled or capped:
                 break
-            continue
-        mappings = [m for rows in listed.values() for m in rows]
-        hidden = [m["path"] for m in mappings if m["kind"] == "directory" and not view.shows(m)]
-        road = await view.road(session, hidden, trashed=trashed) if hidden else set()
-        for parent, rows in listed.items():
-            for mapping in rows:
-                if view.shows(mapping):
-                    children.setdefault(parent, []).append(observe_for(view, mapping, fetched, mint))
-                elif mapping["path"] in road:
-                    children.setdefault(parent, []).append(road_observation(reported_path(mapping)))
         if walled or capped:
             break
     return children, capped, walled

@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import threading
 from typing import TYPE_CHECKING, Any
 
 import mcp_types
 import pytest
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from sqlalchemy import event
 
 from tests.mcp.conftest import SYSTEM, mcp_http_client
 from tests.support.tokens import lawful_claims, sign, verifier
-from vfs import AsyncVirtualFileSystem, DatabaseStorage, InMemoryStorage
+from vfs import AsyncVirtualFileSystem, Authority, DatabaseStorage, InMemoryStorage, Principal
 from vfs import offload as offload_mod
+from vfs.deadline import row_ceiling
 from vfs.mcp import HttpTransport, http_app
 from vfs.mcp import verb_tool as verb_tool_mod
 from vfs.mcp.verb_tool import WIRE_LIST_ROWS
@@ -306,29 +309,40 @@ async def test_non_pageable_verb_schemas_and_dispatch_enforce_wire_ceilings(
         by_name = {tool.name: tool for tool in listed.tools}
         assert by_name["glob"].input_schema["properties"]["max_count"]["maximum"] == WIRE_LIST_ROWS
         assert by_name["traverse"].input_schema["properties"]["limit"]["maximum"] == verb_tool_mod.WIRE_TRAVERSE_LIMIT
+        assert by_name["traverse"].input_schema["properties"]["limit"]["type"] == "integer"
         assert by_name["traverse"].input_schema["properties"]["depth"]["maximum"] == verb_tool_mod.WIRE_TRAVERSE_DEPTH
+        assert by_name["traverse"].input_schema["properties"]["depth"]["type"] == "integer"
         assert by_name["versions"].input_schema["properties"]["limit"]["maximum"] == verb_tool_mod.WIRE_VERSIONS_LIMIT
         assert by_name["search"].input_schema["properties"]["limit"]["maximum"] == verb_tool_mod.WIRE_SEARCH_LIMIT
 
-        await session.call_tool("glob", {"pattern": "**/*", "max_count": INT_CEILING})
-        await session.call_tool(
-            "traverse", {"method": "outbound", "path": "/", "edge_types": ["fs"], "depth": None, "limit": None}
-        )
-        await session.call_tool(
-            "traverse", {"method": "outbound", "path": "/", "depth": INT_CEILING, "limit": INT_CEILING}
-        )
-        await session.call_tool("versions", {"path": "/doc.md", "limit": None})
-        await session.call_tool("versions", {"path": "/doc.md", "limit": INT_CEILING})
-        await session.call_tool("search", {"query": "v1", "limit": INT_CEILING})
+        # Out-of-range non-pageable maxima and traverse null bounds are refused with vfs.invalid, never silently cut.
+        refused_calls = [
+            ("glob", {"pattern": "**/*", "max_count": INT_CEILING}),
+            ("traverse", {"method": "outbound", "path": "/", "edge_types": ["fs"], "depth": None, "limit": 10}),
+            ("traverse", {"method": "outbound", "path": "/", "edge_types": ["fs"], "depth": 2, "limit": None}),
+            ("traverse", {"method": "outbound", "path": "/", "depth": INT_CEILING, "limit": 10}),
+            ("traverse", {"method": "outbound", "path": "/", "depth": 2, "limit": INT_CEILING}),
+            ("versions", {"path": "/doc.md", "limit": INT_CEILING}),
+            ("search", {"query": "v1", "limit": INT_CEILING}),
+        ]
+        for op_name, args in refused_calls:
+            res = await session.call_tool(op_name, args)
+            assert res.is_error is True, (op_name, args)
+            assert res.structured_content is not None
+            assert res.structured_content["errors"][0]["kind"] == "vfs.invalid"
 
-    assert seen_glob[-1]["max_count"] == WIRE_LIST_ROWS
-    assert seen_traverse[0]["depth"] == verb_tool_mod.WIRE_TRAVERSE_DEPTH
-    assert seen_traverse[0]["limit"] == verb_tool_mod.WIRE_TRAVERSE_LIMIT
-    assert seen_traverse[1]["depth"] == verb_tool_mod.WIRE_TRAVERSE_DEPTH
-    assert seen_traverse[1]["limit"] == verb_tool_mod.WIRE_TRAVERSE_LIMIT
-    assert seen_versions[0]["limit"] == verb_tool_mod.WIRE_VERSIONS_LIMIT
-    assert seen_versions[1]["limit"] == verb_tool_mod.WIRE_VERSIONS_LIMIT
-    assert seen_search[-1]["limit"] == verb_tool_mod.WIRE_SEARCH_LIMIT
+        # Calls within the advertised ceilings succeed and reach storage unchanged.
+        assert not (await session.call_tool("glob", {"pattern": "**/*", "max_count": 5})).is_error
+        assert not (
+            await session.call_tool("traverse", {"method": "outbound", "path": "/", "depth": 2, "limit": 50})
+        ).is_error
+        assert not (await session.call_tool("versions", {"path": "/doc.md", "limit": 10})).is_error
+        assert not (await session.call_tool("search", {"query": "v1", "limit": 5})).is_error
+
+    assert [call["max_count"] for call in seen_glob] == [5]
+    assert [(call["depth"], call["limit"]) for call in seen_traverse] == [(2, 50)]
+    assert [call["limit"] for call in seen_versions] == [10]
+    assert [call["limit"] for call in seen_search] == [5]
 
 
 async def test_batch_ls_over_mcp_is_bounded_by_wire_list_rows(
@@ -344,6 +358,43 @@ async def test_batch_ls_over_mcp_is_bounded_by_wire_list_rows(
     assert res.structured_content is not None
     assert len(res.structured_content["rows"]) <= 3
     assert any(err["kind"] == "vfs.budget_exhausted.truncated" for err in res.structured_content["errors"])
+
+
+async def test_batch_ls_over_mcp_uses_chunked_statement_count_and_matches_uncapped() -> None:
+    """Batch ``ls`` under ``row_ceiling`` keeps chunked statement count and matches uncapped rows."""
+    storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=storage)
+    try:
+        assert (await fs.set_posture("/", "list", authority=SYSTEM)).success
+        for i in range(40):
+            for j in range(2):
+                assert (await fs.write(path=f"/d{i:02d}/f{j}.txt", content="x", parents=True, authority=SYSTEM)).success
+        paths = [f"/d{i:02d}" for i in range(40)]
+
+        selects: list[str] = []
+
+        def on_exec(_conn: Any, _cursor: Any, stmt: str, *_args: Any) -> None:
+            if stmt.lstrip().upper().startswith("SELECT"):
+                selects.append(stmt)
+
+        event.listen(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
+        try:
+            for caller in (SYSTEM, Authority.of(Principal("alice"))):
+                await fs.ls(paths=paths, authority=caller)
+                selects.clear()
+                uncapped = await fs.ls(paths=paths, authority=caller)
+                uncapped_count = len(selects)
+                selects.clear()
+                with row_ceiling(WIRE_LIST_ROWS):
+                    capped = await fs.ls(paths=paths, authority=caller)
+                capped_count = len(selects)
+                assert [str(r.path) for r in capped.rows] == [str(r.path) for r in uncapped.rows]
+                assert capped_count == uncapped_count
+                assert capped_count < 10
+        finally:
+            event.remove(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
+    finally:
+        await fs.close()
 
 
 async def test_batch_ls_over_mcp_never_leaks_or_starves_visible_rows_behind_hidden_siblings(
@@ -393,44 +444,46 @@ async def test_batch_versions_over_mcp_respects_wire_row_ceiling(
     assert any(err["kind"] == "vfs.budget_exhausted.truncated" for err in res.structured_content["errors"])
 
 
-async def test_mcp_write_entries_skips_hashing_for_readonly_caller_and_offloads_large_batches(
+async def test_keyed_large_write_replays_after_revoke_and_offloads_hashing(
     verbs_fs: AsyncVirtualFileSystem,
     verbs_app: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Read-only caller (no grant on /; root posture is read) sending a large write.entries batch must not hash.
-    readonly_token = sign(lawful_claims(sub="reader-only"))
-    hash_calls = 0
+    """Large MCP ``write.entries`` offloads hashing and still replays a keyed write after a grant revoke."""
+    assert (await verbs_fs.mkdir("/box", authority=SYSTEM)).success
+    assert (await verbs_fs.set_posture("/box", "none", authority=SYSTEM)).success
+    assert (await verbs_fs.grant("/box", "writer-1", "read_write", authority=SYSTEM)).success
+    writer_token = sign(lawful_claims(sub="writer-1"))
+
+    seen_threads: list[str] = []
     real_measure = version_mod.measure_text
 
     def spy_measure(text: str) -> Any:
-        nonlocal hash_calls
-        hash_calls += 1
+        seen_threads.append(threading.current_thread().name)
         return real_measure(text)
 
     monkeypatch.setattr(version_mod, "measure_text", spy_measure)
     monkeypatch.setattr(offload_mod, "MEASURE_OFFLOAD_BYTES", 64)
-    big_entries = [{"path": "/denied.txt", "content": "x" * 128}]
-    allowed_entries = [{"path": "/allowed.txt", "content": "y" * 128}]
+    payload = {
+        "entries": [{"path": "/box/big.txt", "content": "x" * 128}],
+        "request_key": "req-large-replay-1",
+    }
     async with verbs_app.lifespan():
-        async with _verbs_session(verbs_app, readonly_token) as session:
-            denied = await session.call_tool("write", {"entries": big_entries})
-        assert denied.is_error is True
-        assert hash_calls == 0
+        async with _verbs_session(verbs_app, writer_token) as session:
+            first = await session.call_tool("write", payload)
+        assert first.is_error is False
+        assert any(name.startswith("vfs-offload") for name in seen_threads), seen_threads
 
-        # Invalid parameter combinations still fail with vfs.invalid before storage authz.
-        async with _verbs_session(verbs_app, readonly_token) as session:
-            bad_params = await session.call_tool("write", {"entries": big_entries, "append": True})
-        assert bad_params.is_error is True
-        assert bad_params.structured_content is not None
-        assert bad_params.structured_content["errors"][0]["kind"] == "vfs.invalid"
-        assert hash_calls == 0
-
-        # An authorized caller still succeeds and hashes the batch normally.
-        async with _verbs_session(verbs_app, _service_token()) as session:
-            allowed = await session.call_tool("write", {"entries": allowed_entries})
-        assert allowed.is_error is False
-        assert hash_calls >= 1
+        # Revoking the caller's grant must not break replay of the already-committed keyed write.
+        assert (await verbs_fs.revoke("/box", "writer-1", authority=SYSTEM)).success
+        async with _verbs_session(verbs_app, writer_token) as session:
+            replayed = await session.call_tool("write", payload)
+        assert first.structured_content is not None
+        assert replayed.is_error is False
+        assert replayed.structured_content is not None
+        assert replayed.structured_content["success"] is True
+        assert replayed.structured_content["rows"] == first.structured_content["rows"]
+        assert any(err["kind"] == "vfs.replayed" for err in replayed.structured_content["errors"])
 
 
 async def test_mcp_write_entries_admits_add_rung_caller_on_large_if_absent_and_absent_if_vids(

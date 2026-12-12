@@ -63,10 +63,11 @@ MEDIA_METADATA_COLUMNS: Final[frozenset[str]] = frozenset(
 """Metadata columns fetched alongside ``data`` so media blocks and resource links stay complete."""
 
 WIRE_MAX_RAW_BYTES: Final[int] = 4 << 20
-"""Maximum decoded binary or cumulative batch entry payload size accepted on the MCP wire (4 MiB)."""
+"""Maximum decoded binary or cumulative batch entry payload size accepted on the MCP wire (4 MiB).
 
-WIRE_MAX_ENTRIES: Final[int] = 1_000
-"""Maximum number of entries accepted in a single MCP ``write.entries`` call."""
+Matches the HTTP transport's 4 MiB request body limit so base64 decoding and batch write parsing
+cannot amplify a single wire call past the transport byte budget.
+"""
 
 
 class RawWireEntry(NamedTuple):
@@ -77,6 +78,18 @@ class RawWireEntry(NamedTuple):
     data: bytes | None
     executable: bool | None
     byte_size: int
+
+
+def materialize_wire_entry(raw: RawWireEntry) -> Entry:
+    """Build one validated :class:`Entry` from a wire-checked :class:`RawWireEntry`."""
+    kwargs: dict[str, Any] = {"path": raw.path}
+    if raw.content is not None:
+        kwargs["content"] = raw.content
+    else:
+        kwargs["data"] = raw.data
+    if raw.executable is not None:
+        kwargs["executable"] = raw.executable
+    return Entry(**kwargs)
 
 
 _VID_PATTERN: Final[str] = rf"^(?:[0-9a-f]{{{VID_LENGTH}}}|{ABSENT})$"
@@ -732,8 +745,6 @@ def _parse_range(label: str, spec: ParamSpec, value: Any) -> tuple[ByteRange | N
 def _parse_raw_entries(label: str, value: Any) -> tuple[tuple[RawWireEntry, ...] | None, str | None]:
     if not isinstance(value, list):
         return None, f"{label}: must be an array of entry objects"
-    if len(value) > WIRE_MAX_ENTRIES:
-        return None, f"{label}: exceeds {WIRE_MAX_ENTRIES}-entry wire limit"
     out: list[RawWireEntry] = []
     remaining = WIRE_MAX_RAW_BYTES
     for idx, item in enumerate(value):
@@ -786,15 +797,8 @@ def _parse_entries(label: str, _spec: ParamSpec, value: Any) -> tuple[list[Entry
         return None, err
     out: list[Entry] = []
     for idx, raw in enumerate(raw_entries):
-        entry_kwargs: dict[str, Any] = {"path": raw.path}
-        if raw.content is not None:
-            entry_kwargs["content"] = raw.content
-        else:
-            entry_kwargs["data"] = raw.data
-        if raw.executable is not None:
-            entry_kwargs["executable"] = raw.executable
         try:
-            out.append(Entry(**entry_kwargs))
+            out.append(materialize_wire_entry(raw))
         except ValidationError as exc:
             return None, f"{label}[{idx}]: {validation_message(exc)}"
     return out, None

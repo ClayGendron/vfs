@@ -609,7 +609,7 @@ async def glob_rows(
             classified(
                 ErrorKind.truncated,
                 severity=Severity.warning,
-                detail=f"glob reached the {cap}-row ceiling; pass limit and after to page",
+                detail=f"glob reached the {cap}-row ceiling; narrow the path or pattern",
             )
         )
     return Rows[EntryRow](ops=("glob",), rows=served, errors=errors, next_after=key)

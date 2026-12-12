@@ -23,11 +23,11 @@ from typing import TYPE_CHECKING, Any, Final, cast
 from pydantic import ValidationError
 
 from vfs import offload as offload_module
+from vfs.authority import authored_provenance
 from vfs.deadline import row_ceiling
 from vfs.mcp.budgets import DEFAULT_BUDGETS, WireBudgets
 from vfs.mcp.reply import Revision, to_call_tool_result
-from vfs.mcp.schemas import RawWireEntry, call_args, fetch_columns, verb_tools
-from vfs.models import MEASURED_BODY, BodyMetrics, Entry
+from vfs.mcp.schemas import RawWireEntry, call_args, fetch_columns, materialize_wire_entry, verb_tools
 from vfs.ops import LISTING_OPS, Op
 from vfs.result_errors import ErrorKind, classified
 from vfs.results import Outcome, refused
@@ -41,25 +41,49 @@ if TYPE_CHECKING:
     from vfs.base import AsyncVirtualFileSystem
 
 WIRE_LIST_ROWS: Final[int] = RENDER_CHARACTER_BUDGET
-"""Default and maximum page ``limit`` (32,768) for cursor-capable ``ls``, ``tree``, and ``glob`` over MCP."""
+"""Default and maximum page ``limit`` (32,768) for cursor-capable ``ls``, ``tree``, and ``glob`` over MCP.
+
+Matches :data:`~vfs.results.cut.RENDER_CHARACTER_BUDGET` so one page never materializes more rows than the wire
+renderer can emit.
+"""
 
 WIRE_TRAVERSE_LIMIT: Final[int] = 1_000
-"""Maximum node ``limit`` accepted for ``traverse`` over MCP."""
+"""Maximum node ``limit`` (1,000) accepted for ``traverse`` over MCP to bound worst-case graph materialization."""
 
 WIRE_TRAVERSE_DEPTH: Final[int] = 16
-"""Maximum hop ``depth`` accepted for ``traverse`` over MCP."""
+"""Maximum hop ``depth`` (16) accepted for ``traverse`` over MCP so a single walk cannot fan out unboundedly."""
 
 WIRE_VERSIONS_LIMIT: Final[int] = 1_000
-"""Maximum per-file ``limit`` accepted for ``versions`` over MCP."""
+"""Maximum per-file ``limit`` (1,000) accepted for ``versions`` over MCP to bound history and subject rows."""
 
 WIRE_SEARCH_LIMIT: Final[int] = 1_000
-"""Maximum hit ``limit`` accepted for ``search`` over MCP."""
+"""Maximum hit ``limit`` (1,000) accepted for ``search`` over MCP so vector recall stays bounded per request."""
 
-_EMPTY_METRICS: Final = BodyMetrics(
-    content_hash="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    size_bytes=0,
-    lines=0,
-)
+
+@dataclass(frozen=True, slots=True)
+class _WireBound:
+    """One wire-enforced upper bound on a verb parameter, shared by tool schemas and call validation."""
+
+    maximum: int
+    allow_null: bool = True
+    clamp_when_pageable: bool = False
+
+
+# Single source of truth for MCP wire parameter bounds: read by both verb_tool_definitions and VerbCall.parse.
+_WIRE_BOUNDS: Final[dict[Op, dict[str, _WireBound]]] = {
+    "ls": {"limit": _WireBound(WIRE_LIST_ROWS, clamp_when_pageable=True)},
+    "tree": {"limit": _WireBound(WIRE_LIST_ROWS, clamp_when_pageable=True)},
+    "glob": {
+        "limit": _WireBound(WIRE_LIST_ROWS, clamp_when_pageable=True),
+        "max_count": _WireBound(WIRE_LIST_ROWS),
+    },
+    "traverse": {
+        "limit": _WireBound(WIRE_TRAVERSE_LIMIT, allow_null=False),
+        "depth": _WireBound(WIRE_TRAVERSE_DEPTH, allow_null=False),
+    },
+    "versions": {"limit": _WireBound(WIRE_VERSIONS_LIMIT)},
+    "search": {"limit": _WireBound(WIRE_SEARCH_LIMIT)},
+}
 
 
 # ---------------------------------------------------------------------------
@@ -75,30 +99,28 @@ def verb_tool_definitions(
 ) -> list[mcp_types.Tool]:
     """Build the descriptors of the verbs in *allowlist* the file system offers, at protocol *revision*.
 
-    Lowers wire-facing maxima on listing, history, search, and graph verbs so advertised schemas
-    match the ceilings enforced by :meth:`VerbCall.parse`.
+    Lowers wire-facing maxima (and removes ``null`` where unbounded calls are disallowed on the wire)
+    from :data:`_WIRE_BOUNDS` so advertised schemas match :meth:`VerbCall.parse`.
     """
     tools = verb_tools(capabilities, revision=revision, allowlist=allowlist)
-    caps: dict[str, dict[str, int]] = {
-        "ls": {"limit": WIRE_LIST_ROWS},
-        "tree": {"limit": WIRE_LIST_ROWS},
-        "glob": {"limit": WIRE_LIST_ROWS, "max_count": WIRE_LIST_ROWS},
-        "traverse": {"limit": WIRE_TRAVERSE_LIMIT, "depth": WIRE_TRAVERSE_DEPTH},
-        "versions": {"limit": WIRE_VERSIONS_LIMIT},
-        "search": {"limit": WIRE_SEARCH_LIMIT},
-    }
     for tool in tools:
-        prop_caps = caps.get(tool.name)
-        if not prop_caps:
+        bounds = _WIRE_BOUNDS.get(cast("Op", tool.name))
+        if not bounds:
             continue
         props = tool.input_schema.get("properties")
         if not isinstance(props, dict):
             continue
-        for field_name, ceiling in prop_caps.items():
+        for field_name, bound in bounds.items():
             field_schema = props.get(field_name)
-            if isinstance(field_schema, dict):
-                current_max = field_schema.get("maximum")
-                field_schema["maximum"] = min(current_max, ceiling) if type(current_max) is int else ceiling
+            if not isinstance(field_schema, dict):
+                continue
+            current_max = field_schema.get("maximum")
+            field_schema["maximum"] = min(current_max, bound.maximum) if type(current_max) is int else bound.maximum
+            if not bound.allow_null:
+                raw_type = field_schema.get("type")
+                if isinstance(raw_type, list):
+                    non_null = [t for t in raw_type if t != "null"]
+                    field_schema["type"] = non_null[0] if len(non_null) == 1 else non_null
     return tools
 
 
@@ -118,7 +140,7 @@ class VerbCall:
             when the caller named none.
         pageable: Whether the reply carries a resumable page: a single-path ``ls``, a ``tree``,
             or a ``glob`` with no ``max_count``.
-        deferred_entries: Validated ``write.entries`` items awaiting authorization and offloaded hashing.
+        deferred_entries: Validated ``write.entries`` items awaiting offloaded ``Entry`` measurement.
     """
 
     op: Op
@@ -132,9 +154,10 @@ class VerbCall:
         """Read *arguments* for *op* under *authority*, or return the refusal the reply carries instead.
 
         Columns are fetched by their storage names and shown in the order the caller gave them;
-        ``mkedge`` records ``agent`` provenance for a service actor and ``user`` for anyone else;
-        listing, graph, history, and search limits are clamped to their wire ceilings; and batch
-        ``write.entries`` defer ``Entry`` measurement until :meth:`run`.
+        ``mkedge`` records provenance via :func:`~vfs.authority.authored_provenance`; pageable listing
+        limits default to and cap at :data:`WIRE_LIST_ROWS`; non-pageable wire bounds reject values
+        past their advertised maximum (and ``null`` where disallowed) with ``vfs.invalid``; and batch
+        ``write.entries`` defer ``Entry`` measurement to :meth:`run`.
         """
         parsed = call_args(op, arguments, defer_entries=(op == "write"))
         if isinstance(parsed, Outcome):
@@ -142,7 +165,7 @@ class VerbCall:
         projection = _projection(parsed, arguments)
         parsed["authority"] = authority
         if op == "mkedge":
-            parsed["provenance"] = "agent" if authority.actor.kind == "service" else "user"
+            parsed["provenance"] = authored_provenance(authority)
         deferred_entries: tuple[RawWireEntry, ...] | None = None
         if op == "write" and isinstance(parsed.get("entries"), tuple):
             deferred_entries = cast("tuple[RawWireEntry, ...]", parsed.pop("entries"))
@@ -151,27 +174,22 @@ class VerbCall:
             or (op == "ls" and parsed.get("paths") is None)
             or (op == "glob" and parsed.get("max_count") is None)
         )
-        if pageable:
-            limit = parsed.get("limit")
-            if limit is None or limit > WIRE_LIST_ROWS:
-                parsed["limit"] = WIRE_LIST_ROWS
-        elif op == "glob" and parsed.get("max_count") is not None:
-            parsed["max_count"] = min(parsed["max_count"], WIRE_LIST_ROWS)
-        elif op == "traverse":
-            limit = parsed.get("limit")
-            if "limit" in parsed and (limit is None or limit > WIRE_TRAVERSE_LIMIT):
-                parsed["limit"] = WIRE_TRAVERSE_LIMIT
-            depth = parsed.get("depth")
-            if "depth" in parsed and (depth is None or depth > WIRE_TRAVERSE_DEPTH):
-                parsed["depth"] = WIRE_TRAVERSE_DEPTH
-        elif op == "versions":
-            limit = parsed.get("limit")
-            if "limit" in parsed and (limit is None or limit > WIRE_VERSIONS_LIMIT):
-                parsed["limit"] = WIRE_VERSIONS_LIMIT
-        elif op == "search":
-            limit = parsed.get("limit")
-            if "limit" in parsed and (limit is None or limit > WIRE_SEARCH_LIMIT):
-                parsed["limit"] = WIRE_SEARCH_LIMIT
+        for field_name, bound in _WIRE_BOUNDS.get(op, {}).items():
+            if bound.clamp_when_pageable and pageable:
+                value = parsed.get(field_name)
+                if value is None or value > bound.maximum:
+                    parsed[field_name] = bound.maximum
+                continue
+            if field_name not in parsed:
+                continue
+            value = parsed[field_name]
+            if value is None:
+                if not bound.allow_null:
+                    detail = f"{field_name}: must be an integer <= {bound.maximum} (null is not allowed over MCP)"
+                    return refused(op, classified(ErrorKind.invalid, detail=detail))
+            elif value > bound.maximum:
+                detail = f"{field_name}: must be <= {bound.maximum} over MCP"
+                return refused(op, classified(ErrorKind.invalid, detail=detail))
         return cls(
             op=op,
             keywords=parsed,
@@ -184,30 +202,11 @@ class VerbCall:
         """Run the verb on *fs* with this call's keywords under ambient wire bounds."""
         keywords = dict(self.keywords)
         if self.deferred_entries is not None:
-            total_bytes = sum(item.byte_size for item in self.deferred_entries)
-            if total_bytes >= offload_module.MEASURE_OFFLOAD_BYTES and self.deferred_entries:
-                try:
-                    probe_entries = [
-                        Entry.model_validate(
-                            {
-                                "path": item.path,
-                                "content": "",
-                                **({"executable": item.executable} if item.executable is not None else {}),
-                            },
-                            context={MEASURED_BODY: _EMPTY_METRICS},
-                        )
-                        for item in self.deferred_entries
-                    ]
-                except ValidationError as exc:
-                    return refused("write", classified(ErrorKind.invalid, detail=validation_message(exc)))
-                refusal = await fs._probe_write_admits(probe_entries, **keywords)
-                if refusal is not None:
-                    return refusal
             try:
                 keywords["entries"] = await offload_module.offloaded_per_call(
                     offload_module.offload_pool(),
                     self.deferred_entries,
-                    _materialize_entry,
+                    materialize_wire_entry,
                     size=lambda item: item.byte_size,
                 )
             except ValidationError as exc:
@@ -236,18 +235,6 @@ class VerbCall:
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
-
-
-def _materialize_entry(raw: RawWireEntry) -> Entry:
-    """Build one validated :class:`Entry` from a wire-checked :class:`RawWireEntry`."""
-    kwargs: dict[str, Any] = {"path": raw.path}
-    if raw.content is not None:
-        kwargs["content"] = raw.content
-    else:
-        kwargs["data"] = raw.data
-    if raw.executable is not None:
-        kwargs["executable"] = raw.executable
-    return Entry(**kwargs)
 
 
 def _projection(parsed: dict[str, Any], arguments: Mapping[str, Any] | None) -> tuple[str, ...] | None:

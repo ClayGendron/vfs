@@ -798,30 +798,24 @@ class WriteGate:
         roots: Sequence[Path],
         rung: Rung,
         *,
-        live_only: bool = False,
         trash_root_id: str | None = None,
     ) -> list[ResultError]:
         """``permission_denied`` for each root with a row beneath it this authority does not hold *rung* on.
 
-        A root the caller's own pieces cover whole passes without a
-        read; otherwise the rows beneath it that everyone does not hold
-        at *rung* are read in pages — one seek of the composite index,
-        empty under an open posture — and each is checked, stopping at
-        the first refusal. The read is proportional to the rows below
-        the rung, and only a caller whose rights are partial there pays
-        it. Inside a hole the label decides nothing, so the rows there
-        the label would have passed are paged too, a chunk of the hole's
-        pieces at a time.
+        Scopes to live rows when *trash_root_id* is ``None``, or to the trashed delete set carrying
+        *trash_root_id*. A root the caller's own pieces cover whole passes without a read; otherwise
+        the rows beneath it that everyone does not hold at *rung* are read in pages — one seek of
+        the composite index, empty under an open posture — and each is checked, stopping at the
+        first refusal. Inside a hole the label decides nothing, so the rows there the label would
+        have passed are paged too, a chunk of the hole's pieces at a time.
         """
         rights = self.resolution.at(rung)
         errors: list[ResultError] = []
         entry = self._tables.entry
-        extra: list[ColumnElement[bool]] = []
-        if live_only:
-            extra.append(tombstone_side(entry, trashed=False))
-        elif trash_root_id is not None:
-            extra.append(entry.c.trash_root_id == trash_root_id)
-            extra.append(tombstone_side(entry, trashed=True))
+        if trash_root_id is None:
+            extra: list[ColumnElement[bool]] = [tombstone_side(entry, trashed=False)]
+        else:
+            extra = [entry.c.trash_root_id == trash_root_id, tombstone_side(entry, trashed=True)]
         per_chunk = arm_budget(self._profile, self._parameter_budget, 2)
         unlabelled = [entry.c.everyone_level < rights.need]
         unlabelled += [

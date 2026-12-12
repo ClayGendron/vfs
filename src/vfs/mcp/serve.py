@@ -46,6 +46,7 @@ import contextlib
 import ipaddress
 import json
 import logging
+import socket
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import MISSING, dataclass, fields, replace
 from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar, cast
@@ -78,6 +79,7 @@ from vfs.mcp.verb_tool import VerbCall, verb_tool_definitions
 from vfs.ops import AGENT_OPS, EXEC_OPS, WRITE_GATED_OPS, Op
 from vfs.result_errors import ErrorKind, ResultError, classified
 from vfs.results import Outcome
+from vfs.serve_options import normalize_bind_host
 
 if TYPE_CHECKING:
     from starlette.types import Receive, Scope, Send
@@ -178,7 +180,7 @@ class HttpTransport:
         if not isinstance(self.host, str):
             msg = f"host must be a non-empty string, got {type(self.host).__name__}"
             raise TypeError(msg)
-        normalized_host = _normalize_host(self.host)
+        normalized_host = normalize_bind_host(self.host)
         if not normalized_host:
             msg = "host must be a non-empty string"
             raise ValueError(msg)
@@ -803,25 +805,28 @@ class _SessionManagerASGI:
         await self._manager.handle_request(scope, receive, send)
 
 
-def _normalize_host(host: str) -> str:
-    """Strip whitespace and optional surrounding IPv6 brackets from *host*."""
-    cleaned = host.strip()
-    if cleaned.startswith("[") and cleaned.endswith("]"):
-        cleaned = cleaned[1:-1].strip()
-    return cleaned
+def _parse_bind_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Parse *host* as an IP literal, including BSD IPv4 shorthands (``127.1``, ``2130706433``, ``0x7f.1``)."""
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    try:
+        return ipaddress.IPv4Address(socket.inet_aton(host))
+    except OSError:
+        return None
 
 
 def _loopback_literals(host: str) -> tuple[str, ...] | None:
     """Return extra Host literals for a loopback bind *host*, or ``None`` when non-loopback."""
-    cleaned = _normalize_host(host)
+    cleaned = normalize_bind_host(host)
     if not cleaned:
         return None
     lower = cleaned.lower()
     if lower in {"localhost", "localhost."}:
         return (lower,) if lower != "localhost" else ()
-    try:
-        addr = ipaddress.ip_address(cleaned)
-    except ValueError:
+    addr = _parse_bind_ip(cleaned)
+    if addr is None:
         return None
     mapped = addr.ipv4_mapped if isinstance(addr, ipaddress.IPv6Address) else None
     if not (addr.is_loopback or (mapped is not None and mapped.is_loopback)):
@@ -831,7 +836,7 @@ def _loopback_literals(host: str) -> tuple[str, ...] | None:
         if mapped is not None:
             literals.append(str(mapped))
         return tuple(dict.fromkeys(literals))
-    return (str(addr),)
+    return tuple(dict.fromkeys((str(addr), lower)))
 
 
 def _security_settings_for(host: str) -> TransportSecuritySettings | None:

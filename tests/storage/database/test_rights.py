@@ -1564,10 +1564,16 @@ async def test_refused_beneath_paginates_colliding_paths_losslessly(monkeypatch:
         assert (await storage.write(entries=[bob_file], authority=SYSTEM)).success
         assert (await storage.set_posture(path=Path("/d"), posture="none", authority=SYSTEM)).success
         monkeypatch.setattr(rights_module, "_SUBTREE_PAGE", 2)
+        entry = storage._host.tables.entry
         async with storage._host.session_factory() as session:
             resolved = await storage._gate(session, alice, VERB_RUNGS["delete"])
             assert not isinstance(resolved, ResultError)
-            refusals = await resolved.subtrees(session, [Path("/d")], VERB_RUNGS["delete"].primary)
+            rung = VERB_RUNGS["delete"].primary
+            rights = resolved.resolution.at(rung)
+            # Unscoped _refused_beneath sees Alice's tombstone at row 2 and Bob's live file at row 3 on the same path.
+            assert await resolved._refused_beneath(session, Path("/d"), rights, entry.c.everyone_level < rights.need)
+            # Public subtrees() defaults to live-only scoping and refuses Bob's live file.
+            refusals = await resolved.subtrees(session, [Path("/d")], rung)
         assert [error.kind for error in refusals] == [ErrorKind.permission_denied]
     finally:
         await storage.close()

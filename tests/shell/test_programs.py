@@ -815,7 +815,7 @@ def _truncating(fs: AsyncVirtualFileSystem, verb: str, monkeypatch: pytest.Monke
     [
         ("grep -rn alpha docs", "grep", "docs/a.md:1:# alpha\ndocs/a.md:2:first line of alpha\n", 2),
         ("grep -rc alpha docs", "glob", "docs/a.md:2\n", 2),
-        ("find docs -name '*.md'", "glob", "", 1),
+        ("find docs -name '*.md'", "glob", "docs/a.md\n", 1),
     ],
 )
 async def test_a_verb_answer_cut_short_prints_what_it_holds_and_says_so(

@@ -131,13 +131,13 @@ async def version_rows(
         deadline=deadline,
     )
     if walled:
-        errors.append(wall_truncation("versions reached the wall-time budget; request fewer paths or a smaller limit"))
+        errors.append(wall_truncation("versions reached the wall-time budget; narrow paths or limit"))
     elif capped and cap is not None:
         errors.append(
             classified(
                 ErrorKind.truncated,
                 severity=Severity.warning,
-                detail=f"versions batch reached the {cap}-row ceiling; request fewer paths or a smaller limit",
+                detail=f"versions reached the {cap}-row ceiling; narrow paths or limit",
             )
         )
 

@@ -301,7 +301,7 @@ async def judge_delete(
     async def check(gate: WriteGate) -> Judged[None]:
         if refusals := await gate.targets(session, targets, "modify"):
             return Judged(gate, tuple(refusals))
-        subtree = await gate.subtrees(session, targets, gate.needs.primary, live_only=True) if cascade else []
+        subtree = await gate.subtrees(session, targets, gate.needs.primary) if cascade else []
         return Judged(gate, tuple(subtree))
 
     return await _with_gate(session, gate_for, who, VERB_RUNGS["delete"], check)

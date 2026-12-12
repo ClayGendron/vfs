@@ -16,6 +16,7 @@ from sqlalchemy import select
 from vfs import AsyncVirtualFileSystem
 from vfs.authority import Authority, Principal
 from vfs.deadline import Deadline
+from vfs.mcp import line_tool as line_tool_mod
 from vfs.mcp.line_tool import (
     CLI_DESCRIPTION,
     CLI_INPUT_SCHEMA,
@@ -346,3 +347,19 @@ async def test_cli_mkedge_stamps_agent_or_user_provenance_never_system() -> None
         assert by_type == {"relates": "agent", "cites": "user"}
     finally:
         await fs.close()
+
+
+async def test_cli_find_still_prints_rows_and_warns_at_row_ceiling(
+    cli_fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``find`` over MCP ``cli`` still outputs matched paths and warns cleanly when hitting the row ceiling."""
+    for i in range(6):
+        assert (await cli_fs.write(path=f"/many/f{i}.txt", content="x", parents=True, authority=SYSTEM)).success
+    monkeypatch.setattr(line_tool_mod, "WIRE_LIST_ROWS", 3)
+    reply = await call_cli(cli_fs, {"line": "find /many -type f"}, authority=ALICE, revision="2025-11-25")
+    assert reply.structured_content is not None
+    lines = [line for line in reply.structured_content["stdout"].splitlines() if line]
+    assert len(lines) == 3
+    assert reply.structured_content["exit_code"] == 1
+    assert "3-row ceiling" in reply.structured_content["stderr"]
+    assert "limit and after" not in reply.structured_content["stderr"]

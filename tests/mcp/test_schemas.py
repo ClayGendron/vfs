@@ -797,7 +797,6 @@ def test_schemas_names_its_extra_when_mcp_types_is_missing(monkeypatch: pytest.M
 
 def test_call_args_enforces_base64_and_write_entries_caps(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(schemas_mod, "WIRE_MAX_RAW_BYTES", 16)
-    monkeypatch.setattr(schemas_mod, "WIRE_MAX_ENTRIES", 3)
 
     # Single-file base64 exceeding WIRE_MAX_RAW_BYTES is rejected before decoding.
     oversized_b64 = base64.b64encode(b"x" * 17).decode("ascii")
@@ -806,10 +805,6 @@ def test_call_args_enforces_base64_and_write_entries_caps(monkeypatch: pytest.Mo
 
     bad_stdin = call_args("exec", {"path": "/bin/run", "stdin": oversized_b64})
     assert isinstance(bad_stdin, Outcome) and not bad_stdin.success and bad_stdin.errors[0].kind is ErrorKind.invalid
-
-    # write.entries exceeding WIRE_MAX_ENTRIES is rejected.
-    too_many = call_args("write", {"entries": [{"path": f"/f{i}.txt", "content": "a"} for i in range(4)]})
-    assert isinstance(too_many, Outcome) and not too_many.success and too_many.errors[0].kind is ErrorKind.invalid
 
     # Cumulative bytes across write.entries exceeding WIRE_MAX_RAW_BYTES is rejected.
     too_big_batch = call_args(

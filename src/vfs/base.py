@@ -1066,7 +1066,8 @@ class AsyncVirtualFileSystem(Kernel):
         with ``next_versions`` mapping each truncated path to its continuation key.
 
         Returns :class:`Versions`; missing, trashed, or hidden paths answer ``not_found``, directories answer
-        ``wrong_kind``, and mounts without version history answer ``unsupported``.
+        ``wrong_kind``, and mounts without version history answer ``unsupported``. A batch cut short by the
+        time budget returns the rows collected in time with a ``truncated`` warning.
         """
         call: dict[str, object] = {
             "path": path,
@@ -1112,7 +1113,8 @@ class AsyncVirtualFileSystem(Kernel):
         it strictly after a path, the ``next_after`` of the page before. That key must name a child of
         the directory. A page sets ``next_after`` while rows may follow, and a page can be short and
         still have one. Each page is a read of its own, checked against the caller's rights afresh.
-        A batch in ``paths`` takes no page.
+        A batch in ``paths`` takes no page. An unpaged listing runs within a time budget and returns
+        the rows collected in time with a ``truncated`` warning when cut short.
         """
         call: dict[str, object] = {
             "path": path,
@@ -2276,8 +2278,8 @@ class AsyncVirtualFileSystem(Kernel):
         The call returns a :class:`Graph`. Its ``nodes`` are the entries reached, each with its
         ``depth``, and its ``edges`` are the chosen edges among them, each named by its ``source``,
         ``type`` and ``target``. It names one operation, ``traverse``, whatever the method. A walk
-        that ``limit`` cut short carries a ``truncated`` warning. A ``method`` that is not one of the
-        four is refused with ``invalid`` before any storage is called.
+        that ``limit`` or the time budget cut short carries a ``truncated`` warning. A ``method`` that
+        is not one of the four is refused with ``invalid`` before any storage is called.
         """
         kwargs: dict[str, Any] = {
             "method": method,
@@ -3434,103 +3436,6 @@ class AsyncVirtualFileSystem(Kernel):
                 slot.mount, "write", Rows[Change], authority=authority, **slot.arguments
             ),
         )
-
-    async def _probe_write_admits(
-        self,
-        entries: Sequence[Entry],
-        *,
-        path: str | None = None,
-        content: str | None = None,
-        data: bytes | None = None,
-        if_vid: Vid | Literal["absent"] | None = None,
-        if_vids: Mapping[str, Vid | Literal["absent"]] | None = None,
-        if_absent: bool = False,
-        append: bool = False,
-        parents: bool = False,
-        executable: bool | None = None,
-        request_key: str | None = None,
-        authority: Authority | None = None,
-    ) -> Rows[Change] | None:
-        """Pre-flight parameter rules, mount gates, and storage admission for *entries* before body hashing."""
-        call: dict[str, object] = {
-            "entries": entries,
-            "path": path,
-            "content": content,
-            "data": data,
-            "if_vid": if_vid,
-            "if_vids": if_vids,
-            "if_absent": if_absent,
-            "append": append,
-            "parents": parents,
-            "executable": executable,
-            "request_key": request_key,
-            "authority": authority,
-        }
-        wrong = self._gate_params("write", **call)
-        if wrong is not None:
-            return refused("write", wrong)
-        if not self._mounts:
-            return refused("write", closed_error())
-        if not entries and not if_vids:
-            return None
-        groups: dict[Path, tuple[Mount, list[Entry]]] = {}
-        files: dict[Path, Site] = {}
-        for entry in entries:
-            resolved = resolve_path(entry.path, mutation=True)
-            if resolved.path is None:
-                return refused("write", invalid_path_error(resolved, entry.path))
-            if (unowned := owner_refusal(entry.owner_id)) is not None:
-                return refused("write", classified(ErrorKind.invalid, path=resolved.path, detail=unowned))
-            terminal = self._resolve_terminal(resolved.path)
-            if (err := self._gate_entry(terminal.mount, "write", write_rels=(terminal.rel,))) is not None:
-                return refused("write", err)
-            if entry.executable is not None and "chmod" not in terminal.mount.caps:
-                return refused(
-                    "write", classified(ErrorKind.unsupported, path=terminal.mount.path, detail=_KEEPS_NO_BIT)
-                )
-            _b, entry_group = groups.setdefault(terminal.mount.path, (terminal.mount, []))
-            local = entry.without_mount(terminal.mount.path)
-            entry_group.append(local)
-            if entry.kind != "directory":
-                files[resolved.path] = Site(terminal.mount.path, local.path)
-        mounts = {mount.path: mount for mount, _ in groups.values()}
-        required = routed_vids(if_vids or {}, files, mounts, noun="a file in entries")
-        if isinstance(required, ResultError):
-            return refused("write", required)
-        if request_key is not None and (unkept := replay_refusal(mounts.values())) is not None:
-            return refused("write", unkept)
-        who = caller_for(authority, self._default_authority, op="write")
-        if who.is_system:
-            return None
-        slots = [
-            _PlanSlot(
-                mount,
-                {
-                    "entries": sorted(group, key=lambda e: e.path.depth),
-                    **({"if_vids": required[mount.path]} if mount.path in required else {}),
-                    **({"request_key": request_key} if request_key is not None else {}),
-                    "if_absent": if_absent,
-                    "append": append,
-                    "parents": parents,
-                },
-            )
-            for mount, group in groups.values()
-        ]
-        sentinel = Outcome(ops=("write",))
-
-        async def _probe(slot: _PlanSlot) -> Outcome:
-            found = await admits_refusal(slot.mount, "write", who, slot.arguments)
-            return sentinel if found is None else found
-
-        proofs = await gather_settled(_probe(slot) for slot in slots)
-        authz_kinds = {ErrorKind.permission_denied, ErrorKind.unauthenticated, ErrorKind.read_only}
-        if all(
-            proof is not sentinel and proof.errors and all(e.kind in authz_kinds for e in proof.errors)
-            for proof in proofs
-        ):
-            merged = Outcome.merge(proofs, op="write")
-            return refused("write", *merged.errors)
-        return None
 
     async def _route_edge_batch(
         self,
