@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
     from vfs.ops import Op
 
-# Each policy's failure is logged here, by the judging that runs it.
+# Each policy's failure is logged here, through log_policy_failure, by the judging that runs it.
 _log: Final = logging.getLogger(__name__)
 
 POLICY_TIMEOUT_SECONDS: Final[float] = 10.0
@@ -209,6 +209,25 @@ class PolicySet:
     def for_op(self, op: Op) -> tuple[Policy, ...]:
         """Policies covering *op*'s step class, in registration order."""
         return self.by_step.get(STEPS[op], ())
+
+
+# ---------------------------------------------------------------------------
+# The record of a policy's failure
+# ---------------------------------------------------------------------------
+
+
+def log_policy_failure(message: str, *args: object, raised: bool = False) -> None:
+    """Record that a policy failed closed, on this module's logger, as written from the caller's line.
+
+    Every failure of a host's policy is one record of ``vfs.decisions``, whichever module finds it,
+    so a host filters one logger. *message* and *args* are the logging format and its values. A
+    failure is a ``WARNING``; with *raised*, it is an ``ERROR`` carrying the traceback of the
+    exception being handled.
+    """
+    if raised:
+        _log.exception(message, *args, stacklevel=2)
+    else:
+        _log.warning(message, *args, stacklevel=2)
 
 
 # ---------------------------------------------------------------------------

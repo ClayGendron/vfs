@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from vfs.deadline import Deadline
-from vfs.decisions import Decision, _log
+from vfs.decisions import Decision, log_policy_failure
 from vfs.result_errors import ErrorKind
 from vfs.results import A, Outcome, ResultError, classified, refused
 
@@ -74,7 +74,7 @@ async def judge(step: Step, policies: Sequence[Policy]) -> Verdict:
             continue
         if deadline.expired():
             if item._held_loop.first():
-                _log.warning(
+                log_policy_failure(
                     "policy %s held the event loop past its %s second timeout on %s",
                     item.name,
                     item.timeout,
@@ -83,7 +83,8 @@ async def judge(step: Step, policies: Sequence[Policy]) -> Verdict:
             refusals.append(_timed_out(item, step))
             continue
         if type(result) is not Decision:
-            _log.warning("policy %s returned %s instead of Decision on %s", item.name, type(result).__name__, step.verb)
+            returned = type(result).__name__
+            log_policy_failure("policy %s returned %s instead of Decision on %s", item.name, returned, step.verb)
             refusals.append(Refusal(policy=item.name, failed="returned"))
             continue
         if not result.allowed:
@@ -123,13 +124,13 @@ def policy_refusal(op: Op, step: Step, verdict: Verdict, *, answer: type[A] | No
 
 def _raised(item: Policy, step: Step, what: str = "") -> Refusal:
     """Log the exception the policy raised on *step* and fail it closed."""
-    _log.exception("policy %s raised %son %s", item.name, f"{what} " if what else "", step.verb)
+    log_policy_failure("policy %s raised %son %s", item.name, f"{what} " if what else "", step.verb, raised=True)
     return Refusal(policy=item.name, failed="raised")
 
 
 def _timed_out(item: Policy, step: Step) -> Refusal:
     """Log that the policy ran past its timeout on *step* and fail it closed."""
-    _log.warning("policy %s timed out on %s after %s seconds", item.name, step.verb, item.timeout)
+    log_policy_failure("policy %s timed out on %s after %s seconds", item.name, step.verb, item.timeout)
     return Refusal(policy=item.name, failed="timeout", timeout=item.timeout)
 
 

@@ -197,6 +197,52 @@ async def test_the_loop_hold_warning_is_given_once_per_policy_object_not_per_nam
     assert held_warnings == [1, 0, 1]
 
 
+async def test_each_policy_failure_is_one_record_of_the_decisions_logger_written_from_judging(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Breaks if a failure's record changes its logger, its level, its message, or the place it names."""
+    now = [100.0]
+    monkeypatch.setattr(deadline_module, "monotonic", lambda: now[0])
+
+    @policy
+    async def explodes(step: Step) -> Decision:
+        msg = "boom"
+        raise RuntimeError(msg)
+
+    @policy
+    async def cancels(step: Step) -> Decision:
+        raise asyncio.CancelledError
+
+    @policy
+    async def shrugs(step: Step) -> Any:
+        return None
+
+    @policy(timeout=0.02)
+    async def hangs(step: Step) -> Decision:
+        await asyncio.sleep(5.0)
+        return Decision.allow()
+
+    @policy(timeout=1.0)
+    async def hogs(step: Step) -> Decision:
+        now[0] += 5.0
+        return Decision.allow()
+
+    with caplog.at_level(logging.WARNING):
+        verdict = await judging_module.judge(_sample_step(), [explodes, cancels, shrugs, hangs, hogs])
+    assert [refusal.failed for refusal in verdict.refusals] == ["raised", "raised", "returned", "timeout", "timeout"]
+    assert [(r.name, r.levelname, r.getMessage()) for r in caplog.records] == [
+        ("vfs.decisions", "ERROR", "policy explodes raised on edit"),
+        ("vfs.decisions", "ERROR", "policy cancels raised CancelledError on edit"),
+        ("vfs.decisions", "WARNING", "policy shrugs returned NoneType instead of Decision on edit"),
+        ("vfs.decisions", "WARNING", "policy hangs timed out on edit after 0.02 seconds"),
+        ("vfs.decisions", "WARNING", "policy hogs held the event loop past its 1.0 second timeout on edit"),
+        ("vfs.decisions", "WARNING", "policy hogs timed out on edit after 1.0 seconds"),
+    ]
+    assert {r.module for r in caplog.records} == {"judging"}
+    raised = [r.exc_info[0] for r in caplog.records if r.exc_info]
+    assert raised == [RuntimeError, asyncio.CancelledError]
+
+
 async def test_a_policy_that_swallows_its_timeout_refuses(caplog: pytest.LogCaptureFixture) -> None:
     @policy(timeout=0.02)
     async def swallows_cancel(step: Step) -> Decision:

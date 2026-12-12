@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -353,3 +354,30 @@ def test_the_context_marks_reset_when_their_body_raises() -> None:
         assert sentinel in decisions_module.current_context().consulting
         raise RuntimeError("boom")
     assert sentinel not in decisions_module.current_context().consulting
+
+
+def test_a_policy_failure_is_logged_on_the_decisions_logger_from_where_it_was_found(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Breaks if the record leaves this module's logger, or names the logging function as its place."""
+    with caplog.at_level(logging.WARNING):
+        decisions_module.log_policy_failure("policy %s timed out on %s", "slow", "edit")
+        try:
+            raise RuntimeError("boom")
+        except RuntimeError:
+            decisions_module.log_policy_failure("policy %s raised on %s", "bad", "edit", raised=True)
+    warned, errored = caplog.records
+    assert (warned.name, warned.levelname, warned.getMessage()) == (
+        "vfs.decisions",
+        "WARNING",
+        "policy slow timed out on edit",
+    )
+    assert (errored.name, errored.levelname, errored.getMessage()) == (
+        "vfs.decisions",
+        "ERROR",
+        "policy bad raised on edit",
+    )
+    assert warned.exc_info is None
+    assert errored.exc_info is not None and errored.exc_info[0] is RuntimeError
+    this_test = "test_a_policy_failure_is_logged_on_the_decisions_logger_from_where_it_was_found"
+    assert {warned.funcName, errored.funcName} == {this_test}
