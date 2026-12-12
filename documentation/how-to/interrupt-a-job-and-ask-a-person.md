@@ -41,12 +41,14 @@ Every step carries the same core attributes, and each type adds the arguments of
 | Attribute | What it holds |
 |---|---|
 | `step.verb` | The name of the verb, such as `"edit"`, `"delete"`, `"exec"` for a tool, or `"rewind"` for a rewind that puts files back |
-| `step.reach` | Every path the step names |
+| `step.reach` | Every path the step acts on |
 | `step.authority` | Who is making the call |
-| `step.subtree` | `True` when the step acts on everything beneath its paths, as a delete of a directory does |
+| `step.subtree` | `True` when the step acts on everything beneath its reach, as a delete of a directory does |
 | `step.via` | Where the step came from: `None` for a direct call, or a `Line` with the shell line's `text` and `cwd` |
-| `step.touches(path)` | `True` when any of the paths is that path or inside it, or when the step acts on everything beneath one of its paths and that path is beneath it |
+| `step.touches(path)` | `True` when a path in its reach is that path or inside it, or when the step acts on everything beneath its reach and that path is beneath a path in it |
 | Its own arguments | For an `EditStep`, `step.path`, `step.old` and `step.new`; for a `WriteStep`, `step.path` and the new content; and so on for each verb |
+
+Decide on `step.touches(path)` or `step.reach`, never on `step.paths`. Some step types have a `paths` attribute, and it holds only the `paths` argument the caller passed. It is `None` when the call names one path. It leaves out the original path of a file in the trash and the destination of a restore, and the steps of a move and of a copy do not have it at all. Every one of those paths is in `step.reach`, so `step.touches("/contracts")` sees them.
 
 A step is checked before your policy sees it. A call whose arguments are wrong is refused as invalid and never reaches a policy, so a policy can trust every attribute it reads. A step is also frozen: a policy reads it and cannot change it.
 

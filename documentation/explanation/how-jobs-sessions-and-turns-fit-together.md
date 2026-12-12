@@ -22,7 +22,7 @@ What is saved is never a snapshot of a running program. It is the inputs of the 
 
 A [step](../reference/glossary.md#step) is one verb about to run, such as an edit of one file, with its arguments already checked.
 
-A [policy](../reference/glossary.md#policy) is a function you write. VFS shows it each step before the step runs. The policy allows the step, denies it, or says a person must decide.
+A [policy](../reference/glossary.md#policy) is a function you write. VFS shows it each step before the step runs. The policy allows the step, denies it, or says a person must decide. It decides on what the step reaches, which is `step.reach` and what `step.touches(path)` reads, and never on the `paths` argument the caller wrote: a step reaches paths the caller did not write, such as the original path of a file in the trash and the destination of a move.
 
 A [job](../reference/glossary.md#job) is one call you make through VFS. A direct call is a job of one step. A line of shell is a job of many. Most jobs finish inside the call and leave nothing behind. A job is stored only when it is stopped to wait for a person.
 

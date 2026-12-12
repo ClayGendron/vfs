@@ -73,15 +73,15 @@ VFS builds a step and hands it to a policy. A step is frozen, so a policy reads 
 | Attribute | Type | Meaning |
 |---|---|---|
 | `step.verb` | `str` | The verb's name, such as `"edit"`, or `"rewind"` |
-| `step.reach` | Tuple of paths | Every path the step names |
-| `step.subtree` | `bool` | True when the step acts on everything beneath its paths, as a delete of a directory does |
+| `step.reach` | Tuple of paths | Every path the step acts on |
+| `step.subtree` | `bool` | True when the step acts on everything beneath its reach, as a delete of a directory does |
 | `step.authority` | `Authority` | The caller |
 | `step.via` | `Line` or `None` | The shell line that made the step, with its `text` and `cwd`, or `None` for a direct call |
-| `step.touches(path)` | `bool` | True when a path the step names is `path` or beneath it, or when the step acts on everything beneath one of its paths and `path` is beneath that |
+| `step.touches(path)` | `bool` | True when a path in the step's reach is `path` or beneath it, or when the step acts on everything beneath its reach and `path` is beneath a path in it |
 | `step.parameters()` | Mapping | The verb's arguments, so the same call can be made again (planned) |
 | `step.to_payload()` | `dict` | The step as JSON-native data (planned) |
 
-Each step class adds the arguments of its own verb. An `EditStep` has `path`, `old`, `new`, `edits` and `paths`. A `WriteStep` has `path`, `content`, `entries`, `if_vid` and the rest. Each field keeps the name of the verb's parameter. For the batched path verbs (`read`, `stat`, `versions`, `ls`, `chmod`, `edit`, `delete`, `restore`, `traverse`), the batch paths live in `step.paths`; for `GlobStep`, `GrepStep` and `SearchStep`, the folders the search is scoped to are `step.paths` too.
+Each step class adds the arguments of its own verb. An `EditStep` has `path`, `old`, `new`, `edits` and `paths`. A `WriteStep` has `path`, `content`, `entries`, `if_vid` and the rest. Each field keeps the name of the verb's parameter. For the batched path verbs (`read`, `stat`, `versions`, `ls`, `chmod`, `edit`, `delete`, `restore`, `traverse`), the batch paths live in `step.paths`; for `GlobStep`, `GrepStep` and `SearchStep`, the folders the search is scoped to are `step.paths` too. A policy decides on `step.touches(path)` or `step.reach`, never on `step.paths`: `paths` holds the caller's own argument and nothing more, it is `None` on a call that names one path, and the original path of a trash address and a destination are in `reach` only.
 
 ### The Step Classes
 

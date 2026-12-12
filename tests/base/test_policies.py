@@ -1984,6 +1984,33 @@ async def test_trash_destroy_shows_policy_the_original_path() -> None:
         await fs.close()
 
 
+@pytest.mark.parametrize("verb", ["read", "stat", "versions", "restore"])
+async def test_a_batch_naming_a_trash_address_reaches_the_original_path_which_its_paths_argument_does_not_hold(
+    verb: str,
+) -> None:
+    """A policy guards a folder by ``touches`` or ``reach``: ``paths`` is the caller's argument and nothing more."""
+    shown: list[ReadStep | StatStep | VersionsStep | RestoreStep] = []
+
+    @policy
+    async def guard_folder(step: ReadStep | StatStep | VersionsStep | RestoreStep) -> Decision:
+        shown.append(step)
+        return Decision.deny("contracts guarded") if step.touches("/contracts") else Decision.allow()
+
+    trash, original = Path("/.vfs/trash/contracts/old.md"), Path("/contracts/old.md")
+    fs = await _seed_deleted_contract([guard_folder])
+    try:
+        answer = await getattr(fs, verb)(paths=[str(trash)], authority=ALICE)
+        assert [e.kind for e in answer.errors] == [ErrorKind.policy_denied]
+        (step,) = shown
+        assert step.verb == verb
+        assert step.touches("/contracts") is True
+        assert step.reach == (trash, original)
+        assert step.paths == (trash,)
+        assert original not in step.paths
+    finally:
+        await fs.close()
+
+
 async def _listing(fs: AsyncVirtualFileSystem, verb: str, root: str) -> Rows[Any]:
     """What ``alice`` is answered by the listing verb *verb* scoped to *root*."""
     if verb == "glob":

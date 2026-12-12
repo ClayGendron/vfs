@@ -83,6 +83,23 @@ Two further specs mention resources and are still true: [a connected MCP server 
 
 Outside `spec.md` files, the studies, probes, reviews and backlog records under `agents/` that mention resources, links or `uri.py` are dated records of what was true or planned on their date. They are listed here as a group and not as work.
 
+## Specs that describe the old meaning of `step.paths`
+
+A second kind of stale line, found by [the review of the three waves](../2026-12-11-pull-request-130-is-read-from-three-angles-and-each-finding-is-checked/reviews/2026-12-11-review-of-the-three-waves-and-the-review-fixes.md), finding W2. In these specs `Step.paths` is every path a step acts on, and the caller's `paths` argument is kept on the step as `targets` on the batched path verbs and as `roots` on the scope verbs. The code at `abae2499` names them the other way: `Step.reach` is every path the step acts on, `touches()` and the policy refusal read `reach` (`src/vfs/steps.py:270`, `src/vfs/judging.py:104-105`), and `paths` is the caller's own argument on twelve step classes, `None` on a single-path form and absent on the other classes. No field is named `targets` or `roots`. A reader who writes a policy from these specs guards a folder through `step.paths` and misses a trash address's original path and a destination, which are in `reach` only (EXECUTED: probe `w02` of that review). A line number is at `abae2499`.
+
+1. [A policy judges each step](../2026-11-22-a-policy-judges-each-step/spec.md), 689 lines. The three lines the review names, and the decision they follow.
+   - Lines 446 and 448 (the policy refusal's path and data): `step.paths[0]` and `len(step.paths)`; the code reads `step.reach`.
+   - Line 559 (tests): `len(step.paths) == 10_000` on a 10,000-entry write step; a `WriteStep` has no `paths` field, and the count is of `step.reach`.
+   - Decision 2 (lines 130, 137, 143 to 152): the heading, the attribute table and the per-verb table define `paths` as every path the step acts on; that tuple is `reach`.
+   - Lines 160, 161 and 165 (`touches` and the graph walk): `self.paths` and `paths` for what is `self.reach`.
+   - Lines 181, 191 and 192 (`steps.build` and its conversion table): map the parameter row `"paths"` to the fields `targets` and `roots`; the field is `paths` on all twelve classes.
+   - Line 198 (cost): the two tuples of a 10,000-entry write are named `entries` and `paths`; they are `entries` and `reach`.
+   - Lines 555, 556 and 627 (tests and scope): `paths` as a base field of `Step`, and `targets` and `roots` as fields.
+2. [A job is interrupted and resumed](../2026-11-22-a-job-is-interrupted-and-resumed/spec.md), 1,214 lines: line 902 takes an interrupt's paths from `step.paths`; every path the step names is `step.reach`.
+3. [Each verb has one step class](../2026-12-06-each-verb-has-one-step-class-and-the-parameter-table-is-built-from-them/spec.md), 263 lines: lines 122, 125, 217, 238, 255 (choice 1) and 263 rename the eleven `paths` parameters to `targets` and `roots` so that `Step.paths` stays free for the policy spec's tuple; the tuple was renamed to `reach` instead and the parameters keep their name. Line 205 cites `test_paths_parameters_are_renamed_off_step_paths`, replaced in `tests/test_steps.py` by `test_the_paths_parameter_keeps_its_name_on_the_step`.
+
+The published pages already say which name holds what: `documentation/reference/python-api/steps.md`, `documentation/reference/python-api/policies.md`, `documentation/reference/planned-api/policies-and-steps.md`, `documentation/how-to/interrupt-a-job-and-ask-a-person.md` and the `Step` docstring each state that a policy decides on `touches()` or `reach` and never on `paths`. These three specs are fixed by the same choice as the eleven above, choice 1 under Choices to confirm.
+
 ## Decisions
 
 1. Each stale line is listed with what is no longer true, as above. The choice of how to fix them is left open below.
@@ -95,7 +112,7 @@ None. The work edits Markdown under `agents/`. Its check is `uv run --no-sync py
 
 ## Scope
 
-In: the eleven `spec.md` files listed under The stale lines.
+In: the eleven `spec.md` files listed under The stale lines, and the three listed under Specs that describe the old meaning of `step.paths`.
 
 Out: the code, which already serves no resources; the two client-side specs; the dated studies, probes, reviews and backlog records; `documentation/`, whose MCP page already says both endpoints serve tools only and never MCP resources (`documentation/how-to/expose-over-mcp.md:77`); no other page under `documentation/` names `resources/read`, `ResourceLink` or `vfs://` (EXECUTED: `grep -rln`).
 
@@ -111,4 +128,4 @@ Out: the code, which already serves no resources; the two client-side specs; the
 
 ## One line
 
-Eleven specs under `agents/` still describe MCP resources, resource links, a `vfs://` codec and test names that `tests/` does not hold; each stale line is listed, and the specs are marked superseded on those points unless a ruling asks for a rewrite.
+Eleven specs under `agents/` still describe MCP resources, resource links, a `vfs://` codec and test names that `tests/` does not hold; each stale line is listed, and the specs are marked superseded on those points unless a ruling asks for a rewrite; three specs that still read `step.paths` as every path a step acts on, which is now `step.reach`, are listed beside them.

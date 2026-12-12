@@ -228,8 +228,13 @@ class Step:
     """Base class of every verb step.
 
     ``reach`` holds every path the step acts on; a step's own ``paths``
-    field, where its verb has one, is the caller's argument as given. A
-    trash address on any mount, ``<mount>/.vfs/trash/<rest>``, adds the
+    field, where its verb has one, is the caller's argument as given.
+    A policy decides on ``touches()`` or ``reach``, never on ``paths``:
+    ``paths`` is ``None`` on a call that names one path and absent on a
+    step class whose verb takes no such argument, and the original path
+    of a trash address and a destination are in ``reach`` only.
+
+    A trash address on any mount, ``<mount>/.vfs/trash/<rest>``, adds the
     original path ``<mount>/<rest>`` beside itself, so ``touches`` matches
     both names.
     The bare trash root of a mount, ``<mount>/.vfs/trash``, adds the
