@@ -1,0 +1,34 @@
+{"engine": "sqlite", "stage": "absent", "state": "control", "op": "grep", "policy_calls": 0, "changed": [], "hits": 1}
+{"engine": "sqlite", "stage": "absent", "state": "control", "op": "search", "policy_calls": 0, "changed": [], "hits": 1}
+{"engine": "sqlite", "stage": "allow", "state": "control", "op": "grep", "policy_calls": 1, "changed": [], "hits": 1}
+{"engine": "sqlite", "stage": "allow", "state": "control", "op": "search", "policy_calls": 1, "changed": [], "hits": 1}
+{"engine": "sqlite", "stage": "deny", "state": "control", "op": "grep", "policy_calls": 1, "changed": [], "hits": 0}
+{"engine": "sqlite", "stage": "deny", "state": "control", "op": "search", "policy_calls": 1, "changed": [], "hits": 0}
+{"engine": "sqlite", "stage": "absent", "state": "dirty", "op": "grep", "policy_calls": 0, "changed": ["errors"], "hits": 1}
+{"engine": "sqlite", "stage": "absent", "state": "dirty", "op": "search", "policy_calls": 0, "changed": ["errors", "legs", "rows"], "hits": 0}
+{"engine": "sqlite", "stage": "allow", "state": "dirty", "op": "grep", "policy_calls": 1, "changed": ["errors"], "hits": 1}
+{"engine": "sqlite", "stage": "allow", "state": "dirty", "op": "search", "policy_calls": 1, "changed": ["errors", "legs", "rows"], "hits": 0}
+{"engine": "sqlite", "stage": "deny", "state": "dirty", "op": "grep", "policy_calls": 1, "changed": [], "hits": 0}
+{"engine": "sqlite", "stage": "deny", "state": "dirty", "op": "search", "policy_calls": 1, "changed": [], "hits": 0}
+{"engine": "sqlite", "change": "initial", "equal": 4, "output": {"ls": 2, "glob": 2, "grep": 2, "search": 2}}
+{"engine": "sqlite", "change": "group", "equal": 4, "output": {"ls": 3, "glob": 4, "grep": 3, "search": 3}}
+{"engine": "sqlite", "change": "leave", "equal": 4, "output": {"ls": 2, "glob": 2, "grep": 2, "search": 2}}
+{"engine": "sqlite", "change": "open", "equal": 4, "output": {"ls": 3, "glob": 5, "grep": 4, "search": 4}}
+{"engine": "sqlite", "change": "close", "equal": 4, "output": {"ls": 2, "glob": 2, "grep": 2, "search": 2}}
+{"engine": "postgres", "stage": "absent", "state": "control", "op": "grep", "policy_calls": 0, "changed": [], "hits": 1}
+{"engine": "postgres", "stage": "absent", "state": "control", "op": "search", "policy_calls": 0, "changed": [], "hits": 1}
+{"engine": "postgres", "stage": "allow", "state": "control", "op": "grep", "policy_calls": 1, "changed": [], "hits": 1}
+{"engine": "postgres", "stage": "allow", "state": "control", "op": "search", "policy_calls": 1, "changed": [], "hits": 1}
+{"engine": "postgres", "stage": "deny", "state": "control", "op": "grep", "policy_calls": 1, "changed": [], "hits": 0}
+{"engine": "postgres", "stage": "deny", "state": "control", "op": "search", "policy_calls": 1, "changed": [], "hits": 0}
+{"engine": "postgres", "stage": "absent", "state": "dirty", "op": "grep", "policy_calls": 0, "changed": ["errors"], "hits": 1}
+{"engine": "postgres", "stage": "absent", "state": "dirty", "op": "search", "policy_calls": 0, "changed": ["errors", "legs", "rows"], "hits": 0}
+{"engine": "postgres", "stage": "allow", "state": "dirty", "op": "grep", "policy_calls": 1, "changed": ["errors"], "hits": 1}
+{"engine": "postgres", "stage": "allow", "state": "dirty", "op": "search", "policy_calls": 1, "changed": ["errors", "legs", "rows"], "hits": 0}
+{"engine": "postgres", "stage": "deny", "state": "dirty", "op": "grep", "policy_calls": 1, "changed": [], "hits": 0}
+{"engine": "postgres", "stage": "deny", "state": "dirty", "op": "search", "policy_calls": 1, "changed": [], "hits": 0}
+{"engine": "postgres", "change": "initial", "equal": 4, "output": {"ls": 2, "glob": 2, "grep": 2, "search": 2}}
+{"engine": "postgres", "change": "group", "equal": 4, "output": {"ls": 3, "glob": 4, "grep": 3, "search": 3}}
+{"engine": "postgres", "change": "leave", "equal": 4, "output": {"ls": 2, "glob": 2, "grep": 2, "search": 2}}
+{"engine": "postgres", "change": "open", "equal": 4, "output": {"ls": 3, "glob": 5, "grep": 4, "search": 4}}
+{"engine": "postgres", "change": "close", "equal": 4, "output": {"ls": 2, "glob": 2, "grep": 2, "search": 2}}
