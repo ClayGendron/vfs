@@ -136,6 +136,7 @@ from vfs.storage.backends.database.scope import (
 )
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.signals import signal_factors
+from vfs.storage.backends.database.slices import SQL_INT_MAX
 from vfs.storage.ranking import REFINE_GUIDANCE, SCORE_DECIMALS, TOP_CHUNKS, Ranker, min_max, unit_cosine
 
 if TYPE_CHECKING:
@@ -379,7 +380,7 @@ async def search_rows(
                 truncations.append((reason, {"window": depth, "found": len(hits)}))
 
     vector_hits: dict[EntryId, _Hit] = {}
-    vector_depth = max(VECTOR_DEPTH_FACTOR * limit, VECTOR_DEPTH_FLOOR)
+    vector_depth = min(max(VECTOR_DEPTH_FACTOR * limit, VECTOR_DEPTH_FLOOR), SQL_INT_MAX)
     if vector is not None and not deadline.expired():
         vector_hits, vector_rows, completed = await _vector_leg(
             session,

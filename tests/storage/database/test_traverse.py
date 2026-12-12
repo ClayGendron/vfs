@@ -6,6 +6,7 @@ parity with the readable oracles on random digraphs.
 
 from __future__ import annotations
 
+import itertools
 import math
 import random
 from contextlib import contextmanager
@@ -16,14 +17,18 @@ import pytest
 from sqlalchemy import event
 from sqlalchemy.dialects import postgresql, sqlite
 
+from tests.support.clocks import answers_cut_at_each_read
 from tests.support.oracles import graph_walk, meeting_subgraph
 from tests.support.statements import is_statistics_statement
 from tests.support.vids import TEST_MINT
 from vfs.authority import Authority, Principal
+from vfs.deadline import Deadline
 from vfs.models import Edge, Entry
 from vfs.models.rows import build_vfs_tables
+from vfs.offload import at_the_wall
 from vfs.paths import Path
 from vfs.results import ErrorKind, Severity
+from vfs.storage.backends.database import traverse as traverse_module
 from vfs.storage.backends.database.dialects import PROFILES
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.traverse import TRAVERSE_OPS, GraphRequest, Site, hop_statement
@@ -445,3 +450,55 @@ async def test_a_seed_in_paths_starts_the_walk_and_columns_narrow_the_rows(stora
     rows = result.nodes
     assert all(o.populated == {"path", "kind", "version", "vid", "size_bytes", "depth"} for o in rows)
     assert all(o.content is None and o.size_bytes == 1 for o in rows)
+
+
+async def test_traverse_stops_with_wall_truncation_warning_when_deadline_expires(
+    storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An expired deadline cuts a multi-hop traverse short and emits a truncation warning."""
+    await _chain(storage)
+    orig_after = Deadline.after
+    monkeypatch.setattr(traverse_module.Deadline, "after", classmethod(lambda _cls, _secs: orig_after(0.0)))
+    result = await storage.traverse(method="outbound", path=Path(CHAIN[0]), depth=5)
+    assert result.success is True
+    assert any(e.kind is ErrorKind.truncated and e.severity is Severity.warning for e in result.errors)
+    assert CHAIN[2] not in _nodes(result)
+
+
+@pytest.mark.parametrize("who", [SYSTEM, BOB], ids=["the system actor", "a caller with partial rights"])
+@pytest.mark.parametrize("method", ["outbound", "meet"])
+async def test_a_walk_the_wall_ends_part_way_keeps_what_it_reached_and_says_it_was_cut(
+    storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch, method: str, who: Authority
+) -> None:
+    """Guards every read of the deadline in both walks: a cut that raises, invents a node, or goes unsaid.
+
+    The clock goes late at each read in turn, before a hop, inside one and after one. bob holds
+    ``read`` on the chain alone under posture ``none``, so his hops are narrowed and probe the road.
+    """
+    chain = [f"/long/n{number}.md" for number in range(6)]
+    entries = [Entry(path=Path(path), content="x") for path in chain]
+    assert (await storage.write(entries=entries, parents=True, authority=SYSTEM)).success is True
+    edges = [Edge(source=Path(near), target=Path(far), edge_type="cites") for near, far in itertools.pairwise(chain)]
+    assert (await storage.mkedge(edges=edges, authority=SYSTEM)).success is True
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+    for path in chain:
+        assert (await storage.grant(path=Path(path), principal="bob", level="read", authority=SYSTEM)).success
+    seeds = [Path(chain[0]), Path(chain[-1])] if method == "meet" else [Path(chain[0])]
+
+    async def walked() -> Graph:
+        return await storage.traverse(method=method, paths=seeds, depth=None, authority=who)
+
+    monkeypatch.setattr("vfs.deadline.monotonic", lambda: 0.0)
+    whole = await walked()
+    assert (set(_nodes(whole)), list(whole.errors)) == (set(chain), [])
+    cuts = await answers_cut_at_each_read(monkeypatch, walked)
+    reached = sorted({len(cut.nodes) for cut in cuts})
+    # A cut meeting has joined nothing, so pruning leaves its seeds; a cut outbound walk keeps each level it reached.
+    assert reached == ([2] if method == "meet" else [1, 2, 3, 4, 5, 6])
+    for cut in cuts:
+        assert cut.success is True
+        assert set(_nodes(cut)) <= set(chain)
+        assert _edges(cut) <= _edges(whole)
+        walls = [error for error in cut.errors if at_the_wall(error)]
+        assert [wall.severity for wall in walls] == [Severity.warning]
+        assert walls[0].message.endswith("lower depth or limit, or narrow edge_types")

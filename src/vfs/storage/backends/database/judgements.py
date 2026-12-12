@@ -610,7 +610,9 @@ def _restore_permit(gate: WriteGate, *, parents: bool) -> RestorePermit:
             return None
         refusal = gate.row(target, row["path"], row["owner_id"], row["everyone_level"], gate.needs.primary)
         if refusal is None and row["kind"] == "directory":
-            beneath = await gate.subtrees(session, [Path._brand(row["path"])], gate.needs.primary)
+            beneath = await gate.subtrees(
+                session, [Path._brand(row["path"])], gate.needs.primary, trash_root_id=row["trash_root_id"]
+            )
             refusal = denied(target) if beneath else None
         if refusal is None and dest != Path._brand(row["path"]):
             dest_refusals = await gate.targets(session, [dest], "create", parents=parents)

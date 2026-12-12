@@ -1496,3 +1496,84 @@ async def test_a_posture_change_between_slices_ends_the_pass_with_what_committed
     assert resumed.success is True and len(resumed.rows) == 2
     assert (await storage.ls(path=Path("/.vfs/trash"), authority=SYSTEM)).rows == ()
     await storage.close()
+
+
+async def test_restore_refuses_bobs_tombstone_behind_alices_colliding_tombstone_at_page_boundary() -> None:
+    """Lossless subtree pagination must not skip a second row at the same path on a page boundary."""
+    alice = Authority.of(Principal("alice"))
+    storage = InMemoryStorage()
+    try:
+        assert (await storage.mkdir(path=Path("/shared"), authority=SYSTEM)).success
+        assert (await storage.mkdir(path=Path("/alice"), authority=SYSTEM)).success
+        assert (await storage.mkdir(path=Path("/shared/dir"), authority=alice)).success
+        # Alice owns 999 files sorting before /shared/dir/target.txt plus an earlier tombstone at target.txt.
+        prefix = [Entry(path=Path(f"/shared/dir/a{i:04d}.txt"), content="a") for i in range(999)]
+        assert (await storage.write(entries=prefix, authority=alice)).success
+        assert (
+            await storage.write(entries=[Entry(path=Path("/shared/dir/target.txt"), content="a")], authority=alice)
+        ).success
+        assert (await storage.delete(path=Path("/shared/dir/target.txt"), authority=alice)).success
+        # Bob's file lands at the same path with a higher row id, then posture lowers and the directory is deleted.
+        bob_file = Entry(path=Path("/shared/dir/target.txt"), content="bob-secret", owner_id="bob")
+        assert (await storage.write(entries=[bob_file], authority=SYSTEM)).success
+        assert (await storage.set_posture(path=Path("/shared/dir"), posture="none", authority=SYSTEM)).success
+        assert (await storage.delete(path=Path("/shared/dir"), cascade=True, authority=SYSTEM)).success
+        refused = await storage.restore(path=Path("/.vfs/trash/shared/dir"), to=Path("/alice/stolen"), authority=alice)
+        assert refused.success is False
+        assert [error.kind for error in refused.errors] == [ErrorKind.permission_denied]
+        assert (await storage.read(path=Path("/alice/stolen/target.txt"), authority=SYSTEM)).success is False
+    finally:
+        await storage.close()
+
+
+async def test_cascade_delete_refuses_bobs_live_file_behind_alices_colliding_tombstone_at_page_boundary() -> None:
+    """Cascade delete must not skip a live file sharing a path with an earlier tombstone at row 1,000."""
+    alice = Authority.of(Principal("alice"))
+    storage = InMemoryStorage()
+    try:
+        assert (await storage.mkdir(path=Path("/shared"), authority=SYSTEM)).success
+        assert (await storage.mkdir(path=Path("/shared/dir"), authority=alice)).success
+        prefix = [Entry(path=Path(f"/shared/dir/a{i:04d}.txt"), content="a") for i in range(999)]
+        assert (await storage.write(entries=prefix, authority=alice)).success
+        assert (
+            await storage.write(entries=[Entry(path=Path("/shared/dir/target.txt"), content="a")], authority=alice)
+        ).success
+        assert (await storage.delete(path=Path("/shared/dir/target.txt"), authority=alice)).success
+        bob_file = Entry(path=Path("/shared/dir/target.txt"), content="bob-secret", owner_id="bob")
+        assert (await storage.write(entries=[bob_file], authority=SYSTEM)).success
+        assert (await storage.set_posture(path=Path("/shared/dir"), posture="none", authority=SYSTEM)).success
+        refused = await storage.delete(path=Path("/shared/dir"), cascade=True, authority=alice)
+        assert refused.success is False
+        assert [error.kind for error in refused.errors] == [ErrorKind.permission_denied]
+        live = await storage.read(path=Path("/shared/dir/target.txt"), authority=SYSTEM)
+        assert live.success is True and live.rows[0].content == "bob-secret"
+    finally:
+        await storage.close()
+
+
+async def test_refused_beneath_paginates_colliding_paths_losslessly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Direct pagination pin: ``WriteGate.subtrees`` advances by ``(path, id)`` across colliding rows."""
+    alice = Authority.of(Principal("alice"))
+    storage = InMemoryStorage()
+    try:
+        assert (await storage.mkdir(path=Path("/d"), authority=alice)).success
+        assert (await storage.write(entries=[Entry(path=Path("/d/a.txt"), content="a")], authority=alice)).success
+        assert (await storage.write(entries=[Entry(path=Path("/d/b.txt"), content="a")], authority=alice)).success
+        assert (await storage.delete(path=Path("/d/b.txt"), authority=alice)).success
+        bob_file = Entry(path=Path("/d/b.txt"), content="bob", owner_id="bob")
+        assert (await storage.write(entries=[bob_file], authority=SYSTEM)).success
+        assert (await storage.set_posture(path=Path("/d"), posture="none", authority=SYSTEM)).success
+        monkeypatch.setattr(rights_module, "_SUBTREE_PAGE", 2)
+        entry = storage._host.tables.entry
+        async with storage._host.session_factory() as session:
+            resolved = await storage._gate(session, alice, VERB_RUNGS["delete"])
+            assert not isinstance(resolved, ResultError)
+            rung = VERB_RUNGS["delete"].primary
+            rights = resolved.resolution.at(rung)
+            # Unscoped _refused_beneath sees Alice's tombstone at row 2 and Bob's live file at row 3 on the same path.
+            assert await resolved._refused_beneath(session, Path("/d"), rights, entry.c.everyone_level < rights.need)
+            # Public subtrees() defaults to live-only scoping and refuses Bob's live file.
+            refusals = await resolved.subtrees(session, [Path("/d")], rung)
+        assert [error.kind for error in refusals] == [ErrorKind.permission_denied]
+    finally:
+        await storage.close()

@@ -6,17 +6,20 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import delete, event, select
 from sqlalchemy.dialects import postgresql
 
-from tests.support.database_helpers import _url
+from tests.support.clocks import answers_cut_at_each_read
+from tests.support.database_helpers import _url, writer_engine
 from tests.support.integrity_contract import plant_rewrite
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
+from vfs.deadline import row_ceiling
 from vfs.models import Entry
+from vfs.offload import at_the_wall
 from vfs.paths import Path
-from vfs.results import ErrorKind
+from vfs.results import ErrorKind, Severity
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database.dialects import POSTGRESQL
 from vfs.storage.backends.database.history import batch_version_meta_statement
@@ -229,3 +232,94 @@ async def test_postgres_versions_and_read_versions_handle_past_row_constructor_l
         assert len(read_res.rows) == 7_300
         assert read_res.rows[0].content == "body-0\n"
         assert read_res.rows[-1].content == "body-7299\n"
+
+
+async def _with_histories(storage: DatabaseStorage, names: list[str], versions: int) -> None:
+    """Each of *names* written *versions* times by alice, so each has that many versions."""
+    for number in range(1, versions + 1):
+        entries = [Entry(path=Path(name), content=f"{name}-v{number}\n") for name in names]
+        assert (await storage.write(entries=entries, authority=ALICE)).success is True
+
+
+async def test_a_row_ceiling_below_the_page_cuts_one_files_history_and_gives_the_key_to_go_on(
+    tmp_path: FsPath,
+) -> None:
+    """Guards the single-file bound: a ceiling that cut the page unsaid, or a cut that left no key to go on from."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    await storage.first_touch()
+    await _with_histories(storage, ["/a.md"], 5)
+    seen: list[int] = []
+    after: str | None = None
+    with row_ceiling(2):
+        for expected in ([5, 4], [3, 2]):
+            page = await storage.versions(path=Path("/a.md"), after=after, authority=ALICE)
+            assert [row.version for row in page.rows] == expected
+            assert [(error.kind, error.severity, error.message) for error in page.errors] == [
+                (
+                    ErrorKind.truncated,
+                    Severity.warning,
+                    "Truncated: versions reached the 2-row ceiling; narrow paths or limit",
+                )
+            ]
+            seen += expected
+            after = page.next_versions[Path("/a.md")]
+        last = await storage.versions(path=Path("/a.md"), after=after, authority=ALICE)
+    assert seen + [row.version for row in last.rows] == [5, 4, 3, 2, 1]
+    assert (list(last.errors), last.next_versions) == ([], {})
+    await storage.close()
+
+
+async def test_a_file_with_no_version_row_is_passed_over_in_a_batch(tmp_path: FsPath) -> None:
+    """Guards the batch's regrouping: a live file whose version rows are gone must cost the others nothing."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    await storage.first_touch()
+    names = ["/a.md", "/b.md", "/c.md"]
+    await _with_histories(storage, names, 2)
+    tables = storage._host.tables
+    async with writer_engine(storage._host.engine).begin() as conn:
+        bare = (await conn.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/b.md"))).scalar_one()
+        await conn.execute(delete(tables.versions).where(tables.versions.c.entry_id == bare))
+    batch = await storage.versions(paths=[Path(name) for name in names], limit=2, authority=ALICE)
+    assert batch.success is True
+    assert [(str(row.path), row.version) for row in batch.rows] == [
+        ("/a.md", 2),
+        ("/a.md", 1),
+        ("/c.md", 2),
+        ("/c.md", 1),
+    ]
+    assert batch.next_versions == {}
+    await storage.close()
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one file", "a batch read in several chunks"])
+async def test_a_history_the_wall_ends_part_way_keeps_what_it_read_and_says_it_was_cut(
+    tmp_path: FsPath, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    """Guards every read of the deadline in ``versions``: a cut that raises, invents a row, or goes unsaid.
+
+    The clock goes late at each read in turn. Six files of one version under a ceiling of six
+    rows are read three files to a chunk, so the batch is cut before its first chunk and between the two.
+    """
+    storage = DatabaseStorage(url=_url(tmp_path))
+    await storage.first_touch()
+    names = [f"/f{number}.md" for number in range(6)]
+    await _with_histories(storage, names, 1)
+
+    async def listed() -> Any:
+        with row_ceiling(len(names)):
+            if batch:
+                return await storage.versions(paths=[Path(name) for name in names], limit=1, authority=ALICE)
+            return await storage.versions(path=Path(names[0]), authority=ALICE)
+
+    monkeypatch.setattr("vfs.deadline.monotonic", lambda: 0.0)
+    whole = [str(row.path) for row in (await listed()).rows]
+    assert whole == (names if batch else names[:1])
+    cuts = await answers_cut_at_each_read(monkeypatch, listed)
+    assert sorted({len(cut.rows) for cut in cuts}) == ([0, 3] if batch else [0])
+    for cut in cuts:
+        assert cut.success is True
+        assert [str(row.path) for row in cut.rows] == whole[: len(cut.rows)]
+        walls = [error for error in cut.errors if at_the_wall(error)]
+        assert [wall.severity for wall in walls] == [Severity.warning]
+        assert walls[0].message.endswith("narrow paths or limit")
+    await storage.close()

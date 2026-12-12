@@ -39,9 +39,12 @@ import re
 from collections.abc import Mapping
 from dataclasses import KW_ONLY, InitVar, dataclass, field
 from enum import Enum
-from typing import Final, Literal, cast
+from typing import TYPE_CHECKING, Final, Literal, cast
 
 from vfs.result_errors import ErrorKind, ResultError, classified
+
+if TYPE_CHECKING:
+    from vfs.ops import AuthoredProvenance
 
 # ---------------------------------------------------------------------------
 # Module constants and shared types
@@ -409,6 +412,11 @@ def authority_from_attestation(service: Authority, members: object) -> Authority
 # ---------------------------------------------------------------------------
 # The caller a call runs as
 # ---------------------------------------------------------------------------
+
+
+def authored_provenance(authority: Authority) -> AuthoredProvenance:
+    """Return ``"agent"`` for a service actor and ``"user"`` for any other non-system caller."""
+    return "agent" if authority.actor.kind == "service" else "user"
 
 
 def caller_for(authority: Authority | None, default: Authority | None, *, op: str) -> Authority:

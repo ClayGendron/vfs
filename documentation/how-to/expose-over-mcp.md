@@ -46,7 +46,7 @@ To expose an intentionally open mount (for a local demo or a public dropbox), pa
 
 ## Step 2: Serve Over Streamable HTTP
 
-On HTTP, `serve()` binds to `127.0.0.1:8000` by default (with DNS-rebinding protection enabled on loopback hosts) and requires a `token_verifier`:
+On HTTP, `serve()` binds to `127.0.0.1:8000` by default, with DNS-rebinding protection enabled on loopback hosts. The protection is on when `host` is `localhost` or a loopback address written as a literal, in any of its forms (`127.0.0.1`, `127.1`, `::1`). It is not on for any other name that resolves to a loopback address, such as a machine's own host name: the name is not resolved to decide it, so bind such a server by the literal. HTTP serving requires a `token_verifier`:
 
 ```python
 from vfs import AsyncVirtualFileSystem, SQLiteStorage
@@ -171,7 +171,7 @@ When a line finishes with a plain single-file `cat` of a supported image (`image
 
 - **Zero server sessions and client-carried `vid`:** `serve()` keeps no per-client session state across calls. Optimistic concurrency uses client-carried version identifiers (`if_vid`, `if_vids`, or `"absent"`) on mutating verbs such as `write` and `edit`, so requests can land on any worker process.
 - **Legacy sessions belong to their opener:** a client on an older protocol revision opens an HTTP session for revision negotiation only; it never vouches for authority, and each request is still judged under its own token. A session answers only requests whose token names the subjects and the actor of the request that opened it, so one person's two clients hold two sessions; any other caller, a caller with no token included, is told the session does not exist and cannot end it. Anonymous callers share one owner.
-- **Listing page cap (`WIRE_LIST_ROWS`):** single-path `ls`, `tree`, and `glob` calls are capped at `WIRE_LIST_ROWS` (`32_768`) rows per page and advertise `limit.maximum` in their tool schema, returning a `next_after` cursor to resume.
+- **Wire row, depth, and payload caps:** single-path `ls`, `tree`, and `glob` pages default to and cap at `WIRE_LIST_ROWS` (`32_768`, matching the wire render budget) with a `next_after` cursor; batch `ls(paths=...)` and batch `versions(paths=...)` share the same `32_768`-row ceiling with a `truncated` warning when cut. Non-pageable wire maxima (`glob.max_count <= 32_768`, `traverse.depth <= 16`, `traverse.limit <= 1_000`, `versions.limit <= 1_000`, `search.limit <= 1_000`, and no `null` on `traverse.depth`/`limit`) are advertised in the tool schemas and refused with `vfs.invalid` when exceeded so callers never receive silently partial answers. Binary `data` and `write.entries` cumulative payloads cap at `4 MiB` (matching the `4 MiB` HTTP `413` request body limit).
 - **Disconnect shielding:** if a client disconnects mid-request, read-only verbs are cancelled promptly, while admitted mutating verbs and `cli` calls are shielded to finish and drain cleanly on server shutdown without corrupting partial writes.
 
 ## Step 6: Start From One Command With `vfs serve` or `python -m vfs.mcp`

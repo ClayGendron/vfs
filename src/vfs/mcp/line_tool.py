@@ -30,10 +30,11 @@ except ImportError as exc:
     msg = "vfs.mcp.line_tool needs the 'mcp-types' package: install vfs-py[mcp]"
     raise ImportError(msg) from exc
 
-from vfs.deadline import WALL_TIME_BUDGET
+from vfs.deadline import WALL_TIME_BUDGET, row_ceiling
 from vfs.mcp.budgets import DEFAULT_BUDGETS, WireBudgets
 from vfs.mcp.reply import Revision, to_call_tool_result
 from vfs.mcp.schemas import output_schema
+from vfs.mcp.verb_tool import WIRE_LIST_ROWS
 from vfs.paths import resolve_path
 from vfs.result_errors import ErrorKind, classified
 from vfs.results import Run
@@ -164,7 +165,7 @@ async def call_cli(
     line, cwd, requested_ms = parsed
     bounded_ms = tighten_deadline_ms(requested_ms, fs.shell_deadline_ms())
     cap_bytes = min(budgets.media_block_bytes, budgets.media_bytes) if budgets.media_enabled else 0
-    with capture_terminal_file(max_bytes=cap_bytes) as capture:
+    with capture_terminal_file(max_bytes=cap_bytes) as capture, row_ceiling(WIRE_LIST_ROWS):
         run = await fs.cli(line, cwd=cwd, limits={"deadline_ms": bounded_ms}, authority=authority)
     if capture.row is not None and capture.wire_stdout is not None:
         wire_run = run.model_copy(update={"stdout": capture.wire_stdout})

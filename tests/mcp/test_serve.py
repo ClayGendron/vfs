@@ -2270,3 +2270,170 @@ def test_http_transport_rejects_invalid_settings(
 ) -> None:
     with pytest.raises(error, match=match):
         factory()
+
+
+@pytest.mark.parametrize(
+    ("host", "expected_literal"),
+    [
+        ("127.0.0.2", "127.0.0.2"),
+        ("127.1", "127.1"),
+        ("2130706433", "2130706433"),
+        ("0x7f.1", "0x7f.1"),
+        ("0177.0.0.1", "0177.0.0.1"),
+        ("0:0:0:0:0:0:0:1", "[::1]"),
+        ("::ffff:127.0.0.1", "[::ffff:127.0.0.1]"),
+        ("localhost.", "localhost."),
+        ("[::1]", "[::1]"),
+        (" 127.0.0.2 ", "127.0.0.2"),
+    ],
+)
+def test_security_settings_enabled_for_non_canonical_loopback_hosts(host: str, expected_literal: str) -> None:
+    sec = serve_mod._security_settings_for(host)
+    assert sec is not None and sec.enable_dns_rebinding_protection is True
+    assert expected_literal in sec.allowed_hosts
+    assert f"http://{expected_literal}" in sec.allowed_origins
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "10.0.0.1", "example.com", "localhost.."])
+def test_security_settings_disabled_for_non_loopback_hosts(host: str) -> None:
+    assert serve_mod._security_settings_for(host) is None
+
+
+async def test_non_canonical_loopback_http_app_blocks_dns_rebinding_host_and_origin(
+    read_fs: AsyncVirtualFileSystem,
+) -> None:
+    transport = HttpTransport(token_verifier=verifier(), host="127.0.0.2", allow_anonymous=True)
+    app = await http_app(read_fs, transport)
+    async with app.lifespan(), mcp_http_client(app) as client:
+        bad_host = await client.post(
+            "http://127.0.0.2:8000/mcp",
+            json=TOOLS_LIST_BODY,
+            headers={**BASE_RPC_HEADERS, "Host": "evil.example.com"},
+        )
+        assert bad_host.status_code == 421
+        bad_origin = await client.post(
+            "http://127.0.0.2:8000/mcp",
+            json=TOOLS_LIST_BODY,
+            headers={**BASE_RPC_HEADERS, "Host": "127.0.0.2:8000", "Origin": "http://evil.example.com"},
+        )
+        assert bad_origin.status_code == 403
+        good = await client.post(
+            "http://127.0.0.2:8000/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/list",
+                "params": {
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                    }
+                },
+            },
+            headers={
+                **BASE_RPC_HEADERS,
+                "MCP-Method": "tools/list",
+                "Host": "127.0.0.2:8000",
+                "Origin": "http://127.0.0.2:8000",
+            },
+        )
+        assert good.status_code == 200
+
+
+async def test_http_middleware_rejects_oversized_content_length_and_streamed_body(
+    read_fs: AsyncVirtualFileSystem,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(serve_mod, "DEFAULT_MAX_REQUEST_BODY_SIZE", 128)
+    app = await http_app(read_fs, HttpTransport(token_verifier=verifier(), allow_anonymous=True))
+    sent: list[dict[str, Any]] = []
+    reads = 0
+
+    async def send(msg: dict[str, Any]) -> None:
+        sent.append(msg)
+
+    async def fail_receive() -> dict[str, Any]:
+        nonlocal reads
+        reads += 1
+        return {"type": "http.request", "body": b"x" * 200, "more_body": False}
+
+    # Declared Content-Length past the cap is refused with 413 without reading the body.
+    scope_cl = {
+        "type": "http",
+        "method": "POST",
+        "path": "/mcp/verbs",
+        "headers": [(b"content-length", b"200")],
+    }
+    await app(cast("Any", scope_cl), cast("Any", fail_receive), cast("Any", send))
+    assert sent[0]["status"] == 413
+    assert reads == 0
+
+    # Streamed body without Content-Length past the cap is aborted with 413.
+    sent.clear()
+    chunks = iter(
+        [
+            {"type": "http.request", "body": b"a" * 80, "more_body": True},
+            {"type": "http.request", "body": b"b" * 80, "more_body": True},
+            {"type": "http.request", "body": b"c" * 80, "more_body": False},
+        ]
+    )
+    stream_reads = 0
+
+    async def stream_receive() -> dict[str, Any]:
+        nonlocal stream_reads
+        stream_reads += 1
+        return next(chunks)
+
+    scope_stream = {
+        "type": "http",
+        "method": "POST",
+        "path": "/mcp/verbs",
+        "headers": [(b"content-type", b"application/json"), (b"host", b"127.0.0.1:8000")],
+    }
+    async with app.lifespan():
+        await app(cast("Any", scope_stream), cast("Any", stream_receive), cast("Any", send))
+    assert sent[0]["status"] == 413
+    assert stream_reads == 2
+
+
+@pytest.mark.parametrize("declared", [b"many", b"\xff"], ids=["not a number", "not ASCII"])
+async def test_a_content_length_that_is_no_number_leaves_the_body_bounded_as_it_streams(
+    read_fs: AsyncVirtualFileSystem,
+    monkeypatch: pytest.MonkeyPatch,
+    declared: bytes,
+) -> None:
+    """Guards the declared-length check: a header it cannot read must not raise, nor lift the bound on the body."""
+    monkeypatch.setattr(serve_mod, "DEFAULT_MAX_REQUEST_BODY_SIZE", 128)
+    app = await http_app(read_fs, HttpTransport(token_verifier=verifier(), allow_anonymous=True))
+    sent: list[dict[str, Any]] = []
+    chunks = iter(
+        [
+            {"type": "http.request", "body": b"a" * 80, "more_body": True},
+            {"type": "http.request", "body": b"b" * 80, "more_body": True},
+            {"type": "http.request", "body": b"c" * 80, "more_body": False},
+        ]
+    )
+    reads = 0
+
+    async def send(msg: dict[str, Any]) -> None:
+        sent.append(msg)
+
+    async def receive() -> dict[str, Any]:
+        nonlocal reads
+        reads += 1
+        return next(chunks)
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/mcp/verbs",
+        "headers": [
+            (b"content-length", declared),
+            (b"content-type", b"application/json"),
+            (b"host", b"127.0.0.1:8000"),
+        ],
+    }
+    async with app.lifespan():
+        await app(cast("Any", scope), cast("Any", receive), cast("Any", send))
+    assert sent[0]["status"] == 413
+    assert reads == 2

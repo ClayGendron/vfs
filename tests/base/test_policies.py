@@ -2643,3 +2643,59 @@ async def test_a_denied_cross_mount_copy_lands_nothing_and_keeps_the_in_mount_re
         assert (await fs.stat("/m2/d/new.txt", authority=SYSTEM)).success is False
     finally:
         await fs.close()
+
+
+@pytest.mark.parametrize("mount_prefix", ["", "/work"])
+async def test_meta_root_path_cannot_bypass_folder_policy_for_trashed_files(mount_prefix: str) -> None:
+    @policy
+    async def guard_contracts(step: Step) -> Decision:
+        if step.touches(f"{mount_prefix}/contracts"):
+            return Decision.deny("contracts guarded")
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), policies=[guard_contracts])
+    try:
+        if mount_prefix:
+            await fs.add_mount(InMemoryStorage(), mount_prefix, authority=SYSTEM)
+        target = f"{mount_prefix}/contracts/secret.md"
+        assert (await fs.write(path=target, content="SECRET_TOKEN", parents=True, authority=SYSTEM)).success
+        assert (await fs.delete(path=target, authority=SYSTEM)).success
+        meta = f"{mount_prefix}/.vfs"
+        r_grep = await fs.grep("SECRET_TOKEN", paths=[meta], globs=("trash/contracts/**",), authority=ALICE)
+        r_glob = await fs.glob("trash/contracts/**", paths=[meta], authority=ALICE)
+        r_search = await fs.search("SECRET_TOKEN", paths=[meta], authority=ALICE)
+        for res in (r_grep, r_glob, r_search):
+            assert res.success is False
+            assert [e.kind for e in res.errors] == [ErrorKind.policy_denied]
+            assert list(res.rows) == []
+    finally:
+        await fs.close()
+
+
+async def test_traverse_cannot_bypass_folder_policy_via_fs_or_authored_edges() -> None:
+    @policy
+    async def guard_contracts(step: Step) -> Decision:
+        if step.touches("/contracts"):
+            return Decision.deny("contracts guarded")
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), policies=[guard_contracts])
+    try:
+        assert (await fs.write(path="/public/index.md", content="pub", parents=True, authority=SYSTEM)).success
+        assert (await fs.write(path="/contracts/secret.md", content="sec", parents=True, authority=SYSTEM)).success
+        assert (
+            await fs.mkedge(
+                source="/public/index.md", target="/contracts/secret.md", edge_type="cites", authority=SYSTEM
+            )
+        ).success
+        r_fs_root = await fs.traverse("outbound", "/", edge_types=("fs",), depth=None, authority=ALICE)
+        r_authored = await fs.traverse("outbound", "/public/index.md", depth=None, authority=ALICE)
+        for res in (r_fs_root, r_authored):
+            assert res.success is False
+            assert [e.kind for e in res.errors] == [ErrorKind.policy_denied]
+            assert list(res.nodes) == []
+        r_public_fs = await fs.traverse("outbound", "/public", edge_types=("fs",), depth=None, authority=ALICE)
+        assert r_public_fs.success is True
+        assert {node.path for node in r_public_fs.nodes} == {Path("/public"), Path("/public/index.md")}
+    finally:
+        await fs.close()

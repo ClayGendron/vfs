@@ -388,14 +388,15 @@ async def left_nothing_live(
         raise StaleSnapshot(f"a rival create committed {late} beneath the {what}")
 
 
-async def admit_beneath(session: AsyncSession, roots: Sequence[Path]) -> None:
-    """Run the gate's subtree judgment over *roots* again at its primary rung; a refusal redrives."""
+async def admit_beneath(session: AsyncSession, roots: Sequence[Path], *, trash_roots: Mapping[Path, str]) -> None:
+    """Re-run the gate's subtree judgment over *roots* at its primary rung for each delete set; a refusal redrives."""
     attempt: Attempt | None = session.info.get(ATTEMPT_KEY)
     if attempt is None or attempt.gate.whole or not roots:
         return
     gate = attempt.gate
-    if await gate.subtrees(session, roots, gate.needs.primary):
-        raise StaleSnapshot(BEYOND_RIGHTS)
+    for root in roots:
+        if await gate.subtrees(session, [root], gate.needs.primary, trash_root_id=trash_roots[root]):
+            raise StaleSnapshot(BEYOND_RIGHTS)
 
 
 async def admit_created(

@@ -120,15 +120,16 @@ async def run_out_of_reach(attempt: Callable[[], Awaitable[T]]) -> T:
     each message, and the others are behind the one raised as its
     ``__context__``, in the order they came.
 
-    Two cancellers are not always both served. A cancel scope takes any
-    error that has its message on it or behind it, whatever else is
-    pending on the task, and this function cannot know which of two
-    cancellers is the outer one. So when a task is cancelled from
-    outside, or by a time limit around the scope, and a scope inside it
-    is cancelled in the same wait, the scope takes the error and the
-    outer canceller gets nothing. The task runs on to its end with
-    ``Task.cancelling()`` still 1, and no ``TimeoutError`` is raised,
-    where a plain await would have ended the task cancelled.
+    This function cannot know which of two cancellers is the outer one,
+    and with anyio 4.16 or later it does not need to. A cancel scope of
+    that anyio lets an error with its message pass while a request from
+    outside it is still pending on the task. So when a task is cancelled
+    from outside, or by a time limit around the scope, and a scope
+    inside it is cancelled in the same wait, the outer canceller is
+    served as a plain await serves it: the task ends cancelled, or the
+    ``TimeoutError`` is raised. A scope of an earlier anyio takes the
+    error whatever else is pending, the task runs on to its end, and
+    the outer canceller gets nothing.
 
     What is behind the error raised does not always arrive either.
     Python replaces it when the caller awaits inside a block that is
