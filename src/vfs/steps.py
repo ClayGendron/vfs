@@ -46,7 +46,7 @@ from vfs.ops import (
     Op,
     TwoPathOperation,
 )
-from vfs.paths import ROOT, ObjectKind, Path, resolve_path, strip_trash_head
+from vfs.paths import ROOT, ObjectKind, Path, address_of, resolve_path, strip_trash_head
 from vfs.storage.grants import GRANTABLE_LEVELS, GrantLevel, Posture
 from vfs.storage.replace import EditOperation  # noqa: TC001 — get_type_hints resolves step annotations at runtime
 from vfs.vid import Vid  # noqa: TC001 — get_type_hints resolves step annotations at runtime
@@ -654,7 +654,11 @@ class SearchStep(Step):
 
 @dataclass(frozen=True, slots=True, kw_only=True, repr=False)
 class TraverseStep(Step):
-    """A ``traverse`` that is about to run."""
+    """A ``traverse`` that is about to run.
+
+    ``subtree`` is ``True``. Walks other than ``method="outbound"`` over ``edge_types=("fs",)`` alone can leave a
+    seed's subtree, so ``reach`` includes each seed's mount root alongside the seed paths.
+    """
 
     verb: ClassVar[Op] = "traverse"
     method: str = param(
@@ -863,7 +867,21 @@ def build(
 # ---------------------------------------------------------------------------
 
 _SUBTREE_VERBS: Final[frozenset[Op]] = frozenset(
-    {"restore", "destroy", "move", "copy", "grant", "revoke", "set_posture", "ls", "tree", "glob", "grep", "search"}
+    {
+        "restore",
+        "destroy",
+        "move",
+        "copy",
+        "grant",
+        "revoke",
+        "set_posture",
+        "ls",
+        "tree",
+        "glob",
+        "grep",
+        "search",
+        "traverse",
+    }
 )
 
 
@@ -894,12 +912,16 @@ def _trash_original(path: Path, mount_of: Callable[[Path], Path], *, head_names_
 
     The trash head is read in the coordinates of the mount *mount_of*
     names, so the text of a head inside a path no mount ends before is
-    an ordinary name. A mount's bare trash root names the mount's root
-    path while *head_names_root* holds, and nothing otherwise.
+    an ordinary name. A mount's bare trash root (or an ancestor holding
+    the trash head, such as ``/.vfs``) names the mount's root path while
+    *head_names_root* holds, and nothing otherwise.
     """
     mount = mount_of(path)
-    stored = strip_trash_head(path.without_mount(mount))
-    if stored is None or (stored == ROOT and not head_names_root):
+    local = path.without_mount(mount)
+    stored = strip_trash_head(local)
+    if stored is None:
+        return mount if head_names_root and address_of(str(local)).holds_trash_head else None
+    if stored == ROOT and not head_names_root:
         return None
     return Path(stored).with_mount(mount)
 
@@ -975,9 +997,23 @@ def _reach_of(step: Step, mount_of: Callable[[Path], Path]) -> tuple[Path, ...]:
     """Every path *step* acts on, adding the original path of each trash address on the mount that holds it.
 
     A ``destroy`` of a mount's bare trash root is the retention pass over
-    what is already deleted, so it alone adds no root path there.
+    what is already deleted, so it alone adds no root path there. A
+    ``traverse`` that can leave its seed's subtree (anything other than
+    outbound ``fs`` edges alone) also reaches each seed's mount root.
     """
-    return _with_trash_originals(_raw_reach_of(step), mount_of, head_names_root=not isinstance(step, DestroyStep))
+    raw = _raw_reach_of(step)
+    reached = _with_trash_originals(raw, mount_of, head_names_root=not isinstance(step, DestroyStep))
+    if isinstance(step, TraverseStep) and not (step.method == "outbound" and step.edge_types == ("fs",)):
+        extra: list[Path] = []
+        present = set(reached)
+        for seed in raw:
+            mount = mount_of(seed)
+            if mount not in present:
+                extra.append(mount)
+                present.add(mount)
+        if extra:
+            return (*reached, *extra)
+    return reached
 
 
 def _subtree_of(step: Step) -> bool:

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final, NamedTuple
 
+from vfs.authority import authored_provenance
 from vfs.native import extension
 from vfs.ops import RUNGS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, TRAVERSE_METHODS
 from vfs.params import INT_CEILING
@@ -435,10 +436,21 @@ async def _edge(caller: Caller, name: str, asked: Invocation) -> Ran:
     source, target = named
     cwd = asked.cwd
     typed = {absolute(cwd, source): source, absolute(cwd, target): target}
-    verb = caller.fs.mkedge if name == "mkedge" else caller.fs.rmedge
-    result = await verb(
-        source=absolute(cwd, source), target=absolute(cwd, target), edge_type=edge_type, authority=caller.authority
-    )
+    if name == "mkedge":
+        result = await caller.fs.mkedge(
+            source=absolute(cwd, source),
+            target=absolute(cwd, target),
+            edge_type=edge_type,
+            provenance=authored_provenance(caller.authority),
+            authority=caller.authority,
+        )
+    else:
+        result = await caller.fs.rmedge(
+            source=absolute(cwd, source),
+            target=absolute(cwd, target),
+            edge_type=edge_type,
+            authority=caller.authority,
+        )
     return _acted(caller, name, result, typed)
 
 

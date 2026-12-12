@@ -1636,3 +1636,18 @@ class TestFoldedFan:
             return sum(handed)
         finally:
             await storage.close()
+
+
+async def test_glob_with_max_count_streams_with_sql_limit(tmp_path) -> None:
+    """A ``glob`` with ``max_count`` issues bounded SQL ``LIMIT`` statements instead of materializing every match."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        await _seed(storage, [(f"/f{i:02d}.txt", "file", "x") for i in range(20)])
+        recorded = _recorded(storage)
+        result = await storage.glob(patterns=("/*.txt",), max_count=2)
+        assert result.success is True
+        assert [str(r.path) for r in result.rows] == ["/f00.txt", "/f01.txt"]
+        entry_selects = [sql for sql, _ in recorded if sql.startswith("SELECT") and "vfs_entries" in sql]
+        assert entry_selects and all("LIMIT" in sql.upper() for sql in entry_selects)
+    finally:
+        await storage.close()
