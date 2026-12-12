@@ -17,6 +17,7 @@ import time
 from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
+from typing import LiteralString, cast
 
 import psycopg
 
@@ -65,7 +66,7 @@ def build(docs):
     gram.add_docs(bodies)
     lengths = lex.add_docs(chunks)
     n, _ = lex.finish()
-    out = defaultdict(bytearray)
+    out: defaultdict[bytes, bytes | bytearray] = defaultdict(bytearray)
     while rows := gram.next_batch(1 << 20):
         for key, data, _ in rows:
             out[b"g" + key.to_bytes(3, "big")] = data
@@ -88,6 +89,7 @@ class Fold:
         self.proc = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
     def close(self):
+        assert self.proc.stdin is not None and self.proc.stdout is not None
         self.proc.stdin.close()
         assert self.proc.wait(timeout=15) == 0
         self.proc.stdout.close()
@@ -100,6 +102,7 @@ class Fold:
                 if i not in dead or side == 1:
                     meta[i] = docs[at : at + 52]
         replaced = b"".join(struct.pack("<Q", i) for i in dead)
+        assert self.proc.stdin is not None and self.proc.stdout is not None
         self.proc.stdin.write(block(block(replaced) + block(pack(old)) + block(pack(new))))
         self.proc.stdin.flush()
         n = LENGTH.unpack(self.proc.stdout.read(4))[0]
@@ -144,7 +147,10 @@ class Store:
         rows = [(p, k, v) for k, v in sorted(items.items())]
         if self.pg:
             self.calls += 1
-            with self.db.cursor().copy(f"copy {table}_part from stdin (format binary)") as c:
+            assert isinstance(self.db, psycopg.Connection)
+            # Names are fixed harness prefixes and numeric page identifiers.
+            command = cast(LiteralString, f"copy {table}_part from stdin (format binary)")
+            with self.db.cursor().copy(command) as c:
                 c.set_types(["int4", "bytea", "bytea"])
                 for row in rows:
                     c.write_row(row)

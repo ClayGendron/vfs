@@ -155,7 +155,8 @@ class Meter:
             if node.get("Relation Name") == "vfs_entries" and "Scan" in node["Node Type"]
         ]
         if scans:
-            table_sql = sql.replace(self.storage._host.tables.entry.schema + ".", "")
+            schema = self.storage._host.tables.entry.schema
+            table_sql = sql.replace(schema + ".", "") if schema else sql
             emit("plan", sql=table_sql[:110], binds=len(parameters), plans=scans)
 
     def account(self, conn: Any, cursor: Any, sql: str, parameters: Any, context: Any, many: bool) -> None:

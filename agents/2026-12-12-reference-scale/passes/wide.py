@@ -76,7 +76,7 @@ def main(db, folder, n, width, spool=False):
             width=width,
             keys=keys,
             bytes=payload,
-            body_bytes=baseline.size if spool else sum(map(len, baseline)),
+            body_bytes=baseline.size if isinstance(baseline, Sources) else sum(map(len, baseline)),
         )
         db.calls = 0
         t = time.monotonic()
@@ -102,7 +102,7 @@ def main(db, folder, n, width, spool=False):
             assert expected == db.get("next", offset // width + 1)
         measured("checked", db, t, files=n, width=width, pages=n // width)
 
-    if spool:
+    if isinstance(baseline, Sources) and isinstance(edits, Sources):
         baseline.close()
         edits.close()
 

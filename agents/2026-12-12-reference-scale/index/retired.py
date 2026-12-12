@@ -24,7 +24,7 @@ async def inspect(store: DatabaseStorage, stage: str) -> None:
         current = select(func.count()).where(t.entry.c.kind == "file", t.entry.c.deleted_at.is_(None))
         docs = select(func.sum(t.lex_stats.c.n_docs)).where(t.lex_stats.c.epoch.in_(live))
         terms = select(t.lex_df.c.term, func.sum(t.lex_df.c.df)).where(t.lex_df.c.epoch.in_(live))
-        frequencies = dict((await session.execute(terms.group_by(t.lex_df.c.term))).all())
+        frequencies = dict((await session.execute(terms.group_by(t.lex_df.c.term))).tuples().all())
         n = await session.scalar(docs)
         files = await session.scalar(current)
         chunks = await session.scalar(select(func.count()).select_from(t.chunks))

@@ -160,7 +160,7 @@ def probe(db, n, count, owner=False):
 def corrections():
     """Current paths/labels must replace ALL old attributes before a visibility cut."""
     grants = [GrantRow("user", "/pub", "read")]
-    rights = resolve({"user": set()}, grants, "read")
+    rights = resolve({"user": frozenset()}, grants, "read")
     level = rights.need
     initial = {
         i: (f"/pub/{i}" if i % 4 == 0 else f"/other/{i}", "user" if i % 11 == 0 else None, level if i % 23 == 0 else 0)

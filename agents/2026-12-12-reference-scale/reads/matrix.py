@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 OBSERVE = """select coalesce(sum(seq_tup_read),0), coalesce(sum(idx_tup_fetch),0)
 from pg_stat_xact_user_tables where schemaname = '{}'"""
-VERBS = {
+VERBS: dict[str, dict[str, Any]] = {
     "read": {"path": Path(TARGET)},
     "ls": {"path": Path("/scope")},
     "glob": {"patterns": GLOB},

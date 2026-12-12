@@ -123,7 +123,8 @@ async def run(engine, steps):
                 caller = Authority.of(Principal(f"v{n}"))
                 await must(s.read(path=Path(TARGET), authority=caller))
                 if n not in controls:
-                    direct = dict(VERBS["search"], globs=(TARGET,))
+                    direct = VERBS["search"].copy()
+                    direct["globs"] = (TARGET,)
                     original = await must(s.search(**direct, authority=caller))
                     assert len(original.rows) == 1 and original.lexical_stats["n_docs"] == n
                     controls[n] = original.model_dump()
