@@ -9,6 +9,7 @@ import struct
 import sys
 from pathlib import Path
 from time import perf_counter
+from typing import LiteralString, cast
 
 import psycopg
 import sqlite_vec
@@ -58,13 +59,17 @@ def replay(schema: str, root: Path, share: int) -> None:
     gold = json.loads((root / f"{schema}-{share}.json").read_text())[0]
     with psycopg.connect() as pg, sqlite3.connect(f"file:{root / schema}.sqlite?mode=ro", uri=True) as db:
         pg.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(schema)))
-        dims = pg.execute("SELECT vector_dims(embedding) FROM chunks LIMIT 1").fetchone()[0]
+        dimension = pg.execute("SELECT vector_dims(embedding) FROM chunks LIMIT 1").fetchone()
+        assert dimension is not None
+        dims = dimension[0]
         q = queries(dims, root)[0]
         db.enable_load_extension(True)
         sqlite_vec.load(db)
         db.enable_load_extension(False)
         for engine in ("lite", "pg"):
-            command = eligible(engine, SHARES[share], sql.Literal(json.dumps(q)).as_string() + "::vector")
+            command = cast(
+                "LiteralString", eligible(engine, SHARES[share], sql.Literal(json.dumps(q)).as_string() + "::vector")
+            )
             if engine == "lite":
                 args = (struct.pack(f"<{dims}f", *q),)
                 plan = [r[3] for r in db.execute("EXPLAIN QUERY PLAN " + command, args)]

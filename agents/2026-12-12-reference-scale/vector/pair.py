@@ -9,7 +9,7 @@ import re
 import sys
 import tempfile
 from contextlib import AsyncExitStack
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from sqlalchemy import event
 from tests.support.partial_callers import BOB, SYSTEM
@@ -44,8 +44,14 @@ class Cluster(LocalEmbeddingProvider):
         return [1.0] + [scale * rng.uniform(0.1, 1.0) for _ in range(7)]
 
 
+class Options(TypedDict):
+    embedder: Cluster
+    posture: Literal["none"]
+    search_wall_seconds: int
+
+
 async def compare(engine: str, visible: int, hidden: int) -> None:
-    opts = {"embedder": Cluster(), "posture": "none", "search_wall_seconds": 300}
+    opts: Options = {"embedder": Cluster(), "posture": "none", "search_wall_seconds": 300}
     async with AsyncExitStack() as stack:
         if engine == "pg":
             storage = await stack.enter_async_context(server_storage("VFS_TEST_POSTGRES_URL", **opts))

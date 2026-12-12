@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from itertools import product
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,72 @@ def recall_cells(rows: list[dict[str, Any]], schema: str, chunks: int) -> None:
             assert low == DEPTH
 
 
+def frozen_cells(rows: list[dict[str, Any]]) -> None:
+    assert len(rows) == 2 * 2 * 2 * len(SHARES)
+    assert len({r["vectors"] for r in rows}) == 1
+    for share in SHARES:
+        cells = [r for r in rows if r["share"] == share]
+        assert len({r["paths"] for r in cells}) == 1
+        assert {(r["engine"], r["mode"], r["files"]) for r in cells} == {
+            (engine, mode, size)
+            for engine in ("pg", "lite")
+            for mode in ("current", "eligible")
+            for size in (100_000, 1_000_000)
+        }
+        exact = [r for r in cells if r["engine"] == "lite" or r["mode"] == "eligible"]
+        assert len({r["ordered_top10"] for r in exact}) == 1
+        assert all(r["n"] == N and r["entry"] == r["chunk"] == N * K for r in exact)
+        for engine in ("pg", "lite"):
+            alternatives = [r for r in cells if r["engine"] == engine and r["mode"] == "eligible"]
+            visible_files = 100_000 * share // 1000
+            assert all(r["visits"] >= visible_files * 11 for r in alternatives)
+            if engine == "lite":
+                assert all(r["visits"] == visible_files * 12 for r in alternatives)
+            else:
+                assert not any(r["plan"]["graph"] for r in alternatives)
+
+
+def prepared_cells(rows: list[dict[str, Any]]) -> None:
+    assert len(rows) == 2 * 3 * len(SHARES)
+    assert {(r["schema"], r["cache"], r["share"]) for r in rows} == {
+        (graph, cache, share)
+        for graph in ("vec1m", "vecmem")
+        for cache in ("custom", "generic", "auto")
+        for share in SHARES
+    }
+    for row in rows:
+        assert row["custom"] + row["generic"] == row["n"]
+        if row["cache"] == "auto":
+            assert row["n"] == N
+        else:
+            assert row["n"] == row[row["cache"]] == 1
+        if not row["plan"]["graph"] and row["cache"] != "auto":
+            assert row["entry"] == row["chunk"] == K
+
+
+def setting_cells(root: Path) -> None:
+    sweep = records(root, "settings")
+    samples = records(root, "contexts")
+    modes = {f"ef{ef}_mb{mb}_tuples{limit}" for ef, mb, limit in product((40, 200), (4, 64), (20_000, 500_000))}
+    walks = {(r["mode"], r["schema"], r["share"]): r for r in sweep}
+    assert len(sweep) == len(walks) == 40
+    assert set(walks) == {
+        (mode, schema, share) for mode in modes for schema, share in [("vec1m", 1), *(("model", i) for i in SHARES)]
+    }
+    assert all(r["n"] == N and r["plan"]["graph"] for r in sweep)
+    assert len(samples) == 24
+    assert {(r["mode"], r["schema"], r["share"]) for r in samples} == {
+        (mode, schema, share) for mode in modes for schema, share in (("vec1m", 1), ("model", 1), ("model", 100))
+    }
+    for r in samples:
+        walk = walks[r["mode"], r["schema"], r["share"]]
+        assert r["rows"] == walk["plan"]["scans"][0]["out"]
+        assert r["samples"] == r["rows"] + 1
+        assert 0 < r["high_used"] <= r["high_allocated"]
+        assert r["last_used"] <= r["last_allocated"] <= r["high_allocated"]
+        assert (r["first_fetch_over"] is not None) == (r["high_allocated"] > r["threshold"])
+
+
 def check(root: Path) -> None:
     answer.check(records(root, "answer")[0])
     builds = records(root, "spill")
@@ -86,9 +153,16 @@ def check(root: Path) -> None:
             if pair["mode"] == "exact" or pair["engine"] == "lite":
                 assert pair["different"] == [] and pair["hits"] == [K, K]
                 assert not any(pair["graph"])
-    fixed = records(root, "fixed")
+    controls = root / "controls" if (root / "controls").is_dir() else root
+    frozen_cells(records(controls, "frozen"))
+    prepared_cells(records(controls, "prepared"))
+    setting_cells(controls)
+    fixed = records(controls, "fixed")
     assert len(fixed) == 15
     assert len({r["vector_digest"] for r in fixed if "schema" in r}) == 1
+    exact = [r for r in fixed if "schema" in r and r["mode"] != "walk"]
+    assert len(exact) == 6 and len({r["ordered_top10"] for r in exact}) == 1
+    assert all(r["n"] == N and r["entry"] == r["chunk"] == N * K for r in exact)
     for r in fixed:
         if "schema" not in r and r["mode"] != "walk":
             assert r["different_top10"] == 0

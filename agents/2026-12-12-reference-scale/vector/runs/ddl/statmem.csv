@@ -1,0 +1,2 @@
+captured,stats_since,calls,queryid,total_exec_time,shared_blks_hit,shared_blks_read,shared_blks_dirtied,shared_blks_written,temp_blks_written,wal_bytes,query
+2026-12-12 01:30:34.096717-05,2026-12-12 01:30:13.52135-05,1,-55803334971334907,4753566.071689,9591835,501774,816517,543718,0,10113,CREATE INDEX ix_vfs_chunks_embedding ON chunks USING hnsw (embedding vector_cosine_ops)

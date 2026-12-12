@@ -6,6 +6,7 @@ import json
 import struct
 import sys
 from pathlib import Path
+from typing import LiteralString, cast
 
 import psycopg
 from model2vec import StaticModel
@@ -48,10 +49,12 @@ def main(model: str, root: str) -> None:
                     encoded = binary.pack(DIM, 0, *unit_vector(vector))
                     stream.write_row((i, i // 10, encoded))
         pg.execute("CREATE INDEX chunk_owner ON chunks(entry_id)")
-        pg.execute((Path(__file__).with_name("ddl") / "rights.sql").read_text())
+        rights = (Path(__file__).with_name("ddl") / "rights.sql").read_text()
+        pg.execute(cast("LiteralString", rights))
         pg.execute("ANALYZE entries")
         pg.execute("ANALYZE chunks")
-        assert pg.execute("SELECT count(*) FROM chunks").fetchone()[0] == COUNT * 10
+        count = pg.execute("SELECT count(*) FROM chunks").fetchone()
+        assert count == (COUNT * 10,)
 
 
 if __name__ == "__main__":

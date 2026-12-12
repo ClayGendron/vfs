@@ -28,53 +28,66 @@
 
 **EXECUTED** · [The fixed-set check](fixed.py) holds the first thousand entry IDs, their 10,000 vectors and the queries constant. Its graph diagnostic adds zero to the owner ID in the filter to allow a distance-driven plan. An indexed owner-range exact query provides the control. The same SQLite file serves both 10M graph comparisons. [The answer example](answer.py) searches for a window that is full and below the declared entry-recall bar, then replays the candidate and reference lists through a scratch response function.
 
+**EXECUTED** · [The frozen grant check](frozen.py) keeps the first 100,000 entries as originally indexed and puts every extra path under the hidden subtree. For the 10M case, it binds the matched Postgres graph and the original SQLite vector file to this separate path projection. It checks the million vectors in the prefix component by component across the two engines, the same prefix digest across scales, and every visible ID and path against the expected grants. It repeats all 32 queries on the captured statement and [the visible-first variant](eligible.py), using the 1M reference on both sides. The larger store uses fresh statistics on the altered entry projection. This isolates read work on a fixed set of eligible rows. It includes the existing graph and fresh statistics as possible sources of plan changes.
+
+**EXECUTED** · [The server plan check](ddl/prepared.py) issued SQL `PREPARE` on the captured statement including its parameter numbers and casts. Each graph, caller and plan-cache policy used a fresh connection. Automatic selection ran 32 queries with the same grant and distinct vectors. The forced custom and generic controls ran query zero each. Counts come from `pg_prepared_statements` before a separate `EXPLAIN ANALYZE EXECUTE` of query zero. This checks server plan choices for this one sequence, without the surrounding asynchronous connection pool.
+
+**EXECUTED** · [The setting sweep](ddl/settings.py) ran all eight combinations of search width, memory and tuple threshold on each of five fixed inputs. [The allocation probe](ddl/contexts.py) then repeated query zero on three of those inputs for each combination. It checked that the cursor plan used HNSW, that each fetched sequence equaled a separate ordinary query, and that the scan context disappeared at close. It sampled the context named `Hnsw scan temporary context` in `pg_backend_memory_contexts` after every one-row fetch, including exhaustion. The maximum is a sampled lower bound on the context's peak. It excludes other contexts and each backend's fixed memory.
+
+**READ** · Source references for the extension correspond to the [Debian 0.8.0-1 source package](https://deb.debian.org/debian/pool/main/p/pgvector/pgvector_0.8.0-1.dsc). **EXECUTED** · Its upstream archive had SHA-256 `867a2c328d4928a5a9d6f052cd3bc78c7d60228a9b914ad32aa3db88e9de27b0`. The only packaging patch disabled native CPU tuning in the Makefile.
+
 ## Reproduction
 
 **EXECUTED** · The following commands organize the run shapes as a serial replay. The original builds overlapped. Use a fresh disposable database, with `vector` and `pg_stat_statements` installed (utility tracking enabled), accessible via libpq environment variables and a matching `VFS_TEST_POSTGRES_URL` using the asyncpg driver. Use the project's synced virtual environment. Build the instrumented SQLite shared library as in [the index replay](../index/replay.md) and retain its `LD_LIBRARY_PATH`. Set `MODEL` to the local model directory for `minishlab/potion-base-8M` revision `bf8b056651a2c21b8d2565580b8569da283cab23`. No model API is used.
 
 ```bash
 set -euo pipefail
-source .venv/bin/activate
 export PYTHONPATH=$PWD
 cd agents/2026-12-12-reference-scale/vector
 out=$(mktemp -d)
-python capture.py > "$out/statements.jsonl"
+uv run --no-sync python capture.py > "$out/statements.jsonl"
 diff -u statements.jsonl "$out/statements.jsonl"
 psql -X -v ON_ERROR_STOP=1 -v workers=0 -v mem=790MB -v scale=1000000 -v dims=8 -v sandbox=vec1m -f ddl/build.sql
 psql -X -v ON_ERROR_STOP=1 -v workers=1 -v mem=2000MB -v scale=10000000 -v dims=8 -v sandbox=vec10m -f ddl/build.sql
 for s in vec1m vec10m
 do
     PGOPTIONS="-c search_path=$s,public" psql -X -v ON_ERROR_STOP=1 -f ddl/rights.sql
-    python copy_sqlite.py "$s" "$out/$s.sqlite"
+    uv run --no-sync python copy_sqlite.py "$s" "$out/$s.sqlite"
 done
-python recall.py "$out" vec1m exact sqlite > "$out/gold1m.jsonl"
-PGOPTIONS="-c max_parallel_workers_per_gather=0" python recall.py "$out" vec10m exact sqlite > "$out/gold10m.jsonl"
+uv run --no-sync python recall.py "$out" vec1m exact sqlite > "$out/gold1m.jsonl"
+PGOPTIONS="-c max_parallel_workers_per_gather=0" uv run --no-sync python recall.py "$out" vec10m exact sqlite > "$out/gold10m.jsonl"
 for size in 1m 10m
 do
-    python recall.py "$out" "vec$size" probe current off larger > "$out/search$size.jsonl"
-    python eligible.py "$out" "vec$size" > "$out/eligible$size.jsonl"
+    uv run --no-sync python recall.py "$out" "vec$size" probe current off larger > "$out/search$size.jsonl"
+    uv run --no-sync python eligible.py "$out" "vec$size" > "$out/eligible$size.jsonl"
 done
 psql -X -v ON_ERROR_STOP=1 -f ddl/memory.sql
 for share in 1 10 100 500
 do
     cp "$out/vec10m-$share.json" "$out/vecmem-$share.json"
 done
-python recall.py "$out" vecmem probe current off larger > "$out/searchmem.jsonl"
-python fixed.py "$out" > "$out/fixed.jsonl"
-python pair.py 500 5000 > "$out/pair-small.jsonl"
-python pair.py 25000 25000 > "$out/pair-large.jsonl"
+uv run --no-sync python recall.py "$out" vecmem probe current off larger > "$out/searchmem.jsonl"
+uv run --no-sync python fixed.py "$out" > "$out/fixed.jsonl"
+uv run --no-sync python frozen.py "$out" > "$out/frozen.jsonl"
+PYTHONPATH=.:$PYTHONPATH uv run --no-sync python ddl/prepared.py "$out" > "$out/prepared.jsonl"
+uv run --no-sync python pair.py 500 5000 > "$out/pair-small.jsonl"
+uv run --no-sync python pair.py 25000 25000 > "$out/pair-large.jsonl"
+uv run --no-sync python pair.py 25000 25000 > "$out/pair-replica.jsonl"
+sha256sum "$out/pair-large.jsonl" "$out/pair-replica.jsonl"
 OPENBLAS_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false RAYON_NUM_THREADS=1 PYTHONPATH=../embedding:$PYTHONPATH \
-    python model.py "$MODEL" "$out"
-python copy_sqlite.py model "$out/model.sqlite"
+    uv run --no-sync python model.py "$MODEL" "$out"
+uv run --no-sync python copy_sqlite.py model "$out/model.sqlite"
 psql -X -v ON_ERROR_STOP=1 <<'SQL'
 SET search_path TO model,public;
 SET maintenance_work_mem TO '220MB';
 SET max_parallel_maintenance_workers TO 0;
 CREATE INDEX ix_vfs_chunks_embedding ON chunks USING hnsw (embedding vector_cosine_ops);
 SQL
-python recall.py "$out" model exact probe current off larger sqlite > "$out/model.jsonl"
-python precision.py "$out" > "$out/precision.jsonl"
-python answer.py "$out" > "$out/answer.jsonl"
-python ddl/spill.py > "$out/spill.jsonl"
-python counts.py "$out" > "$out/grades.tsv"
+uv run --no-sync python recall.py "$out" model exact probe current off larger sqlite > "$out/model.jsonl"
+uv run --no-sync python precision.py "$out" > "$out/precision.jsonl"
+uv run --no-sync python answer.py "$out" > "$out/answer.jsonl"
+uv run --no-sync python ddl/spill.py > "$out/spill.jsonl"
+PYTHONPATH=.:$PYTHONPATH uv run --no-sync python ddl/settings.py "$out" > "$out/settings.jsonl"
+PYTHONPATH=.:$PYTHONPATH uv run --no-sync python ddl/contexts.py "$out" > "$out/contexts.jsonl"
+uv run --no-sync python counts.py "$out" > "$out/grades.tsv"
 ```

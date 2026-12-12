@@ -1,0 +1,41 @@
+Timing is on.
+CREATE SCHEMA
+Time: 1.656 ms
+SET
+Time: 0.118 ms
+SET
+Time: 0.074 ms
+SET
+Time: 0.048 ms
+SET
+Time: 0.042 ms
+CREATE TABLE
+Time: 4.255 ms
+INSERT 0 10000000
+Time: 8274.287 ms (00:08.274)
+CREATE INDEX
+Time: 2133.924 ms (00:02.134)
+CREATE VIEW
+Time: 2.165 ms
+CREATE VIEW
+Time: 0.738 ms
+ANALYZE
+Time: 209.152 ms
+  count   | min |   max
+----------+-----+---------
+ 10000000 |   0 | 9999999
+(1 row)
+
+Time: 796.450 ms
+CREATE INDEX
+Time: 4753568.316 ms (01:19:13.568)
+         relname         |   bytes
+-------------------------+------------
+ chunk_owner             |   94519296
+ chunks                  |  765607936
+ ix_vfs_chunks_embedding | 3344384000
+ vfs_chunks              |          0
+ vfs_entries             |          0
+(5 rows)
+
+Time: 4.849 ms

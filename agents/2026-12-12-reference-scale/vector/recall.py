@@ -14,7 +14,7 @@ from collections import Counter
 from pathlib import Path
 from statistics import median
 from time import perf_counter
-from typing import Any
+from typing import Any, LiteralString, cast
 
 import psycopg
 import sqlite_vec
@@ -33,7 +33,7 @@ WALK = """
 SELECT id, embedding <=> {vector} AS distance FROM chunks
 WHERE embedding IS NOT NULL AND entry_id % 1000 < {share}
 ORDER BY distance LIMIT 100"""
-SETTINGS = {
+SETTINGS: dict[str, list[LiteralString]] = {
     "probe": [],
     "off": ["SET LOCAL hnsw.iterative_scan = off"],
     "larger": [
@@ -63,22 +63,26 @@ def binds(statement: dict[str, Any], share: int, vector: Any) -> list[Any]:
     return [vector, *[x.replace("/pub", SHARES[share]) if isinstance(x, str) else x for x in statement["binds"][1:]]]
 
 
-def pg_sql(statement: dict[str, Any], share: int, q: list[float], mode: str) -> str:
+def pg_sql(statement: dict[str, Any], share: int, q: list[float], mode: str) -> LiteralString:
+    """Trust the captured fixture SQL. Quote every substituted value with psycopg."""
     vector = sql.Literal(json.dumps(q)).as_string() + "::vector"
     if mode == "current":
         args = binds(statement, share, None)
         args = [vector, *[sql.Literal(v).as_string() for v in args[1:]]]
-        return re.sub(r"\$(\d+)", lambda m: args[int(m[1]) - 1], statement["sql"])
+        rendered = re.sub(r"\$(\d+)", lambda m: args[int(m[1]) - 1], statement["sql"])
+        return cast("LiteralString", rendered)
     template = EXACT if mode == "exact" else WALK
-    return template.format(vector=vector, share=share)
+    return cast("LiteralString", template.format(vector=vector, share=share))
 
 
 def nodes(plan: dict[str, Any]) -> list[dict[str, Any]]:
     return [plan, *(n for child in plan.get("Plans", []) for n in nodes(child))]
 
 
-def explain(pg: psycopg.Connection, command: str) -> dict[str, Any]:
-    raw = pg.execute("EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) " + command).fetchone()[0][0]["Plan"]
+def explain(pg: psycopg.Connection, command: LiteralString) -> dict[str, Any]:
+    row = pg.execute("EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) " + command).fetchone()
+    assert row is not None
+    raw = row[0][0]["Plan"]
     all_nodes = nodes(raw)
     scans = []
     for node in all_nodes:
@@ -139,8 +143,10 @@ def postgres(schema: str, mode: str, share: int, goldfile: Path) -> None:
     with psycopg.connect() as pg:
         pg.execute(sql.SQL("SET search_path TO {}, public").format(sql.Identifier(schema)))
         for setting in [*statement["prelude"], *SETTINGS.get(mode, [])]:
-            pg.execute(setting)
-        dims = pg.execute("SELECT vector_dims(embedding) FROM chunks LIMIT 1").fetchone()[0]
+            pg.execute(cast("LiteralString", setting))
+        dimension = pg.execute("SELECT vector_dims(embedding) FROM chunks LIMIT 1").fetchone()
+        assert dimension is not None
+        dims = dimension[0]
         q = queries(dims, goldfile.parent)
         plan = explain(pg, pg_sql(statement, share, q[0], mode))
         if mode == "exact":

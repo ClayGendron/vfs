@@ -52,10 +52,12 @@ def compare(root: Path) -> None:
                 witness = []
                 for key in disputed:
                     lite_d = db.execute("SELECT vec_distance_cosine(?,?)", (blobs[key], packed)).fetchone()[0]
-                    pg_d = pg.execute(
+                    pg_dist = pg.execute(
                         "SELECT embedding <=> %s::vector FROM model.chunks WHERE entry_id=%s AND id=%s",
                         (json.dumps(v), key // 10, key),
-                    ).fetchone()[0]
+                    ).fetchone()
+                    assert pg_dist is not None
+                    pg_d = pg_dist[0]
                     witness.append({"id": key, "lite": lite_d, "pg": pg_d, "double": distance(packed, blobs[key])})
                 differences.append({"index": i, "edge": witness})
             result = {

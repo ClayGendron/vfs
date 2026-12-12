@@ -9,6 +9,7 @@ import sqlite3
 import struct
 import sys
 from pathlib import Path
+from typing import LiteralString, cast
 
 import psycopg
 import sqlite_vec
@@ -28,9 +29,11 @@ def experiment(root: Path, schema: str) -> dict[str, list[list[int]]]:
         db.enable_load_extension(False)
         pg.execute(sql.SQL("SET search_path TO {},public").format(sql.Identifier(schema)))
         pg.execute("SET LOCAL hnsw.iterative_scan=relaxed_order")
-        digest = pg.execute(
+        digest_row = pg.execute(
             "SELECT md5(string_agg(md5(vector_send(embedding)),'' ORDER BY id)) FROM chunks WHERE entry_id<1000"
-        ).fetchone()[0]
+        ).fetchone()
+        assert digest_row is not None and digest_row[0] is not None
+        digest = digest_row[0]
         result = {"pg": [], "lite": [], "walk": []}
         plans = {}
         for v in queries(8, root):
@@ -51,10 +54,11 @@ def experiment(root: Path, schema: str) -> dict[str, list[list[int]]]:
                     assert visits == FILES * 10
                     plans[name] = {"visits": visits}
                 else:
+                    statement = cast("LiteralString", command)
                     if name not in plans:
-                        plans[name] = explain(pg, command)
+                        plans[name] = explain(pg, statement)
                         assert plans[name]["graph"] == (name == "walk")
-                    rows = pg.execute(command).fetchall()
+                    rows = pg.execute(statement).fetchall()
                 order = [r[0] for r in sorted(rows, key=lambda x: (x[1], x[0]))]
                 assert all(cid < FILES * 10 for cid in order)
                 result[name].append(order)
