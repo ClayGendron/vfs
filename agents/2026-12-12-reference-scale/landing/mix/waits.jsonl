@@ -1,0 +1,8 @@
+{"start": "02:41:19.948", "pid": 64319, "lock": "ShareLock", "target": "transaction", "number": 75400, "holder": 64131, "depth": 1, "tid": "(13159,15)", "statement": "UPDATE vfs_entries", "acquired_ms": 198.192}
+{"start": "02:41:20.137", "pid": 64141, "lock": "ShareLock", "target": "transaction", "number": 75400, "holder": 64131, "depth": 2, "tid": "(13159,6)", "statement": "UPDATE vfs_entries", "acquired_ms": 9.489}
+{"start": "02:41:51.386", "pid": 64137, "lock": "ShareLock", "target": "transaction", "number": 75614, "holder": 64131, "depth": 1, "tid": "(13709,21)", "statement": "UPDATE vfs_entries", "acquired_ms": 111.787}
+{"start": "02:45:16.534", "pid": 64212, "lock": "ExclusiveLock", "target": "extension of relation", "number": 224240, "holder": 64132, "depth": 1, "statement": "UPDATE vfs_entries", "acquired_ms": 5.883}
+{"start": "02:45:41.933", "pid": 64146, "lock": "ShareLock", "target": "transaction", "number": 76422, "holder": 64132, "depth": 1, "tid": "(93524,13)", "statement": "UPDATE vfs_entries", "acquired_ms": 843.696}
+{"start": "02:45:42.136", "pid": 64137, "lock": "ShareLock", "target": "transaction", "number": 76422, "holder": 64132, "depth": 2, "tid": "(93331,1)", "statement": "UPDATE vfs_entries", "acquired_ms": 641.264}
+{"start": "02:45:42.385", "pid": 64392, "lock": "ShareLock", "target": "transaction", "number": 76422, "holder": 64132, "depth": 3, "tid": "(48932,3)", "statement": "UPDATE vfs_entries", "acquired_ms": 395.713}
+{"start": "02:45:42.535", "pid": 64212, "lock": "ShareLock", "target": "transaction", "number": 76422, "holder": 64132, "depth": 4, "tid": "(93523,14)", "statement": "UPDATE vfs_entries", "acquired_ms": 246.377}

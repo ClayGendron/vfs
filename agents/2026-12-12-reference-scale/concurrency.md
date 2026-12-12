@@ -31,6 +31,14 @@
 
 **INFERRED** · The second run directly rejects the no-writer-wait condition beside rebuild. Its workload and CPU availability differ from the primary before-and-after trial, so the point estimate is not a causal latency comparison. Counting completed batches alone misses both debt and lock dependency.
 
+## Put inference, traffic and maintenance on one store
+
+**EXECUTED** · [The combined runs](landing/mix/README.md) started each engine with 1,010,273 files, 1,021,273 populated 256-dimensional vectors, a local provider and a real search mix. The prototype indexed pending vectors independently and omitted the PostgreSQL HNSW graph for exact authorized reads. With 20 foreground calls/s and two batches of 10,000 ten-cell notebooks, both refreshes finished within their 200-second intervals on each engine. All 9,200 foreground calls completed successfully. PostgreSQL logged no reader wait and three foreground writer waits. SQLite recorded 58 foreground write retries. Each of the last 100,000 notebook vectors matched fresh inference.
+
+**EXECUTED** · [Repeating on those populated stores](landing/mix/README.md#repeat-with-a-full-rebuild) placed a full rebuild across the second batch instead of refreshing it immediately. PostgreSQL's rebuild took 277.21 s, SQLite's 205.13 s. All 6,900 reads succeeded on each engine. All 2,300 PostgreSQL writes succeeded, with eight logged foreground writer waits and no logged read wait at the one-millisecond threshold. The [server log](landing/mix/waits.jsonl) corroborated seven transaction waits and one relation-extension wait, all on entry updates. SQLite committed **2,236 of 2,300** foreground writes. Sixty failed as unavailable and four as conflicts. The version count reconciled with all successes. In the first 200-second interval SQLite write p95 reached 56.37 s.
+
+**INFERRED** · Separate service completion from isolation. A successful batch can coincide with failures in unrelated callers. The experiments reject a guarantee of zero writer waits even on populated stores where all reads happened to complete. The same rate on a realistic hundred-million-vector graph remains unverified.
+
 ## The serialization point survives batching
 
 **EXECUTED** · [Hot creates](load/README.md#the-shared-directory-is-a-serialization-point) used 320 one-file calls per trial. At 1, 2, 4, 8 and 16 callers, PostgreSQL logged 0, 4, 54, 62 and 311 queued calls in the shared directory. Distributing the creates among separate directories gave zero at every level. At 16 callers those rates were 85.91/s shared and 103.91/s separate. SQLite recorded 67 and 83 queued begins and completed 48.19/s and 57.61/s. Neither engine needed a VFS retry in the hot trials.
