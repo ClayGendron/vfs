@@ -185,7 +185,8 @@ async def test_a_present_empty_body_answers_what_its_engine_answers(env_var: str
     """Each slice of an empty body is what the engine's own ``substr`` of it answers. Presence is the key.
 
     An older SQLite answers ``NULL`` and a newer one empty bytes, so SQLite's answer is
-    asked of the engine and never written here. Postgres answers empty bytes, and that is.
+    asked of the engine and never written here. Postgres answers empty bytes, and that
+    answer is written here.
     """
     async with _provisioned(env_var, tmp_path) as storage:
         empty = await _seed(storage, content="", data=b"")
