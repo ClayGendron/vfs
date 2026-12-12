@@ -61,3 +61,21 @@ for db in dbname=invalidate "$out/invalidate.db"; do
 done
 uv run --no-sync python "$p/check.py"
 ```
+
+## Vocabulary sensitivity
+
+**EXECUTED** · [wide.py](wide.py) changes the generated text and leaf width together, holding the SQL layout and Rust kernels constant. The in-memory controls use 250, 1,000 or 2,000 files per leaf. The second run adds width 500 and replaces the two source arrays with temporary files and disk-resident offset tables. Both modes construct fixture content before timing. No body is fetched for a surviving unmodified file in the fold. A separate comparison reads every output leaf and recomputes it from the source. This last phase includes expensive validation, and its SQL count is cumulative since the start of the fold. The largest client and helper RSS values can occur at different times.
+
+```bash
+export PYTHONPATH=context/research/studies/2026-10-31-incremental-index-refresh/experiments/baseline
+for mode in width spool; do
+  for w in 250 500 1000 2000; do
+    flags=()
+    if [ "$mode" = spool ]; then flags=(--spool); elif [ "$w" = 500 ]; then continue; fi
+    createdb "$mode$w"
+    for db in "dbname=$mode$w" "$out/$mode$w.db"; do
+      timeout 300 uv run --no-sync python "$p/wide.py" "$db" "$w" --exe "$out/fold" "${flags[@]}"
+    done
+  done
+done
+```

@@ -127,6 +127,28 @@ def pages():
             assert pg["chunks"] == sq["chunks"] == 10 * pg["files"]
 
 
+def vocabulary():
+    observations = {}
+    for file, widths in [("wide", {250, 1000, 2000}), ("spool", {250, 500, 1000, 2000})]:
+        items = rows(RESULTS / (file + ".jsonl"))
+        assert len(items) == 6 * len(widths)
+        assert {r["width"] for r in items} == widths
+        for a, b in compare_arms(items, ["width", "phase"]):
+            assert a["files"] == b["files"] == 4000
+            assert a["phase"] in {"cold", "fold", "checked"}
+            keys = ("width", "phase", "digest", "keys", "pages", "bytes", "body_bytes")
+            tag = tuple(a.get(k) for k in keys)
+            assert tag == tuple(b.get(k) for k in keys)
+            assert tag == observations.setdefault(tag[:2], tag)
+            if a["phase"] == "cold":
+                assert a["body_bytes"] == 26163136
+            if a["phase"] == "checked":
+                assert a["width"] * a["pages"] == 4000
+    for measure in (3, 5):
+        values = [observations[(width, "fold")][measure] for width in [250, 500, 1000, 2000]]
+        assert all(a > b for a, b in zip(values[:-1], values[1:], strict=True))
+
+
 def sides():
     paired = compare_arms(rows(HERE.parent / "side" / "visibility.jsonl"), ["measure"])
     assert len(paired) == 5
@@ -153,4 +175,5 @@ if __name__ == "__main__":
     visibility()
     pages()
     persistence()
+    vocabulary()
     sides()
