@@ -129,6 +129,19 @@
 
 **INFERRED.** This passes a two-batch throughput check for creates with a real local provider. Sustained capacity with an already large graph remains open. Multiplying the PostgreSQL burst by 50 gives 4.53 hours and about 50 GB of write-ahead log from vector updates alone. The earlier interrupted run implies more than 100 GB from its first batch. Differing background activity, graph growth, checkpoints, short repetitive inputs and the absence of simultaneous user reads preclude a six-hour guarantee. The SQLite result also shows that a bounded vector cache alone gives no process-wide memory guarantee.
 
+### Two 10,000-file creates through the original selector
+
+**EXECUTED.** A further `live-standard` repeat ran after the million-file rebuilds had finished. Another database was still building a vector index and a SQLite process was compacting postings. The one-file seed, bodies, provider and progress assertions are the same as in the previous pair. The stock selector and cache remained in place. Both producers completed their second write inside the first refresh. Each engine committed 200,000 new vectors in 50 pages and 98 requests, with the same float digest as the repair prototype.
+
+| Engine | Active seconds | Files/s | Refresh seconds | Vector write seconds | Peak cached vectors | Peak KiB |
+|---|---:|---:|---|---:|---:|---:|
+| PostgreSQL | 289.55 | 69.07 | 142.64 / 139.32 | 199.22 | 100,000 | 1,537,848 |
+| SQLite | 96.09 | 208.13 | 46.59 / 41.55 | 5.69 | 100,000 | 2,074,132 |
+
+**EXECUTED.** PostgreSQL recorded zero producer or maintenance wait notices and 1,039,740,440 WAL bytes for vector updates. SQLite saw 241 busy writer-slot callbacks for maintenance and 22 for the producer. Neither arm failed. These clocks include file creation and drain, and exclude setup and checking.
+
+**INFERRED.** The current pass can meet the short-burst rate. A higher or lower elapsed time across these separate windows cannot isolate the effect of the repair selector. The more durable reason to change it is the reproducible lost work after failure. The high-water cache count also gives a direct measure of avoidable retention.
+
 ## Reproduction
 
 **READ.** The project commands are in [AGENTS.md](../../../AGENTS.md). The published [model metadata](https://huggingface.co/minishlab/potion-base-8M/tree/bf8b056651a2c21b8d2565580b8569da283cab23) lists MIT. The weights were loaded locally. The model, data stores and compiled counters do not ship here.
@@ -177,6 +190,7 @@ timeout 900 bash "$d/night.sh" lighter-pending --files 500 --overwrite --pending
 timeout 400 uv run --no-sync python "$d/pipeline.py" pg --model "$model" --locks --profile \
     --files 500 --batches 2 --overwrite --pending --deferred --trial lighter-deferred
 timeout 3100 bash "$d/night.sh" burst-pending --pending
+timeout 3900 bash "$d/night.sh" live-standard
 ```
 
 ## What this does not settle

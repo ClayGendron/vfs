@@ -79,3 +79,28 @@ for mode in width spool; do
   done
 done
 ```
+
+## The ten-million-file posting experiment
+
+**EXECUTED** · [estate.py](estate.py) exercises physical tables and publication on the narrow, fixed-width corpus. Its ten million SQL source records contain ids, paths and revisions. Each id generates 4,096 bytes with a deliberately small vocabulary and ten explicit chunk ids. The native gram and lexical builders see 40,960,000,000 bytes and 100 million chunk ids per complete extraction. Nine of each file's ten chunks repeat. The fixture does not approximate natural language diversity or body storage. No file, directory or embedding in the normal schema is implied by this count.
+
+**EXECUTED** · Each of 100 disjoint path groups has 100 leaves and starts with its own indexed base table. After seeding the source, the cold phase creates those tables and persists the index. The fold replaces every tenth file, one million changes total. Unlike the 100k and 1M tests, it retains all ten million files. Each leaf and cursor update commit together. The group switch advances a guarded pointer at leaf 100, then a separate transaction drops the superseded table. The next group reuses the space where the engine permits. Group-level publication is valid on this fixture because changes do not cross a boundary and no concurrent reader consumes mixed groups. A real reader must pin a coherent root across all groups, particularly across changes of path or ownership.
+
+**EXECUTED** · Each output record gives cumulative work, elapsed seconds and a rolling hash through the named group. Each phase checks the last leaf of every group in SQL against a clean re-extraction. Those 100 additional builder calls are in the clock. Group progress also records database size, helper high-water and client high-water. PostgreSQL size includes source, catalog and indexes. SQLite includes freelist pages. Neither size includes a separate WAL. Memory excludes the server and operating system caches. Do not compare the process clock to wall time as a measure of server CPU.
+
+**READ** · [proof.py](proof.py) separately reads each stored folded table, checks row counts and hashes every key and value, including metadata. Its `direct` mode generates the clean final versions from scratch, once, using the production native extractors without reading the older postings, running the fold or loading its masks. The group-by-group digest comparison checks the complete ordered serialization at each boundary. This tests codec equivalence. The independent literal and scoring oracle is the separate smaller durable replay.
+
+```bash
+createdb estate
+for db in "$out/estate.db" dbname=estate; do
+  key=sqlite
+  if [ "$db" = dbname=estate ]; then key=pg; fi
+  for step in cold folded; do
+    flags=()
+    if [ "$step" = cold ]; then flags=(--init); fi
+    timeout 7200 uv run --no-sync python "$p/estate.py" "$db" "$step" --exe "$out/fold" "${flags[@]}"
+  done > "$out/estate-$key.jsonl"
+  timeout 900 uv run --no-sync python "$p/proof.py" "$db" "$out/estate-$key.jsonl"
+done
+timeout 3600 uv run --no-sync python "$p/proof.py" direct "$out/estate-pg.jsonl"
+```

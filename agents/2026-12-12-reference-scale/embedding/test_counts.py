@@ -105,10 +105,13 @@ def test_pair_consistency() -> None:
 
 
 def test_two_full_batches() -> None:
-    burst = [case for case in CASES if case.get("trial") == "burst-pending"]
+    burst = [case for case in CASES if case.get("trial") in ("burst-pending", "live-standard")]
+    assert len(burst) == 4 and len({(case["trial"], case["engine"]) for case in burst}) == 4
     assert {r["engine"] for r in burst} == {"pg", "sqlite"}
     for case in burst:
-        assert case["pending"] and not case["deferred"] and not case["overwrite"]
+        assert case["pending"] == (case["trial"] == "burst-pending")
+        assert not case["deferred"] and not case["overwrite"]
+        assert case["stages_s_and_counts"]["peak_known"] == (4096 if case["pending"] else 100000)
         assert case["batch"] == 10_000 and case["files"] == 20_000
         assert case["answered"] == 200_000 and case["null_rows"] == 0
         assert case["stages_s_and_counts"]["pages"] == 50
