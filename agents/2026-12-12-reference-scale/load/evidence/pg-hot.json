@@ -1,0 +1,286 @@
+[
+  {
+    "lanes": 1,
+    "parents": "per-lane",
+    "ok": 320,
+    "errors": {},
+    "elapsed_s": 4.5956,
+    "ok_s": 69.63,
+    "service_ms": {
+      "n": 320,
+      "p50": 12.597,
+      "p95": 23.694,
+      "p99": 44.556,
+      "max": 111.428
+    },
+    "locks": {
+      "retries": 0,
+      "retry_scopes": 320,
+      "attempts": 320,
+      "bump_statements": 320,
+      "scopes_with_acquired_wait": 0,
+      "acquired_wait_ms": {
+        "n": 0
+      }
+    }
+  },
+  {
+    "lanes": 1,
+    "parents": "one",
+    "ok": 320,
+    "errors": {},
+    "elapsed_s": 4.2768,
+    "ok_s": 74.82,
+    "service_ms": {
+      "n": 320,
+      "p50": 11.912,
+      "p95": 16.064,
+      "p99": 38.702,
+      "max": 103.241
+    },
+    "locks": {
+      "retries": 0,
+      "retry_scopes": 320,
+      "attempts": 320,
+      "bump_statements": 320,
+      "scopes_with_acquired_wait": 0,
+      "acquired_wait_ms": {
+        "n": 0
+      }
+    }
+  },
+  {
+    "lanes": 2,
+    "parents": "one",
+    "ok": 320,
+    "errors": {},
+    "elapsed_s": 3.2667,
+    "ok_s": 97.96,
+    "service_ms": {
+      "n": 320,
+      "p50": 17.972,
+      "p95": 24.162,
+      "p99": 60.72,
+      "max": 104.586
+    },
+    "locks": {
+      "retries": 0,
+      "retry_scopes": 320,
+      "attempts": 320,
+      "bump_statements": 320,
+      "waiting_ShareLock_transaction": 4,
+      "acquired_ShareLock_transaction": 4,
+      "acquired_in_parent_bump": 4,
+      "scopes_with_acquired_wait": 4,
+      "acquired_wait_ms": {
+        "n": 4,
+        "p50": 2.149,
+        "p95": 5.356,
+        "p99": 5.356,
+        "max": 5.356
+      }
+    }
+  },
+  {
+    "lanes": 2,
+    "parents": "per-lane",
+    "ok": 320,
+    "errors": {},
+    "elapsed_s": 3.7954,
+    "ok_s": 84.31,
+    "service_ms": {
+      "n": 320,
+      "p50": 21.088,
+      "p95": 36.3,
+      "p99": 63.556,
+      "max": 80.689
+    },
+    "locks": {
+      "retries": 0,
+      "retry_scopes": 320,
+      "attempts": 320,
+      "bump_statements": 320,
+      "scopes_with_acquired_wait": 0,
+      "acquired_wait_ms": {
+        "n": 0
+      }
+    }
+  },
+  {
+    "lanes": 4,
+    "parents": "per-lane",
+    "ok": 320,
+    "errors": {},
+    "elapsed_s": 3.2133,
+    "ok_s": 99.59,
+    "service_ms": {
+      "n": 320,
+      "p50": 38.166,
+      "p95": 46.859,
+      "p99": 95.547,
+      "max": 139.303
+    },
+    "locks": {
+      "retries": 0,
+      "retry_scopes": 320,
+      "attempts": 320,
+      "bump_statements": 320,
+      "scopes_with_acquired_wait": 0,
+      "acquired_wait_ms": {
+        "n": 0
+      }
+    }
+  },
+  {
+    "lanes": 4,
+    "parents": "one",
+    "ok": 320,
+    "errors": {},
+    "elapsed_s": 3.296,
+    "ok_s": 97.09,
+    "service_ms": {
+      "n": 320,
+      "p50": 35.801,
+      "p95": 61.064,
+      "p99": 123.205,
+      "max": 181.231
+    },
+    "locks": {
+      "retries": 0,
+      "retry_scopes": 320,
+      "attempts": 320,
+      "bump_statements": 320,
+      "waiting_ShareLock_transaction": 55,
+      "waiting_ExclusiveLock_tuple": 2,
+      "acquired_ShareLock_transaction": 55,
+      "acquired_in_parent_bump": 57,
+      "acquired_ExclusiveLock_tuple": 2,
+      "scopes_with_acquired_wait": 54,
+      "acquired_wait_ms": {
+        "n": 57,
+        "p50": 2.36,
+        "p95": 5.659,
+        "p99": 7.446,
+        "max": 7.446
+      }
+    }
+  },
+  {
+    "lanes": 8,
+    "parents": "one",
+    "ok": 320,
+    "errors": {},
+    "elapsed_s": 3.2432,
+    "ok_s": 98.67,
+    "service_ms": {
+      "n": 320,
+      "p50": 77.996,
+      "p95": 100.571,
+      "p99": 145.142,
+      "max": 171.909
+    },
+    "locks": {
+      "retries": 0,
+      "retry_scopes": 320,
+      "attempts": 320,
+      "bump_statements": 320,
+      "waiting_ShareLock_transaction": 63,
+      "waiting_ExclusiveLock_tuple": 3,
+      "acquired_ShareLock_transaction": 63,
+      "acquired_in_parent_bump": 66,
+      "acquired_ExclusiveLock_tuple": 3,
+      "scopes_with_acquired_wait": 62,
+      "acquired_wait_ms": {
+        "n": 66,
+        "p50": 2.272,
+        "p95": 6.899,
+        "p99": 28.56,
+        "max": 28.56
+      }
+    }
+  },
+  {
+    "lanes": 8,
+    "parents": "per-lane",
+    "ok": 320,
+    "errors": {},
+    "elapsed_s": 3.154,
+    "ok_s": 101.46,
+    "service_ms": {
+      "n": 320,
+      "p50": 74.121,
+      "p95": 105.817,
+      "p99": 139.669,
+      "max": 161.789
+    },
+    "locks": {
+      "retries": 0,
+      "retry_scopes": 320,
+      "attempts": 320,
+      "bump_statements": 320,
+      "scopes_with_acquired_wait": 0,
+      "acquired_wait_ms": {
+        "n": 0
+      }
+    }
+  },
+  {
+    "lanes": 16,
+    "parents": "per-lane",
+    "ok": 320,
+    "errors": {},
+    "elapsed_s": 3.0796,
+    "ok_s": 103.91,
+    "service_ms": {
+      "n": 320,
+      "p50": 142.989,
+      "p95": 196.533,
+      "p99": 212.41,
+      "max": 278.468
+    },
+    "locks": {
+      "retries": 0,
+      "retry_scopes": 320,
+      "attempts": 320,
+      "bump_statements": 320,
+      "scopes_with_acquired_wait": 0,
+      "acquired_wait_ms": {
+        "n": 0
+      }
+    }
+  },
+  {
+    "lanes": 16,
+    "parents": "one",
+    "ok": 320,
+    "errors": {},
+    "elapsed_s": 3.7247,
+    "ok_s": 85.91,
+    "service_ms": {
+      "n": 320,
+      "p50": 167.383,
+      "p95": 270.979,
+      "p99": 346.289,
+      "max": 428.978
+    },
+    "locks": {
+      "retries": 0,
+      "retry_scopes": 320,
+      "attempts": 320,
+      "bump_statements": 320,
+      "waiting_ShareLock_transaction": 1049,
+      "waiting_ExclusiveLock_tuple": 272,
+      "acquired_ShareLock_transaction": 1049,
+      "acquired_in_parent_bump": 1321,
+      "acquired_ExclusiveLock_tuple": 272,
+      "scopes_with_acquired_wait": 311,
+      "acquired_wait_ms": {
+        "n": 1321,
+        "p50": 9.604,
+        "p95": 16.053,
+        "p99": 21.082,
+        "max": 37.841
+      }
+    }
+  }
+]

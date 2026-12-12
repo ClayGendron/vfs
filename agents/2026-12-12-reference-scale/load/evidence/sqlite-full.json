@@ -1,0 +1,497 @@
+{
+  "rebuild": {
+    "start_s": 0.005942,
+    "end_s": 171.039416,
+    "duration_s": 171.033474,
+    "success": true,
+    "records": [],
+    "counts": {
+      "statements": 5427,
+      "deleted": 1097694,
+      "posted": 1015200,
+      "docs": 1026817,
+      "entry_updates": 1015200
+    },
+    "locks": {
+      "retries": 1,
+      "retry_scopes": 126,
+      "attempts": 127,
+      "begin_requests": 125,
+      "SQLITE_BUSY": 2,
+      "begin_immediate_ms": {
+        "n": 123,
+        "p50": 0.166,
+        "p95": 0.253,
+        "p99": 930.505,
+        "max": 1131.469
+      },
+      "shm_attempts_busy": {
+        "exclusive_offset_0": [
+          281,
+          158
+        ],
+        "other_exclusive": [
+          151,
+          4
+        ],
+        "shared": [
+          428,
+          0
+        ],
+        "exclusive_checkpoint": [
+          13,
+          3
+        ],
+        "exclusive_recovery": [
+          0,
+          0
+        ],
+        "exclusive_read_mark": [
+          138,
+          1
+        ],
+        "begin_immediate_foreground": [
+          121,
+          2
+        ],
+        "begin_immediate_statistics": [
+          4,
+          2
+        ]
+      }
+    },
+    "phases": [
+      {
+        "phase": "_render_step",
+        "start_s": 0.015104,
+        "end_s": 0.322598,
+        "duration_s": 0.307494,
+        "hwm_kib": 916380,
+        "counts": {
+          "statements": 4
+        },
+        "sampled_kib": [
+          146220,
+          822360,
+          822360
+        ]
+      },
+      {
+        "phase": "_chunk_pass",
+        "start_s": 0.322699,
+        "end_s": 3.733285,
+        "duration_s": 3.410586,
+        "hwm_kib": 1034228,
+        "counts": {
+          "statements": 530,
+          "deleted": 14056
+        },
+        "sampled_kib": [
+          916612,
+          1034660,
+          1034660
+        ]
+      },
+      {
+        "phase": "_post_epoch",
+        "start_s": 3.737673,
+        "end_s": 20.550574,
+        "duration_s": 16.812901,
+        "hwm_kib": 1703964,
+        "counts": {
+          "statements": 3,
+          "posted": 1015200
+        },
+        "sampled_kib": [
+          1061680,
+          1704464,
+          1499564
+        ]
+      },
+      {
+        "phase": "build_lexical_epoch",
+        "start_s": 20.634183,
+        "end_s": 42.98377,
+        "duration_s": 22.349588,
+        "hwm_kib": 2206552,
+        "counts": {
+          "statements": 4183,
+          "docs": 1026817
+        },
+        "sampled_kib": [
+          1501036,
+          2206812,
+          1847504
+        ]
+      },
+      {
+        "phase": "_fed",
+        "start_s": 20.634264,
+        "end_s": 42.67154,
+        "duration_s": 22.037276,
+        "hwm_kib": 2206552,
+        "counts": {
+          "statements": 4175,
+          "docs": 1026817
+        },
+        "sampled_kib": [
+          1501036,
+          2206812,
+          1848316
+        ]
+      },
+      {
+        "phase": "_drained",
+        "start_s": 42.687727,
+        "end_s": 42.983265,
+        "duration_s": 0.295538,
+        "hwm_kib": 2206552,
+        "counts": {
+          "statements": 7
+        },
+        "sampled_kib": [
+          1847368,
+          1847504,
+          1847504
+        ]
+      },
+      {
+        "phase": "publish_epoch",
+        "start_s": 43.139623,
+        "end_s": 65.299607,
+        "duration_s": 22.159985,
+        "hwm_kib": 2206552,
+        "counts": {
+          "statements": 95,
+          "entry_updates": 1015200
+        },
+        "sampled_kib": [
+          1816468,
+          1962172,
+          1962172
+        ]
+      },
+      {
+        "phase": "reclaim_epochs",
+        "start_s": 66.512322,
+        "end_s": 67.413035,
+        "duration_s": 0.900713,
+        "hwm_kib": 2206552,
+        "counts": {
+          "statements": 7,
+          "deleted": 1083638
+        },
+        "sampled_kib": [
+          1019928,
+          1019928,
+          752160
+        ]
+      },
+      {
+        "phase": "collect_segment_drift",
+        "start_s": 67.930945,
+        "end_s": 106.632308,
+        "duration_s": 38.701363,
+        "hwm_kib": 2206552,
+        "counts": {
+          "statements": 7
+        },
+        "sampled_kib": [
+          484808,
+          1497756,
+          1497756
+        ]
+      },
+      {
+        "phase": "collect_edge_drift",
+        "start_s": 106.633139,
+        "end_s": 140.438825,
+        "duration_s": 33.805686,
+        "hwm_kib": 2980696,
+        "counts": {
+          "statements": 8
+        },
+        "sampled_kib": [
+          1496240,
+          2980964,
+          2569364
+        ]
+      },
+      {
+        "phase": "collect_flag_drift",
+        "start_s": 140.439784,
+        "end_s": 140.441359,
+        "duration_s": 0.001575,
+        "hwm_kib": 2980696,
+        "counts": {
+          "statements": 2
+        }
+      },
+      {
+        "phase": "_signal_phase",
+        "start_s": 140.441559,
+        "end_s": 140.475225,
+        "duration_s": 0.033666,
+        "hwm_kib": 2980696,
+        "counts": {
+          "statements": 6
+        }
+      },
+      {
+        "phase": "_embedded",
+        "start_s": 140.475357,
+        "end_s": 140.475368,
+        "duration_s": 1.1e-05,
+        "hwm_kib": 2980696,
+        "counts": {}
+      }
+    ],
+    "hwm_kib": 2980696,
+    "sampled_kib": [
+      146220,
+      2980964,
+      479272
+    ]
+  },
+  "cpu": {
+    "usage_usec": 686499944,
+    "nr_periods": 1729,
+    "nr_throttled": 929,
+    "throttled_usec": 11237904
+  },
+  "before": {
+    "entries": 1016227,
+    "files": 1015200,
+    "dirty": 11122,
+    "texts": 1015200,
+    "versions": 1059222,
+    "chunks": 1022113,
+    "segments": 2057893,
+    "edges": 1016226,
+    "base": 1,
+    "epochs": 24,
+    "docs": 1022113,
+    "index_docs": 1050697,
+    "signals": 0,
+    "unreleased": 0,
+    "batch_shape": [
+      {
+        "encoded": 0,
+        "chunked": 0,
+        "stamped": 0,
+        "n": 6400,
+        "sample": "/dept/unit/team/shared/bulk/f00000.txt"
+      },
+      {
+        "encoded": 1,
+        "chunked": 1,
+        "stamped": 1,
+        "n": 3600,
+        "sample": "/dept/unit/team/shared/bulk/f06400.txt"
+      }
+    ],
+    "main_bytes": 2227437568,
+    "wal_bytes": 0
+  },
+  "after": {
+    "entries": 1016227,
+    "files": 1015200,
+    "dirty": 0,
+    "texts": 1015200,
+    "versions": 1059222,
+    "chunks": 1026817,
+    "segments": 2057893,
+    "edges": 1016226,
+    "base": 25,
+    "epochs": 1,
+    "docs": 1026817,
+    "index_docs": 1026817,
+    "signals": 0,
+    "unreleased": 0,
+    "batch_shape": [
+      {
+        "encoded": 1,
+        "chunked": 1,
+        "stamped": 1,
+        "n": 10000,
+        "sample": "/dept/unit/team/shared/bulk/f00000.txt"
+      }
+    ],
+    "main_bytes": 2301427712,
+    "wal_bytes": 0,
+    "samples": 3,
+    "probes": [
+      {
+        "path": "/dept/unit/team/shared/bulk/f00000.txt",
+        "grep": [
+          "/dept/unit/team/shared/bulk/f00000.txt"
+        ],
+        "search": [
+          "/dept/unit/team/shared/bulk/f00000.txt"
+        ],
+        "records": [
+          "vfs.unavailable"
+        ]
+      }
+    ]
+  },
+  "quiet": {
+    "refresh": {
+      "start_s": 0.001188,
+      "end_s": 0.063187,
+      "duration_s": 0.061999,
+      "success": true,
+      "records": [],
+      "counts": {
+        "statements": 31,
+        "posted": 0
+      },
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 6,
+        "attempts": 6,
+        "begin_requests": 4,
+        "begin_immediate_ms": {
+          "n": 4,
+          "p50": 0.127,
+          "p95": 0.151,
+          "p99": 0.151,
+          "max": 0.151
+        },
+        "shm_attempts_busy": {
+          "exclusive_offset_0": [
+            4,
+            0
+          ],
+          "other_exclusive": [
+            3,
+            0
+          ],
+          "shared": [
+            13,
+            0
+          ],
+          "exclusive_checkpoint": [
+            0,
+            0
+          ],
+          "exclusive_recovery": [
+            0,
+            0
+          ],
+          "exclusive_read_mark": [
+            3,
+            0
+          ],
+          "begin_immediate_foreground": [
+            4,
+            0
+          ],
+          "begin_immediate_statistics": [
+            0,
+            0
+          ]
+        }
+      },
+      "phases": [
+        {
+          "phase": "_render_step",
+          "start_s": 0.012311,
+          "end_s": 0.015112,
+          "duration_s": 0.002801,
+          "hwm_kib": 1631424,
+          "counts": {
+            "statements": 2
+          }
+        },
+        {
+          "phase": "_chunk_pass",
+          "start_s": 0.015182,
+          "end_s": 0.020702,
+          "duration_s": 0.005521,
+          "hwm_kib": 1631424,
+          "counts": {
+            "statements": 6
+          }
+        },
+        {
+          "phase": "_post_epoch",
+          "start_s": 0.023242,
+          "end_s": 0.058153,
+          "duration_s": 0.034911,
+          "hwm_kib": 1631424,
+          "counts": {
+            "statements": 1
+          },
+          "sampled_kib": [
+            157684,
+            157684,
+            157684
+          ]
+        },
+        {
+          "phase": "_embedded",
+          "start_s": 0.059744,
+          "end_s": 0.05977,
+          "duration_s": 2.6e-05,
+          "hwm_kib": 1631424,
+          "counts": {}
+        }
+      ],
+      "hwm_kib": 1631424,
+      "sampled_kib": [
+        128056,
+        157684,
+        157684
+      ]
+    },
+    "cpu": {
+      "usage_usec": 5908942,
+      "nr_periods": 16,
+      "nr_throttled": 2,
+      "throttled_usec": 95559
+    }
+  },
+  "settled": {
+    "entries": 1016227,
+    "files": 1015200,
+    "dirty": 0,
+    "texts": 1015200,
+    "versions": 1059222,
+    "chunks": 1026817,
+    "segments": 2057893,
+    "edges": 1016226,
+    "base": 25,
+    "epochs": 1,
+    "docs": 1026817,
+    "index_docs": 1026817,
+    "signals": 0,
+    "unreleased": 0,
+    "batch_shape": [
+      {
+        "encoded": 1,
+        "chunked": 1,
+        "stamped": 1,
+        "n": 10000,
+        "sample": "/dept/unit/team/shared/bulk/f00000.txt"
+      }
+    ],
+    "main_bytes": 2301427712,
+    "wal_bytes": 0,
+    "samples": 3,
+    "probes": [
+      {
+        "path": "/dept/unit/team/shared/bulk/f00000.txt",
+        "grep": [
+          "/dept/unit/team/shared/bulk/f00000.txt"
+        ],
+        "search": [
+          "/dept/unit/team/shared/bulk/f00000.txt"
+        ],
+        "records": [
+          "vfs.unavailable"
+        ]
+      }
+    ]
+  }
+}

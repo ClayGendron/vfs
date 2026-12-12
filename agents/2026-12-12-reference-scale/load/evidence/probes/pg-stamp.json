@@ -1,0 +1,1527 @@
+{
+  "rows_per_trial": 16345,
+  "indexes": 19,
+  "trials": [
+    {
+      "counters": {
+        "statements": 1,
+        "updated": 16345,
+        "whole_wal_records": 298488,
+        "whole_wal_bytes": 39370713,
+        "whole_wal_fpi": 1584,
+        "whole_shared_hit_blocks": 995417,
+        "whole_shared_read_blocks": 10036,
+        "whole_shared_dirtied_blocks": 3196,
+        "candidate_wal_records": 0,
+        "candidate_wal_bytes": 0,
+        "candidate_wal_fpi": 0,
+        "candidate_shared_hit_blocks": 64444,
+        "candidate_shared_read_blocks": 936,
+        "candidate_shared_dirtied_blocks": 0
+      },
+      "plan_nodes": {
+        "Nested Loop": 1,
+        "Index Scan": 1,
+        "Values Scan": 1
+      },
+      "entry_scan_rows": {
+        "ix_vfs_entries_entry_id": 16345
+      },
+      "vm_steps": 0,
+      "input_slice": 16345,
+      "transaction": {
+        "n_tup_upd": 16345,
+        "n_tup_hot_upd": 33,
+        "n_tup_newpage_upd": 16312
+      },
+      "records": [
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 1515
+        },
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 3220
+        },
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_POST",
+          "records": 13067
+        },
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 25
+        },
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_L",
+          "records": 1
+        },
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_R",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_encoded_kind",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 409
+        },
+        {
+          "relname": "ix_vfs_entries_encoded_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 2569
+        },
+        {
+          "relname": "ix_vfs_entries_encoded_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_POST",
+          "records": 13719
+        },
+        {
+          "relname": "ix_vfs_entries_encoded_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_encoded_kind",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_R",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_entry_id",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16312
+        },
+        {
+          "relname": "ix_vfs_entries_everyone_path",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 124
+        },
+        {
+          "relname": "ix_vfs_entries_everyone_path",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16312
+        },
+        {
+          "relname": "ix_vfs_entries_ext",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 397
+        },
+        {
+          "relname": "ix_vfs_entries_ext",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 14905
+        },
+        {
+          "relname": "ix_vfs_entries_ext",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_POST",
+          "records": 1384
+        },
+        {
+          "relname": "ix_vfs_entries_ext",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 23
+        },
+        {
+          "relname": "ix_vfs_entries_ext",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_R",
+          "records": 23
+        },
+        {
+          "relname": "ix_vfs_entries_ext_kind",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 560
+        },
+        {
+          "relname": "ix_vfs_entries_ext_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 3248
+        },
+        {
+          "relname": "ix_vfs_entries_ext_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_POST",
+          "records": 13041
+        },
+        {
+          "relname": "ix_vfs_entries_ext_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 23
+        },
+        {
+          "relname": "ix_vfs_entries_ext_kind",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_R",
+          "records": 23
+        },
+        {
+          "relname": "ix_vfs_entries_index_pending",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 78
+        },
+        {
+          "relname": "ix_vfs_entries_index_pending",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16312
+        },
+        {
+          "relname": "ix_vfs_entries_kind",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 394
+        },
+        {
+          "relname": "ix_vfs_entries_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16289
+        },
+        {
+          "relname": "ix_vfs_entries_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 23
+        },
+        {
+          "relname": "ix_vfs_entries_kind",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_R",
+          "records": 23
+        },
+        {
+          "relname": "ix_vfs_entries_live_children",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 2
+        },
+        {
+          "relname": "ix_vfs_entries_live_children",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16312
+        },
+        {
+          "relname": "ix_vfs_entries_live_path",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 124
+        },
+        {
+          "relname": "ix_vfs_entries_live_path",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16312
+        },
+        {
+          "relname": "ix_vfs_entries_owner_id",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 394
+        },
+        {
+          "relname": "ix_vfs_entries_owner_id",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16289
+        },
+        {
+          "relname": "ix_vfs_entries_owner_id",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 23
+        },
+        {
+          "relname": "ix_vfs_entries_owner_id",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_R",
+          "records": 23
+        },
+        {
+          "relname": "ix_vfs_entries_render_status",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16312
+        },
+        {
+          "relname": "ix_vfs_entries_trash_root",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 394
+        },
+        {
+          "relname": "ix_vfs_entries_trash_root",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16289
+        },
+        {
+          "relname": "ix_vfs_entries_trash_root",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 23
+        },
+        {
+          "relname": "ix_vfs_entries_trash_root",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_R",
+          "records": 23
+        },
+        {
+          "relname": "uq_vfs_entries_parent_generation_name",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 202
+        },
+        {
+          "relname": "uq_vfs_entries_parent_generation_name",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16312
+        },
+        {
+          "relname": "uq_vfs_entries_path_generation",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 38
+        },
+        {
+          "relname": "uq_vfs_entries_path_generation",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16312
+        },
+        {
+          "relname": "vfs_entries",
+          "resource_manager": "Heap",
+          "record_type": "HOT_UPDATE",
+          "records": 33
+        },
+        {
+          "relname": "vfs_entries",
+          "resource_manager": "Heap",
+          "record_type": "LOCK",
+          "records": 16312
+        },
+        {
+          "relname": "vfs_entries",
+          "resource_manager": "Heap",
+          "record_type": "UPDATE",
+          "records": 15496
+        },
+        {
+          "relname": "vfs_entries",
+          "resource_manager": "Heap",
+          "record_type": "UPDATE+INIT",
+          "records": 816
+        },
+        {
+          "relname": "vfs_entries_pkey",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 44
+        },
+        {
+          "relname": "vfs_entries_pkey",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16312
+        }
+      ]
+    },
+    {
+      "counters": {
+        "statements": 64,
+        "updated": 16345,
+        "whole_wal_records": 299306,
+        "whole_wal_bytes": 39373291,
+        "whole_wal_fpi": 1581,
+        "whole_shared_hit_blocks": 969618,
+        "whole_shared_read_blocks": 3127,
+        "whole_shared_dirtied_blocks": 3241,
+        "candidate_wal_records": 0,
+        "candidate_wal_bytes": 0,
+        "candidate_wal_fpi": 0,
+        "candidate_shared_hit_blocks": 64445,
+        "candidate_shared_read_blocks": 935,
+        "candidate_shared_dirtied_blocks": 0
+      },
+      "plan_nodes": {
+        "Nested Loop": 64,
+        "Index Scan": 64,
+        "Values Scan": 64
+      },
+      "entry_scan_rows": {
+        "ix_vfs_entries_entry_id": 16345
+      },
+      "vm_steps": 0,
+      "input_slice": 256,
+      "transaction": {
+        "n_tup_upd": 16345,
+        "n_tup_hot_upd": 0,
+        "n_tup_newpage_upd": 16345
+      },
+      "records": [
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 1512
+        },
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 9
+        },
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 15366
+        },
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_POST",
+          "records": 956
+        },
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 23
+        },
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_R",
+          "records": 23
+        },
+        {
+          "relname": "ix_vfs_entries_encoded_kind",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 410
+        },
+        {
+          "relname": "ix_vfs_entries_encoded_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 15465
+        },
+        {
+          "relname": "ix_vfs_entries_encoded_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_POST",
+          "records": 856
+        },
+        {
+          "relname": "ix_vfs_entries_encoded_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_encoded_kind",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_L",
+          "records": 23
+        },
+        {
+          "relname": "ix_vfs_entries_encoded_kind",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_R",
+          "records": 1
+        },
+        {
+          "relname": "ix_vfs_entries_entry_id",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16345
+        },
+        {
+          "relname": "ix_vfs_entries_everyone_path",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 128
+        },
+        {
+          "relname": "ix_vfs_entries_everyone_path",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 1
+        },
+        {
+          "relname": "ix_vfs_entries_everyone_path",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16345
+        },
+        {
+          "relname": "ix_vfs_entries_ext",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 433
+        },
+        {
+          "relname": "ix_vfs_entries_ext",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 10
+        },
+        {
+          "relname": "ix_vfs_entries_ext",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16154
+        },
+        {
+          "relname": "ix_vfs_entries_ext",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_POST",
+          "records": 168
+        },
+        {
+          "relname": "ix_vfs_entries_ext",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 23
+        },
+        {
+          "relname": "ix_vfs_entries_ext",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_L",
+          "records": 23
+        },
+        {
+          "relname": "ix_vfs_entries_ext_kind",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 623
+        },
+        {
+          "relname": "ix_vfs_entries_ext_kind",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 9
+        },
+        {
+          "relname": "ix_vfs_entries_ext_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 15363
+        },
+        {
+          "relname": "ix_vfs_entries_ext_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_POST",
+          "records": 959
+        },
+        {
+          "relname": "ix_vfs_entries_ext_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 23
+        },
+        {
+          "relname": "ix_vfs_entries_ext_kind",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_L",
+          "records": 23
+        },
+        {
+          "relname": "ix_vfs_entries_index_pending",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 81
+        },
+        {
+          "relname": "ix_vfs_entries_index_pending",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16345
+        },
+        {
+          "relname": "ix_vfs_entries_kind",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 430
+        },
+        {
+          "relname": "ix_vfs_entries_kind",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 9
+        },
+        {
+          "relname": "ix_vfs_entries_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16322
+        },
+        {
+          "relname": "ix_vfs_entries_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 23
+        },
+        {
+          "relname": "ix_vfs_entries_kind",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_L",
+          "records": 23
+        },
+        {
+          "relname": "ix_vfs_entries_live_children",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 2
+        },
+        {
+          "relname": "ix_vfs_entries_live_children",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16345
+        },
+        {
+          "relname": "ix_vfs_entries_live_path",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 128
+        },
+        {
+          "relname": "ix_vfs_entries_live_path",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 1
+        },
+        {
+          "relname": "ix_vfs_entries_live_path",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16345
+        },
+        {
+          "relname": "ix_vfs_entries_owner_id",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 420
+        },
+        {
+          "relname": "ix_vfs_entries_owner_id",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 9
+        },
+        {
+          "relname": "ix_vfs_entries_owner_id",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16319
+        },
+        {
+          "relname": "ix_vfs_entries_owner_id",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_POST",
+          "records": 4
+        },
+        {
+          "relname": "ix_vfs_entries_owner_id",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 22
+        },
+        {
+          "relname": "ix_vfs_entries_owner_id",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_L",
+          "records": 22
+        },
+        {
+          "relname": "ix_vfs_entries_render_status",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16345
+        },
+        {
+          "relname": "ix_vfs_entries_trash_root",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 421
+        },
+        {
+          "relname": "ix_vfs_entries_trash_root",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 9
+        },
+        {
+          "relname": "ix_vfs_entries_trash_root",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16318
+        },
+        {
+          "relname": "ix_vfs_entries_trash_root",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_POST",
+          "records": 5
+        },
+        {
+          "relname": "ix_vfs_entries_trash_root",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 22
+        },
+        {
+          "relname": "ix_vfs_entries_trash_root",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_L",
+          "records": 22
+        },
+        {
+          "relname": "uq_vfs_entries_parent_generation_name",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 206
+        },
+        {
+          "relname": "uq_vfs_entries_parent_generation_name",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 1
+        },
+        {
+          "relname": "uq_vfs_entries_parent_generation_name",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16345
+        },
+        {
+          "relname": "uq_vfs_entries_path_generation",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 39
+        },
+        {
+          "relname": "uq_vfs_entries_path_generation",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16345
+        },
+        {
+          "relname": "vfs_entries",
+          "resource_manager": "Heap",
+          "record_type": "LOCK",
+          "records": 16345
+        },
+        {
+          "relname": "vfs_entries",
+          "resource_manager": "Heap",
+          "record_type": "UPDATE",
+          "records": 15529
+        },
+        {
+          "relname": "vfs_entries",
+          "resource_manager": "Heap",
+          "record_type": "UPDATE+INIT",
+          "records": 816
+        },
+        {
+          "relname": "vfs_entries_pkey",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 45
+        },
+        {
+          "relname": "vfs_entries_pkey",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16345
+        }
+      ]
+    },
+    {
+      "counters": {
+        "statements": 64,
+        "updated": 16345,
+        "whole_wal_records": 298951,
+        "whole_wal_bytes": 39337945,
+        "whole_wal_fpi": 1578,
+        "whole_shared_hit_blocks": 968482,
+        "whole_shared_read_blocks": 3093,
+        "whole_shared_dirtied_blocks": 3220,
+        "candidate_wal_records": 0,
+        "candidate_wal_bytes": 0,
+        "candidate_wal_fpi": 0,
+        "candidate_shared_hit_blocks": 64445,
+        "candidate_shared_read_blocks": 935,
+        "candidate_shared_dirtied_blocks": 0
+      },
+      "plan_nodes": {
+        "Nested Loop": 64,
+        "Index Scan": 64,
+        "Values Scan": 64
+      },
+      "entry_scan_rows": {
+        "ix_vfs_entries_entry_id": 16345
+      },
+      "vm_steps": 0,
+      "input_slice": 256,
+      "transaction": {
+        "n_tup_upd": 16345,
+        "n_tup_hot_upd": 20,
+        "n_tup_newpage_upd": 16325
+      },
+      "records": [
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 1552
+        },
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 9
+        },
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16300
+        },
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 25
+        },
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_L",
+          "records": 20
+        },
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_R",
+          "records": 5
+        },
+        {
+          "relname": "ix_vfs_entries_encoded_kind",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 412
+        },
+        {
+          "relname": "ix_vfs_entries_encoded_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16301
+        },
+        {
+          "relname": "ix_vfs_entries_encoded_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_encoded_kind",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_L",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_entry_id",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16325
+        },
+        {
+          "relname": "ix_vfs_entries_everyone_path",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 127
+        },
+        {
+          "relname": "ix_vfs_entries_everyone_path",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 1
+        },
+        {
+          "relname": "ix_vfs_entries_everyone_path",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16325
+        },
+        {
+          "relname": "ix_vfs_entries_ext",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 410
+        },
+        {
+          "relname": "ix_vfs_entries_ext",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 3
+        },
+        {
+          "relname": "ix_vfs_entries_ext",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16301
+        },
+        {
+          "relname": "ix_vfs_entries_ext",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_ext",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_L",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_ext_kind",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 595
+        },
+        {
+          "relname": "ix_vfs_entries_ext_kind",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 7
+        },
+        {
+          "relname": "ix_vfs_entries_ext_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16301
+        },
+        {
+          "relname": "ix_vfs_entries_ext_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_ext_kind",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_L",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_index_pending",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 79
+        },
+        {
+          "relname": "ix_vfs_entries_index_pending",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16325
+        },
+        {
+          "relname": "ix_vfs_entries_kind",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 410
+        },
+        {
+          "relname": "ix_vfs_entries_kind",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 3
+        },
+        {
+          "relname": "ix_vfs_entries_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16301
+        },
+        {
+          "relname": "ix_vfs_entries_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_kind",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_L",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_live_children",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 3
+        },
+        {
+          "relname": "ix_vfs_entries_live_children",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16325
+        },
+        {
+          "relname": "ix_vfs_entries_live_path",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 127
+        },
+        {
+          "relname": "ix_vfs_entries_live_path",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 1
+        },
+        {
+          "relname": "ix_vfs_entries_live_path",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16325
+        },
+        {
+          "relname": "ix_vfs_entries_owner_id",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 433
+        },
+        {
+          "relname": "ix_vfs_entries_owner_id",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 7
+        },
+        {
+          "relname": "ix_vfs_entries_owner_id",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16301
+        },
+        {
+          "relname": "ix_vfs_entries_owner_id",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_owner_id",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_L",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_render_status",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16325
+        },
+        {
+          "relname": "ix_vfs_entries_trash_root",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 439
+        },
+        {
+          "relname": "ix_vfs_entries_trash_root",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 7
+        },
+        {
+          "relname": "ix_vfs_entries_trash_root",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16301
+        },
+        {
+          "relname": "ix_vfs_entries_trash_root",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_trash_root",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_L",
+          "records": 24
+        },
+        {
+          "relname": "uq_vfs_entries_parent_generation_name",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 204
+        },
+        {
+          "relname": "uq_vfs_entries_parent_generation_name",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 1
+        },
+        {
+          "relname": "uq_vfs_entries_parent_generation_name",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16325
+        },
+        {
+          "relname": "uq_vfs_entries_path_generation",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 38
+        },
+        {
+          "relname": "uq_vfs_entries_path_generation",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16325
+        },
+        {
+          "relname": "vfs_entries",
+          "resource_manager": "Heap",
+          "record_type": "HOT_UPDATE",
+          "records": 20
+        },
+        {
+          "relname": "vfs_entries",
+          "resource_manager": "Heap",
+          "record_type": "LOCK",
+          "records": 16325
+        },
+        {
+          "relname": "vfs_entries",
+          "resource_manager": "Heap",
+          "record_type": "UPDATE",
+          "records": 15509
+        },
+        {
+          "relname": "vfs_entries",
+          "resource_manager": "Heap",
+          "record_type": "UPDATE+INIT",
+          "records": 816
+        },
+        {
+          "relname": "vfs_entries_pkey",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 44
+        },
+        {
+          "relname": "vfs_entries_pkey",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16325
+        }
+      ]
+    },
+    {
+      "counters": {
+        "statements": 1,
+        "updated": 16345,
+        "whole_wal_records": 299097,
+        "whole_wal_bytes": 39344329,
+        "whole_wal_fpi": 1579,
+        "whole_shared_hit_blocks": 968782,
+        "whole_shared_read_blocks": 3089,
+        "whole_shared_dirtied_blocks": 3217,
+        "candidate_wal_records": 0,
+        "candidate_wal_bytes": 0,
+        "candidate_wal_fpi": 0,
+        "candidate_shared_hit_blocks": 64444,
+        "candidate_shared_read_blocks": 936,
+        "candidate_shared_dirtied_blocks": 0
+      },
+      "plan_nodes": {
+        "Nested Loop": 1,
+        "Index Scan": 1,
+        "Values Scan": 1
+      },
+      "entry_scan_rows": {
+        "ix_vfs_entries_entry_id": 16345
+      },
+      "vm_steps": 0,
+      "input_slice": 16345,
+      "transaction": {
+        "n_tup_upd": 16345,
+        "n_tup_hot_upd": 16,
+        "n_tup_newpage_upd": 16329
+      },
+      "records": [
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 1575
+        },
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 5
+        },
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16303
+        },
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 26
+        },
+        {
+          "relname": "ix_vfs_entries_content_hash",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_L",
+          "records": 27
+        },
+        {
+          "relname": "ix_vfs_entries_encoded_kind",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 422
+        },
+        {
+          "relname": "ix_vfs_entries_encoded_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16304
+        },
+        {
+          "relname": "ix_vfs_entries_encoded_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 25
+        },
+        {
+          "relname": "ix_vfs_entries_encoded_kind",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_L",
+          "records": 25
+        },
+        {
+          "relname": "ix_vfs_entries_entry_id",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16329
+        },
+        {
+          "relname": "ix_vfs_entries_everyone_path",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 124
+        },
+        {
+          "relname": "ix_vfs_entries_everyone_path",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16329
+        },
+        {
+          "relname": "ix_vfs_entries_ext",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 430
+        },
+        {
+          "relname": "ix_vfs_entries_ext",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 6
+        },
+        {
+          "relname": "ix_vfs_entries_ext",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16305
+        },
+        {
+          "relname": "ix_vfs_entries_ext",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_ext",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_L",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_ext_kind",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 618
+        },
+        {
+          "relname": "ix_vfs_entries_ext_kind",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 7
+        },
+        {
+          "relname": "ix_vfs_entries_ext_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16305
+        },
+        {
+          "relname": "ix_vfs_entries_ext_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_ext_kind",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_L",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_index_pending",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 81
+        },
+        {
+          "relname": "ix_vfs_entries_index_pending",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16329
+        },
+        {
+          "relname": "ix_vfs_entries_kind",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 430
+        },
+        {
+          "relname": "ix_vfs_entries_kind",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 6
+        },
+        {
+          "relname": "ix_vfs_entries_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16305
+        },
+        {
+          "relname": "ix_vfs_entries_kind",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_kind",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_L",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_live_children",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 3
+        },
+        {
+          "relname": "ix_vfs_entries_live_children",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16329
+        },
+        {
+          "relname": "ix_vfs_entries_live_path",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 124
+        },
+        {
+          "relname": "ix_vfs_entries_live_path",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16329
+        },
+        {
+          "relname": "ix_vfs_entries_owner_id",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 431
+        },
+        {
+          "relname": "ix_vfs_entries_owner_id",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 6
+        },
+        {
+          "relname": "ix_vfs_entries_owner_id",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16305
+        },
+        {
+          "relname": "ix_vfs_entries_owner_id",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_owner_id",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_L",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_render_status",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16329
+        },
+        {
+          "relname": "ix_vfs_entries_trash_root",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 431
+        },
+        {
+          "relname": "ix_vfs_entries_trash_root",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 6
+        },
+        {
+          "relname": "ix_vfs_entries_trash_root",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16305
+        },
+        {
+          "relname": "ix_vfs_entries_trash_root",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_UPPER",
+          "records": 24
+        },
+        {
+          "relname": "ix_vfs_entries_trash_root",
+          "resource_manager": "Btree",
+          "record_type": "SPLIT_L",
+          "records": 24
+        },
+        {
+          "relname": "uq_vfs_entries_parent_generation_name",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 202
+        },
+        {
+          "relname": "uq_vfs_entries_parent_generation_name",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 1
+        },
+        {
+          "relname": "uq_vfs_entries_parent_generation_name",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16329
+        },
+        {
+          "relname": "uq_vfs_entries_path_generation",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 37
+        },
+        {
+          "relname": "uq_vfs_entries_path_generation",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16329
+        },
+        {
+          "relname": "vfs_entries",
+          "resource_manager": "Heap",
+          "record_type": "HOT_UPDATE",
+          "records": 16
+        },
+        {
+          "relname": "vfs_entries",
+          "resource_manager": "Heap",
+          "record_type": "LOCK",
+          "records": 16329
+        },
+        {
+          "relname": "vfs_entries",
+          "resource_manager": "Heap",
+          "record_type": "UPDATE",
+          "records": 15512
+        },
+        {
+          "relname": "vfs_entries",
+          "resource_manager": "Heap",
+          "record_type": "UPDATE+INIT",
+          "records": 817
+        },
+        {
+          "relname": "vfs_entries_pkey",
+          "resource_manager": "Btree",
+          "record_type": "DEDUP",
+          "records": 41
+        },
+        {
+          "relname": "vfs_entries_pkey",
+          "resource_manager": "Btree",
+          "record_type": "DELETE",
+          "records": 1
+        },
+        {
+          "relname": "vfs_entries_pkey",
+          "resource_manager": "Btree",
+          "record_type": "INSERT_LEAF",
+          "records": 16329
+        }
+      ]
+    }
+  ],
+  "uncommitted_residue": 0
+}

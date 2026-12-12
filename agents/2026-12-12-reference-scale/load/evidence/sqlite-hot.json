@@ -1,0 +1,622 @@
+[
+  {
+    "lanes": 1,
+    "parents": "per-lane",
+    "ok": 320,
+    "errors": {},
+    "elapsed_s": 5.8406,
+    "ok_s": 54.79,
+    "service_ms": {
+      "n": 320,
+      "p50": 13.483,
+      "p95": 30.925,
+      "p99": 152.23,
+      "max": 436.763
+    },
+    "locks": {
+      "retries": 0,
+      "retry_scopes": 320,
+      "attempts": 320,
+      "begin_requests": 320,
+      "begin_immediate_ms": {
+        "n": 320,
+        "p50": 0.126,
+        "p95": 0.264,
+        "p99": 0.524,
+        "max": 14.333
+      },
+      "shm_attempts_busy": {
+        "exclusive_offset_0": [
+          320,
+          0
+        ],
+        "other_exclusive": [
+          353,
+          0
+        ],
+        "shared": [
+          652,
+          0
+        ],
+        "exclusive_checkpoint": [
+          11,
+          0
+        ],
+        "exclusive_recovery": [
+          0,
+          0
+        ],
+        "exclusive_read_mark": [
+          342,
+          0
+        ],
+        "begin_immediate_foreground": [
+          320,
+          0
+        ],
+        "begin_immediate_statistics": [
+          0,
+          0
+        ]
+      }
+    }
+  },
+  {
+    "lanes": 1,
+    "parents": "one",
+    "ok": 320,
+    "errors": {},
+    "elapsed_s": 6.5315,
+    "ok_s": 48.99,
+    "service_ms": {
+      "n": 320,
+      "p50": 14.152,
+      "p95": 35.142,
+      "p99": 175.21,
+      "max": 343.197
+    },
+    "locks": {
+      "retries": 0,
+      "retry_scopes": 320,
+      "attempts": 320,
+      "begin_requests": 320,
+      "begin_immediate_ms": {
+        "n": 320,
+        "p50": 0.133,
+        "p95": 0.282,
+        "p99": 0.596,
+        "max": 3.914
+      },
+      "shm_attempts_busy": {
+        "exclusive_offset_0": [
+          320,
+          0
+        ],
+        "other_exclusive": [
+          353,
+          0
+        ],
+        "shared": [
+          651,
+          0
+        ],
+        "exclusive_checkpoint": [
+          11,
+          0
+        ],
+        "exclusive_recovery": [
+          0,
+          0
+        ],
+        "exclusive_read_mark": [
+          342,
+          0
+        ],
+        "begin_immediate_foreground": [
+          320,
+          0
+        ],
+        "begin_immediate_statistics": [
+          0,
+          0
+        ]
+      }
+    }
+  },
+  {
+    "lanes": 2,
+    "parents": "one",
+    "ok": 320,
+    "errors": {},
+    "elapsed_s": 6.8275,
+    "ok_s": 46.87,
+    "service_ms": {
+      "n": 320,
+      "p50": 12.873,
+      "p95": 68.224,
+      "p99": 443.755,
+      "max": 2300.456
+    },
+    "locks": {
+      "retries": 0,
+      "retry_scopes": 320,
+      "attempts": 320,
+      "begin_requests": 320,
+      "begin_immediate_ms": {
+        "n": 320,
+        "p50": 0.126,
+        "p95": 0.717,
+        "p99": 330.588,
+        "max": 2283.774
+      },
+      "shm_attempts_busy": {
+        "exclusive_offset_0": [
+          462,
+          142
+        ],
+        "other_exclusive": [
+          356,
+          1
+        ],
+        "shared": [
+          792,
+          0
+        ],
+        "exclusive_checkpoint": [
+          12,
+          0
+        ],
+        "exclusive_recovery": [
+          0,
+          0
+        ],
+        "exclusive_read_mark": [
+          344,
+          1
+        ],
+        "begin_immediate_foreground": [
+          320,
+          14
+        ],
+        "begin_immediate_statistics": [
+          0,
+          0
+        ]
+      }
+    }
+  },
+  {
+    "lanes": 2,
+    "parents": "per-lane",
+    "ok": 320,
+    "errors": {},
+    "elapsed_s": 6.6694,
+    "ok_s": 47.98,
+    "service_ms": {
+      "n": 320,
+      "p50": 14.022,
+      "p95": 24.067,
+      "p99": 403.442,
+      "max": 2403.653
+    },
+    "locks": {
+      "retries": 0,
+      "retry_scopes": 320,
+      "attempts": 320,
+      "begin_requests": 320,
+      "begin_immediate_ms": {
+        "n": 320,
+        "p50": 0.161,
+        "p95": 0.293,
+        "p99": 54.88,
+        "max": 1736.925
+      },
+      "shm_attempts_busy": {
+        "exclusive_offset_0": [
+          387,
+          67
+        ],
+        "other_exclusive": [
+          356,
+          0
+        ],
+        "shared": [
+          719,
+          0
+        ],
+        "exclusive_checkpoint": [
+          12,
+          0
+        ],
+        "exclusive_recovery": [
+          0,
+          0
+        ],
+        "exclusive_read_mark": [
+          344,
+          0
+        ],
+        "begin_immediate_foreground": [
+          320,
+          5
+        ],
+        "begin_immediate_statistics": [
+          0,
+          0
+        ]
+      }
+    }
+  },
+  {
+    "lanes": 4,
+    "parents": "per-lane",
+    "ok": 320,
+    "errors": {},
+    "elapsed_s": 8.1515,
+    "ok_s": 39.26,
+    "service_ms": {
+      "n": 320,
+      "p50": 14.912,
+      "p95": 160.95,
+      "p99": 1731.093,
+      "max": 3061.099
+    },
+    "locks": {
+      "retries": 0,
+      "retry_scopes": 320,
+      "attempts": 320,
+      "begin_requests": 320,
+      "begin_immediate_ms": {
+        "n": 320,
+        "p50": 0.143,
+        "p95": 34.327,
+        "p99": 1619.194,
+        "max": 3041.12
+      },
+      "shm_attempts_busy": {
+        "exclusive_offset_0": [
+          603,
+          283
+        ],
+        "other_exclusive": [
+          356,
+          1
+        ],
+        "shared": [
+          934,
+          0
+        ],
+        "exclusive_checkpoint": [
+          11,
+          0
+        ],
+        "exclusive_recovery": [
+          0,
+          0
+        ],
+        "exclusive_read_mark": [
+          345,
+          1
+        ],
+        "begin_immediate_foreground": [
+          320,
+          16
+        ],
+        "begin_immediate_statistics": [
+          0,
+          0
+        ]
+      }
+    }
+  },
+  {
+    "lanes": 4,
+    "parents": "one",
+    "ok": 320,
+    "errors": {},
+    "elapsed_s": 8.1891,
+    "ok_s": 39.08,
+    "service_ms": {
+      "n": 320,
+      "p50": 16.922,
+      "p95": 209.205,
+      "p99": 1830.143,
+      "max": 2987.472
+    },
+    "locks": {
+      "retries": 0,
+      "retry_scopes": 320,
+      "attempts": 320,
+      "begin_requests": 320,
+      "begin_immediate_ms": {
+        "n": 320,
+        "p50": 0.175,
+        "p95": 79.253,
+        "p99": 1600.499,
+        "max": 2957.009
+      },
+      "shm_attempts_busy": {
+        "exclusive_offset_0": [
+          657,
+          337
+        ],
+        "other_exclusive": [
+          359,
+          0
+        ],
+        "shared": [
+          988,
+          0
+        ],
+        "exclusive_checkpoint": [
+          14,
+          0
+        ],
+        "exclusive_recovery": [
+          0,
+          0
+        ],
+        "exclusive_read_mark": [
+          345,
+          0
+        ],
+        "begin_immediate_foreground": [
+          320,
+          26
+        ],
+        "begin_immediate_statistics": [
+          0,
+          0
+        ]
+      }
+    }
+  },
+  {
+    "lanes": 8,
+    "parents": "one",
+    "ok": 320,
+    "errors": {},
+    "elapsed_s": 6.2701,
+    "ok_s": 51.04,
+    "service_ms": {
+      "n": 320,
+      "p50": 15.47,
+      "p95": 758.153,
+      "p99": 2555.782,
+      "max": 3773.62
+    },
+    "locks": {
+      "retries": 0,
+      "retry_scopes": 320,
+      "attempts": 320,
+      "begin_requests": 320,
+      "begin_immediate_ms": {
+        "n": 320,
+        "p50": 0.171,
+        "p95": 735.758,
+        "p99": 2535.578,
+        "max": 3737.193
+      },
+      "shm_attempts_busy": {
+        "exclusive_offset_0": [
+          983,
+          663
+        ],
+        "other_exclusive": [
+          358,
+          1
+        ],
+        "shared": [
+          1313,
+          0
+        ],
+        "exclusive_checkpoint": [
+          13,
+          0
+        ],
+        "exclusive_recovery": [
+          0,
+          0
+        ],
+        "exclusive_read_mark": [
+          345,
+          1
+        ],
+        "begin_immediate_foreground": [
+          320,
+          44
+        ],
+        "begin_immediate_statistics": [
+          0,
+          0
+        ]
+      }
+    }
+  },
+  {
+    "lanes": 8,
+    "parents": "per-lane",
+    "ok": 320,
+    "errors": {},
+    "elapsed_s": 5.6822,
+    "ok_s": 56.32,
+    "service_ms": {
+      "n": 320,
+      "p50": 15.147,
+      "p95": 462.575,
+      "p99": 2349.768,
+      "max": 3457.544
+    },
+    "locks": {
+      "retries": 0,
+      "retry_scopes": 320,
+      "attempts": 320,
+      "begin_requests": 320,
+      "begin_immediate_ms": {
+        "n": 320,
+        "p50": 0.157,
+        "p95": 433.494,
+        "p99": 2336.336,
+        "max": 3437.548
+      },
+      "shm_attempts_busy": {
+        "exclusive_offset_0": [
+          936,
+          616
+        ],
+        "other_exclusive": [
+          365,
+          2
+        ],
+        "shared": [
+          1268,
+          0
+        ],
+        "exclusive_checkpoint": [
+          14,
+          0
+        ],
+        "exclusive_recovery": [
+          0,
+          0
+        ],
+        "exclusive_read_mark": [
+          351,
+          2
+        ],
+        "begin_immediate_foreground": [
+          320,
+          43
+        ],
+        "begin_immediate_statistics": [
+          0,
+          0
+        ]
+      }
+    }
+  },
+  {
+    "lanes": 16,
+    "parents": "per-lane",
+    "ok": 320,
+    "errors": {},
+    "elapsed_s": 5.5547,
+    "ok_s": 57.61,
+    "service_ms": {
+      "n": 320,
+      "p50": 26.216,
+      "p95": 1171.194,
+      "p99": 3366.073,
+      "max": 4785.379
+    },
+    "locks": {
+      "retries": 0,
+      "retry_scopes": 320,
+      "attempts": 320,
+      "begin_requests": 320,
+      "begin_immediate_ms": {
+        "n": 320,
+        "p50": 0.162,
+        "p95": 1133.943,
+        "p99": 3239.392,
+        "max": 4736.889
+      },
+      "shm_attempts_busy": {
+        "exclusive_offset_0": [
+          1533,
+          1213
+        ],
+        "other_exclusive": [
+          364,
+          2
+        ],
+        "shared": [
+          1864,
+          0
+        ],
+        "exclusive_checkpoint": [
+          15,
+          0
+        ],
+        "exclusive_recovery": [
+          0,
+          0
+        ],
+        "exclusive_read_mark": [
+          349,
+          2
+        ],
+        "begin_immediate_foreground": [
+          320,
+          83
+        ],
+        "begin_immediate_statistics": [
+          0,
+          0
+        ]
+      }
+    }
+  },
+  {
+    "lanes": 16,
+    "parents": "one",
+    "ok": 320,
+    "errors": {},
+    "elapsed_s": 6.6405,
+    "ok_s": 48.19,
+    "service_ms": {
+      "n": 320,
+      "p50": 17.962,
+      "p95": 1766.576,
+      "p99": 3771.967,
+      "max": 4802.387
+    },
+    "locks": {
+      "retries": 0,
+      "retry_scopes": 320,
+      "attempts": 320,
+      "begin_requests": 320,
+      "begin_immediate_ms": {
+        "n": 320,
+        "p50": 0.172,
+        "p95": 1653.891,
+        "p99": 3752.202,
+        "max": 4749.019
+      },
+      "shm_attempts_busy": {
+        "exclusive_offset_0": [
+          1550,
+          1230
+        ],
+        "other_exclusive": [
+          362,
+          1
+        ],
+        "shared": [
+          1880,
+          0
+        ],
+        "exclusive_checkpoint": [
+          15,
+          0
+        ],
+        "exclusive_recovery": [
+          0,
+          0
+        ],
+        "exclusive_read_mark": [
+          347,
+          1
+        ],
+        "begin_immediate_foreground": [
+          320,
+          67
+        ],
+        "begin_immediate_statistics": [
+          0,
+          0
+        ]
+      }
+    }
+  }
+]

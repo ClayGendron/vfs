@@ -1,0 +1,49 @@
+{
+  "ready": {
+    "entries": 1011300,
+    "files": 1010273,
+    "dirty": 0,
+    "texts": 1010273,
+    "versions": 1010273,
+    "chunks": 1021273,
+    "segments": 2051366,
+    "edges": 1011299,
+    "subjects": 1010273,
+    "published": 21,
+    "server_version": "17.12 (Debian 17.12-0+deb13u1)",
+    "fsync": "on",
+    "synchronous_commit": "on",
+    "log_lock_waits": "on",
+    "deadlock_timeout": "1ms",
+    "client_min_messages": "log"
+  },
+  "probe": {
+    "retries": 0,
+    "waiting_ShareLock_transaction": 1,
+    "acquired_ShareLock_transaction": 1,
+    "acquired_in_select": 1,
+    "scopes_with_acquired_wait": 1,
+    "acquired_wait_ms": {
+      "n": 1,
+      "p50": 19.233,
+      "p95": 19.233,
+      "p99": 19.233,
+      "max": 19.233
+    }
+  },
+  "reader": {
+    "retries": 0,
+    "retry_scopes": 5,
+    "attempts": 5,
+    "scopes_with_acquired_wait": 0,
+    "acquired_wait_ms": {
+      "n": 0
+    }
+  },
+  "search_under_lock": {
+    "rows": 10,
+    "records": [
+      "vfs.unavailable"
+    ]
+  }
+}

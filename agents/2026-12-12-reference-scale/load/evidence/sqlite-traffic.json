@@ -1,0 +1,1770 @@
+{
+  "before": {
+    "entries": 1011513,
+    "files": 1010486,
+    "dirty": 0,
+    "texts": 1010486,
+    "versions": 1032438,
+    "chunks": 1021848,
+    "segments": 2051579,
+    "edges": 1011512
+  },
+  "after": {
+    "entries": 1011743,
+    "files": 1010716,
+    "dirty": 6638,
+    "texts": 1010716,
+    "versions": 1054738,
+    "chunks": 1022113,
+    "segments": 2051809,
+    "edges": 1011742
+  },
+  "phases": {
+    "control": {
+      "cgroup_cpu": {
+        "usage_usec": 71209465,
+        "nr_periods": 300,
+        "nr_throttled": 0,
+        "throttled_usec": 0
+      },
+      "read": {
+        "retries": 0,
+        "retry_scopes": 450,
+        "attempts": 450,
+        "begin_immediate_ms": {
+          "n": 0
+        },
+        "shm_attempts_busy": {
+          "exclusive_offset_0": [
+            0,
+            0
+          ],
+          "other_exclusive": [
+            151,
+            13
+          ],
+          "shared": [
+            900,
+            0
+          ],
+          "exclusive_checkpoint": [
+            0,
+            0
+          ],
+          "exclusive_recovery": [
+            0,
+            0
+          ],
+          "exclusive_read_mark": [
+            151,
+            13
+          ],
+          "begin_immediate_foreground": [
+            0,
+            0
+          ],
+          "begin_immediate_statistics": [
+            0,
+            0
+          ]
+        }
+      },
+      "write": {
+        "retries": 0,
+        "retry_scopes": 150,
+        "attempts": 150,
+        "begin_requests": 150,
+        "begin_immediate_ms": {
+          "n": 150,
+          "p50": 0.256,
+          "p95": 0.956,
+          "p99": 62.179,
+          "max": 79.405
+        },
+        "shm_attempts_busy": {
+          "exclusive_offset_0": [
+            168,
+            18
+          ],
+          "other_exclusive": [
+            23,
+            1
+          ],
+          "shared": [
+            322,
+            0
+          ],
+          "exclusive_checkpoint": [
+            3,
+            0
+          ],
+          "exclusive_recovery": [
+            0,
+            0
+          ],
+          "exclusive_read_mark": [
+            20,
+            1
+          ],
+          "begin_immediate_foreground": [
+            150,
+            3
+          ],
+          "begin_immediate_statistics": [
+            0,
+            0
+          ]
+        }
+      },
+      "done_at_sample": 600,
+      "drained_after_end_ms": 0,
+      "completed_by_end": 600,
+      "all_reads": {
+        "ok": 450,
+        "records": {
+          "info/vfs.unavailable": 1
+        },
+        "latency_ms": {
+          "n": 450,
+          "p50": 8.996,
+          "p95": 44.897,
+          "p99": 142.658,
+          "max": 2621.572
+        },
+        "dispatch_lag_ms": {
+          "n": 450,
+          "p50": 0.867,
+          "p95": 2.227,
+          "p99": 33.164,
+          "max": 52.274
+        },
+        "service_ms": {
+          "n": 450,
+          "p50": 7.987,
+          "p95": 39.982,
+          "p99": 109.494,
+          "max": 2620.43
+        }
+      },
+      "write_calls": {
+        "ok": 150,
+        "records": {},
+        "latency_ms": {
+          "n": 150,
+          "p50": 22.201,
+          "p95": 169.87,
+          "p99": 216.234,
+          "max": 265.132
+        },
+        "dispatch_lag_ms": {
+          "n": 150,
+          "p50": 0.861,
+          "p95": 2.691,
+          "p99": 28.098,
+          "max": 101.789
+        },
+        "service_ms": {
+          "n": 150,
+          "p50": 21.27,
+          "p95": 155.817,
+          "p99": 211.912,
+          "max": 245.411
+        }
+      },
+      "by_verb": {
+        "ls": {
+          "ok": 90,
+          "records": {},
+          "latency_ms": {
+            "n": 90,
+            "p50": 9.705,
+            "p95": 29.311,
+            "p99": 157.059,
+            "max": 157.059
+          },
+          "dispatch_lag_ms": {
+            "n": 90,
+            "p50": 0.911,
+            "p95": 1.926,
+            "p99": 29.87,
+            "max": 29.87
+          },
+          "service_ms": {
+            "n": 90,
+            "p50": 8.689,
+            "p95": 27.266,
+            "p99": 155.144,
+            "max": 155.144
+          }
+        },
+        "read": {
+          "ok": 269,
+          "records": {},
+          "latency_ms": {
+            "n": 269,
+            "p50": 8.304,
+            "p95": 30.084,
+            "p99": 142.658,
+            "max": 170.79
+          },
+          "dispatch_lag_ms": {
+            "n": 269,
+            "p50": 0.86,
+            "p95": 2.423,
+            "p99": 38.584,
+            "max": 52.274
+          },
+          "service_ms": {
+            "n": 269,
+            "p50": 7.388,
+            "p95": 25.28,
+            "p99": 109.494,
+            "max": 146.074
+          }
+        },
+        "glob": {
+          "ok": 60,
+          "records": {},
+          "latency_ms": {
+            "n": 60,
+            "p50": 9.164,
+            "p95": 70.183,
+            "p99": 136.801,
+            "max": 136.801
+          },
+          "dispatch_lag_ms": {
+            "n": 60,
+            "p50": 0.82,
+            "p95": 2.059,
+            "p99": 36.239,
+            "max": 36.239
+          },
+          "service_ms": {
+            "n": 60,
+            "p50": 8.233,
+            "p95": 57.747,
+            "p99": 107.806,
+            "max": 107.806
+          }
+        },
+        "grep": {
+          "ok": 30,
+          "records": {},
+          "latency_ms": {
+            "n": 30,
+            "p50": 23.52,
+            "p95": 107.729,
+            "p99": 110.505,
+            "max": 110.505
+          },
+          "dispatch_lag_ms": {
+            "n": 30,
+            "p50": 0.836,
+            "p95": 2.043,
+            "p99": 23.578,
+            "max": 23.578
+          },
+          "service_ms": {
+            "n": 30,
+            "p50": 22.914,
+            "p95": 103.957,
+            "p99": 106.03,
+            "max": 106.03
+          }
+        },
+        "search": {
+          "ok": 1,
+          "records": {
+            "info/vfs.unavailable": 1
+          },
+          "latency_ms": {
+            "n": 1,
+            "p50": 2621.572,
+            "p95": 2621.572,
+            "p99": 2621.572,
+            "max": 2621.572
+          },
+          "dispatch_lag_ms": {
+            "n": 1,
+            "p50": 1.142,
+            "p95": 1.142,
+            "p99": 1.142,
+            "max": 1.142
+          },
+          "service_ms": {
+            "n": 1,
+            "p50": 2620.43,
+            "p95": 2620.43,
+            "p99": 2620.43,
+            "max": 2620.43
+          }
+        }
+      },
+      "bulk_reads": {
+        "ok": 90,
+        "records": {},
+        "latency_ms": {
+          "n": 90,
+          "p50": 8.339,
+          "p95": 41.127,
+          "p99": 100.496,
+          "max": 100.496
+        },
+        "dispatch_lag_ms": {
+          "n": 90,
+          "p50": 0.859,
+          "p95": 2.227,
+          "p99": 38.584,
+          "max": 38.584
+        },
+        "service_ms": {
+          "n": 90,
+          "p50": 7.451,
+          "p95": 39.982,
+          "p99": 73.442,
+          "max": 73.442
+        }
+      }
+    },
+    "bulk": {
+      "cgroup_cpu": {
+        "usage_usec": 541919890,
+        "nr_periods": 2000,
+        "nr_throttled": 176,
+        "throttled_usec": 3599256
+      },
+      "read": {
+        "retries": 0,
+        "retry_scopes": 3000,
+        "attempts": 3000,
+        "begin_immediate_ms": {
+          "n": 0
+        },
+        "shm_attempts_busy": {
+          "exclusive_offset_0": [
+            0,
+            0
+          ],
+          "other_exclusive": [
+            1001,
+            62
+          ],
+          "shared": [
+            6000,
+            0
+          ],
+          "exclusive_checkpoint": [
+            0,
+            0
+          ],
+          "exclusive_recovery": [
+            0,
+            0
+          ],
+          "exclusive_read_mark": [
+            1001,
+            62
+          ],
+          "begin_immediate_foreground": [
+            0,
+            0
+          ],
+          "begin_immediate_statistics": [
+            0,
+            0
+          ]
+        }
+      },
+      "write": {
+        "retries": 0,
+        "retry_scopes": 1000,
+        "attempts": 1000,
+        "begin_requests": 1000,
+        "begin_immediate_ms": {
+          "n": 1000,
+          "p50": 0.144,
+          "p95": 1.913,
+          "p99": 2736.882,
+          "max": 5021.903
+        },
+        "shm_attempts_busy": {
+          "exclusive_offset_0": [
+            1696,
+            696
+          ],
+          "other_exclusive": [
+            237,
+            60
+          ],
+          "shared": [
+            2718,
+            0
+          ],
+          "exclusive_checkpoint": [
+            57,
+            2
+          ],
+          "exclusive_recovery": [
+            0,
+            0
+          ],
+          "exclusive_read_mark": [
+            180,
+            58
+          ],
+          "begin_immediate_foreground": [
+            1000,
+            25
+          ],
+          "begin_immediate_statistics": [
+            0,
+            0
+          ]
+        }
+      },
+      "done_at_sample": 4000,
+      "drained_after_end_ms": 0,
+      "completed_by_end": 4000,
+      "all_reads": {
+        "ok": 3000,
+        "records": {
+          "info/vfs.unavailable": 7
+        },
+        "latency_ms": {
+          "n": 3000,
+          "p50": 6.414,
+          "p95": 28.168,
+          "p99": 143.945,
+          "max": 2149.123
+        },
+        "dispatch_lag_ms": {
+          "n": 3000,
+          "p50": 0.839,
+          "p95": 2.107,
+          "p99": 34.232,
+          "max": 134.551
+        },
+        "service_ms": {
+          "n": 3000,
+          "p50": 5.547,
+          "p95": 26.393,
+          "p99": 108.421,
+          "max": 2148.562
+        }
+      },
+      "write_calls": {
+        "ok": 1000,
+        "records": {},
+        "latency_ms": {
+          "n": 1000,
+          "p50": 17.997,
+          "p95": 113.879,
+          "p99": 2769.389,
+          "max": 5043.102
+        },
+        "dispatch_lag_ms": {
+          "n": 1000,
+          "p50": 0.832,
+          "p95": 2.09,
+          "p99": 36.506,
+          "max": 103.474
+        },
+        "service_ms": {
+          "n": 1000,
+          "p50": 17.153,
+          "p95": 88.267,
+          "p99": 2768.423,
+          "max": 5042.031
+        }
+      },
+      "by_verb": {
+        "ls": {
+          "ok": 600,
+          "records": {},
+          "latency_ms": {
+            "n": 600,
+            "p50": 7.395,
+            "p95": 20.937,
+            "p99": 132.151,
+            "max": 178.999
+          },
+          "dispatch_lag_ms": {
+            "n": 600,
+            "p50": 0.806,
+            "p95": 1.687,
+            "p99": 36.139,
+            "max": 107.199
+          },
+          "service_ms": {
+            "n": 600,
+            "p50": 6.575,
+            "p95": 18.707,
+            "p99": 74.492,
+            "max": 178.364
+          }
+        },
+        "read": {
+          "ok": 1793,
+          "records": {},
+          "latency_ms": {
+            "n": 1793,
+            "p50": 5.791,
+            "p95": 18.162,
+            "p99": 123.647,
+            "max": 262.228
+          },
+          "dispatch_lag_ms": {
+            "n": 1793,
+            "p50": 0.858,
+            "p95": 2.15,
+            "p99": 36.779,
+            "max": 134.551
+          },
+          "service_ms": {
+            "n": 1793,
+            "p50": 4.887,
+            "p95": 16.151,
+            "p99": 89.988,
+            "max": 236.222
+          }
+        },
+        "glob": {
+          "ok": 400,
+          "records": {},
+          "latency_ms": {
+            "n": 400,
+            "p50": 6.909,
+            "p95": 21.228,
+            "p99": 131.23,
+            "max": 156.064
+          },
+          "dispatch_lag_ms": {
+            "n": 400,
+            "p50": 0.837,
+            "p95": 2.534,
+            "p99": 32.518,
+            "max": 65.135
+          },
+          "service_ms": {
+            "n": 400,
+            "p50": 6.114,
+            "p95": 18.791,
+            "p99": 104.528,
+            "max": 154.295
+          }
+        },
+        "grep": {
+          "ok": 200,
+          "records": {},
+          "latency_ms": {
+            "n": 200,
+            "p50": 19.439,
+            "p95": 49.747,
+            "p99": 173.38,
+            "max": 276.084
+          },
+          "dispatch_lag_ms": {
+            "n": 200,
+            "p50": 0.775,
+            "p95": 1.846,
+            "p99": 30.275,
+            "max": 51.29
+          },
+          "service_ms": {
+            "n": 200,
+            "p50": 18.507,
+            "p95": 49.079,
+            "p99": 170.285,
+            "max": 275.549
+          }
+        },
+        "search": {
+          "ok": 7,
+          "records": {
+            "info/vfs.unavailable": 7
+          },
+          "latency_ms": {
+            "n": 7,
+            "p50": 1883.888,
+            "p95": 2149.123,
+            "p99": 2149.123,
+            "max": 2149.123
+          },
+          "dispatch_lag_ms": {
+            "n": 7,
+            "p50": 0.561,
+            "p95": 1.191,
+            "p99": 1.191,
+            "max": 1.191
+          },
+          "service_ms": {
+            "n": 7,
+            "p50": 1883.503,
+            "p95": 2148.562,
+            "p99": 2148.562,
+            "max": 2148.562
+          }
+        }
+      },
+      "bulk_reads": {
+        "ok": 600,
+        "records": {},
+        "latency_ms": {
+          "n": 600,
+          "p50": 5.831,
+          "p95": 14.556,
+          "p99": 99.088,
+          "max": 262.228
+        },
+        "dispatch_lag_ms": {
+          "n": 600,
+          "p50": 0.833,
+          "p95": 2.238,
+          "p99": 34.232,
+          "max": 134.551
+        },
+        "service_ms": {
+          "n": 600,
+          "p50": 4.941,
+          "p95": 12.837,
+          "p99": 49.107,
+          "max": 236.222
+        }
+      }
+    },
+    "bulk_refresh": {
+      "cgroup_cpu": {
+        "usage_usec": 784447286,
+        "nr_periods": 2000,
+        "nr_throttled": 1658,
+        "throttled_usec": 74775307
+      },
+      "read": {
+        "retries": 0,
+        "retry_scopes": 3000,
+        "attempts": 3000,
+        "begin_immediate_ms": {
+          "n": 0
+        },
+        "shm_attempts_busy": {
+          "exclusive_offset_0": [
+            0,
+            0
+          ],
+          "other_exclusive": [
+            934,
+            68
+          ],
+          "shared": [
+            6005,
+            0
+          ],
+          "exclusive_checkpoint": [
+            0,
+            0
+          ],
+          "exclusive_recovery": [
+            0,
+            0
+          ],
+          "exclusive_read_mark": [
+            934,
+            68
+          ],
+          "begin_immediate_foreground": [
+            0,
+            0
+          ],
+          "begin_immediate_statistics": [
+            0,
+            0
+          ]
+        }
+      },
+      "write": {
+        "retries": 13,
+        "retry_scopes": 1000,
+        "attempts": 1013,
+        "begin_requests": 1023,
+        "SQLITE_BUSY": 13,
+        "begin_immediate_ms": {
+          "n": 1010,
+          "p50": 0.236,
+          "p95": 87.362,
+          "p99": 1758.666,
+          "max": 5014.348
+        },
+        "shm_attempts_busy": {
+          "exclusive_offset_0": [
+            2885,
+            1875
+          ],
+          "other_exclusive": [
+            333,
+            59
+          ],
+          "shared": [
+            3936,
+            0
+          ],
+          "exclusive_checkpoint": [
+            66,
+            4
+          ],
+          "exclusive_recovery": [
+            0,
+            0
+          ],
+          "exclusive_read_mark": [
+            267,
+            55
+          ],
+          "begin_immediate_foreground": [
+            1013,
+            105
+          ],
+          "begin_immediate_statistics": [
+            10,
+            1
+          ]
+        }
+      },
+      "done_at_sample": 4000,
+      "drained_after_end_ms": 0,
+      "completed_by_end": 4000,
+      "all_reads": {
+        "ok": 3000,
+        "records": {
+          "info/vfs.unavailable": 7
+        },
+        "latency_ms": {
+          "n": 3000,
+          "p50": 10.277,
+          "p95": 133.493,
+          "p99": 321.681,
+          "max": 3696.803
+        },
+        "dispatch_lag_ms": {
+          "n": 3000,
+          "p50": 0.854,
+          "p95": 28.469,
+          "p99": 131.565,
+          "max": 323.052
+        },
+        "service_ms": {
+          "n": 3000,
+          "p50": 9.248,
+          "p95": 79.783,
+          "p99": 260.603,
+          "max": 3696.41
+        }
+      },
+      "write_calls": {
+        "ok": 1000,
+        "records": {},
+        "latency_ms": {
+          "n": 1000,
+          "p50": 31.3,
+          "p95": 438.363,
+          "p99": 5576.487,
+          "max": 7914.193
+        },
+        "dispatch_lag_ms": {
+          "n": 1000,
+          "p50": 0.898,
+          "p95": 27.503,
+          "p99": 120.2,
+          "max": 299.943
+        },
+        "service_ms": {
+          "n": 1000,
+          "p50": 30.173,
+          "p95": 415.616,
+          "p99": 5573.295,
+          "max": 7913.724
+        }
+      },
+      "by_verb": {
+        "ls": {
+          "ok": 600,
+          "records": {},
+          "latency_ms": {
+            "n": 600,
+            "p50": 11.058,
+            "p95": 108.33,
+            "p99": 261.969,
+            "max": 512.791
+          },
+          "dispatch_lag_ms": {
+            "n": 600,
+            "p50": 0.842,
+            "p95": 23.65,
+            "p99": 133.061,
+            "max": 214.602
+          },
+          "service_ms": {
+            "n": 600,
+            "p50": 9.934,
+            "p95": 63.192,
+            "p99": 206.14,
+            "max": 379.73
+          }
+        },
+        "read": {
+          "ok": 1793,
+          "records": {},
+          "latency_ms": {
+            "n": 1793,
+            "p50": 9.21,
+            "p95": 113.31,
+            "p99": 295.04,
+            "max": 560.651
+          },
+          "dispatch_lag_ms": {
+            "n": 1793,
+            "p50": 0.848,
+            "p95": 33.417,
+            "p99": 149.723,
+            "max": 260.638
+          },
+          "service_ms": {
+            "n": 1793,
+            "p50": 8.157,
+            "p95": 64.29,
+            "p99": 195.736,
+            "max": 419.596
+          }
+        },
+        "glob": {
+          "ok": 400,
+          "records": {},
+          "latency_ms": {
+            "n": 400,
+            "p50": 11.825,
+            "p95": 126.518,
+            "p99": 328.941,
+            "max": 450.756
+          },
+          "dispatch_lag_ms": {
+            "n": 400,
+            "p50": 0.942,
+            "p95": 19.856,
+            "p99": 131.256,
+            "max": 220.684
+          },
+          "service_ms": {
+            "n": 400,
+            "p50": 10.887,
+            "p95": 69.069,
+            "p99": 266.946,
+            "max": 439.991
+          }
+        },
+        "grep": {
+          "ok": 200,
+          "records": {},
+          "latency_ms": {
+            "n": 200,
+            "p50": 38.091,
+            "p95": 255.954,
+            "p99": 392.637,
+            "max": 477.52
+          },
+          "dispatch_lag_ms": {
+            "n": 200,
+            "p50": 0.852,
+            "p95": 38.395,
+            "p99": 94.172,
+            "max": 323.052
+          },
+          "service_ms": {
+            "n": 200,
+            "p50": 37.532,
+            "p95": 170.746,
+            "p99": 362.012,
+            "max": 414.049
+          }
+        },
+        "search": {
+          "ok": 7,
+          "records": {
+            "info/vfs.unavailable": 7
+          },
+          "latency_ms": {
+            "n": 7,
+            "p50": 2454.181,
+            "p95": 3696.803,
+            "p99": 3696.803,
+            "max": 3696.803
+          },
+          "dispatch_lag_ms": {
+            "n": 7,
+            "p50": 0.98,
+            "p95": 67.751,
+            "p99": 67.751,
+            "max": 67.751
+          },
+          "service_ms": {
+            "n": 7,
+            "p50": 2450.945,
+            "p95": 3696.41,
+            "p99": 3696.41,
+            "max": 3696.41
+          }
+        }
+      },
+      "bulk_reads": {
+        "ok": 600,
+        "records": {},
+        "latency_ms": {
+          "n": 600,
+          "p50": 9.38,
+          "p95": 106.654,
+          "p99": 317.71,
+          "max": 459.575
+        },
+        "dispatch_lag_ms": {
+          "n": 600,
+          "p50": 0.84,
+          "p95": 24.061,
+          "p99": 95.887,
+          "max": 260.638
+        },
+        "service_ms": {
+          "n": 600,
+          "p50": 8.411,
+          "p95": 66.417,
+          "p99": 201.929,
+          "max": 374.855
+        }
+      }
+    },
+    "after": {
+      "cgroup_cpu": {
+        "usage_usec": 119694186,
+        "nr_periods": 299,
+        "nr_throttled": 272,
+        "throttled_usec": 7835793
+      },
+      "read": {
+        "retries": 0,
+        "retry_scopes": 450,
+        "attempts": 450,
+        "begin_immediate_ms": {
+          "n": 0
+        },
+        "shm_attempts_busy": {
+          "exclusive_offset_0": [
+            0,
+            0
+          ],
+          "other_exclusive": [
+            154,
+            15
+          ],
+          "shared": [
+            900,
+            0
+          ],
+          "exclusive_checkpoint": [
+            0,
+            0
+          ],
+          "exclusive_recovery": [
+            0,
+            0
+          ],
+          "exclusive_read_mark": [
+            154,
+            15
+          ],
+          "begin_immediate_foreground": [
+            0,
+            0
+          ],
+          "begin_immediate_statistics": [
+            0,
+            0
+          ]
+        }
+      },
+      "write": {
+        "retries": 0,
+        "retry_scopes": 150,
+        "attempts": 150,
+        "begin_requests": 150,
+        "begin_immediate_ms": {
+          "n": 150,
+          "p50": 0.219,
+          "p95": 6.907,
+          "p99": 37.184,
+          "max": 88.44
+        },
+        "shm_attempts_busy": {
+          "exclusive_offset_0": [
+            178,
+            28
+          ],
+          "other_exclusive": [
+            26,
+            1
+          ],
+          "shared": [
+            332,
+            0
+          ],
+          "exclusive_checkpoint": [
+            4,
+            0
+          ],
+          "exclusive_recovery": [
+            0,
+            0
+          ],
+          "exclusive_read_mark": [
+            22,
+            1
+          ],
+          "begin_immediate_foreground": [
+            150,
+            6
+          ],
+          "begin_immediate_statistics": [
+            0,
+            0
+          ]
+        }
+      },
+      "done_at_sample": 600,
+      "drained_after_end_ms": 0,
+      "completed_by_end": 600,
+      "all_reads": {
+        "ok": 450,
+        "records": {
+          "info/vfs.unavailable": 1
+        },
+        "latency_ms": {
+          "n": 450,
+          "p50": 9.614,
+          "p95": 78.102,
+          "p99": 238.413,
+          "max": 3006.343
+        },
+        "dispatch_lag_ms": {
+          "n": 450,
+          "p50": 0.822,
+          "p95": 12.678,
+          "p99": 76.52,
+          "max": 111.571
+        },
+        "service_ms": {
+          "n": 450,
+          "p50": 8.742,
+          "p95": 60.829,
+          "p99": 164.235,
+          "max": 3005.581
+        }
+      },
+      "write_calls": {
+        "ok": 150,
+        "records": {},
+        "latency_ms": {
+          "n": 150,
+          "p50": 24.692,
+          "p95": 145.033,
+          "p99": 277.624,
+          "max": 397.576
+        },
+        "dispatch_lag_ms": {
+          "n": 150,
+          "p50": 0.813,
+          "p95": 11.922,
+          "p99": 53.947,
+          "max": 56.24
+        },
+        "service_ms": {
+          "n": 150,
+          "p50": 23.774,
+          "p95": 108.904,
+          "p99": 275.93,
+          "max": 341.336
+        }
+      },
+      "by_verb": {
+        "ls": {
+          "ok": 90,
+          "records": {},
+          "latency_ms": {
+            "n": 90,
+            "p50": 10.127,
+            "p95": 63.821,
+            "p99": 166.581,
+            "max": 166.581
+          },
+          "dispatch_lag_ms": {
+            "n": 90,
+            "p50": 0.753,
+            "p95": 15.822,
+            "p99": 102.575,
+            "max": 102.575
+          },
+          "service_ms": {
+            "n": 90,
+            "p50": 9.353,
+            "p95": 52.386,
+            "p99": 64.978,
+            "max": 64.978
+          }
+        },
+        "read": {
+          "ok": 269,
+          "records": {},
+          "latency_ms": {
+            "n": 269,
+            "p50": 8.524,
+            "p95": 61.408,
+            "p99": 202.393,
+            "max": 301.66
+          },
+          "dispatch_lag_ms": {
+            "n": 269,
+            "p50": 0.862,
+            "p95": 9.881,
+            "p99": 60.65,
+            "max": 111.571
+          },
+          "service_ms": {
+            "n": 269,
+            "p50": 7.526,
+            "p95": 52.565,
+            "p99": 143.521,
+            "max": 300.692
+          }
+        },
+        "glob": {
+          "ok": 60,
+          "records": {},
+          "latency_ms": {
+            "n": 60,
+            "p50": 10.683,
+            "p95": 31.261,
+            "p99": 265.105,
+            "max": 265.105
+          },
+          "dispatch_lag_ms": {
+            "n": 60,
+            "p50": 0.794,
+            "p95": 3.268,
+            "p99": 105.663,
+            "max": 105.663
+          },
+          "service_ms": {
+            "n": 60,
+            "p50": 9.48,
+            "p95": 30.824,
+            "p99": 234.062,
+            "max": 234.062
+          }
+        },
+        "grep": {
+          "ok": 30,
+          "records": {},
+          "latency_ms": {
+            "n": 30,
+            "p50": 23.108,
+            "p95": 201.722,
+            "p99": 247.297,
+            "max": 247.297
+          },
+          "dispatch_lag_ms": {
+            "n": 30,
+            "p50": 0.751,
+            "p95": 12.678,
+            "p99": 69.339,
+            "max": 69.339
+          },
+          "service_ms": {
+            "n": 30,
+            "p50": 22.076,
+            "p95": 132.383,
+            "p99": 234.619,
+            "max": 234.619
+          }
+        },
+        "search": {
+          "ok": 1,
+          "records": {
+            "info/vfs.unavailable": 1
+          },
+          "latency_ms": {
+            "n": 1,
+            "p50": 3006.343,
+            "p95": 3006.343,
+            "p99": 3006.343,
+            "max": 3006.343
+          },
+          "dispatch_lag_ms": {
+            "n": 1,
+            "p50": 0.762,
+            "p95": 0.762,
+            "p99": 0.762,
+            "max": 0.762
+          },
+          "service_ms": {
+            "n": 1,
+            "p50": 3005.581,
+            "p95": 3005.581,
+            "p99": 3005.581,
+            "max": 3005.581
+          }
+        }
+      },
+      "bulk_reads": {
+        "ok": 90,
+        "records": {},
+        "latency_ms": {
+          "n": 90,
+          "p50": 8.234,
+          "p95": 48.678,
+          "p99": 202.393,
+          "max": 202.393
+        },
+        "dispatch_lag_ms": {
+          "n": 90,
+          "p50": 0.922,
+          "p95": 9.881,
+          "p99": 44.613,
+          "max": 44.613
+        },
+        "service_ms": {
+          "n": 90,
+          "p50": 7.404,
+          "p95": 44.537,
+          "p99": 164.235,
+          "max": 164.235
+        }
+      }
+    }
+  },
+  "work": [
+    {
+      "operation": "batch",
+      "success": true,
+      "records": {},
+      "start_s": 30.043966,
+      "end_s": 34.516297,
+      "duration_s": 4.472331,
+      "updated": 10000,
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 1,
+        "attempts": 1,
+        "begin_requests": 1,
+        "begin_immediate_ms": {
+          "n": 1,
+          "p50": 0.177,
+          "p95": 0.177,
+          "p99": 0.177,
+          "max": 0.177
+        },
+        "shm_attempts_busy": {
+          "exclusive_offset_0": [
+            1,
+            0
+          ],
+          "other_exclusive": [
+            3,
+            1
+          ],
+          "shared": [
+            2,
+            0
+          ],
+          "exclusive_checkpoint": [
+            1,
+            0
+          ],
+          "exclusive_recovery": [
+            0,
+            0
+          ],
+          "exclusive_read_mark": [
+            2,
+            1
+          ],
+          "begin_immediate_foreground": [
+            1,
+            0
+          ],
+          "begin_immediate_statistics": [
+            0,
+            0
+          ]
+        }
+      },
+      "arrived_during": {
+        "all_reads": {
+          "ok": 67,
+          "records": {
+            "info/vfs.unavailable": 1
+          },
+          "latency_ms": {
+            "n": 67,
+            "p50": 7.512,
+            "p95": 18.77,
+            "p99": 1883.888,
+            "max": 1883.888
+          },
+          "dispatch_lag_ms": {
+            "n": 67,
+            "p50": 0.679,
+            "p95": 1.227,
+            "p99": 1.261,
+            "max": 1.261
+          },
+          "service_ms": {
+            "n": 67,
+            "p50": 6.716,
+            "p95": 18.406,
+            "p99": 1883.503,
+            "max": 1883.503
+          }
+        },
+        "write_calls": {
+          "ok": 23,
+          "records": {},
+          "latency_ms": {
+            "n": 23,
+            "p50": 2475.886,
+            "p95": 4822.045,
+            "p99": 5043.102,
+            "max": 5043.102
+          },
+          "dispatch_lag_ms": {
+            "n": 23,
+            "p50": 0.78,
+            "p95": 1.237,
+            "p99": 5.389,
+            "max": 5.389
+          },
+          "service_ms": {
+            "n": 23,
+            "p50": 2474.747,
+            "p95": 4821.433,
+            "p99": 5042.031,
+            "max": 5042.031
+          }
+        }
+      },
+      "actually_started_during": {
+        "all_reads": {
+          "ok": 67,
+          "records": {
+            "info/vfs.unavailable": 1
+          },
+          "latency_ms": {
+            "n": 67,
+            "p50": 7.512,
+            "p95": 18.77,
+            "p99": 1883.888,
+            "max": 1883.888
+          },
+          "dispatch_lag_ms": {
+            "n": 67,
+            "p50": 0.679,
+            "p95": 1.227,
+            "p99": 1.261,
+            "max": 1.261
+          },
+          "service_ms": {
+            "n": 67,
+            "p50": 6.716,
+            "p95": 18.406,
+            "p99": 1883.503,
+            "max": 1883.503
+          }
+        },
+        "write_calls": {
+          "ok": 23,
+          "records": {},
+          "latency_ms": {
+            "n": 23,
+            "p50": 2475.886,
+            "p95": 4822.045,
+            "p99": 5043.102,
+            "max": 5043.102
+          },
+          "dispatch_lag_ms": {
+            "n": 23,
+            "p50": 0.78,
+            "p95": 1.237,
+            "p99": 5.389,
+            "max": 5.389
+          },
+          "service_ms": {
+            "n": 23,
+            "p50": 2474.747,
+            "p95": 4821.433,
+            "p99": 5042.031,
+            "max": 5042.031
+          }
+        }
+      },
+      "entirely_inside": {
+        "ls": 14,
+        "read": 38,
+        "write": 1,
+        "glob": 9,
+        "grep": 5,
+        "search": 0
+      }
+    },
+    {
+      "operation": "batch",
+      "success": true,
+      "records": {},
+      "start_s": 230.101487,
+      "end_s": 238.826079,
+      "duration_s": 8.724592,
+      "updated": 10000,
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 1,
+        "attempts": 1,
+        "begin_requests": 1,
+        "begin_immediate_ms": {
+          "n": 1,
+          "p50": 3449.83,
+          "p95": 3449.83,
+          "p99": 3449.83,
+          "max": 3449.83
+        },
+        "shm_attempts_busy": {
+          "exclusive_offset_0": [
+            44,
+            43
+          ],
+          "other_exclusive": [
+            6,
+            1
+          ],
+          "shared": [
+            45,
+            0
+          ],
+          "exclusive_checkpoint": [
+            1,
+            0
+          ],
+          "exclusive_recovery": [
+            0,
+            0
+          ],
+          "exclusive_read_mark": [
+            5,
+            1
+          ],
+          "begin_immediate_foreground": [
+            1,
+            1
+          ],
+          "begin_immediate_statistics": [
+            0,
+            0
+          ]
+        }
+      },
+      "arrived_during": {
+        "all_reads": {
+          "ok": 131,
+          "records": {
+            "info/vfs.unavailable": 1
+          },
+          "latency_ms": {
+            "n": 131,
+            "p50": 12.607,
+            "p95": 154.283,
+            "p99": 353.466,
+            "max": 2454.181
+          },
+          "dispatch_lag_ms": {
+            "n": 131,
+            "p50": 0.814,
+            "p95": 18.785,
+            "p99": 94.172,
+            "max": 110.316
+          },
+          "service_ms": {
+            "n": 131,
+            "p50": 11.702,
+            "p95": 108.391,
+            "p99": 352.585,
+            "max": 2450.945
+          }
+        },
+        "write_calls": {
+          "ok": 43,
+          "records": {},
+          "latency_ms": {
+            "n": 43,
+            "p50": 3803.511,
+            "p95": 7291.535,
+            "p99": 7914.193,
+            "max": 7914.193
+          },
+          "dispatch_lag_ms": {
+            "n": 43,
+            "p50": 1.025,
+            "p95": 25.401,
+            "p99": 135.414,
+            "max": 135.414
+          },
+          "service_ms": {
+            "n": 43,
+            "p50": 3802.649,
+            "p95": 7291.171,
+            "p99": 7913.724,
+            "max": 7913.724
+          }
+        }
+      },
+      "actually_started_during": {
+        "all_reads": {
+          "ok": 131,
+          "records": {
+            "info/vfs.unavailable": 1
+          },
+          "latency_ms": {
+            "n": 131,
+            "p50": 12.607,
+            "p95": 154.283,
+            "p99": 353.466,
+            "max": 2454.181
+          },
+          "dispatch_lag_ms": {
+            "n": 131,
+            "p50": 0.814,
+            "p95": 18.785,
+            "p99": 94.172,
+            "max": 110.316
+          },
+          "service_ms": {
+            "n": 131,
+            "p50": 11.702,
+            "p95": 108.391,
+            "p99": 352.585,
+            "max": 2450.945
+          }
+        },
+        "write_calls": {
+          "ok": 43,
+          "records": {},
+          "latency_ms": {
+            "n": 43,
+            "p50": 3803.511,
+            "p95": 7291.535,
+            "p99": 7914.193,
+            "max": 7914.193
+          },
+          "dispatch_lag_ms": {
+            "n": 43,
+            "p50": 1.025,
+            "p95": 25.401,
+            "p99": 135.414,
+            "max": 135.414
+          },
+          "service_ms": {
+            "n": 43,
+            "p50": 3802.649,
+            "p95": 7291.171,
+            "p99": 7913.724,
+            "max": 7913.724
+          }
+        }
+      },
+      "entirely_inside": {
+        "ls": 25,
+        "read": 78,
+        "write": 20,
+        "glob": 18,
+        "grep": 9,
+        "search": 1
+      }
+    },
+    {
+      "operation": "refresh",
+      "success": true,
+      "records": {},
+      "start_s": 230.099678,
+      "end_s": 241.785058,
+      "duration_s": 11.68538,
+      "updated": null,
+      "locks": {
+        "retries": 1,
+        "retry_scopes": 47,
+        "attempts": 48,
+        "begin_requests": 47,
+        "SQLITE_BUSY": 1,
+        "begin_immediate_ms": {
+          "n": 45,
+          "p50": 0.165,
+          "p95": 83.464,
+          "p99": 646.07,
+          "max": 646.07
+        },
+        "shm_attempts_busy": {
+          "exclusive_offset_0": [
+            162,
+            117
+          ],
+          "other_exclusive": [
+            67,
+            2
+          ],
+          "shared": [
+            218,
+            0
+          ],
+          "exclusive_checkpoint": [
+            8,
+            0
+          ],
+          "exclusive_recovery": [
+            0,
+            0
+          ],
+          "exclusive_read_mark": [
+            59,
+            2
+          ],
+          "begin_immediate_foreground": [
+            46,
+            8
+          ],
+          "begin_immediate_statistics": [
+            1,
+            1
+          ]
+        }
+      },
+      "arrived_during": {
+        "all_reads": {
+          "ok": 175,
+          "records": {
+            "info/vfs.unavailable": 1
+          },
+          "latency_ms": {
+            "n": 175,
+            "p50": 11.552,
+            "p95": 134.518,
+            "p99": 353.466,
+            "max": 2454.181
+          },
+          "dispatch_lag_ms": {
+            "n": 175,
+            "p50": 0.814,
+            "p95": 17.651,
+            "p99": 94.172,
+            "max": 110.316
+          },
+          "service_ms": {
+            "n": 175,
+            "p50": 10.459,
+            "p95": 85.233,
+            "p99": 352.585,
+            "max": 2450.945
+          }
+        },
+        "write_calls": {
+          "ok": 59,
+          "records": {},
+          "latency_ms": {
+            "n": 59,
+            "p50": 1775.604,
+            "p95": 7291.535,
+            "p99": 7914.193,
+            "max": 7914.193
+          },
+          "dispatch_lag_ms": {
+            "n": 59,
+            "p50": 0.865,
+            "p95": 25.401,
+            "p99": 135.414,
+            "max": 135.414
+          },
+          "service_ms": {
+            "n": 59,
+            "p50": 1775.07,
+            "p95": 7291.171,
+            "p99": 7913.724,
+            "max": 7913.724
+          }
+        }
+      },
+      "actually_started_during": {
+        "all_reads": {
+          "ok": 175,
+          "records": {
+            "info/vfs.unavailable": 1
+          },
+          "latency_ms": {
+            "n": 175,
+            "p50": 11.552,
+            "p95": 134.518,
+            "p99": 353.466,
+            "max": 2454.181
+          },
+          "dispatch_lag_ms": {
+            "n": 175,
+            "p50": 0.814,
+            "p95": 17.651,
+            "p99": 94.172,
+            "max": 110.316
+          },
+          "service_ms": {
+            "n": 175,
+            "p50": 10.459,
+            "p95": 85.233,
+            "p99": 352.585,
+            "max": 2450.945
+          }
+        },
+        "write_calls": {
+          "ok": 59,
+          "records": {},
+          "latency_ms": {
+            "n": 59,
+            "p50": 1775.604,
+            "p95": 7291.535,
+            "p99": 7914.193,
+            "max": 7914.193
+          },
+          "dispatch_lag_ms": {
+            "n": 59,
+            "p50": 0.865,
+            "p95": 25.401,
+            "p99": 135.414,
+            "max": 135.414
+          },
+          "service_ms": {
+            "n": 59,
+            "p50": 1775.07,
+            "p95": 7291.171,
+            "p99": 7913.724,
+            "max": 7913.724
+          }
+        }
+      },
+      "entirely_inside": {
+        "ls": 34,
+        "read": 104,
+        "write": 48,
+        "glob": 24,
+        "grep": 12,
+        "search": 1
+      }
+    }
+  ],
+  "revision": 3,
+  "barrier": false
+}

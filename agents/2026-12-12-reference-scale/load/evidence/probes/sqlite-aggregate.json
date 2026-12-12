@@ -1,0 +1,54 @@
+[
+  {
+    "scope": [
+      "/dept/unit/team/shared/desk/*.txt"
+    ],
+    "rows": 10,
+    "records": [
+      "vfs.unavailable"
+    ],
+    "visible_docs": 1021848,
+    "sum_dl": 7525311,
+    "aggregate_s": 2.459716,
+    "plan": [
+      "MATERIALIZE visible",
+      "COMPOUND QUERY",
+      "LEFT-MOST SUBQUERY",
+      "SEARCH vfs_entries USING INDEX ix_vfs_entries_everyone_path (everyone_level>?)",
+      "UNION ALL",
+      "SCAN pts VIRTUAL TABLE INDEX 1:",
+      "SEARCH vfs_entries USING INDEX sqlite_autoindex_vfs_entries_1 (path=?)",
+      "UNION ALL",
+      "SCAN rng VIRTUAL TABLE INDEX 1:",
+      "SEARCH vfs_entries USING INDEX sqlite_autoindex_vfs_entries_1 (path>? AND path<?)",
+      "SEARCH vfs_lex_docs USING INDEX ix_vfs_lex_docs_entry (epoch=?)",
+      "BLOOM FILTER ON visible (entry_id=?)",
+      "SEARCH visible USING AUTOMATIC COVERING INDEX (entry_id=?)"
+    ]
+  },
+  {
+    "scope": [],
+    "rows": 10,
+    "records": [
+      "vfs.unavailable"
+    ],
+    "visible_docs": 1021848,
+    "sum_dl": 7525311,
+    "aggregate_s": 3.300442,
+    "plan": [
+      "MATERIALIZE visible",
+      "COMPOUND QUERY",
+      "LEFT-MOST SUBQUERY",
+      "SEARCH vfs_entries USING INDEX ix_vfs_entries_everyone_path (everyone_level>?)",
+      "UNION ALL",
+      "SCAN pts VIRTUAL TABLE INDEX 1:",
+      "SEARCH vfs_entries USING INDEX sqlite_autoindex_vfs_entries_1 (path=?)",
+      "UNION ALL",
+      "SCAN rng VIRTUAL TABLE INDEX 1:",
+      "SEARCH vfs_entries USING INDEX sqlite_autoindex_vfs_entries_1 (path>? AND path<?)",
+      "SEARCH vfs_lex_docs USING INDEX ix_vfs_lex_docs_entry (epoch=?)",
+      "BLOOM FILTER ON visible (entry_id=?)",
+      "SEARCH visible USING AUTOMATIC COVERING INDEX (entry_id=?)"
+    ]
+  }
+]

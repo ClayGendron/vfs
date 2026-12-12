@@ -1,0 +1,70 @@
+{
+  "ready": {
+    "entries": 1011300,
+    "files": 1010273,
+    "dirty": 0,
+    "texts": 1010273,
+    "versions": 1010273,
+    "chunks": 1021273,
+    "segments": 2051366,
+    "edges": 1011299,
+    "subjects": 1010273,
+    "published": 21,
+    "sqlite_version": "3.46.1",
+    "journal_mode": "wal",
+    "synchronous": 2,
+    "busy_timeout": 5000
+  },
+  "probe": {
+    "retries": 0,
+    "begin_immediate_ms": {
+      "n": 1,
+      "p50": 57.167,
+      "p95": 57.167,
+      "p99": 57.167,
+      "max": 57.167
+    },
+    "shm_attempts_busy": {
+      "exclusive_offset_0": [
+        6,
+        5
+      ],
+      "other_exclusive": [
+        0,
+        0
+      ],
+      "shared": [
+        7,
+        0
+      ]
+    }
+  },
+  "reader": {
+    "retries": 0,
+    "retry_scopes": 5,
+    "attempts": 5,
+    "begin_immediate_ms": {
+      "n": 0
+    },
+    "shm_attempts_busy": {
+      "exclusive_offset_0": [
+        0,
+        0
+      ],
+      "other_exclusive": [
+        0,
+        0
+      ],
+      "shared": [
+        10,
+        0
+      ]
+    }
+  },
+  "search_under_lock": {
+    "rows": 10,
+    "records": [
+      "vfs.unavailable"
+    ]
+  }
+}

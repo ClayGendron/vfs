@@ -1,0 +1,315 @@
+{
+  "pairs": [
+    {
+      "lanes": 8,
+      "parents": "one",
+      "ok": 160,
+      "errors": {},
+      "elapsed_s": 2.0462,
+      "ok_s": 78.19,
+      "service_ms": {
+        "n": 160,
+        "p50": 78.693,
+        "p95": 280.477,
+        "p99": 546.36,
+        "max": 557.347
+      },
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 160,
+        "attempts": 160,
+        "bump_statements": 160,
+        "waiting_ShareLock_transaction": 26,
+        "waiting_ExclusiveLock_tuple": 2,
+        "acquired_ShareLock_transaction": 26,
+        "acquired_in_parent_bump": 28,
+        "acquired_ExclusiveLock_tuple": 2,
+        "scopes_with_acquired_wait": 19,
+        "acquired_wait_ms": {
+          "n": 28,
+          "p50": 5.92,
+          "p95": 131.495,
+          "p99": 131.714,
+          "max": 131.714
+        }
+      },
+      "strategy": "direct",
+      "width": 0,
+      "committed_version_step": 160
+    },
+    {
+      "lanes": 8,
+      "parents": "one",
+      "ok": 160,
+      "errors": {},
+      "elapsed_s": 1.7358,
+      "ok_s": 92.18,
+      "service_ms": {
+        "n": 160,
+        "p50": 66.916,
+        "p95": 134.937,
+        "p99": 469.59,
+        "max": 481.412
+      },
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 160,
+        "attempts": 160,
+        "scopes_with_acquired_wait": 0,
+        "acquired_wait_ms": {
+          "n": 0
+        }
+      },
+      "strategy": "stripes",
+      "width": 8,
+      "committed_version_step": 160
+    },
+    {
+      "lanes": 16,
+      "parents": "one",
+      "ok": 160,
+      "errors": {},
+      "elapsed_s": 1.3487,
+      "ok_s": 118.64,
+      "service_ms": {
+        "n": 160,
+        "p50": 125.39,
+        "p95": 177.93,
+        "p99": 185.18,
+        "max": 205.545
+      },
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 160,
+        "attempts": 160,
+        "scopes_with_acquired_wait": 0,
+        "acquired_wait_ms": {
+          "n": 0
+        }
+      },
+      "strategy": "stripes",
+      "width": 16,
+      "committed_version_step": 160
+    },
+    {
+      "lanes": 16,
+      "parents": "one",
+      "ok": 160,
+      "errors": {},
+      "elapsed_s": 1.507,
+      "ok_s": 106.17,
+      "service_ms": {
+        "n": 160,
+        "p50": 131.388,
+        "p95": 243.113,
+        "p99": 351.099,
+        "max": 401.273
+      },
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 160,
+        "attempts": 160,
+        "bump_statements": 160,
+        "waiting_ShareLock_transaction": 596,
+        "waiting_ExclusiveLock_tuple": 98,
+        "acquired_ShareLock_transaction": 596,
+        "acquired_in_parent_bump": 694,
+        "acquired_ExclusiveLock_tuple": 98,
+        "scopes_with_acquired_wait": 156,
+        "acquired_wait_ms": {
+          "n": 694,
+          "p50": 8.178,
+          "p95": 10.964,
+          "p99": 13.744,
+          "max": 21.152
+        }
+      },
+      "strategy": "direct",
+      "width": 0,
+      "committed_version_step": 160
+    },
+    {
+      "lanes": 16,
+      "parents": "one",
+      "ok": 160,
+      "errors": {},
+      "elapsed_s": 2.0561,
+      "ok_s": 77.82,
+      "service_ms": {
+        "n": 160,
+        "p50": 184.496,
+        "p95": 313.204,
+        "p99": 383.044,
+        "max": 413.425
+      },
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 160,
+        "attempts": 160,
+        "bump_statements": 160,
+        "waiting_ShareLock_transaction": 644,
+        "waiting_ExclusiveLock_tuple": 90,
+        "acquired_ShareLock_transaction": 644,
+        "acquired_in_parent_bump": 734,
+        "acquired_ExclusiveLock_tuple": 90,
+        "scopes_with_acquired_wait": 156,
+        "acquired_wait_ms": {
+          "n": 734,
+          "p50": 10.182,
+          "p95": 16.575,
+          "p99": 38.266,
+          "max": 44.016
+        }
+      },
+      "strategy": "direct",
+      "width": 0,
+      "committed_version_step": 160
+    },
+    {
+      "lanes": 16,
+      "parents": "one",
+      "ok": 160,
+      "errors": {},
+      "elapsed_s": 2.3102,
+      "ok_s": 69.26,
+      "service_ms": {
+        "n": 160,
+        "p50": 207.22,
+        "p95": 410.729,
+        "p99": 429.554,
+        "max": 476.659
+      },
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 160,
+        "attempts": 160,
+        "scopes_with_acquired_wait": 0,
+        "acquired_wait_ms": {
+          "n": 0
+        }
+      },
+      "strategy": "stripes",
+      "width": 16,
+      "committed_version_step": 160
+    },
+    {
+      "lanes": 8,
+      "parents": "one",
+      "ok": 160,
+      "errors": {},
+      "elapsed_s": 1.9653,
+      "ok_s": 81.41,
+      "service_ms": {
+        "n": 160,
+        "p50": 84.639,
+        "p95": 186.2,
+        "p99": 213.274,
+        "max": 225.037
+      },
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 160,
+        "attempts": 160,
+        "scopes_with_acquired_wait": 0,
+        "acquired_wait_ms": {
+          "n": 0
+        }
+      },
+      "strategy": "stripes",
+      "width": 8,
+      "committed_version_step": 160
+    },
+    {
+      "lanes": 8,
+      "parents": "one",
+      "ok": 160,
+      "errors": {},
+      "elapsed_s": 2.6893,
+      "ok_s": 59.5,
+      "service_ms": {
+        "n": 160,
+        "p50": 110.404,
+        "p95": 224.286,
+        "p99": 452.378,
+        "max": 465.846
+      },
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 160,
+        "attempts": 160,
+        "bump_statements": 160,
+        "waiting_ShareLock_transaction": 134,
+        "waiting_ExclusiveLock_tuple": 22,
+        "acquired_ShareLock_transaction": 134,
+        "acquired_in_parent_bump": 156,
+        "acquired_ExclusiveLock_tuple": 22,
+        "scopes_with_acquired_wait": 59,
+        "acquired_wait_ms": {
+          "n": 156,
+          "p50": 8.345,
+          "p95": 75.035,
+          "p99": 141.086,
+          "max": 141.312
+        }
+      },
+      "strategy": "direct",
+      "width": 0,
+      "committed_version_step": 160
+    }
+  ],
+  "guard": {
+    "wrong_path_refused": 1,
+    "prior_version_visible": 1,
+    "rollback_clean": 1,
+    "rival": {
+      "retries": 0,
+      "waiting_ShareLock_transaction": 1,
+      "acquired_ShareLock_transaction": 1,
+      "acquired_in_update": 1,
+      "scopes_with_acquired_wait": 1,
+      "acquired_wait_ms": {
+        "n": 1,
+        "p50": 15.983,
+        "p95": 15.983,
+        "p99": 15.983,
+        "max": 15.983
+      }
+    }
+  },
+  "direct": {
+    "before": 2881,
+    "returned": 2882,
+    "base": 2882,
+    "effective": 2882
+  },
+  "striped": {
+    "before": 2882,
+    "returned": 2882,
+    "base": 2882,
+    "effective": 2883
+  },
+  "named_after_wait": {
+    "before": 2883,
+    "returned": 2885,
+    "before_fold_stat": 2884,
+    "effective": 2885,
+    "after_fold_stat": 2885,
+    "rival": {
+      "retries": 0,
+      "retry_scopes": 1,
+      "attempts": 1,
+      "bump_statements": 1,
+      "waiting_ShareLock_transaction": 1,
+      "acquired_ShareLock_transaction": 1,
+      "acquired_in_parent_bump": 1,
+      "scopes_with_acquired_wait": 1,
+      "acquired_wait_ms": {
+        "n": 1,
+        "p50": 5.803,
+        "p95": 5.803,
+        "p99": 5.803,
+        "max": 5.803
+      }
+    }
+  }
+}

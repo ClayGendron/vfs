@@ -1,0 +1,67 @@
+{
+  "rows_per_trial": 16345,
+  "indexes": 18,
+  "trials": [
+    {
+      "counters": {
+        "statements": 2,
+        "updated": 16345
+      },
+      "plan_nodes": {
+        "SEARCH vfs_entries USING INDEX ix_vfs_entries_entry_id (entry_id=?)": 2,
+        "LIST SUBQUERY 2": 2,
+        "SCAN 10889-ROW VALUES CLAUSE": 1,
+        "SCAN 5456-ROW VALUES CLAUSE": 1
+      },
+      "entry_scan_rows": {},
+      "vm_steps": 1618201,
+      "input_slice": 16345
+    },
+    {
+      "counters": {
+        "statements": 64,
+        "updated": 16345
+      },
+      "plan_nodes": {
+        "SEARCH vfs_entries USING INDEX ix_vfs_entries_entry_id (entry_id=?)": 64,
+        "LIST SUBQUERY 2": 64,
+        "SCAN 256-ROW VALUES CLAUSE": 63,
+        "SCAN 217-ROW VALUES CLAUSE": 1
+      },
+      "entry_scan_rows": {},
+      "vm_steps": 1619565,
+      "input_slice": 256
+    },
+    {
+      "counters": {
+        "statements": 64,
+        "updated": 16345
+      },
+      "plan_nodes": {
+        "SEARCH vfs_entries USING INDEX ix_vfs_entries_entry_id (entry_id=?)": 64,
+        "LIST SUBQUERY 2": 64,
+        "SCAN 256-ROW VALUES CLAUSE": 63,
+        "SCAN 217-ROW VALUES CLAUSE": 1
+      },
+      "entry_scan_rows": {},
+      "vm_steps": 1619563,
+      "input_slice": 256
+    },
+    {
+      "counters": {
+        "statements": 2,
+        "updated": 16345
+      },
+      "plan_nodes": {
+        "SEARCH vfs_entries USING INDEX ix_vfs_entries_entry_id (entry_id=?)": 2,
+        "LIST SUBQUERY 2": 2,
+        "SCAN 10889-ROW VALUES CLAUSE": 1,
+        "SCAN 5456-ROW VALUES CLAUSE": 1
+      },
+      "entry_scan_rows": {},
+      "vm_steps": 1618199,
+      "input_slice": 16345
+    }
+  ],
+  "uncommitted_residue": 0
+}

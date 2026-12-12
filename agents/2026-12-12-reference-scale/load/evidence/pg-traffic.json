@@ -1,0 +1,1388 @@
+{
+  "before": {
+    "entries": 1011300,
+    "files": 1010273,
+    "dirty": 0,
+    "texts": 1010273,
+    "versions": 1010273,
+    "chunks": 1021273,
+    "segments": 2051366,
+    "edges": 1011299
+  },
+  "after": {
+    "entries": 1011530,
+    "files": 1010503,
+    "dirty": 10238,
+    "texts": 1010503,
+    "versions": 1032573,
+    "chunks": 1021666,
+    "segments": 2051596,
+    "edges": 1011529
+  },
+  "phases": {
+    "control": {
+      "cgroup_cpu": {
+        "usage_usec": 89149282,
+        "nr_periods": 300,
+        "nr_throttled": 23,
+        "throttled_usec": 1329495
+      },
+      "read": {
+        "retries": 0,
+        "retry_scopes": 450,
+        "attempts": 450,
+        "scopes_with_acquired_wait": 0,
+        "acquired_wait_ms": {
+          "n": 0
+        }
+      },
+      "write": {
+        "retries": 0,
+        "retry_scopes": 150,
+        "attempts": 150,
+        "bump_statements": 15,
+        "scopes_with_acquired_wait": 0,
+        "acquired_wait_ms": {
+          "n": 0
+        }
+      },
+      "done_at_sample": 600,
+      "drained_after_end_ms": 0,
+      "completed_by_end": 600,
+      "all_reads": {
+        "ok": 450,
+        "records": {
+          "info/vfs.unavailable": 1
+        },
+        "latency_ms": {
+          "n": 450,
+          "p50": 7.171,
+          "p95": 123.877,
+          "p99": 348.026,
+          "max": 827.004
+        },
+        "dispatch_lag_ms": {
+          "n": 450,
+          "p50": 0.79,
+          "p95": 23.06,
+          "p99": 165.282,
+          "max": 276.584
+        },
+        "service_ms": {
+          "n": 450,
+          "p50": 6.36,
+          "p95": 81.967,
+          "p99": 252.387,
+          "max": 826.098
+        }
+      },
+      "write_calls": {
+        "ok": 150,
+        "records": {},
+        "latency_ms": {
+          "n": 150,
+          "p50": 19.761,
+          "p95": 159.546,
+          "p99": 439.082,
+          "max": 571.326
+        },
+        "dispatch_lag_ms": {
+          "n": 150,
+          "p50": 0.801,
+          "p95": 19.067,
+          "p99": 126.361,
+          "max": 153.785
+        },
+        "service_ms": {
+          "n": 150,
+          "p50": 19.159,
+          "p95": 142.145,
+          "p99": 404.804,
+          "max": 568.996
+        }
+      },
+      "by_verb": {
+        "ls": {
+          "ok": 90,
+          "records": {},
+          "latency_ms": {
+            "n": 90,
+            "p50": 7.888,
+            "p95": 70.639,
+            "p99": 387.658,
+            "max": 387.658
+          },
+          "dispatch_lag_ms": {
+            "n": 90,
+            "p50": 0.754,
+            "p95": 37.054,
+            "p99": 191.716,
+            "max": 191.716
+          },
+          "service_ms": {
+            "n": 90,
+            "p50": 7.249,
+            "p95": 45.342,
+            "p99": 252.387,
+            "max": 252.387
+          }
+        },
+        "read": {
+          "ok": 269,
+          "records": {},
+          "latency_ms": {
+            "n": 269,
+            "p50": 6.216,
+            "p95": 105.548,
+            "p99": 348.026,
+            "max": 476.003
+          },
+          "dispatch_lag_ms": {
+            "n": 269,
+            "p50": 0.802,
+            "p95": 23.06,
+            "p99": 190.113,
+            "max": 276.584
+          },
+          "service_ms": {
+            "n": 269,
+            "p50": 5.429,
+            "p95": 60.432,
+            "p99": 176.198,
+            "max": 287.691
+          }
+        },
+        "glob": {
+          "ok": 60,
+          "records": {},
+          "latency_ms": {
+            "n": 60,
+            "p50": 8.201,
+            "p95": 23.335,
+            "p99": 309.431,
+            "max": 309.431
+          },
+          "dispatch_lag_ms": {
+            "n": 60,
+            "p50": 0.776,
+            "p95": 3.531,
+            "p99": 81.361,
+            "max": 81.361
+          },
+          "service_ms": {
+            "n": 60,
+            "p50": 7.214,
+            "p95": 21.666,
+            "p99": 292.884,
+            "max": 292.884
+          }
+        },
+        "grep": {
+          "ok": 30,
+          "records": {},
+          "latency_ms": {
+            "n": 30,
+            "p50": 43.664,
+            "p95": 159.505,
+            "p99": 322.265,
+            "max": 322.265
+          },
+          "dispatch_lag_ms": {
+            "n": 30,
+            "p50": 0.703,
+            "p95": 12.88,
+            "p99": 25.942,
+            "max": 25.942
+          },
+          "service_ms": {
+            "n": 30,
+            "p50": 42.751,
+            "p95": 158.955,
+            "p99": 296.323,
+            "max": 296.323
+          }
+        },
+        "search": {
+          "ok": 1,
+          "records": {
+            "info/vfs.unavailable": 1
+          },
+          "latency_ms": {
+            "n": 1,
+            "p50": 827.004,
+            "p95": 827.004,
+            "p99": 827.004,
+            "max": 827.004
+          },
+          "dispatch_lag_ms": {
+            "n": 1,
+            "p50": 0.907,
+            "p95": 0.907,
+            "p99": 0.907,
+            "max": 0.907
+          },
+          "service_ms": {
+            "n": 1,
+            "p50": 826.098,
+            "p95": 826.098,
+            "p99": 826.098,
+            "max": 826.098
+          }
+        }
+      },
+      "bulk_reads": {
+        "ok": 90,
+        "records": {},
+        "latency_ms": {
+          "n": 90,
+          "p50": 6.113,
+          "p95": 119.656,
+          "p99": 476.003,
+          "max": 476.003
+        },
+        "dispatch_lag_ms": {
+          "n": 90,
+          "p50": 0.785,
+          "p95": 16.253,
+          "p99": 276.584,
+          "max": 276.584
+        },
+        "service_ms": {
+          "n": 90,
+          "p50": 5.28,
+          "p95": 104.768,
+          "p99": 199.418,
+          "max": 199.418
+        }
+      }
+    },
+    "bulk": {
+      "cgroup_cpu": {
+        "usage_usec": 543298300,
+        "nr_periods": 2001,
+        "nr_throttled": 142,
+        "throttled_usec": 5955406
+      },
+      "read": {
+        "retries": 0,
+        "retry_scopes": 3000,
+        "attempts": 3000,
+        "scopes_with_acquired_wait": 0,
+        "acquired_wait_ms": {
+          "n": 0
+        }
+      },
+      "write": {
+        "retries": 0,
+        "retry_scopes": 1000,
+        "attempts": 1000,
+        "bump_statements": 100,
+        "scopes_with_acquired_wait": 0,
+        "acquired_wait_ms": {
+          "n": 0
+        }
+      },
+      "done_at_sample": 3998,
+      "drained_after_end_ms": 253.409,
+      "completed_by_end": 3998,
+      "all_reads": {
+        "ok": 3000,
+        "records": {
+          "info/vfs.unavailable": 7
+        },
+        "latency_ms": {
+          "n": 3000,
+          "p50": 5.933,
+          "p95": 104.085,
+          "p99": 247.204,
+          "max": 861.627
+        },
+        "dispatch_lag_ms": {
+          "n": 3000,
+          "p50": 0.828,
+          "p95": 5.593,
+          "p99": 78.611,
+          "max": 287.13
+        },
+        "service_ms": {
+          "n": 3000,
+          "p50": 5.037,
+          "p95": 82.023,
+          "p99": 188.072,
+          "max": 861.051
+        }
+      },
+      "write_calls": {
+        "ok": 1000,
+        "records": {},
+        "latency_ms": {
+          "n": 1000,
+          "p50": 21.582,
+          "p95": 88.819,
+          "p99": 241.471,
+          "max": 468.29
+        },
+        "dispatch_lag_ms": {
+          "n": 1000,
+          "p50": 0.824,
+          "p95": 5.23,
+          "p99": 67.346,
+          "max": 216.793
+        },
+        "service_ms": {
+          "n": 1000,
+          "p50": 20.739,
+          "p95": 69.948,
+          "p99": 191.214,
+          "max": 352.29
+        }
+      },
+      "by_verb": {
+        "ls": {
+          "ok": 600,
+          "records": {},
+          "latency_ms": {
+            "n": 600,
+            "p50": 7.028,
+            "p95": 39.887,
+            "p99": 171.458,
+            "max": 362.339
+          },
+          "dispatch_lag_ms": {
+            "n": 600,
+            "p50": 0.841,
+            "p95": 4.279,
+            "p99": 67.864,
+            "max": 246.176
+          },
+          "service_ms": {
+            "n": 600,
+            "p50": 6.212,
+            "p95": 32.017,
+            "p99": 84.725,
+            "max": 292.269
+          }
+        },
+        "read": {
+          "ok": 1793,
+          "records": {},
+          "latency_ms": {
+            "n": 1793,
+            "p50": 5.058,
+            "p95": 35.975,
+            "p99": 178.18,
+            "max": 395.842
+          },
+          "dispatch_lag_ms": {
+            "n": 1793,
+            "p50": 0.835,
+            "p95": 8.228,
+            "p99": 92.393,
+            "max": 287.13
+          },
+          "service_ms": {
+            "n": 1793,
+            "p50": 4.286,
+            "p95": 26.831,
+            "p99": 109.284,
+            "max": 373.571
+          }
+        },
+        "glob": {
+          "ok": 400,
+          "records": {},
+          "latency_ms": {
+            "n": 400,
+            "p50": 6.502,
+            "p95": 34.421,
+            "p99": 173.486,
+            "max": 453.628
+          },
+          "dispatch_lag_ms": {
+            "n": 400,
+            "p50": 0.782,
+            "p95": 2.683,
+            "p99": 65.979,
+            "max": 148.26
+          },
+          "service_ms": {
+            "n": 400,
+            "p50": 5.767,
+            "p95": 26.582,
+            "p99": 116.413,
+            "max": 401.63
+          }
+        },
+        "grep": {
+          "ok": 200,
+          "records": {},
+          "latency_ms": {
+            "n": 200,
+            "p50": 81.66,
+            "p95": 236.387,
+            "p99": 320.826,
+            "max": 803.542
+          },
+          "dispatch_lag_ms": {
+            "n": 200,
+            "p50": 0.836,
+            "p95": 3.536,
+            "p99": 33.402,
+            "max": 106.874
+          },
+          "service_ms": {
+            "n": 200,
+            "p50": 80.844,
+            "p95": 227.293,
+            "p99": 318.03,
+            "max": 775.834
+          }
+        },
+        "search": {
+          "ok": 7,
+          "records": {
+            "info/vfs.unavailable": 7
+          },
+          "latency_ms": {
+            "n": 7,
+            "p50": 683.027,
+            "p95": 861.627,
+            "p99": 861.627,
+            "max": 861.627
+          },
+          "dispatch_lag_ms": {
+            "n": 7,
+            "p50": 0.577,
+            "p95": 1.418,
+            "p99": 1.418,
+            "max": 1.418
+          },
+          "service_ms": {
+            "n": 7,
+            "p50": 682.608,
+            "p95": 861.051,
+            "p99": 861.051,
+            "max": 861.051
+          }
+        }
+      },
+      "bulk_reads": {
+        "ok": 600,
+        "records": {},
+        "latency_ms": {
+          "n": 600,
+          "p50": 5.089,
+          "p95": 51.941,
+          "p99": 211.263,
+          "max": 375.626
+        },
+        "dispatch_lag_ms": {
+          "n": 600,
+          "p50": 0.835,
+          "p95": 9.628,
+          "p99": 78.611,
+          "max": 218.418
+        },
+        "service_ms": {
+          "n": 600,
+          "p50": 4.333,
+          "p95": 27.609,
+          "p99": 147.926,
+          "max": 373.571
+        }
+      }
+    },
+    "bulk_refresh": {
+      "cgroup_cpu": {
+        "usage_usec": 505231284,
+        "nr_periods": 1998,
+        "nr_throttled": 163,
+        "throttled_usec": 7367763
+      },
+      "read": {
+        "retries": 0,
+        "retry_scopes": 3000,
+        "attempts": 3000,
+        "scopes_with_acquired_wait": 0,
+        "acquired_wait_ms": {
+          "n": 0
+        }
+      },
+      "write": {
+        "retries": 0,
+        "retry_scopes": 1000,
+        "attempts": 1000,
+        "bump_statements": 100,
+        "waiting_ShareLock_transaction": 2,
+        "acquired_ShareLock_transaction": 2,
+        "acquired_in_update": 2,
+        "scopes_with_acquired_wait": 2,
+        "acquired_wait_ms": {
+          "n": 2,
+          "p50": 39.05,
+          "p95": 77.099,
+          "p99": 77.099,
+          "max": 77.099
+        }
+      },
+      "done_at_sample": 4000,
+      "drained_after_end_ms": 0,
+      "completed_by_end": 4000,
+      "all_reads": {
+        "ok": 3000,
+        "records": {
+          "info/vfs.unavailable": 7
+        },
+        "latency_ms": {
+          "n": 3000,
+          "p50": 5.804,
+          "p95": 114.709,
+          "p99": 353.574,
+          "max": 1622.015
+        },
+        "dispatch_lag_ms": {
+          "n": 3000,
+          "p50": 0.848,
+          "p95": 8.399,
+          "p99": 108.923,
+          "max": 268.647
+        },
+        "service_ms": {
+          "n": 3000,
+          "p50": 4.903,
+          "p95": 96.209,
+          "p99": 286.272,
+          "max": 1620.963
+        }
+      },
+      "write_calls": {
+        "ok": 1000,
+        "records": {},
+        "latency_ms": {
+          "n": 1000,
+          "p50": 20.876,
+          "p95": 114.455,
+          "p99": 324.289,
+          "max": 837.13
+        },
+        "dispatch_lag_ms": {
+          "n": 1000,
+          "p50": 0.838,
+          "p95": 6.353,
+          "p99": 92.4,
+          "max": 231.334
+        },
+        "service_ms": {
+          "n": 1000,
+          "p50": 20.057,
+          "p95": 82.411,
+          "p99": 304.517,
+          "max": 766.595
+        }
+      },
+      "by_verb": {
+        "ls": {
+          "ok": 600,
+          "records": {},
+          "latency_ms": {
+            "n": 600,
+            "p50": 6.566,
+            "p95": 67.035,
+            "p99": 231.182,
+            "max": 552.653
+          },
+          "dispatch_lag_ms": {
+            "n": 600,
+            "p50": 0.834,
+            "p95": 7.715,
+            "p99": 103.322,
+            "max": 216.651
+          },
+          "service_ms": {
+            "n": 600,
+            "p50": 5.762,
+            "p95": 39.789,
+            "p99": 153.55,
+            "max": 405.616
+          }
+        },
+        "read": {
+          "ok": 1793,
+          "records": {},
+          "latency_ms": {
+            "n": 1793,
+            "p50": 5.096,
+            "p95": 43.856,
+            "p99": 239.901,
+            "max": 531.222
+          },
+          "dispatch_lag_ms": {
+            "n": 1793,
+            "p50": 0.851,
+            "p95": 9.579,
+            "p99": 109.362,
+            "max": 268.647
+          },
+          "service_ms": {
+            "n": 1793,
+            "p50": 4.292,
+            "p95": 29.018,
+            "p99": 126.874,
+            "max": 480.583
+          }
+        },
+        "glob": {
+          "ok": 400,
+          "records": {},
+          "latency_ms": {
+            "n": 400,
+            "p50": 6.294,
+            "p95": 29.885,
+            "p99": 245.212,
+            "max": 551.834
+          },
+          "dispatch_lag_ms": {
+            "n": 400,
+            "p50": 0.84,
+            "p95": 4.934,
+            "p99": 107.767,
+            "max": 223.449
+          },
+          "service_ms": {
+            "n": 400,
+            "p50": 5.538,
+            "p95": 26.147,
+            "p99": 177.39,
+            "max": 533.582
+          }
+        },
+        "grep": {
+          "ok": 200,
+          "records": {},
+          "latency_ms": {
+            "n": 200,
+            "p50": 95.08,
+            "p95": 324.979,
+            "p99": 508.291,
+            "max": 962.373
+          },
+          "dispatch_lag_ms": {
+            "n": 200,
+            "p50": 0.854,
+            "p95": 2.923,
+            "p99": 125.227,
+            "max": 225.924
+          },
+          "service_ms": {
+            "n": 200,
+            "p50": 94.498,
+            "p95": 286.272,
+            "p99": 444.003,
+            "max": 932.957
+          }
+        },
+        "search": {
+          "ok": 7,
+          "records": {
+            "info/vfs.unavailable": 7
+          },
+          "latency_ms": {
+            "n": 7,
+            "p50": 651.632,
+            "p95": 1622.015,
+            "p99": 1622.015,
+            "max": 1622.015
+          },
+          "dispatch_lag_ms": {
+            "n": 7,
+            "p50": 0.942,
+            "p95": 1.07,
+            "p99": 1.07,
+            "max": 1.07
+          },
+          "service_ms": {
+            "n": 7,
+            "p50": 651.115,
+            "p95": 1620.963,
+            "p99": 1620.963,
+            "max": 1620.963
+          }
+        }
+      },
+      "bulk_reads": {
+        "ok": 600,
+        "records": {},
+        "latency_ms": {
+          "n": 600,
+          "p50": 5.241,
+          "p95": 57.544,
+          "p99": 167.79,
+          "max": 500.309
+        },
+        "dispatch_lag_ms": {
+          "n": 600,
+          "p50": 0.857,
+          "p95": 11.573,
+          "p99": 110.045,
+          "max": 268.647
+        },
+        "service_ms": {
+          "n": 600,
+          "p50": 4.458,
+          "p95": 31.679,
+          "p99": 94.455,
+          "max": 231.662
+        }
+      }
+    },
+    "after": {
+      "cgroup_cpu": {
+        "usage_usec": 76690335,
+        "nr_periods": 299,
+        "nr_throttled": 10,
+        "throttled_usec": 405585
+      },
+      "read": {
+        "retries": 0,
+        "retry_scopes": 450,
+        "attempts": 450,
+        "scopes_with_acquired_wait": 0,
+        "acquired_wait_ms": {
+          "n": 0
+        }
+      },
+      "write": {
+        "retries": 0,
+        "retry_scopes": 150,
+        "attempts": 150,
+        "bump_statements": 15,
+        "scopes_with_acquired_wait": 0,
+        "acquired_wait_ms": {
+          "n": 0
+        }
+      },
+      "done_at_sample": 600,
+      "drained_after_end_ms": 0,
+      "completed_by_end": 600,
+      "all_reads": {
+        "ok": 450,
+        "records": {
+          "info/vfs.unavailable": 1
+        },
+        "latency_ms": {
+          "n": 450,
+          "p50": 5.493,
+          "p95": 96.241,
+          "p99": 202.166,
+          "max": 563.793
+        },
+        "dispatch_lag_ms": {
+          "n": 450,
+          "p50": 0.827,
+          "p95": 2.862,
+          "p99": 37.624,
+          "max": 116.182
+        },
+        "service_ms": {
+          "n": 450,
+          "p50": 4.623,
+          "p95": 87.267,
+          "p99": 153.343,
+          "max": 562.75
+        }
+      },
+      "write_calls": {
+        "ok": 150,
+        "records": {},
+        "latency_ms": {
+          "n": 150,
+          "p50": 19.352,
+          "p95": 68.307,
+          "p99": 93.571,
+          "max": 319.196
+        },
+        "dispatch_lag_ms": {
+          "n": 150,
+          "p50": 0.84,
+          "p95": 2.359,
+          "p99": 12.274,
+          "max": 28.429
+        },
+        "service_ms": {
+          "n": 150,
+          "p50": 18.407,
+          "p95": 60.259,
+          "p99": 73.45,
+          "max": 315.244
+        }
+      },
+      "by_verb": {
+        "ls": {
+          "ok": 90,
+          "records": {},
+          "latency_ms": {
+            "n": 90,
+            "p50": 6.375,
+            "p95": 25.512,
+            "p99": 96.241,
+            "max": 96.241
+          },
+          "dispatch_lag_ms": {
+            "n": 90,
+            "p50": 0.891,
+            "p95": 2.992,
+            "p99": 56.826,
+            "max": 56.826
+          },
+          "service_ms": {
+            "n": 90,
+            "p50": 5.589,
+            "p95": 21.386,
+            "p99": 58.618,
+            "max": 58.618
+          }
+        },
+        "read": {
+          "ok": 269,
+          "records": {},
+          "latency_ms": {
+            "n": 269,
+            "p50": 4.891,
+            "p95": 20.16,
+            "p99": 142.707,
+            "max": 253.939
+          },
+          "dispatch_lag_ms": {
+            "n": 269,
+            "p50": 0.822,
+            "p95": 2.231,
+            "p99": 26.478,
+            "max": 116.182
+          },
+          "service_ms": {
+            "n": 269,
+            "p50": 4.116,
+            "p95": 17.983,
+            "p99": 53.073,
+            "max": 248.01
+          }
+        },
+        "glob": {
+          "ok": 60,
+          "records": {},
+          "latency_ms": {
+            "n": 60,
+            "p50": 5.908,
+            "p95": 27.881,
+            "p99": 227.996,
+            "max": 227.996
+          },
+          "dispatch_lag_ms": {
+            "n": 60,
+            "p50": 0.755,
+            "p95": 5.478,
+            "p99": 109.303,
+            "max": 109.303
+          },
+          "service_ms": {
+            "n": 60,
+            "p50": 5.209,
+            "p95": 24.76,
+            "p99": 118.693,
+            "max": 118.693
+          }
+        },
+        "grep": {
+          "ok": 30,
+          "records": {},
+          "latency_ms": {
+            "n": 30,
+            "p50": 89.14,
+            "p95": 202.166,
+            "p99": 271.886,
+            "max": 271.886
+          },
+          "dispatch_lag_ms": {
+            "n": 30,
+            "p50": 0.677,
+            "p95": 1.803,
+            "p99": 32.917,
+            "max": 32.917
+          },
+          "service_ms": {
+            "n": 30,
+            "p50": 88.679,
+            "p95": 169.248,
+            "p99": 270.129,
+            "max": 270.129
+          }
+        },
+        "search": {
+          "ok": 1,
+          "records": {
+            "info/vfs.unavailable": 1
+          },
+          "latency_ms": {
+            "n": 1,
+            "p50": 563.793,
+            "p95": 563.793,
+            "p99": 563.793,
+            "max": 563.793
+          },
+          "dispatch_lag_ms": {
+            "n": 1,
+            "p50": 1.043,
+            "p95": 1.043,
+            "p99": 1.043,
+            "max": 1.043
+          },
+          "service_ms": {
+            "n": 1,
+            "p50": 562.75,
+            "p95": 562.75,
+            "p99": 562.75,
+            "max": 562.75
+          }
+        }
+      },
+      "bulk_reads": {
+        "ok": 90,
+        "records": {},
+        "latency_ms": {
+          "n": 90,
+          "p50": 4.837,
+          "p95": 21.65,
+          "p99": 142.707,
+          "max": 142.707
+        },
+        "dispatch_lag_ms": {
+          "n": 90,
+          "p50": 0.79,
+          "p95": 2.081,
+          "p99": 26.478,
+          "max": 26.478
+        },
+        "service_ms": {
+          "n": 90,
+          "p50": 4.083,
+          "p95": 19.569,
+          "p99": 126.829,
+          "max": 126.829
+        }
+      }
+    }
+  },
+  "work": [
+    {
+      "operation": "batch",
+      "success": true,
+      "records": {},
+      "start_s": 30.043551,
+      "end_s": 40.174958,
+      "duration_s": 10.131406,
+      "updated": 10000,
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 1,
+        "attempts": 1,
+        "scopes_with_acquired_wait": 0,
+        "acquired_wait_ms": {
+          "n": 0
+        }
+      },
+      "arrived_during": {
+        "all_reads": {
+          "ok": 152,
+          "records": {
+            "info/vfs.unavailable": 1
+          },
+          "latency_ms": {
+            "n": 152,
+            "p50": 10.186,
+            "p95": 154.075,
+            "p99": 228.364,
+            "max": 861.627
+          },
+          "dispatch_lag_ms": {
+            "n": 152,
+            "p50": 0.874,
+            "p95": 8.833,
+            "p99": 61.588,
+            "max": 74.782
+          },
+          "service_ms": {
+            "n": 152,
+            "p50": 9.252,
+            "p95": 121.813,
+            "p99": 227.293,
+            "max": 861.051
+          }
+        },
+        "write_calls": {
+          "ok": 51,
+          "records": {},
+          "latency_ms": {
+            "n": 51,
+            "p50": 32.296,
+            "p95": 108.221,
+            "p99": 156.225,
+            "max": 156.225
+          },
+          "dispatch_lag_ms": {
+            "n": 51,
+            "p50": 0.868,
+            "p95": 24.696,
+            "p99": 65.967,
+            "max": 65.967
+          },
+          "service_ms": {
+            "n": 51,
+            "p50": 31.035,
+            "p95": 90.258,
+            "p99": 103.238,
+            "max": 103.238
+          }
+        }
+      },
+      "actually_started_during": {
+        "all_reads": {
+          "ok": 152,
+          "records": {
+            "info/vfs.unavailable": 1
+          },
+          "latency_ms": {
+            "n": 152,
+            "p50": 10.186,
+            "p95": 154.075,
+            "p99": 228.364,
+            "max": 861.627
+          },
+          "dispatch_lag_ms": {
+            "n": 152,
+            "p50": 0.874,
+            "p95": 8.833,
+            "p99": 61.588,
+            "max": 74.782
+          },
+          "service_ms": {
+            "n": 152,
+            "p50": 9.252,
+            "p95": 121.813,
+            "p99": 227.293,
+            "max": 861.051
+          }
+        },
+        "write_calls": {
+          "ok": 51,
+          "records": {},
+          "latency_ms": {
+            "n": 51,
+            "p50": 32.296,
+            "p95": 108.221,
+            "p99": 156.225,
+            "max": 156.225
+          },
+          "dispatch_lag_ms": {
+            "n": 51,
+            "p50": 0.868,
+            "p95": 24.696,
+            "p99": 65.967,
+            "max": 65.967
+          },
+          "service_ms": {
+            "n": 51,
+            "p50": 31.035,
+            "p95": 90.258,
+            "p99": 103.238,
+            "max": 103.238
+          }
+        }
+      },
+      "entirely_inside": {
+        "ls": 31,
+        "read": 90,
+        "write": 51,
+        "glob": 20,
+        "grep": 10,
+        "search": 1
+      }
+    },
+    {
+      "operation": "batch",
+      "success": true,
+      "records": {},
+      "start_s": 230.1266,
+      "end_s": 243.701604,
+      "duration_s": 13.575003,
+      "updated": 10000,
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 1,
+        "attempts": 1,
+        "scopes_with_acquired_wait": 0,
+        "acquired_wait_ms": {
+          "n": 0
+        }
+      },
+      "arrived_during": {
+        "all_reads": {
+          "ok": 205,
+          "records": {
+            "info/vfs.unavailable": 1
+          },
+          "latency_ms": {
+            "n": 205,
+            "p50": 11.635,
+            "p95": 354.452,
+            "p99": 552.653,
+            "max": 1622.015
+          },
+          "dispatch_lag_ms": {
+            "n": 205,
+            "p50": 1.065,
+            "p95": 95.454,
+            "p99": 182.392,
+            "max": 268.647
+          },
+          "service_ms": {
+            "n": 205,
+            "p50": 9.744,
+            "p95": 288.679,
+            "p99": 480.583,
+            "max": 1620.963
+          }
+        },
+        "write_calls": {
+          "ok": 67,
+          "records": {},
+          "latency_ms": {
+            "n": 67,
+            "p50": 35.961,
+            "p95": 312.44,
+            "p99": 837.13,
+            "max": 837.13
+          },
+          "dispatch_lag_ms": {
+            "n": 67,
+            "p50": 1.002,
+            "p95": 81.207,
+            "p99": 231.334,
+            "max": 231.334
+          },
+          "service_ms": {
+            "n": 67,
+            "p50": 33.949,
+            "p95": 273.105,
+            "p99": 766.595,
+            "max": 766.595
+          }
+        }
+      },
+      "actually_started_during": {
+        "all_reads": {
+          "ok": 208,
+          "records": {
+            "info/vfs.unavailable": 1
+          },
+          "latency_ms": {
+            "n": 208,
+            "p50": 11.648,
+            "p95": 354.452,
+            "p99": 552.653,
+            "max": 1622.015
+          },
+          "dispatch_lag_ms": {
+            "n": 208,
+            "p50": 1.074,
+            "p95": 108.923,
+            "p99": 200.674,
+            "max": 268.647
+          },
+          "service_ms": {
+            "n": 208,
+            "p50": 9.762,
+            "p95": 288.679,
+            "p99": 480.583,
+            "max": 1620.963
+          }
+        },
+        "write_calls": {
+          "ok": 68,
+          "records": {},
+          "latency_ms": {
+            "n": 68,
+            "p50": 35.961,
+            "p95": 312.44,
+            "p99": 837.13,
+            "max": 837.13
+          },
+          "dispatch_lag_ms": {
+            "n": 68,
+            "p50": 1.002,
+            "p95": 83.192,
+            "p99": 231.334,
+            "max": 231.334
+          },
+          "service_ms": {
+            "n": 68,
+            "p50": 33.949,
+            "p95": 273.105,
+            "p99": 766.595,
+            "max": 766.595
+          }
+        }
+      },
+      "entirely_inside": {
+        "ls": 41,
+        "read": 123,
+        "write": 68,
+        "glob": 28,
+        "grep": 14,
+        "search": 1
+      }
+    },
+    {
+      "operation": "refresh",
+      "success": true,
+      "records": {},
+      "start_s": 230.12414,
+      "end_s": 244.391066,
+      "duration_s": 14.266926,
+      "updated": null,
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 47,
+        "attempts": 47,
+        "waiting_ShareLock_transaction": 1,
+        "acquired_ShareLock_transaction": 1,
+        "acquired_in_update": 1,
+        "scopes_with_acquired_wait": 1,
+        "acquired_wait_ms": {
+          "n": 1,
+          "p50": 679.668,
+          "p95": 679.668,
+          "p99": 679.668,
+          "max": 679.668
+        }
+      },
+      "arrived_during": {
+        "all_reads": {
+          "ok": 214,
+          "records": {
+            "info/vfs.unavailable": 1
+          },
+          "latency_ms": {
+            "n": 214,
+            "p50": 11.389,
+            "p95": 354.452,
+            "p99": 552.653,
+            "max": 1622.015
+          },
+          "dispatch_lag_ms": {
+            "n": 214,
+            "p50": 1.035,
+            "p95": 95.454,
+            "p99": 182.392,
+            "max": 268.647
+          },
+          "service_ms": {
+            "n": 214,
+            "p50": 9.425,
+            "p95": 288.679,
+            "p99": 480.583,
+            "max": 1620.963
+          }
+        },
+        "write_calls": {
+          "ok": 71,
+          "records": {},
+          "latency_ms": {
+            "n": 71,
+            "p50": 35.149,
+            "p95": 312.44,
+            "p99": 837.13,
+            "max": 837.13
+          },
+          "dispatch_lag_ms": {
+            "n": 71,
+            "p50": 0.925,
+            "p95": 81.207,
+            "p99": 231.334,
+            "max": 231.334
+          },
+          "service_ms": {
+            "n": 71,
+            "p50": 33.174,
+            "p95": 273.105,
+            "p99": 766.595,
+            "max": 766.595
+          }
+        }
+      },
+      "actually_started_during": {
+        "all_reads": {
+          "ok": 217,
+          "records": {
+            "info/vfs.unavailable": 1
+          },
+          "latency_ms": {
+            "n": 217,
+            "p50": 11.564,
+            "p95": 354.452,
+            "p99": 552.653,
+            "max": 1622.015
+          },
+          "dispatch_lag_ms": {
+            "n": 217,
+            "p50": 1.055,
+            "p95": 108.923,
+            "p99": 200.674,
+            "max": 268.647
+          },
+          "service_ms": {
+            "n": 217,
+            "p50": 9.583,
+            "p95": 288.679,
+            "p99": 480.583,
+            "max": 1620.963
+          }
+        },
+        "write_calls": {
+          "ok": 72,
+          "records": {},
+          "latency_ms": {
+            "n": 72,
+            "p50": 35.149,
+            "p95": 312.44,
+            "p99": 837.13,
+            "max": 837.13
+          },
+          "dispatch_lag_ms": {
+            "n": 72,
+            "p50": 0.925,
+            "p95": 83.192,
+            "p99": 231.334,
+            "max": 231.334
+          },
+          "service_ms": {
+            "n": 72,
+            "p50": 33.174,
+            "p95": 273.105,
+            "p99": 766.595,
+            "max": 766.595
+          }
+        }
+      },
+      "entirely_inside": {
+        "ls": 43,
+        "read": 129,
+        "write": 71,
+        "glob": 29,
+        "grep": 15,
+        "search": 1
+      }
+    }
+  ],
+  "revision": 0,
+  "barrier": false
+}

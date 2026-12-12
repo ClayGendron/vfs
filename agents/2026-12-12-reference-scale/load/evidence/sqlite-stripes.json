@@ -1,0 +1,640 @@
+{
+  "pairs": [
+    {
+      "lanes": 8,
+      "parents": "one",
+      "ok": 160,
+      "errors": {},
+      "elapsed_s": 2.9157,
+      "ok_s": 54.88,
+      "service_ms": {
+        "n": 160,
+        "p50": 16.346,
+        "p95": 861.628,
+        "p99": 1550.23,
+        "max": 1649.075
+      },
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 160,
+        "attempts": 160,
+        "begin_requests": 160,
+        "begin_immediate_ms": {
+          "n": 160,
+          "p50": 0.133,
+          "p95": 831.267,
+          "p99": 1534.293,
+          "max": 1634.054
+        },
+        "shm_attempts_busy": {
+          "exclusive_offset_0": [
+            561,
+            401
+          ],
+          "other_exclusive": [
+            180,
+            0
+          ],
+          "shared": [
+            726,
+            0
+          ],
+          "exclusive_checkpoint": [
+            8,
+            0
+          ],
+          "exclusive_recovery": [
+            0,
+            0
+          ],
+          "exclusive_read_mark": [
+            172,
+            0
+          ],
+          "begin_immediate_foreground": [
+            160,
+            40
+          ],
+          "begin_immediate_statistics": [
+            0,
+            0
+          ]
+        }
+      },
+      "strategy": "direct",
+      "width": 0,
+      "committed_version_step": 160
+    },
+    {
+      "lanes": 8,
+      "parents": "one",
+      "ok": 160,
+      "errors": {},
+      "elapsed_s": 3.3747,
+      "ok_s": 47.41,
+      "service_ms": {
+        "n": 160,
+        "p50": 13.924,
+        "p95": 791.856,
+        "p99": 2263.794,
+        "max": 2535.778
+      },
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 160,
+        "attempts": 160,
+        "begin_requests": 160,
+        "begin_immediate_ms": {
+          "n": 160,
+          "p50": 0.098,
+          "p95": 634.251,
+          "p99": 2250.181,
+          "max": 2361.96
+        },
+        "shm_attempts_busy": {
+          "exclusive_offset_0": [
+            402,
+            242
+          ],
+          "other_exclusive": [
+            179,
+            1
+          ],
+          "shared": [
+            567,
+            0
+          ],
+          "exclusive_checkpoint": [
+            6,
+            0
+          ],
+          "exclusive_recovery": [
+            0,
+            0
+          ],
+          "exclusive_read_mark": [
+            173,
+            1
+          ],
+          "begin_immediate_foreground": [
+            160,
+            14
+          ],
+          "begin_immediate_statistics": [
+            0,
+            0
+          ]
+        }
+      },
+      "strategy": "stripes",
+      "width": 8,
+      "committed_version_step": 160
+    },
+    {
+      "lanes": 16,
+      "parents": "one",
+      "ok": 160,
+      "errors": {},
+      "elapsed_s": 3.9456,
+      "ok_s": 40.55,
+      "service_ms": {
+        "n": 160,
+        "p50": 22.337,
+        "p95": 1388.166,
+        "p99": 2873.545,
+        "max": 3586.469
+      },
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 160,
+        "attempts": 160,
+        "begin_requests": 160,
+        "begin_immediate_ms": {
+          "n": 160,
+          "p50": 0.143,
+          "p95": 1274.369,
+          "p99": 2840.268,
+          "max": 3277.295
+        },
+        "shm_attempts_busy": {
+          "exclusive_offset_0": [
+            745,
+            585
+          ],
+          "other_exclusive": [
+            179,
+            0
+          ],
+          "shared": [
+            911,
+            0
+          ],
+          "exclusive_checkpoint": [
+            7,
+            0
+          ],
+          "exclusive_recovery": [
+            0,
+            0
+          ],
+          "exclusive_read_mark": [
+            172,
+            0
+          ],
+          "begin_immediate_foreground": [
+            160,
+            42
+          ],
+          "begin_immediate_statistics": [
+            0,
+            0
+          ]
+        }
+      },
+      "strategy": "stripes",
+      "width": 16,
+      "committed_version_step": 160
+    },
+    {
+      "lanes": 16,
+      "parents": "one",
+      "ok": 160,
+      "errors": {},
+      "elapsed_s": 7.5205,
+      "ok_s": 21.28,
+      "service_ms": {
+        "n": 160,
+        "p50": 75.043,
+        "p95": 2757.98,
+        "p99": 4526.366,
+        "max": 5111.937
+      },
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 160,
+        "attempts": 160,
+        "begin_requests": 160,
+        "begin_immediate_ms": {
+          "n": 160,
+          "p50": 0.356,
+          "p95": 2678.639,
+          "p99": 4463.184,
+          "max": 4982.723
+        },
+        "shm_attempts_busy": {
+          "exclusive_offset_0": [
+            1341,
+            1181
+          ],
+          "other_exclusive": [
+            182,
+            2
+          ],
+          "shared": [
+            1506,
+            0
+          ],
+          "exclusive_checkpoint": [
+            7,
+            0
+          ],
+          "exclusive_recovery": [
+            0,
+            0
+          ],
+          "exclusive_read_mark": [
+            175,
+            2
+          ],
+          "begin_immediate_foreground": [
+            160,
+            68
+          ],
+          "begin_immediate_statistics": [
+            0,
+            0
+          ]
+        }
+      },
+      "strategy": "direct",
+      "width": 0,
+      "committed_version_step": 160
+    },
+    {
+      "lanes": 16,
+      "parents": "one",
+      "ok": 160,
+      "errors": {},
+      "elapsed_s": 3.4595,
+      "ok_s": 46.25,
+      "service_ms": {
+        "n": 160,
+        "p50": 18.044,
+        "p95": 1531.96,
+        "p99": 2893.978,
+        "max": 3188.467
+      },
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 160,
+        "attempts": 160,
+        "begin_requests": 160,
+        "begin_immediate_ms": {
+          "n": 160,
+          "p50": 0.115,
+          "p95": 1441.381,
+          "p99": 2776.262,
+          "max": 3075.467
+        },
+        "shm_attempts_busy": {
+          "exclusive_offset_0": [
+            624,
+            464
+          ],
+          "other_exclusive": [
+            176,
+            0
+          ],
+          "shared": [
+            789,
+            0
+          ],
+          "exclusive_checkpoint": [
+            6,
+            0
+          ],
+          "exclusive_recovery": [
+            0,
+            0
+          ],
+          "exclusive_read_mark": [
+            170,
+            0
+          ],
+          "begin_immediate_foreground": [
+            160,
+            27
+          ],
+          "begin_immediate_statistics": [
+            0,
+            0
+          ]
+        }
+      },
+      "strategy": "direct",
+      "width": 0,
+      "committed_version_step": 160
+    },
+    {
+      "lanes": 16,
+      "parents": "one",
+      "ok": 160,
+      "errors": {},
+      "elapsed_s": 4.4567,
+      "ok_s": 35.9,
+      "service_ms": {
+        "n": 160,
+        "p50": 24.314,
+        "p95": 1772.538,
+        "p99": 3247.209,
+        "max": 3693.783
+      },
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 160,
+        "attempts": 160,
+        "begin_requests": 160,
+        "begin_immediate_ms": {
+          "n": 160,
+          "p50": 0.15,
+          "p95": 1558.797,
+          "p99": 3171.953,
+          "max": 3660.64
+        },
+        "shm_attempts_busy": {
+          "exclusive_offset_0": [
+            863,
+            703
+          ],
+          "other_exclusive": [
+            184,
+            3
+          ],
+          "shared": [
+            1029,
+            0
+          ],
+          "exclusive_checkpoint": [
+            7,
+            0
+          ],
+          "exclusive_recovery": [
+            0,
+            0
+          ],
+          "exclusive_read_mark": [
+            177,
+            3
+          ],
+          "begin_immediate_foreground": [
+            160,
+            40
+          ],
+          "begin_immediate_statistics": [
+            0,
+            0
+          ]
+        }
+      },
+      "strategy": "stripes",
+      "width": 16,
+      "committed_version_step": 160
+    },
+    {
+      "lanes": 8,
+      "parents": "one",
+      "ok": 160,
+      "errors": {},
+      "elapsed_s": 3.7547,
+      "ok_s": 42.61,
+      "service_ms": {
+        "n": 160,
+        "p50": 16.832,
+        "p95": 705.475,
+        "p99": 2650.819,
+        "max": 2957.316
+      },
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 160,
+        "attempts": 160,
+        "begin_requests": 160,
+        "begin_immediate_ms": {
+          "n": 160,
+          "p50": 0.124,
+          "p95": 662.016,
+          "p99": 2633.224,
+          "max": 2927.622
+        },
+        "shm_attempts_busy": {
+          "exclusive_offset_0": [
+            468,
+            308
+          ],
+          "other_exclusive": [
+            174,
+            0
+          ],
+          "shared": [
+            633,
+            0
+          ],
+          "exclusive_checkpoint": [
+            5,
+            0
+          ],
+          "exclusive_recovery": [
+            0,
+            0
+          ],
+          "exclusive_read_mark": [
+            169,
+            0
+          ],
+          "begin_immediate_foreground": [
+            160,
+            22
+          ],
+          "begin_immediate_statistics": [
+            0,
+            0
+          ]
+        }
+      },
+      "strategy": "stripes",
+      "width": 8,
+      "committed_version_step": 160
+    },
+    {
+      "lanes": 8,
+      "parents": "one",
+      "ok": 160,
+      "errors": {},
+      "elapsed_s": 4.2296,
+      "ok_s": 37.83,
+      "service_ms": {
+        "n": 160,
+        "p50": 18.187,
+        "p95": 698.059,
+        "p99": 2510.174,
+        "max": 3418.013
+      },
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 160,
+        "attempts": 160,
+        "begin_requests": 160,
+        "begin_immediate_ms": {
+          "n": 160,
+          "p50": 0.129,
+          "p95": 641.364,
+          "p99": 2472.667,
+          "max": 3363.345
+        },
+        "shm_attempts_busy": {
+          "exclusive_offset_0": [
+            569,
+            409
+          ],
+          "other_exclusive": [
+            179,
+            0
+          ],
+          "shared": [
+            735,
+            0
+          ],
+          "exclusive_checkpoint": [
+            7,
+            0
+          ],
+          "exclusive_recovery": [
+            0,
+            0
+          ],
+          "exclusive_read_mark": [
+            172,
+            0
+          ],
+          "begin_immediate_foreground": [
+            160,
+            31
+          ],
+          "begin_immediate_statistics": [
+            0,
+            0
+          ]
+        }
+      },
+      "strategy": "direct",
+      "width": 0,
+      "committed_version_step": 160
+    }
+  ],
+  "guard": {
+    "wrong_path_refused": 1,
+    "prior_version_visible": 1,
+    "rollback_clean": 1,
+    "rival": {
+      "retries": 0,
+      "begin_requests": 1,
+      "begin_immediate_ms": {
+        "n": 1,
+        "p50": 8.509,
+        "p95": 8.509,
+        "p99": 8.509,
+        "max": 8.509
+      },
+      "shm_attempts_busy": {
+        "exclusive_offset_0": [
+          4,
+          3
+        ],
+        "other_exclusive": [
+          0,
+          0
+        ],
+        "shared": [
+          5,
+          0
+        ],
+        "exclusive_checkpoint": [
+          0,
+          0
+        ],
+        "exclusive_recovery": [
+          0,
+          0
+        ],
+        "exclusive_read_mark": [
+          0,
+          0
+        ],
+        "begin_immediate_foreground": [
+          1,
+          1
+        ],
+        "begin_immediate_statistics": [
+          0,
+          0
+        ]
+      }
+    }
+  },
+  "direct": {
+    "before": 2881,
+    "returned": 2882,
+    "base": 2882,
+    "effective": 2882
+  },
+  "striped": {
+    "before": 2882,
+    "returned": 2882,
+    "base": 2882,
+    "effective": 2883
+  },
+  "named_after_wait": {
+    "before": 2883,
+    "returned": 2885,
+    "before_fold_stat": 2884,
+    "effective": 2885,
+    "after_fold_stat": 2885,
+    "rival": {
+      "retries": 0,
+      "retry_scopes": 1,
+      "attempts": 1,
+      "begin_requests": 1,
+      "begin_immediate_ms": {
+        "n": 1,
+        "p50": 8.678,
+        "p95": 8.678,
+        "p99": 8.678,
+        "max": 8.678
+      },
+      "shm_attempts_busy": {
+        "exclusive_offset_0": [
+          4,
+          3
+        ],
+        "other_exclusive": [
+          1,
+          0
+        ],
+        "shared": [
+          5,
+          0
+        ],
+        "exclusive_checkpoint": [
+          0,
+          0
+        ],
+        "exclusive_recovery": [
+          0,
+          0
+        ],
+        "exclusive_read_mark": [
+          1,
+          0
+        ],
+        "begin_immediate_foreground": [
+          1,
+          1
+        ],
+        "begin_immediate_statistics": [
+          0,
+          0
+        ]
+      }
+    }
+  }
+}

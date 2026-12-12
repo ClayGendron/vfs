@@ -1,0 +1,30 @@
+{
+  "direct": {
+    "version_at_stat": 1,
+    "base": 2,
+    "effective": 2,
+    "accepted": false,
+    "errors": [
+      "vfs.conflict"
+    ],
+    "new_child_copied": false
+  },
+  "striped": {
+    "version_at_stat": 2,
+    "base": 2,
+    "effective": 3,
+    "accepted": true,
+    "errors": [],
+    "new_child_copied": true
+  },
+  "after_fold": {
+    "version_at_stat": 3,
+    "base": 4,
+    "effective": 4,
+    "accepted": false,
+    "errors": [
+      "vfs.conflict"
+    ],
+    "new_child_copied": false
+  }
+}

@@ -1,0 +1,188 @@
+[
+  {
+    "scope": [
+      "/dept/unit/team/shared/desk/*.txt"
+    ],
+    "rows": 10,
+    "records": [
+      "vfs.unavailable"
+    ],
+    "visible_docs": 1021273,
+    "sum_dl": 7310269,
+    "aggregate_s": 2.1876,
+    "plan": [
+      {
+        "Node Type": "Aggregate",
+        "Actual Rows": 1,
+        "Actual Loops": 1
+      },
+      {
+        "Node Type": "Gather",
+        "Actual Rows": 3,
+        "Actual Loops": 1
+      },
+      {
+        "Node Type": "Aggregate",
+        "Actual Rows": 1,
+        "Actual Loops": 3
+      },
+      {
+        "Node Type": "Hash Join",
+        "Actual Rows": 340424,
+        "Actual Loops": 3
+      },
+      {
+        "Node Type": "Append",
+        "Actual Rows": 337100,
+        "Actual Loops": 3
+      },
+      {
+        "Node Type": "Nested Loop",
+        "Actual Rows": 0,
+        "Actual Loops": 1
+      },
+      {
+        "Node Type": "Function Scan",
+        "Actual Rows": 1,
+        "Actual Loops": 1
+      },
+      {
+        "Node Type": "Index Scan",
+        "Relation Name": "vfs_entries",
+        "Index Name": "ix_vfs_entries_everyone_path",
+        "Actual Rows": 0,
+        "Actual Loops": 1,
+        "Rows Removed by Filter": 0
+      },
+      {
+        "Node Type": "Nested Loop",
+        "Actual Rows": 0,
+        "Actual Loops": 1
+      },
+      {
+        "Node Type": "Function Scan",
+        "Actual Rows": 1,
+        "Actual Loops": 1
+      },
+      {
+        "Node Type": "Index Scan",
+        "Relation Name": "vfs_entries",
+        "Index Name": "ix_vfs_entries_everyone_path",
+        "Actual Rows": 0,
+        "Actual Loops": 1,
+        "Rows Removed by Filter": 0
+      },
+      {
+        "Node Type": "Seq Scan",
+        "Relation Name": "vfs_entries",
+        "Actual Rows": 337100,
+        "Actual Loops": 3,
+        "Rows Removed by Filter": 0
+      },
+      {
+        "Node Type": "Hash",
+        "Actual Rows": 340424,
+        "Actual Loops": 3
+      },
+      {
+        "Node Type": "Seq Scan",
+        "Relation Name": "vfs_lex_docs",
+        "Actual Rows": 340424,
+        "Actual Loops": 3,
+        "Rows Removed by Filter": 0
+      }
+    ]
+  },
+  {
+    "scope": [],
+    "rows": 10,
+    "records": [
+      "vfs.unavailable"
+    ],
+    "visible_docs": 1021273,
+    "sum_dl": 7310269,
+    "aggregate_s": 1.696866,
+    "plan": [
+      {
+        "Node Type": "Aggregate",
+        "Actual Rows": 1,
+        "Actual Loops": 1
+      },
+      {
+        "Node Type": "Gather",
+        "Actual Rows": 3,
+        "Actual Loops": 1
+      },
+      {
+        "Node Type": "Aggregate",
+        "Actual Rows": 1,
+        "Actual Loops": 3
+      },
+      {
+        "Node Type": "Hash Join",
+        "Actual Rows": 340424,
+        "Actual Loops": 3
+      },
+      {
+        "Node Type": "Append",
+        "Actual Rows": 337100,
+        "Actual Loops": 3
+      },
+      {
+        "Node Type": "Nested Loop",
+        "Actual Rows": 0,
+        "Actual Loops": 1
+      },
+      {
+        "Node Type": "Function Scan",
+        "Actual Rows": 1,
+        "Actual Loops": 1
+      },
+      {
+        "Node Type": "Index Scan",
+        "Relation Name": "vfs_entries",
+        "Index Name": "ix_vfs_entries_everyone_path",
+        "Actual Rows": 0,
+        "Actual Loops": 1,
+        "Rows Removed by Filter": 0
+      },
+      {
+        "Node Type": "Nested Loop",
+        "Actual Rows": 0,
+        "Actual Loops": 1
+      },
+      {
+        "Node Type": "Function Scan",
+        "Actual Rows": 1,
+        "Actual Loops": 1
+      },
+      {
+        "Node Type": "Index Scan",
+        "Relation Name": "vfs_entries",
+        "Index Name": "ix_vfs_entries_everyone_path",
+        "Actual Rows": 0,
+        "Actual Loops": 1,
+        "Rows Removed by Filter": 0
+      },
+      {
+        "Node Type": "Seq Scan",
+        "Relation Name": "vfs_entries",
+        "Actual Rows": 337100,
+        "Actual Loops": 3,
+        "Rows Removed by Filter": 0
+      },
+      {
+        "Node Type": "Hash",
+        "Actual Rows": 340424,
+        "Actual Loops": 3
+      },
+      {
+        "Node Type": "Seq Scan",
+        "Relation Name": "vfs_lex_docs",
+        "Actual Rows": 340424,
+        "Actual Loops": 3,
+        "Rows Removed by Filter": 0
+      }
+    ]
+  }
+]

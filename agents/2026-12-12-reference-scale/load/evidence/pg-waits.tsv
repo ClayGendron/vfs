@@ -1,0 +1,4 @@
+waiter	blocker	mode	target_xid	tuple	statement_prefix	acquired_after_ms
+28508	28423	ShareLock	12044	(18876,8)	UPDATE vfs_entries SET kind=incoming.v_kind, 	39.050
+28423	28422	ShareLock	11987	(18894,10)	UPDATE vfs_entries SET encoded=CASE WHEN (vfs	679.668
+28618	28423	ShareLock	12066	(22953,3)	UPDATE vfs_entries SET kind=incoming.v_kind, 	77.099

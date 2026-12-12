@@ -1,0 +1,1293 @@
+{
+  "rebuild": {
+    "start_s": 0.001141,
+    "end_s": 350.134943,
+    "duration_s": 350.133802,
+    "success": true,
+    "records": [],
+    "counts": {
+      "statements": 4918,
+      "deleted": 1095158,
+      "copy": 223,
+      "posted": 1010894,
+      "docs": 1023157,
+      "entry_updates": 1010894
+    },
+    "locks": {
+      "retries": 0,
+      "retry_scopes": 143,
+      "attempts": 143,
+      "waiting_ShareLock_transaction": 2,
+      "acquired_ShareLock_transaction": 2,
+      "acquired_in_update": 2,
+      "scopes_with_acquired_wait": 2,
+      "acquired_wait_ms": {
+        "n": 2,
+        "p50": 6.121,
+        "p95": 8085.267,
+        "p99": 8085.267,
+        "max": 8085.267
+      },
+      "pids": [
+        43479,
+        43697
+      ]
+    },
+    "phases": [
+      {
+        "phase": "_render_step",
+        "start_s": 0.013756,
+        "end_s": 0.44049,
+        "duration_s": 0.426734,
+        "hwm_kib": 128032,
+        "counts": {
+          "statements": 2
+        },
+        "sampled_kib": [
+          128164,
+          128164,
+          128164
+        ],
+        "overlap": {
+          "reads": {
+            "started": 5,
+            "completed_inside": 3,
+            "latency_ms": {
+              "n": 5,
+              "p50": 39.261,
+              "p95": 353.708,
+              "p99": 353.708,
+              "max": 353.708
+            },
+            "ok": 5
+          },
+          "writes": {
+            "started": 2,
+            "completed_inside": 1,
+            "latency_ms": {
+              "n": 2,
+              "p50": 47.051,
+              "p95": 285.958,
+              "p99": 285.958,
+              "max": 285.958
+            },
+            "ok": 2
+          }
+        }
+      },
+      {
+        "phase": "_chunk_pass",
+        "start_s": 0.440612,
+        "end_s": 22.337703,
+        "duration_s": 21.897091,
+        "hwm_kib": 137868,
+        "counts": {
+          "statements": 465,
+          "deleted": 21256,
+          "copy": 58
+        },
+        "sampled_kib": [
+          128232,
+          138288,
+          138288
+        ],
+        "overlap": {
+          "reads": {
+            "started": 329,
+            "completed_inside": 328,
+            "latency_ms": {
+              "n": 329,
+              "p50": 12.956,
+              "p95": 218.894,
+              "p99": 359.294,
+              "max": 928.385
+            },
+            "ok": 329
+          },
+          "writes": {
+            "started": 110,
+            "completed_inside": 109,
+            "latency_ms": {
+              "n": 110,
+              "p50": 45.616,
+              "p95": 166.093,
+              "p99": 245.482,
+              "max": 283.093
+            },
+            "ok": 110
+          }
+        }
+      },
+      {
+        "phase": "_post_epoch",
+        "start_s": 22.352883,
+        "end_s": 43.197361,
+        "duration_s": 20.844478,
+        "hwm_kib": 714736,
+        "counts": {
+          "statements": 3,
+          "copy": 2,
+          "posted": 1010894
+        },
+        "sampled_kib": [
+          141760,
+          715064,
+          508348
+        ],
+        "overlap": {
+          "reads": {
+            "started": 313,
+            "completed_inside": 313,
+            "latency_ms": {
+              "n": 313,
+              "p50": 10.486,
+              "p95": 238.696,
+              "p99": 384.102,
+              "max": 1059.692
+            },
+            "ok": 313
+          },
+          "writes": {
+            "started": 104,
+            "completed_inside": 104,
+            "latency_ms": {
+              "n": 104,
+              "p50": 35.672,
+              "p95": 129.189,
+              "p99": 213.774,
+              "max": 249.679
+            },
+            "ok": 104
+          }
+        }
+      },
+      {
+        "phase": "build_lexical_epoch",
+        "start_s": 43.303016,
+        "end_s": 72.237162,
+        "duration_s": 28.934146,
+        "hwm_kib": 907604,
+        "counts": {
+          "statements": 4095,
+          "copy": 163,
+          "docs": 1023157
+        },
+        "sampled_kib": [
+          508356,
+          908004,
+          540396
+        ],
+        "overlap": {
+          "reads": {
+            "started": 434,
+            "completed_inside": 434,
+            "latency_ms": {
+              "n": 434,
+              "p50": 12.854,
+              "p95": 353.756,
+              "p99": 568.236,
+              "max": 1191.961
+            },
+            "ok": 434
+          },
+          "writes": {
+            "started": 144,
+            "completed_inside": 144,
+            "latency_ms": {
+              "n": 144,
+              "p50": 46.207,
+              "p95": 351.717,
+              "p99": 632.601,
+              "max": 802.988
+            },
+            "ok": 144
+          }
+        }
+      },
+      {
+        "phase": "_fed",
+        "start_s": 43.303147,
+        "end_s": 72.026881,
+        "duration_s": 28.723734,
+        "hwm_kib": 907604,
+        "counts": {
+          "statements": 4092,
+          "copy": 157,
+          "docs": 1023157
+        },
+        "sampled_kib": [
+          508356,
+          908004,
+          534276
+        ],
+        "overlap": {
+          "reads": {
+            "started": 431,
+            "completed_inside": 431,
+            "latency_ms": {
+              "n": 431,
+              "p50": 12.854,
+              "p95": 353.756,
+              "p99": 568.236,
+              "max": 1191.961
+            },
+            "ok": 431
+          },
+          "writes": {
+            "started": 143,
+            "completed_inside": 143,
+            "latency_ms": {
+              "n": 143,
+              "p50": 46.207,
+              "p95": 351.717,
+              "p99": 632.601,
+              "max": 802.988
+            },
+            "ok": 143
+          }
+        }
+      },
+      {
+        "phase": "_drained",
+        "start_s": 72.037295,
+        "end_s": 72.236586,
+        "duration_s": 0.199292,
+        "hwm_kib": 907604,
+        "counts": {
+          "statements": 2,
+          "copy": 6
+        },
+        "sampled_kib": [
+          534296,
+          540396,
+          540396
+        ],
+        "overlap": {
+          "reads": {
+            "started": 3,
+            "completed_inside": 3,
+            "latency_ms": {
+              "n": 3,
+              "p50": 22.531,
+              "p95": 37.377,
+              "p99": 37.377,
+              "max": 37.377
+            },
+            "ok": 3
+          },
+          "writes": {
+            "started": 1,
+            "completed_inside": 1,
+            "latency_ms": {
+              "n": 1,
+              "p50": 56.098,
+              "p95": 56.098,
+              "p99": 56.098,
+              "max": 56.098
+            },
+            "ok": 1
+          }
+        }
+      },
+      {
+        "phase": "publish_epoch",
+        "start_s": 72.305226,
+        "end_s": 220.065238,
+        "duration_s": 147.760012,
+        "hwm_kib": 907604,
+        "counts": {
+          "statements": 65,
+          "entry_updates": 1010894
+        },
+        "sampled_kib": [
+          510364,
+          510364,
+          507936
+        ],
+        "overlap": {
+          "reads": {
+            "started": 2217,
+            "completed_inside": 2217,
+            "latency_ms": {
+              "n": 2217,
+              "p50": 8.716,
+              "p95": 243.972,
+              "p99": 477.399,
+              "max": 1489.074
+            },
+            "ok": 2217
+          },
+          "writes": {
+            "started": 738,
+            "completed_inside": 737,
+            "latency_ms": {
+              "n": 738,
+              "p50": 37.444,
+              "p95": 320.345,
+              "p99": 551.783,
+              "max": 1055.701
+            },
+            "ok": 738
+          }
+        }
+      },
+      {
+        "phase": "reclaim_epochs",
+        "start_s": 220.068153,
+        "end_s": 220.899286,
+        "duration_s": 0.831133,
+        "hwm_kib": 907604,
+        "counts": {
+          "statements": 7,
+          "deleted": 1073902
+        },
+        "sampled_kib": [
+          507988,
+          507988,
+          507988
+        ],
+        "overlap": {
+          "reads": {
+            "started": 12,
+            "completed_inside": 12,
+            "latency_ms": {
+              "n": 12,
+              "p50": 9.699,
+              "p95": 93.76,
+              "p99": 93.76,
+              "max": 93.76
+            },
+            "ok": 12
+          },
+          "writes": {
+            "started": 4,
+            "completed_inside": 4,
+            "latency_ms": {
+              "n": 4,
+              "p50": 50.355,
+              "p95": 61.615,
+              "p99": 61.615,
+              "max": 61.615
+            },
+            "ok": 4
+          }
+        }
+      },
+      {
+        "phase": "collect_segment_drift",
+        "start_s": 220.999809,
+        "end_s": 266.544249,
+        "duration_s": 45.54444,
+        "hwm_kib": 907604,
+        "counts": {
+          "statements": 3
+        },
+        "sampled_kib": [
+          327916,
+          697628,
+          358556
+        ],
+        "overlap": {
+          "reads": {
+            "started": 683,
+            "completed_inside": 683,
+            "latency_ms": {
+              "n": 683,
+              "p50": 5.892,
+              "p95": 47.709,
+              "p99": 156.194,
+              "max": 1397.946
+            },
+            "ok": 683
+          },
+          "writes": {
+            "started": 228,
+            "completed_inside": 228,
+            "latency_ms": {
+              "n": 228,
+              "p50": 22.54,
+              "p95": 84.979,
+              "p99": 167.528,
+              "max": 331.383
+            },
+            "ok": 228
+          }
+        }
+      },
+      {
+        "phase": "collect_edge_drift",
+        "start_s": 266.545359,
+        "end_s": 305.946896,
+        "duration_s": 39.401537,
+        "hwm_kib": 907604,
+        "counts": {
+          "statements": 3
+        },
+        "sampled_kib": [
+          357536,
+          829124,
+          366252
+        ],
+        "overlap": {
+          "reads": {
+            "started": 591,
+            "completed_inside": 591,
+            "latency_ms": {
+              "n": 591,
+              "p50": 5.8,
+              "p95": 55.413,
+              "p99": 164.284,
+              "max": 1114.661
+            },
+            "ok": 591
+          },
+          "writes": {
+            "started": 197,
+            "completed_inside": 197,
+            "latency_ms": {
+              "n": 197,
+              "p50": 22.275,
+              "p95": 90.207,
+              "p99": 208.857,
+              "max": 308.908
+            },
+            "ok": 197
+          }
+        }
+      },
+      {
+        "phase": "collect_flag_drift",
+        "start_s": 306.026412,
+        "end_s": 306.226089,
+        "duration_s": 0.199677,
+        "hwm_kib": 907604,
+        "counts": {
+          "statements": 1
+        },
+        "sampled_kib": [
+          322856,
+          322856,
+          322856
+        ],
+        "overlap": {
+          "reads": {
+            "started": 1,
+            "completed_inside": 0,
+            "latency_ms": {
+              "n": 1,
+              "p50": 298.272,
+              "p95": 298.272,
+              "p99": 298.272,
+              "max": 298.272
+            },
+            "ok": 1
+          },
+          "writes": {
+            "started": 0,
+            "completed_inside": 0,
+            "latency_ms": {
+              "n": 0
+            },
+            "ok": 0
+          }
+        }
+      },
+      {
+        "phase": "_signal_phase",
+        "start_s": 306.23761,
+        "end_s": 306.287986,
+        "duration_s": 0.050376,
+        "hwm_kib": 907604,
+        "counts": {
+          "statements": 2
+        },
+        "sampled_kib": [
+          322852,
+          322852,
+          322852
+        ],
+        "overlap": {
+          "reads": {
+            "started": 2,
+            "completed_inside": 0,
+            "latency_ms": {
+              "n": 2,
+              "p50": 160.396,
+              "p95": 264.138,
+              "p99": 264.138,
+              "max": 264.138
+            },
+            "ok": 2
+          },
+          "writes": {
+            "started": 1,
+            "completed_inside": 0,
+            "latency_ms": {
+              "n": 1,
+              "p50": 243.939,
+              "p95": 243.939,
+              "p99": 243.939,
+              "max": 243.939
+            },
+            "ok": 1
+          }
+        }
+      },
+      {
+        "phase": "_embedded",
+        "start_s": 306.293384,
+        "end_s": 306.293405,
+        "duration_s": 2e-05,
+        "hwm_kib": 907604,
+        "counts": {},
+        "overlap": {
+          "reads": {
+            "started": 0,
+            "completed_inside": 0,
+            "latency_ms": {
+              "n": 0
+            },
+            "ok": 0
+          },
+          "writes": {
+            "started": 0,
+            "completed_inside": 0,
+            "latency_ms": {
+              "n": 0
+            },
+            "ok": 0
+          }
+        }
+      }
+    ],
+    "hwm_kib": 907604,
+    "sampled_kib": [
+      128052,
+      908004,
+      322884
+    ],
+    "overlap": {
+      "reads": {
+        "started": 5251,
+        "completed_inside": 5251,
+        "latency_ms": {
+          "n": 5251,
+          "p50": 7.678,
+          "p95": 198.764,
+          "p99": 440.198,
+          "max": 1489.074
+        },
+        "ok": 5251
+      },
+      "writes": {
+        "started": 1751,
+        "completed_inside": 1751,
+        "latency_ms": {
+          "n": 1751,
+          "p50": 30.985,
+          "p95": 213.716,
+          "p99": 471.879,
+          "max": 1055.701
+        },
+        "ok": 1751
+      }
+    }
+  },
+  "foreground": {
+    "calls": 7020,
+    "read": {
+      "retries": 0,
+      "retry_scopes": 5265,
+      "attempts": 5265,
+      "scopes_with_acquired_wait": 0,
+      "acquired_wait_ms": {
+        "n": 0
+      },
+      "pids": [
+        43477,
+        43489,
+        43491,
+        43492,
+        43493,
+        43494,
+        43632,
+        43633,
+        43634,
+        43636,
+        43638,
+        43696,
+        43742,
+        43756,
+        43757,
+        43759,
+        43760,
+        43761,
+        43777,
+        43778,
+        43779,
+        43920,
+        43953,
+        43954,
+        43956,
+        43977,
+        43988,
+        43989,
+        43990,
+        43991,
+        43992,
+        43993,
+        43995,
+        43996,
+        43997,
+        43998,
+        44020,
+        44021,
+        44025,
+        44026,
+        44030,
+        44031,
+        44032
+      ]
+    },
+    "write": {
+      "retries": 0,
+      "retry_scopes": 1755,
+      "attempts": 1755,
+      "bump_statements": 176,
+      "waiting_ShareLock_transaction": 1,
+      "acquired_ShareLock_transaction": 1,
+      "acquired_in_update": 1,
+      "scopes_with_acquired_wait": 1,
+      "acquired_wait_ms": {
+        "n": 1,
+        "p50": 155.233,
+        "p95": 155.233,
+        "p99": 155.233,
+        "max": 155.233
+      },
+      "pids": [
+        43478,
+        43513,
+        43635,
+        43640,
+        43994,
+        43999
+      ]
+    },
+    "all_reads": {
+      "ok": 5265,
+      "records": {
+        "info/vfs.unavailable": 12
+      },
+      "latency_ms": {
+        "n": 5265,
+        "p50": 7.684,
+        "p95": 198.604,
+        "p99": 440.198,
+        "max": 1489.074
+      },
+      "dispatch_lag_ms": {
+        "n": 5265,
+        "p50": 0.906,
+        "p95": 26.844,
+        "p99": 178.644,
+        "max": 829.133
+      },
+      "service_ms": {
+        "n": 5265,
+        "p50": 6.732,
+        "p95": 112.639,
+        "p99": 346.347,
+        "max": 1487.961
+      }
+    },
+    "write_calls": {
+      "ok": 1755,
+      "records": {},
+      "latency_ms": {
+        "n": 1755,
+        "p50": 31.017,
+        "p95": 213.716,
+        "p99": 471.879,
+        "max": 1055.701
+      },
+      "dispatch_lag_ms": {
+        "n": 1755,
+        "p50": 0.854,
+        "p95": 22.639,
+        "p99": 172.938,
+        "max": 757.829
+      },
+      "service_ms": {
+        "n": 1755,
+        "p50": 29.743,
+        "p95": 148.584,
+        "p99": 350.399,
+        "max": 1054.831
+      }
+    },
+    "by_verb": {
+      "ls": {
+        "ok": 1053,
+        "records": {},
+        "latency_ms": {
+          "n": 1053,
+          "p50": 8.841,
+          "p95": 129.372,
+          "p99": 312.645,
+          "max": 893.567
+        },
+        "dispatch_lag_ms": {
+          "n": 1053,
+          "p50": 0.853,
+          "p95": 21.117,
+          "p99": 164.758,
+          "max": 806.339
+        },
+        "service_ms": {
+          "n": 1053,
+          "p50": 7.79,
+          "p95": 72.771,
+          "p99": 211.0,
+          "max": 525.74
+        }
+      },
+      "read": {
+        "ok": 3147,
+        "records": {},
+        "latency_ms": {
+          "n": 3147,
+          "p50": 6.217,
+          "p95": 113.67,
+          "p99": 326.801,
+          "max": 919.26
+        },
+        "dispatch_lag_ms": {
+          "n": 3147,
+          "p50": 0.935,
+          "p95": 35.311,
+          "p99": 193.579,
+          "max": 829.133
+        },
+        "service_ms": {
+          "n": 3147,
+          "p50": 5.07,
+          "p95": 59.389,
+          "p99": 181.155,
+          "max": 477.992
+        }
+      },
+      "glob": {
+        "ok": 702,
+        "records": {},
+        "latency_ms": {
+          "n": 702,
+          "p50": 9.378,
+          "p95": 120.002,
+          "p99": 344.751,
+          "max": 609.699
+        },
+        "dispatch_lag_ms": {
+          "n": 702,
+          "p50": 0.836,
+          "p95": 21.915,
+          "p99": 170.369,
+          "max": 480.165
+        },
+        "service_ms": {
+          "n": 702,
+          "p50": 8.466,
+          "p95": 75.117,
+          "p99": 206.69,
+          "max": 328.962
+        }
+      },
+      "grep": {
+        "ok": 351,
+        "records": {},
+        "latency_ms": {
+          "n": 351,
+          "p50": 76.483,
+          "p95": 451.49,
+          "p99": 709.043,
+          "max": 955.547
+        },
+        "dispatch_lag_ms": {
+          "n": 351,
+          "p50": 0.934,
+          "p95": 17.205,
+          "p99": 136.67,
+          "max": 432.279
+        },
+        "service_ms": {
+          "n": 351,
+          "p50": 73.655,
+          "p95": 406.647,
+          "p99": 697.399,
+          "max": 935.875
+        }
+      },
+      "search": {
+        "ok": 12,
+        "records": {
+          "info/vfs.unavailable": 12
+        },
+        "latency_ms": {
+          "n": 12,
+          "p50": 1114.661,
+          "p95": 1489.074,
+          "p99": 1489.074,
+          "max": 1489.074
+        },
+        "dispatch_lag_ms": {
+          "n": 12,
+          "p50": 0.702,
+          "p95": 5.217,
+          "p99": 5.217,
+          "max": 5.217
+        },
+        "service_ms": {
+          "n": 12,
+          "p50": 1113.886,
+          "p95": 1487.961,
+          "p99": 1487.961,
+          "max": 1487.961
+        }
+      }
+    },
+    "bulk_reads": {
+      "ok": 1053,
+      "records": {},
+      "latency_ms": {
+        "n": 1053,
+        "p50": 6.297,
+        "p95": 107.496,
+        "p99": 290.449,
+        "max": 774.975
+      },
+      "dispatch_lag_ms": {
+        "n": 1053,
+        "p50": 0.955,
+        "p95": 35.311,
+        "p99": 180.171,
+        "max": 718.2
+      },
+      "service_ms": {
+        "n": 1053,
+        "p50": 5.236,
+        "p95": 49.088,
+        "p99": 127.601,
+        "max": 477.992
+      }
+    },
+    "hwm_kib": 158112
+  },
+  "batch": {
+    "windows": [
+      {
+        "revision": 100,
+        "start_s": 0.003948,
+        "end_s": 13.938124,
+        "updated": 10000,
+        "success": true,
+        "records": [],
+        "locks": {
+          "retries": 0,
+          "retry_scopes": 1,
+          "attempts": 1,
+          "waiting_ShareLock_transaction": 1,
+          "acquired_ShareLock_transaction": 1,
+          "acquired_in_update": 1,
+          "scopes_with_acquired_wait": 1,
+          "acquired_wait_ms": {
+            "n": 1,
+            "p50": 3.124,
+            "p95": 3.124,
+            "p99": 3.124,
+            "max": 3.124
+          },
+          "pids": [
+            43480
+          ]
+        }
+      },
+      {
+        "revision": 101,
+        "start_s": 200.000583,
+        "end_s": 226.601683,
+        "updated": 10000,
+        "success": true,
+        "records": [],
+        "locks": {
+          "retries": 0,
+          "retry_scopes": 1,
+          "attempts": 1,
+          "waiting_ShareLock_transaction": 1,
+          "acquired_ShareLock_transaction": 1,
+          "acquired_in_update": 1,
+          "scopes_with_acquired_wait": 1,
+          "acquired_wait_ms": {
+            "n": 1,
+            "p50": 14634.633,
+            "p95": 14634.633,
+            "p99": 14634.633,
+            "max": 14634.633
+          },
+          "pids": [
+            43480
+          ]
+        }
+      }
+    ],
+    "hwm_kib": 327096
+  },
+  "cpu": {
+    "usage_usec": 1420046548,
+    "nr_periods": 3554,
+    "nr_throttled": 3443,
+    "throttled_usec": 193615349
+  },
+  "server_log": {
+    "hold_notices": {
+      "batch behind rebuild": 3,
+      "rebuild behind batch": 1,
+      "rebuild behind write": 1,
+      "write behind rebuild": 1
+    },
+    "acquisitions": {
+      "batch": 3,
+      "rebuild": 2,
+      "write": 1
+    },
+    "advisory": {
+      "batch": 1
+    },
+    "messages": [
+      [
+        "batch",
+        "process 43480 acquired ExclusiveLock on advisory lock [16752,788616129,4242749871,1] after 7.066 ms"
+      ],
+      [
+        "batch",
+        "process 43480 acquired ShareLock on transaction 27075 after 3.124 ms"
+      ],
+      [
+        "rebuild",
+        "process 43479 acquired ShareLock on transaction 27059 after 8085.267 ms"
+      ],
+      [
+        "rebuild",
+        "process 43697 acquired ShareLock on transaction 28325 after 6.121 ms"
+      ],
+      [
+        "batch",
+        "process 43480 acquired ShareLock on transaction 27508 after 14634.633 ms"
+      ],
+      [
+        "write",
+        "process 43478 acquired ShareLock on transaction 27508 after 155.233 ms"
+      ]
+    ]
+  },
+  "before": {
+    "entries": 1016014,
+    "files": 1014987,
+    "dirty": 14722,
+    "texts": 1014987,
+    "versions": 1037057,
+    "chunks": 1021666,
+    "segments": 2057680,
+    "edges": 1016013,
+    "base": 1,
+    "epochs": 23,
+    "docs": 1021665,
+    "index_docs": 1042792,
+    "signals": 0,
+    "unreleased": 0,
+    "batch_shape": [
+      {
+        "encoded": false,
+        "chunked": false,
+        "stamped": true,
+        "n": 10000,
+        "sample": "/dept/unit/team/shared/bulk/f00000.txt"
+      }
+    ],
+    "db_bytes": 3130218163
+  },
+  "after": {
+    "entries": 1016190,
+    "files": 1015163,
+    "dirty": 10292,
+    "texts": 1015163,
+    "versions": 1058812,
+    "chunks": 1032371,
+    "segments": 2057856,
+    "edges": 1016189,
+    "base": 24,
+    "epochs": 1,
+    "docs": 1023157,
+    "index_docs": 1023157,
+    "signals": 0,
+    "unreleased": 0,
+    "batch_shape": [
+      {
+        "encoded": false,
+        "chunked": false,
+        "stamped": false,
+        "n": 4096,
+        "sample": "/dept/unit/team/shared/bulk/f00000.txt"
+      },
+      {
+        "encoded": false,
+        "chunked": false,
+        "stamped": true,
+        "n": 5904,
+        "sample": "/dept/unit/team/shared/bulk/f04096.txt"
+      }
+    ],
+    "db_bytes": 3782301363,
+    "samples": 3,
+    "probes": [
+      {
+        "path": "/dept/unit/team/shared/bulk/f00000.txt",
+        "grep": [
+          "/dept/unit/team/shared/bulk/f00000.txt"
+        ],
+        "search": [
+          "/dept/unit/team/shared/bulk/f00000.txt"
+        ],
+        "records": [
+          "vfs.unavailable"
+        ]
+      },
+      {
+        "path": "/dept/unit/team/shared/bulk/f04096.txt",
+        "grep": [
+          "/dept/unit/team/shared/bulk/f04096.txt"
+        ],
+        "search": [
+          "/dept/unit/team/shared/bulk/f04096.txt"
+        ],
+        "records": [
+          "vfs.unavailable"
+        ]
+      }
+    ]
+  },
+  "quiet": {
+    "refresh": {
+      "start_s": 0.154804,
+      "end_s": 12.54679,
+      "duration_s": 12.391986,
+      "success": true,
+      "records": [],
+      "counts": {
+        "statements": 363,
+        "deleted": 45232,
+        "copy": 58,
+        "posted": 10292,
+        "docs": 30786,
+        "entry_updates": 10292
+      },
+      "locks": {
+        "retries": 0,
+        "retry_scopes": 47,
+        "attempts": 47,
+        "scopes_with_acquired_wait": 0,
+        "acquired_wait_ms": {
+          "n": 0
+        },
+        "pids": [
+          44400
+        ]
+      },
+      "phases": [
+        {
+          "phase": "_render_step",
+          "start_s": 0.381802,
+          "end_s": 0.390224,
+          "duration_s": 0.008421,
+          "hwm_kib": 138412,
+          "counts": {
+            "statements": 1
+          }
+        },
+        {
+          "phase": "_chunk_pass",
+          "start_s": 0.390465,
+          "end_s": 8.619988,
+          "duration_s": 8.229524,
+          "hwm_kib": 138412,
+          "counts": {
+            "statements": 328,
+            "deleted": 27223,
+            "copy": 41
+          },
+          "sampled_kib": [
+            127716,
+            136420,
+            136416
+          ]
+        },
+        {
+          "phase": "_post_epoch",
+          "start_s": 8.719057,
+          "end_s": 9.7478,
+          "duration_s": 1.028743,
+          "hwm_kib": 300900,
+          "counts": {
+            "statements": 2,
+            "copy": 1,
+            "posted": 10292
+          },
+          "sampled_kib": [
+            182932,
+            301064,
+            301064
+          ]
+        },
+        {
+          "phase": "build_lexical_delta",
+          "start_s": 9.748449,
+          "end_s": 11.251371,
+          "duration_s": 1.502921,
+          "hwm_kib": 300900,
+          "counts": {
+            "statements": 18,
+            "copy": 16,
+            "docs": 30786
+          },
+          "sampled_kib": [
+            231424,
+            263052,
+            238252
+          ]
+        },
+        {
+          "phase": "_fed",
+          "start_s": 9.977105,
+          "end_s": 11.008889,
+          "duration_s": 1.031784,
+          "hwm_kib": 300900,
+          "counts": {
+            "statements": 12,
+            "copy": 11,
+            "docs": 30786
+          },
+          "sampled_kib": [
+            232240,
+            263052,
+            263052
+          ]
+        },
+        {
+          "phase": "_drained",
+          "start_s": 11.155033,
+          "end_s": 11.249874,
+          "duration_s": 0.094842,
+          "hwm_kib": 300900,
+          "counts": {
+            "statements": 2,
+            "copy": 5
+          },
+          "sampled_kib": [
+            236600,
+            238252,
+            238252
+          ]
+        },
+        {
+          "phase": "publish_delta",
+          "start_s": 11.255073,
+          "end_s": 12.538559,
+          "duration_s": 1.283485,
+          "hwm_kib": 300900,
+          "counts": {
+            "statements": 5,
+            "deleted": 18009,
+            "entry_updates": 10292
+          },
+          "sampled_kib": [
+            238260,
+            241400,
+            241400
+          ]
+        },
+        {
+          "phase": "_embedded",
+          "start_s": 12.54047,
+          "end_s": 12.540504,
+          "duration_s": 3.4e-05,
+          "hwm_kib": 300900,
+          "counts": {}
+        }
+      ],
+      "hwm_kib": 300900,
+      "sampled_kib": [
+        127464,
+        301064,
+        241400
+      ]
+    },
+    "cpu": {
+      "usage_usec": 56140790,
+      "nr_periods": 142,
+      "nr_throttled": 88,
+      "throttled_usec": 1239778
+    }
+  },
+  "settled": {
+    "entries": 1016190,
+    "files": 1015163,
+    "dirty": 0,
+    "texts": 1015163,
+    "versions": 1058812,
+    "chunks": 1035934,
+    "segments": 2057856,
+    "edges": 1016189,
+    "base": 24,
+    "epochs": 2,
+    "docs": 1035934,
+    "index_docs": 1053943,
+    "signals": 0,
+    "unreleased": 0,
+    "batch_shape": [
+      {
+        "encoded": true,
+        "chunked": true,
+        "stamped": true,
+        "n": 10000,
+        "sample": "/dept/unit/team/shared/bulk/f00000.txt"
+      }
+    ],
+    "db_bytes": 3815577267,
+    "samples": 3,
+    "probes": [
+      {
+        "path": "/dept/unit/team/shared/bulk/f00000.txt",
+        "grep": [
+          "/dept/unit/team/shared/bulk/f00000.txt"
+        ],
+        "search": [
+          "/dept/unit/team/shared/bulk/f00000.txt"
+        ],
+        "records": [
+          "vfs.unavailable"
+        ]
+      },
+      {
+        "path": "/dept/unit/team/shared/bulk/f04096.txt",
+        "grep": [
+          "/dept/unit/team/shared/bulk/f04096.txt"
+        ],
+        "search": [
+          "/dept/unit/team/shared/bulk/f04096.txt"
+        ],
+        "records": [
+          "vfs.unavailable"
+        ]
+      }
+    ]
+  }
+}
