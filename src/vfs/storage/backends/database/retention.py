@@ -1,12 +1,13 @@
-"""Sliced trash retention: bounded writer transactions for expired roots and orphaned body/version rows.
+"""Sliced trash retention: bounded writer transactions for expired roots, orphans, and trash history.
 
-A retention pass walks four fixed phases in order -- ``roots``, ``content``,
-``blobs``, ``versions`` -- committing one slice of at most one membership
-budget (``B``) of expired roots or table keys per serialized writer
-transaction. Between committed slices no transaction is open, so rival
-topology verbs wait for one slice at most, and a pass stopped by refusal,
-failure, in-doubt commit, or cancellation preserves every committed slice
-and resumes cleanly from remaining rows on the next call.
+A retention pass walks five fixed phases in order -- ``roots``, ``content``,
+``blobs``, ``versions``, ``history`` -- committing one slice of at most one
+membership budget (``B``) of expired roots or table keys, or 5,000 aged
+trash-history file rows, per serialized writer transaction. Between committed
+slices no transaction is open, so rival topology verbs wait for one slice at
+most, and a pass stopped by refusal, failure, in-doubt commit, or cancellation
+preserves every committed slice and resumes cleanly from remaining rows on the
+next call.
 
 Honest scale profile:
 
@@ -16,6 +17,9 @@ Honest scale profile:
 - The three orphan phases walk every key of ``vfs_content``, ``vfs_blobs``,
   and ``vfs_versions`` in key-ordered windows of ``B + 1`` index entries,
   doing O(corpus + history) index work in bounded memory and short commits.
+- The history phase removes at most 5,000 expired ``vfs_trash_history_entries``
+  rows per commit in key order, together with spent change and subject rows,
+  holding every statement to at most three binds.
 - On SQLite the writer transaction is the mount lock; run long passes when
   the mount is quiet so concurrent writers stay within SQLite's busy budget.
 """
@@ -33,11 +37,13 @@ from vfs.paths import TRASH_ROOT, Path
 from vfs.results import Change, ErrorKind, ResultError, Rows, Severity, classified, refused
 from vfs.storage.backends.database.cutoffs import EARLIEST_UTC, as_utc, retention_cutoff
 from vfs.storage.backends.database.dialects import StaleSnapshot
+from vfs.storage.backends.database.labels import watch_postures
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.serialized import serialize
 from vfs.storage.backends.database.slices import SQL_INT_MAX
 from vfs.storage.backends.database.trash import destroy_expired_roots, posture_below_open
+from vfs.storage.backends.database.trash_history import HISTORY_SLICE_LIMIT, ExpiredHistory, remove_expired
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -51,14 +57,14 @@ if TYPE_CHECKING:
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.vid import VidMint
 
-RetentionPhase = Literal["roots", "content", "blobs", "versions"]
+RetentionPhase = Literal["roots", "content", "blobs", "versions", "history"]
 """One phase of a retention pass, run as bounded slices until no work remains."""
 
 OrphanPhase = Literal["content", "blobs", "versions"]
 """One orphan-reclaim phase keyed by ``entry_id``."""
 
-RETENTION_PHASES: Final[tuple[RetentionPhase, ...]] = ("roots", "content", "blobs", "versions")
-"""Fixed order of phases in every retention pass: roots first, then body and version orphans."""
+RETENTION_PHASES: Final[tuple[RetentionPhase, ...]] = ("roots", "content", "blobs", "versions", "history")
+"""Fixed order of phases in every retention pass: roots, body and version orphans, then aged trash history."""
 
 ORPHAN_AGE_FENCE: Final = timedelta(hours=24)
 """Minimum age of an orphaned body or version row before retention reclaims it."""
@@ -73,10 +79,11 @@ _TRASH_ROOT_PATH: Final = Path._brand(TRASH_ROOT)
 
 
 class RetentionOutcome(NamedTuple):
-    """Result of a retention pass: the rows/warnings envelope plus the exact reclaimed orphan count."""
+    """Result of a retention pass: rows/warnings envelope plus exact orphan and trash-history counts."""
 
     result: Rows[Change]
     orphans_reclaimed: int
+    history_removed: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -207,6 +214,31 @@ async def reclaim_orphans(
     return Rows[Change](ops=("destroy",), errors=warnings), next_after, len(aged)
 
 
+async def reclaim_history(
+    session: AsyncSession,
+    tables: VFSTables,
+    *,
+    path: Path,
+    cutoff: datetime | Callable[[AsyncSession], Awaitable[datetime | ResultError]],
+    limit: int = HISTORY_SLICE_LIMIT,
+    open_only: bool,
+    gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
+) -> tuple[Rows[Change], ExpiredHistory]:
+    """Remove one bounded slice of aged trash-history rows inside one serialized transaction."""
+    await serialize(session, tables.lock)
+    if gate is not None and (refusals := await gate(session)):
+        return refused("destroy", *refusals), ExpiredHistory(0, False)
+    if open_only:
+        await watch_postures(session, tables)
+        if await posture_below_open(session, tables):
+            return refused("destroy", classified(ErrorKind.permission_denied, path)), ExpiredHistory(0, False)
+    cutoff_at = cutoff if isinstance(cutoff, datetime) else await cutoff(session)
+    if isinstance(cutoff_at, ResultError):
+        return refused("destroy", cutoff_at), ExpiredHistory(0, False)
+    expired = await remove_expired(session, tables, cutoff_at, limit)
+    return Rows[Change](ops=("destroy",)), expired
+
+
 # ---------------------------------------------------------------------------
 # Pass loop
 # ---------------------------------------------------------------------------
@@ -229,11 +261,11 @@ async def run_retention(
 
     *commit* opens and commits one writer transaction per slice. *instant*
     is read once for the pass's orphan fence and for computing each roots
-    slice's cutoff from the mount's stored ``vfs_meta.trash_days``. On refusal,
-    engine failure, or in-doubt commit, committed slices remain committed
-    and their rows, warnings, and orphan counts are returned beside the
-    failing slice's error (with zero rows or orphans counted from the failing
-    slice).
+    and history slice's cutoff from the mount's stored ``vfs_meta`` periods.
+    On refusal, engine failure, or in-doubt commit, committed slices remain
+    committed and their rows, warnings, orphan counts, and history counts are
+    returned beside the failing slice's error (with zero counts from the
+    failing slice).
     """
     utc = as_utc(instant)
     fence = EARLIEST_UTC if (utc - EARLIEST_UTC) < ORPHAN_AGE_FENCE else utc - ORPHAN_AGE_FENCE
@@ -242,42 +274,54 @@ async def run_retention(
     committed_rows: list[Change] = []
     committed_warnings: list[ResultError] = []
     orphans_reclaimed = 0
+    history_removed = 0
     ran_any = False
 
     for phase in RETENTION_PHASES:
         after: str | None = None
         while True:
             if stop is not None and stop():
-                return _report(committed_rows, committed_warnings, orphans_reclaimed)
+                return _report(committed_rows, committed_warnings, orphans_reclaimed, history_removed)
             if ran_any:
                 await seam("retention:after-slice")
                 if stop is not None and stop():
-                    return _report(committed_rows, committed_warnings, orphans_reclaimed)
+                    return _report(committed_rows, committed_warnings, orphans_reclaimed, history_removed)
 
             if phase == "roots":
                 roots_runner = _RootsSlice(tables, profile, membership_budget, path, utc, authority, gate, mint)
                 slice_result = await commit(roots_runner)
                 slice_reclaimed = 0
+                slice_history = 0
                 more_in_phase = roots_runner.has_more
+            elif phase == "history":
+                history_runner = _HistorySlice(tables, path, utc, open_only, gate)
+                slice_result = await commit(history_runner)
+                slice_reclaimed = 0
+                slice_history = history_runner.removed
+                more_in_phase = history_runner.has_more
             else:
                 orphan_runner = _OrphanSlice(
                     tables, profile, membership_budget, phase, path, fence, after, open_only, gate
                 )
                 slice_result = await commit(orphan_runner)
                 slice_reclaimed = orphan_runner.reclaimed
+                slice_history = 0
                 after = orphan_runner.next_after
                 more_in_phase = after is not None
 
             if not slice_result.success:
-                return _report(committed_rows, [*committed_warnings, *slice_result.errors], orphans_reclaimed)
+                return _report(
+                    committed_rows, [*committed_warnings, *slice_result.errors], orphans_reclaimed, history_removed
+                )
             ran_any = True
             committed_rows.extend(slice_result.rows)
             committed_warnings.extend(slice_result.errors)
             orphans_reclaimed += slice_reclaimed
+            history_removed += slice_history
             if not more_in_phase:
                 break
 
-    return _report(committed_rows, committed_warnings, orphans_reclaimed)
+    return _report(committed_rows, committed_warnings, orphans_reclaimed, history_removed)
 
 
 # ---------------------------------------------------------------------------
@@ -312,6 +356,7 @@ class _RootsSlice:
             gate=self.gate,
             mint=self.mint,
             limit=self.membership_budget,
+            now=self.utc,
         )
         return result
 
@@ -351,9 +396,42 @@ class _OrphanSlice:
         return result
 
 
-def _report(rows: list[Change], errors: list[ResultError], orphans_reclaimed: int) -> RetentionOutcome:
-    """Package accumulated retention rows, warnings/errors, and orphan count."""
-    return RetentionOutcome(Rows[Change](ops=("destroy",), rows=rows, errors=errors), orphans_reclaimed)
+@dataclass
+class _HistorySlice:
+    """One serialized trash-history expiry slice, resetting its count and flag on every retry."""
+
+    tables: VFSTables
+    path: Path
+    utc: datetime
+    open_only: bool
+    gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None
+    removed: int = 0
+    has_more: bool = False
+
+    async def __call__(self, session: AsyncSession) -> Rows[Change]:
+        self.removed = 0
+        self.has_more = False
+        result, expired = await reclaim_history(
+            session,
+            self.tables,
+            path=self.path,
+            cutoff=partial(_stored_history_cutoff, self.tables, self.utc),
+            limit=HISTORY_SLICE_LIMIT,
+            open_only=self.open_only,
+            gate=self.gate,
+        )
+        self.removed = expired.removed
+        self.has_more = expired.has_more
+        return result
+
+
+def _report(
+    rows: list[Change], errors: list[ResultError], orphans_reclaimed: int, history_removed: int = 0
+) -> RetentionOutcome:
+    """Package accumulated retention rows, warnings/errors, orphan count, and removed trash-history file count."""
+    return RetentionOutcome(
+        Rows[Change](ops=("destroy",), rows=rows, errors=errors), orphans_reclaimed, history_removed
+    )
 
 
 async def _stored_cutoff(tables: VFSTables, utc: datetime, session: AsyncSession) -> datetime | ResultError:
@@ -363,6 +441,15 @@ async def _stored_cutoff(tables: VFSTables, utc: datetime, session: AsyncSession
     if stored_days is None:
         return meta_row_missing()
     return retention_cutoff(utc, int(stored_days))
+
+
+async def _stored_history_cutoff(tables: VFSTables, utc: datetime, session: AsyncSession) -> datetime | ResultError:
+    """Read ``vfs_meta.history_days`` and ``trash_days``; never expires rows inside the trash window."""
+    stored = select(tables.meta.c.trash_days, tables.meta.c.history_days).where(tables.meta.c.id == 1)
+    row = (await session.execute(stored)).one_or_none()
+    if row is None:
+        return meta_row_missing()
+    return retention_cutoff(utc, max(int(row.history_days), int(row.trash_days)))
 
 
 def _orphan_table(tables: VFSTables, phase: OrphanPhase) -> Table:

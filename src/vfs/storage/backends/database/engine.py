@@ -94,6 +94,7 @@ from vfs.storage.backends.database.schemas import (
     schema_step_due,
     table_refusal,
 )
+from vfs.storage.backends.database.trash_history import DEFAULT_HISTORY_DAYS, checked_history_days
 from vfs.storage.grants import LEVEL_RANK
 from vfs.vid import VidMint
 
@@ -121,6 +122,11 @@ _UNSUPPORTED_DIALECT: Final = (
 # Logged once at first touch when an existing mount's stored trash_days differs from the constructor argument.
 _TRASH_DAYS_MISMATCH: Final = (
     "mount already stores trash_days=%d; ignoring constructor trash_days=%d (call set_trash_days() to change it)"
+)
+
+# Logged once at first touch when an existing mount's stored history_days differs from the constructor argument.
+_HISTORY_DAYS_MISMATCH: Final = (
+    "mount already stores history_days=%d; ignoring constructor history_days=%d (call set_history_days() to change it)"
 )
 
 UTF8: Final = "UTF-8"
@@ -180,10 +186,12 @@ class EngineHost(EngineCore):
         native_embedding: NativeEmbeddingConfig | None = None,
         posture: Posture = "read_write",
         trash_days: int = DEFAULT_TRASH_DAYS,
+        history_days: int = DEFAULT_HISTORY_DAYS,
         retry_attempts: int = 4,
         retry_base_delay: float = 0.05,
     ) -> None:
         days = checked_trash_days(trash_days)
+        history = checked_history_days(history_days)
         if embedder is not None and native_embedding is not None and embedder.dimension != native_embedding.dimension:
             raise ValueError(
                 f"native_embedding declares a {native_embedding.dimension}-wide column but the embedder "
@@ -199,10 +207,14 @@ class EngineHost(EngineCore):
         # What everyone holds at the root of a freshly provisioned mount;
         # an existing mount keeps its stored posture.
         self.posture: Posture = posture
-        # The trash retention window seeded at first touch; an existing mount keeps its stored value.
+        # The trash retention window and history lifetime seeded at first touch;
+        # an existing mount keeps its stored values.
         self.trash_days: int = days
         self._stored_trash_days: int = days
         self._warned_trash_days = False
+        self.history_days: int = history
+        self._stored_history_days: int = history
+        self._warned_history_days = False
         # The space the stored vectors live in, adopted at first touch and
         # moved by the embed step; ``None`` until the first embedding lands.
         self.embedding_identity: tuple[str, int] | None = None
@@ -523,6 +535,9 @@ class EngineHost(EngineCore):
             if self._stored_trash_days != self.trash_days and not self._warned_trash_days:
                 self._warned_trash_days = True
                 _log.warning(_TRASH_DAYS_MISMATCH, self._stored_trash_days, self.trash_days)
+            if self._stored_history_days != self.history_days and not self._warned_history_days:
+                self._warned_history_days = True
+                _log.warning(_HISTORY_DAYS_MISMATCH, self._stored_history_days, self.history_days)
             self._ready = True
         return refusal
 
@@ -630,6 +645,7 @@ class EngineHost(EngineCore):
             meta.c.embedding_model,
             meta.c.embedding_dimension,
             meta.c.trash_days,
+            meta.c.history_days,
         )
         async with self.session_factory() as session:
             # First touch is a topology mutation: writer marker (SQLite's
@@ -692,6 +708,7 @@ class EngineHost(EngineCore):
                 mount_identity=str(ULID()),
                 grant_revision=0,
                 trash_days=self.trash_days,
+                history_days=self.history_days,
                 created_at=now,
             )
         )
@@ -960,6 +977,7 @@ class EngineHost(EngineCore):
                 ),
             )
         self._stored_trash_days = int(row.trash_days)
+        self._stored_history_days = int(row.history_days)
         self.mount_identity = row.mount_identity
         self._mint = VidMint(row.mount_identity)
         self.embedding_identity = stored

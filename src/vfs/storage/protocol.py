@@ -317,6 +317,11 @@ class SupportsMutation(Protocol):
     write gate. ``chmod`` is not here: it is :class:`SupportsModes`, so a
     storage that writes files and keeps no executable bit is still a whole
     mutating storage.
+
+    A storage that keeps a trash keeps a record of each change to it,
+    committed with the change. The database storage keeps that record in
+    ``vfs_trash_history``, ``vfs_trash_history_subjects``, and
+    ``vfs_trash_history_entries``.
     """
 
     async def write(

@@ -63,7 +63,9 @@ class InMemoryStorage(SQLiteStorage):
     It takes ``replay_hours`` and keeps the answers to keyed calls as
     ``DatabaseStorage`` does, and those answers end with the storage.
     ``trash_days`` seeds the mount's trash retention period at first touch,
-    and ``set_trash_days()`` updates it afterward.
+    ``history_days`` seeds its trash history lifetime (365 days by default,
+    never shorter than ``trash_days``), and ``set_trash_days()`` and
+    ``set_history_days()`` update them afterward.
     """
 
     def __init__(
@@ -72,6 +74,7 @@ class InMemoryStorage(SQLiteStorage):
         name: str = "memory",
         description: str = "In-memory storage",
         trash_days: int = 90,
+        history_days: int = 365,
         replay_hours: int = 24,
         grep_wall_seconds: float = WALL_TIME_BUDGET,
         glob_wall_seconds: float = WALL_TIME_BUDGET,
@@ -82,6 +85,7 @@ class InMemoryStorage(SQLiteStorage):
             name=name,
             description=description,
             trash_days=trash_days,
+            history_days=history_days,
             replay_hours=replay_hours,
             grep_wall_seconds=grep_wall_seconds,
             glob_wall_seconds=glob_wall_seconds,

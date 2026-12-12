@@ -75,8 +75,10 @@ class PostgresStorage(DatabaseStorage):
     It takes ``replay_hours`` and keeps the answers to keyed calls in its
     own schema, as ``DatabaseStorage`` says under "Sending a call twice".
     ``trash_days`` seeds the mount's stored trash retention period at first
-    touch; an existing schema keeps its stored value across every process
-    until changed with ``set_trash_days()``.
+    touch, and ``history_days`` seeds its trash history lifetime (365 days
+    by default, never shorter than ``trash_days``); an existing schema keeps
+    its stored values across every process until changed with
+    ``set_trash_days()`` or ``set_history_days()``.
     """
 
     def __init__(
@@ -88,6 +90,7 @@ class PostgresStorage(DatabaseStorage):
         name: str = "database",
         description: str | None = None,
         trash_days: int = 90,
+        history_days: int = 365,
         replay_hours: int = 24,
         grep_wall_seconds: float = WALL_TIME_BUDGET,
         search_wall_seconds: float = WALL_TIME_BUDGET,
@@ -108,6 +111,7 @@ class PostgresStorage(DatabaseStorage):
             name=name,
             description=description,
             trash_days=trash_days,
+            history_days=history_days,
             replay_hours=replay_hours,
             grep_wall_seconds=grep_wall_seconds,
             search_wall_seconds=search_wall_seconds,

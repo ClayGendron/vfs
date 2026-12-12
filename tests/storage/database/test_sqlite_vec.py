@@ -184,8 +184,8 @@ class TestInstallExtensions:
         # The single-row check on vfs_meta refuses id 2 whatever the template already holds.
         url = _url(tmp_path)
         clash = (
-            "INSERT INTO vfs_meta (id, schema_format_version, mount_identity, grant_revision, trash_days) "
-            "VALUES (2, 0, 'x', 0, 90)"
+            "INSERT INTO vfs_meta (id, schema_format_version, mount_identity, grant_revision, "
+            "trash_days, history_days) VALUES (2, 0, 'x', 0, 90, 365)"
         )
         rival = VectorFunction(SQLITE_VEC_PROBE, "ask a DBA", install=clash)
         declared = replace(SQLITE, vector_function=rival)

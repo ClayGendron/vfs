@@ -83,7 +83,7 @@
         },
         {
           "title": "Records Read with SQL",
-          "pages": ["/reference/rights-history"]
+          "pages": ["/reference/rights-history", "/reference/trash-history"]
         },
         { "title": null, "pages": ["/reference/access-levels"] },
         { "title": null, "pages": ["/reference/shell"] },

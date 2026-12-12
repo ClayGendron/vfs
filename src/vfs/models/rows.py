@@ -140,7 +140,7 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 37
+SCHEMA_FORMAT_VERSION: Final = 38
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
@@ -349,6 +349,9 @@ class VFSTables(NamedTuple):
     memberships: Table
     rights_history: Table
     rights_history_subjects: Table
+    trash_history: Table
+    trash_history_subjects: Table
+    trash_history_entries: Table
     embed_refusals: Table
     relabels: Table
     principal_revisions: Table
@@ -693,9 +696,13 @@ def build_vfs_tables(
         # The mount's trash retention window in days: seeded at first touch,
         # read by every retention slice, and updated via set_trash_days().
         Column("trash_days", Integer, nullable=False, default=90),
+        # The mount's trash history lifetime in days: seeded at first touch,
+        # read by every history retention slice, and updated via set_history_days().
+        Column("history_days", Integer, nullable=False, default=365),
         Column("created_at", _timestamp()),
         CheckConstraint("id = 1", name="ck_vfs_meta_single_row"),
         CheckConstraint("trash_days >= 0", name="ck_vfs_meta_trash_days_non_negative"),
+        CheckConstraint("history_days >= 0", name="ck_vfs_meta_history_days_non_negative"),
         schema=schema,
     )
 
@@ -920,6 +927,42 @@ def build_vfs_tables(
         schema=schema,
     )
 
+    # Append-only trash history: one header row per committed trash change, one child row per
+    # authority subject, and one short entry row per root/file acted on; aged out by change_id.
+    trash_history = Table(
+        "vfs_trash_history",
+        metadata,
+        Column("change_id", ULIDKey(), primary_key=True),
+        Column("changed_at", _timestamp(), nullable=False),
+        Column("verb", String(16), nullable=False),
+        Column("actor", String(MAX_PRINCIPAL_ID_LENGTH), nullable=False),
+        Column("actor_kind", String(16), nullable=False),
+        Column("provenance", String(16), nullable=False),
+        Column("source_identity", String(MAX_PRINCIPAL_ID_LENGTH), nullable=True),
+        Index("ix_vfs_trash_history_actor", "actor", "change_id"),
+        schema=schema,
+    )
+    trash_history_subjects = Table(
+        "vfs_trash_history_subjects",
+        metadata,
+        Column("change_id", ULIDKey(), primary_key=True),
+        Column("principal_id", String(MAX_PRINCIPAL_ID_LENGTH), primary_key=True),
+        Index("ix_vfs_trash_history_subjects_principal", "principal_id", "change_id"),
+        schema=schema,
+    )
+    trash_history_entries = Table(
+        "vfs_trash_history_entries",
+        metadata,
+        Column("change_id", ULIDKey(), primary_key=True),
+        Column("entry_id", ULIDKey(), primary_key=True),
+        Column("kind", String(32), nullable=False),
+        Column("path", BytewiseString(MAX_PATH_LENGTH), nullable=False),
+        Column("to_path", BytewiseString(MAX_PATH_LENGTH), nullable=True),
+        Index("ix_vfs_trash_history_entries_entry", "entry_id", "change_id"),
+        Index("ix_vfs_trash_history_entries_path", "path", "change_id"),
+        schema=schema,
+    )
+
     # Posture rows whose relabel has not settled: the path, the revision the mark was
     # planted under (it keys every compile made meanwhile), and the last path rewritten.
     relabels = Table(
@@ -990,6 +1033,9 @@ def build_vfs_tables(
         memberships=memberships,
         rights_history=rights_history,
         rights_history_subjects=rights_history_subjects,
+        trash_history=trash_history,
+        trash_history_subjects=trash_history_subjects,
+        trash_history_entries=trash_history_entries,
         embed_refusals=embed_refusals,
         relabels=relabels,
         principal_revisions=principal_revisions,

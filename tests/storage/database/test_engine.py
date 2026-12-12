@@ -11,6 +11,7 @@ connections re-arming first touch) is in ``test_oneconnection.py``.
 from __future__ import annotations
 
 import asyncio
+import logging
 import sqlite3
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -19,7 +20,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import asyncpg
 import pytest
-from sqlalchemy import Select, create_engine, event, insert, inspect, select, text, update
+from sqlalchemy import Select, create_engine, delete, event, insert, inspect, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.orm import Session
@@ -34,6 +35,7 @@ from tests.support.database_helpers import (
     _url,
     _waits_out_every_lock,
     asyncpg_error,
+    begin_as_writer,
     ended_after,
     engine_code,
     spy_on_the_schema_step,
@@ -77,6 +79,7 @@ from vfs.storage.backends.database.dialects import (
 )
 from vfs.storage.backends.database.drivers import ClosingConnection
 from vfs.storage.backends.database.engine import EngineHost
+from vfs.storage.backends.database.slices import SQL_INT_MAX
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
 from vfs.storage.grants import LEVEL_RANK
@@ -580,12 +583,12 @@ class TestFirstTouch:
         await storage.close()
 
     async def test_a_mount_of_the_earlier_format_is_refused(self, tmp_path) -> None:
-        """A mount provisioned under format 36 is refused without creating any new tables."""
+        """A mount provisioned under format 37 is refused without creating any new tables."""
         seeded = DatabaseStorage(url=_fresh_url(tmp_path))
         await seeded.first_touch()
         meta = seeded._host.tables.meta
         async with writer_engine(seeded._host.engine).begin() as conn:
-            await conn.execute(update(meta).values(schema_format_version=36))
+            await conn.execute(update(meta).values(schema_format_version=37))
         await seeded.close()
         stale = DatabaseStorage(url=_fresh_url(tmp_path))
         statements: list[str] = []
@@ -598,9 +601,87 @@ class TestFirstTouch:
         assert result.success is False
         assert [error.kind for error in result.errors] == [ErrorKind.schema_mismatch]
         assert "re-provision the mount" in result.errors[0].message
-        assert result.errors[0].data == {"found": 36, "expected": SCHEMA_FORMAT_VERSION}
+        assert result.errors[0].data == {"found": 37, "expected": SCHEMA_FORMAT_VERSION}
         assert not [sql for sql in statements if sql.startswith("CREATE")]
         await stale.close()
+
+    async def test_history_days_is_seeded_and_changed_as_trash_days_is(
+        self, tmp_path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """``history_days`` defaults to 365, forwards across all storage classes, validates, warns once, and updates."""
+
+        class _Days(int):
+            pass
+
+        # Validation on bad inputs (bool, negative, above SQL_INT_MAX, non-int).
+        bad_values: tuple[Any, ...] = (True, False, -1, SQL_INT_MAX + 1, "30", 1.5)
+        for bad in bad_values:
+            with pytest.raises(ValueError, match="history_days"):
+                DatabaseStorage(url=_fresh_url(tmp_path), history_days=bad)
+
+        # Forwarding through SQLiteStorage, PostgresStorage, and InMemoryStorage.
+        mem = InMemoryStorage(history_days=_Days(45))
+        assert type(mem._host.history_days) is int and mem._host.history_days == 45
+        await mem.close()
+        sq = SQLiteStorage(path=tmp_path / "sq.db", history_days=120)
+        assert sq._host.history_days == 120
+        await sq.close()
+        pg = PostgresStorage(url="postgresql+asyncpg://u@localhost/db", history_days=200)
+        assert pg._host.history_days == 200
+        await pg.close()
+
+        # Default 365 seeded at first touch.
+        default_dir = tmp_path / "default"
+        default_dir.mkdir()
+        default_storage = DatabaseStorage(url=_fresh_url(default_dir))
+        assert (await default_storage.first_touch()).success is True
+        async with default_storage._host.engine.connect() as conn:
+            stored_default = (await conn.execute(select(default_storage._host.tables.meta.c.history_days))).scalar_one()
+        assert stored_default == 365
+        await default_storage.close()
+
+        # Seeded override, set_history_days + close + revive emits no spurious warning.
+        url = _fresh_url(tmp_path)
+        s = DatabaseStorage(url=url, history_days=_Days(180))
+        assert type(s._host.history_days) is int and s._host.history_days == 180
+        with caplog.at_level(logging.WARNING, logger="vfs.storage.backends.database.engine"):
+            assert (await s.first_touch()).success is True
+            assert (await s.set_history_days(_Days(60))).success is True
+            assert type(s._host.history_days) is int and s._host.history_days == 60
+            await s.close()
+            assert (await s.stat(path=Path("/"))).success is True
+        assert [r for r in caplog.records if "history_days" in r.getMessage()] == []
+        async with s._host.engine.connect() as conn:
+            assert (await conn.execute(select(s._host.tables.meta.c.history_days))).scalar_one() == 60
+
+        # set_history_days rejects invalid inputs before touching the database.
+        for bad in bad_values:
+            with pytest.raises(ValueError, match="history_days"):
+                await s.set_history_days(bad)
+
+        # A mismatching storage warns at most once across close() + revive cycles and obeys stored value.
+        caplog.clear()
+        mismatch = DatabaseStorage(url=url, history_days=14)
+        with caplog.at_level(logging.WARNING, logger="vfs.storage.backends.database.engine"):
+            assert (await mismatch.first_touch()).success is True
+            await mismatch.close()
+            assert (await mismatch.stat(path=Path("/"))).success is True
+        warnings = [r for r in caplog.records if "history_days" in r.getMessage()]
+        assert len(warnings) == 1
+        assert "60" in warnings[0].getMessage() and "14" in warnings[0].getMessage()
+        await mismatch.close()
+
+        # Missing vfs_meta row refuses set_history_days non-retryably.
+        async with s._host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            await conn.execute(delete(s._host.tables.meta))
+            await session.commit()
+        missing = await s.set_history_days(15)
+        assert missing.success is False
+        assert missing.ops == ("set_history_days",)
+        assert missing.errors[0].kind == ErrorKind.unavailable
+        assert missing.errors[0].retryable is False
+        await s.close()
 
     async def test_the_first_routed_op_triggers_first_touch(self, tmp_path) -> None:
         storage = DatabaseStorage(url=_fresh_url(tmp_path))

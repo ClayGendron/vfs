@@ -30,10 +30,12 @@ import asyncio
 import re
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from pathlib import Path as FsPath
 from typing import Any, ClassVar, NamedTuple, Protocol, cast
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import bindparam, insert, select, update
+from sqlalchemy import text as sql_text
 from ulid import ULID
 
 from tests.support.documents import docx_bytes, pdf_bytes, pptx_bytes, xlsx_bytes
@@ -53,8 +55,9 @@ from tests.support.plan_store import (
 )
 from tests.support.shared_builds import build_once, shared_directory
 from tests.support.statements import recorded as recorded_statements
-from vfs import _native
-from vfs.authority import Authority, Principal
+from tests.support.tokens import lawful_claims
+from vfs import AsyncVirtualFileSystem, _native
+from vfs.authority import Authority, Principal, authority_from_token
 from vfs.embedding import EmbeddingProvider
 from vfs.models import (
     MEASURED_BODY,
@@ -66,7 +69,8 @@ from vfs.models import (
     measure_bytes,
     measure_text,
 )
-from vfs.paths import Path
+from vfs.models.rows import ULIDKey
+from vfs.paths import TRASH_ROOT, Path
 from vfs.pattern_matching import ScopeChannel, canonical_pattern, composed_pattern, escape_glob
 from vfs.results import ErrorKind, Graph, Ranking, Rows, Severity
 from vfs.storage import (
@@ -83,8 +87,10 @@ from vfs.storage import (
     SupportsTraits,
     SupportsTraversal,
 )
+from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import reads as reads_module
 from vfs.storage.backends.database.dialects import op_execution_options
+from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.grants import LEVEL_RANK
 from vfs.storage.replace import EditOperation
 from vfs.vid import ABSENT
@@ -4369,3 +4375,546 @@ class StorageContract:
         if not isinstance(storage, SupportsTraits):
             pytest.fail("a transfer backend must declare transfer_replace")
         assert storage.traits().get("transfer_replace") == "undoable"
+
+    # ------------------------------------------------------------------
+    # Trash history (Part 4 of spec 2)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    async def _trash_history(
+        storage: DatabaseStorage,
+    ) -> tuple[list[dict[str, Any]], list[tuple[str, str]], list[dict[str, Any]]]:
+        """Read (changes, subjects, entries) from the three trash-history tables in key order."""
+        t = storage._host.tables
+        h, s, e = t.trash_history, t.trash_history_subjects, t.trash_history_entries
+        async with storage._host.session_factory() as session:
+            changes = [dict(r) for r in (await session.execute(select(h).order_by(h.c.change_id))).mappings().all()]
+            subjects = [
+                (str(r.change_id), str(r.principal_id))
+                for r in (
+                    await session.execute(
+                        select(s.c.change_id, s.c.principal_id).order_by(s.c.change_id, s.c.principal_id)
+                    )
+                ).all()
+            ]
+            entries = [
+                dict(r) for r in (await session.execute(select(e).order_by(e.c.change_id, e.c.path))).mappings().all()
+            ]
+        return changes, subjects, entries
+
+    @staticmethod
+    async def _entry_id_at(storage: DatabaseStorage, path: str, *, trashed: bool = False) -> str:
+        """Read one entry's ``entry_id`` from ``vfs_entries`` by mount-relative path."""
+        entry = storage._host.tables.entry
+        side = entry.c.deleted_at.is_not(None) if trashed else entry.c.deleted_at.is_(None)
+        async with storage._host.session_factory() as session:
+            return str((await session.execute(select(entry.c.entry_id).where(entry.c.path == path, side))).scalar_one())
+
+    @needs("write", "delete", "move", "restore", "destroy")
+    async def test_each_trash_change_writes_its_caller_once_and_a_row_for_each_file(
+        self, storage: ConformanceBackend
+    ) -> None:
+        if not isinstance(storage, DatabaseStorage):
+            pytest.skip("backend exposes no database tables")
+        assert (await storage.first_touch()).success is True
+        alice = Authority.of(Principal("alice@example.com"))
+        bob = Authority.of(Principal("bob@example.com"))
+        for p in ("/a.txt", "/b.txt", "/src.txt", "/occ.txt", "/exp.txt"):
+            assert (await storage.write(entries=[Entry(path=Path(p), content=p)], authority=alice)).success is True
+        a_id = await self._entry_id_at(storage, "/a.txt")
+        b_id = await self._entry_id_at(storage, "/b.txt")
+        occ_id = await self._entry_id_at(storage, "/occ.txt")
+        exp_id = await self._entry_id_at(storage, "/exp.txt")
+
+        # 1. delete batch of 2 files -> 1 change row, 1 subject row, 2 file rows, changed_at == deleted_at.
+        deleted = await storage.delete(paths=[Path("/a.txt"), Path("/b.txt")], authority=alice)
+        assert deleted.success is True
+        a_del_at = (await storage.stat(path=Path("/.vfs/trash/a.txt"))).one().deleted_at
+
+        # 2. replacing move -> 1 move change row, 1 subject row, 1 file row for /occ.txt, changed_at == deleted_at.
+        moved = await storage.move(
+            operations=[ResolvedPair(Path("/src.txt"), Path("/occ.txt"))], replace=True, authority=bob
+        )
+        assert moved.success is True
+        occ_del_at = (await storage.stat(path=Path("/.vfs/trash/occ.txt"))).one().deleted_at
+
+        # 3. restore to another path -> 1 restore change row with path and to_path.
+        restored = await storage.restore(path=Path("/a.txt"), to=Path("/a_moved.txt"), authority=alice)
+        assert restored.success is True
+
+        # 4. destroy /b.txt -> 1 destroy change row.
+        destroyed = await storage.destroy(path=Path("/.vfs/trash/b.txt"), authority=bob)
+        assert destroyed.success is True
+
+        # 5. delete + age + expire /exp.txt -> 1 delete row then 1 expire row.
+        assert (await storage.delete(path=Path("/exp.txt"), authority=alice)).success is True
+        entry = storage._host.tables.entry
+        aged = datetime.now(UTC) - timedelta(days=100)
+        async with storage._host.session_factory() as session, session.begin():
+            await session.execute(update(entry).where(entry.c.entry_id == exp_id).values(deleted_at=aged))
+        expired = await storage.destroy(path=Path(TRASH_ROOT), authority=bob)
+        assert expired.success is True and [str(r.path) for r in expired.rows] == ["/.vfs/trash/exp.txt"]
+
+        changes, subjects, files = await self._trash_history(storage)
+        cids = [c["change_id"] for c in changes]
+        assert cids == sorted(cids) and len(set(cids)) == 6
+        assert [(c["verb"], c["actor"], c["actor_kind"], c["provenance"], c["source_identity"]) for c in changes] == [
+            ("delete", "alice@example.com", "user", "constructed", None),
+            ("move", "bob@example.com", "user", "constructed", None),
+            ("restore", "alice@example.com", "user", "constructed", None),
+            ("destroy", "bob@example.com", "user", "constructed", None),
+            ("delete", "alice@example.com", "user", "constructed", None),
+            ("expire", "bob@example.com", "user", "constructed", None),
+        ]
+        assert changes[0]["changed_at"] == a_del_at
+        assert changes[1]["changed_at"] == occ_del_at
+        assert subjects == [
+            (cids[0], "alice@example.com"),
+            (cids[1], "bob@example.com"),
+            (cids[2], "alice@example.com"),
+            (cids[3], "bob@example.com"),
+            (cids[4], "alice@example.com"),
+            (cids[5], "bob@example.com"),
+        ]
+        assert [(f["change_id"], f["entry_id"], f["kind"], f["path"], f["to_path"]) for f in files] == [
+            (cids[0], a_id, "file", "/a.txt", None),
+            (cids[0], b_id, "file", "/b.txt", None),
+            (cids[1], occ_id, "file", "/occ.txt", None),
+            (cids[2], a_id, "file", "/a.txt", "/a_moved.txt"),
+            (cids[3], b_id, "file", "/b.txt", None),
+            (cids[4], exp_id, "file", "/exp.txt", None),
+            (cids[5], exp_id, "file", "/exp.txt", None),
+        ]
+
+    @needs("write", "delete")
+    async def test_a_deleted_directory_is_one_file_row(self, storage: ConformanceBackend) -> None:
+        if not isinstance(storage, DatabaseStorage):
+            pytest.skip("backend exposes no database tables")
+        assert (await storage.first_touch()).success is True
+        alice = Authority.of(Principal("alice@example.com"))
+        entries = [
+            Entry(path=Path("/dir/a.txt"), content="a"),
+            Entry(path=Path("/dir/sub/b.txt"), content="b"),
+            Entry(path=Path("/dir2/x.txt"), content="x"),
+            Entry(path=Path("/dir2/y.txt"), content="y"),
+        ]
+        assert (await storage.write(entries=entries, parents=True, authority=alice)).success is True
+        dir_id = await self._entry_id_at(storage, "/dir")
+        dir2_id = await self._entry_id_at(storage, "/dir2")
+
+        assert (await storage.delete(path=Path("/dir"), authority=alice)).success is True
+        assert (
+            await storage.delete(paths=[Path("/dir2"), Path("/dir2/x.txt"), Path("/dir2/y.txt")], authority=alice)
+        ).success is True
+
+        changes, _, files = await self._trash_history(storage)
+        assert [c["verb"] for c in changes] == ["delete", "delete"]
+        assert [(f["entry_id"], f["kind"], f["path"], f["to_path"]) for f in files] == [
+            (dir_id, "directory", "/dir", None),
+            (dir2_id, "directory", "/dir2", None),
+        ]
+
+    @needs("write", "move")
+    async def test_a_move_that_replaces_a_live_file_records_the_file_it_replaced(
+        self, storage: ConformanceBackend
+    ) -> None:
+        if not isinstance(storage, DatabaseStorage):
+            pytest.skip("backend exposes no database tables")
+        assert (await storage.first_touch()).success is True
+        alice = Authority.of(Principal("alice@example.com"))
+        for p in ("/free.txt", "/s1.txt", "/t1.txt", "/s2.txt", "/t2.txt", "/s3.txt", "/t3.txt"):
+            assert (await storage.write(entries=[Entry(path=Path(p), content=p)], authority=alice)).success is True
+        t1_id = await self._entry_id_at(storage, "/t1.txt")
+        t2_id = await self._entry_id_at(storage, "/t2.txt")
+        t3_id = await self._entry_id_at(storage, "/t3.txt")
+
+        # Non-replacing move writes no trash history.
+        assert (
+            await storage.move(operations=[ResolvedPair(Path("/free.txt"), Path("/moved.txt"))], authority=alice)
+        ).success is True
+        assert await self._trash_history(storage) == ([], [], [])
+
+        # Single replacing move -> 1 change, 1 file row.
+        assert (
+            await storage.move(
+                operations=[ResolvedPair(Path("/s1.txt"), Path("/t1.txt"))], replace=True, authority=alice
+            )
+        ).success is True
+        # Multi-pair replacing move -> 1 change, 2 file rows.
+        assert (
+            await storage.move(
+                operations=[
+                    ResolvedPair(Path("/s2.txt"), Path("/t2.txt")),
+                    ResolvedPair(Path("/s3.txt"), Path("/t3.txt")),
+                ],
+                replace=True,
+                authority=alice,
+            )
+        ).success is True
+
+        changes, _, files = await self._trash_history(storage)
+        assert [c["verb"] for c in changes] == ["move", "move"]
+        assert [(f["change_id"], f["entry_id"], f["kind"], f["path"], f["to_path"]) for f in files] == [
+            (changes[0]["change_id"], t1_id, "file", "/t1.txt", None),
+            (changes[1]["change_id"], t2_id, "file", "/t2.txt", None),
+            (changes[1]["change_id"], t3_id, "file", "/t3.txt", None),
+        ]
+
+    @needs("write", "delete", "restore")
+    async def test_a_restore_to_another_path_records_both_paths(self, storage: ConformanceBackend) -> None:
+        if not isinstance(storage, DatabaseStorage):
+            pytest.skip("backend exposes no database tables")
+        assert (await storage.first_touch()).success is True
+        alice = Authority.of(Principal("alice@example.com"))
+        entries = [
+            Entry(path=Path("/in_place.txt"), content="a"),
+            Entry(path=Path("/same_to.txt"), content="b"),
+            Entry(path=Path("/moved.txt"), content="c"),
+            Entry(path=Path("/tree/a.txt"), content="ta"),
+            Entry(path=Path("/tree/b.txt"), content="tb"),
+        ]
+        assert (await storage.write(entries=entries, parents=True, authority=alice)).success is True
+        in_id = await self._entry_id_at(storage, "/in_place.txt")
+        same_id = await self._entry_id_at(storage, "/same_to.txt")
+        moved_id = await self._entry_id_at(storage, "/moved.txt")
+        tree_id = await self._entry_id_at(storage, "/tree")
+        ta_id = await self._entry_id_at(storage, "/tree/a.txt")
+
+        assert (
+            await storage.delete(
+                paths=[Path("/in_place.txt"), Path("/same_to.txt"), Path("/moved.txt"), Path("/tree")], authority=alice
+            )
+        ).success is True
+
+        assert (await storage.restore(path=Path("/in_place.txt"), authority=alice)).success is True
+        assert (await storage.restore(path=Path("/same_to.txt"), to=Path("/same_to.txt"), authority=alice)).success
+        assert (
+            await storage.restore(
+                path=Path("/moved.txt"), to=Path("/minted/sub/moved2.txt"), parents=True, authority=alice
+            )
+        ).success is True
+        # Restoring one member inside a deleted directory, then restoring the directory itself.
+        assert (
+            await storage.restore(path=Path("/tree/a.txt"), to=Path("/elsewhere/a.txt"), parents=True, authority=alice)
+        ).success is True
+        assert (await storage.restore(path=Path("/tree"), authority=alice)).success is True
+
+        changes, _, files = await self._trash_history(storage)
+        restore_cids = [c["change_id"] for c in changes if c["verb"] == "restore"]
+        assert len(restore_cids) == 5
+        restore_files = [f for f in files if f["change_id"] in set(restore_cids)]
+        assert [(f["entry_id"], f["kind"], f["path"], f["to_path"]) for f in restore_files] == [
+            (in_id, "file", "/in_place.txt", None),
+            (same_id, "file", "/same_to.txt", None),
+            (moved_id, "file", "/moved.txt", "/minted/sub/moved2.txt"),
+            (ta_id, "file", "/tree/a.txt", "/elsewhere/a.txt"),
+            (tree_id, "directory", "/tree", None),
+        ]
+
+    @needs("write", "delete", "destroy")
+    async def test_a_destroy_leaves_its_row_after_the_file_is_gone(self, storage: ConformanceBackend) -> None:
+        if not isinstance(storage, DatabaseStorage):
+            pytest.skip("backend exposes no database tables")
+        assert (await storage.first_touch()).success is True
+        alice = Authority.of(Principal("alice@example.com"))
+        entries = [Entry(path=Path("/gone/a.txt"), content="a"), Entry(path=Path("/gone/b.txt"), content="b")]
+        assert (await storage.write(entries=entries, parents=True, authority=alice)).success is True
+        gone_id = await self._entry_id_at(storage, "/gone")
+        assert (await storage.delete(path=Path("/gone"), authority=alice)).success is True
+        assert (await storage.destroy(path=Path("/.vfs/trash/gone"), authority=alice)).success is True
+
+        t = storage._host.tables
+        async with storage._host.session_factory() as session:
+            remaining = (
+                (await session.execute(select(t.entry.c.path).where(t.entry.c.path.like("/gone%")))).scalars().all()
+            )
+            by_path = (
+                await session.execute(
+                    select(
+                        t.trash_history.c.verb,
+                        t.trash_history.c.actor,
+                        t.trash_history_entries.c.entry_id,
+                        t.trash_history_entries.c.kind,
+                        t.trash_history_entries.c.path,
+                    )
+                    .join(t.trash_history, t.trash_history.c.change_id == t.trash_history_entries.c.change_id)
+                    .where(t.trash_history_entries.c.path == "/gone")
+                    .order_by(t.trash_history_entries.c.change_id)
+                )
+            ).all()
+        assert remaining == []
+        assert [tuple(r) for r in by_path] == [
+            ("delete", "alice@example.com", gone_id, "directory", "/gone"),
+            ("destroy", "alice@example.com", gone_id, "directory", "/gone"),
+        ]
+        _, _, all_files = await self._trash_history(storage)
+        assert [f["path"] for f in all_files] == ["/gone", "/gone"]
+
+    @needs("write", "edit", "delete", "restore", "move", "copy", "destroy")
+    async def test_a_call_that_changes_nothing_writes_no_history(self, storage: ConformanceBackend) -> None:
+        if not isinstance(storage, DatabaseStorage):
+            pytest.skip("backend exposes no database tables")
+        assert (await storage.first_touch()).success is True
+        alice = Authority.of(Principal("alice@example.com"))
+
+        # Plain writes, edits, overwrites, non-replacing moves, replacing copies write zero history.
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="v1")], authority=alice)).success
+        assert (await storage.write(entries=[Entry(path=Path("/a.txt"), content="v2")], authority=alice)).success
+        assert (
+            await storage.edit(path=Path("/a.txt"), edits=[EditOperation(old="v2", new="v3")], authority=alice)
+        ).success
+        assert (await storage.write(entries=[Entry(path=Path("/b.txt"), content="b")], authority=alice)).success
+        assert (
+            await storage.copy(operations=[ResolvedPair(Path("/a.txt"), Path("/b.txt"))], replace=True, authority=alice)
+        ).success
+        assert (await storage.move(operations=[ResolvedPair(Path("/b.txt"), Path("/c.txt"))], authority=alice)).success
+        # Refused delete writes zero history.
+        assert (await storage.delete(path=Path("/missing.txt"), authority=alice)).success is False
+        # Empty retention pass (including aged orphan body reclaim) writes zero history.
+        aged = datetime.now(UTC) - timedelta(hours=25)
+        async with storage._host.session_factory() as session, session.begin():
+            await session.execute(
+                insert(storage._host.tables.content).values(entry_id=str(ULID()), created_at=aged, content="orphan")
+            )
+        assert (await storage.destroy(path=Path(TRASH_ROOT), authority=Authority.system())).success is True
+        assert await self._trash_history(storage) == ([], [], [])
+
+        # Keyed delete + resend -> only the first delete writes history.
+        assert (await storage.delete(path=Path("/a.txt"), request_key="k-del", authority=alice)).success is True
+        after_del = await self._trash_history(storage)
+        assert len(after_del[0]) == 1
+        resent_del = await storage.delete(path=Path("/a.txt"), request_key="k-del", authority=alice)
+        assert resent_del.success is True
+        assert await self._trash_history(storage) == after_del
+
+        # Keyed restore + resend -> only the first restore writes history.
+        assert (await storage.restore(path=Path("/a.txt"), request_key="k-res", authority=alice)).success is True
+        after_res = await self._trash_history(storage)
+        assert len(after_res[0]) == 2
+        resent_res = await storage.restore(path=Path("/a.txt"), request_key="k-res", authority=alice)
+        assert resent_res.success is True
+        assert await self._trash_history(storage) == after_res
+
+    @needs("write", "delete", "mkdir")
+    async def test_the_history_names_who_made_the_change(self, storage: ConformanceBackend) -> None:
+        if not isinstance(storage, DatabaseStorage):
+            pytest.skip("backend exposes no database tables")
+        assert (await storage.first_touch()).success is True
+        svc = Authority.on_behalf_of(
+            {Principal("ann@example.com"), Principal("bob@example.com")},
+            actor=Principal("bot-1", kind="service"),
+            source_identity="idp|bot-1",
+        )
+        edge = authority_from_token(lawful_claims(sub="edge@example.com"))
+        assert isinstance(edge, Authority)
+        anon = Authority.anonymous()
+        system = Authority.system()
+
+        for p in ("/svc.txt", "/edge.txt", "/anon.txt", "/sys.txt"):
+            assert (await storage.write(entries=[Entry(path=Path(p), content=p)], authority=system)).success is True
+
+        assert (await storage.delete(path=Path("/svc.txt"), authority=svc)).success is True
+        assert (await storage.delete(path=Path("/edge.txt"), authority=edge)).success is True
+        assert (await storage.delete(path=Path("/anon.txt"), authority=anon)).success is True
+        assert (await storage.delete(path=Path("/sys.txt"), authority=system)).success is True
+
+        # Unmount deletes the mount point as Authority.system() with zero subject rows; keep fixture storage open.
+        child = InMemoryStorage()
+        fs = AsyncVirtualFileSystem(storage=storage)
+        try:
+            await fs.add_mount(child, "/sub", authority=system)
+            removed = await fs.remove_mount("/sub", authority=Authority.of(Principal("alice@example.com")))
+            assert str(removed.path) == "/sub"
+        finally:
+            await child.close()
+            await fs._kernel_store.close()
+
+        changes, subjects, files = await self._trash_history(storage)
+        cids = [c["change_id"] for c in changes]
+        assert [(c["verb"], c["actor"], c["actor_kind"], c["provenance"], c["source_identity"]) for c in changes] == [
+            ("delete", "bot-1", "service", "constructed", "idp|bot-1"),
+            ("delete", "edge@example.com", "user", "edge", edge.source_identity),
+            ("delete", "anon", "anonymous", "constructed", None),
+            ("delete", "system", "system", "system", None),
+            ("delete", "system", "system", "system", None),
+        ]
+        assert subjects == [
+            (cids[0], "ann@example.com"),
+            (cids[0], "bob@example.com"),
+            (cids[1], "edge@example.com"),
+            (cids[2], "anon"),
+        ]
+        assert [(f["path"], f["kind"]) for f in files] == [
+            ("/svc.txt", "file"),
+            ("/edge.txt", "file"),
+            ("/anon.txt", "file"),
+            ("/sys.txt", "file"),
+            ("/sub", "directory"),
+        ]
+
+    @needs("write", "delete", "destroy")
+    async def test_the_retention_pass_records_every_root_it_destroys(self, storage: ConformanceBackend) -> None:
+        if not isinstance(storage, DatabaseStorage):
+            pytest.skip("backend exposes no database tables")
+        assert (await storage.first_touch()).success is True
+        rebuilder = _rebuilder_of(storage)
+        pair = Authority.on_behalf_of(
+            {Principal("ann@example.com"), Principal("bob@example.com")},
+            actor=Principal("sweeper", kind="service"),
+        )
+        for p in ("/e3.txt", "/e1.txt", "/e2.txt"):
+            assert (await storage.write(entries=[Entry(path=Path(p), content=p)])).success is True
+            assert (await storage.delete(path=Path(p))).success is True
+        entry = storage._host.tables.entry
+        aged = datetime.now(UTC) - timedelta(days=100)
+        async with storage._host.session_factory() as session, session.begin():
+            await session.execute(update(entry).where(entry.c.deleted_at.is_not(None)).values(deleted_at=aged))
+
+        expired = await storage.destroy(path=Path(TRASH_ROOT), authority=pair)
+        assert expired.success is True and len(expired.rows) == 3
+
+        # Rebuild retention pass records expire under Authority.system() with zero subject rows.
+        assert (await storage.write(entries=[Entry(path=Path("/e4.txt"), content="e4")])).success is True
+        assert (await storage.delete(path=Path("/e4.txt"))).success is True
+        async with storage._host.session_factory() as session, session.begin():
+            await session.execute(update(entry).where(entry.c.path == "/e4.txt").values(deleted_at=aged))
+        rebuilt = await rebuilder.rebuild()
+        assert rebuilt.success is True and rebuilt.retention is not None and rebuilt.retention.destroyed == 1
+
+        changes, subjects, files = await self._trash_history(storage)
+        expire_changes = [c for c in changes if c["verb"] == "expire"]
+        assert [(c["actor"], c["actor_kind"], c["provenance"]) for c in expire_changes] == [
+            ("sweeper", "service", "constructed"),
+            ("system", "system", "system"),
+        ]
+        cid1, cid2 = expire_changes[0]["change_id"], expire_changes[1]["change_id"]
+        assert [s for s in subjects if s[0] in (cid1, cid2)] == [
+            (cid1, "ann@example.com"),
+            (cid1, "bob@example.com"),
+        ]
+        assert [(f["change_id"], f["path"]) for f in files if f["change_id"] in (cid1, cid2)] == [
+            (cid1, "/e1.txt"),
+            (cid1, "/e2.txt"),
+            (cid1, "/e3.txt"),
+            (cid2, "/e4.txt"),
+        ]
+
+    @needs("write", "delete", "move", "restore", "destroy")
+    async def test_the_trash_history_reference_queries_run(self, storage: ConformanceBackend) -> None:
+        """Every SQL fence and the Python ULID snippet on documentation/reference/trash-history.md run cleanly."""
+        if not isinstance(storage, DatabaseStorage):
+            pytest.skip("backend exposes no database tables")
+        assert (await storage.first_touch()).success is True
+        page = FsPath(__file__).resolve().parents[2] / "documentation" / "reference" / "trash-history.md"
+        text_body = page.read_text(encoding="utf-8")
+
+        sql_fences: list[tuple[str, str]] = []
+        py_fences: list[str] = []
+        heading = ""
+        in_fence = False
+        lang = ""
+        buf: list[str] = []
+        for line in text_body.splitlines():
+            if not in_fence:
+                if line.startswith("#"):
+                    heading = line.lstrip("# ").strip()
+                elif line.startswith("```"):
+                    in_fence = True
+                    lang = line[3:].strip()
+                    buf = []
+            elif line.startswith("```"):
+                if lang == "sql":
+                    sql_fences.append((heading, "\n".join(buf)))
+                elif lang == "python":
+                    py_fences.append("\n".join(buf))
+                in_fence = False
+            else:
+                buf.append(line)
+
+        assert [h for h, _ in sql_fences] == [
+            "Who deleted the file at a path",
+            "Everything that happened to one file",
+            "Every trash change one actor made",
+            "Every trash change made for one principal",
+            "The files of one change",
+        ]
+        assert len(py_fences) == 1
+        ns: dict[str, Any] = {}
+        exec(py_fences[0], ns)
+        assert isinstance(ns["pg_literal"], str) and ns["pg_literal"].endswith("::uuid")
+        assert isinstance(ns["sqlite_literal"], str) and ns["sqlite_literal"].startswith("x'")
+        assert ns["sqlite_literal"] == f"x'{ns['raw'].hex()}'"
+
+        # Seed the documented run.
+        alice = Authority.of(Principal("alice@example.com"))
+        bob = Authority.of(Principal("bob@example.com"))
+        agent = Authority.on_behalf_of(
+            {Principal("alice@example.com")},
+            actor=Principal("agent-7", kind="service"),
+            source_identity="idp|agent-7",
+        )
+        for p in ("/reports/q3.md", "/reports/notes.md", "/reports/draft.md", "/reports/new-notes.md"):
+            assert (
+                await storage.write(entries=[Entry(path=Path(p), content=p)], parents=True, authority=alice)
+            ).success is True
+        q3_id = await self._entry_id_at(storage, "/reports/q3.md")
+        assert (await storage.delete(path=Path("/reports/q3.md"), authority=alice)).success is True
+        assert (
+            await storage.restore(path=Path("/reports/q3.md"), to=Path("/reports/q3-final.md"), authority=alice)
+        ).success is True
+        assert (
+            await storage.move(
+                operations=[ResolvedPair(Path("/reports/new-notes.md"), Path("/reports/notes.md"))],
+                replace=True,
+                authority=agent,
+            )
+        ).success is True
+        assert (await storage.delete(path=Path("/reports/draft.md"), authority=agent)).success is True
+        assert (await storage.destroy(path=Path("/.vfs/trash/reports/draft.md"), authority=bob)).success is True
+
+        changes, _, _ = await self._trash_history(storage)
+        first_change_id = str(changes[0]["change_id"])
+
+        host = storage._host
+        is_pg = host.profile.name == "postgresql"
+        tables = host.tables
+        binds: dict[str, object] = {"entry_id": q3_id, "change_id": first_change_id}
+
+        async def _run_fence(sql: str) -> tuple[list[str], list[tuple[object, ...]]]:
+            wanted = sorted(set(re.findall(r"(?<!:):([a-z_]+)", sql)))
+            stmt = sql_text(sql.rstrip().rstrip(";"))
+            if wanted:
+                stmt = stmt.bindparams(*(bindparam(name, type_=ULIDKey()) for name in wanted))
+            params = {k: binds[k] for k in wanted}
+            async with host.session_factory() as session, session.begin():
+                if is_pg and tables.entry.schema is not None:
+                    await session.execute(sql_text(f'SET LOCAL search_path TO "{tables.entry.schema}"'))
+                res = await session.execute(stmt, params)
+                return list(res.keys()), [tuple(r) for r in res.all()]
+
+        results = {name: await _run_fence(sql) for name, sql in sql_fences}
+        for name, (cols, _rows) in results.items():
+            assert "changed_at" not in cols, name
+            assert "change_id" not in cols and "entry_id" not in cols, name
+
+        assert results["Who deleted the file at a path"][1] == [
+            ("delete", "alice@example.com", "user", "constructed", None, "file", None),
+            ("restore", "alice@example.com", "user", "constructed", None, "file", "/reports/q3-final.md"),
+        ]
+        assert results["Everything that happened to one file"][1] == [
+            ("delete", "alice@example.com", "user", "constructed", "/reports/q3.md", None),
+            ("restore", "alice@example.com", "user", "constructed", "/reports/q3.md", "/reports/q3-final.md"),
+        ]
+        assert results["Every trash change one actor made"][1] == [
+            ("delete", "alice@example.com", "file", "/reports/q3.md", None),
+            ("restore", "alice@example.com", "file", "/reports/q3.md", "/reports/q3-final.md"),
+        ]
+        assert results["Every trash change made for one principal"][1] == [
+            ("delete", "alice@example.com", "user", "file", "/reports/q3.md", None),
+            ("restore", "alice@example.com", "user", "file", "/reports/q3.md", "/reports/q3-final.md"),
+            ("move", "agent-7", "service", "file", "/reports/notes.md", None),
+            ("delete", "agent-7", "service", "file", "/reports/draft.md", None),
+        ]
+        assert results["The files of one change"][1] == [
+            ("file", "/reports/q3.md", None),
+        ]

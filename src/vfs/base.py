@@ -1441,6 +1441,9 @@ class AsyncVirtualFileSystem(Kernel):
         only ``if_vid`` and ``if_vids`` require anything.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
+
+        Every committed delete records who made it and each claimed root in the mount's trash history, kept for the
+        mount's ``history_days`` (365 by default, and never shorter than ``trash_days``).
         """
         call: dict[str, object] = {
             "path": path,
@@ -1506,6 +1509,10 @@ class AsyncVirtualFileSystem(Kernel):
         a required one with ``unsupported``.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
+
+        Every committed restore records who made it and each restored row (including its destination path when moved)
+        in the mount's trash history, kept for the mount's ``history_days`` (365 by default, and never shorter than
+        ``trash_days``).
         """
         call: dict[str, object] = {
             "path": path,
@@ -1643,6 +1650,10 @@ class AsyncVirtualFileSystem(Kernel):
         The call returns a :class:`Rows` whose rows have status ``destroyed`` at their trash paths. A path that is
         a mount point, or holds one, is refused with ``busy``. When the kernel's records could not be removed, the
         result carries one error of severity ``warning`` and the trash's own outcome is kept.
+
+        Every committed destroy and every expired-root retention slice records its caller and destroyed roots in the
+        mount's trash history, kept for the mount's ``history_days`` (365 by default, and never shorter than
+        ``trash_days``); the retention pass removes older trash-history rows in bounded slices as its final phase.
         """
         call: dict[str, object] = {"path": path, "authority": authority}
         if (wrong := self._gate_params("destroy", **call)) is not None:

@@ -55,13 +55,13 @@ def test_a_maintenance_answer_holds_three_reports_and_survives_the_payload() -> 
         "unembedded",
         "refused",
     }
-    assert set(RetentionReport.model_fields) == {"destroyed", "orphans_reclaimed", "ran_at"}
+    assert set(RetentionReport.model_fields) == {"destroyed", "orphans_reclaimed", "history_removed", "ran_at"}
     ran_at = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
     done = Maintenance(
         ops=("rebuild",),
         rendering=RenderingReport(rendered=2, cached=1),
         embedding=EmbeddingReport(model="m@8", embedded=3, tokens=40, requests=1),
-        retention=RetentionReport(destroyed=4, orphans_reclaimed=1, ran_at=ran_at),
+        retention=RetentionReport(destroyed=4, orphans_reclaimed=1, history_removed=12, ran_at=ran_at),
     )
     back = Maintenance.from_payload(done.to_payload(), strict=True)
     assert back == done and back.model_extra == {}

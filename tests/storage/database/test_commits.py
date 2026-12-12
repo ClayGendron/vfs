@@ -20,11 +20,11 @@ from __future__ import annotations
 import asyncio
 import os
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from sqlalchemy import insert, select, text
+from sqlalchemy import insert, select, text, update
 from sqlalchemy.exc import DBAPIError, InvalidRequestError
 from sqlalchemy.ext.asyncio import create_async_engine
 from ulid import ULID
@@ -36,6 +36,7 @@ from tests.support.database_helpers import (
     _url,
     _waits_out_every_lock,
     backend_pid,
+    begin_as_writer,
     end_backend,
     end_connection,
 )
@@ -46,7 +47,7 @@ from tests.support.statistics_store import CROSSING_ROOTS, fail_analyze, plan_sh
 from vfs.authority import EVERYONE_NAME, Authority, Principal
 from vfs.models import Entry
 from vfs.models.rows import build_vfs_tables
-from vfs.paths import Path
+from vfs.paths import TRASH_ROOT, Path
 from vfs.results import ErrorKind, RetryClass, Severity
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
@@ -512,9 +513,94 @@ async def test_a_rights_change_and_its_history_row_commit_together(
             await rival.close()
 
 
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *DRIVER_LEGS])
+async def test_a_trash_change_and_its_history_commit_together(
+    env_var: str | None, guard: CommitSeams, tmp_path: pathlib.Path
+) -> None:
+    """Before-commit failure leaves neither trash change nor history/subjects/entries; after-commit leaves all four."""
+    system = Authority.system()
+    pair = Authority.on_behalf_of({Principal("ann"), Principal("bob")}, actor=Principal("bot", kind="service"))
+
+    async with _storage_on(env_var, tmp_path / "trash_verbs") as storage:
+        seed = [
+            Entry(path=Path(p), content=p)
+            for p in ("/del.txt", "/src.txt", "/occ.txt", "/res.txt", "/pur.txt", "/exp.txt")
+        ]
+        assert (await storage.write(entries=seed, authority=system)).success is True
+        for p in ("/res.txt", "/pur.txt", "/exp.txt"):
+            assert (await storage.delete(path=Path(p), authority=system)).success is True
+        # Age only /exp.txt beyond default trash_days (90) so expire acts on /exp.txt alone.
+        tables = storage._host.tables
+        aged = datetime.now(UTC) - timedelta(days=100)
+        async with storage._host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            await conn.execute(update(tables.entry).where(tables.entry.c.path == "/exp.txt").values(deleted_at=aged))
+            await session.commit()
+
+        verbs: list[tuple[str, Callable[[], Awaitable[Any]]]] = [
+            ("delete", lambda: storage.delete(path=Path("/del.txt"), authority=pair)),
+            (
+                "move",
+                lambda: storage.move(
+                    operations=[ResolvedPair(Path("/src.txt"), Path("/occ.txt"))], replace=True, authority=pair
+                ),
+            ),
+            ("restore", lambda: storage.restore(path=Path("/res.txt"), authority=pair)),
+            ("destroy", lambda: storage.destroy(path=Path("/.vfs/trash/pur.txt"), authority=pair)),
+            ("expire", lambda: storage.destroy(path=Path(TRASH_ROOT), authority=pair)),
+        ]
+        for expected_verb, call in verbs:
+            before = await _trash_state(storage)
+            guard.stage(BEFORE, raising(lost()))
+            failed = await call()
+            assert [e.kind for e in failed.errors] == [ErrorKind.in_doubt], expected_verb
+            assert await _trash_state(storage) == before, expected_verb
+
+            guard.stage(AFTER, raising(lost()))
+            landed = await call()
+            assert [e.kind for e in landed.errors] == [ErrorKind.in_doubt], expected_verb
+            after = await _trash_state(storage)
+            assert after[0] != before[0], expected_verb
+            assert len(after[1]) == len(before[1]) + 1, expected_verb
+            assert after[1][-1][1:] == (expected_verb, "bot"), expected_verb
+            assert len(after[2]) == len(before[2]) + 2, expected_verb
+            assert len(after[3]) == len(before[3]) + 1, expected_verb
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+async def _trash_state(
+    storage: DatabaseStorage,
+) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]], list[tuple[Any, ...]], list[tuple[Any, ...]]]:
+    """Snapshot of entries and all three trash-history tables in deterministic key order."""
+    tables = storage._host.tables
+    e, h, s, f = tables.entry, tables.trash_history, tables.trash_history_subjects, tables.trash_history_entries
+    async with storage._host.engine.connect() as conn:
+        entries = [
+            (r.entry_id, r.path, r.deleted_at is not None)
+            for r in (await conn.execute(select(e.c.entry_id, e.c.path, e.c.deleted_at).order_by(e.c.entry_id))).all()
+        ]
+        changes = [
+            tuple(r) for r in (await conn.execute(select(h.c.change_id, h.c.verb, h.c.actor).order_by(h.c.change_id)))
+        ]
+        subjects = [
+            tuple(r)
+            for r in (
+                await conn.execute(select(s.c.change_id, s.c.principal_id).order_by(s.c.change_id, s.c.principal_id))
+            )
+        ]
+        files = [
+            tuple(r)
+            for r in (
+                await conn.execute(
+                    select(f.c.change_id, f.c.entry_id, f.c.path, f.c.to_path).order_by(f.c.change_id, f.c.entry_id)
+                )
+            )
+        ]
+    return entries, changes, subjects, files
 
 
 async def _rights_state(
