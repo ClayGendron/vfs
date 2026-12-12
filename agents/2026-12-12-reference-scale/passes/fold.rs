@@ -10,12 +10,12 @@ fn number(input: &mut &[u8]) -> usize {
     u32::from_le_bytes(input.split_off(..4).unwrap().try_into().unwrap()) as usize
 }
 
-fn field<'a>(input: &mut &'a [u8]) -> &'a [u8] {
+pub(crate) fn field<'a>(input: &mut &'a [u8]) -> &'a [u8] {
     let n = number(input);
     input.split_off(..n).unwrap()
 }
 
-fn put(out: &mut Vec<u8>, bytes: &[u8]) {
+pub(crate) fn put(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&u32::try_from(bytes.len()).unwrap().to_le_bytes());
     out.extend_from_slice(bytes);
 }
@@ -40,7 +40,7 @@ fn emit(out: &mut Vec<u8>, mut x: u64) {
     out.push(x as u8);
 }
 
-fn decode(mut input: &[u8], term: bool, hits: &mut Vec<Hit>) {
+pub(crate) fn decode(mut input: &[u8], term: bool, hits: &mut Vec<Hit>) {
     while !input.is_empty() {
         let (mut ids, mut tfs, mut dls) = if term {
             (field(&mut input), field(&mut input), field(&mut input))
@@ -60,7 +60,7 @@ fn decode(mut input: &[u8], term: bool, hits: &mut Vec<Hit>) {
     }
 }
 
-fn encode(hits: &[Hit], term: bool) -> Vec<u8> {
+pub(crate) fn encode(hits: &[Hit], term: bool) -> Vec<u8> {
     let mut bytes = Vec::new();
     for chunk in hits.chunks(if term { 128 } else { hits.len() }) {
         let (mut ids, mut tfs, mut dls) = (Vec::new(), Vec::new(), Vec::new());
