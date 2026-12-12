@@ -878,7 +878,8 @@ def _canonical_path(value: object) -> Path:
     """Canonicalize an already-gated path string or :class:`Path`."""
     if isinstance(value, Path):
         return value
-    resolved = resolve_path(str(value))
+    # A str is resolved as the routes resolve it, by its own text; str() of a subclass may name another path.
+    resolved = resolve_path(value if isinstance(value, str) else str(value))
     assert resolved.path is not None
     return resolved.path
 

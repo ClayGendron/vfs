@@ -1109,6 +1109,54 @@ async def test_the_policy_and_the_storage_are_shown_one_resolved_exec_cwd() -> N
     assert [kwargs["cwd"] for _, kwargs in runner.calls] == [Path("/x/y/z")]
 
 
+class _TwoFaced(str):
+    """A string whose ``str()`` names a path other than its own text."""
+
+    __slots__ = ()
+
+    def __str__(self) -> str:
+        return "/public.txt"
+
+
+@pytest.mark.parametrize("form", ["read", "read_batch", "copy", "copy_batch"])
+async def test_a_policy_judges_the_path_the_storage_is_handed_whatever_str_says(form: str) -> None:
+    @policy(name="closed")
+    async def closed(step: ReadStep | CopyStep) -> Decision:
+        return Decision.deny("closed") if step.touches("/secret.txt") else Decision.allow()
+
+    fs = AsyncVirtualFileSystem(policies=[closed])
+    assert (await fs.write(path="/secret.txt", content="S", authority=SYSTEM)).success
+    assert (await fs.write(path="/public.txt", content="P", authority=SYSTEM)).success
+    secret = _TwoFaced("/secret.txt")
+    if form == "read":
+        res: Rows[Any] = await fs.read(secret, authority=ALICE)
+    elif form == "read_batch":
+        res = await fs.read(paths=[secret], authority=ALICE)
+    elif form == "copy":
+        res = await fs.copy(secret, "/out.txt", authority=ALICE)
+    else:
+        res = await fs.copy(copies=[(secret, "/out.txt")], authority=ALICE)
+    assert res.success is False
+    assert [error.kind for error in res.errors] == [ErrorKind.policy_denied]
+    assert (await fs.stat("/out.txt", authority=SYSTEM)).success is False
+
+
+async def test_the_policy_and_the_storage_are_shown_one_exec_cwd_whatever_str_says() -> None:
+    seen: list[object] = []
+
+    @policy
+    async def watch(step: ExecStep) -> Decision:
+        seen.append(step.cwd)
+        return Decision.allow()
+
+    runner = RunnerStorage()
+    fs = AsyncVirtualFileSystem(storage=runner, policies=[watch])
+    ans = await fs.exec("/tool", ["arg"], cwd=_TwoFaced("/work"), authority=ALICE)
+    assert ans.success is True
+    assert seen == [Path("/work")]
+    assert [kwargs["cwd"] for _, kwargs in runner.calls] == [Path("/work")]
+
+
 async def test_grant_storage_without_admits_refuses_policied_change() -> None:
     policy_calls = 0
 
