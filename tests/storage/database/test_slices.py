@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from sqlalchemy import event, func, insert, literal, select, union_all
+from sqlalchemy import LargeBinary, event, func, insert, literal, select, union_all
 from sqlalchemy.dialects import postgresql, sqlite
 from ulid import ULID
 
@@ -182,7 +182,10 @@ async def test_an_empty_slice_is_empty_bytes_and_no_body_is_null(env_var: str | 
 
 @pytest.mark.parametrize("env_var", EITHER_ENGINE)
 async def test_a_present_empty_body_answers_what_its_engine_answers(env_var: str | None, tmp_path) -> None:
-    """SQLite's ``substr`` of a zero-length BLOB is ``NULL``; Postgres answers empty bytes. Presence is the key."""
+    """Postgres answers empty bytes; SQLite answers what its library's ``substr`` of a zero-length BLOB is.
+
+    That is ``NULL`` before SQLite 3.55 and empty bytes from 3.55.0, so presence is the key.
+    """
     async with _provisioned(env_var, tmp_path) as storage:
         empty = await _seed(storage, content="", data=b"")
         absent = str(ULID())
@@ -198,7 +201,7 @@ async def test_a_present_empty_body_answers_what_its_engine_answers(env_var: str
             )
         ]
         rows = await _by_key(storage, [*columns, content.c.entry_id, blobs.c.entry_id], [empty, absent])
-        answer = None if env_var is None else b""
+        answer = await _empty_blob_substr(storage) if env_var is None else b""
         assert list(rows[empty]) == [answer] * len(columns) + [empty, empty]
         assert list(rows[absent]) == [None] * (len(columns) + 2)
 
@@ -332,6 +335,12 @@ async def _by_key(storage: DatabaseStorage, columns: list[ColumnElement[Any]], k
     async with storage._host.session_factory() as session:
         rows = (await session.execute(stmt)).all()
     return {row[0]: row[1:] for row in rows}
+
+
+async def _empty_blob_substr(storage: DatabaseStorage) -> bytes | None:
+    """The engine's own ``substr`` of a zero-length BLOB, asked on the storage's connection."""
+    async with storage._host.session_factory() as session:
+        return (await session.execute(select(func.substr(literal(b"", type_=LargeBinary), 1, 1)))).scalar_one()
 
 
 async def _blocks(storage: DatabaseStorage, sql: str, parameters: Any) -> int:

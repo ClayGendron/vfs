@@ -81,8 +81,9 @@ def data_slice(data: ColumnElement[bytes], *, offset: int, length: int, form: Bo
     ``AssertionError`` at construction. The arithmetic is total: a negative
     *offset* or *length* reads as 0, and no number raises. An absent body
     (a ``NULL`` from an outer join) answers ``NULL``, and so does a present
-    empty body on SQLite, where Postgres answers empty bytes: a caller
-    that must tell the two apart reads the body table's key.
+    empty body on SQLite before 3.55, where Postgres and SQLite from 3.55.0
+    answer empty bytes: a caller that must tell the two apart reads the
+    body table's key.
     """
     match form:
         case "blob_cast" | "convert_to":
