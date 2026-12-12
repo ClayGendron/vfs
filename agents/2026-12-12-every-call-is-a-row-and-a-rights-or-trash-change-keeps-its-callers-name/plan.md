@@ -98,7 +98,7 @@ A name, a table or a rule is decided by exactly one part. Every other part cites
 - **Part 2** owns the rule for which principal names are admitted, the one function that checks it, and what each gate answers for a name it refuses.
 - **Part 3** owns `vfs_rights_history`, its columns and key, and the five columns that say who made a change: `actor`, `actor_kind`, `provenance`, `source_identity` and `subjects`. Part 4 uses those five as part 3 writes them.
 - **Part 4** owns `vfs_trash_history`, which roots get a row, and what the retention pass writes.
-- **Part 5** owns `vfs_calls` and every column that is not text, the id of a call, the link from a verb's row to its line's row, where a call begins and ends in the kernel, the stopwatch, the flush statement and the indexes. It declares the text columns and leaves them empty.
+- **Part 5** owns `vfs_calls` and every column that is not text, the id of a call, the `call_id` column it adds to the two history tables, the link from a verb's row to its line's row, where a call begins and ends in the kernel, the stopwatch, the flush statement and the indexes. It declares the text columns and leaves them empty.
 - **Part 6** owns `vfs_call_writers` and `vfs_call_losses`, the account of rows landed and dropped, the order of work at close, and the query that says whether a window is complete.
 - **Part 7** owns what fills the text columns, the 8,192-character bound, which arguments are kept and which are written as a size, the note of the entry a call changed, when text is shed, and `log_text`.
 - **Part 8** owns `log`, `log_lifetime`, the removal of old rows, and what a place that is not durable does.
@@ -106,7 +106,7 @@ A name, a table or a rule is decided by exactly one part. Every other part cites
 
 ## Where each open choice is ruled
 
-A choice is ruled when its part's spec is read, with the design in front of the reader. The numbers are each source's own.
+A choice is asked and ruled before its part's spec is written, so that a spec holds decisions only and no list of choices to confirm. The numbers are each source's own.
 
 | Part | Choices it rules |
 |---|---|
@@ -133,7 +133,14 @@ Each figure is rows standing or statements added, at the centre of the reference
 
 The multiplier that decides the design is per verb call. Nothing in parts 5 to 8 may add a statement, an awaited lock or a wait to a call. The per-file-write multiplier binds part 4: a 10,000-root delete adds one bounded insert a chunk, never one a row.
 
-## Choices to confirm
+## Rulings made while the parts were written
+
+- Decided 2026-12-12: a part's spec holds no open choice. Each choice that the rulings on record, the tree and precedent do not settle is asked before the spec is written, and the spec states the answer as a decision.
+- Decided 2026-12-12: a row of the rights history and of the trash history names the call that made it, in a `call_id` column. Part 5 adds the column to both tables and fills it. Held by part 3, decision 12.
+- Decided 2026-12-12: rows of the rights history are kept for the life of the mount. Held by part 3, decision 9.
+- Decided 2026-12-12: a membership change is recorded under the system actor, and who may change a membership is not changed. Held by part 3, decision 8.
+
+## Rulings on the plan
 
 These are the plan's own. Each was ruled on 2026-12-12 on the side named.
 

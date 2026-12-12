@@ -195,9 +195,9 @@ Out:
 - No terminal was driven with an escape sequence in a name.
 - The docs site and `docs-app/` were not searched for a name printed in a page.
 
-## Choices to confirm
+## Rulings
 
-All four were ruled on 2026-12-12, each on the side the spec took.
+No choice is open. All four were ruled on 2026-12-12, each on the side the spec took.
 
 1. **How strict the rule is. Ruled on 2026-12-12: the five classes of decision 2.** Taken: the five classes of decision 2, refused anywhere in a name. The narrower side is the earlier spec's: refuse controls and separators anywhere, and a name made only of invisible characters, which leaves `alice` and `ali<zero-width space>ce` as two names that print alike. The stricter side is printable ASCII only, U+0021 to U+007E with inner spaces, which is what OpenID Connect allows a `sub`; it also ends look-alike letters, and it refuses a group named in any script but Latin. A refused name can be admitted later without touching a stored row, and an admitted one cannot be refused later without checking every row, so the stricter side is always the cheaper to reverse. The side taken is the strictest that still admits every script.
 2. **A space at either end. Ruled on 2026-12-12: refused.** Taken: refused, because `alice ` and `alice` print as one row. The other side trims it, which makes the stored name differ from the token's.
