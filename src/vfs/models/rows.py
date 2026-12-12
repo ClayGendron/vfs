@@ -103,7 +103,7 @@ ENTRY_CONTENT_FIELDS: Final[frozenset[str]] = frozenset(ENTRY_BODY_HOMES)
 # Per-model column exemptions for the metadata family: the id backbone plus
 # the owner references, which the models carry as Path fields (below) and
 # the persistence layer resolves to entry identities.
-VERSION_ROW_ONLY_COLUMNS: Final[frozenset[str]] = frozenset({"entry_id"})
+VERSION_ROW_ONLY_COLUMNS: Final[frozenset[str]] = frozenset({"entry_id", "call_id"})
 CHUNK_ROW_ONLY_COLUMNS: Final[frozenset[str]] = frozenset({"id", "entry_id"})
 EDGE_ROW_ONLY_COLUMNS: Final[frozenset[str]] = frozenset({"id", "source_id", "target_id", "provenance", "context"})
 
@@ -140,7 +140,7 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 38
+SCHEMA_FORMAT_VERSION: Final = 39
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
@@ -580,6 +580,7 @@ def build_vfs_tables(
         Column("lines_added", Integer),
         Column("lines_removed", Integer),
         Column("accepted_as_version", Integer),
+        Column("call_id", ULIDKey(), nullable=True),
         Column("content", _body_text()),
         Column("version_diff", _body_text()),
         # A bytes-sourced entry's full snapshot or append tail bytes (``payload_kind='tail'``).
@@ -588,6 +589,7 @@ def build_vfs_tables(
             "payload_kind IN ('live', 'snapshot', 'diff', 'tail')",
             name="ck_vfs_versions_payload_kind",
         ),
+        Index("ix_vfs_versions_call", "call_id"),
         schema=schema,
     )
 
@@ -915,6 +917,7 @@ def build_vfs_tables(
         Column("actor_kind", String(16), nullable=False),
         Column("provenance", String(16), nullable=False),
         Column("source_identity", String(MAX_PRINCIPAL_ID_LENGTH), nullable=True),
+        Column("call_id", ULIDKey(), nullable=True),
         schema=schema,
     )
     rights_history_subjects = Table(
@@ -939,7 +942,9 @@ def build_vfs_tables(
         Column("actor_kind", String(16), nullable=False),
         Column("provenance", String(16), nullable=False),
         Column("source_identity", String(MAX_PRINCIPAL_ID_LENGTH), nullable=True),
+        Column("call_id", ULIDKey(), nullable=True),
         Index("ix_vfs_trash_history_actor", "actor", "change_id"),
+        Index("ix_vfs_trash_history_call", "call_id"),
         schema=schema,
     )
     trash_history_subjects = Table(

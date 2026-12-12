@@ -35,6 +35,7 @@ from typing import Any, ClassVar, NamedTuple, Protocol, cast
 
 import pytest
 from sqlalchemy import bindparam, insert, select, update
+from sqlalchemy import delete as sql_delete
 from sqlalchemy import text as sql_text
 from ulid import ULID
 
@@ -58,6 +59,7 @@ from tests.support.statements import recorded as recorded_statements
 from tests.support.tokens import lawful_claims
 from vfs import AsyncVirtualFileSystem, _native
 from vfs.authority import Authority, Principal, authority_from_token
+from vfs.call_ids import Call, call_scope, ulid_at
 from vfs.embedding import EmbeddingProvider
 from vfs.models import (
     MEASURED_BODY,
@@ -4930,3 +4932,262 @@ class StorageContract:
             ("file", "/reports/q3.md", None),
             ("file", "/reports/summary.md", None),
         ]
+
+    # -------------------------------------------------------------------
+    # Call id on version, rights-history, and trash-history rows
+    # -------------------------------------------------------------------
+
+    @staticmethod
+    async def _call_ids_in_kernel_store(fs: AsyncVirtualFileSystem) -> list[tuple[str, str]]:
+        await fs._kernel_store.drain()
+        calls = fs._kernel_store.tables.calls
+
+        async def read(transaction: Any) -> list[tuple[str, str]]:
+            rows = (await transaction.execute(select(calls.c.verb, calls.c.call_id).order_by(calls.c.call_id))).all()
+            return [(str(r[0]), str(r[1])) for r in rows]
+
+        return await fs._kernel_store.query(read)
+
+    @needs("write", "versions")
+    @pytest.mark.parametrize(
+        "count",
+        [3, pytest.param(10_000, marks=pytest.mark.slow)],
+        ids=["3-files", "10000-files"],
+    )
+    async def test_every_version_a_call_writes_names_that_call(self, storage: ConformanceBackend, count: int) -> None:
+        if not isinstance(storage, DatabaseStorage):
+            pytest.skip("backend exposes no database tables")
+        assert (await storage.first_touch()).success is True
+        fs = AsyncVirtualFileSystem(storage=storage)
+        try:
+            entries = [Entry(path=Path(f"/c/{i:05d}.txt"), content=f"v-{i}") for i in range(count)]
+            wrote = await fs.write(entries=entries, parents=True, authority=Authority.system())
+            assert wrote.success is True and len(wrote) == count
+            logged = await self._call_ids_in_kernel_store(fs)
+        finally:
+            await fs._kernel_store.close()
+
+        assert len(logged) == 1 and logged[0][0] == "write"
+        write_call_id = logged[0][1]
+        versions = storage._host.tables.versions
+        async with storage._host.session_factory() as session:
+            found = (
+                (await session.execute(select(versions.c.call_id).where(versions.c.call_id == write_call_id)))
+                .scalars()
+                .all()
+            )
+            total = (await session.execute(select(versions.c.call_id))).scalars().all()
+        assert len(found) == count and len(total) == count
+
+    @needs("write", "edit", "copy", "accept_body", "versions")
+    async def test_an_overwrite_names_the_new_call_and_the_old_version_keeps_its_own(
+        self, storage: ConformanceBackend
+    ) -> None:
+        if not isinstance(storage, DatabaseStorage):
+            pytest.skip("backend exposes no database tables")
+        assert (await storage.first_touch()).success is True
+        system = Authority.system()
+        fs = AsyncVirtualFileSystem(storage=storage)
+        try:
+            assert (await fs.write(path="/f.txt", content="v1", authority=system)).success is True
+            assert (await fs.edit(path="/f.txt", old="v1", new="v2", authority=system)).success is True
+            assert (await fs.write(path="/src.txt", content="v3", authority=system)).success is True
+            assert (await fs.copy(src="/src.txt", dest="/f.txt", replace=True, authority=system)).success is True
+
+            # Tamper the live content so accept_body creates v4 while preserving v3's call_id.
+            entry_id = await self._entry_id_at(storage, "/f.txt")
+            content_tbl = storage._host.tables.content
+            async with storage._host.session_factory() as session, session.begin():
+                await session.execute(
+                    update(content_tbl).where(content_tbl.c.entry_id == entry_id).values(content="tampered")
+                )
+            assert (await fs.accept_body("/f.txt", authority=system)).success is True
+
+            # Remove v4's live row to force completed_fallback_row on v5; fallback keeps call_id=None.
+            versions = storage._host.tables.versions
+            async with storage._host.session_factory() as session, session.begin():
+                await session.execute(
+                    sql_delete(versions).where(versions.c.entry_id == entry_id, versions.c.version_number == 4)
+                )
+            assert (await fs.write(path="/f.txt", content="v5", authority=system)).success is True
+            logged = await self._call_ids_in_kernel_store(fs)
+        finally:
+            await fs._kernel_store.close()
+
+        # Verbs in order: write(/f.txt), edit(/f.txt), write(/src.txt), copy, accept_body, write(/f.txt).
+        c_v1, c_v2, _c_src, c_v3, _c_v4_deleted, c_v5 = [cid for _verb, cid in logged]
+        versions = storage._host.tables.versions
+        async with storage._host.session_factory() as session:
+            rows = (
+                await session.execute(
+                    select(versions.c.version_number, versions.c.call_id)
+                    .where(versions.c.entry_id == entry_id)
+                    .order_by(versions.c.version_number)
+                )
+            ).all()
+        assert [(int(num), cid) for num, cid in rows] == [
+            (1, c_v1),
+            (2, c_v2),
+            (3, c_v3),
+            (4, None),
+            (5, c_v5),
+        ]
+
+    @needs("write", "delete", "grant", "destroy")
+    async def test_a_write_on_a_storage_called_directly_names_no_call(self, storage: ConformanceBackend) -> None:
+        if not isinstance(storage, DatabaseStorage):
+            pytest.skip("backend exposes no database tables")
+        assert (await storage.first_touch()).success is True
+        system = Authority.system()
+        assert (await storage.write(entries=[Entry(path=Path("/direct.txt"), content="d")], authority=system)).success
+        assert (
+            await storage.grant(path=Path("/"), principal="alice@example.com", level="read", authority=system)
+        ).success
+        assert (await storage.delete(path=Path("/direct.txt"), authority=system)).success
+
+        # Rebuild retention expiry also runs directly on storage with no call_id.
+        entry = storage._host.tables.entry
+        aged = datetime.now(UTC) - timedelta(days=100)
+        async with storage._host.session_factory() as session, session.begin():
+            await session.execute(update(entry).where(entry.c.deleted_at.is_not(None)).values(deleted_at=aged))
+        rebuilt = await _rebuilder_of(storage).rebuild()
+        assert rebuilt.success is True
+
+        tables = storage._host.tables
+        async with storage._host.session_factory() as session:
+            v_cids = (await session.execute(select(tables.versions.c.call_id))).scalars().all()
+            r_cids = (await session.execute(select(tables.rights_history.c.call_id))).scalars().all()
+            t_cids = (await session.execute(select(tables.trash_history.c.call_id))).scalars().all()
+        assert v_cids == [None]
+        assert r_cids and all(cid is None for cid in r_cids)
+        assert len(t_cids) == 2 and all(cid is None for cid in t_cids)
+
+    @needs(
+        "write", "delete", "move", "restore", "destroy", "grant", "revoke", "set_posture", "add_member", "remove_member"
+    )
+    async def test_a_rights_change_and_a_trash_change_name_their_call(self, storage: ConformanceBackend) -> None:
+        if not isinstance(storage, DatabaseStorage):
+            pytest.skip("backend exposes no database tables")
+        assert (await storage.first_touch()).success is True
+        system = Authority.system()
+        child = InMemoryStorage(name="child")
+        fs = AsyncVirtualFileSystem(storage=storage)
+        try:
+            assert (await fs.grant("/", "alice@example.com", "read_write", authority=system)).success
+            assert (await fs.revoke("/", "alice@example.com", authority=system)).success
+            assert (await fs.set_posture("/locked", "read", authority=system)).success
+            assert (await fs.add_member("group:eng", "alice@example.com", authority=system)).success
+            assert (await fs.remove_member("group:eng", "alice@example.com", authority=system)).success
+
+            assert (await fs.write(path="/t1.txt", content="one", authority=system)).success
+            assert (await fs.write(path="/t2.txt", content="two", authority=system)).success
+            assert (await fs.write(path="/t3.txt", content="three", authority=system)).success
+            assert (await fs.delete("/t1.txt", authority=system)).success
+            assert (await fs.restore("/t1.txt", authority=system)).success
+            assert (await fs.move(src="/t2.txt", dest="/t1.txt", replace=True, authority=system)).success
+            assert (await fs.destroy("/.vfs/trash/t1.txt", authority=system)).success
+            assert (await fs.delete("/t3.txt", authority=system)).success
+
+            entry = storage._host.tables.entry
+            aged = datetime.now(UTC) - timedelta(days=100)
+            async with storage._host.session_factory() as session, session.begin():
+                await session.execute(update(entry).where(entry.c.deleted_at.is_not(None)).values(deleted_at=aged))
+            assert (await fs.destroy(TRASH_ROOT, authority=system)).success
+
+            # Multi-mount batch write stamps the same call_id on both mounts' version rows.
+            await fs.add_mount(child, "/child", authority=system)
+            multi = await fs.write(
+                entries=[
+                    Entry(path=Path("/root-multi.txt"), content="r"),
+                    Entry(path=Path("/child/sub-multi.txt"), content="c"),
+                ],
+                authority=system,
+            )
+            assert multi.success
+            logged = await self._call_ids_in_kernel_store(fs)
+            async with child._host.session_factory() as session:
+                child_multi_cid = (
+                    await session.execute(
+                        select(child._host.tables.versions.c.call_id)
+                        .join(
+                            child._host.tables.entry,
+                            child._host.tables.entry.c.entry_id == child._host.tables.versions.c.entry_id,
+                        )
+                        .where(child._host.tables.entry.c.path == "/sub-multi.txt")
+                    )
+                ).scalar_one()
+        finally:
+            await child.close()
+            await fs._kernel_store.close()
+
+        tables = storage._host.tables
+        async with storage._host.session_factory() as session:
+            rights_rows = (
+                await session.execute(
+                    select(tables.rights_history.c.verb, tables.rights_history.c.call_id).order_by(
+                        tables.rights_history.c.revision, tables.rights_history.c.ordinal
+                    )
+                )
+            ).all()
+            trash_rows = (
+                await session.execute(
+                    select(tables.trash_history.c.verb, tables.trash_history.c.call_id).order_by(
+                        tables.trash_history.c.change_id
+                    )
+                )
+            ).all()
+            root_multi_cid = (
+                await session.execute(
+                    select(tables.versions.c.call_id)
+                    .join(tables.entry, tables.entry.c.entry_id == tables.versions.c.entry_id)
+                    .where(tables.entry.c.path == "/root-multi.txt")
+                )
+            ).scalar_one()
+
+        call_ids_by_idx = [cid for _verb, cid in logged]
+        # first_touch has call_id=None; the 5 rights calls match logged[0..4].
+        assert rights_rows[0] == ("first_touch", None)
+        assert [(str(v), cid) for v, cid in rights_rows[1:]] == [
+            ("grant", call_ids_by_idx[0]),
+            ("revoke", call_ids_by_idx[1]),
+            ("set_posture", call_ids_by_idx[2]),
+            ("add_member", call_ids_by_idx[3]),
+            ("remove_member", call_ids_by_idx[4]),
+        ]
+        # Trash changes match delete, restore, move(replace=True), destroy(path), delete, destroy(TRASH_ROOT).
+        assert [(str(v), cid) for v, cid in trash_rows] == [
+            ("delete", call_ids_by_idx[8]),
+            ("restore", call_ids_by_idx[9]),
+            ("move", call_ids_by_idx[10]),
+            ("destroy", call_ids_by_idx[11]),
+            ("delete", call_ids_by_idx[12]),
+            ("expire", call_ids_by_idx[13]),
+        ]
+        multi_call_id = call_ids_by_idx[-1]
+        assert root_multi_cid == multi_call_id and child_multi_cid == multi_call_id
+
+    @needs("write")
+    async def test_a_write_adds_no_statement_for_its_call_id(self, storage: ConformanceBackend) -> None:
+        if not isinstance(storage, DatabaseStorage):
+            pytest.skip("backend exposes no database tables")
+        assert (await storage.first_touch()).success is True
+        system = Authority.system()
+        # Warm up with one file so directory/statistics setup is settled for both measurements.
+        assert (await storage.write(entries=[Entry(path=Path("/warm.txt"), content="w")], authority=system)).success
+        await storage._host.settle_statistics()
+
+        without_call = recorded_statements(storage)
+        assert (await storage.write(entries=[Entry(path=Path("/no-call.txt"), content="a")], authority=system)).success
+        await storage._host.settle_statistics()
+        baseline_count = len(without_call.verbs())
+
+        with_call = recorded_statements(storage)
+        active = Call(call_id=ulid_at(datetime.now(UTC)), parent_call_id=None, kernel=object())
+        with call_scope(active):
+            assert (
+                await storage.write(entries=[Entry(path=Path("/with-call.txt"), content="b")], authority=system)
+            ).success
+        await storage._host.settle_statistics()
+        stamped_count = len(with_call.verbs())
+
+        assert stamped_count == baseline_count

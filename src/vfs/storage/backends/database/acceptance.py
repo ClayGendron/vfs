@@ -32,6 +32,7 @@ from sqlalchemy import cast as sql_cast
 from sqlalchemy.exc import SQLAlchemyError
 
 from vfs.authority import Authority
+from vfs.call_ids import current_call_id
 from vfs.models import CONTENT_KINDS, Change
 from vfs.models.rows import vid_at
 from vfs.models.version import BodyMetrics, body_field, content_digest, line_count
@@ -259,11 +260,12 @@ async def _commit_acceptance(
 
     revision = await read_revision(session, tables)
     now = datetime.now(UTC)
+    call_id = current_call_id()
     new_version = candidate.version + 1
     who = Authority.system()
 
     archived_version = await _record_versions(
-        session, tables, candidate, new_version=new_version, who=who, revision=revision, now=now
+        session, tables, candidate, new_version=new_version, who=who, revision=revision, now=now, call_id=call_id
     )
     await _update_entry(session, tables, candidate, new_version=new_version, now=now)
     if candidate.source == "bytes":
@@ -353,6 +355,7 @@ async def _record_versions(
     who: Authority,
     revision: int,
     now: datetime,
+    call_id: str | None = None,
 ) -> int:
     versions = tables.versions
     if candidate.body_version is not None:
@@ -414,6 +417,7 @@ async def _record_versions(
         now=now,
         lines_added=0 if candidate.source == "text" else None,
         lines_removed=0 if candidate.source == "text" else None,
+        call_id=call_id,
     )
     await session.execute(insert(versions).values(new_row))
     return live_num

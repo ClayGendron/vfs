@@ -57,6 +57,8 @@ from pydantic import ValidationError
 
 from vfs import decisions, judging, steps
 from vfs.authority import Authority, caller_for, owner_refusal, runs_anonymous, warn_if_system_default
+from vfs.call_ids import note_current_mount
+from vfs.call_log import CallLog, logs_calls
 from vfs.caller_rights import shown_rights
 from vfs.cursor import Cursor
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
@@ -288,6 +290,7 @@ class _Admitted(Generic[A]):
     extra_refusals: tuple[tuple[int, A], ...] = ()
 
 
+@logs_calls
 class AsyncVirtualFileSystem(Kernel):
     """The :term:`kernel` of VFS, with calls you ``await``.
 
@@ -395,6 +398,7 @@ class AsyncVirtualFileSystem(Kernel):
         self._rebuild_sorted_mounts()
         # The kernel's own records, in the place the root storage names; built with no I/O.
         self._kernel_store = store_for_root(storage, mounted=lambda: [mount.storage for mount in self._mounts.values()])
+        self._call_log = CallLog(self._kernel_store)
         self._class_name = self.__class__.__name__
         warn_if_system_default(default_authority)
 
@@ -2609,6 +2613,7 @@ class AsyncVirtualFileSystem(Kernel):
             sentinel = Outcome(ops=(op,))
 
             async def _lookup(slot: _PlanSlot) -> Outcome:
+                note_current_mount(self, str(slot.mount.path))
                 found = await replay_lookup(slot.mount, op, who, request_key, slot.arguments)
                 return sentinel if found is None else found
 
@@ -2628,6 +2633,7 @@ class AsyncVirtualFileSystem(Kernel):
         if issubclass(STEPS[op], Mutation):
 
             async def _probe(slot: _PlanSlot) -> Outcome:
+                note_current_mount(self, str(slot.mount.path))
                 refusal = await admits_refusal(slot.mount, op, who, slot.arguments)
                 return Outcome(ops=(op,)) if refusal is None else refusal
 
@@ -3803,6 +3809,7 @@ class AsyncVirtualFileSystem(Kernel):
         """
         if not self._mounts:
             return refused(op, closed_error(), answer=answer)
+        note_current_mount(self, str(mount.path))
         who = caller_for(authority, self._default_authority, op=op)
         found = await dispatch_storage(mount.storage, op, who, kwargs)
         result = refused(op, found, answer=answer) if isinstance(found, ResultError) else as_answer(found, answer)

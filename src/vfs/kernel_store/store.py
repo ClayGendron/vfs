@@ -210,6 +210,10 @@ class KernelStore:
         """Rows written behind that were dropped: by the bound, by a flush that can never land, or at close."""
         return self._writer.dropped
 
+    def count_dropped(self, count: int = 1) -> None:
+        """Record *count* rows dropped before reaching the behind buffer."""
+        self._writer.dropped += count
+
     @property
     def parameter_budget(self) -> int:
         """Bind parameters one statement may carry on the place's dialect."""
@@ -294,6 +298,26 @@ class KernelStore:
         ``COPY`` on Postgres over asyncpg, Core's executemany on any other driver.
         """
         await bulk_insert(transaction, table, rows)
+
+    async def insert_new_rows(
+        self,
+        transaction: Transaction,
+        table: Table,
+        rows: Sequence[Mapping[str, object]],
+        *,
+        key: Sequence[str],
+    ) -> None:
+        """Insert *rows* via one single-row ``ON CONFLICT DO NOTHING`` statement run by driver ``executemany``.
+
+        Empty *rows* sends no statement. Conflicts on *key* leave the existing row untouched so a retried
+        flush adds nothing. Bind count stays fixed at the table's column width at any flush size.
+        """
+        if not rows:
+            return
+        statement = upsert_constructor(self._engine_core().profile)(table).on_conflict_do_nothing(
+            index_elements=list(key)
+        )
+        await transaction.execute(statement, list(rows))
 
     async def upsert_rows(
         self,
@@ -819,7 +843,7 @@ class KernelStore:
             remedy = f"drop these tables in {self._where()}: {names}"
         detail = (
             f"the kernel store at {self._place.label} has format {found} and this build keeps format "
-            f"{KERNEL_FORMAT_VERSION}; no session or job is kept until it is made again: {remedy}"
+            f"{KERNEL_FORMAT_VERSION}; no session, job or call is kept until it is made again: {remedy}"
         )
         return classified(
             ErrorKind.schema_mismatch, detail=detail, data={"found": found, "expected": KERNEL_FORMAT_VERSION}

@@ -1344,11 +1344,14 @@ def _on_two_replaying_mounts(face: str, call: Callable[..., Any], **kw: Any) -> 
 
     async def on_the_async_faces() -> Rows[Any]:
         fs = AsyncVirtualFileSystem(storage=root)
-        await fs.add_mount(child, "/b")
-        reset()
-        if face == "AsyncVirtualFileSystem":
-            return await call(fs, authority=ALICE, **kw)
-        return await call(fs.session(ALICE), **kw)
+        try:
+            await fs.add_mount(child, "/b")
+            reset()
+            if face == "AsyncVirtualFileSystem":
+                return await call(fs, authority=ALICE, **kw)
+            return await call(fs.session(ALICE), **kw)
+        finally:
+            await fs.close()
 
     if face.startswith("Async"):
         result = asyncio.run(on_the_async_faces())

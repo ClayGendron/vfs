@@ -36,7 +36,7 @@ from tests.support.kernel_store import (
     statements_of,
     without_waiting,
 )
-from vfs import AsyncVirtualFileSystem, SQLiteStorage
+from vfs import AsyncVirtualFileSystem, Entry, SQLiteStorage
 from vfs.kernel_store import KernelStore, KernelStoreUnavailable, Transaction
 from vfs.session import AsyncSession
 from vfs.storage.backends.database import seams
@@ -119,15 +119,23 @@ async def test_records_in_memory_beside_a_database_mount_warn_once(
     database = SQLiteStorage(path=str(tmp_path / "data.db"))
     if mounted == "before the first record":
         await fs.add_mount(database, "/data")
-    warned: list[int] = []
-    for owner in ("first", "second"):
+        await store.drain()
+        assert len(records(caplog, "WARNING")) == 1
         caplog.clear()
-        await store.commit(inserting(table, probe_rows(1, owner=owner), store))
-        warned.append(len(records(caplog, "WARNING")))
-        if mounted == "after the first record" and owner == "first":
-            await fs.add_mount(database, "/data")
+        for owner in ("first", "second"):
+            await store.commit(inserting(table, probe_rows(1, owner=owner), store))
+        assert len(records(caplog, "WARNING")) == 0
+    else:
+        await store.commit(inserting(table, probe_rows(1, owner="first"), store))
+        assert len(records(caplog, "WARNING")) == 0
+        await fs.add_mount(database, "/data")
+        await store.drain()
+        await store.commit(inserting(table, probe_rows(1, owner="second"), store))
+        assert len(records(caplog, "WARNING")) == 1
+        caplog.clear()
+        await store.commit(inserting(table, probe_rows(1, owner="third"), store))
+        assert len(records(caplog, "WARNING")) == 0
     await fs.close()
-    assert warned == ([1, 0] if mounted == "before the first record" else [0, 1])
 
 
 # ---------------------------------------------------------------------------
@@ -276,9 +284,11 @@ async def test_a_first_touch_in_hand_at_close_starts_no_further_try(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, close: str
 ) -> None:
     """Guards a first touch that tries again after a close, on a pool nothing disposes, and leaves the side files."""
+    seed = SQLiteStorage(path=str(tmp_path / "knowledge.db"))
+    assert (await seed.write(entries=[Entry(path="/a.txt", content="kept")])).success
+    await seed._host.settle_statistics()
+    await seed.close()
     fs = _file_kernel(tmp_path)
-    assert (await fs.write(path="/a.txt", content="kept")).success
-    await fs.mounts()[0].storage._host.settle_statistics()  # ty: ignore[unresolved-attribute]
     store = fs._kernel_store
     without_waiting(store)
     connections = Connections(store)

@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 from sqlalchemy import delete, insert, literal, select, tuple_
 from ulid import ULID
 
+from vfs.call_ids import current_call_id
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.cutoffs import as_utc
 from vfs.storage.backends.database.failures import plain
@@ -51,6 +52,15 @@ _RAND_80_MASK: Final = (1 << 80) - 1
 _ID_LOCK: Final = threading.Lock()
 _last_ms = -1
 _last_rand = 0
+
+
+class _Current:
+    """Sentinel instructing :func:`change_row` to read :func:`~vfs.call_ids.current_call_id`."""
+
+    __slots__ = ()
+
+
+_CURRENT: Final = _Current()
 
 
 class ExpiredHistory(NamedTuple):
@@ -87,9 +97,16 @@ def floor_ulid(instant: datetime) -> str:
     return str(ULID.from_bytes(ms.to_bytes(6, "big") + b"\x00" * 10))
 
 
-def change_row(verb: TrashVerb, authority: Authority, now: datetime) -> dict[str, object]:
-    """Build one seven-column ``vfs_trash_history`` row for *verb* made by *authority* at *now*."""
+def change_row(
+    verb: TrashVerb,
+    authority: Authority,
+    now: datetime,
+    *,
+    call_id: str | None | _Current = _CURRENT,
+) -> dict[str, object]:
+    """Build one eight-column ``vfs_trash_history`` row for *verb* made by *authority* at *now*."""
     source = authority.source_identity
+    resolved_call_id = current_call_id() if isinstance(call_id, _Current) else call_id
     return {
         "change_id": change_id_at(now),
         "changed_at": now,
@@ -98,6 +115,7 @@ def change_row(verb: TrashVerb, authority: Authority, now: datetime) -> dict[str
         "actor_kind": plain(authority.actor.kind),
         "provenance": plain(authority.provenance),
         "source_identity": None if source is None else plain(source),
+        "call_id": resolved_call_id,
     }
 
 

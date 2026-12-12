@@ -19,6 +19,7 @@ One row for each committed trash change.
 | `actor_kind` | text | no | The actor's kind: `user`, `service`, `system`, or `anonymous`. |
 | `provenance` | text | no | How the caller was proven: `edge`, `constructed`, `attested`, or `system`. |
 | `source_identity` | text | yes | The upstream identity the caller came from, when present. |
+| `call_id` | id | yes | The id of the call in `vfs_calls` that made the change; null for direct storage calls or `rebuild`. |
 
 ## `vfs_trash_history_subjects`
 
@@ -47,6 +48,7 @@ One short row for each file or deleted root a trash change acted on.
 |---|---|---|
 | the key | `vfs_trash_history` | `change_id` |
 | `ix_vfs_trash_history_actor` | `vfs_trash_history` | `actor`, `change_id` |
+| `ix_vfs_trash_history_call` | `vfs_trash_history` | `call_id` |
 | the key | `vfs_trash_history_subjects` | `change_id`, `principal_id` |
 | `ix_vfs_trash_history_subjects_principal` | `vfs_trash_history_subjects` | `principal_id`, `change_id` |
 | the key | `vfs_trash_history_entries` | `change_id`, `entry_id` |

@@ -122,6 +122,7 @@ async def test_a_flush_behind_a_held_mount_writer_keeps_its_rows(
     probe = await _probe(fs._kernel_store)
     store = probe.store
     assert (await fs.write(path="/a.txt", content="first")).success
+    await store.drain()
     without_waiting(store)
     caplog.set_level(logging.INFO, logger="vfs.kernel_store")
     gate = Gate()

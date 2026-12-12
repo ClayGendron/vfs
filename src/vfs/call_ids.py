@@ -1,0 +1,155 @@
+"""Per-call identity and ambient context for the call log and mount change links.
+
+Every call entering a kernel receives a time-ordered 16-byte ULID from
+:func:`ulid_at`, carried on a :class:`Call` inside a task-local context
+variable. Storages read :func:`current_call_id` to stamp the call id on
+version rows, rights history rows, and trash history rows inside each
+change's own transaction.
+
+This module imports only the standard library and ``python-ulid``, so every
+layer of the package may read the active call without upward imports.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Final
+
+from ulid import ULID
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+_EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
+_MAX_ULID_MS: Final = (1 << 48) - 1
+_RAND_79_MASK: Final = (1 << 79) - 1
+_RAND_80_MASK: Final = (1 << 80) - 1
+
+_ID_LOCK: Final = threading.Lock()
+_last_ms = -1
+_last_rand = 0
+
+
+@dataclass(slots=True)
+class Call:
+    """One in-flight call on a kernel with its identity, parent, labels, and touched mounts."""
+
+    call_id: str
+    parent_call_id: str | None
+    kernel: object
+    session_id: str | None = None
+    turn_id: str | None = None
+    job_id: str | None = None
+    request_key: str | None = None
+    client: str | None = None
+    mounts: set[str] = field(default_factory=set)
+
+    def note_mount(self, mount_path: str) -> None:
+        """Record that this call reached the mount at *mount_path*."""
+        self.mounts.add(mount_path)
+
+
+_CURRENT_CALL: Final[ContextVar[Call | None]] = ContextVar("vfs_current_call", default=None)
+_CURRENT_SESSION: Final[ContextVar[tuple[object | None, str] | None]] = ContextVar("vfs_current_session", default=None)
+_CURRENT_CLIENT: Final[ContextVar[str | None]] = ContextVar("vfs_current_client", default=None)
+
+
+def ulid_at(instant: datetime) -> str:
+    """Mint a 26-character ULID from *instant* in UTC, strictly rising within the same millisecond.
+
+    The 48-bit millisecond timestamp comes directly from *instant* without
+    clamping past timestamps upward. Calls generated within the same millisecond
+    increment their 80-bit random suffix under a lock so primary-key order stays
+    deterministic.
+    """
+    global _last_ms, _last_rand
+    ms = _epoch_ms(instant)
+    with _ID_LOCK:
+        if ms == _last_ms:
+            next_rand = (_last_rand + 1) & _RAND_80_MASK
+            if next_rand == 0:
+                ms = min(ms + 1, _MAX_ULID_MS)
+                _last_ms = ms
+            _last_rand = next_rand
+        else:
+            _last_ms = ms
+            _last_rand = int.from_bytes(os.urandom(10), "big") & _RAND_79_MASK
+        rand = _last_rand
+    return str(ULID.from_bytes(ms.to_bytes(6, "big") + rand.to_bytes(10, "big")))
+
+
+def current_call() -> Call | None:
+    """Return the active :class:`Call` for the current task, or ``None`` outside a kernel call."""
+    return _CURRENT_CALL.get()
+
+
+def current_call_id() -> str | None:
+    """Return the active call's ULID string, or ``None`` when no kernel call is running."""
+    active = _CURRENT_CALL.get()
+    return None if active is None else active.call_id
+
+
+def note_current_mount(kernel: object, mount_path: str) -> None:
+    """Record *mount_path* on the active call when that call belongs to *kernel*."""
+    active = _CURRENT_CALL.get()
+    if active is not None and active.kernel is kernel:
+        active.note_mount(mount_path)
+
+
+@contextmanager
+def call_scope(call: Call) -> Iterator[Call]:
+    """Bind *call* as the active call for the duration of the block and restore the prior one on exit."""
+    token = _CURRENT_CALL.set(call)
+    try:
+        yield call
+    finally:
+        _CURRENT_CALL.reset(token)
+
+
+@contextmanager
+def session_scope(session_id: str, *, kernel: object | None = None) -> Iterator[None]:
+    """Bind *session_id* (optionally scoped to *kernel*) for the duration of the block."""
+    token = _CURRENT_SESSION.set((kernel, session_id))
+    try:
+        yield
+    finally:
+        _CURRENT_SESSION.reset(token)
+
+
+def current_session_id(kernel: object | None = None) -> str | None:
+    """Return the active session id matching *kernel*, or ``None`` when none applies."""
+    bound = _CURRENT_SESSION.get()
+    if bound is None:
+        return None
+    owner, session_id = bound
+    if owner is None or kernel is None or owner is kernel:
+        return session_id
+    return None
+
+
+@contextmanager
+def client_scope(client: str | None) -> Iterator[None]:
+    """Bind the reported MCP *client* label for the duration of the block."""
+    token = _CURRENT_CLIENT.set(client)
+    try:
+        yield
+    finally:
+        _CURRENT_CLIENT.reset(token)
+
+
+def current_client() -> str | None:
+    """Return the active reported MCP client label, or ``None`` outside a served call."""
+    return _CURRENT_CLIENT.get()
+
+
+def _epoch_ms(instant: datetime) -> int:
+    """Exact UTC milliseconds since the Unix epoch, clamped to the 48-bit ULID range."""
+    utc = instant.replace(tzinfo=UTC) if instant.tzinfo is None else instant.astimezone(UTC)
+    delta = utc - _EPOCH
+    ms = delta.days * 86_400_000 + delta.seconds * 1_000 + delta.microseconds // 1_000
+    return min(max(ms, 0), _MAX_ULID_MS)

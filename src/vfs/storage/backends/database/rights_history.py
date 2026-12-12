@@ -11,11 +11,12 @@ order reconstructs the two rights tables exactly.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal, NamedTuple
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
 from sqlalchemy import insert, select
 
 from vfs.authority import EVERYONE_NAME, Authority
+from vfs.call_ids import current_call_id
 from vfs.paths import ROOT
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.failures import plain
@@ -31,6 +32,15 @@ if TYPE_CHECKING:
 
 RightsVerb = Literal["grant", "revoke", "set_posture", "add_member", "remove_member", "first_touch"]
 """The six actions recorded in ``vfs_rights_history.verb``."""
+
+
+class _Current:
+    """Sentinel instructing :func:`history_row` to read :func:`~vfs.call_ids.current_call_id`."""
+
+    __slots__ = ()
+
+
+_CURRENT: Final = _Current()
 
 
 class RightsChange(NamedTuple):
@@ -59,9 +69,11 @@ def history_row(
     now: datetime,
     *,
     ordinal: int = 0,
+    call_id: str | None | _Current = _CURRENT,
 ) -> dict[str, object]:
-    """Build one fourteen-column ``vfs_rights_history`` row for *change* made by *authority* at *revision*."""
+    """Build one fifteen-column ``vfs_rights_history`` row for *change* made by *authority* at *revision*."""
     source = authority.source_identity
+    resolved_call_id = current_call_id() if isinstance(call_id, _Current) else call_id
     return {
         "revision": revision,
         "ordinal": ordinal,
@@ -77,6 +89,7 @@ def history_row(
         "actor_kind": plain(authority.actor.kind),
         "provenance": plain(authority.provenance),
         "source_identity": None if source is None else plain(source),
+        "call_id": resolved_call_id,
     }
 
 
@@ -107,7 +120,7 @@ def first_touch_row(posture: Posture, now: datetime) -> dict[str, object]:
         previous_level=None,
         previous_revision=None,
     )
-    return history_row(change, Authority.system(), 0, now)
+    return history_row(change, Authority.system(), 0, now, call_id=None)
 
 
 async def prior_grant(session: AsyncSession, tables: VFSTables, principal: str, path_prefix: str) -> PriorGrant | None:

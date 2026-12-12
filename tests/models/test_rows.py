@@ -257,11 +257,21 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_index_pending"] == ["encoded", "chunked", "indexable", "deleted_at", "id"]
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
 
-    def test_the_schema_format_is_38(self) -> None:
-        # Adds vfs_trash_history, its subjects and entries tables, and vfs_meta.history_days.
-        assert SCHEMA_FORMAT_VERSION == 38
+    def test_the_schema_format_is_39(self) -> None:
+        # Adds nullable call_id to vfs_versions, vfs_trash_history, and vfs_rights_history.
+        assert SCHEMA_FORMAT_VERSION == 39
 
-    def test_the_trash_history_tables_key_their_changes_and_index_all_four_lookups(self, tables: VFSTables) -> None:
+    def test_versions_table_has_indexed_call_id_before_body_columns(self, tables: VFSTables) -> None:
+        versions = tables.versions
+        assert "call_id" in versions.c
+        assert versions.c.call_id.nullable is True
+        assert isinstance(versions.c.call_id.type, ULIDKey)
+        assert list(versions.c.keys())[-3:] == ["content", "version_diff", "data"]
+        assert {str(i.name): [c.name for c in i.columns] for i in versions.indexes} == {
+            "ix_vfs_versions_call": ["call_id"]
+        }
+
+    def test_the_trash_history_tables_key_their_changes_and_index_all_five_lookups(self, tables: VFSTables) -> None:
         """Breaks if a trash-history column drifts in order, type, nullability, key, or lookup index."""
         history = tables.trash_history
         subjects = tables.trash_history_subjects
@@ -275,14 +285,17 @@ class TestBuildVFSTables:
             "actor_kind",
             "provenance",
             "source_identity",
+            "call_id",
         ]
         assert [c.name for c in history.primary_key.columns] == ["change_id"]
-        assert {c.name for c in history.columns if c.nullable} == {"source_identity"}
+        assert {c.name for c in history.columns if c.nullable} == {"source_identity", "call_id"}
         assert isinstance(history.c.change_id.type, ULIDKey)
+        assert isinstance(history.c.call_id.type, ULIDKey)
         assert isinstance(history.c.changed_at.type, DateTime) and history.c.changed_at.type.timezone is True
         assert [cast("String", history.c[n].type).length for n in ("verb", "actor_kind", "provenance")] == [16] * 3
         assert {str(i.name): [c.name for c in i.columns] for i in history.indexes} == {
-            "ix_vfs_trash_history_actor": ["actor", "change_id"]
+            "ix_vfs_trash_history_actor": ["actor", "change_id"],
+            "ix_vfs_trash_history_call": ["call_id"],
         }
 
         assert [c.name for c in subjects.columns] == ["change_id", "principal_id"]
@@ -330,6 +343,7 @@ class TestBuildVFSTables:
             "actor_kind",
             "provenance",
             "source_identity",
+            "call_id",
         ]
         assert [c.name for c in history.primary_key.columns] == ["revision", "ordinal"]
         assert not history.indexes
@@ -342,7 +356,9 @@ class TestBuildVFSTables:
             "previous_level",
             "previous_revision",
             "source_identity",
+            "call_id",
         }
+        assert isinstance(history.c.call_id.type, ULIDKey)
         assert isinstance(history.c.revision.type, BigInteger)
         assert isinstance(history.c.ordinal.type, Integer)
         assert isinstance(history.c.changed_at.type, DateTime) and history.c.changed_at.type.timezone is True

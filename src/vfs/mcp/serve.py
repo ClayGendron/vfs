@@ -69,8 +69,16 @@ except ImportError as exc:
     msg = "vfs.mcp.serve needs the 'mcp' extra: install vfs-py[mcp]"
     raise ImportError(msg) from exc
 
-from vfs.authority import Authority, Principal, authority_from_attestation, authority_from_token, principal_id
+from vfs.authority import (
+    Authority,
+    Principal,
+    authority_from_attestation,
+    authority_from_token,
+    lawful_name,
+    principal_id,
+)
 from vfs.base import AsyncVirtualFileSystem
+from vfs.call_ids import client_scope
 from vfs.mcp.auth import TokenVerifier
 from vfs.mcp.budgets import DEFAULT_BUDGETS, WireBudgets
 from vfs.mcp.line_tool import CLI_TOOL_NAME, call_cli, cli_tool_definition
@@ -729,6 +737,18 @@ class _MutationTracker:
                 await asyncio.gather(*pending, return_exceptions=True)
 
 
+def _client_label(ctx: ServerRequestContext[Any]) -> str | None:
+    """Return the MCP client's reported ``name/version`` (or ``name``) when lawful, else ``None``."""
+    session = getattr(ctx, "session", None)
+    params = None if session is None else getattr(session, "client_params", None)
+    info = None if params is None else getattr(params, "client_info", None)
+    if info is None or not isinstance(info.name, str) or not info.name:
+        return None
+    version = info.version if isinstance(info.version, str) else ""
+    candidate = f"{info.name}/{version}" if version else info.name
+    return str.__str__(candidate) if lawful_name(candidate) else None
+
+
 def _build_server(
     fs: AsyncVirtualFileSystem,
     *,
@@ -765,27 +785,28 @@ def _build_server(
         params: mcp_types.CallToolRequestParams,
     ) -> mcp_types.CallToolResult:
         req_authority = resolve_authority(ctx)
-        if surface == "cli":
-            if params.name != CLI_TOOL_NAME or not _admits_cli(selection):
-                raise MCPError(mcp_types.INVALID_PARAMS, f"Unknown tool: {params.name}")
-            return await tracker.run_shielded(
-                call_cli(
-                    fs,
-                    params.arguments,
-                    authority=req_authority,
-                    revision=revision_of(ctx.protocol_version),
-                    budgets=budgets,
+        with client_scope(_client_label(ctx)):
+            if surface == "cli":
+                if params.name != CLI_TOOL_NAME or not _admits_cli(selection):
+                    raise MCPError(mcp_types.INVALID_PARAMS, f"Unknown tool: {params.name}")
+                return await tracker.run_shielded(
+                    call_cli(
+                        fs,
+                        params.arguments,
+                        authority=req_authority,
+                        revision=revision_of(ctx.protocol_version),
+                        budgets=budgets,
+                    )
                 )
-            )
-        admitted = _admitted_verbs(fs, selection)
-        if params.name not in admitted:
-            raise MCPError(mcp_types.INVALID_PARAMS, f"Unknown tool: {params.name}")
-        revision = revision_of(ctx.protocol_version)
-        call = VerbCall.parse(params.name, params.arguments, authority=req_authority)
-        if isinstance(call, Outcome):
-            return to_call_tool_result(call, revision=revision, budgets=budgets)
-        answer = await (tracker.run_shielded(call.run(fs)) if call.op in _SHIELDED_OPS else call.run(fs))
-        return call.reply(answer, revision=revision, budgets=budgets)
+            admitted = _admitted_verbs(fs, selection)
+            if params.name not in admitted:
+                raise MCPError(mcp_types.INVALID_PARAMS, f"Unknown tool: {params.name}")
+            revision = revision_of(ctx.protocol_version)
+            call = VerbCall.parse(params.name, params.arguments, authority=req_authority)
+            if isinstance(call, Outcome):
+                return to_call_tool_result(call, revision=revision, budgets=budgets)
+            answer = await (tracker.run_shielded(call.run(fs)) if call.op in _SHIELDED_OPS else call.run(fs))
+            return call.reply(answer, revision=revision, budgets=budgets)
 
     return Server(
         name=fs.name or "vfs",

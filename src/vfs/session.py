@@ -17,14 +17,16 @@ result = await s.read("/reports/q2.md")  # no identity argument
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final, NoReturn
+import functools
+from typing import TYPE_CHECKING, Any, Final, NoReturn, TypeVar
 
 from vfs.authority import Authority
-from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
+from vfs.call_ids import session_scope
+from vfs.ops import ALL_OPS, FRONT_METHODS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
 from vfs.session_ids import check_session_id, session_refusal
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     from vfs.base import AsyncVirtualFileSystem
     from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
@@ -41,12 +43,34 @@ _UNPICKLABLE_DETAIL: Final = (
     "a session handle cannot be pickled; pass its authority and its id, and ask for the handle again with fs.session"
 )
 
+_Cls = TypeVar("_Cls", bound=type[Any])
+_SESSION_METHODS: Final[frozenset[str]] = frozenset(ALL_OPS) | FRONT_METHODS
+
+
+def _wrap_session_method(method: Callable[..., Any]) -> Callable[..., Any]:
+    """Bind the session's id in task context around one forwarded handle call."""
+
+    @functools.wraps(method)
+    async def scoped(self: AsyncSession, *args: Any, **kwargs: Any) -> Any:
+        with session_scope(self._id, kernel=self._fs):
+            return await method(self, *args, **kwargs)
+
+    return scoped
+
+
+def _scope_session_calls(cls: _Cls) -> _Cls:
+    """Wrap every forwarded op and front method of :class:`AsyncSession` in :func:`~vfs.call_ids.session_scope`."""
+    for name in sorted(_SESSION_METHODS):
+        setattr(cls, name, _wrap_session_method(cls.__dict__[name]))
+    return cls
+
 
 # ---------------------------------------------------------------------------
 # The handle
 # ---------------------------------------------------------------------------
 
 
+@_scope_session_calls
 class AsyncSession:
     """A handle to one session: its file system, the authority its calls are made as, and its id.
 

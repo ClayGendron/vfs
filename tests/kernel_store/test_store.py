@@ -74,11 +74,12 @@ from tests.support.server_schemas import (
     server_storage,
     tables_in,
 )
-from vfs import AsyncVirtualFileSystem, PostgresStorage, RecordPlace, SQLiteStorage, kernel_store
+from vfs import AsyncVirtualFileSystem, Entry, PostgresStorage, RecordPlace, SQLiteStorage, kernel_store
 from vfs.kernel_store import KernelStore, KernelStoreUnavailable
 from vfs.kernel_store import store as store_module
 from vfs.models.kernel_rows import KERNEL_FORMAT_VERSION, KERNEL_TABLE_PREFIXES, build_kernel_tables
 from vfs.models.rows import SCHEMA_FORMAT_VERSION, build_vfs_tables
+from vfs.paths import Path
 from vfs.results import ErrorKind, ResultError, Severity, classified
 from vfs.storage.backends.database import schemas, seams
 from vfs.storage.backends.database.dialects import StaleSnapshot
@@ -146,12 +147,15 @@ def test_the_package_exports_the_constants_of_the_interface() -> None:
 
 async def test_a_file_system_that_keeps_no_record_makes_no_file(tmp_path: pathlib.Path) -> None:
     """Guards a store that opens its engine, and so makes a file or a side file, when no record is kept."""
-    fs = AsyncVirtualFileSystem(storage=SQLiteStorage(path=str(tmp_path / "knowledge.db")))
+    storage = SQLiteStorage(path=str(tmp_path / "knowledge.db"))
+    assert storage.record_place is not None
+    store = KernelStore(storage.record_place)
     connected: list[object] = []
-    event.listen(fs._kernel_store.engine.sync_engine, "connect", lambda *made: connected.append(made))
-    assert (await fs.write(path="/a.txt", content="kept")).success
-    assert (await fs.read("/a.txt")).success
-    await fs.close()
+    event.listen(store.engine.sync_engine, "connect", lambda *made: connected.append(made))
+    assert (await storage.write(entries=[Entry(path="/a.txt", content="kept")])).success
+    assert (await storage.read(paths=[Path("/a.txt")])).success
+    await store.close()
+    await storage.close()
     assert (files_in(tmp_path), len(connected)) == (["knowledge.db"], 0)
 
 
@@ -199,6 +203,7 @@ async def test_a_store_commit_waits_for_the_mount_writer_and_then_lands(tmp_path
     store = fs._kernel_store
     table = await probe_table(store)
     assert (await fs.write(path="/a.txt", content="first")).success
+    await store.drain()
     gate = Gate()
     with seams.installed("write:before-apply", gate):
         write = asyncio.ensure_future(fs.write(path="/b.txt", content="held"))
@@ -221,6 +226,7 @@ async def test_a_store_commit_behind_a_held_mount_writer_fails_as_unavailable(tm
     store = fs._kernel_store
     table = await probe_table(store)
     assert (await fs.write(path="/a.txt", content="first")).success
+    await store.drain()
     without_waiting(store)
     gate = Gate()
     with seams.installed("write:before-apply", gate):
@@ -229,9 +235,10 @@ async def test_a_store_commit_behind_a_held_mount_writer_fails_as_unavailable(tm
         sent = statements_of(store)
         with pytest.raises(KernelStoreUnavailable) as refused:
             await store.commit(inserting(table, probe_rows(1), store))
+        attempts = begins(sent)
         gate.open()
         assert (await write).success
-    assert begins(sent) == ["BEGIN IMMEDIATE"] * 4
+    assert attempts == ["BEGIN IMMEDIATE"] * 4
     assert (refused.value.error.kind, refused.value.error.retryable) == (ErrorKind.unavailable, True)
     assert (await fs.read("/b.txt")).one().content == "held"
     await fs.close()
@@ -243,6 +250,7 @@ async def test_a_mount_read_returns_while_the_store_writer_is_held(tmp_path: pat
     store = fs._kernel_store
     table = await probe_table(store)
     assert (await fs.write(path="/a.txt", content="a needle here")).success
+    await store.drain()
     gate = Gate()
     with seams.installed("kernel-store:before-commit", gate):
         rival = asyncio.ensure_future(store.commit(inserting(table, probe_rows(1), store)))
@@ -304,9 +312,9 @@ async def test_a_store_of_another_format_is_refused_and_named(
         if place.schema is None
         else PostgresStorage(url=place.url, schema=place.schema)
     )
+    caplog.set_level(logging.WARNING, logger="vfs.kernel_store")
     fs = AsyncVirtualFileSystem(storage=storage)
     assert (await fs.write(path="/a.txt", content="kept")).success
-    caplog.set_level(logging.WARNING, logger="vfs.kernel_store")
     for _ in range(2):
         with pytest.raises(KernelStoreUnavailable) as refused:
             await fs._kernel_store.query(lambda transaction: transaction.execute(select(meta.c.id)))
@@ -316,7 +324,7 @@ async def test_a_store_of_another_format_is_refused_and_named(
         {"found": KERNEL_FORMAT_VERSION + 6, "expected": KERNEL_FORMAT_VERSION},
     )
     assert all(name in error.message for name in build_kernel_tables().names_to_drop())
-    assert [word for word in (*KERNEL_TABLE_PREFIXES[1:], "prefix") if word in error.message] == []
+    assert [word for word in ("vfs_session", "vfs_job", "prefix") if word in error.message] == []
     assert len(records(caplog, "WARNING")) == 1
     assert (await fs.read("/a.txt")).one().content == "kept"
     await fs.close()
@@ -648,7 +656,7 @@ async def test_first_touch_on_postgres_takes_a_lock_of_its_own() -> None:
             RecordPlace(url="sqlite+aiosqlite:////srv/k.db", label="/srv/k.db"),
             "close every process that uses /srv/k.db",
         ),
-        (POSTGRES_PLACE, "drop these tables in schema tenant_a: vfs_kernel_meta"),
+        (POSTGRES_PLACE, "drop these tables in schema tenant_a: vfs_call_subjects, vfs_calls, vfs_kernel_meta"),
         (RecordPlace(url="postgresql+asyncpg://app@db/vfs", label="the default schema"), "in the default schema"),
     ],
     ids=["sqlite", "postgres", "postgres-default-schema"],
@@ -1245,6 +1253,7 @@ async def main(path, stage):
     if stage == "claim":
         seams.install("write:before-apply", leave)
     await fs.write(path="/change.txt", content="landed")
+    await store.drain()
     seams.install("kernel-store:before-commit", leave)
     if stage == "record":
         await store.record_after(inserting(table, probe_rows(1), store))

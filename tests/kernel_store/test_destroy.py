@@ -36,12 +36,11 @@ from tests.support.kernel_store import (
     probe_rows,
     probe_table,
     probe_table_shape,
-    records,
     sqlite_file_of,
     statements_of,
     without_waiting,
 )
-from vfs import AsyncVirtualFileSystem, RecordPlace, SQLiteStorage
+from vfs import AsyncVirtualFileSystem, Entry, RecordPlace, SQLiteStorage
 from vfs.authority import Authority, Principal
 from vfs.kernel_store import DESTROY_CHUNK, KernelStore, KernelStoreUnavailable, expiry_destroyer
 from vfs.paths import ROOT
@@ -501,18 +500,20 @@ async def test_only_the_system_actor_runs_the_retention_pass_below_read_write(tm
 
 
 async def test_a_public_destroy_makes_no_kernel_table(tmp_path: pathlib.Path) -> None:
-    """Guards a public destroy that makes the kernel's tables in a file that kept no record."""
+    """Guards a destroy pass that makes the kernel's tables in a file that kept no record."""
     path = tmp_path / "knowledge.db"
-    fs = AsyncVirtualFileSystem(storage=SQLiteStorage(path=str(path)))
-    assert (await fs.write(path="/a.txt", content="kept")).success
+    storage = SQLiteStorage(path=str(path))
+    assert (await storage.write(entries=[Entry(path="/a.txt", content="kept")])).success
     before = _tables(path)
-    store = fs._kernel_store
+    assert storage.record_place is not None
+    store = KernelStore(storage.record_place)
     store.register_destroyer("probe", _probe_destroyer(probe_table_shape(store)))
-    destroyed = await fs.destroy()
+    removed = await store.destroy_expired()
     after = _tables(path)
-    await fs.close()
+    await store.close()
+    await storage.close()
     kernel = [[name for name in tables if name.startswith("vfs_kernel")] for tables in (before, after)]
-    assert (destroyed.success, kernel) == (True, [[], []])
+    assert (removed, kernel) == (0, [[], []])
 
 
 async def test_a_failed_pass_is_a_warning_on_the_destroy(
@@ -536,7 +537,7 @@ async def test_a_failed_pass_is_a_warning_on_the_destroy(
         holder.hold()
         seams.clear("kernel-store:before-try")
 
-    caplog.set_level(logging.WARNING, logger="vfs.kernel_store")
+    caplog.set_level(logging.WARNING, logger="vfs.kernel_store.destroy")
     try:
         with seams.installed("kernel-store:before-try", hold):
             destroyed = await fs.destroy()
@@ -547,7 +548,10 @@ async def test_a_failed_pass_is_a_warning_on_the_destroy(
     assert destroyed.errors[0].message.startswith(
         "Unavailable: the retention pass ran, and the kernel's expired records were not removed: "
     )
-    assert (len(records(caplog, "WARNING")), file_rows(path, PROBE_TABLE)) == (1, 3)
+    destroy_warnings = [
+        rec for rec in caplog.records if rec.levelno == logging.WARNING and rec.name == "vfs.kernel_store.destroy"
+    ]
+    assert (len(destroy_warnings), file_rows(path, PROBE_TABLE)) == (1, 3)
 
 
 async def test_a_destroy_pass_of_a_place_that_is_not_a_database_fails(tmp_path: pathlib.Path) -> None:

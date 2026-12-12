@@ -26,6 +26,7 @@ One row for each committed change to `vfs_grants` or `vfs_memberships`.
 | `actor_kind` | text | no | The actor's kind: `user`, `service`, `system`, or `anonymous`. |
 | `provenance` | text | no | How the caller was proven: `edge`, `constructed`, `attested`, or `system`. |
 | `source_identity` | text | yes | The upstream identity the caller came from, when present. |
+| `call_id` | id | yes | The id of the call in `vfs_calls` that made the change; null for first touch or direct storage calls. |
 
 ## `vfs_rights_history_subjects`
 
@@ -49,6 +50,7 @@ One row for each subject principal an authority acted for when making a rights c
 
 | Word | On Postgres | On SQLite |
 |---|---|---|
+| id | `uuid` | `BLOB` (16 big-endian bytes) |
 | text | `text` or `varchar` (`COLLATE "C"` on `path_prefix`) | `TEXT` |
 | integer | `integer` | `INTEGER` |
 | big integer | `bigint` | `INTEGER` |

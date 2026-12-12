@@ -496,6 +496,19 @@ def authored_provenance(authority: Authority) -> AuthoredProvenance:
     return "agent" if authority.actor.kind == "service" else "user"
 
 
+def effective_caller(authority: Authority | None, default: Authority | None) -> Authority:
+    """Return the authority a call runs as without emitting any log record.
+
+    Returns ``authority`` when provided, else ``default`` when provided, else
+    the anonymous caller.
+    """
+    if authority is not None:
+        return authority
+    if default is not None:
+        return default
+    return _ANONYMOUS_AUTHORITY
+
+
 def caller_for(authority: Authority | None, default: Authority | None, *, op: str) -> Authority:
     """Return the authority that the call ``op`` runs as.
 
@@ -508,12 +521,9 @@ def caller_for(authority: Authority | None, default: Authority | None, *, op: st
     The kernel asks once for each storage it calls. A verb that reaches three mounts therefore logs
     three records.
     """
-    if authority is not None:
-        return authority
-    if default is not None:
+    if authority is None and default is not None:
         _log.debug("%s names no authority and runs as default_authority, a %s actor", op, default.actor.kind)
-        return default
-    return _ANONYMOUS_AUTHORITY
+    return effective_caller(authority, default)
 
 
 def runs_anonymous(authority: Authority | None, default: Authority | None) -> bool:
