@@ -3469,7 +3469,7 @@ class AsyncVirtualFileSystem(Kernel):
             if not listed:
                 return Rows[EdgeChange](ops=(op,))
             call["edges"] = listed
-            rows = [(str(e.source), str(e.target), e.edge_type, e.weight, e.distance) for e in listed]
+            rows = [(e.source, e.target, e.edge_type, e.weight, e.distance) for e in listed]
 
         groups: dict[Path, tuple[Mount, list[Edge]]] = {}
         seen: set[tuple[Path, Path, str]] = set()

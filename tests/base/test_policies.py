@@ -1110,12 +1110,17 @@ async def test_the_policy_and_the_storage_are_shown_one_resolved_exec_cwd() -> N
 
 
 class _TwoFaced(str):
-    """A string whose ``str()`` names a path other than its own text."""
+    """A string whose ``str()`` says a path other than its own text."""
 
-    __slots__ = ()
+    says: str
+
+    def __new__(cls, text: str, *, says: str) -> _TwoFaced:
+        made = super().__new__(cls, text)
+        made.says = says
+        return made
 
     def __str__(self) -> str:
-        return "/public.txt"
+        return self.says
 
 
 @pytest.mark.parametrize("form", ["read", "read_batch", "copy", "copy_batch"])
@@ -1127,7 +1132,7 @@ async def test_a_policy_judges_the_path_the_storage_is_handed_whatever_str_says(
     fs = AsyncVirtualFileSystem(policies=[closed])
     assert (await fs.write(path="/secret.txt", content="S", authority=SYSTEM)).success
     assert (await fs.write(path="/public.txt", content="P", authority=SYSTEM)).success
-    secret = _TwoFaced("/secret.txt")
+    secret = _TwoFaced("/secret.txt", says="/public.txt")
     if form == "read":
         res: Rows[Any] = await fs.read(secret, authority=ALICE)
     elif form == "read_batch":
@@ -1141,6 +1146,32 @@ async def test_a_policy_judges_the_path_the_storage_is_handed_whatever_str_says(
     assert (await fs.stat("/out.txt", authority=SYSTEM)).success is False
 
 
+@pytest.mark.parametrize("op", ["mkedge", "rmedge"])
+@pytest.mark.parametrize("text", ["/secret.txt", "/public.txt"])
+async def test_a_policy_judges_the_edge_the_storage_is_handed_whatever_str_says(op: Op, text: str) -> None:
+    @policy(name="closed")
+    async def closed(step: MkedgeStep | RmedgeStep) -> Decision:
+        return Decision.deny("closed") if step.touches("/secret.txt") else Decision.allow()
+
+    fs = AsyncVirtualFileSystem(policies=[closed])
+    for name in ("secret", "public", "other"):
+        assert (await fs.write(path=f"/{name}.txt", content=name, authority=SYSTEM)).success
+    if op == "rmedge":
+        for source in ("/secret.txt", "/public.txt"):
+            assert (await fs.mkedge(source=source, target="/other.txt", edge_type="ref", authority=SYSTEM)).success
+    says = "/public.txt" if text == "/secret.txt" else "/secret.txt"
+    # An edge built without validation holds the string as given; a validated one holds a Path.
+    edge = Edge.model_construct(source=_TwoFaced(text, says=says), target=Path("/other.txt"), edge_type="ref")
+    verb = fs.mkedge if op == "mkedge" else fs.rmedge
+    res = await verb(edges=[edge], authority=ALICE)
+    if text == "/secret.txt":
+        assert [error.kind for error in res.errors] == [ErrorKind.policy_denied]
+        assert res.rows == ()
+    else:
+        assert res.success is True
+        assert [(row.source, row.target) for row in res.rows] == [(Path("/public.txt"), Path("/other.txt"))]
+
+
 async def test_the_policy_and_the_storage_are_shown_one_exec_cwd_whatever_str_says() -> None:
     seen: list[object] = []
 
@@ -1151,7 +1182,7 @@ async def test_the_policy_and_the_storage_are_shown_one_exec_cwd_whatever_str_sa
 
     runner = RunnerStorage()
     fs = AsyncVirtualFileSystem(storage=runner, policies=[watch])
-    ans = await fs.exec("/tool", ["arg"], cwd=_TwoFaced("/work"), authority=ALICE)
+    ans = await fs.exec("/tool", ["arg"], cwd=_TwoFaced("/work", says="/public.txt"), authority=ALICE)
     assert ans.success is True
     assert seen == [Path("/work")]
     assert [kwargs["cwd"] for _, kwargs in runner.calls] == [Path("/work")]
