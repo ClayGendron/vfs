@@ -25,7 +25,9 @@ def test_a_name_is_stripped_before_it_is_compared_with_the_anonymous_name(padded
         parse_principal_authority(padded, actor="svc")
     with pytest.raises(ValueError, match="never run as system"):
         parse_principal_authority(padded.replace("anon", "system"))
-    assert {subject.sub for subject in parse_principal_authority(" alice ").subjects} == {" alice "}
+    with pytest.raises(ValueError, match="invalid --as principal"):
+        parse_principal_authority(" alice ")
+    assert {subject.sub for subject in parse_principal_authority("alice smith").subjects} == {"alice smith"}
 
 
 async def _statements_of_a_first_verb(url: str, *, opened: bool) -> list[str]:

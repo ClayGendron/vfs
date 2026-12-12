@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import hashlib
 import logging
 import pickle
 import sys
+import unicodedata
 from types import FunctionType
 from typing import Any
 from unittest import mock
@@ -32,12 +34,15 @@ from vfs.authority import (
     authority_from_attestation,
     authority_from_token,
     caller_for,
+    lawful_name,
     owner_for,
     owner_key,
     owner_refusal,
+    principal_id,
     warn_if_system_default,
 )
 from vfs.results import ErrorKind, ResultError, classified
+from vfs.storage.backends.database.rights import _lawful_principal
 
 RESERVED_OWNERS = ("*", "anon", "system", "group:eng", "", "   ")
 
@@ -359,16 +364,18 @@ def test_names_that_join_alike_do_not_collide() -> None:
 
 
 def test_the_owner_key_takes_any_name() -> None:
-    assert len(owner_key(Authority.of(Principal("ada\ud800")))) == 64
+    for name in ("ada", "alice smith", chr(0x1F600), "\u5c71\u7530", "x" * MAX_PRINCIPAL_ID_LENGTH):
+        assert len(owner_key(Authority.of(Principal(name)))) == 64
 
 
-def test_a_surrogate_pair_is_not_the_character_it_encodes() -> None:
-    """Mutant: hash the JSON's ASCII escapes, and ``\\U0001f600`` meets ``\\ud83d\\ude00``, two names as one owner."""
-    # A literal joins a pair of surrogate escapes into one character, so the pair is built with chr.
-    astral = Authority.of(Principal(chr(0x1F600)))
-    paired = Authority.of(Principal(chr(0xD83D) + chr(0xDE00)))
-    assert len(astral.actor.sub) == 1 and len(paired.actor.sub) == 2
-    assert len({owner_key(astral), owner_key(paired)}) == 2
+def test_the_owner_key_hashes_utf8_characters_unnormalized() -> None:
+    """Mutant: normalize NFC/NFD or hash ASCII JSON escapes, and two names collide or the digest changes."""
+    nfc = Authority.of(Principal("caf\u00e9"))
+    nfd = Authority.of(Principal("cafe\u0301"))
+    assert len({owner_key(nfc), owner_key(nfd)}) == 2
+    astral = chr(0x1F600)
+    expected = hashlib.sha256(f'["vfs.owner.v1","{astral}",["{astral}"]]'.encode()).hexdigest()
+    assert owner_key(Authority.of(Principal(astral))) == expected
 
 
 def test_every_authority_has_an_owner_key() -> None:
@@ -500,7 +507,8 @@ def test_the_ignored_claims_give_the_very_authority_of_their_absence() -> None:
 
 _OVER_LONG = "x" * (MAX_PRINCIPAL_ID_LENGTH + 1)
 _BAD_IDS: tuple[object, ...] = (None, "", "   ", 7, ["member-7"], "a\x00b", "a\ud800b", _OVER_LONG, "system", "anon")
-_BAD_IDS += ("*", "group:", "group:private")
+_BAD_IDS += ("*", "group:", "group:private", "a\nb", "a\tb", "\u200b", "ali\u200bce", "alice ", " alice", "ali\u00a0ce")
+_BAD_IDS += ("a\u202eb", "a\u2028b")
 _BAD_KINDS: tuple[object, ...] = (None, "admin", "system", "anonymous", "User", 3)
 _BAD_SCOPES: tuple[object, ...] = (5, None, ["read"], "", " read", "read ", "read  run", 'a"b', "a\\b", "caf\u00e9")
 _BAD_SCOPES += ("a\tb", "a" * (MAX_TOKEN_BYTES + 1))
@@ -717,6 +725,14 @@ def _attest_service() -> Authority:
         ["   "],
         ["a\x00b"],
         ["a\ud800b"],
+        ["a\nb"],
+        ["a\tb"],
+        ["\u200b"],
+        ["ali\u200bce"],
+        ["alice "],
+        [" alice"],
+        ["ali\u00a0ce"],
+        ["a\u202eb"],
         ["x" * (MAX_PRINCIPAL_ID_LENGTH + 1)],
     ],
 )
@@ -784,3 +800,225 @@ def test_attested_members_are_bounded_before_deduplication(monkeypatch: pytest.M
     overflow = authority_from_attestation(svc, ["alice"] * (MAX_SUBJECTS + 1))
     assert overflow == classified(ErrorKind.authority_budget)
     assert calls == 0
+
+
+# ---------------------------------------------------------------------------
+# Lawful principal names
+# ---------------------------------------------------------------------------
+
+_REFUSED_RANGES: tuple[tuple[int, int], ...] = (
+    (0x0000, 0x001F),
+    (0x007F, 0x009F),
+    (0xD800, 0xDFFF),
+    (0x2028, 0x2029),
+    (0x00A0, 0x00A0),
+    (0x1680, 0x1680),
+    (0x2000, 0x200A),
+    (0x202F, 0x202F),
+    (0x205F, 0x205F),
+    (0x3000, 0x3000),
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x061C, 0x061C),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFFB),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
+
+
+def test_lawful_name_refuses_each_class_at_its_edges() -> None:
+    """Every refused range's first and last code point is refused in every position; outside neighbors are admitted."""
+    refused_set = {cp for lo, hi in _REFUSED_RANGES for cp in range(lo, hi + 1)}
+    for lo, hi in _REFUSED_RANGES:
+        for edge in {lo, hi}:
+            ch = chr(edge)
+            for candidate in (ch, f"{ch}a", f"a{ch}b", f"a{ch}"):
+                assert lawful_name(candidate) is False, (hex(edge), repr(candidate))
+        for neighbor in (lo - 1, hi + 1):
+            if neighbor < 0 or neighbor > 0x10FFFF or neighbor in refused_set:
+                continue
+            ch = chr(neighbor)
+            if neighbor == 0x0020:
+                assert lawful_name(f"a{ch}b") is True
+                assert lawful_name(f"{ch}a") is False and lawful_name(f"a{ch}") is False
+            else:
+                for candidate in (ch, f"{ch}a", f"a{ch}b", f"a{ch}"):
+                    assert lawful_name(candidate) is True, (hex(neighbor), repr(candidate))
+
+
+def test_lawful_name_refuses_every_control_surrogate_and_separator() -> None:
+    """Every Cc, Cs, Zl, Zp code point and every Zs code point except U+0020 is refused."""
+    for cp in range(0x110000):
+        cat = unicodedata.category(chr(cp))
+        if cat in {"Cc", "Cs", "Zl", "Zp"} or (cat == "Zs" and cp != 0x0020):
+            assert lawful_name(f"a{chr(cp)}b") is False, (hex(cp), cat)
+
+
+def test_lawful_name_bounds_length_and_edge_spaces(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Length, edge spaces, non-str values, and str subclasses are checked; a megabyte triggers zero regex scans."""
+    assert lawful_name("") is False
+    assert lawful_name("a") is True
+    assert lawful_name("a" * MAX_PRINCIPAL_ID_LENGTH) is True
+    assert lawful_name("a" * (MAX_PRINCIPAL_ID_LENGTH + 1)) is False
+    assert lawful_name(" alice") is False
+    assert lawful_name("alice ") is False
+    assert lawful_name(" ") is False
+    assert lawful_name("alice smith") is True
+    for non_str in (None, 7, b"alice", ["alice"]):
+        assert lawful_name(non_str) is False
+
+    class _SpoofStr(str):
+        def __len__(self) -> int:
+            return 1
+
+        def __getitem__(self, index: Any) -> str:
+            return "a"
+
+    assert lawful_name(_SpoofStr(" alice ")) is False
+    assert lawful_name(_SpoofStr("x" * (MAX_PRINCIPAL_ID_LENGTH + 1))) is False
+    assert lawful_name(_SpoofStr("alice")) is True
+
+    real_pattern = authority_mod._REFUSED
+    calls = 0
+
+    class _SpyPattern:
+        def search(self, text: str) -> Any:
+            nonlocal calls
+            calls += 1
+            return real_pattern.search(text)
+
+    monkeypatch.setattr(authority_mod, "_REFUSED", _SpyPattern())
+    assert lawful_name("x" * 1_000_000) is False
+    assert lawful_name(" " * 1_000_000) is False
+    assert lawful_name("") is False
+    assert lawful_name(" alice") is False
+    assert lawful_name("alice ") is False
+    assert calls == 0
+    assert lawful_name("alice") is True
+    assert calls == 1
+
+    # Oversize and non-str inputs never echo megabytes or raise AttributeError/TypeError.
+    with pytest.raises(ValueError, match="1000000-character string"):
+        Principal("x" * 1_000_000)
+    with pytest.raises(ValueError, match="a int"):
+        Principal(7)
+    refusal = owner_refusal("x" * 1_000_000)
+    assert refusal is not None and "1000000-character string" in refusal and "xxxx" not in refusal
+    non_str_refusal = owner_refusal(7)
+    assert non_str_refusal is not None and "a int" in non_str_refusal
+
+
+def test_every_gate_gives_one_verdict_on_a_name() -> None:
+    """All five gates agree on every non-reserved string; reserved rules stay gate-specific."""
+    samples: tuple[tuple[str, bool], ...] = (
+        ("alice", True),
+        ("alice smith", True),
+        ("a|b", True),
+        ("caf\u00e9", True),
+        ("\u5c71\u7530\u592a\u90ce", True),
+        ("\U0001f600" * MAX_PRINCIPAL_ID_LENGTH, True),
+        ("", False),
+        ("   ", False),
+        (" alice", False),
+        ("alice ", False),
+        ("a\x00b", False),
+        ("a\ud800b", False),
+        ("a\nb", False),
+        ("a\tb", False),
+        ("\u200b", False),
+        ("ali\u200bce", False),
+        ("ali\u00a0ce", False),
+        ("a\u202eb", False),
+        ("a\u2028b", False),
+        ("x" * (MAX_PRINCIPAL_ID_LENGTH + 1), False),
+    )
+
+    def _principal_ok(name: str) -> bool:
+        try:
+            Principal(name)
+        except ValueError:
+            return False
+        return True
+
+    def _source_id_ok(name: str) -> bool:
+        try:
+            Authority.of(ALICE, source_identity=name)
+        except ValueError:
+            return False
+        return True
+
+    for name, expected in samples:
+        verdicts = (
+            lawful_name(name),
+            _principal_ok(name),
+            principal_id(name) is not None,
+            owner_refusal(name) is None,
+            _lawful_principal(name),
+            _source_id_ok(name),
+        )
+        assert verdicts == (expected,) * 6, (name, verdicts)
+
+    # Absent values: None is admitted by owner_refusal and source_identity alone.
+    assert owner_refusal(None) is None
+    assert Authority.of(ALICE, source_identity=None).source_identity is None
+    assert _lawful_principal(["alice"]) is False
+
+    # Reserved-name split stays per gate: group:<name> is grantable but never a principal sub or owner.
+    assert _lawful_principal("group:eng") is True
+    assert _principal_ok("group:eng") is False
+    assert principal_id("group:eng") is None
+    assert owner_refusal("group:eng") is not None
+    for reserved in ("*", "system", "anon"):
+        assert _principal_ok(reserved) is False
+        assert principal_id(reserved) is None
+        assert owner_refusal(reserved) is not None
+        assert _lawful_principal(reserved) is False
+
+
+@pytest.mark.parametrize("bad_kind", ["robot", "", None, "User", 3, []])
+def test_a_principal_takes_only_the_four_kinds(bad_kind: Any) -> None:
+    """Principal refuses any kind outside user, service, system, and anonymous with ValueError."""
+    with pytest.raises(ValueError, match="kind"):
+        Principal("carol", kind=bad_kind)
+
+
+def test_an_authority_refuses_an_unlawful_source_identity() -> None:
+    """Authority doors refuse unlawful or non-str source_identity; bare construction still checks the door first."""
+    for bad in (
+        "",
+        "   ",
+        " alice",
+        "alice ",
+        "a\x00b",
+        "a\ud800b",
+        "a\nb",
+        "\u200b",
+        "x" * (MAX_PRINCIPAL_ID_LENGTH + 1),
+        123,
+        True,
+        [],
+    ):
+        with pytest.raises(ValueError, match="source_identity"):
+            Authority.of(ALICE, source_identity=bad)  # ty: ignore[invalid-argument-type]
+        with pytest.raises(ValueError, match="source_identity"):
+            Authority.on_behalf_of({ALICE}, actor=BOT, source_identity=bad)  # ty: ignore[invalid-argument-type]
+
+    # Door token is still checked before shape invariants, source_identity included.
+    with pytest.raises(TypeError) as refusal:
+        Authority(subjects=frozenset({ALICE}), actor=ALICE, provenance="edge", source_identity="bad\x00")
+    assert _names_every_door(refusal)
+
+    assert Authority.of(ALICE, source_identity=None).source_identity is None
+    assert Authority.of(ALICE, source_identity="issuer|alice").source_identity == "issuer|alice"
+    assert Authority.on_behalf_of({ALICE}, actor=BOT, source_identity="room-bridge").source_identity == "room-bridge"

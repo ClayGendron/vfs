@@ -19,16 +19,18 @@ and bob at once, so it holds only what both hold.
 
 from __future__ import annotations
 
+import re
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
+from pathlib import Path as FsPath
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
 
 import pytest
-from sqlalchemy import and_, event, insert, select, update
+from sqlalchemy import and_, event, insert, select, text, update
 
 from tests.support.database_helpers import begin_as_writer
-from vfs.authority import EVERYONE_NAME, Authority, Principal
+from vfs.authority import EVERYONE_NAME, GROUP_NAME_PREFIX, MAX_PRINCIPAL_ID_LENGTH, Authority, Principal
 from vfs.models import Edge, Entry, EntryRow
 from vfs.paths import TRASH_ROOT, Path
 from vfs.pattern_matching import ScopeChannel
@@ -1063,6 +1065,236 @@ class GrantsContract:
         for principal in ("*", "system", "anon", " ", "x" * 256):
             result = await storage.grant(path=Path("/eng"), principal=principal, level="read", authority=SYSTEM)
             assert _kind(result) == ErrorKind.invalid, principal
+
+    @needs("grant", "revoke", "add_member", "remove_member")
+    async def test_an_unlawful_name_is_not_grantable(self, storage: GrantsBackend) -> None:
+        """Every unlawful name is refused by grant, revoke, add_member and remove_member with zero row writes."""
+        await _world(storage)
+        before = await _table_snapshot(storage)
+        unlawful = (
+            "a\x00b",
+            "a\ud800b",
+            "eve\n/w\tmallory",
+            "a\tb",
+            "\u200b",
+            "ali\u200bce",
+            "alice ",
+            " alice",
+            "ali\u00a0ce",
+            "a\u202eb",
+            "x" * (MAX_PRINCIPAL_ID_LENGTH + 1),
+        )
+        for bad in unlawful:
+            bad_group = f" {GROUP_NAME_PREFIX}eng" if bad.startswith(" ") else f"{GROUP_NAME_PREFIX}{bad}"
+            calls = (
+                await storage.grant(path=Path("/eng"), principal=bad, level="read", authority=SYSTEM),
+                await storage.revoke(path=Path("/eng"), principal=bad, authority=SYSTEM),
+                await storage.add_member(group="group:eng", member=bad, authority=SYSTEM),
+                await storage.remove_member(group="group:eng", member=bad, authority=SYSTEM),
+                await storage.add_member(group=bad_group, member="ann", authority=SYSTEM),
+                await storage.remove_member(group=bad_group, member="ann", authority=SYSTEM),
+            )
+            for result in calls:
+                assert _kind(result) == ErrorKind.invalid, (bad, result)
+                if "\n" in bad:
+                    assert "\n" not in result.errors[0].message
+        assert await _table_snapshot(storage) == before
+
+    @needs("grant", "grants", "add_member", "read", "write")
+    async def test_the_widest_lawful_name_is_stored_and_read_back(self, storage: GrantsBackend) -> None:
+        """A 255-char four-byte principal, a 255-char group, and a 1,024-byte path store and read back equal."""
+        wide_name = "\U0001f600" * MAX_PRINCIPAL_ID_LENGTH
+        wide_group = "group:" + "\U0001f600" * (MAX_PRINCIPAL_ID_LENGTH - len("group:"))
+        wide_path = Path("/" + "/".join(("a" * 255, "b" * 255, "c" * 255, "d" * 255)))
+        assert len(str(wide_path).encode("utf-8")) == 1024
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success is True
+        granted = await storage.grant(path=wide_path, principal=wide_name, level="read", authority=SYSTEM)
+        assert granted.success is True, granted.errors
+        listed = await storage.grants(path=wide_path, authority=SYSTEM)
+        assert listed.success is True, listed.errors
+        assert any(r.principal_id == wide_name and r.path_prefix == str(wide_path) for r in _granted(listed))
+        added = await storage.add_member(group=wide_group, member=wide_name, authority=SYSTEM)
+        assert added.success is True, added.errors
+        assert added.members and added.members[0].group_id == wide_group and added.members[0].principal_id == wide_name
+        group_dir = Path("/wide")
+        file_path = Path("/wide/doc.txt")
+        wrote = await storage.write(entries=[Entry(path=file_path, content="ok")], parents=True, authority=SYSTEM)
+        assert wrote.success
+        assert (await storage.grant(path=group_dir, principal=wide_group, level="read", authority=SYSTEM)).success
+        read_back = await storage.read(path=file_path, authority=Authority.of(Principal(wide_name)))
+        assert read_back.success is True and read_back.one().content == "ok"
+        host = getattr(storage, "_host", None)
+        if host is not None:
+            async with host.session_factory() as session:
+                stored = (
+                    await session.execute(
+                        select(host.tables.memberships.c.group_id, host.tables.memberships.c.principal_id).where(
+                            host.tables.memberships.c.group_id == wide_group
+                        )
+                    )
+                ).all()
+            assert stored == [(wide_group, wide_name)]
+
+    @needs("grant", "write")
+    async def test_the_authority_page_query_finds_stored_unlawful_names(self, storage: GrantsBackend) -> None:
+        """The SQL audit queries published on authority.md find every legacy unlawful name across all six tables."""
+        host = getattr(storage, "_host", None)
+        if host is None:
+            pytest.skip("backend exposes no database tables")
+        await _world(storage)
+        page = FsPath(__file__).resolve().parents[2] / "documentation" / "reference" / "python-api" / "authority.md"
+        fences = re.findall(r"```sql\n(.*?)```", page.read_text(encoding="utf-8"), flags=re.DOTALL)
+        by_engine: dict[str, str] = {}
+        for block in fences:
+            first = block.splitlines()[0].strip() if block.splitlines() else ""
+            if first in ("-- SQLite", "-- Postgres"):
+                by_engine[first] = block
+        assert set(by_engine) == {"-- SQLite", "-- Postgres"}
+        is_pg = host.profile.name == "postgresql"
+        query = by_engine["-- Postgres" if is_pg else "-- SQLite"]
+        tables = host.tables
+        now = datetime.now(UTC)
+        wide_ok = "\U0001f600" * MAX_PRINCIPAL_ID_LENGTH
+        assert (
+            await storage.write(
+                entries=[
+                    Entry(path=Path("/ok-audit.txt"), content="ok", owner_id=wide_ok),
+                    Entry(path=Path("/bad-audit.txt"), content="bad"),
+                ],
+                authority=SYSTEM,
+            )
+        ).success
+        granted_ok = await storage.grant(
+            path=Path("/ok-audit.txt"), principal="alice smith", level="read_write", authority=SYSTEM
+        )
+        assert granted_ok.success
+        assert (
+            await storage.write(
+                entries=[Entry(path=Path("/ok-audit.txt"), content="ok2")],
+                authority=Authority.of(Principal("alice smith")),
+            )
+        ).success
+        expected: set[tuple[str, str, str]] = {
+            ("vfs_entries", "owner_id", "alice "),
+            ("vfs_versions", "actor", "a\nb"),
+            ("vfs_versions", "source_identity", "ali\u200bce"),
+            ("vfs_version_subjects", "principal_id", "a\tb"),
+            ("vfs_grants", "principal_id", " alice"),
+            ("vfs_grants", "principal_id", "ali\u00a0ce"),
+            ("vfs_grants", "principal_id", "a\u202eb"),
+            ("vfs_grants", "principal_id", "a\U000e0001b"),
+            ("vfs_grants", "principal_id", ""),
+            ("vfs_grants", "granted_by", "\u200b"),
+            ("vfs_memberships", "principal_id", "a\u2028b"),
+            ("vfs_memberships", "group_id", "group:a\rb"),
+            ("vfs_memberships", "granted_by", "a\x1bb"),
+            ("vfs_principal_revisions", "principal_id", "a\u3000b"),
+        }
+        async with host.session_factory() as session, session.begin():
+            await begin_as_writer(session)
+            e_bad = (
+                await session.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/bad-audit.txt"))
+            ).scalar_one()
+            await session.execute(
+                update(tables.entry).where(tables.entry.c.entry_id == e_bad).values(owner_id="alice ")
+            )
+            await session.execute(
+                update(tables.versions)
+                .where(tables.versions.c.entry_id == e_bad)
+                .values(actor="a\nb", source_identity="ali\u200bce")
+            )
+            await session.execute(
+                insert(tables.version_subjects).values(entry_id=e_bad, version_number=1, principal_id="a\tb")
+            )
+            grant_rows = [
+                {
+                    "principal_id": "alice smith",
+                    "path_prefix": "/audit-ok",
+                    "level": "read",
+                    "granted_by": wide_ok,
+                    "granted_at": now,
+                    "revision": 100,
+                },
+                {
+                    "principal_id": " alice",
+                    "path_prefix": "/audit-1",
+                    "level": "read",
+                    "granted_by": "\u200b",
+                    "granted_at": now,
+                    "revision": 101,
+                },
+                {
+                    "principal_id": "ali\u00a0ce",
+                    "path_prefix": "/audit-2",
+                    "level": "read",
+                    "granted_by": "system",
+                    "granted_at": now,
+                    "revision": 102,
+                },
+                {
+                    "principal_id": "a\u202eb",
+                    "path_prefix": "/audit-3",
+                    "level": "read",
+                    "granted_by": "system",
+                    "granted_at": now,
+                    "revision": 103,
+                },
+                {
+                    "principal_id": "a\U000e0001b",
+                    "path_prefix": "/audit-4",
+                    "level": "read",
+                    "granted_by": "system",
+                    "granted_at": now,
+                    "revision": 104,
+                },
+                {
+                    "principal_id": "",
+                    "path_prefix": "/audit-5",
+                    "level": "read",
+                    "granted_by": "system",
+                    "granted_at": now,
+                    "revision": 105,
+                },
+            ]
+            if not is_pg:
+                for idx, val in enumerate(("a\x00b", "a\x00", "\x00a", "x" * 256), start=6):
+                    grant_rows.append(
+                        {
+                            "principal_id": val,
+                            "path_prefix": f"/audit-{idx}",
+                            "level": "read",
+                            "granted_by": "system",
+                            "granted_at": now,
+                            "revision": 100 + idx,
+                        }
+                    )
+                    expected.add(("vfs_grants", "principal_id", val))
+            await session.execute(insert(tables.grants), grant_rows)
+            await session.execute(
+                insert(tables.memberships),
+                [
+                    {
+                        "principal_id": "alice smith",
+                        "group_id": "group:audit-ok",
+                        "granted_by": "system",
+                        "granted_at": now,
+                    },
+                    {
+                        "principal_id": "a\u2028b",
+                        "group_id": "group:a\rb",
+                        "granted_by": "a\x1bb",
+                        "granted_at": now,
+                    },
+                ],
+            )
+            await session.execute(
+                insert(tables.principal_revisions),
+                [{"principal_id": "a\u3000b", "revision": 101}],
+            )
+            if is_pg and tables.entry.schema is not None:
+                await session.execute(text(f'SET LOCAL search_path TO "{tables.entry.schema}"'))
+            found = {(row[0], row[1], row[2]) for row in (await session.execute(text(query))).all()}
+        assert found == expected
 
     @needs("grant", "grants")
     async def test_grants_lists_the_rows_that_decide_a_path(self, storage: GrantsBackend) -> None:

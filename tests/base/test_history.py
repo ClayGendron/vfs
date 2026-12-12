@@ -138,9 +138,9 @@ async def test_versions_shell_builtin_matches_plan9_headerless_tsv() -> None:
     assert p2.exit_code == 0 and [line.split("\t")[0] for line in p2.stdout.splitlines()] == ["v1"]
     assert p2.stderr == ""
 
-    # Actor names with tabs or newlines are sanitized so TSV stays 1 line and 5 columns.
+    # Actor names with runs of inner spaces collapse cleanly so TSV stays 1 line and 5 columns.
     assert (
-        await fs.write(path="/notes.md", content="a\nB\nc\nd\n", authority=Authority.of(Principal("bob\tline\n2")))
+        await fs.write(path="/notes.md", content="a\nB\nc\nd\n", authority=Authority.of(Principal("bob  line 2")))
     ).success
     san = await fs.cli("versions /notes.md", authority=ALICE)
     assert san.exit_code == 0 and len(san.stdout.splitlines()) == 4

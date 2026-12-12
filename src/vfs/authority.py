@@ -25,7 +25,7 @@ the doors pass: called without it, or through ``dataclasses.replace``, it
 raises ``TypeError`` naming the doors. A class statement that subclasses
 it raises ``TypeError``.
 ``copy`` and ``pickle`` keep working, since a restore calls no
-constructor. The six invariants below are checked at construction: a
+constructor. The seven invariants below are checked at construction: a
 violation is a ``ValueError`` because it can only come from vfs's own
 code, never from a caller.
 """
@@ -53,6 +53,8 @@ PrincipalKind = Literal["user", "service", "system", "anonymous"]
 """``user`` is a person; ``service`` an agent deployed as its own identity;
 ``system`` the actor of :meth:`Authority.system` and nothing else;
 ``anonymous`` the named nobody of :meth:`Authority.anonymous`."""
+
+_PRINCIPAL_KINDS: Final[tuple[str, ...]] = ("user", "service", "system", "anonymous")
 
 Provenance = Literal["edge", "constructed", "attested", "system"]
 """How the authority was proven: verified at the transport edge,
@@ -96,8 +98,6 @@ OWNER_KEY_DOMAIN: Final = "vfs.owner.v1"
 
 _INVALID_IDENTITY: Final = "invalid token identity"
 _INVALID_ATTESTED_MEMBERS: Final = "invalid attested members"
-# A NUL or an unpaired surrogate: neither can be stored in a Postgres text column.
-_UNSTORABLE: Final = re.compile(r"[\x00\ud800-\udfff]")
 # RFC 6749's scope grammar: tokens of %x21 / %x23-5B / %x5D-7E, each separated by one space.
 _SCOPE: Final = re.compile(r"[\x21\x23-\x5b\x5d-\x7e]+(?: [\x21\x23-\x5b\x5d-\x7e]+)*")
 
@@ -109,16 +109,70 @@ class Narrowing(Enum):
 
 
 # ---------------------------------------------------------------------------
+# Principal identifiers
+# ---------------------------------------------------------------------------
+
+# Fixed Unicode ranges refused in any name: controls, surrogates, line/paragraph separators, non-ASCII spaces,
+# and invisible default-ignorable plus interlinear annotation characters (frozen across Python versions).
+_REFUSED: Final = re.compile(
+    "["
+    "\x00-\x1f\x7f-\x9f"
+    "\ud800-\udfff"
+    "\u2028\u2029"
+    "\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000"
+    "\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f"
+    "\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164"
+    "\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb"
+    "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff"
+    "]"
+)
+
+
+def lawful_name(value: object) -> bool:
+    """Return whether ``value`` is a lawful principal name.
+
+    A lawful name is a ``str`` of 1 to :data:`MAX_PRINCIPAL_ID_LENGTH`
+    characters that holds no refused character and neither begins nor
+    ends with a plain space. Length and edge spaces are checked before
+    the pattern runs.
+    """
+    if not isinstance(value, str):
+        return False
+    text = str.__str__(value)
+    if not text or len(text) > MAX_PRINCIPAL_ID_LENGTH:
+        return False
+    if text[0] == " " or text[-1] == " ":
+        return False
+    return _REFUSED.search(text) is None
+
+
+def principal_id(value: object) -> str | None:
+    """Return ``value`` when it is a lawful, unreserved principal name, else ``None``.
+
+    The name must pass :func:`lawful_name` and may not be ``system``,
+    ``anon``, ``*`` or a ``group:`` name.
+    """
+    if not isinstance(value, str) or not lawful_name(value):
+        return None
+    if value in _RESERVED_NAMES or value == EVERYONE_NAME or value.startswith(GROUP_NAME_PREFIX):
+        return None
+    return value
+
+
+# ---------------------------------------------------------------------------
 # The principal
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
 class Principal:
-    """One verified identity: its name (the token's ``sub``), kind, and scopes.
+    """One verified identity: its name, kind, and scopes.
 
-    ``sub`` is stored unchanged wherever a principal is named (``owner_id``,
-    a grant row, a version's subject list), so token-to-row is transparent.
+    ``sub`` must be a lawful name of 1 to :data:`MAX_PRINCIPAL_ID_LENGTH`
+    characters with no leading or trailing space and no refused control,
+    surrogate, separator, non-ASCII space or invisible character, and
+    ``kind`` must be ``user``, ``service``, ``system`` or ``anonymous``.
+    ``sub`` is stored and printed unchanged wherever a principal is named.
     """
 
     sub: str
@@ -126,8 +180,16 @@ class Principal:
     scopes: frozenset[str] = field(default_factory=frozenset)
 
     def __post_init__(self) -> None:
-        if not self.sub or not self.sub.strip():
-            msg = "a principal needs a non-empty sub"
+        if not lawful_name(self.sub):
+            if isinstance(self.sub, str):
+                text = str.__str__(self.sub)
+                if not text or (len(text) <= MAX_PRINCIPAL_ID_LENGTH and not text.strip()):
+                    msg = "a principal needs a non-empty sub"
+                    raise ValueError(msg)
+            msg = f"a principal sub {_describe_name(self.sub)} is not a lawful name"
+            raise ValueError(msg)
+        if not isinstance(self.kind, str) or self.kind not in _PRINCIPAL_KINDS:
+            msg = f"a principal kind must be one of {sorted(_PRINCIPAL_KINDS)}, got {self.kind!r}"
             raise ValueError(msg)
         if self.sub == EVERYONE_NAME or self.sub.startswith(GROUP_NAME_PREFIX):
             msg = f"a sub may not be {EVERYONE_NAME!r} or start with {GROUP_NAME_PREFIX!r}: those name grant rows"
@@ -216,6 +278,9 @@ class Authority:
         anonymous = self.actor.is_anonymous or any(p.is_anonymous for p in self.subjects)
         if anonymous and (self.subjects != {self.actor} or not self.actor.is_anonymous):
             msg = "the anonymous principal is only ever the sole subject and the actor of Authority.anonymous()"
+            raise ValueError(msg)
+        if self.source_identity is not None and not lawful_name(self.source_identity):
+            msg = f"source_identity {_describe_name(self.source_identity)} is not a lawful name"
             raise ValueError(msg)
 
     @classmethod
@@ -323,10 +388,11 @@ def authority_from_token(
     group membership comes from the mount's own membership rows when the
     call is judged.
 
-    A principal id is a nonblank string of at most
-    :data:`MAX_PRINCIPAL_ID_LENGTH` characters with no NUL and no unpaired
-    surrogate, and never ``system``, ``anon``, ``*`` or a ``group:`` name. A
-    ``scope`` is at most :data:`MAX_TOKEN_BYTES` characters of RFC 6749's
+    A principal id must pass :func:`lawful_name` (1 to
+    :data:`MAX_PRINCIPAL_ID_LENGTH` characters, no leading or trailing space,
+    and no refused control, surrogate, separator, non-ASCII space or invisible
+    character) and may not be ``system``, ``anon``, ``*`` or a ``group:`` name.
+    A ``scope`` is at most :data:`MAX_TOKEN_BYTES` characters of RFC 6749's
     space-delimited grammar. Anything else returns
     ``classified(ErrorKind.invalid, detail="invalid token identity")``,
     which names no claim value.
@@ -369,9 +435,8 @@ def authority_from_attestation(service: Authority, members: object) -> Authority
 
     *members* must be a non-empty ``list`` of at most :data:`MAX_SUBJECTS` strings
     (bounded before element inspection or deduplication; overflow returns
-    ``classified(ErrorKind.authority_budget)``). Each element must pass the lawful
-    principal identifier rules (nonblank, at most :data:`MAX_PRINCIPAL_ID_LENGTH`
-    characters, no NUL or unpaired surrogate, not reserved or ``group:``) and may
+    ``classified(ErrorKind.authority_budget)``). Each element must pass
+    :func:`lawful_name`, must not be reserved or start with ``group:``, and may
     not equal ``service.actor.sub``; any invalid shape or element returns
     ``classified(ErrorKind.invalid, detail="invalid attested members")`` without
     echoing any member string.
@@ -465,14 +530,14 @@ def owner_refusal(declared: str | None) -> str | None:
     """Return why ``declared`` can own no row, or ``None`` when it can.
 
     ``*`` names everyone and a ``group:`` name names a group. Both name grant rows and never a
-    principal. ``anon`` and ``system`` name the two principals who own nothing. A row owned by any
-    of them would be owned by no one real. A blank name is refused for the same reason, because no
-    :class:`Principal` carries one. ``None`` declares no owner, and it is admitted.
+    principal. ``anon`` and ``system`` name the two principals who own nothing. Any name failing
+    :func:`lawful_name` is also refused, because no :class:`Principal` carries one. ``None``
+    declares no owner, and it is admitted.
     """
     if declared is None:
         return None
-    if not declared.strip():
-        return f"owner_id {declared!r} is blank and can own no row"
+    if not lawful_name(declared):
+        return f"owner_id {_describe_name(declared)} is not a lawful name and can own no row"
     if declared == EVERYONE_NAME or declared.startswith(GROUP_NAME_PREFIX) or declared in _RESERVED_NAMES:
         return f"owner_id {declared!r} is reserved and can own no row"
     return None
@@ -498,10 +563,8 @@ def owner_key(authority: Authority) -> str:
 
     The key is a SHA-256 over a JSON array of three items: :data:`OWNER_KEY_DOMAIN`, the actor's
     ``sub``, and the subjects' distinct ``sub`` values in sorted order. JSON quotes each name, and the
-    text is hashed as UTF-8 with each character kept as itself, so two different owners never hash the
-    same text. A character outside the Basic Multilingual Plane and the surrogate pair that would encode
-    it are two names with two keys. A lone surrogate is encoded as its own three bytes, so a name that
-    holds one still has a key.
+    text is hashed as UTF-8 with each character kept as itself and no Unicode normalization, so two
+    different owners never hash the same text.
 
     Only the names count. A principal's ``kind`` and ``scopes``, the provenance, the source identity
     and the narrowing change nothing, so a token renewed with other scopes is the same owner. The order
@@ -517,24 +580,18 @@ def owner_key(authority: Authority) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Principal identifiers
-# ---------------------------------------------------------------------------
-
-
-def principal_id(value: object) -> str | None:
-    """*value* when it is a lawful token principal id, else ``None``; the length is read before any scan."""
-    if not isinstance(value, str) or len(value) > MAX_PRINCIPAL_ID_LENGTH:
-        return None
-    if not value.strip() or _UNSTORABLE.search(value) is not None:
-        return None
-    if value in _RESERVED_NAMES or value == EVERYONE_NAME or value.startswith(GROUP_NAME_PREFIX):
-        return None
-    return value
-
-
-# ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _describe_name(value: object) -> str:
+    """Format a refused name value safely without echoing raw newlines or oversize strings."""
+    if not isinstance(value, str):
+        return f"a {type(value).__name__}"
+    text = str.__str__(value)
+    if len(text) > MAX_PRINCIPAL_ID_LENGTH:
+        return f"a {len(text)}-character string"
+    return repr(text)
 
 
 def _invalid_identity() -> ResultError:

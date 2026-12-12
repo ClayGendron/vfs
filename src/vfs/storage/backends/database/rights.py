@@ -79,9 +79,15 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
 from sqlalchemy import and_, column, delete, insert, or_, select, text, update, values
 
-from vfs.authority import ANONYMOUS_NAME, EVERYONE_NAME, GROUP_NAME_PREFIX, SYSTEM_NAME
+from vfs.authority import (
+    ANONYMOUS_NAME,
+    EVERYONE_NAME,
+    GROUP_NAME_PREFIX,
+    MAX_PRINCIPAL_ID_LENGTH,
+    SYSTEM_NAME,
+    lawful_name,
+)
 from vfs.deadline import Deadline
-from vfs.models.rows import MAX_PRINCIPAL_ID_LENGTH
 from vfs.ops import VERB_RUNGS, Needs
 from vfs.paths import ROOT, Path
 from vfs.results import ErrorKind, Grant, Grants, Membership, ResultError, Severity, classified, refused
@@ -977,7 +983,8 @@ async def grant_refusal(
     *path* alone.
     """
     if principal is not None and not _lawful_principal(principal):
-        return classified(ErrorKind.invalid, detail=f"{op}: {principal!r} is not a grantable principal id")
+        detail = f"{op}: {_shown_principal(principal)} is not a grantable principal id"
+        return classified(ErrorKind.invalid, detail=detail)
     if level not in GRANTABLE_LEVELS and principal is not None:
         lawful = ", ".join(repr(rung) for rung in GRANTABLE_LEVELS)
         return classified(ErrorKind.invalid, detail=f"{op}: level must be one of {lawful}")
@@ -1498,15 +1505,20 @@ def membership_refusal(op: str, group: str, member: str, authority: Authority) -
     if not group.startswith(GROUP_NAME_PREFIX) or len(group) == len(GROUP_NAME_PREFIX) or not _lawful_principal(group):
         return classified(ErrorKind.invalid, detail=f"{op}: a group id starts with {GROUP_NAME_PREFIX!r}")
     if not _lawful_principal(member):
-        return classified(ErrorKind.invalid, detail=f"{op}: {member!r} cannot be a member")
+        return classified(ErrorKind.invalid, detail=f"{op}: {_shown_principal(member)} cannot be a member")
     return None
 
 
-def _lawful_principal(principal: str) -> bool:
-    """Whether *principal* may be named on a row: not reserved, not blank, within the column."""
-    return (
-        principal not in RESERVED_PRINCIPALS and bool(principal.strip()) and len(principal) <= MAX_PRINCIPAL_ID_LENGTH
-    )
+def _lawful_principal(principal: object) -> bool:
+    """Whether *principal* may be named on a row: a lawful name and not reserved."""
+    return lawful_name(principal) and principal not in RESERVED_PRINCIPALS
+
+
+def _shown_principal(principal: object) -> str:
+    """Format a refused principal safely without echoing raw newlines or oversize strings."""
+    if isinstance(principal, str) and len(principal) > MAX_PRINCIPAL_ID_LENGTH:
+        return f"a {len(principal)}-character string"
+    return repr(principal)
 
 
 async def _upsert_grant(
