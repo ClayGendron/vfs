@@ -171,12 +171,19 @@ def to_call_tool_result(
 ) -> mcp_types.CallToolResult:
     """Project *answer* to an MCP ``CallToolResult`` for a client that negotiated *revision*.
 
-    *revision* must be in :data:`STRUCTURED_REVISIONS` or
-    :data:`TEXT_ONLY_REVISIONS`; any other raises ``ValueError``.
-    *pageable* must be a ``bool``, *budgets* a :class:`~vfs.mcp.budgets.WireBudgets`, and
-    *terminal_row* either ``None`` or an :class:`~vfs.models.EntryRow` (valid
-    only when *answer* is a :class:`~vfs.results.Run`, raising ``ValueError``
-    otherwise). A bad *projection* raises on every answer type.
+    *revision* is one of :data:`STRUCTURED_REVISIONS` or
+    :data:`TEXT_ONLY_REVISIONS`. Text that names no placed revision raises
+    ``ValueError``; a value that is not text raises ``TypeError``.
+
+    Every other argument follows the same rule. A value of the wrong type
+    raises ``TypeError``: a *pageable* that is not a ``bool``, a *budgets*
+    that is not a :class:`~vfs.mcp.budgets.WireBudgets`, a *terminal_row*
+    that is neither ``None`` nor an :class:`~vfs.models.EntryRow`, and a
+    *projection* that is not a tuple or list of names. A value of the
+    right type that is refused raises ``ValueError``: a *terminal_row*
+    beside an *answer* that is no :class:`~vfs.results.Run`, and a
+    *projection* that is empty or names an unknown field. A bad
+    *projection* raises on every answer type.
     """
     structured = _carries_structure(revision)
     if not isinstance(pageable, bool):
