@@ -12,7 +12,9 @@ file system in memory on ``dev``, filled as the amended guard fills them, and a 
 on a kernel store in memory whose write function trims eight rows and puts the rest behind again.
 The second round added the overlap of two flushes, the size of a row-value ``IN`` list, a key of
 64 characters, the keyed ``delete``, ``move`` and ``copy``, two callers of one key, and the trim's
-order. It is not a test: it asserts nothing and is in no gate.
+order. The third round added a miniature of the guard's steps 4 and 6 and of decision 9, each keyed
+verb in its batch form sent twice on SQLite and on Postgres, and the trim's rows at a drain and a
+close. It is not a test: it asserts nothing and is in no gate.
 """
 
 from __future__ import annotations
@@ -30,8 +32,11 @@ from typing import Any
 import psycopg
 
 from vfs import AsyncVirtualFileSystem, Authority, Principal, RecordPlace
+from vfs.models import Entry
+from vfs.paths import Path as VPath
 from vfs.kernel_store import BehindKind, KernelStore
 from vfs.storage.backends.database.replays import request_id_of
+from vfs.storage.backends.postgres import PostgresStorage
 
 SQLITE_TABLES = """
 CREATE TABLE vfs_session_turns (
@@ -484,12 +489,8 @@ async def two_callers(fs: AsyncVirtualFileSystem) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def trims() -> None:
-    """Twelve trim rows put in an order other than their names'; the write takes the eight put first and puts the rest again."""
-    store = KernelStore(RecordPlace.in_memory())
-    flushes: list[list[str]] = []
-    handed: list[list[str]] = []
-    counter = itertools.count()
+def trim_kind(flushes: list[list[str]], handed: list[list[str]]) -> BehindKind:
+    """A kind keyed as STAMP_TRIMS whose write records its rows, takes the eight of lowest seq and puts the rest behind again."""
 
     async def write_trims(owner: KernelStore, transaction: Any, rows: Sequence[Mapping[str, object]]) -> None:
         handed.append([str(row["id"]) for row in rows])
@@ -499,17 +500,147 @@ async def trims() -> None:
             owner.put_behind(kind, [row], scope=("o", row["id"]))
 
     kind = BehindKind(name="stamp_trims", write=write_trims, key=("owner_id", "id"))
-    store.register_behind(kind)
+    return kind
+
+
+async def trims() -> None:
+    """Twelve trim rows put in an order other than their names'; the write takes the eight put first and puts the rest again."""
     names = [f"s{n:02d}" for n in (11, 3, 7, 1, 9, 5, 12, 2, 10, 4, 8, 6)]
+    keys = [("o", name) for name in names]
+    counter = itertools.count()
+    flushes: list[list[str]] = []
+    handed: list[list[str]] = []
+    store = KernelStore(RecordPlace.in_memory())
+    kind = trim_kind(flushes, handed)
+    store.register_behind(kind)
     for name in names:
         store.put_behind(kind, [{"owner_id": "o", "id": name, "seq": next(counter)}], scope=("o", name))
     await store.drain()
+    after_one = len(store.waiting_behind(kind, keys=keys))
     await store.drain()
+    after_two = len(store.waiting_behind(kind, keys=keys))
     say("store", "trim rows put in this order", names)
     say("store", "the order each flush's write was handed its rows", handed)
     say("store", "the eight trimmed in each flush, by the order of put", flushes)
-    say("store", "rows dropped, and rows still waiting", (store.dropped, len(store.waiting_behind(kind, scope=("o", "s01")))))
+    say("store", "rows waiting after one drain with no scope, after a second, and rows dropped", (after_one, after_two, store.dropped))
     await store.close()
+    closing: list[list[str]] = []
+    store = KernelStore(RecordPlace.in_memory())
+    kind = trim_kind(closing, [])
+    store.register_behind(kind)
+    for name in names:
+        store.put_behind(kind, [{"owner_id": "o", "id": name, "seq": next(counter)}], scope=("o", name))
+    await store.close()
+    say("store", "the same twelve put and the store closed at once: trimmed in each flush, and rows dropped", (closing, store.dropped))
+
+
+# ---------------------------------------------------------------------------
+# A miniature of the guard's steps 4 and 6 and of decision 9, each keyed verb in its batch form sent twice
+# ---------------------------------------------------------------------------
+
+
+class Miniature:
+    """The stamps of one session in a dict, filled by step 4 in one of two orders, and left by decision 9."""
+
+    def __init__(self, fs: AsyncVirtualFileSystem, authority: Authority, *, id_first: bool) -> None:
+        self.fs, self.authority, self.id_first = fs, authority, id_first
+        self.stamps: dict[str, tuple[str | None, str | None, str | None]] = {}
+
+    async def read(self, path: str) -> None:
+        shown = await self.fs.read(path, authority=self.authority)
+        for row in shown.rows:
+            self.stamps[str(row.path)] = (row.vid, None, None)
+
+    def fill(self, path: str, key: str) -> str | None:
+        """Step 4: the vid a path is sent with, or None; as written, a null stamp is sent as written before the id is compared."""
+        stamp = self.stamps.get(path)
+        if stamp is None:
+            return None
+        vid, request_id, held = stamp
+        same = request_id == request_id_of(self.authority, key)
+        if self.id_first:
+            return held if same else vid
+        if vid is None:
+            return None
+        return held if same else vid
+
+    def fills(self, paths: Sequence[str], key: str) -> dict[str, str] | None:
+        filled = {path: vid for path in paths if (vid := self.fill(path, key)) is not None}
+        return filled or None
+
+    def leave(self, rows: Any, key: str, filled: Mapping[str, str] | None, sources: Mapping[str, str | None] = {}) -> None:
+        """Decision 9: a stamp for each file row, and a null stamp at each moved source holding the vid filled there."""
+        request_id = request_id_of(self.authority, key)
+        for row in rows:
+            path = str(row.path)
+            vid = None if str(row.status) == "deleted" else row.vid
+            self.stamps[path] = (vid, request_id, (filled or {}).get(path))
+        for source, held in sources.items():
+            self.stamps[source] = (None, request_id, held)
+
+
+async def five_verbs(fs: AsyncVirtualFileSystem, engine: str) -> None:
+    """Each keyed verb in its batch form, one path of each batch read first, sent twice in each order of step 4."""
+    who = Authority.system()
+    for id_first in (False, True):
+        tag = "i" if id_first else "w"
+        guard = Miniature(fs, who, id_first=id_first)
+        for name in ("w1", "w2", "e1", "e2", "d1", "d2", "m1", "m2", "s1", "s2", "t1", "t2"):
+            await fs.write(path=f"/{tag}{name}.md", content=f"{name} old\n", authority=who)
+        for name in ("w1", "e1", "d1", "m1", "t1"):
+            await guard.read(f"/{tag}{name}.md")
+        answers = {}
+        writes = [f"/{tag}w1.md", f"/{tag}w2.md"]
+        for send in (1, 2):
+            filled = guard.fills(writes, tag + "kw")
+            sent = await fs.write([Entry(path=VPath(p), content="new\n") for p in writes], if_vids=filled, request_key=tag + "kw", authority=who)
+            guard.leave(sent.rows, tag + "kw", filled) if send == 1 else None
+            answers.setdefault("write(entries)", []).append(kinds(sent))
+        edits = [f"/{tag}e1.md", f"/{tag}e2.md"]
+        for send in (1, 2):
+            filled = guard.fills(edits, tag + "ke")
+            sent = await fs.edit(old="old", new="new", paths=edits, if_vids=filled, request_key=tag + "ke", authority=who)
+            guard.leave(sent.rows, tag + "ke", filled) if send == 1 else None
+            answers.setdefault("edit(paths)", []).append(kinds(sent))
+        deletes = [f"/{tag}d1.md", f"/{tag}d2.md"]
+        for send in (1, 2):
+            filled = guard.fills(deletes, tag + "kd")
+            sent = await fs.delete(paths=deletes, if_vids=filled, request_key=tag + "kd", authority=who)
+            guard.leave(sent.rows, tag + "kd", filled) if send == 1 else None
+            answers.setdefault("delete(paths)", []).append(kinds(sent))
+        moves = [(f"/{tag}m1.md", f"/{tag}n1.md"), (f"/{tag}m2.md", f"/{tag}n2.md")]
+        for send in (1, 2):
+            filled = guard.fills([src for src, _ in moves], tag + "km")
+            sent = await fs.move(moves=moves, if_vids=filled, request_key=tag + "km", authority=who)
+            if send == 1:
+                guard.leave(sent.rows, tag + "km", None, {src: (filled or {}).get(src) for src, _ in moves})
+            answers.setdefault("move(moves)", []).append(kinds(sent))
+        copies = [(f"/{tag}s1.md", f"/{tag}t1.md"), (f"/{tag}s2.md", f"/{tag}t2.md")]
+        for send in (1, 2):
+            filled = guard.fills([dest for _, dest in copies], tag + "kc")
+            sent = await fs.copy(copies=copies, replace=True, if_dest_vids=filled, request_key=tag + "kc", authority=who)
+            guard.leave(sent.rows, tag + "kc", filled) if send == 1 else None
+            answers.setdefault("copy(copies, replace=True)", []).append(kinds(sent))
+        order = "the request id compared first, whatever the stamp's vid" if id_first else "as step 4 read, a null stamp sent as written first"
+        say(engine, f"each keyed batch sent twice, {order}: first send, second send", answers)
+
+
+async def miniature(conninfo: str) -> None:
+    sqlite = AsyncVirtualFileSystem()
+    await five_verbs(sqlite, "dev on SQLite")
+    await sqlite.close()
+    with psycopg.connect(conninfo, autocommit=True) as admin:
+        admin.execute("DROP SCHEMA IF EXISTS probe_part_5 CASCADE")
+        admin.execute("CREATE SCHEMA probe_part_5")
+        try:
+            url = "postgresql+asyncpg://postgres@/vfs?host=/var/run/postgresql&port=15419"
+            postgres = AsyncVirtualFileSystem(storage=PostgresStorage(url=url, schema="probe_part_5"))
+            try:
+                await five_verbs(postgres, "dev on Postgres")
+            finally:
+                await postgres.close()
+        finally:
+            admin.execute("DROP SCHEMA IF EXISTS probe_part_5 CASCADE")
 
 
 if __name__ == "__main__":
@@ -518,3 +649,4 @@ if __name__ == "__main__":
     run_postgres(sys.argv[1])
     asyncio.run(keyed())
     asyncio.run(trims())
+    asyncio.run(miniature(sys.argv[1]))
