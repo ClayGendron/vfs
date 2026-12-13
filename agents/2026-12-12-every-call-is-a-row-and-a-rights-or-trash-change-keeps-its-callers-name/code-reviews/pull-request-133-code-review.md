@@ -157,6 +157,8 @@ L7 fixed in `4ea682c6`: the `Destroyer` contract hands each destroyer a `PassCur
 
 Confirmed (READ, EXECUTED): `Destroyer` takes a `PassCursor`, the context variable is gone, every destroyer and caller under `src/` and `tests/` matches the five-argument signature with `ty` at zero, and one cursor shared across passes fails `test_two_passes_at_once_keep_a_cursor_each` on both legs (2 failed); concurrent passes on Postgres 16.15 (2, 3 and 4 at once) and SQLite (2) left the expected rows and 0 orphans. The per-destroyer and retry halves of the contract are unpinned, raised as L8.
 
+L8 fixed in `93a2bdc8`: two tests in `tests/kernel_store/test_destroy.py` pin that each destroyer of a pass reads only the places it staged and that a place staged by a chunk whose commit fails is read neither by its retry nor by the next chunk, each failing under its mutant of `destroy.py`.
+
 ## Verdict
 
 Lands: all twelve findings of the review at `5cb5624` are closed at `71f2bbd2`, each fix is pinned by a test or an executed probe that goes red when it is undone, parts 2 to 9 are met on executed evidence, and the seven new findings are Low. They are two stale statements of a bind count, a destroy pass that a rival can fail with its warning but not rob of a row, a sweep probe that re-walks dead index entries in a catch-up, a test-only profile field, a repeated recording shape and a hidden cursor channel.
