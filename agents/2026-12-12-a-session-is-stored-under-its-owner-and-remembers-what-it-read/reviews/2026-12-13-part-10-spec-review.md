@@ -313,3 +313,92 @@ Part 10 re-read where it changed since `102dd4d7`, and part 9's decision 4, Cost
 - **Every reader of the old index, named in part 9's decision 2:** `trash.py:607`, `:625`, `:684`, `:718`, `:919-925`, `:1186`, `:1266-1270`, and `rights.py:818` with its range read at `:856-857`, which `authorized.py:398` and `judgements.py:614` reach. The review's list lacked `trash.py:684`, `destroy_expired_roots`, and the rights gate's `subtrees`. Each leads on `trash_root_id`. On SQLite every shape planned the new index: a set by its root, sets by a list of roots, members joined to their roots, and a set's rows beneath a path. On Postgres a small set's read by `=`, by `IN`, by the join and beneath a path planned it. The large set alone, 38% of the table, by `=` or in a list beside a small one, was a sequential scan.
 - **The tests.** The two plan tests now read a table holding one deleted set of 2,000 entries in 200 member directories beside 200 small sets, and expect a range of `ix_vfs_entries_trash_root_path` on SQLite and an index scan of it with no `BitmapAnd` on Postgres. A test of `_restore_member_subtrees`'s plan is added on both engines. `tests/models/test_rows.py:482-490` reads the new index and its predicate. `tests/storage/database/test_statistics.py:215-220` reads the old index's stat as a count of every row, which a partial index no longer gives, so its helper moves to a whole index.
 - **The schema format** moves with part 9's decision 13, and a mount of the older format is refused at first touch, so no index is rebuilt in place.
+
+## Round 6
+
+Re-read at `7317f18f`: part 9's decisions 2 and 4, its Cost and its Tests; part 10's head paragraph and Cost; probe section 16 and its output; and the Round 5 disposition. Part 10's only changes since `fb282979` are its head paragraph, which holds the probe sentence, and the Cost bullet "Per restore of a directory through a session" (EXECUTED, `git diff fb282979 7317f18f`).
+
+Section 16 was run again with `16` as its argument, on SQLite 3.53.1 and on the scratch Postgres 16.16. A throwaway probe of the review's own was then run on both engines. It built the same table through the verbs, in a schema and a file of its own, dropped after the run. On that table it ran `EXPLAIN` on every reader of the old index. Each statement was built from the code's own helpers: `descendant_filter`, `bound_descendants`, `membership`, `tombstone_side`, `tombstoned_roots`, `judged_columns`, `_LIVE_AGAIN` and `_trash_roots_statement`. It ran each one on the old index and on the new partial index. It ran each under an open posture and with every deleted row's `everyone_level` at 0. On Postgres it ran each as a custom plan, and also as a generic plan through `EXPLAIN (GENERIC_PLAN)`. Last, it ran each with the large set cut to 4,401 rows, 1.5% of the table, by restoring its member directories.
+
+### Each disposition, checked
+
+- **R5-H1, closed.** Section 16 reproduces on both engines. The read of 10,000 member directories:
+
+  | Read of 10,000 member directories | SQLite | Postgres |
+  |---|---|---|
+  | On the old index | 251,565 ms | 38,583 ms |
+  | On the new index | 352 ms | 701 ms |
+
+  The read of 200 member directories took 13 ms on SQLite and 9 ms on Postgres on the new index. `dev`'s `restore(paths=)` of 10,000 member directories:
+
+  | `restore(paths=)` of 10,000 | SQLite | Postgres |
+  |---|---|---|
+  | On the old index | 203,749 ms | 21,865 ms |
+  | On the new index | 13,903 ms | 22,562 ms |
+
+  On the new index, each value row of the read is `SEARCH e USING INDEX ix_vfs_entries_trash_root_path (trash_root_id=? AND path>? AND path<?)` on SQLite, and an `Index Scan using ix_vfs_entries_trash_root_path` on the root and the path range on Postgres. On Postgres the index took 7.5 MB partial and 15.5 MB whole (EXECUTED). The figures part 9 and part 10 state are the amender's run of the same section, and this run matches them within the noise of one machine.
+- **The partial predicate implies on every reader, on both engines, and on Postgres in generic plans too (EXECUTED).** On the new index every reader planned it:
+  - `destroy_plan`'s members (`trash.py:607-608`): by `=`. Its `ORDER BY path` became the index's own order: SQLite's `USE TEMP B-TREE FOR ORDER BY` and Postgres's `Sort` on a small set are gone.
+  - `_purge`'s collect, by `=` (`trash.py:718`) and by `IN` (`trash.py:684`), the latter with 2 roots and with 50 roots.
+  - The members joined to their roots (`trash.py:625`), seeking `trash_root_id = r.entry_id` (section 16).
+  - `_restore_sets`' update by `IN` (`trash.py:1186`).
+  - `_restore_member_subtrees`' update (`trash.py:1266-1270`), as one range.
+  - `_plan_moved_restore` (`trash.py:919-925`), on a member directory as one range.
+  - The rights gate's page (`rights.py:818`, `:856-857`), on a set's root, on a member directory and on a small set.
+
+  The rights gate states `deleted_at IS NOT NULL` and never `trash_root_id IS NOT NULL`. That is not needed: its `trash_root_id = :root` term is what implies the predicate. With every deleted row closed, the gate's first page of 1,000 rows took:
+  - SQLite: 3.4 ms on the new index as one range in path order, where the old index took 58.9 ms with a temporary B-tree for the order;
+  - Postgres: 0.81 ms, an index scan of the new index under an incremental sort on `id` presorted by `path`.
+
+  Postgres's generic plans, which asyncpg's prepared statements reach, take the partial index for `trash_root_id = $n`:
+  - `destroy_plan`'s members;
+  - `_restore_member_subtrees`' update, one range;
+  - the rights gate's page, an index scan under an incremental sort that stops at the `LIMIT`.
+
+  On the old index the same two generic plans were a `BitmapAnd` of the whole set with `ix_vfs_entries_trashed_path`, the gate's followed by a sort of the whole bitmap. So the new index also removes a set-wide read from `dev`'s generic plans on Postgres.
+
+  One statement gains the index without naming it in a reader list: the trash roots listing (`listings.py:702-708`). Its `trash_root_id = entry_id` implies the predicate, and on Postgres it now plans a `BitmapAnd` of `ix_vfs_entries_deleted_at` and the new index: 373 ms against 442 ms on the old index, for 4,001 rows. SQLite's plan for it is unchanged. The retention pass's `expired` select (`trash.py:672`) uses no `trash_root_id` index on either side.
+- **The Postgres sequential scan on the large set is not new, and it is not a finding.** On the old index the same reads were the same plan:
+  - `_purge`'s collect of the large set by `=` was a `Seq Scan` on both indexes: 80 ms on the old and 93 ms on the new, returning 224,401 rows.
+  - The `IN` of the large set and a small one: `Seq Scan` on both, 79 ms and 105 ms.
+  - `_restore_sets`' update of both: `Seq Scan` on both.
+  - `_plan_moved_restore` of the large set's root: `Seq Scan` on both.
+
+  Each of these reads returns the whole set, 38% of the table. A scan of the table therefore costs under three times the rows the statement returns, in proportion to what it returns. With the set cut to 1.5% of the table, every one of these reads was a bitmap scan of the new index on Postgres (2.6 to 11 ms). At the reference deployment the deleted rows are under 5% of 10,000,000, so no single set reaches the share at which Postgres prefers the scan.
+
+  A small set never rides on a large one's scan unless the same statement asks for both. `IN` of 50 small roots was an index scan, 0.4 ms. A `_restore_sets` chunk that names a large set returns that set whole anyway.
+- **The test edits are right in substance; two Lows follow.** The test edits are:
+  - the plan tests' table of one deleted set of 2,000 entries beside 200 small sets;
+  - the new test of `_restore_member_subtrees`' plan on both engines;
+  - `tests/models/test_rows.py:482-490` reading the new index and its predicate;
+  - the move of the `test_statistics.py` helper off a partial index.
+
+  On the old index, each plan test fails by name before the change: a member directory's read cannot be a three-term range of an index that does not exist. On the new index the update's plan was the new index on Postgres as a custom plan and as a generic plan, at both scales run here, so the Postgres pin did not land on `ix_vfs_entries_trashed_path`, which ties with it on a ten-row range. The partial predicate breaks no other test of the models: `tests/models/test_rows.py:316-327` and `:492-504` read named indexes only (READ). The empty partial index's stat is `0 0 0` and still counts toward the 18 stat rows at `test_statistics.py:347-348` (EXECUTED in an in-memory database).
+
+### New findings, most severe first
+
+- **R6-L1, Low: a test name and its comment become false.** `test_the_tombstone_is_two_nullable_columns_each_indexed_alone` (`tests/models/test_rows.py:482`) keeps its name in part 9's Tests. Its comment says "each index holds the deleted rows alone, the first by its predicate". After the change, `trash_root_id` leads a two-column index and both indexes are partial.
+
+  Fix text, part 9's Tests: "`::test_the_tombstone_is_two_nullable_columns_each_indexed_alone` (`tests/models/test_rows.py:482-490`) is renamed `::test_the_tombstone_is_two_nullable_columns_each_leading_a_partial_index`, and its comment says that each index holds the deleted rows alone by its predicate."
+- **R6-L2, Low: the statistics helper drops a check it can keep.** Part 9 moves `_trash_root_stat` to "the first number of `ix_vfs_entries_everyone_path`'s text". It weakens `test_statistics.py:550-552` from `first == second` to "reads it as a number". That equality is the guard the test's docstring names: "the low-cardinality columns" sampled whole. On the 11,201-row large store, built here as the fixture builds it, `ix_vfs_entries_everyone_path`'s text is `11201 11201 1`, since every row holds one `everyone_level` (EXECUTED). So the moved helper can keep the equality on a low-cardinality column.
+
+  Fix text, part 9's Tests: "the helper reads the first two numbers of `ix_vfs_entries_everyone_path`'s text, the row count and the rows per `everyone_level`, which are equal on a store whose rows hold one level; the asserts at `:349` and `:655` compare both numbers, and the one at `:550-552` keeps `first == second`."
+- **R6-L3, Low: part 9's sentence on the sequential scan omits that the old index planned it too.** Part 9's decision 2 says the large set read by `=` or in a list on Postgres "was a sequential scan, the plan Postgres takes for a read of that share of a table". It does not say that the old index planned the same scan, or what happens at the reference deployment's share. A reader cannot tell whether the change made those reads worse.
+
+  Fix text, appended to that sentence: "as it was on `ix_vfs_entries_trash_root`: each such read returns the whole set; with the set at 1.5% of the table each was a bitmap scan of the new index, and at the reference deployment no set reaches the share at which Postgres scans."
+
+### Checked and found clean in round 6
+
+- Nothing in part 10 changed since `fb282979` beyond the head paragraph and the one Cost bullet. Both cite part 9's decision 2 and section 16 correctly, and the figures they quote are section 16's (EXECUTED, READ).
+- The `below_open` join (`trash.py:621-627`) planned the same on both indexes on each engine: driven from `vfs_entries`, with the root sought by `ix_vfs_entries_entry_id`. The new index changes nothing for it (EXECUTED).
+- `trash.py:1001-1004`, `:1110`, `:1238` and `:752` read or write `trash_root_id` as a value and no index serves them (READ).
+- One artefact of the review's probe is not a finding. The rights gate's open-posture page on the new index took 41.8 ms on Postgres just after the probe had set 244,401 rows' `everyone_level` to 0 and back. The same page took 0.046 ms once those dead index entries were passed, and on the old index it was an empty seek of `ix_vfs_entries_everyone_path` under both indexes (EXECUTED).
+- Both probes dropped their schemas, `part_10_index` and the review's own (EXECUTED).
+
+## Verdict, round 6
+
+2026-12-13, re-read on `7317f18f`: Fit to build. R5-H1 is closed. The partial index serves every reader on both engines, including Postgres's generic plans. The sequential scan on a set of 38% of the table is the plan the old index also took, and its cost is in proportion to the rows it returns. Three Lows stand, each with its fix text: R6-L1, a test name; R6-L2, the statistics helper's equality; R6-L3, one sentence in part 9's decision 2.
+
+## Round 6 disposition
+
+R6-L1, R6-L2 and R6-L3 are written into part 9 as their fix texts give them: the test's new name and comment and the helper's two numbers in part 9's Tests, and the appended sentence in part 9's decision 2.
