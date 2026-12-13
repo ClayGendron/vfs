@@ -664,3 +664,40 @@ async def test_unmount_and_remount_pass_under_a_rule_beneath_the_site() -> None:
     assert (await plain.delete("/d2", cascade=False)).success is True
     restored = await fs.restore("/d2")
     assert restored.success is True
+
+
+async def test_parent_trash_under_active_submount_is_refused_busy() -> None:
+    """Guards: omitting active-ancestor ``owner`` check in ``_busy_guard`` on single, batch, and nested trash ops."""
+    parent_store = InMemoryStorage()
+    sub_store = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=parent_store)
+    assert (await fs.write(path="/sub/old.txt", content="shadow", parents=True)).success is True
+    assert (await fs.delete("/sub/old.txt")).success is True
+    assert (await fs.write(path="/outside.txt", content="keep")).success is True
+    assert (await fs.delete("/outside.txt")).success is True
+
+    await fs.add_mount(sub_store, "/sub")
+    assert (await fs.write(path="/sub/own.txt", content="sub")).success is True
+    assert (await fs.delete("/sub/own.txt")).success is True
+    assert (await fs.write(path="/sub/inner/deep.txt", content="deep", parents=True)).success is True
+    assert (await fs.delete("/sub/inner/deep.txt")).success is True
+    await fs.add_mount(InMemoryStorage(), "/sub/inner")
+
+    for res in (
+        await fs.restore("/.vfs/trash/sub/old.txt"),
+        await fs.restore(paths=["/.vfs/trash/outside.txt", "/.vfs/trash/sub/old.txt"]),
+        await fs.restore("/.vfs/trash/sub/old.txt", to="/escaped.txt"),
+        await fs.destroy("/.vfs/trash/sub/old.txt"),
+        await fs.restore("/sub/.vfs/trash/inner/deep.txt"),
+        await fs.destroy("/sub/.vfs/trash/inner/deep.txt"),
+    ):
+        assert res.success is False and res.errors[0].kind == ErrorKind.busy, res
+        assert "lies beneath an active mount" in res.errors[0].message
+
+    # Whole-batch refusal never restored /outside.txt; uncovered trash stays operable, and unmount succeeds cleanly.
+    assert (await fs.stat("/outside.txt")).success is False
+    assert (await fs.restore("/sub/.vfs/trash/own.txt")).success is True
+    assert (await fs.restore("/.vfs/trash/outside.txt")).success is True
+    await fs.remove_mount("/sub/inner")
+    await fs.remove_mount("/sub")
+    await fs.close()

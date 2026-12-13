@@ -15,7 +15,8 @@ import pytest
 from vfs import AsyncVirtualFileSystem, InMemoryStorage
 from vfs.authority import Authority, Principal
 from vfs.models import Entry, EntryRow
-from vfs.paths import Path
+from vfs.offload import wall_truncation
+from vfs.paths import MAX_PATH_LENGTH, Path
 from vfs.results import ErrorKind, Outcome, Rows
 from vfs.session import AsyncSession
 from vfs.storage import TransportError
@@ -431,3 +432,206 @@ async def test_a_session_and_the_synchronous_face_page_alike() -> None:
     assert rest.paths == ("/d/f00002.txt", "/d/f00003.txt", "/d/f00004.txt")
     found = ok(await session.glob("*.txt", after=page.next_after, limit=1))
     assert found.paths == ("/d/f00002.txt",)
+
+
+@pytest.mark.parametrize("storage", STORAGES)
+@pytest.mark.parametrize("limit", [1, 2])
+async def test_shadowed_parent_rows_never_leak_in_next_after_or_lose_following_rows(
+    storage: type[InMemoryStorage], limit: int
+) -> None:
+    """Guards: omitting ``covering_local`` filtering/skipping in ``Cursor._asked`` for keyset and plain storages."""
+    parent_store = storage()
+    fs = AsyncVirtualFileSystem(storage=parent_store)
+    ok(await fs.write(path="/a.txt", content="a", authority=SYSTEM))
+    ok(await fs.mkdir("/sub", authority=SYSTEM))
+    ok(await fs.write(path="/sub0", content="boundary", authority=SYSTEM))
+    ok(await fs.write(path="/sub0.txt", content="zero", authority=SYSTEM))
+    ok(await fs.write(path="/z.txt", content="z", authority=SYSTEM))
+    sub_store = storage()
+    await fs.add_mount(sub_store, "/sub", authority=SYSTEM)
+    ok(await fs.write(path="/sub/visible.txt", content="vis", authority=SYSTEM))
+    # Plant live shadowed rows (including a high-Unicode U+10FFFF name) directly in parent storage.
+    ok(
+        await parent_store.write(
+            entries=[
+                Entry(path=Path("/sub/hidden1.txt"), content="h1"),
+                Entry(path=Path("/sub/hidden2.txt"), content="h2"),
+                Entry(path=Path("/sub/\U0010ffff/hidden3.txt"), content="h3"),
+            ],
+            parents=True,
+            authority=SYSTEM,
+        )
+    )
+
+    for label, call in (
+        ("tree", functools.partial(fs.tree, path="/")),
+        ("glob", functools.partial(fs.glob, pattern="**/*")),
+    ):
+        whole = sorted(ok(await call(authority=SYSTEM)).paths)
+        assert "/sub/hidden1.txt" not in whole
+        assert {"/a.txt", "/sub", "/sub/visible.txt", "/sub0", "/sub0.txt", "/z.txt"} <= set(whole)
+        rows, pages = await drain(call, limit, authority=SYSTEM)
+        assert rows == whole, (label, limit)
+        for page in pages:
+            assert page.next_after is None or not str(page.next_after).startswith("/sub/hidden"), (label, page)
+            assert page.next_after is None or "\U0010ffff" not in str(page.next_after), (label, page)
+    await fs.close()
+
+
+@pytest.mark.parametrize("storage", STORAGES)
+async def test_shadowed_overflowing_row_under_nested_mount_does_not_truncate_listing(
+    storage: type[InMemoryStorage],
+) -> None:
+    """Guards: skipping rebase-overflowing local rows in ``_cover_of`` instead of checking ``covering_local``."""
+    outer_path = "/" + "m" * 200
+    outer_store = storage()
+    fs = AsyncVirtualFileSystem(storage=storage())
+    await fs.add_mount(outer_store, outer_path, authority=SYSTEM)
+    ok(await fs.mkdir(f"{outer_path}/sub", authority=SYSTEM))
+    ok(await fs.write(path=f"{outer_path}/z.txt", content="z", authority=SYSTEM))
+    await fs.add_mount(storage(), f"{outer_path}/sub", authority=SYSTEM)
+    # Valid local path (~900 B) in outer_store whose rebased global path exceeds MAX_PATH_LENGTH (1024 B).
+    deep_local = "/sub/" + "/".join(["d" * 200] * 4) + "/" + "x" * 80 + ".txt"
+    assert len(deep_local) <= MAX_PATH_LENGTH and len(outer_path) + len(deep_local) > MAX_PATH_LENGTH
+    ok(
+        await outer_store.write(
+            entries=[Entry(path=Path(deep_local), content="shadow")], parents=True, authority=SYSTEM
+        )
+    )
+
+    rows, _pages = await drain(functools.partial(fs.glob, pattern="*.txt", paths=(outer_path,)), 1, authority=SYSTEM)
+    assert rows == [f"{outer_path}/z.txt"]
+    await fs.close()
+
+
+async def test_long_mount_and_high_unicode_shadowed_rows_skip_in_bounded_queries() -> None:
+    """Guards: ``_past_mount`` collapsing to ``key`` on 1020-byte mounts or ``\\U0010ffff`` paths."""
+    long_mount = "".join(["/" + "m" * 203] * 5)  # 5 * 204 = 1020 bytes -> 4 bytes left for '/\uffff'
+    assert len(long_mount) == 1020
+    parent_store = Spied()
+    fs = AsyncVirtualFileSystem(storage=parent_store)
+    await fs.add_mount(InMemoryStorage(), long_mount, parents=True, authority=SYSTEM)
+    ok(await fs.write(path="/z.txt", content="z", authority=SYSTEM))
+    shadow_entries = [Entry(path=Path(f"{long_mount}/f{i:02d}"), content="s") for i in range(15)]
+    ok(await parent_store.write(entries=shadow_entries, parents=True, authority=SYSTEM))
+
+    parent_store.listings.clear()
+    page = ok(await fs.tree("/", after=long_mount, limit=1, authority=SYSTEM))
+    assert page.paths == ("/z.txt",)
+    assert page.next_after is None
+    assert len(parent_store.listings) <= 2
+
+    # Pre-advancing an already-covered ``after`` key skips shadowed rows in a single parent query.
+    parent2 = Spied()
+    fs2 = AsyncVirtualFileSystem(storage=parent2)
+    await fs2.add_mount(InMemoryStorage(), "/sub", parents=True, authority=SYSTEM)
+    ok(await fs2.write(path="/sub/a.txt", content="a", authority=SYSTEM))
+    ok(await fs2.write(path="/z.txt", content="z", authority=SYSTEM))
+    ok(
+        await parent2.write(
+            entries=[Entry(path=Path(f"/sub/\U0010ffff/h{i:02d}.txt"), content="s") for i in range(15)],
+            parents=True,
+            authority=SYSTEM,
+        )
+    )
+    parent2.listings.clear()
+    resumed = ok(await fs2.tree("/", after="/sub/a.txt", limit=1, authority=SYSTEM))
+    assert resumed.paths == ("/z.txt",)
+    assert len(parent2.listings) == 1
+    await fs.close()
+    await fs2.close()
+
+
+async def test_mixed_live_and_trash_paged_glob_keeps_parent_trash_rows_under_submount() -> None:
+    """Guards: jumping ``_past_mount`` during trash-touching globs and dropping ``/.vfs/trash/sub/...`` rows."""
+    parent_store = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=parent_store)
+    ok(await fs.write(path="/sub/old.txt", content="trashed", parents=True, authority=SYSTEM))
+    ok(await fs.delete("/sub/old.txt", authority=SYSTEM))
+    ok(await fs.write(path="/sub/zdir/in_dir.txt", content="d", parents=True, authority=SYSTEM))
+    ok(await fs.delete("/sub/zdir", cascade=True, authority=SYSTEM))
+    ok(await fs.write(path="/z.txt", content="z", authority=SYSTEM))
+    await fs.add_mount(InMemoryStorage(), "/sub", authority=SYSTEM)
+    ok(await parent_store.write(entries=[Entry(path=Path("/sub/h1.txt"), content="s")], parents=True, authority=SYSTEM))
+
+    # Pattern form: /sub/h1.txt precedes /.vfs/trash/sub/old.txt in DB order; skipping /sub/h1.txt must keep old.txt.
+    by_pattern = ok(await fs.glob("{/sub/*,/.vfs/trash/sub/*}", limit=1, authority=SYSTEM))
+    assert by_pattern.paths == ("/.vfs/trash/sub/old.txt",)
+    # Scope-root form also detects trash via ScopeChannel.roots and keeps /.vfs/trash/sub/zdir/in_dir.txt.
+    by_scope = ok(await fs.glob("*.txt", paths=("/.vfs/trash/sub/zdir",), limit=1, authority=SYSTEM))
+    assert by_scope.paths == ("/.vfs/trash/sub/zdir/in_dir.txt",)
+    await fs.close()
+
+
+async def test_shadowed_cursor_skip_guards_failures_wall_cuts_deadlines_and_stuck_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guards: failure propagation, wall-cut/deadline halt, and non-advancing key refusal in ``_skip_covered``."""
+
+    class _FailSecondTree(InMemoryStorage):
+        def __init__(self) -> None:
+            super().__init__()
+            self.tree_calls = 0
+
+        async def tree(self, **kwargs: Any) -> Rows[EntryRow]:
+            self.tree_calls += 1
+            if self.tree_calls == 2:
+                raise TransportError("dropped while skipping")
+            return await super().tree(**kwargs)
+
+    parent_store = _FailSecondTree()
+    fs = AsyncVirtualFileSystem(storage=parent_store)
+    ok(await fs.mkdir("/sub", authority=SYSTEM))
+    await fs.add_mount(InMemoryStorage(), "/sub", authority=SYSTEM)
+    ok(
+        await parent_store.write(
+            entries=[Entry(path=Path("/sub/h1.txt"), content="1"), Entry(path=Path("/sub/h2.txt"), content="2")],
+            parents=True,
+            authority=SYSTEM,
+        )
+    )
+    failed = await fs.tree("/", after="/sub", limit=1, authority=SYSTEM)
+    assert failed.success is False and failed.next_after is None
+    assert any(e.kind == ErrorKind.backend_unavailable for e in failed.errors)
+    await fs.close()
+
+    # Wall-cut answer with shadowed key halts without spinning additional queries and never leaks the key.
+    class _WallCutTree(InMemoryStorage):
+        def __init__(self) -> None:
+            super().__init__()
+            self.tree_calls = 0
+
+        async def tree(self, **kwargs: Any) -> Rows[EntryRow]:
+            self.tree_calls += 1
+            return Rows[EntryRow](ops=("tree",), errors=[wall_truncation("wall")], next_after=Path("/sub/h1.txt"))
+
+    wall_store = _WallCutTree()
+    fs_wall = AsyncVirtualFileSystem(storage=wall_store)
+    await fs_wall.add_mount(InMemoryStorage(), "/sub", parents=True, authority=SYSTEM)
+    cut = ok(await fs_wall.tree("/", after="/sub", limit=1, authority=SYSTEM))
+    assert wall_store.tree_calls == 1 and cut.next_after is None
+    assert any(e.kind == ErrorKind.truncated for e in cut.errors)
+    await fs_wall.close()
+
+    # Non-advancing key on a non-root mount fails backend_unavailable with a single-rebased mount path.
+    class _StuckTree(InMemoryStorage):
+        async def tree(self, **kwargs: Any) -> Rows[EntryRow]:
+            return Rows[EntryRow](ops=("tree",), next_after=Path("/sub/h1.txt"))
+
+    fs_stuck = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    await fs_stuck.add_mount(_StuckTree(), "/m", parents=True, authority=SYSTEM)
+    await fs_stuck.add_mount(InMemoryStorage(), "/m/sub", parents=True, authority=SYSTEM)
+    stuck = await fs_stuck.tree("/m", after="/m/sub", limit=1, authority=SYSTEM)
+    assert stuck.success is False and stuck.next_after is None
+    assert [(e.kind, e.path) for e in stuck.errors] == [(ErrorKind.backend_unavailable, Path("/m"))]
+    await fs_stuck.close()
+
+    # Expired skip deadline halts with a wall-truncation warning and never leaks the covered key.
+    fs_dl = AsyncVirtualFileSystem(storage=_StuckTree())
+    await fs_dl.add_mount(InMemoryStorage(), "/sub", parents=True, authority=SYSTEM)
+    ticks = iter([0.0, 999.0])
+    monkeypatch.setattr("vfs.deadline.monotonic", lambda: next(ticks, 999.0))
+    halted = ok(await fs_dl.tree("/", after="/sub", limit=1, authority=SYSTEM))
+    assert halted.next_after is None
+    assert any(e.kind == ErrorKind.truncated for e in halted.errors)
+    await fs_dl.close()

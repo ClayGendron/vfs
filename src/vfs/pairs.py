@@ -108,6 +108,7 @@ class GateEntry(Protocol):
         write_rels: Sequence[Path] = (),
         read_rels: Sequence[Path] = (),
         subtree: bool = False,
+        extra_caps: Sequence[Op] = (),
     ) -> ResultError | None: ...
 
 
@@ -225,8 +226,11 @@ def plan_two_path(
             write_rels = (src_rel, dest_rel) if op == "move" else (dest_rel,)
             read_rels = () if op == "move" else (src_rel,)
             subtree = reaches_beneath(op, dest_rel, {})
+            extra_caps: tuple[Op, ...] = ("delete",) if op == "move" and replace else ()
             if (
-                err := gate_entry(src_mount, op, write_rels=write_rels, read_rels=read_rels, subtree=subtree)
+                err := gate_entry(
+                    src_mount, op, write_rels=write_rels, read_rels=read_rels, subtree=subtree, extra_caps=extra_caps
+                )
             ) is not None:
                 return err
 
