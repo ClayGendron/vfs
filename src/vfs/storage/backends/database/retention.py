@@ -19,7 +19,7 @@ Honest scale profile:
   doing O(corpus + history) index work in bounded memory and short commits.
 - The history phase removes at most 5,000 expired ``vfs_trash_history_entries``
   rows per commit in key order, together with spent change and subject rows,
-  holding every statement to at most three binds.
+  holding every statement to at most four binds.
 - On SQLite the writer transaction is the mount lock; run long passes when
   the mount is quiet so concurrent writers stay within SQLite's busy budget.
 """

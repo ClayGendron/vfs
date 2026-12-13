@@ -139,7 +139,9 @@ async def destroy_pass(
     all; a place that holds none is swept of nothing and given no table.
     *between* runs between two chunks, and lets the store's own flush go
     first. Each chunk commits at snapshot isolation so dependent and parent
-    deletes see one view. A pass that fails logs one ``WARNING`` and raises.
+    deletes see one view. A concurrent change to a row in a chunk's range
+    makes the chunk retry; four lost tries fail the pass with its warning,
+    and the next pass resumes. A pass that fails logs one ``WARNING`` and raises.
     """
     removed = 0
     cursor = _PassCursor()
