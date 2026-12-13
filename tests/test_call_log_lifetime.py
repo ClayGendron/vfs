@@ -676,7 +676,7 @@ async def test_a_call_inside_the_lifetime_is_kept(place: RecordPlace) -> None:
 @pytest.mark.slow
 @pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
 async def test_a_chunk_is_four_statements_and_removes_at_most_its_limit(place: RecordPlace) -> None:
-    """12,000 expired calls (with 3 subjects on some) go in 5000/5000/2000/0 chunks of 4 statements and <= 3 binds."""
+    """12,000 expired calls (with 3 subjects on some) go in 5000/5000/2000/0 chunks of 4 statements and <= 4 binds."""
     lifetime = timedelta(hours=1)
     fs, _, clock = _make_fs(place, start=START + timedelta(hours=2), log_lifetime=lifetime)
     try:
@@ -794,15 +794,17 @@ async def test_a_chunk_is_four_statements_and_removes_at_most_its_limit(place: R
         assert len(dml) == 4
         verbs = [item.sql.lstrip().split()[0].upper() for item in dml]
         assert verbs == ["SELECT", "SELECT", "DELETE", "DELETE"]
-        assert dml[0].binds <= 4 and "ORDER BY" in dml[0].sql.upper()
+        # The oldest id below the floor binds one more value, the cursor, after the pass's first chunk.
+        assert dml[0].binds == chunk_stmts[0][0].binds + int(idx > 0) <= 4 and "ORDER BY" in dml[0].sql.upper()
         if idx > 0:
             assert ">" in dml[0].sql and "<" in dml[0].sql
-        assert dml[1].binds <= 4 and ">=" in dml[1].sql and "<" in dml[1].sql
+        assert dml[1].binds == 4 and ">=" in dml[1].sql and "<" in dml[1].sql
         assert dml[2].binds == 2 and ">=" in dml[2].sql
         assert dml[3].binds == 2 and ">=" in dml[3].sql
+    # The third chunk ended below the floor and staged no place, so the last chunk reads once from the start.
     assert len(chunk_stmts[3]) == 1
     assert chunk_stmts[3][0].sql.lstrip().split()[0].upper() == "SELECT"
-    assert chunk_stmts[3][0].binds <= 3
+    assert chunk_stmts[3][0].binds == chunk_stmts[0][0].binds
     assert "ORDER BY" in chunk_stmts[3][0].sql.upper()
     assert writers_stmts and "ORDER BY" in writers_stmts[0][0].sql.upper()
 

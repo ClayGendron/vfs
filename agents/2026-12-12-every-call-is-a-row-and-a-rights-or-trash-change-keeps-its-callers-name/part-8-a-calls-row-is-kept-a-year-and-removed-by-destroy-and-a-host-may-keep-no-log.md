@@ -120,15 +120,17 @@ What others do, read in clones refreshed on 2026-12-12. An operator's command: d
 The log registers a destroyer named `calls`. One call of it is one chunk, in the transaction the pass hands it:
 
 1. It makes the floor id of the cutoff.
-2. It reads the oldest standing call id, and the 5,000th call id below the floor in key order. When no id is below the floor it removes nothing, and the pass moves on.
-3. It deletes the rows of `vfs_call_subjects` whose `call_id` is from the oldest id up to and including the 5,000th.
-4. It deletes the rows of `vfs_calls` in the same range, and answers how many calls went.
+2. It reads the oldest standing call id below the floor. After the pass's first chunk the read starts past the place the previous committed chunk reached, which the pass keeps on the destroyer's own cursor. When the read past the place finds nothing, it reads once more from the start of the key, so a call flushed late with an older id is still removed. When no id is below the floor it removes nothing, and the pass moves on.
+3. It reads the 5,000th call id from the oldest, below the floor, in key order.
+4. It deletes the rows of `vfs_call_subjects` whose `call_id` is from the oldest id up to and including the 5,000th.
+5. It deletes the rows of `vfs_calls` in the same range, answers how many calls went, and stages the 5,000th id as the place the next chunk starts past. The place holds only once the chunk commits; a chunk that is retried stages it again.
 
-When fewer than 5,000 calls are below the floor, the range ends just below the floor instead. A chunk is four statements of at most three binds each, at any size.
+When fewer than 5,000 calls are below the floor, the range ends just below the floor instead, and the place is cleared, so the next chunk reads from the start. A chunk is four statements of at most four binds each, at any size. The first read binds the floor and the limit, and after the pass's first chunk the place; SQLite adds a zero offset. The second read binds the oldest id, the floor, the limit and the offset. Each delete binds its two ends. A chunk whose read past the place finds nothing sends a fifth statement, the read from the start, of at most three binds. The chunk that ends a pass sends that one read, or the two, and no delete.
 
 - **Why the key can stand for the time.** A call's id is a ULID made from its `started_at` (part 5, decision 10), so ids sort by start and a call began before the cutoff exactly when its id is below the floor id. This part adds the requirement that the id is made from the stamped `started_at`, after the clamp of part 6's decision 7, and a test holds the two equal to the millisecond. Both engines compare the 16 bytes in order.
 - **Why a call and its subjects go together.** A reader between two chunks never sees a call without its subjects, or a subject without its call. A flush writes both in one transaction (part 5, decision 13), and a chunk removes both in one.
 - **Why the range starts at the oldest standing id.** With a range that has no lower end, Postgres plans by how much of the table its statistics say lies below the bound, and the statistics still count rows that earlier passes removed. Measured: with 40% of the table removed and the statistics not refreshed, the subject delete was planned as a scan of the whole table, 50 ms at 1,000,000 rows and growing with the table. From the oldest standing id it was an index scan of 3 ms. The lower end makes the plan independent of the statistics.
+- **Why the read starts past the place the last chunk reached.** Rows a chunk removed stay in the index until the engine reclaims them, and on Postgres an older snapshot held open keeps them there. A read from the start walks every one of them in each chunk of a long pass. Measured on Postgres 16.15 after 200,000 calls were removed with an older snapshot held open: 76 buffers read from the place, 2,903 from the start.
 - **Why not the store's ready-made destroyer.** Measured below. It is the slowest of the three, it counts subject rows against the chunk and so takes twice the chunks, and it removes a day's subjects before a day's calls.
 - **Why not the time index.** Measured below: slower on both engines, and the oldest 5,000 are chosen twice, once for each delete. `ix_vfs_calls_started_at` stays, for a reader's query that names a time; the removal does not use it.
 
@@ -198,7 +200,7 @@ A reader beside an open chunk still sees the rows the chunk is removing, until i
 | A call with the log on | per verb call, 150,000 a day | No change by this part. |
 | A call with the log off | per verb call | 3.4 µs: the clock, the id, the current call set and reset. No statement. |
 | A day's removal | per day, in one `destroy` | 150,000 calls in 30 chunks: about 1.5 s on Postgres and 2.3 s on SQLite, by the chunk measured at 1,000,000 standing. |
-| A chunk | per 5,000 calls | Four statements, at most three binds each. 49 ms on Postgres, 78 ms on SQLite. |
+| A chunk | per 5,000 calls | Four statements, at most four binds each; a fifth read of at most three binds when the read past the place finds nothing. 49 ms on Postgres, 78 ms on SQLite, measured with the three-statement form. |
 | A pass that finds nothing | per `destroy` | The reads of step 2 and no delete. Measured with the three-statement form: 2 ms on SQLite, 10 ms on Postgres. |
 | The standing log | corpus | About a lifetime of rows, plus what arrived since the last pass. Removed rows give their space back to the table, not to the disk. |
 | A log in memory | per call | 549 bytes with no text, kept until a pass removes it or the process ends. |
