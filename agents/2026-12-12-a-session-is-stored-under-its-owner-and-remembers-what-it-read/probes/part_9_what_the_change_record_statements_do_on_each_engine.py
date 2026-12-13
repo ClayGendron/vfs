@@ -8,8 +8,10 @@ The one argument is a libpq connection string for a scratch Postgres. The probe 
 the schema ``probe_part_9`` there, and SQLite files in a temporary directory. A row names its
 session by the session's life, 26 characters, and by nothing else. The statements of the first
 two sections are sent as text, through ``sqlite3`` and ``psycopg``. The third runs a change that
-confirms its life under the life's point beside an ending that takes the point whole, with a
-stand-in for the store's ``vfs_sessions``, on both engines. The last section builds the
+takes the life's point shared and confirms its life before its body, beside an ending that takes
+the point whole at READ COMMITTED and at REPEATABLE READ, with a stand-in for the store's
+``vfs_sessions`` and the mount's lock row, on both engines. The fourth times a healthy confirm
+through SQLAlchemy's async session and cuts one off at its deadline. The last section builds the
 same table with vfs's own column types and writes one batch through vfs's own ``bulk_insert``,
 on aiosqlite and on asyncpg. It is not a test: it asserts nothing and is in no gate.
 """
@@ -28,11 +30,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 import psycopg
-from sqlalchemy import BigInteger, Boolean, Column, Float, Identity, Index, Integer, MetaData, String, Table, event, func, select
+from sqlalchemy import BigInteger, Boolean, Column, Float, Identity, Index, Integer, MetaData, String, Table, event, func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateIndex, CreateTable
 from ulid import ULID
 
+from vfs.models.links import MAX_LINK_CONTEXT_LENGTH
 from vfs.models.rows import BytewiseString, ULIDKey
 from vfs.paths import MAX_PATH_LENGTH, MAX_SEGMENT_LENGTH
 from vfs.storage.backends.database.bulk import bulk_insert, bulk_insert_mode
@@ -50,7 +53,7 @@ PAGE = 500
 BOUND = (
     "life", "turn_number", "call_id", "what", "kind", "entry_id", "path", "path_before",
     "version_before", "version_after", "mime_before", "executable_before",
-    "target_id", "edge_type", "weight_before", "distance_before", "provenance_before",
+    "target_id", "edge_type", "weight_before", "distance_before", "provenance_before", "context_before",
 )  # fmt: skip
 
 SQLITE_TABLE = """
@@ -72,7 +75,8 @@ CREATE TABLE vfs_session_changes (
     edge_type VARCHAR(255),
     weight_before FLOAT,
     distance_before FLOAT,
-    provenance_before VARCHAR(16)
+    provenance_before VARCHAR(16),
+    context_before VARCHAR(256)
 );
 CREATE INDEX ix_vfs_session_changes_life ON vfs_session_changes (life, turn_number, id);
 """
@@ -96,7 +100,8 @@ CREATE TABLE vfs_session_changes (
     edge_type VARCHAR(255),
     weight_before FLOAT,
     distance_before FLOAT,
-    provenance_before VARCHAR(16)
+    provenance_before VARCHAR(16),
+    context_before VARCHAR(256)
 );
 CREATE INDEX ix_vfs_session_changes_life ON vfs_session_changes (life, turn_number, id);
 """
@@ -126,7 +131,8 @@ CREATE TABLE split_entries (
     edge_type VARCHAR(255),
     weight_before FLOAT,
     distance_before FLOAT,
-    provenance_before VARCHAR(16)
+    provenance_before VARCHAR(16),
+    context_before VARCHAR(256)
 );
 CREATE INDEX ix_split_entries_change ON split_entries (change_id, id);
 """
@@ -184,7 +190,7 @@ def batch_row(n: int, life: str, turn: int, *, native: bool = False) -> tuple[ob
     """
     ident = ULID().to_uuid() if native else ULID().bytes
     path = f"/corpus/ingest/2026-12-13/batch-0001/document-{n:08d}.md"
-    return (life, turn, ident, "written", "file", ident, path, None, 3, 4, "text/markdown", False, None, None, None, None, None)
+    return (life, turn, ident, "written", "file", ident, path, None, 3, 4, "text/markdown", False, None, None, None, None, None, None)
 
 
 # ---------------------------------------------------------------------------
@@ -560,8 +566,8 @@ def confirm_sqlite() -> None:
         life = life_of(900_001)
         store.execute("INSERT INTO vfs_sessions VALUES ('ann', 'thread-1', ?, NULL)", (life,))
         change.execute("BEGIN IMMEDIATE")
+        say("SQLite", "a change's confirm, first inside its writer, while its session stands", "the life it filed under" if confirmed("ann", "thread-1", life) else "no life")
         change.executemany(insert, [batch_row(k, life, 3) for k in range(3)])
-        say("SQLite", "a change's confirm while its session stands", "the life it filed under" if confirmed("ann", "thread-1", life) else "no life")
         store.execute(close_q, ("ann", "thread-1"))
         store.execute(free_q, ("ann", "thread-1"))
         say("SQLite", "the ending's writer while that change is not committed", attempt_writer(ending))
@@ -583,8 +589,9 @@ def confirm_sqlite() -> None:
         gone = ending.execute(end, (life, END_CHUNK)).rowcount
         ending.execute("COMMIT")
         change.execute("BEGIN IMMEDIATE")
-        change.executemany(insert, [batch_row(k, life, 3) for k in range(3)])
-        told = "the life it filed under" if confirmed("ann", "thread-2", life) else "no life, so the change rolls back"
+        told = "the life it filed under" if confirmed("ann", "thread-2", life) else "no life, so the change rolls back before its body"
+        if told.startswith("the life"):
+            change.executemany(insert, [batch_row(k, life, 3) for k in range(3)])
         change.execute("COMMIT" if told.startswith("the life") else "ROLLBACK")
         say("SQLite", "the confirm of a change whose writer began after the close", told)
         say("SQLite", "rows under that life afterwards", change.execute(count_q, (life,)).fetchone()[0])
@@ -613,8 +620,12 @@ def confirm_sqlite() -> None:
             conn.close()
 
 
+LOCK_TABLE = "CREATE TABLE vfs_lock (id INT PRIMARY KEY); INSERT INTO vfs_lock VALUES (1)"
+LOCK_ROW = "SELECT id FROM vfs_lock WHERE id = 1 FOR UPDATE"
+
+
 def confirm_postgres(conninfo: str) -> None:
-    """On Postgres the life's point stands in for the writer: shared for a change, whole for an ending."""
+    """On Postgres the life's point stands in for the writer: shared for a change, first in its transaction; whole for an ending."""
     options = f"-c search_path={SCHEMA}"
     with psycopg.connect(conninfo, autocommit=True) as admin:
         admin.execute(f"DROP SCHEMA IF EXISTS {SCHEMA} CASCADE")
@@ -624,10 +635,12 @@ def confirm_postgres(conninfo: str) -> None:
             psycopg.connect(conninfo, options=options, autocommit=True) as store,
             psycopg.connect(conninfo, options=options) as change,
             psycopg.connect(conninfo, options=options) as ending,
+            psycopg.connect(conninfo, options=options) as other,
             psycopg.connect(conninfo, options=options, autocommit=True) as watcher,
         ):
             store.execute(POSTGRES_TABLE)
             store.execute(STORE_TABLE)
+            store.execute(LOCK_TABLE)
             insert = f"INSERT INTO vfs_session_changes ({', '.join(BOUND)}) VALUES ({', '.join(['%s'] * len(BOUND))})"
             end = END_ONE_LIFE.format(l="%s", limit="%s")
             life_q, close_q, free_q = LIFE_OF.format(o="%s", i="%s"), CLOSE.format(o="%s", i="%s"), FREE.format(o="%s", i="%s")
@@ -636,6 +649,8 @@ def confirm_postgres(conninfo: str) -> None:
             ending_pid = ending.execute("SELECT pg_backend_pid()").fetchone()[0]
             change.rollback()
             ending.rollback()
+            other.execute("SET lock_timeout = '500ms'")
+            other.commit()
 
             def confirmed(owner: str, sid: str, life: str) -> bool:
                 row = store.execute(life_q, (owner, sid)).fetchone()
@@ -651,70 +666,95 @@ def confirm_postgres(conninfo: str) -> None:
                     time.sleep(0.05)
                 return False
 
+            def lock_row_meanwhile() -> str:
+                """Another caller's serialized verb: its first statement, the mount's lock row, with a lock timeout."""
+                try:
+                    other.execute(LOCK_ROW)
+                    answer = "did not wait"
+                except psycopg.errors.LockNotAvailable:
+                    answer = "waited past 500 ms"
+                other.rollback()
+                return answer
+
             def in_thread(work: Callable[[], None]) -> threading.Thread:
                 thread = threading.Thread(target=work, daemon=True)
                 thread.start()
                 return thread
 
-            # 1. The change takes the point shared and confirms before the close; the ending waits for its commit.
-            life = life_of(900_001)
-            point = advisory_key(LIFE_POINT + life)
-            store.execute("INSERT INTO vfs_sessions VALUES ('ann', 'thread-1', %s, NULL)", (life,))
-            for k in range(3):
-                change.execute(insert, batch_row(k, life, 3, native=True))
-            change.execute("SELECT pg_advisory_xact_lock_shared(%s)", (point,))
-            say("Postgres", "a change's confirm under the shared point while its session stands", "the life it filed under" if confirmed("ann", "thread-1", life) else "no life")
-            store.execute(close_q, ("ann", "thread-1"))
-            store.execute(free_q, ("ann", "thread-1"))
-            removed: list[int] = []
-
-            def end_it() -> None:
-                ending.execute("SELECT pg_advisory_xact_lock(%s)", (point,))
-                removed.append(ending.execute(end, (life, END_CHUNK)).rowcount)
-                ending.commit()
-
-            thread = in_thread(end_it)
-            say("Postgres", "the ending, which asks the point whole while that change holds it", "waited, seen not granted in pg_locks" if waits(ending_pid) else "did not wait")
-            seen = watcher.execute(FIRST_PAGE.format(l="%s", n="%s", limit="%s"), (life, 0, PAGE + 1)).fetchall()
-            say("Postgres", "a read of the life's page meanwhile", f"did not wait, and read {len(seen)} rows")
-            change.commit()
-            thread.join(DEADLINE)
-            say("Postgres", "the ending once the change committed", f"removed {removed[0] if removed else 'nothing'} rows; {store.execute(count_q, (life,)).fetchone()[0]} rows stand under the life")
-
-            # 2. The ending holds the point first; the change waits for it, then confirms after the close and rolls back.
-            life = life_of(900_002)
-            point = advisory_key(LIFE_POINT + life)
-            store.execute("INSERT INTO vfs_sessions VALUES ('ann', 'thread-2', %s, NULL)", (life,))
-            for k in range(3):
-                change.execute(insert, batch_row(k, life, 3, native=True))
-            store.execute(close_q, ("ann", "thread-2"))
-            store.execute(free_q, ("ann", "thread-2"))
-            ending.execute("SELECT pg_advisory_xact_lock(%s)", (point,))
-            ending.execute(end, (life, END_CHUNK))
-            told: list[str] = []
-
-            def confirm_it() -> None:
+            # 1. The change takes the point shared and confirms first, then runs its body; the ending waits for its commit.
+            # Run once with the ending's chunk at each isolation level the profile pins.
+            for n, level in enumerate((psycopg.IsolationLevel.READ_COMMITTED, psycopg.IsolationLevel.REPEATABLE_READ)):
+                name = level.name.replace("_", " ")
+                sid = f"thread-1{n}"
+                life = life_of(900_010 + n)
+                point = advisory_key(LIFE_POINT + life)
+                store.execute("INSERT INTO vfs_sessions VALUES ('ann', %s, %s, NULL)", (sid, life))
                 change.execute("SELECT pg_advisory_xact_lock_shared(%s)", (point,))
-                if confirmed("ann", "thread-2", life):
-                    change.commit()
-                    told.append("the life it filed under, and the change committed")
-                else:
-                    change.rollback()
-                    told.append("no life, so the change rolled back")
+                told = "the life it filed under" if confirmed("ann", sid, life) else "no life"
+                say("Postgres", f"[ending at {name}] a change's confirm, after the shared point and before its body", told)
+                change.execute(LOCK_ROW)
+                for k in range(3):
+                    change.execute(insert, batch_row(k, life, 3, native=True))
+                store.execute(close_q, ("ann", sid))
+                store.execute(free_q, ("ann", sid))
+                removed: list[int] = []
+                ending.isolation_level = level
 
-            thread = in_thread(confirm_it)
-            say("Postgres", "a change that asks the point shared while an ending holds it whole", "waited, seen not granted in pg_locks" if waits(change_pid) else "did not wait")
-            ending.commit()
-            thread.join(DEADLINE)
-            say("Postgres", "its confirm once the ending committed", told[0] if told else "did not finish")
-            say("Postgres", "rows under that life afterwards", store.execute(count_q, (life,)).fetchone()[0])
+                def end_it() -> None:
+                    ending.execute("SELECT pg_advisory_xact_lock(%s)", (point,))  # noqa: B023
+                    removed.append(ending.execute(end, (life, END_CHUNK)).rowcount)  # noqa: B023
+                    ending.commit()
+
+                thread = in_thread(end_it)
+                say("Postgres", f"[ending at {name}] the ending, which asks the point whole while the change's body runs", "waited, seen not granted in pg_locks" if waits(ending_pid) else "did not wait")
+                seen = watcher.execute(FIRST_PAGE.format(l="%s", n="%s", limit="%s"), (life, 0, PAGE + 1)).fetchall()
+                say("Postgres", f"[ending at {name}] a read of the life's page meanwhile", f"did not wait, and read {len(seen)} rows")
+                change.commit()
+                thread.join(DEADLINE)
+                ending.isolation_level = None
+                stand = store.execute(count_q, (life,)).fetchone()[0]
+                say("Postgres", f"[ending at {name}] the ending once the change committed", f"removed {removed[0] if removed else 'nothing'} rows; {stand} rows stand under the life")
+
+            # 2. The ending holds the point first; a change asks it shared, in each order of the point and the body's lock row.
+            for n, first in enumerate(("the point first, as decided", "the body's lock row first, the order reviewed")):
+                sid = f"thread-2{n}"
+                life = life_of(900_020 + n)
+                point = advisory_key(LIFE_POINT + life)
+                store.execute("INSERT INTO vfs_sessions VALUES ('ann', %s, %s, NULL)", (sid, life))
+                store.execute(close_q, ("ann", sid))
+                store.execute(free_q, ("ann", sid))
+                ending.execute("SELECT pg_advisory_xact_lock(%s)", (point,))
+                ending.execute(end, (life, END_CHUNK))
+                told_list: list[str] = []
+                point_first = n == 0
+
+                def confirm_it() -> None:
+                    if not point_first:  # noqa: B023
+                        change.execute(LOCK_ROW)
+                        for k in range(3):
+                            change.execute(insert, batch_row(k, life, 3, native=True))  # noqa: B023
+                    change.execute("SELECT pg_advisory_xact_lock_shared(%s)", (point,))  # noqa: B023
+                    if confirmed("ann", sid, life):  # noqa: B023
+                        change.commit()
+                        told_list.append("the life it filed under, and the change committed")  # noqa: B023
+                    else:
+                        change.rollback()
+                        told_list.append("no life, so the change rolled back" + (" before its body" if point_first else ""))  # noqa: B023
+
+                thread = in_thread(confirm_it)
+                say("Postgres", f"[{first}] a change that asks the point shared while an ending holds it whole", "waited, seen not granted in pg_locks" if waits(change_pid) else "did not wait")
+                say("Postgres", f"[{first}] another caller's move, its lock row asked while that change waits", lock_row_meanwhile())
+                ending.commit()
+                thread.join(DEADLINE)
+                say("Postgres", f"[{first}] the change's confirm once the ending committed", told_list[0] if told_list else "did not finish")
+                say("Postgres", f"[{first}] rows under that life afterwards", store.execute(count_q, (life,)).fetchone()[0])
 
             # 3. A change of another life is not held by the point.
-            other = life_of(900_003)
+            life, other_life = life_of(900_020), life_of(900_003)
             ending.execute("SELECT pg_advisory_xact_lock(%s)", (advisory_key(LIFE_POINT + life),))
             change.execute("SET lock_timeout = '500ms'")
             try:
-                change.execute("SELECT pg_advisory_xact_lock_shared(%s)", (advisory_key(LIFE_POINT + other),))
+                change.execute("SELECT pg_advisory_xact_lock_shared(%s)", (advisory_key(LIFE_POINT + other_life),))
                 answer = "did not wait"
             except psycopg.errors.LockNotAvailable:
                 answer = "waited"
@@ -724,6 +764,98 @@ def confirm_postgres(conninfo: str) -> None:
     finally:
         with psycopg.connect(conninfo, autocommit=True) as admin:
             admin.execute(f"DROP SCHEMA IF EXISTS {SCHEMA} CASCADE")
+
+
+# ---------------------------------------------------------------------------
+# How long a confirm takes, and a confirm cut off by its deadline
+# ---------------------------------------------------------------------------
+
+READS = 1_000
+CONFIRM_DEADLINE = 0.1  # the spec's constant, in seconds
+
+
+def spread(seconds: list[float]) -> str:
+    ordered = sorted(seconds)
+    at = lambda q: ordered[min(len(ordered) - 1, int(q * len(ordered)))] * 1e6  # noqa: E731
+    return f"median {at(0.5):.0f} µs, 99th {at(0.99):.0f} µs, most {ordered[-1] * 1e6:.0f} µs over {len(ordered)} reads"
+
+
+async def timed_reads(url: str, schema: str | None) -> list[float]:
+    """The confirm as the store sends it: a transaction of its own on a pooled connection, one probe by the name, then its end."""
+    engine = create_async_engine(url)
+    factory = async_sessionmaker(engine)
+    prefix = f"{schema}." if schema else ""
+    try:
+        async with engine.begin() as connection:
+            if schema is not None:
+                await connection.exec_driver_sql(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+                await connection.exec_driver_sql(f"CREATE SCHEMA {schema}")
+            await connection.exec_driver_sql(STORE_TABLE.replace("vfs_sessions", prefix + "vfs_sessions"))
+            await connection.exec_driver_sql(f"CREATE UNIQUE INDEX uq_owner_id ON {prefix}vfs_sessions (owner_id, id)")
+            await connection.exec_driver_sql(
+                f"INSERT INTO {prefix}vfs_sessions SELECT 'owner-' || k, 'thread-' || k, '{life_of(1)}', NULL FROM "
+                + ("generate_series(1, 100000) k" if schema else "(WITH RECURSIVE n(k) AS (SELECT 1 UNION ALL SELECT k + 1 FROM n WHERE k < 100000) SELECT k FROM n)")
+            )
+        statement = text(LIFE_OF.format(o=":o", i=":i").replace("vfs_sessions", prefix + "vfs_sessions"))
+        took: list[float] = []
+        for k in range(READS):
+            began = time.perf_counter()
+            async with factory() as session:
+                await session.execute(statement, {"o": f"owner-{k + 1}", "i": f"thread-{k + 1}"})
+            took.append(time.perf_counter() - began)
+        return took
+    finally:
+        if schema is not None:
+            async with engine.begin() as connection:
+                await connection.exec_driver_sql(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+        await engine.dispose()
+
+
+async def confirm_times(conninfo: str) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        took = await timed_reads(f"sqlite+aiosqlite:///{Path(directory) / 'store.db'}", None)
+        say("SQLite", "a healthy confirm through aiosqlite, among 100,000 sessions", spread(took))
+    took = await timed_reads(as_url(conninfo), SCHEMA)
+    say("Postgres", "a healthy confirm through asyncpg over the local socket, among 100,000 sessions", spread(took))
+
+    # A store that stalls: another transaction holds the sessions table, and the confirm runs under its deadline.
+    engine = create_async_engine(as_url(conninfo))
+    try:
+        async with engine.begin() as connection:
+            await connection.exec_driver_sql(f"DROP SCHEMA IF EXISTS {SCHEMA} CASCADE")
+            await connection.exec_driver_sql(f"CREATE SCHEMA {SCHEMA}")
+            await connection.exec_driver_sql(STORE_TABLE.replace("vfs_sessions", f"{SCHEMA}.vfs_sessions"))
+        holder = await engine.connect()
+        await holder.begin()
+        await holder.exec_driver_sql(f"LOCK TABLE {SCHEMA}.vfs_sessions IN ACCESS EXCLUSIVE MODE")
+        statement = text(LIFE_OF.format(o=":o", i=":i").replace("vfs_sessions", f"{SCHEMA}.vfs_sessions"))
+
+        async def confirm() -> str:
+            try:
+                async with asyncio.timeout(CONFIRM_DEADLINE), async_sessionmaker(engine)() as session:
+                    await session.execute(statement, {"o": "ann", "i": "thread-1"})
+            except TimeoutError:
+                return "was cut off"
+            return "returned"
+
+        began = time.perf_counter()
+        answer = await asyncio.wait_for(confirm(), DEADLINE)
+        took_ms = (time.perf_counter() - began) * 1000
+        say("Postgres", f"a confirm under a {CONFIRM_DEADLINE * 1000:.0f} ms deadline while the store's table is held", f"{answer} after {took_ms:.0f} ms")
+        await asyncio.sleep(0.5)
+        async with engine.connect() as look:
+            left = (
+                await look.execute(
+                    text("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE :q"), {"q": "SELECT life FROM%"}
+                )
+            ).scalar_one()
+        say("Postgres", "statements of that confirm still waiting on the server half a second later", left)
+        await holder.rollback()
+        await holder.close()
+    finally:
+        async with engine.begin() as connection:
+            await connection.exec_driver_sql(f"DROP SCHEMA IF EXISTS {SCHEMA} CASCADE")
+        await engine.dispose()
 
 
 # ---------------------------------------------------------------------------
@@ -753,6 +885,7 @@ def record_table(schema: str | None) -> Table:
         Column("weight_before", Float),
         Column("distance_before", Float),
         Column("provenance_before", String(16)),
+        Column("context_before", String(MAX_LINK_CONTEXT_LENGTH)),
         Index("ix_vfs_session_changes_life", "life", "turn_number", "id"),
         schema=schema,
         sqlite_autoincrement=True,
@@ -793,7 +926,7 @@ async def through_bulk_insert(engine_name: str, url: str, schema: str | None) ->
                 "kind": "file", "entry_id": str(ULID()), "path": f"/corpus/ingest/2026-12-13/batch-0001/document-{n:08d}.md",
                 "path_before": None, "version_before": 3, "version_after": 4, "mime_before": "text/markdown",
                 "executable_before": False, "target_id": None, "edge_type": None, "weight_before": None,
-                "distance_before": None, "provenance_before": None,
+                "distance_before": None, "provenance_before": None, "context_before": None,
             }
             for n in range(10_000)
         ]  # fmt: skip
@@ -831,5 +964,7 @@ if __name__ == "__main__":
     print("\n## A change confirms its life under the life's point, and an ending takes the point whole\n")
     confirm_sqlite()
     confirm_postgres(sys.argv[1])
+    print("\n## How long a healthy confirm takes, and a confirm under its deadline when the store stalls\n")
+    asyncio.run(confirm_times(sys.argv[1]))
     print("\n## Through vfs's own column types and bulk_insert\n")
     asyncio.run(run_bulk(sys.argv[1]))
