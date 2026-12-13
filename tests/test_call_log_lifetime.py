@@ -38,7 +38,7 @@ from vfs.authority import Authority, Principal
 from vfs.call_ids import _epoch_ms, current_call, current_call_id, floor_ulid, ulid_at
 from vfs.call_log import LOG_LIFETIME
 from vfs.decisions import Decision
-from vfs.kernel_store import DESTROY_CHUNK, KernelStore
+from vfs.kernel_store import DESTROY_CHUNK, KernelStore, PassCursor
 from vfs.kernel_store import destroy as destroy_mod
 from vfs.kernel_store.calls import _cutoff_and_floor, call_writers_destroyer
 from vfs.results import Severity
@@ -743,18 +743,22 @@ async def test_a_chunk_is_four_statements_and_removes_at_most_its_limit(place: R
         writers_stmts: list[list[Sent]] = []
         writers_raw: list[list[tuple[str, Any]]] = []
 
-        async def wrapped_calls(store: KernelStore, transaction: Transaction, now: datetime, limit: int) -> int:
+        async def wrapped_calls(
+            store: KernelStore, transaction: Transaction, now: datetime, limit: int, cursor: PassCursor
+        ) -> int:
             before = len(sent)
-            removed = await original_calls(store, transaction, now, limit)
+            removed = await original_calls(store, transaction, now, limit, cursor)
             dml = [item for item in sent[before:] if item.sql.lstrip().upper().startswith(("SELECT", "DELETE"))]
             chunk_counts.append(removed)
             chunk_stmts.append(dml)
             return removed
 
-        async def wrapped_writers(store: KernelStore, transaction: Transaction, now: datetime, limit: int) -> int:
+        async def wrapped_writers(
+            store: KernelStore, transaction: Transaction, now: datetime, limit: int, cursor: PassCursor
+        ) -> int:
             before = len(sent)
             before_raw = len(raw_sent)
-            removed = await original_writers(store, transaction, now, limit)
+            removed = await original_writers(store, transaction, now, limit, cursor)
             dml = [item for item in sent[before:] if item.sql.lstrip().upper().startswith(("SELECT", "DELETE"))]
             raw_dml = [
                 pair for pair in raw_sent[before_raw:] if pair[0].lstrip().upper().startswith(("SELECT", "DELETE"))
@@ -1068,7 +1072,9 @@ async def test_losses_and_writers_go_after_their_calls(place: RecordPlace) -> No
         sent = statements_of(fs._kernel_store)
         before_probe = len(sent)
         writers_destroyer = call_writers_destroyer(lifetime)
-        blocked = await fs._kernel_store.commit(lambda tx: writers_destroyer(fs._kernel_store, tx, now, 100))
+        blocked = await fs._kernel_store.commit(
+            lambda tx: writers_destroyer(fs._kernel_store, tx, now, 100, PassCursor())
+        )
         probe_dml = [item for item in sent[before_probe:] if item.sql.lstrip().upper().startswith("SELECT")]
         assert probe_dml and "ORDER BY" in probe_dml[0].sql.upper()
         assert blocked == 0
@@ -1077,23 +1083,32 @@ async def test_losses_and_writers_go_after_their_calls(place: RecordPlace) -> No
 
         # Overflow underflow guard on call_writers_destroyer returns 0 without error.
         overflow_destroyer = call_writers_destroyer(timedelta.max)
-        assert await fs._kernel_store.commit(lambda tx: overflow_destroyer(fs._kernel_store, tx, now, 100)) == 0
+        assert (
+            await fs._kernel_store.commit(lambda tx: overflow_destroyer(fs._kernel_store, tx, now, 100, PassCursor()))
+            == 0
+        )
 
         # Remove the expired call first, then verify small-limit early return when call_losses fills limit.
         calls_destroy = fs._kernel_store._destroyers["calls"]
-        assert await fs._kernel_store.commit(lambda tx: calls_destroy(fs._kernel_store, tx, now, 100)) == 1
-        partial = await fs._kernel_store.commit(lambda tx: writers_destroyer(fs._kernel_store, tx, now, 2))
+        assert (
+            await fs._kernel_store.commit(lambda tx: calls_destroy(fs._kernel_store, tx, now, 100, PassCursor())) == 1
+        )
+        partial = await fs._kernel_store.commit(
+            lambda tx: writers_destroyer(fs._kernel_store, tx, now, 2, PassCursor())
+        )
         assert partial == 2
         assert await _count_table(fs._kernel_store, "call_losses") == 4
         assert await _count_table(fs._kernel_store, "call_writers") == 9
 
         # Drain one more expired loss so 1 expired loss and 3 eligible writers stand in ascending key order.
-        assert await fs._kernel_store.commit(lambda tx: writers_destroyer(fs._kernel_store, tx, now, 1)) == 1
+        assert (
+            await fs._kernel_store.commit(lambda tx: writers_destroyer(fs._kernel_store, tx, now, 1, PassCursor())) == 1
+        )
         assert await _count_table(fs._kernel_store, "call_losses") == 3
         assert await _count_table(fs._kernel_store, "call_writers") == 9
 
         # With limit=2 across 1 remaining expired loss and 3 eligible writers, remove 1 loss + 1 oldest writer only.
-        mixed = await fs._kernel_store.commit(lambda tx: writers_destroyer(fs._kernel_store, tx, now, 2))
+        mixed = await fs._kernel_store.commit(lambda tx: writers_destroyer(fs._kernel_store, tx, now, 2, PassCursor()))
         assert mixed == 2
         mid_writers = {row["writer"] for row in await _fetch_table(place, "call_writers")}
         assert w_ended_expired not in mid_writers
@@ -1443,9 +1458,11 @@ async def test_a_concurrent_flush_during_destroy_chunk_leaves_no_orphaned_subjec
                     await _seed_calls(rival, [mid_row], mid_subjects)
                 return result
 
-        async def wrapped_calls(store: KernelStore, transaction: Transaction, now: datetime, limit: int) -> int:
+        async def wrapped_calls(
+            store: KernelStore, transaction: Transaction, now: datetime, limit: int, cursor: PassCursor
+        ) -> int:
             proxy = _InjectAfterSubjectsDelete(transaction) if not injected else transaction
-            return await original_calls(store, proxy, now, limit)  # ty: ignore[invalid-argument-type]
+            return await original_calls(store, proxy, now, limit, cursor)  # ty: ignore[invalid-argument-type]
 
         original_between = fs._kernel_store._writer.let_one_flush
 
@@ -1509,11 +1526,9 @@ async def test_calls_destroyer_advances_cursor_across_chunks_and_resets_on_retry
         all_expired = {str(row["call_id"]) for row in (*seeded, late_row)}
         await _seed_calls(fs._kernel_store, seeded, seeded_subjects)
 
-        # Direct call outside destroy_pass exercises the no-pass cursor path cleanly.
-        assert destroy_mod.pass_cursor_after("calls") is None
-        destroy_mod.stage_pass_cursor("calls", None)
+        # A direct call outside destroy_pass, with a fresh cursor, starts from the oldest id.
         direct = fs._kernel_store._destroyers["calls"]
-        direct_removed = await fs._kernel_store.commit(lambda tx: direct(fs._kernel_store, tx, START, 2))
+        direct_removed = await fs._kernel_store.commit(lambda tx: direct(fs._kernel_store, tx, START, 2, PassCursor()))
         assert direct_removed == 0
 
         sent = statements_of(fs._kernel_store)
@@ -1524,10 +1539,12 @@ async def test_calls_destroyer_advances_cursor_across_chunks_and_resets_on_retry
         chunk2_failed = False
         late_inserted = False
 
-        async def wrapped_calls(store: KernelStore, transaction: Transaction, now: datetime, limit: int) -> int:
+        async def wrapped_calls(
+            store: KernelStore, transaction: Transaction, now: datetime, limit: int, cursor: PassCursor
+        ) -> int:
             nonlocal chunk2_failed
             before = len(sent)
-            removed = await original_calls(store, transaction, now, limit)
+            removed = await original_calls(store, transaction, now, limit, cursor)
             selects = [item.sql for item in sent[before:] if item.sql.lstrip().upper().startswith("SELECT")]
             attempt_probes.append((removed, selects))
             if len(attempt_probes) == 2 and not chunk2_failed:

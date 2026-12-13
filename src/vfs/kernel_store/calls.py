@@ -11,14 +11,13 @@ from sqlalchemy import and_, delete, exists, or_, select
 
 from vfs.call_ids import floor_ulid
 from vfs.kernel_store.behind import BehindAccount, BehindKind
-from vfs.kernel_store.destroy import pass_cursor_after, stage_pass_cursor
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from sqlalchemy import Table
 
-    from vfs.kernel_store.destroy import Destroyer
+    from vfs.kernel_store.destroy import Destroyer, PassCursor
     from vfs.kernel_store.store import KernelStore, Transaction
 
 SUBJECTS_FIELD: Final = "subjects"
@@ -132,14 +131,17 @@ CALLS: Final = calls_kind()
 def calls_destroyer(lifetime: timedelta) -> Destroyer:
     """Remove expired ``vfs_calls`` and their ``vfs_call_subjects`` in bounded key-range chunks.
 
-    Each chunk finds the oldest standing call id past the previous committed
-    chunk cursor and below the cutoff floor, then probes the ``limit``-th call
+    Each chunk finds the oldest standing call id past the place its
+    :class:`PassCursor` holds from the previous committed chunk and below the
+    cutoff floor, then probes the ``limit``-th call
     id from that lower bound and deletes matching rows from ``vfs_call_subjects``
     and ``vfs_calls`` in one transaction over that two-sided key range so
     Postgres avoids stale-statistics table scans and re-walking dead index keys.
     """
 
-    async def destroy(store: KernelStore, transaction: Transaction, now: datetime, limit: int) -> int:
+    async def destroy(
+        store: KernelStore, transaction: Transaction, now: datetime, limit: int, cursor: PassCursor
+    ) -> int:
         bounds = _cutoff_and_floor(now, lifetime)
         if bounds is None:
             return 0
@@ -147,7 +149,7 @@ def calls_destroyer(lifetime: timedelta) -> Destroyer:
         calls = store.tables.calls
         subjects = store.tables.call_subjects
 
-        after = pass_cursor_after("calls")
+        after = cursor.after
         oldest = await _oldest_expired_call_id(transaction, calls, floor, after=after)
         if oldest is None and after is not None:
             # Check once from the start in case an older call flushed behind after an earlier chunk committed.
@@ -174,7 +176,7 @@ def calls_destroyer(lifetime: timedelta) -> Destroyer:
 
         await transaction.execute(delete(subjects).where(subject_range))
         deleted = delete(calls).where(call_range).execution_options(preserve_rowcount=True)
-        stage_pass_cursor("calls", last)
+        cursor.stage(last)
         return (await transaction.execute(deleted)).rowcount  # ty: ignore[missing-attribute]
 
     return destroy
@@ -187,7 +189,9 @@ def call_writers_destroyer(lifetime: timedelta) -> Destroyer:
     a concurrent pass never removes a writer while another pass is still deleting its calls.
     """
 
-    async def destroy(store: KernelStore, transaction: Transaction, now: datetime, limit: int) -> int:
+    async def destroy(
+        store: KernelStore, transaction: Transaction, now: datetime, limit: int, _cursor: PassCursor
+    ) -> int:
         bounds = _cutoff_and_floor(now, lifetime)
         if bounds is None:
             return 0
