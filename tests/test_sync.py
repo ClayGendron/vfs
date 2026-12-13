@@ -829,11 +829,12 @@ def test_a_ten_thousand_entry_write_costs_what_the_async_path_costs(tmp_path: Fs
             if not is_statistics_statement(statement):
                 counts[side] += 1
 
-    with VirtualFileSystem(storage=sync_storage) as fs:
+    # Disable call logging so the kernel store's writer startup on the same SQLite file cannot race first_touch.
+    with VirtualFileSystem(storage=sync_storage, log=False) as fs:
         assert fs.write(entries=entries, parents=True).success is True
 
     async def through_the_router() -> Rows[Change]:
-        router = AsyncVirtualFileSystem(storage=async_storage)
+        router = AsyncVirtualFileSystem(storage=async_storage, log=False)
         try:
             return await router.write(entries=entries, parents=True)
         finally:
