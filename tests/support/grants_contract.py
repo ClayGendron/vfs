@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path as FsPath
-from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol, TypeVar, cast
 
 import pytest
 from sqlalchemy import and_, event, insert, select, text, update
@@ -192,6 +192,9 @@ def _in_view(path: Path) -> Path:
 
 class GrantsContract:
     """Row-level grants behaviour every grant-capable backend shares."""
+
+    stores_nul_and_overwide_text: ClassVar[bool] = False
+    """Whether this leg's engine stores NUL characters and strings wider than a ``VARCHAR(N)`` in a text column."""
 
     # ------------------------------------------------------------------
     # Reads — a hidden row is a missing row
@@ -1286,7 +1289,7 @@ class GrantsContract:
                     "revision": 105,
                 },
             ]
-            if host.profile.accepts_nul_and_overwide_text:
+            if type(self).stores_nul_and_overwide_text:
                 for idx, val in enumerate(("a\x00b", "a\x00", "\x00a", "x" * 256), start=6):
                     grant_rows.append(
                         {
