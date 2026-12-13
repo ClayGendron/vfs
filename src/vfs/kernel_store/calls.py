@@ -15,6 +15,8 @@ from vfs.kernel_store.behind import BehindAccount, BehindKind
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from sqlalchemy import Table
+
     from vfs.kernel_store.destroy import Destroyer
     from vfs.kernel_store.store import KernelStore, Transaction
 
@@ -136,6 +138,15 @@ def _cutoff_and_floor(now: datetime, lifetime: timedelta) -> tuple[datetime, str
     return (cutoff, floor_ulid(cutoff))
 
 
+async def _oldest_expired_call_id(transaction: Transaction, calls: Table, floor: str) -> str | None:
+    """Return the smallest ``call_id`` below *floor* via an ordered primary-key lookup, or ``None``."""
+    return (
+        await transaction.execute(
+            select(calls.c.call_id).where(calls.c.call_id < floor).order_by(calls.c.call_id).limit(1)
+        )
+    ).scalar_one_or_none()
+
+
 def calls_destroyer(lifetime: timedelta) -> Destroyer:
     """Remove expired ``vfs_calls`` and their ``vfs_call_subjects`` in bounded key-range chunks.
 
@@ -153,11 +164,7 @@ def calls_destroyer(lifetime: timedelta) -> Destroyer:
         calls = store.tables.calls
         subjects = store.tables.call_subjects
 
-        oldest = (
-            await transaction.execute(
-                select(calls.c.call_id).where(calls.c.call_id < floor).order_by(calls.c.call_id).limit(1)
-            )
-        ).scalar_one_or_none()
+        oldest = await _oldest_expired_call_id(transaction, calls, floor)
         if oldest is None:
             return 0
 
@@ -201,10 +208,7 @@ def call_writers_destroyer(lifetime: timedelta) -> Destroyer:
         losses = store.tables.call_losses
         writers = store.tables.call_writers
 
-        has_expired_calls = (
-            await transaction.execute(select(calls.c.call_id).where(calls.c.call_id < floor).limit(1))
-        ).scalar_one_or_none()
-        if has_expired_calls is not None:
+        if await _oldest_expired_call_id(transaction, calls, floor) is not None:
             return 0
 
         removed = await store.delete_where(

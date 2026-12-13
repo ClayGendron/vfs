@@ -5,7 +5,9 @@ and the three mount-table mutations in :data:`MOUNT_METHODS` enters through :fun
 Each call mints a ULID in :mod:`vfs.call_ids`, times its duration with :class:`~vfs.deadline.Stopwatch`,
 summarizes its caller, mounts, paths, and outcome, and buffers one record on the kernel store via
 ``put_behind``. No statement is sent before the call returns, and any logging failure is counted as
-dropped without altering the call's answer, exception, or cancellation.
+dropped without altering the call's answer, exception, or cancellation. When ``log=False``, each
+call still mints a ULID and binds ``current_call()`` without timing, summarizing, registering a
+behind kind or destroyer, or opening the kernel store.
 """
 
 from __future__ import annotations
@@ -1128,7 +1130,7 @@ _LIVE_LOGS: Final[weakref.WeakSet[CallLog]] = weakref.WeakSet()
 
 
 class CallLog:
-    """Per-kernel call-log coordinator registering the calls behind kind, destroyers, and loss accounting."""
+    """Per-kernel coordinator registering call logging and destroyers, or minting ids only when ``log=False``."""
 
     def __init__(
         self,
@@ -1400,6 +1402,7 @@ def _wrap_method(name: str, method: Callable[..., Any]) -> Callable[..., Any]:
                     call_args, call_kwargs = bound.args, bound.kwargs
                     substituted = True
             elif name == "exec":
+                # exec reads a custom Mapping once before gating; sample its first entries during that pass.
                 raw_env = bound.arguments.get("env")
                 if isinstance(raw_env, Mapping) and not isinstance(raw_env, dict):
                     bound.arguments["env"] = _ObservedMapping(raw_env)

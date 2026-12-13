@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from sqlalchemy import event, func, inspect, select, update
+from sqlalchemy import event, func, inspect, select, text, update
 from sqlalchemy.exc import DatabaseError
 from sqlalchemy.pool import Pool
 from ulid import ULID
@@ -35,7 +35,7 @@ from vfs import (
     policy,
 )
 from vfs.authority import Authority, Principal
-from vfs.call_ids import _epoch_ms, current_call, current_call_id, ulid_at
+from vfs.call_ids import _epoch_ms, current_call, current_call_id, floor_ulid, ulid_at
 from vfs.call_log import LOG_LIFETIME
 from vfs.decisions import Decision
 from vfs.kernel_store import DESTROY_CHUNK, KernelStore
@@ -45,7 +45,7 @@ from vfs.steps import Step
 from vfs.storage.backends.database import seams
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Sequence
     from pathlib import Path
 
     from vfs.kernel_store import Transaction
@@ -220,7 +220,7 @@ async def _count_table(store: KernelStore, name: str) -> int:
 async def _seed_calls(
     store: KernelStore,
     call_rows: list[dict[str, object]],
-    subject_rows: list[dict[str, object]] = (),  # ty: ignore[invalid-parameter-default]
+    subject_rows: Sequence[dict[str, object]] = (),
 ) -> None:
     async def insert_all(transaction: Transaction) -> None:
         if call_rows:
@@ -626,17 +626,20 @@ async def test_a_call_inside_the_lifetime_is_kept(place: RecordPlace) -> None:
     fs, _, _ = _make_fs(place, start=now, log_lifetime=lifetime)
     try:
         id_expired = ulid_at(before_ms)
+        id_floor = floor_ulid(cutoff)
         id_exact = ulid_at(cutoff)
         id_fresh = ulid_at(after_ms)
         await _seed_calls(
             fs._kernel_store,
             [
                 _call_row(id_expired, before_ms, path="/expired.txt"),
+                _call_row(id_floor, cutoff, path="/floor.txt"),
                 _call_row(id_exact, cutoff, path="/exact.txt"),
                 _call_row(id_fresh, after_ms, path="/fresh.txt"),
             ],
             [
                 {"call_id": id_expired, "principal_id": "alice@example.com", "started_at": before_ms},
+                {"call_id": id_floor, "principal_id": "alice@example.com", "started_at": cutoff},
                 {"call_id": id_exact, "principal_id": "alice@example.com", "started_at": cutoff},
                 {"call_id": id_fresh, "principal_id": "alice@example.com", "started_at": after_ms},
             ],
@@ -648,7 +651,7 @@ async def test_a_call_inside_the_lifetime_is_kept(place: RecordPlace) -> None:
 
     remaining_ids = {row["call_id"] for row in await _fetch_table(place, "calls")}
     assert id_expired not in remaining_ids
-    assert {id_exact, id_fresh} <= remaining_ids
+    assert {id_floor, id_exact, id_fresh} <= remaining_ids
 
     # Non-UTC aware instant normalizes to the same UTC instant as UTC aware and naive instants.
     plus_five = datetime(2026, 6, 1, 5, 0, tzinfo=timezone(timedelta(hours=5)))
@@ -665,7 +668,7 @@ async def test_a_call_inside_the_lifetime_is_kept(place: RecordPlace) -> None:
         assert (await huge_fs.destroy(authority=SYSTEM)).success
     finally:
         await huge_fs.close()
-    assert {id_exact, id_fresh} <= {row["call_id"] for row in await _fetch_table(place, "calls")}
+    assert {id_floor, id_exact, id_fresh} <= {row["call_id"] for row in await _fetch_table(place, "calls")}
 
 
 @pytest.mark.slow
@@ -706,11 +709,37 @@ async def test_a_chunk_is_four_statements_and_removes_at_most_its_limit(place: R
             fresh_subjects.append({"call_id": cid, "principal_id": "alice@example.com", "started_at": ts})
 
         await _seed_calls(fs._kernel_store, [*expired_rows, *fresh_rows], [*expired_subjects, *fresh_subjects])
+        if str(place.url).startswith("postgresql"):
+
+            async def analyze_tables(tx: Transaction) -> None:
+                await tx.execute(text(f"ANALYZE {fs._kernel_store.tables.calls.fullname}"))
+                await tx.execute(text(f"ANALYZE {fs._kernel_store.tables.call_subjects.fullname}"))
+
+            await fs._kernel_store.commit(analyze_tables)
 
         sent = statements_of(fs._kernel_store)
+        raw_sent: list[tuple[str, Any]] = []
+        core = fs._kernel_store._core
+        assert core is not None
+        sync_engine = core.engine.sync_engine
+
+        def capture_raw(
+            _conn: Any,
+            _cursor: Any,
+            statement: str,
+            parameters: Any,
+            _context: Any,
+            _executemany: bool,
+        ) -> None:
+            raw_sent.append((statement, parameters))
+
+        event.listen(sync_engine, "before_cursor_execute", capture_raw)
         original_calls = fs._kernel_store._destroyers["calls"]
+        original_writers = fs._kernel_store._destroyers["call_writers"]
         chunk_counts: list[int] = []
         chunk_stmts: list[list[Sent]] = []
+        writers_stmts: list[list[Sent]] = []
+        writers_raw: list[list[tuple[str, Any]]] = []
 
         async def wrapped_calls(store: KernelStore, transaction: Transaction, now: datetime, limit: int) -> int:
             before = len(sent)
@@ -720,9 +749,37 @@ async def test_a_chunk_is_four_statements_and_removes_at_most_its_limit(place: R
             chunk_stmts.append(dml)
             return removed
 
+        async def wrapped_writers(store: KernelStore, transaction: Transaction, now: datetime, limit: int) -> int:
+            before = len(sent)
+            before_raw = len(raw_sent)
+            removed = await original_writers(store, transaction, now, limit)
+            dml = [item for item in sent[before:] if item.sql.lstrip().upper().startswith(("SELECT", "DELETE"))]
+            raw_dml = [
+                pair for pair in raw_sent[before_raw:] if pair[0].lstrip().upper().startswith(("SELECT", "DELETE"))
+            ]
+            writers_stmts.append(dml)
+            writers_raw.append(raw_dml)
+            return removed
+
         fs._kernel_store._destroyers["calls"] = wrapped_calls
-        assert (await fs.destroy(authority=SYSTEM)).success
-        await fs._kernel_store.drain()
+        fs._kernel_store._destroyers["call_writers"] = wrapped_writers
+        try:
+            assert (await fs.destroy(authority=SYSTEM)).success
+            await fs._kernel_store.drain()
+        finally:
+            event.remove(sync_engine, "before_cursor_execute", capture_raw)
+
+        if str(place.url).startswith("postgresql"):
+            probe_sql, probe_params = writers_raw[0][0]
+
+            async def explain_stale(tx: Transaction) -> str:
+                conn = await tx.connection()
+                probe_rows = (await conn.exec_driver_sql(f"EXPLAIN {probe_sql}", probe_params)).scalars().all()
+                return "\n".join(str(r) for r in probe_rows)
+
+            probe_plan = await fs._kernel_store.query(explain_stale)
+            assert "Index Only Scan" in probe_plan, probe_plan
+            assert "Seq Scan" not in probe_plan, probe_plan
     finally:
         await fs.close()
 
@@ -732,9 +789,13 @@ async def test_a_chunk_is_four_statements_and_removes_at_most_its_limit(place: R
         verbs = [item.sql.lstrip().split()[0].upper() for item in dml]
         assert verbs == ["SELECT", "SELECT", "DELETE", "DELETE"]
         assert all(item.binds <= 3 for item in dml), [item.binds for item in dml]
+        assert dml[2].binds == 2 and ">=" in dml[2].sql
+        assert dml[3].binds == 2 and ">=" in dml[3].sql
     assert len(chunk_stmts[3]) == 1
     assert chunk_stmts[3][0].sql.lstrip().split()[0].upper() == "SELECT"
     assert chunk_stmts[3][0].binds <= 3
+    assert "ORDER BY" in chunk_stmts[3][0].sql.upper()
+    assert writers_stmts and "ORDER BY" in writers_stmts[0][0].sql.upper()
 
     remaining_calls = await _fetch_table(place, "calls")
     remaining_subjects = await _fetch_table(place, "call_subjects")
@@ -866,6 +927,10 @@ async def test_losses_and_writers_go_after_their_calls(place: RecordPlace) -> No
         w_dead_expired = ulid_at(old_t + timedelta(seconds=2))
         w_held_by_loss = ulid_at(old_t + timedelta(seconds=3))
         w_limit_losses = ulid_at(old_t + timedelta(seconds=4))
+        w_ended_exact = ulid_at(old_t + timedelta(seconds=5))
+        w_dead_exact = ulid_at(old_t + timedelta(seconds=6))
+        w_post_floor = floor_ulid(cutoff)
+        w_post_floor_no_loss = ulid_at(cutoff + timedelta(seconds=1))
         standing_expired_call = ulid_at(old_t)
 
         async def seed(transaction: Transaction) -> None:
@@ -913,6 +978,34 @@ async def test_losses_and_writers_go_after_their_calls(place: RecordPlace) -> No
                         complete_through=old_t,
                         ended_at=old_t + timedelta(minutes=5),
                     ),
+                    _writer_row(
+                        w_ended_exact,
+                        started_at=old_t,
+                        written_at=old_t,
+                        complete_through=old_t,
+                        ended_at=cutoff,
+                    ),
+                    _writer_row(
+                        w_dead_exact,
+                        started_at=old_t,
+                        written_at=cutoff,
+                        complete_through=cutoff,
+                        ended_at=None,
+                    ),
+                    _writer_row(
+                        w_post_floor,
+                        started_at=old_t,
+                        written_at=old_t,
+                        complete_through=old_t,
+                        ended_at=old_t + timedelta(minutes=5),
+                    ),
+                    _writer_row(
+                        w_post_floor_no_loss,
+                        started_at=old_t,
+                        written_at=old_t,
+                        complete_through=old_t,
+                        ended_at=old_t + timedelta(minutes=5),
+                    ),
                 ],
             )
             await fs._kernel_store.insert_rows(
@@ -954,17 +1047,28 @@ async def test_losses_and_writers_go_after_their_calls(place: RecordPlace) -> No
                         last_started_at=old_t + timedelta(seconds=3),
                         recorded_at=old_t + timedelta(seconds=3),
                     ),
+                    _loss_row(
+                        w_post_floor,
+                        1,
+                        first_started_at=old_t,
+                        last_started_at=old_t + timedelta(seconds=1),
+                        recorded_at=old_t + timedelta(seconds=1),
+                    ),
                 ],
             )
 
         await fs._kernel_store.commit(seed)
 
         # Concurrent-pass safety guard: while an expired call stands, call_writers_destroyer removes nothing.
+        sent = statements_of(fs._kernel_store)
+        before_probe = len(sent)
         writers_destroyer = call_writers_destroyer(lifetime)
         blocked = await fs._kernel_store.commit(lambda tx: writers_destroyer(fs._kernel_store, tx, now, 100))
+        probe_dml = [item for item in sent[before_probe:] if item.sql.lstrip().upper().startswith("SELECT")]
+        assert probe_dml and "ORDER BY" in probe_dml[0].sql.upper()
         assert blocked == 0
-        assert await _count_table(fs._kernel_store, "call_losses") == 5
-        assert await _count_table(fs._kernel_store, "call_writers") == 5
+        assert await _count_table(fs._kernel_store, "call_losses") == 6
+        assert await _count_table(fs._kernel_store, "call_writers") == 9
 
         # Overflow underflow guard on call_writers_destroyer returns 0 without error.
         overflow_destroyer = call_writers_destroyer(timedelta.max)
@@ -975,22 +1079,40 @@ async def test_losses_and_writers_go_after_their_calls(place: RecordPlace) -> No
         assert await fs._kernel_store.commit(lambda tx: calls_destroy(fs._kernel_store, tx, now, 100)) == 1
         partial = await fs._kernel_store.commit(lambda tx: writers_destroyer(fs._kernel_store, tx, now, 2))
         assert partial == 2
-        assert await _count_table(fs._kernel_store, "call_losses") == 3
-        assert await _count_table(fs._kernel_store, "call_writers") == 5
+        assert await _count_table(fs._kernel_store, "call_losses") == 4
+        assert await _count_table(fs._kernel_store, "call_writers") == 9
 
-        # Now full destroy() finishes removing all expired losses and eligible writers.
+        # Drain one more expired loss so 1 expired loss and 3 eligible writers stand in ascending key order.
+        assert await fs._kernel_store.commit(lambda tx: writers_destroyer(fs._kernel_store, tx, now, 1)) == 1
+        assert await _count_table(fs._kernel_store, "call_losses") == 3
+        assert await _count_table(fs._kernel_store, "call_writers") == 9
+
+        # With limit=2 across 1 remaining expired loss and 3 eligible writers, remove 1 loss + 1 oldest writer only.
+        mixed = await fs._kernel_store.commit(lambda tx: writers_destroyer(fs._kernel_store, tx, now, 2))
+        assert mixed == 2
+        mid_writers = {row["writer"] for row in await _fetch_table(place, "call_writers")}
+        assert w_ended_expired not in mid_writers
+        assert {w_dead_expired, w_limit_losses} <= mid_writers
+
+        # Now full destroy() finishes removing the remaining eligible writers while keeping boundary/post-floor rows.
         assert (await fs.destroy(authority=SYSTEM)).success
     finally:
         await fs.close()
 
     remaining_writers = {row["writer"] for row in await _fetch_table(place, "call_writers")}
-    remaining_losses = [(row["writer"], row["episode"]) for row in await _fetch_table(place, "call_losses")]
+    remaining_losses = sorted((row["writer"], row["episode"]) for row in await _fetch_table(place, "call_losses"))
     assert w_ended_expired not in remaining_writers
     assert w_dead_expired not in remaining_writers
     assert w_limit_losses not in remaining_writers
-    assert w_ended_recent in remaining_writers
-    assert w_held_by_loss in remaining_writers
-    assert remaining_losses == [(w_held_by_loss, 1)]
+    assert {
+        w_ended_recent,
+        w_held_by_loss,
+        w_ended_exact,
+        w_dead_exact,
+        w_post_floor,
+        w_post_floor_no_loss,
+    } <= remaining_writers
+    assert remaining_losses == sorted([(w_held_by_loss, 1), (w_post_floor, 1)])
 
 
 @pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
