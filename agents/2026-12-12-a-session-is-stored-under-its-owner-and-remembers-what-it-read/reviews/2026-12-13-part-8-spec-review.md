@@ -122,6 +122,12 @@ Checked and found clean in this round: part 2's terms define an opened row and s
 - L5: fixed in part 2's decision 5, with the fix text's words widened to "ends it or raises why", because a row past the grace may also be a name whose ending fails, which a removal raises. Part 8's decision 12 cites the words. READ, confirmed in part 2 decision 5.
 - L6: fixed with the fix text. This landing writes `::test_a_change_through_the_fork_is_filed_under_the_forks_life_and_not_the_parents` when part 9 is on `dev`. Part 10's landing writes the rewind test. READ, confirmed.
 
+## Round 2 disposition
+
+- R2-L1: fixed with the fix text. Step 6's free by key and its free by name and life each test `removed_at <= :made_at`, where `made_at` is the `removed_at` step 2 wrote, and leave a row opened since, or opened and closed again, to whoever holds it. A test is named. EXECUTED on SQLite 3.53.1 and Postgres 16.16 by [a probe of part 8](../probes/part_8_what_step_6_frees_after_an_opening_whose_answer_was_lost.py) ([its output](../probes/part_8_what_step_6_frees_after_an_opening_whose_answer_was_lost_output.md)): on a row still forming each bounded free changed 1 row; on a fork opened, 0; on a fork opened and then closed by a removal (order D), the frees as they stood changed 1 row and the bounded frees 0; on a row the pass had freed, 0. The review's own script, run again, printed order D as before on both engines.
+- R2-L2: fixed with the fix text. Decision 7 says that through the fork a keyed change sent again is another call (part 3, decision 18). It is filled with the copied `held`, so it is refused `vfs.conflict.changed` when the parent's first send moved the file, and sent as written when `held` is null. It also says why `held` is carried. The named test also asserts the refusal, and that the file holds the first send's body once.
+- R2-L3: fixed with the fix text. Step 2.6 cites `transaction.commit()` at `store.py:607`, the retried states at `dialects.py:419` and the `KernelStoreUnavailable` it leaves as at `store.py:618`, in place of `CommitInDoubt`.
+
 ## Verdict
 
 Not yet: H1, a pass or a removal that took on a forming row before its opening still reclaims the opened fork by its key once decision 12's predicate stops the free, run on Postgres 16 and SQLite, and part 2 must change in the four places H1's fix text gives; with it M1, decision 7 rests on a rule parts 5 and 7 do not state and copies four columns of a table part 5 is widening. On `70c4c1a5`.
