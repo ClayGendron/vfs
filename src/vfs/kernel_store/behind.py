@@ -742,6 +742,15 @@ async def _drive_writer(
         final._finish()
 
 
+def _finish_abandoned(task: asyncio.Task[None], wake: asyncio.Event) -> None:
+    """Keep *task* alive on its own loop until *wake* lets it finish cleanly."""
+    if task.done():
+        return
+    _ABANDONED.add(task)
+    task.add_done_callback(_ABANDONED.discard)
+    wake.set()
+
+
 def _abandon_writer(
     task: asyncio.Task[None],
     wake: asyncio.Event,
@@ -754,16 +763,14 @@ def _abandon_writer(
     warnings.warn(f"unclosed kernel store at {label}; call await fs.close()", ResourceWarning, stacklevel=2)
     if loop.is_closed():
         return
-    _ABANDONED.add(task)
-    task.add_done_callback(_ABANDONED.discard)
     try:
         running = asyncio.get_running_loop()
     except RuntimeError:
         running = None
     if running is loop:
-        wake.set()
+        _finish_abandoned(task, wake)
     else:
-        loop.call_soon_threadsafe(wake.set)
+        loop.call_soon_threadsafe(_finish_abandoned, task, wake)
 
 
 async def _ended(task: asyncio.Task[None] | None, timeout: float | None) -> None:

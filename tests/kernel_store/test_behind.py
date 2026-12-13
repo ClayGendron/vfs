@@ -1667,13 +1667,15 @@ async def test_dropping_an_unclosed_filesystem_reclaims_cleanly_with_resource_wa
         assert loop_errors == [], loop_errors
         assert not behind_mod._ABANDONED
 
-        # Edge paths of _abandon_writer: done task (no-op), closed loop (warns only), and cross-thread wake.
+        # Edge paths of _abandon_writer / _finish_abandoned: done task (no-op), closed loop (warns only), off-thread.
         done_task: asyncio.Task[None] = loop.create_task(asyncio.sleep(0))
         await done_task
         with warnings.catch_warnings(record=True) as done_caught:
             warnings.simplefilter("always", ResourceWarning)
             behind_mod._abandon_writer(done_task, asyncio.Event(), loop, "done")
+            behind_mod._finish_abandoned(done_task, asyncio.Event())
         assert done_caught == []
+        assert done_task not in behind_mod._ABANDONED
 
         class _ClosedLoopStub:
             def is_closed(self) -> bool:
@@ -1702,6 +1704,7 @@ async def test_dropping_an_unclosed_filesystem_reclaims_cleanly_with_resource_wa
                 warnings.simplefilter("always", ResourceWarning)
                 await asyncio.to_thread(behind_mod._abandon_writer, pending_task, wake_pending, loop, "off-thread")
             await pending_task
+            await turns_of_the_loop()
             assert any("off-thread" in str(w.message) for w in thread_caught)
             assert not behind_mod._ABANDONED
         finally:
