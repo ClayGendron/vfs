@@ -190,6 +190,8 @@ def replace(
     new_string: str,
     replace_all: bool = False,
     budget: FuzzyBudget | None = None,
+    *,
+    max_bytes: int | None = None,
 ) -> ReplaceResult:
     """Replace old_string with new_string in content.
 
@@ -202,7 +204,9 @@ def replace(
     when none is given), which only they spend; a fuzzy level that
     spends it gives no verdict, and the call is refused with the
     exact-match requirement. An exact match is answered whatever the
-    budget holds.
+    budget holds. When *max_bytes* is set, any replacement whose
+    normalized UTF-8 output would exceed *max_bytes* bytes fails before
+    allocating the result string.
     """
     if not old_string:
         return ReplaceResult(
@@ -245,6 +249,10 @@ def replace(
             )
 
         if replace_all and is_exact:
+            if max_bytes is not None:
+                projected = _utf8_len(content) + len(matches) * (_utf8_len(new_string) - _utf8_len(old_string))
+                if projected > max_bytes:
+                    return ReplaceResult(success=False, error=f"edited content exceeds {max_bytes}-byte wire limit")
             new_content = content.replace(old_string, new_string)
             return ReplaceResult(
                 success=True,
@@ -255,6 +263,10 @@ def replace(
 
         if len(matches) == 1:
             [sole] = matches
+            if max_bytes is not None:
+                projected = _utf8_len(content) - _utf8_len(content[sole.start : sole.end]) + _utf8_len(new_string)
+                if projected > max_bytes:
+                    return ReplaceResult(success=False, error=f"edited content exceeds {max_bytes}-byte wire limit")
             new_content = content[: sole.start] + new_string + content[sole.end :]
             return ReplaceResult(
                 success=True,
@@ -287,16 +299,17 @@ def replace(
     )
 
 
-def apply_edits(content: str, edits: Sequence[EditOperation]) -> ReplaceResult:
+def apply_edits(content: str, edits: Sequence[EditOperation], *, max_bytes: int | None = None) -> ReplaceResult:
     """Thread *edits* through :func:`replace` sequentially.
 
     Each edit sees the content the previous one left — the composition
     ``EditOperation`` promises. The first failure returns unchanged;
     success carries the final content. An empty sequence is a success
-    that returns the input.
+    that returns the input. When *max_bytes* is set, any step that would
+    exceed *max_bytes* UTF-8 bytes fails before allocating unbounded output.
     """
     for op in edits:
-        outcome = replace(content, op.old, op.new, replace_all=op.replace_all)
+        outcome = replace(content, op.old, op.new, replace_all=op.replace_all, max_bytes=max_bytes)
         if not outcome.success or outcome.content is None:
             return outcome
         content = outcome.content
@@ -306,6 +319,11 @@ def apply_edits(content: str, edits: Sequence[EditOperation]) -> ReplaceResult:
 # -----------------------------------------------------------------------------
 # Internal helpers
 # -----------------------------------------------------------------------------
+
+
+def _utf8_len(text: str) -> int:
+    """UTF-8 byte length of *text*, avoiding temporary encoding on ASCII inputs."""
+    return len(text) if text.isascii() else len(text.encode("utf-8"))
 
 
 def _lines_of(content: str) -> _Lines:

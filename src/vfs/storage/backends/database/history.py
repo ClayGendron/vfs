@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import and_, column, func, select, true, values
 
-from vfs.deadline import WALL_TIME_BUDGET, Deadline, current_row_ceiling
+from vfs.deadline import WALL_TIME_BUDGET, Deadline, current_row_ceiling, current_verb_ceilings
 from vfs.models import VersionRow
 from vfs.models.rows import ULIDKey, vid_at
 from vfs.offload import wall_truncation
@@ -89,6 +89,8 @@ async def version_rows(
         return refused("versions", bad, answer=Versions)
     parsed_after = None if after is None else parse_version_key(after)
     page_size = limit if limit is not None else (HISTORY_BATCH_PAGE_ROWS if is_batch else HISTORY_PAGE_ROWS)
+    if (vcap := current_verb_ceilings().versions_limit) is not None:
+        page_size = min(page_size, vcap)
     cap = current_row_ceiling()
     deadline = Deadline.after(WALL_TIME_BUDGET)
 

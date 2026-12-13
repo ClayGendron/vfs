@@ -28,11 +28,18 @@ if TYPE_CHECKING:
     from vfs.storage.replace import EditOperation
 
 
-def applied_text(target: Path, *, kind: str, content: str | None, edits: Sequence[EditOperation]) -> str | ResultError:
+def applied_text(
+    target: Path,
+    *,
+    kind: str,
+    content: str | None,
+    edits: Sequence[EditOperation],
+    max_bytes: int | None = None,
+) -> str | ResultError:
     """Apply *edits* to one target's text without constructing or hashing the final ``Entry``."""
     if kind not in CONTENT_KINDS or content is None:
         return classified(ErrorKind.wrong_kind, target, detail="no editable content", data={"kind": kind})
-    outcome = apply_edits(content, edits)
+    outcome = apply_edits(content, edits, max_bytes=max_bytes)
     if not outcome.success or outcome.content is None:
         data = {"new_present": True} if outcome.new_present else None
         return classified(ErrorKind.invalid, target, detail=outcome.error or "the edit did not apply", data=data)

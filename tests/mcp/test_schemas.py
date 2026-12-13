@@ -814,3 +814,34 @@ def test_call_args_enforces_base64_and_write_entries_caps(monkeypatch: pytest.Mo
     )
     assert isinstance(too_big_batch, Outcome) and not too_big_batch.success
     assert too_big_batch.errors[0].kind is ErrorKind.invalid
+
+
+def test_call_args_enforces_wire_batch_item_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Array and map parameters past the MCP item cap are rejected before materializing items."""
+    cap = 4
+    monkeypatch.setattr(schemas_mod, "WIRE_MAX_BATCH_ITEMS", cap)
+
+    over_cases: list[tuple[Op, dict[str, Any]]] = [
+        ("write", {"entries": [{"path": f"/f{i}.txt", "content": ""} for i in range(cap + 1)]}),
+        ("mkedge", {"edges": [{"source": "/a", "target": f"/b{i}", "edge_type": "ref"} for i in range(cap + 1)]}),
+        ("copy", {"copies": [{"src": "/a", "dest": f"/b{i}"} for i in range(cap + 1)]}),
+        ("edit", {"path": "/a", "edits": [{"old": "a", "new": "b"} for _ in range(cap + 1)]}),
+        ("read", {"paths": [f"/f{i}.txt" for i in range(cap + 1)]}),
+        ("stat", {"paths": [f"/f{i}.txt" for i in range(cap + 1)]}),
+        ("glob", {"pattern": "*", "globs_not": [f"*.x{i}" for i in range(cap + 1)]}),
+        ("ls", {"path": "/", "columns": sorted(ROW_FIELDS)[: cap + 1]}),
+        ("delete", {"paths": ["/a"], "if_vids": {f"/f{i}": VALID_VID for i in range(cap + 1)}}),
+        ("exec", {"path": "/bin/run", "env": {f"K{i}": "v" for i in range(cap + 1)}}),
+        ("exec", {"path": "/bin/run", "arguments": {f"k{i}": i for i in range(cap + 1)}}),
+    ]
+    for op, payload in over_cases:
+        out = call_args(op, payload, defer_entries=(op == "write"))
+        assert isinstance(out, Outcome) and not out.success, (op, out)
+        assert out.errors[0].kind is ErrorKind.invalid, (op, out.errors)
+
+    # Advertised JSON schemas carry maxItems/maxProperties matching the wire item cap.
+    assert input_schema("write")["properties"]["entries"]["maxItems"] == schemas_mod.WIRE_MAX_BATCH_ITEMS
+    assert input_schema("read")["properties"]["paths"]["maxItems"] == schemas_mod.WIRE_MAX_BATCH_ITEMS
+    assert input_schema("mkedge")["properties"]["edges"]["maxItems"] == schemas_mod.WIRE_MAX_BATCH_ITEMS
+    assert input_schema("delete")["properties"]["if_vids"]["maxProperties"] == schemas_mod.WIRE_MAX_BATCH_ITEMS
+    assert input_schema("exec")["properties"]["env"]["maxProperties"] == schemas_mod.WIRE_MAX_BATCH_ITEMS

@@ -525,3 +525,32 @@ def test_replace_reports_new_present_only_when_old_is_absent_and_normalized_new_
     assert budgeted.success is False and budgeted.error == BUDGET_REFUSAL and budgeted.new_present is False
     fuzzy_all = replace("  hello  \n  sub  \nworld", "hello\nsub", "world", replace_all=True)
     assert fuzzy_all.success is False and fuzzy_all.new_present is False
+
+
+def test_replace_and_apply_edits_refuse_crlf_and_single_growth_before_allocation() -> None:
+    """Line-ending normalization cannot bypass ``max_bytes``; oversized outputs fail before allocation."""
+    content = "a\n" * 500
+    crlf_op = EditOperation(old="a\r\n", new="X" * 1_000, replace_all=True)
+    tracemalloc.start()
+    try:
+        crlf_res = apply_edits(content, [crlf_op], max_bytes=2_000)
+        _, crlf_peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert crlf_res.success is False and crlf_res.error is not None and "2000-byte" in crlf_res.error
+    assert crlf_peak < 250_000
+
+    payload = "X" * 500_000
+    tracemalloc.start()
+    try:
+        single_res = replace("a\nb\n", "a\r\n", payload, max_bytes=2_000)
+        _, single_peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert single_res.success is False and single_res.error is not None and "2000-byte" in single_res.error
+    assert single_peak < 250_000
+
+    within = apply_edits("a\r\nb\r\n", [EditOperation(old="a\n", new="aa\n", replace_all=True)], max_bytes=16)
+    assert within.success is True and within.content == "aa\nb\n"
+    multibyte = replace("a\n", "a", "é" * 5, max_bytes=8)
+    assert multibyte.success is False and multibyte.error is not None and "8-byte" in multibyte.error

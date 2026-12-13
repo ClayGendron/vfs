@@ -23,6 +23,7 @@ import posixpath
 from functools import partial
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, Protocol
 
+from vfs.deadline import current_verb_ceilings
 from vfs.offload import at_the_wall, call_offloaded, offload_pool
 from vfs.paths import resolve_path
 from vfs.results import ErrorKind, kind_family
@@ -468,9 +469,10 @@ async def named_paths(
             return read
         data = read
     work = partial(gathered, typed, data, asked.cwd)
-    if data is None or len(data) < LIST_OFFLOAD_BYTES:
-        return work()
-    return await call_offloaded(offload_pool(), work)
+    paths = work() if data is None or len(data) < LIST_OFFLOAD_BYTES else await call_offloaded(offload_pool(), work)
+    if (item_cap := current_verb_ceilings().batch_items) is not None and len(paths) > item_cap:
+        return Ran(((2, f"{name}: path list exceeds {item_cap}-item wire limit\n".encode()),), 2)
+    return paths
 
 
 async def read_list(caller: Caller, name: str, asked: Invocation, source: str) -> bytes | Ran | Reads:

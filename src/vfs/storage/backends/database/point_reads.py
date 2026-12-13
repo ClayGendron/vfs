@@ -25,12 +25,18 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, cast
 
+from sqlalchemy import LargeBinary, func
+from sqlalchemy import cast as sql_cast
+
+from vfs.deadline import ReadBudget, current_read_budget, current_verb_ceilings
 from vfs.models import RENDERED_STATUSES, EntryRow
 from vfs.models.media import FAILURE_STATUSES
-from vfs.paths import TRASH_ROOT, Path
+from vfs.paths import TRASH_ROOT, Path, address_of
 from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused, wrong_kind
 from vfs.storage import slicing
+from vfs.storage.backends.database.descent import rows_by_path
 from vfs.storage.backends.database.reads import (
+    BODY_FIELDS,
     BODY_PRESENT,
     CONTENT_KINDS,
     effective_columns,
@@ -39,7 +45,7 @@ from vfs.storage.backends.database.reads import (
     road_observation,
     screen,
 )
-from vfs.storage.backends.database.rights import denied
+from vfs.storage.backends.database.rights import RIGHTS_FIELDS, denied
 from vfs.storage.backends.database.slices import SQL_INT_MAX
 from vfs.storage.slicing import (
     RANGE_FIELDS,
@@ -56,6 +62,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy.engine import RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.sql import ColumnElement
 
     from vfs.models.rows import VFSTables
     from vfs.ops import ByteRange
@@ -98,12 +105,41 @@ async def read_rows(
         )
         return slice_rows(whole, span, checked=check is not None, strip_source=added_source)
     fetched = effective_columns(columns, content=True)
+    budget = current_read_budget()
+    if budget is None and (byte_cap := current_verb_ceilings().read_bytes) is not None and len(targets) > 1:
+        budget = ReadBudget(limit=byte_cap)
+    staged: ReadBudget | None = None
+    cut_warning: list[ResultError] = []
+    read_targets: Sequence[Path] = targets
+    if budget is not None and (fetched & BODY_FIELDS):
+        staged = ReadBudget(limit=budget.limit, used=budget.used, truncated=budget.truncated)
+        read_targets, truncated = await _cap_batch_targets(
+            session, tables, profile, membership_budget, targets, fetched, staged, view, span=span
+        )
+        if truncated:
+            detail = (
+                f"batch read reached the {staged.limit}-byte wire ceiling; "
+                "read remaining paths in smaller batches or with range"
+            )
+            cut_warning.append(
+                classified(
+                    ErrorKind.truncated,
+                    severity=Severity.warning,
+                    detail=detail,
+                    data={"read_bytes": staged.limit},
+                )
+            )
+    if not read_targets:
+        if staged is not None:
+            assert budget is not None
+            budget.used, budget.truncated = staged.used, staged.truncated
+        return Rows[EntryRow](ops=("read",), rows=[], errors=cut_warning)
     rows, errors = await _point_rows(
         session,
         tables,
         profile,
         membership_budget,
-        targets,
+        read_targets,
         fetched,
         content_only=True,
         view=view,
@@ -111,6 +147,9 @@ async def read_rows(
         check=check,
         span=span,
     )
+    if staged is not None:
+        assert budget is not None
+        budget.used, budget.truncated = staged.used, staged.truncated
     if "content" in fetched:
         rows, notes = render_notes(rows)
         errors = [*errors, *notes]
@@ -120,7 +159,7 @@ async def read_rows(
             cut_row(row, span, account=False) if row.content == "" and "range_start" not in row.populated else row
             for row in rows
         ]
-    return Rows[EntryRow](ops=("read",), rows=rows, errors=errors)
+    return Rows[EntryRow](ops=("read",), rows=rows, errors=[*errors, *cut_warning])
 
 
 async def stat_rows(
@@ -333,3 +372,95 @@ def _range_problem(span: ByteRange, columns: frozenset[str] | None) -> str | Non
     if (problem := one_body_violation(columns)) is not None:
         return f"read range: {problem}"
     return None
+
+
+async def _cap_batch_targets(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    targets: Sequence[Path],
+    fetched: frozenset[str],
+    budget: ReadBudget,
+    view: Visibility | None,
+    *,
+    span: ByteRange | None = None,
+) -> tuple[list[Path], bool]:
+    """Prefix of *targets* whose requested body bytes fit *budget*, judging exact rows without body transfer."""
+    entry = tables.entry
+    want_content = "content" in fetched
+    want_data = "data" in fetched
+    columns: list[ColumnElement[Any]] = [entry.c.path, entry.c.kind, entry.c.deleted_at]
+    if view is not None:
+        columns.extend(entry.c[field] for field in sorted(RIGHTS_FIELDS))
+    length_fn = getattr(func, profile.stored_length)
+    if want_content:
+        content_col: ColumnElement[Any] = (
+            sql_cast(tables.content.c.content, LargeBinary) if profile.content_bytes else tables.content.c.content
+        )
+        columns.append(length_fn(content_col).label("content_bytes"))
+    if want_data:
+        columns.append(length_fn(tables.blobs.c.data).label("blob_bytes"))
+    source = tables.bodies_joined(content=want_content, data=want_data)
+    addresses = {str(target): address_of(str(target)) for target in targets}
+    live_paths = [addr.stored for addr in addresses.values() if not addr.trashed]
+    trash_paths = [addr.stored for addr in addresses.values() if addr.trashed]
+    live_rows = (
+        await rows_by_path(session, entry, live_paths, columns, profile, membership_budget, side="live", source=source)
+        if live_paths
+        else {}
+    )
+    trash_rows = (
+        await rows_by_path(
+            session, entry, trash_paths, columns, profile, membership_budget, side="newest_deleted", source=source
+        )
+        if trash_paths
+        else {}
+    )
+    kept: list[Path] = []
+    for target in targets:
+        addr = addresses[str(target)]
+        mapping = (trash_rows if addr.trashed else live_rows).get(addr.stored)
+        if (
+            mapping is None
+            or (mapping["deleted_at"] is not None) != addr.trashed
+            or mapping["kind"] not in CONTENT_KINDS
+            or (view is not None and not view.reads(mapping))
+        ):
+            kept.append(target)
+            continue
+        charged = _charged_body_bytes(
+            mapping,
+            want_content=want_content,
+            want_data=want_data,
+            span=span,
+            body_slice=profile.body_slice,
+        )
+        if not budget.charge(charged):
+            return kept, True
+        kept.append(target)
+    return kept, False
+
+
+def _charged_body_bytes(
+    mapping: RowMapping,
+    *,
+    want_content: bool,
+    want_data: bool,
+    span: ByteRange | None,
+    body_slice: str | None,
+) -> int:
+    """Bytes a target loads for its requested body columns, bounded by *span* when ranged."""
+    content_len = int(mapping["content_bytes"] or 0) if want_content else 0
+    blob_len = int(mapping["blob_bytes"] or 0) if want_data else 0
+    if span is None:
+        return content_len + blob_len
+    charged = 0
+    if want_content and content_len > 0:
+        if body_slice == "convert_to":
+            charged += min(content_len, span.offset + span.length)
+        else:
+            charged += min(max(0, content_len - span.offset), span.length)
+    if want_data and blob_len > 0:
+        charged += min(max(0, blob_len - span.offset), span.length)
+    return charged

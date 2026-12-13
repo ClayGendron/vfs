@@ -95,6 +95,9 @@ MCP_DEFAULT_ACTOR: Final[Principal] = Principal("service:mcp", kind="service")
 ATTEST_MEMBERS_META_KEY: Final[str] = "dev.vfs/members"
 """MCP ``params._meta`` key carrying room member identifiers on an attested HTTP request."""
 
+MAX_SESSIONS_PER_OWNER: Final[int] = 64
+"""Maximum concurrent legacy Streamable HTTP sessions admitted per subject identity (or anonymous pool)."""
+
 _SHIELDED_OPS: Final[frozenset[Op]] = WRITE_GATED_OPS | EXEC_OPS
 _SCOPE_AUTH_KEY: Final[str] = "vfs.mcp.request_auth"
 
@@ -796,6 +799,27 @@ def _build_server(
     )
 
 
+class _BoundedSessionManager(StreamableHTTPSessionManager):
+    """``StreamableHTTPSessionManager`` enforcing a per-owner cap on concurrent legacy HTTP sessions."""
+
+    def __init__(self, *args: Any, max_sessions_per_owner: int = MAX_SESSIONS_PER_OWNER, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.max_sessions_per_owner = max_sessions_per_owner
+
+    def _admit_session(self, requestor: Any) -> Any:
+        if requestor is None:
+            owned = len(self._server_instances) - len(self._session_owners)
+        else:
+            subject = requestor.get("subject")
+            owned = sum(1 for owner in self._session_owners.values() if owner.get("subject") == subject)
+        if owned >= self.max_sessions_per_owner:
+            _log.warning(
+                "Refusing legacy HTTP session: caller reached per-owner limit (%d)", self.max_sessions_per_owner
+            )
+            return None
+        return super()._admit_session(requestor)
+
+
 class _SessionManagerASGI:
     """Thin ASGI adapter routing exact HTTP paths into a ``StreamableHTTPSessionManager``."""
 
@@ -881,12 +905,8 @@ def _build_http_app(
     )
     security = _security_settings_for(config.host)
     max_body = DEFAULT_MAX_REQUEST_BODY_SIZE
-    cli_manager = StreamableHTTPSessionManager(
-        app=cli_server, security_settings=security, max_request_body_size=max_body
-    )
-    verbs_manager = StreamableHTTPSessionManager(
-        app=verbs_server, security_settings=security, max_request_body_size=max_body
-    )
+    cli_manager = _BoundedSessionManager(app=cli_server, security_settings=security, max_request_body_size=max_body)
+    verbs_manager = _BoundedSessionManager(app=verbs_server, security_settings=security, max_request_body_size=max_body)
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette) -> Any:

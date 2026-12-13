@@ -47,6 +47,41 @@ CHECK_EVERY: Final = 64
 _ROW_CEILING: Final[ContextVar[int | None]] = ContextVar("vfs_row_ceiling", default=None)
 
 
+@dataclass(frozen=True, slots=True)
+class VerbCeilings:
+    """Ambient wire upper bounds on expensive verb parameters, each ``None`` when uncapped."""
+
+    search_limit: int | None = None
+    traverse_limit: int | None = None
+    traverse_depth: int | None = None
+    versions_limit: int | None = None
+    read_bytes: int | None = None
+    batch_items: int | None = None
+    edit_bytes: int | None = None
+
+
+@dataclass(slots=True)
+class ReadBudget:
+    """Mutable byte ledger shared across every mount of one batch ``read(paths=...)`` call."""
+
+    limit: int
+    used: int = 0
+    truncated: bool = False
+
+    def charge(self, size: int) -> bool:
+        """Debit *size* bytes when within ``limit`` (always admitting the first non-empty body); else mark truncated."""
+        if self.used > 0 and self.used + size > self.limit:
+            self.truncated = True
+            return False
+        self.used += size
+        return True
+
+
+_DEFAULT_VERB_CEILINGS: Final = VerbCeilings()
+_VERB_CEILINGS: Final[ContextVar[VerbCeilings | None]] = ContextVar("vfs_verb_ceilings", default=None)
+_READ_BUDGET: Final[ContextVar[ReadBudget | None]] = ContextVar("vfs_read_budget", default=None)
+
+
 def current_row_ceiling() -> int | None:
     """Return the active ambient row ceiling for unpaged wire reads, or ``None`` when uncapped."""
     return _ROW_CEILING.get()
@@ -55,13 +90,61 @@ def current_row_ceiling() -> int | None:
 @contextmanager
 def row_ceiling(limit: int | None) -> Generator[None]:
     """Tighten the ambient row ceiling to *limit* for the duration of this block."""
-    current = _ROW_CEILING.get()
-    effective = limit if current is None else (current if limit is None else min(current, limit))
-    token = _ROW_CEILING.set(effective)
+    token = _ROW_CEILING.set(_tighter(_ROW_CEILING.get(), limit))
     try:
         yield
     finally:
         _ROW_CEILING.reset(token)
+
+
+def current_verb_ceilings() -> VerbCeilings:
+    """Return the active ambient wire ceilings for bounded verbs."""
+    return _VERB_CEILINGS.get() or _DEFAULT_VERB_CEILINGS
+
+
+@contextmanager
+def verb_ceilings(
+    *,
+    search_limit: int | None = None,
+    traverse_limit: int | None = None,
+    traverse_depth: int | None = None,
+    versions_limit: int | None = None,
+    read_bytes: int | None = None,
+    batch_items: int | None = None,
+    edit_bytes: int | None = None,
+) -> Generator[None]:
+    """Tighten ambient wire ceilings for bounded verbs, lists, reads, and edits."""
+    cur = current_verb_ceilings()
+    nxt = VerbCeilings(
+        search_limit=_tighter(cur.search_limit, search_limit),
+        traverse_limit=_tighter(cur.traverse_limit, traverse_limit),
+        traverse_depth=_tighter(cur.traverse_depth, traverse_depth),
+        versions_limit=_tighter(cur.versions_limit, versions_limit),
+        read_bytes=_tighter(cur.read_bytes, read_bytes),
+        batch_items=_tighter(cur.batch_items, batch_items),
+        edit_bytes=_tighter(cur.edit_bytes, edit_bytes),
+    )
+    token = _VERB_CEILINGS.set(nxt)
+    try:
+        yield
+    finally:
+        _VERB_CEILINGS.reset(token)
+
+
+def current_read_budget() -> ReadBudget | None:
+    """Return the active shared byte ledger for an in-flight batch ``read``, or ``None``."""
+    return _READ_BUDGET.get()
+
+
+@contextmanager
+def read_budget(limit: int) -> Generator[ReadBudget]:
+    """Install a fresh shared :class:`ReadBudget` capped at *limit* for one batch ``read``."""
+    budget = ReadBudget(limit=limit)
+    token = _READ_BUDGET.set(budget)
+    try:
+        yield budget
+    finally:
+        _READ_BUDGET.reset(token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,3 +191,13 @@ class Deadline:
             if not chunk:
                 return
             yield chunk
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _tighter(current: int | None, requested: int | None) -> int | None:
+    """Tighten an optional ceiling *current* by *requested*, never raising an active cap."""
+    return requested if current is None else (current if requested is None else min(current, requested))

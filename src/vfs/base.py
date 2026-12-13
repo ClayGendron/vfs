@@ -59,7 +59,14 @@ from vfs import decisions, judging, steps
 from vfs.authority import Authority, caller_for, owner_refusal, runs_anonymous, warn_if_system_default
 from vfs.caller_rights import shown_rights
 from vfs.cursor import Cursor
-from vfs.deadline import WALL_TIME_BUDGET, Deadline
+from vfs.deadline import (
+    WALL_TIME_BUDGET,
+    Deadline,
+    ReadBudget,
+    current_read_budget,
+    current_verb_ceilings,
+    read_budget,
+)
 from vfs.decisions import Policy, PolicySet
 from vfs.exceptions import MountError, raise_lone_or_group
 from vfs.fanout import planned_scope, scope_argument, scope_skips
@@ -1015,6 +1022,11 @@ class AsyncVirtualFileSystem(Kernel):
             asked["verify"] = False
         if version is not None:
             asked["version"] = version
+        byte_cap = current_verb_ceilings().read_bytes
+        wants_body = columns is None or "content" in columns or "data" in columns
+        if paths is not None and len(paths) > 1 and byte_cap is not None and wants_body:
+            with read_budget(byte_cap):
+                return await self._route_single("read", Rows[EntryRow], path, paths, call=call, **asked)
         return await self._route_single("read", Rows[EntryRow], path, paths, call=call, **asked)
 
     async def stat(
@@ -1078,6 +1090,10 @@ class AsyncVirtualFileSystem(Kernel):
         }
         if (wrong := self._gate_params("versions", **call)) is not None:
             return refused("versions", wrong, answer=Versions)
+        if (cap := current_verb_ceilings().versions_limit) is not None and limit is not None and limit > cap:
+            return refused(
+                "versions", classified(ErrorKind.invalid, detail=f"versions.limit: must be <= {cap}"), answer=Versions
+            )
         ans = await self._route_single(
             "versions", Versions, path, paths, call=call, after=after, limit=limit, authority=authority
         )
@@ -2228,6 +2244,8 @@ class AsyncVirtualFileSystem(Kernel):
         wrong = self._gate_params("search", **call)
         if wrong is not None:
             return refused("search", wrong)
+        if (cap := current_verb_ceilings().search_limit) is not None and limit > cap:
+            return refused("search", classified(ErrorKind.invalid, detail=f"search.limit: must be <= {cap}"))
         try:
             globs = expand_channel("globs", globs, verb="search")
             globs_not = expand_channel("globs_not", globs_not)
@@ -2294,6 +2312,21 @@ class AsyncVirtualFileSystem(Kernel):
         wrong = self._gate_params("traverse", **call)
         if wrong is not None:
             return refused("traverse", wrong)
+        ceilings = current_verb_ceilings()
+        if ceilings.traverse_depth is not None and (depth is None or depth > ceilings.traverse_depth):
+            detail = (
+                f"traverse.depth: must be an integer <= {ceilings.traverse_depth} (unbounded depth is not allowed)"
+                if depth is None
+                else f"traverse.depth: must be <= {ceilings.traverse_depth}"
+            )
+            return refused("traverse", classified(ErrorKind.invalid, detail=detail))
+        if ceilings.traverse_limit is not None and (limit is None or limit > ceilings.traverse_limit):
+            detail = (
+                f"traverse.limit: must be an integer <= {ceilings.traverse_limit} (unbounded limit is not allowed)"
+                if limit is None
+                else f"traverse.limit: must be <= {ceilings.traverse_limit}"
+            )
+            return refused("traverse", classified(ErrorKind.invalid, detail=detail))
         return await self._route_single("traverse", Graph, path, paths, call=call, authority=authority, **kwargs)
 
     # -------------------------------------------------------------------
@@ -2670,6 +2703,19 @@ class AsyncVirtualFileSystem(Kernel):
         admitted = await self._admit(op, answer, call, plan=plan, narrow=narrow, extra=extra)
         if admitted.answer is not None:
             return admitted.answer
+        if op == "read" and (budget := current_read_budget()) is not None:
+            budgeted: list[A] = []
+            budgeted_indices: list[int] = []
+            for index, slot in admitted.kept:
+                if budget.truncated:
+                    break
+                before_used = budget.used
+                part = await dispatch(slot)
+                if isinstance(part, Rows) and part.rows and budget.used == before_used and not budget.truncated:
+                    part = as_answer(_enforce_read_budget(as_answer(part, Rows[EntryRow]), budget), answer)
+                budgeted.append(part)
+                budgeted_indices.append(index)
+            return _merge_slots(op, answer, len(plan), budgeted_indices, budgeted, admitted.settled)
         dispatches = [dispatch(slot) for _, slot in admitted.kept]
         kept_indices = [i for i, _ in admitted.kept]
         slot_count = len(plan)
@@ -3927,3 +3973,23 @@ def _merge_slots(
     for idx, res in refusals:
         slots[idx] = res
     return answer.merge([res for res in slots if res is not None], op=op)
+
+
+def _enforce_read_budget(result: Rows[EntryRow], budget: ReadBudget) -> Rows[EntryRow]:
+    """Apply *budget* to a non-database storage's returned rows when the storage did not debit it itself."""
+    kept: list[EntryRow] = []
+    for row in result.rows:
+        size = (len(row.content.encode("utf-8")) if row.content is not None else 0) + (
+            len(row.data) if row.data is not None else 0
+        )
+        if not budget.charge(size):
+            detail = (
+                f"batch read reached the {budget.limit}-byte wire ceiling; "
+                "read remaining paths in smaller batches or with range"
+            )
+            warning = classified(
+                ErrorKind.truncated, severity=Severity.warning, detail=detail, data={"read_bytes": budget.limit}
+            )
+            return result.model_copy(update={"rows": tuple(kept), "errors": [*result.errors, warning]})
+        kept.append(row)
+    return result
