@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
-from sqlalchemy import delete, insert, literal, select, tuple_
+from sqlalchemy import and_, delete, insert, literal, select, tuple_
 
 from vfs.call_ids import MonotonicUlid
 from vfs.call_ids import floor_ulid as floor_ulid
@@ -46,10 +46,16 @@ _CHANGE_ULIDS: Final = MonotonicUlid()
 
 
 class ExpiredHistory(NamedTuple):
-    """Outcome of one bounded history-expiry slice: file rows removed and whether more remain."""
+    """Outcome of one bounded history-expiry slice: file rows removed, whether more remain, and where to resume.
+
+    *resume* is the oldest change id the slice left standing below the
+    cutoff, which the pass's next slice probes from; ``None`` probes from
+    the start.
+    """
 
     removed: int
     has_more: bool
+    resume: str | None = None
 
 
 def checked_history_days(value: object) -> int:
@@ -137,17 +143,25 @@ async def remove_expired(
     tables: VFSTables,
     cutoff: datetime,
     limit: int = HISTORY_SLICE_LIMIT,
+    *,
+    resume: str | None = None,
 ) -> ExpiredHistory:
     """Remove at most *limit* oldest trash-history file rows older than *cutoff*, plus their spent headers.
 
     Each statement carries at most four binds and a two-sided scalar
     ``change_id`` range from the ordered oldest-key probe so index range scans
-    hold even under stale planner statistics. When fewer than *limit* + 1 file
+    hold even under stale planner statistics. The probe starts at *resume*,
+    the ``resume`` of the same pass's previous slice, so a slice never
+    re-walks the index entries earlier slices removed; when nothing stands
+    from there it probes once from the start. When fewer than *limit* + 1 file
     rows sit below *cutoff*, every row older than *cutoff* across all three
     tables is deleted and ``has_more`` is false. Otherwise the *limit* oldest
     file rows are removed by a typed composite-key range, and subject and
     change rows are deleted up through the last change whose final file row
     left in this slice, leaving zero orphaned headers at any stop point.
+    A change committed late with an id below *resume* is found by one probe
+    from the start in the slice that empties the range, which then reports
+    ``has_more`` with no ``resume``, so the pass's next slice sweeps it.
     """
     if limit < 1:
         raise ValueError(f"limit must be at least 1, got {limit}")
@@ -157,8 +171,10 @@ async def remove_expired(
     bound = floor_ulid(cutoff)
 
     # Quiet passes return in one key-indexed probe and issue zero DELETE statements.
-    probe = select(entries.c.change_id).where(entries.c.change_id < bound).order_by(entries.c.change_id).limit(1)
-    oldest = (await session.execute(probe)).scalar_one_or_none()
+    oldest = await _oldest_entry(session, tables, bound, resume)
+    if oldest is None and resume is not None:
+        resume = None
+        oldest = await _oldest_entry(session, tables, bound, None)
     if oldest is None:
         return ExpiredHistory(0, False)
 
@@ -197,7 +213,7 @@ async def remove_expired(
                 delete(subjects).where(subjects.c.change_id >= oldest, subjects.c.change_id < last_cid)
             )
             await session.execute(delete(history).where(history.c.change_id >= oldest, history.c.change_id < last_cid))
-        return ExpiredHistory(max(0, int(deleted.rowcount)), True)
+        return ExpiredHistory(max(0, int(deleted.rowcount)), True, next_cid)
 
     deleted = cast(
         "CursorResult[Any]",
@@ -205,4 +221,21 @@ async def remove_expired(
     )
     await session.execute(delete(subjects).where(subjects.c.change_id >= oldest, subjects.c.change_id < bound))
     await session.execute(delete(history).where(history.c.change_id >= oldest, history.c.change_id < bound))
-    return ExpiredHistory(max(0, int(deleted.rowcount)), False)
+    removed = max(0, int(deleted.rowcount))
+    if resume is not None and await _oldest_entry(session, tables, bound, None) is not None:
+        return ExpiredHistory(removed, True)
+    return ExpiredHistory(removed, False)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+async def _oldest_entry(session: AsyncSession, tables: VFSTables, bound: str, resume: str | None) -> str | None:
+    """The oldest ``change_id`` of a file row below *bound*, at or past *resume* when set, by the key's order."""
+    entries = tables.trash_history_entries
+    below = entries.c.change_id < bound
+    where = below if resume is None else and_(entries.c.change_id >= resume, below)
+    probe = select(entries.c.change_id).where(where).order_by(entries.c.change_id).limit(1)
+    return (await session.execute(probe)).scalar_one_or_none()

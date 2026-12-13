@@ -385,8 +385,8 @@ async def test_each_history_lookup_reads_its_index(tmp_path: pathlib.Path) -> No
         async with storage._host.session_factory() as session:
             await begin_as_writer(session)
             first = await trash_history_module.remove_expired(session, tables, cutoff, limit=5)
-            assert first == trash_history_module.ExpiredHistory(5, True)
-            second = await trash_history_module.remove_expired(session, tables, cutoff, limit=10)
+            assert first[:2] == (5, True) and first.resume is not None
+            second = await trash_history_module.remove_expired(session, tables, cutoff, limit=10, resume=first.resume)
             assert second == trash_history_module.ExpiredHistory(7, False)
             await session.rollback()
         expiry_captured = list(captured)
@@ -394,7 +394,8 @@ async def test_each_history_lookup_reads_its_index(tmp_path: pathlib.Path) -> No
         event.remove(storage._host.engine.sync_engine, "before_cursor_execute", spy)
 
     assert len(lookup_captured) == len(lookups)
-    assert len(expiry_captured) == 10  # 5 statements (guard, peek, 3 deletes) per slice x 2 slices
+    # 5 statements (probe, peek, 3 deletes) per slice x 2 slices, and the resumed last slice's probe from the start.
+    assert len(expiry_captured) == 11
 
     raw = sqlite3.connect(db_file)
     try:

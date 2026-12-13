@@ -577,6 +577,105 @@ async def test_history_is_kept_while_the_trash_window_runs(env_var: str | None, 
         assert as_utc(remaining[0].changed_at) == as_utc(rebuilt.retention.ran_at)
 
 
+async def test_each_history_slice_probes_from_where_the_slice_before_it_stopped(tmp_path, monkeypatch) -> None:
+    """Guards a sweep whose every slice probes from the oldest key, re-walking the index entries it removed.
+
+    Four changes of 2, 2, 2 and 1 file rows expire two rows a slice. The
+    second slice is retried once and must probe from the first slice's
+    place both times; a change recorded with an older id after the second
+    slice commits is left behind the place and swept by the one probe from
+    the start that the pass's last bounded slice sends.
+    """
+    monkeypatch.setattr(retention_module, "HISTORY_SLICE_LIMIT", 2)
+    alice = Authority.of(Principal("alice@example.com"))
+    base = datetime(2025, 1, 1, tzinfo=UTC)
+    instant = datetime(2026, 12, 10, tzinfo=UTC)
+    storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=1, history_days=30)
+    assert (await storage.first_touch()).success is True
+    tables = storage._host.tables
+
+    async def seed(at: datetime, files: int) -> str:
+        change = trash_history_module.change_row("delete", alice, at)
+        cid = str(change["change_id"])
+        rows = [{"entry_id": str(ULID()), "kind": "file", "path": f"/{cid}/{n}.txt"} for n in range(files)]
+        async with storage._host.session_factory() as session:
+            await begin_as_writer(session)
+            await trash_history_module.record(
+                session,
+                tables,
+                change,
+                trash_history_module.subject_rows(cid, alice),
+                trash_history_module.file_rows(cid, rows),
+            )
+            await session.commit()
+        return cid
+
+    cids = [await seed(base + timedelta(seconds=n), files) for n, files in enumerate((2, 2, 2, 1))]
+    sent = _capture(storage)
+    tries: list[list[tuple[str, Any]]] = []
+    late: list[str] = []
+    top_options = topology_execution_options(storage._host.profile)
+
+    async def runner(fn: Callable[[AsyncSession], Awaitable[Rows[Change]]]) -> Rows[Change]:
+        if not isinstance(fn, retention_module._HistorySlice):
+            return await storage._mutate("destroy", fn, top_options, Rows[Change])
+
+        async def tracked(session: AsyncSession) -> Rows[Change]:
+            before = len(sent)
+            result = await fn(session)
+            tries.append(sent[before:])
+            if len(tries) == 2:
+                raise StaleSnapshot("retry the second slice once")
+            return result
+
+        result = await storage._mutate("destroy", tracked, top_options, Rows[Change])
+        if len(tries) == 3:
+            late.append(await seed(base - timedelta(days=1), 1))
+        return result
+
+    outcome = await retention_module.run_retention(
+        runner,
+        tables,
+        storage._host.profile,
+        storage._host.membership_budget,
+        authority=Authority.system(),
+        mint=storage._host.mint,
+        instant=instant,
+    )
+    await _assert_no_orphan_history_headers(storage)
+    counts = await _history_counts(storage)
+    await storage.close()
+
+    def probes(statements: list[tuple[str, Any]]) -> list[tuple[str, Any]]:
+        """The ordered oldest-key probes among *statements*: the entries selects that read no entry id."""
+        return [
+            (sql, params)
+            for sql, params in statements
+            if sql.lstrip().upper().startswith("SELECT")
+            and "FROM vfs_trash_history_entries" in sql
+            and "entry_id" not in sql
+        ]
+
+    def bounded_from(statements: list[tuple[str, Any]]) -> list[str | None]:
+        """For each probe, the change id it is bounded below by, or ``None`` for a probe from the start."""
+        found: list[str | None] = []
+        for sql, bound in probes(statements):
+            keys = [str(ULID.from_bytes(bytes(value))) for value in bound if isinstance(value, memoryview)]
+            found.append(keys[0] if ">=" in sql else None)
+        return found
+
+    assert (outcome.result.success, outcome.history_removed, counts) == (True, 8, (0, 0, 0))
+    assert [bounded_from(statements) for statements in tries] == [
+        [None],
+        [cids[1]],
+        [cids[1]],
+        [cids[2]],
+        [cids[3], None],
+        [None],
+    ]
+    assert late and late[0] < cids[0]
+
+
 async def test_trash_history_edge_cases_retries_and_gating(tmp_path) -> None:
     """Direct pins for empty record, invalid limit, monotonic/past ULIDs, exact-boundary slice, retry, and gating."""
     # Same-millisecond monotonicity, non-clamping of synthetic past timestamps, and equal-path destination suppression.
@@ -630,8 +729,17 @@ async def test_trash_history_edge_cases_retries_and_gating(tmp_path) -> None:
             session, tables, cutoff=same_ts, path=Path(TRASH_ROOT), limit=2, open_only=False
         )
         await session.commit()
-    assert res.success is True and exp1 == trash_history_module.ExpiredHistory(2, True)
+    assert res.success is True and exp1 == trash_history_module.ExpiredHistory(2, True, str(c2["change_id"]))
     await _assert_no_orphan_history_headers(storage)
+    assert await _history_counts(storage) == (1, 1, 2)
+
+    # A resume point past every standing row probes once from the start and sweeps what stands, rolled back here.
+    async with storage._host.session_factory() as session:
+        await begin_as_writer(session)
+        past_all = trash_history_module.change_id_at(past_ts + timedelta(days=1))
+        swept = await trash_history_module.remove_expired(session, tables, same_ts, limit=5, resume=past_all)
+        assert swept == trash_history_module.ExpiredHistory(2, False)
+        await session.rollback()
     assert await _history_counts(storage) == (1, 1, 2)
 
     # Retry inside _HistorySlice resets its counter so history_removed is never double-counted.

@@ -19,7 +19,9 @@ Honest scale profile:
   doing O(corpus + history) index work in bounded memory and short commits.
 - The history phase removes at most 5,000 expired ``vfs_trash_history_entries``
   rows per commit in key order, together with spent change and subject rows,
-  holding every statement to at most four binds.
+  holding every statement to at most four binds. Each slice probes from the
+  key the previous committed slice left, and the last probes once from the
+  start for a change committed late with an older id.
 - On SQLite the writer transaction is the mount lock; run long passes when
   the mount is quiet so concurrent writers stay within SQLite's busy budget.
 """
@@ -221,10 +223,15 @@ async def reclaim_history(
     path: Path,
     cutoff: datetime | Callable[[AsyncSession], Awaitable[datetime | ResultError]],
     limit: int = HISTORY_SLICE_LIMIT,
+    resume: str | None = None,
     open_only: bool,
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
 ) -> tuple[Rows[Change], ExpiredHistory]:
-    """Remove one bounded slice of aged trash-history rows inside one serialized transaction."""
+    """Remove one bounded slice of aged trash-history rows inside one serialized transaction.
+
+    *resume* is the ``resume`` of the same pass's previous committed slice,
+    the change id the slice's probe starts at; ``None`` probes from the start.
+    """
     await serialize(session, tables.lock)
     if gate is not None and (refusals := await gate(session)):
         return refused("destroy", *refusals), ExpiredHistory(0, False)
@@ -235,7 +242,7 @@ async def reclaim_history(
     cutoff_at = cutoff if isinstance(cutoff, datetime) else await cutoff(session)
     if isinstance(cutoff_at, ResultError):
         return refused("destroy", cutoff_at), ExpiredHistory(0, False)
-    expired = await remove_expired(session, tables, cutoff_at, limit)
+    expired = await remove_expired(session, tables, cutoff_at, limit, resume=resume)
     return Rows[Change](ops=("destroy",)), expired
 
 
@@ -294,11 +301,12 @@ async def run_retention(
                 slice_history = 0
                 more_in_phase = roots_runner.has_more
             elif phase == "history":
-                history_runner = _HistorySlice(tables, path, utc, open_only, gate)
+                history_runner = _HistorySlice(tables, path, utc, open_only, gate, after)
                 slice_result = await commit(history_runner)
                 slice_reclaimed = 0
                 slice_history = history_runner.removed
                 more_in_phase = history_runner.has_more
+                after = history_runner.next_after
             else:
                 orphan_runner = _OrphanSlice(
                     tables, profile, membership_budget, phase, path, fence, after, open_only, gate
@@ -398,30 +406,35 @@ class _OrphanSlice:
 
 @dataclass
 class _HistorySlice:
-    """One serialized trash-history expiry slice, resetting its count and flag on every retry."""
+    """One serialized trash-history expiry slice, resetting its count, flag and resume point on every retry."""
 
     tables: VFSTables
     path: Path
     utc: datetime
     open_only: bool
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None
+    after: str | None
     removed: int = 0
     has_more: bool = False
+    next_after: str | None = None
 
     async def __call__(self, session: AsyncSession) -> Rows[Change]:
         self.removed = 0
         self.has_more = False
+        self.next_after = None
         result, expired = await reclaim_history(
             session,
             self.tables,
             path=self.path,
             cutoff=partial(_stored_history_cutoff, self.tables, self.utc),
             limit=HISTORY_SLICE_LIMIT,
+            resume=self.after,
             open_only=self.open_only,
             gate=self.gate,
         )
         self.removed = expired.removed
         self.has_more = expired.has_more
+        self.next_after = expired.resume
         return result
 
 
