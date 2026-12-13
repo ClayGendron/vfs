@@ -90,7 +90,20 @@ EXECUTED: `tail -n R` of a saved stream against `fit_output`'s cut at a share of
 
 ## Disposition
 
-Not yet answered.
+Answered on 2026-12-13 by an amendment of the spec, made at `e5452672`, with [a third probe](../probes/part_4_a_nul_a_reply_drawn_again_and_a_failed_save_on_each_engine.py) run on SQLite and on Postgres 16, [its output](../probes/part_4_a_nul_a_reply_drawn_again_and_a_failed_save_on_each_engine_output.md). Each finding's fix was taken; where the amendment adds to it, the line says so.
+
+- H1: fixed as given: decision 7 saves a stream that holds U+0000 as `data`, its UTF-8, by the same one `write`, and every other stream as `content`; decision 8 gives the entries; "What the code does today" gains the refusal (`src/vfs/models/entry.py:170-176`); the two tests are named. EXECUTED on both engines: a 228,893-character `cat` of a bytes file with a NUL on each line was refused as `content` and landed as `data` in 26 statements on SQLite and 22 on Postgres, `cat` of it equalled the stream, `tail -n R` was exact and `wc -l`, `grep -c` and `sed -n` read it by lines. Added: a read of the bytes file returns the body only with `columns={"data"}`, which decision 7 says.
+- H2: fixed as given: decision 2 has `fit_run`, and so `to_str(budget=...)` and the served projection's main path, keep the facts whole and divide what is left by the shares; decision 3 counts a saved stream's second cut against the whole saved stream and says what a failed save's stream counts when cut again; decision 9's table is one row set per stream, with `stream_hint` and `run_hint`; decision 10 names the projection's two paths that show no stream and its JSON refit, which keep one joined marker with `run_hint`; decision 16 gives `FittedRun`'s new `cuts` and summed counts; the named test and four more are in "Tests". EXECUTED on both engines: a kernel reply of a line `output_bytes` ended, with one fact and status 137, drawn at 32,768, at 32,768 less the served status line and at 8,000 kept its standard error line and the saved path, within the budget, and `tail -n R` of the file was exactly what the text left out; two saved streams drawn again at 12,000 likewise; today's `to_str(budget=32768)` kept neither.
+- H3: fixed as given: decisions 4 and 11 run `reply_cut` again with the not-saved hint before `with_cut`; the named test is in "Tests", with one more over every kind. EXECUTED on both engines with a folder of 9 characters: real saves refused `vfs.exists`, `vfs.read_only` and `vfs.wrong_kind`; the swapped hint passed the share by up to 2, and the cut worked out again held 32,764 to 32,766, and at most 32,767 over all 29 kinds.
+- M1: fixed, with the name part 5 and part 6 give at `e5452672`: "Builds on" names part 5's `_session_cli` and part 6's decision 21 that extends it; decision 4 says that whichever of parts 4 and 6 lands second calls `_with_saved_output` on the `Run` that `_session_cli` returns, after part 6 stores the shell's state and before the reply is returned, that part 5 moves the call there if it lands after this part, and that `exec` keeps it in the kernel's `exec`; the first node of `tests/base/test_saved_output.py` is driven through `session.cli`. Part 6 is not edited here; its sentence is left to its own amendment.
+- M2: fixed as given: the six tests are named in "Tests", the second of H1's being the sixth; decision 4's cancel bullet now says no reply is returned; decision 5's "both stand or neither does" was EXECUTED on both engines, a two-entry save whose second name stood refused whole with the first not written.
+- L1: fixed as given, in "Scope", Out.
+- L2: fixed as given, in "Cost", per lock, with the review's probe 4 cited for two saves at once, and the item dropped from "Not checked".
+- L3: fixed as given, in "Earlier decisions this reverses" and "What the docs must say".
+- L4: fixed as given, in decision 7 and "Cost", which also gives a `data` save's memory.
+- L5: fixed as given, with one change: `StreamCut` carries its `marker` and `with_cut` takes `refusal: ResultError | None`, the warning itself, since the cut must reserve the hint it draws (decisions 4, 9 and 16); `reply_cut` takes the hints of the two streams; `stream_hint` and `shell_word` are given.
+- L6: fixed as given, in the outcome; decision 6's `k5v2...wa` agrees.
+- L7: fixed as given, in "The problem".
 
 ## Verdict
 
