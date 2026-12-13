@@ -159,8 +159,12 @@ Confirmed (READ, EXECUTED): `Destroyer` takes a `PassCursor`, the context variab
 
 L8 fixed in `93a2bdc8`: two tests in `tests/kernel_store/test_destroy.py` pin that each destroyer of a pass reads only the places it staged and that a place staged by a chunk whose commit fails is read neither by its retry nor by the next chunk, each failing under its mutant of `destroy.py`.
 
+Confirmed (EXECUTED, READ): with one cursor made before the loop over destroyers, `test_two_destroyers_of_one_pass_keep_a_cursor_each` fails on both legs with `assert 3 == 6`, and with the `cursor.discard()` in `_chunk` removed, `test_a_place_staged_by_a_failed_try_is_never_kept` fails on both legs at index 3 with `'failed' != 'first'`; each mutant was restored from its backup. The two tests assert what the `PassCursor` docstring states, that two destroyers of one pass never share a place and that a chunk that is retried or fails stages nothing the next chunk reads, through `destroy_expired` and a real retryable `StaleSnapshot`, not through a property of the fakes, and nothing under `src/` changed in `2b1ef49c..2e6e6dfd`.
+
 ## Verdict
 
 Lands: all twelve findings of the review at `5cb5624` are closed at `71f2bbd2`, each fix is pinned by a test or an executed probe that goes red when it is undone, parts 2 to 9 are met on executed evidence, and the seven new findings are Low. They are two stale statements of a bind count, a destroy pass that a rival can fail with its warning but not rob of a row, a sweep probe that re-walks dead index entries in a catch-up, a test-only profile field, a repeated recording shape and a hidden cursor channel.
 
 2026-12-13, re-read on d500b075: Lands: L1 to L7 are confirmed closed, each behavioural fix goes red when it is undone or is reproduced on Postgres 16.15, the gates are at zero, and the one finding raised on the re-read, L8, is a Low gap in the tests of a contract the code keeps today.
+
+2026-12-13, re-read on 2e6e6dfd: Lands: L8 is confirmed closed, since both mutants that survived at `d500b075` now fail a test that asserts the `PassCursor` contract, and the change since the last signature adds only tests and the Disposition line.
