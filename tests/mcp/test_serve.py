@@ -41,7 +41,7 @@ from vfs.results import ErrorKind, Rows, Run, classified, refused
 from vfs.storage.backends.database.dialects import GENERIC
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncGenerator, AsyncIterator, Callable
 
     from vfs.paths import Path
 
@@ -181,7 +181,7 @@ async def _mcp_session(
     endpoint: str,
     *,
     token: str | None = None,
-) -> AsyncIterator[ClientSession]:
+) -> AsyncGenerator[ClientSession]:
     headers = {"Authorization": f"Bearer {token}"} if token is not None else None
     async with (
         mcp_http_client(app, headers=headers) as hc,

@@ -298,7 +298,7 @@ class BindableStorage(RecorderStorage):
 class StrictWriteStorage(BindableStorage):
     """Bindable recorder whose ``write`` names its parameters and takes no other: a keyword it does not know raises."""
 
-    async def write(  # ty: ignore[invalid-method-override]
+    async def write(  # ty: ignore[incompatible-method-override]
         self,
         *,
         entries: list[Entry],

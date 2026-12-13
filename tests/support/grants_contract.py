@@ -63,7 +63,7 @@ from vfs.storage.replace import EditOperation
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 
     from vfs.models import Change
     from vfs.ops import Op
@@ -2289,7 +2289,7 @@ async def _holed_world(storage: GrantsBackend) -> None:
 
 
 @contextmanager
-def _grants_selects(storage: GrantsBackend) -> Iterator[list[str]]:
+def _grants_selects(storage: GrantsBackend) -> Generator[list[str]]:
     """The ``SELECT`` statements naming the grants table, issued while the block runs."""
     host = getattr(storage, "_host", None)
     if host is None:

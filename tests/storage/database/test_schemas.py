@@ -197,7 +197,7 @@ def test_a_privilege_refused_at_connect_is_read_off_the_drivers_own_error() -> N
     """Guards: a wrapped error read twice, another code read as a refusal, or the code read off a class."""
     assert is_unwrapped_privilege_refusal(UnwrappedDriverError("42501")) is True
     psycopg2_shaped = Exception("permission denied")
-    psycopg2_shaped.pgcode = "42501"  # ty: ignore[unresolved-attribute]
+    psycopg2_shaped.pgcode = "42501"  # ty: ignore[missing-attribute]
     assert is_unwrapped_privilege_refusal(psycopg2_shaped) is True
     others = [asyncpg_error("42501"), UnwrappedDriverError("53300"), Exception("42501")]
     assert [is_unwrapped_privilege_refusal(exc) for exc in others] == [False] * 3

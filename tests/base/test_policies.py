@@ -518,7 +518,8 @@ async def test_a_batch_with_a_cross_mount_group_shows_a_policy_only_what_passed_
         plain = await fs_plain.copy(copies=batch, authority=BOB)
         guarded = await fs_guarded.copy(copies=batch, authority=BOB)
         assert sorted(row.path for row in plain.rows) == [Path("/m2/d/kept.txt"), Path("/m2/d/proven.txt")]
-        assert sorted(e.path for e in plain.errors if e.is_fatal) == [Path("/d/back.txt"), Path("/d/refused.txt")]
+        fatal = sorted((e.path for e in plain.errors if e.is_fatal), key=str)
+        assert fatal == [Path("/d/back.txt"), Path("/d/refused.txt")]
         assert _shape(guarded) == _shape(plain)
         [step] = seen
         assert isinstance(step, CopyStep)

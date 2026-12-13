@@ -28,7 +28,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Final, TypeVar
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Generator, Iterable, Iterator
 
 # Spelled pre-PEP-695: type-parameter syntax is 3.12+, above the floor.
 T = TypeVar("T")
@@ -53,7 +53,7 @@ def current_row_ceiling() -> int | None:
 
 
 @contextmanager
-def row_ceiling(limit: int | None) -> Iterator[None]:
+def row_ceiling(limit: int | None) -> Generator[None]:
     """Tighten the ambient row ceiling to *limit* for the duration of this block."""
     current = _ROW_CEILING.get()
     effective = limit if current is None else (current if limit is None else min(current, limit))

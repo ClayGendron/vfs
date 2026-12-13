@@ -886,7 +886,7 @@ def test_the_sync_faces_forward_a_request_key() -> None:
     with VirtualFileSystem(storage=storage) as fs:
         s = fs.session(ALICE)
         for face in (fs, s):
-            extra = {"authority": ALICE} if face is fs else {}
+            extra: dict[str, Any] = {"authority": ALICE} if face is fs else {}
             for key in ("K-1", None):
                 storage.calls.clear()
                 assert face.write(path="/f.txt", content="x", request_key=key, **extra).success is True

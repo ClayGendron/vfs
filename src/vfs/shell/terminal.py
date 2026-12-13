@@ -17,7 +17,7 @@ from contextvars import ContextVar, Token
 from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator
 
     from vfs.models.entry import EntryRow
 
@@ -78,7 +78,7 @@ _ACTIVE_CAPTURE: ContextVar[TerminalCapture | None] = ContextVar("_vfs_terminal_
 
 
 @contextlib.contextmanager
-def capture_terminal_file(max_bytes: int) -> Iterator[TerminalCapture]:
+def capture_terminal_file(max_bytes: int) -> Generator[TerminalCapture]:
     """Enable task-local capture of a completed terminal plain ``cat`` bytes file."""
     capture = TerminalCapture(max_bytes=max_bytes)
     token = _ACTIVE_CAPTURE.set(capture)

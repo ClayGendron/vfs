@@ -243,7 +243,7 @@ def asyncpg_error(code: str, statement: str = "SELECT 1") -> DBAPIError:
         origin, wrapper = AsyncAdapt_asyncpg_dbapi.IntegrityError(f"error {code}"), IntegrityError
     else:
         origin, wrapper = AsyncAdapt_asyncpg_dbapi.Error(f"error {code}"), DBAPIError
-    origin.pgcode = origin.sqlstate = code  # ty: ignore[unresolved-attribute]
+    origin.pgcode = origin.sqlstate = code  # ty: ignore[missing-attribute]
     return wrapper(statement, None, origin)
 
 

@@ -83,7 +83,7 @@ from vfs.storage.grants import LEVEL_RANK
 
 if TYPE_CHECKING:
     import pathlib
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator
 
     from sqlalchemy import Engine
     from sqlalchemy.ext.asyncio import AsyncEngine
@@ -389,7 +389,7 @@ async def _seed_another_schema_version(tmp_path) -> None:
 
 
 @asynccontextmanager
-async def _storage_on(tmp_path, env_var: str | None) -> AsyncIterator[DatabaseStorage]:
+async def _storage_on(tmp_path, env_var: str | None) -> AsyncGenerator[DatabaseStorage]:
     """A SQLite file storage when *env_var* is ``None``, else a storage on that server in a schema of its own."""
     if env_var is not None:
         async with server_storage(env_var) as storage:

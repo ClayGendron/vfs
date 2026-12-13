@@ -112,7 +112,7 @@ class Versions(Rows[VersionRow]):
     # -------------------------------------------------------------------
 
     @classmethod
-    def merge(  # ty: ignore[invalid-method-override]
+    def merge(
         cls,
         results: Iterable[Self],
         *,

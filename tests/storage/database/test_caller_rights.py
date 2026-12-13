@@ -28,7 +28,7 @@ from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator
 
     from vfs.results import Rows
     from vfs.storage.backends.database import DatabaseStorage
@@ -50,7 +50,7 @@ DIRECTORY_RIGHTS |= {"contribute": (True, True), "read_write": (True, True)}
 
 
 @asynccontextmanager
-async def _leg(env_var: str | None) -> AsyncIterator[DatabaseStorage]:
+async def _leg(env_var: str | None) -> AsyncGenerator[DatabaseStorage]:
     """A fresh storage on SQLite in memory, or on the server *env_var* names."""
     if env_var is not None:
         async with server_storage(env_var) as storage:

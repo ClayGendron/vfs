@@ -61,7 +61,7 @@ same order. By default it runs the one leg that carries every gate,
 7. the wheel budget: a release wheel built in its own cargo target
    directory (`target/wheel-size`, 2 s warm, 30 s the first time)
 
-The other matrix legs (3.11, 3.12, 3.14) rerun the same tests to catch
+The other matrix legs (3.11, 3.12, 3.14, 3.15) rerun the same tests to catch
 stdlib drift between Python versions. CI runs them on every push, so
 locally they are opt-in (Clay, 2026-10-10: three identical runs cost
 three minutes and slowed every commit):
@@ -69,7 +69,7 @@ three minutes and slowed every commit):
 ```sh
 scripts/ci.sh                        # the gate: Python 3.13, about 65 s warm
 scripts/ci.sh 3.14                   # one other leg (reproducing a CI failure)
-scripts/ci.sh 3.11 3.12 3.13 3.14    # the whole CI matrix (about 4.5 min)
+scripts/ci.sh 3.11 3.12 3.13 3.14 3.15   # the whole CI matrix (about 5.5 min)
 ```
 
 Behavior and housekeeping:
@@ -91,7 +91,7 @@ Behavior and housekeeping:
 
 Known, accepted parity gaps: local runs macOS vs CI's ubuntu (the suite
 is OS-independent; the race tests skip identically on both), the Codecov
-upload is CI-only, and the 3.11/3.12/3.14 legs run only in CI unless
+upload is CI-only, and the 3.11/3.12/3.14/3.15 legs run only in CI unless
 asked for. Everything else — flags, tool pins, the 100% coverage gate —
 is exact.
 

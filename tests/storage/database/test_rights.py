@@ -87,7 +87,7 @@ from vfs.storage.grants import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 
     from sqlalchemy.engine import CursorResult, RowMapping
 
@@ -1262,7 +1262,7 @@ class TestHiddenRoadCost:
 
 
 @asynccontextmanager
-async def _engine_storage(engine: str, directory: pathlib.Path) -> AsyncIterator[DatabaseStorage]:
+async def _engine_storage(engine: str, directory: pathlib.Path) -> AsyncGenerator[DatabaseStorage]:
     if engine == "postgres":
         async with server_storage("VFS_TEST_POSTGRES_URL") as storage:
             yield storage

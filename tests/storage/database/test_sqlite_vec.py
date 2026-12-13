@@ -40,7 +40,7 @@ def _postgres_denies_create_extension(statement: str) -> ProgrammingError:
     origin = AsyncAdapt_asyncpg_dbapi.ProgrammingError(
         "<class 'asyncpg.exceptions.InsufficientPrivilegeError'>: permission denied to create extension \"vector\""
     )
-    origin.pgcode = origin.sqlstate = "42501"  # ty: ignore[unresolved-attribute]
+    origin.pgcode = origin.sqlstate = "42501"  # ty: ignore[missing-attribute]
     return ProgrammingError(statement, None, origin)
 
 

@@ -70,7 +70,7 @@ class _Counting(LocalEmbeddingProvider):
         super().__init__(**kwargs)  # ty: ignore[invalid-argument-type]
         self.threads: list[str] = []
 
-    def embed_batch(self, texts: list[str]) -> list[list[float]]:  # ty: ignore[invalid-method-override]
+    def embed_batch(self, texts: list[str]) -> list[list[float]]:  # ty: ignore[incompatible-method-override]
         self.threads.append(threading.current_thread().name)
         return [[float(len(text)), 1.0] for text in texts]
 

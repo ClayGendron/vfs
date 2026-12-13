@@ -458,6 +458,16 @@ class TestEntryRowPopulatedMask:
         obs = EntryRow(path=Path("/docs/a.md"), populated=frozenset({"path", "content"}))
         assert obs.with_mount("/data").populated == frozenset({"path", "content"})
 
+    def test_the_mask_crosses_as_json_in_sorted_order_and_is_the_same_after_a_hop(self) -> None:
+        # A set has no order of its own, so an answer and its replay must print one mask the same way.
+        obs = Entry(path=Path("/a.md"), content="x").to_row()
+        wire = obs.model_dump_json()
+        assert json.loads(wire)["populated"] == sorted(obs.populated)
+        assert EntryRow.model_validate_json(wire).model_dump_json() == wire
+        assert obs.model_dump(mode="json")["populated"] == sorted(obs.populated)
+        # In process the mask stays a set.
+        assert obs.model_dump()["populated"] == obs.populated
+
 
 # ---------------------------------------------------------------------------
 # Mount rebasing — copy-returning, never in place

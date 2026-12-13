@@ -825,7 +825,7 @@ class TestRefusals:
                 raise RuntimeError("down")
             return await real(texts)
 
-        provider.embed_documents = right_half_fails  # ty: ignore[invalid-assignment]
+        provider.embed_documents = right_half_fails
         result = await storage.rebuild()
         assert [e.kind for e in result.errors] == [ErrorKind.unavailable]
         assert sum(v is not None for v in (await _vectors(storage)).values()) == 2

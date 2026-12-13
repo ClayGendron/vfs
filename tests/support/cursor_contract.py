@@ -26,7 +26,7 @@ from vfs.results import ErrorKind, Outcome, Rows
 from vfs.storage.backends.database import reads as reads_module
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterator
+    from collections.abc import Awaitable, Callable, Generator
 
     from vfs.storage.backends.database import DatabaseStorage
 
@@ -58,7 +58,7 @@ def ok(result: A) -> A:
 
 
 @contextmanager
-def recorded(storage: DatabaseStorage) -> Iterator[list[tuple[str, Any]]]:
+def recorded(storage: DatabaseStorage) -> Generator[list[tuple[str, Any]]]:
     """Every statement the storage sends while the block runs, with its parameters."""
     seen: list[tuple[str, Any]] = []
 
