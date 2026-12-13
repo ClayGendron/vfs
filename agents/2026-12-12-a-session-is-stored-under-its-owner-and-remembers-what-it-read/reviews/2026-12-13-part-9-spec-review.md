@@ -112,3 +112,42 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 ## Verdict
 
 Not yet: H1, the ending's isolation level is not decided and at vfs's op pin on Postgres the ending leaves the rows it waited for; H2, the confirm reads the kernel store inside the mount's lock row and SQLite's writer with no bound; M1, an edge's `context` is dropped against a false reason; M2, two promised rows have no test. On `fe7ecc92`, 2026-12-13.
+
+## Round 2
+
+Part 9 re-read in full at `6962d07c`, with [its probe's output](../probes/part_9_what_the_change_record_statements_do_on_each_engine_output.md), against the Disposition above. Throwaway probes ran under the session's scratch directory, on SQLite through `EngineCore` and on Postgres 16 in a schema dropped after each run.
+
+### Each disposition, checked
+
+- **H1, confirmed.** Decision 10 runs each chunk through `_mutate` with `topology_execution_options`, never the op pin, and a node reads each chunk's options (READ). EXECUTED again: at READ COMMITTED the ending waited, removed 3 rows and left 0; at REPEATABLE READ it removed 0 and left 3.
+- **H2, confirmed on Postgres, not confirmed on a SQLite store.** On Postgres the point and the confirm now come before the body, so the confirm holds no lock row (READ, the probe output's "[the point first, as decided]" rows). On a SQLite store the claim that `asyncio.timeout` "bounds a pool's checkout" (decision 7) does not hold; see R2-M1.
+- **M1, confirmed.** 19 columns with `id`, 18 binds a row, 32,700 // 18 = 1,816 rows a page, six pages for 10,000, the widest 32,688 binds, under 32,766 and 32,767 (READ, the probe output; arithmetic checked).
+- **M2, confirmed.** Both nodes are named and decision 4 names a restore's parents (READ).
+- **L1, confirmed.** `supports_sane_rowcount` is the flag `serialized.py:159` already reads; the probe statement is bounded by `LIMIT 1` (READ).
+- **L2, confirmed.** The before of an edge comes from the probe already sent; no statement is added (READ).
+- **L3, confirmed.** 350,000 changes a day, about 48 confirms a second at peak, 128,000,000 rows and 46 GB a year; the figures follow from the stated rates (INFERRED, arithmetic).
+- **L4, confirmed as fixed differently.** `src/vfs/base.py` has no logger today, so "gains `_log`" is accurate (EXECUTED, a search of the file); the warning names a path, a code and a count, and no life.
+- **L5 and L6, confirmed** (READ).
+
+### What the move of the confirm was checked against
+
+- **A change's transaction order.** On SQLite `_mutate`'s `session.connection()` sends `BEGIN IMMEDIATE` before the point and the confirm (`core.py:338-346`), so the confirm is inside the writer as decision 8 says (READ). On Postgres every runner the record wraps (file write, topology, `accept_body`) is at READ COMMITTED, so statements sent before `serialize` take no snapshot the body then reads (READ, `dialects.py:537-539`). No new lock ring: a keyed claim precedes the point, and a change holding a row lock always already holds its shared point (INFERRED from decision 4's order).
+- **The `serialize` docstring.** The new wording is right, but "first statement" also stands in three module docstrings the spec does not name; see R2-L1.
+- **The SQLite writer's hold at the expected rate.** Healthy, 5 × 0.7 ms is about 3.5 ms a second (READ, the probe output). Stalled, the bound of 0.5 seconds a second rests on decision 7's deadline cutting off every try, which a try waiting for a pooled connection is not; see R2-M1.
+
+### New findings, most severe first
+
+- **R2-M1, Medium: on a store in a SQLite file the confirm's deadline does not bound a wait for a pooled connection, so a change can hold SQLite's writer to the pool's timeout, not to 100 ms.** Decision 7 says the try "runs under `asyncio.timeout(deadline.remaining())`, which bounds a pool's checkout"; decision 8 and Cost build the 0.5-seconds-a-second bound on it; "Not checked" says the opposite, that "a store whose pool is exhausted could hold the confirm to the pool's timeout", and `attempts.py:1-40` says a mark does not end a wait for a connection. EXECUTED: an `EngineCore` on a SQLite file with `pool_size=1`, `max_overflow=0`, `pool_timeout=2`, its one connection held, and `asyncio.timeout(0.1)` around `with_retry` of a one-statement attempt: the `TimeoutError` came after 2,004 ms, the pool's timeout. With the default pool of five connections and a 30-second timeout, one confirm can hold a SQLite mount's writer for up to 30 seconds. Where the root is SQLite the store shares that file: store writers waiting up to 5 seconds on the writer the change holds also hold store connections the change's confirm is waiting for, a wait broken only by their busy timeout. Fix: state in decision 7 that on a store in a SQLite file the deadline bounds the busy wait and the statement but not the checkout; either bound the checkout itself (for example, a store connection for confirms checked out before the change's writer begins, or a checkout attempted only when the pool has a free connection, refused as `vfs.unavailable` otherwise) or cost decision 8 and Cost with the pool's timeout as the bound and say why that is acceptable for local and demo use; move the case out of "Not checked" into decision 8; and add a node that holds every store connection and counts that the change is refused without waiting for the pool's timeout, or that pins the bound the spec chooses.
+- **R2-L1, Low: three module docstrings also say a serialized verb's first statement takes the serialization point.** `serialized.py:6`, `topology.py:6` and `trash.py:7` carry the wording that decision 4 changes only in `serialize`'s docstring (`serialized.py:129`), and they will be false once the point and the confirm come first. Fix: name all four places in decision 4 and in the docstring line of the tests and scope.
+- **R2-L2, Low: a change of a life being ended that asks the point while the ending waits queues for the whole remaining body of the change ahead, not for one chunk.** Decision 8 says such a change "waits for the chunk to commit". EXECUTED on Postgres 16: a change held the point shared through its body; an ending asked it whole and waited; a second change of the same life asking it shared then waited too, queued behind the ending, and `pg_try_advisory_xact_lock_shared` meanwhile returned false; once the first change committed, the ending removed 3 rows and left 0, and only then was the second change granted. Behind a 10,000-file batch that is minutes, with a mount pool connection and the keyed claim held throughout, and then a refusal. Only calls that passed decision 7's `life_of` read before the close can reach this, so the count is small (INFERRED), which is why it is Low. Fix: correct the sentence in decision 8 and in "Per lock" to say the change waits for the body ahead of the ending and then the chunk; or take the point with `pg_try_advisory_xact_lock_shared` and treat false as part 2's `vfs.not_found` at once, since an ending of the life only runs after its close (a 64-bit key collision would refuse an unrelated change, which the spec would then have to name), with a node counting that no wait occurs.
+- **R2-L3, Low: `CONFIRM_DEADLINE` is evidenced on idle local reads only.** The 685 µs and 628 µs medians were read on one machine with no other store traffic ("Not checked" says so); a store under the peak's other store reads, on a fresh connection, or across a network is not measured, and a confirm over 100 ms refuses the change as retryable. The cost of an error here is spurious retries, not held locks, on Postgres. Fix: add to "Not checked" that the deadline was not read under concurrent store traffic or on a fresh connection, and that a refusal rate above zero on a healthy store is the signal to revisit it.
+
+### Checked and found clean in round 2
+
+- The refusal text of the new `vfs.unavailable` names the store and tells the caller to call again; it carries no life or name (READ).
+- The bulk insert at 18 binds stays inside both engines' caps and SQLAlchemy's 32,700 budget (READ, `bulk.py:87-142`).
+- A read of the life's page did not wait while a change held the point or an ending waited for it (READ, the probe output; EXECUTED in round 1).
+
+## Verdict, round 2
+
+Not yet: R2-M1, on a store in a SQLite file the confirm's 100 ms deadline does not bound a wait for a pooled connection, so decision 8's bound on SQLite's writer does not hold and the spec contradicts its own "Not checked". R2-L1 to R2-L3 are Low. On `6962d07c`, 2026-12-13.
