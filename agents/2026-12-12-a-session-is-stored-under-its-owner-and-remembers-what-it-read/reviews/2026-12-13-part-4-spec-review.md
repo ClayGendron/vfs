@@ -139,3 +139,12 @@ READ: `stream_hint`'s five arguments give each of the seven rows of decision 9, 
 ### Verdict, round 2
 
 2026-12-13, re-read on `91f2d0c1`: Fit to build: no High or Medium stands; L8 to L11 are write-ins.
+
+## Round 2 disposition
+
+Written in on 2026-12-13 on `62c2fcee`; the third probe was run again with two sections for L8 and L9, on SQLite and on Postgres 16, [its output](../probes/part_4_a_nul_a_reply_drawn_again_and_a_failed_save_on_each_engine_output.md).
+
+- L8: fixed as given: decision 2's "What the drawn text promises" keeps a stream whole when its cut would not be shorter, as `fit_output` does (`src/vfs/results/render.py:451-453`), and decision 3 gains the rule and says that at the kernel's shares, never under 16,384, it never acts; the sweeping test is named. EXECUTED on both engines: a run of 60 and 50 characters with one fact, drawn at every budget from 1 to 215, was longer than its whole text at 213 budgets, by up to 137, without the rule, and at none with it.
+- L9: fixed, with one addition: decision 10's new "The projection's choice of path" makes the floor the wider of today's joined marker and one marker line, at its widest, for each stream the shares would cut, since the path that shows no stream still draws the joined marker; the named test is in "Tests", and decision 16's row for `reply.py` names the floor. EXECUTED on both engines: at a room of the facts and one joined marker, today's floor sent a run of two long streams to the main path, which drew 557 characters into 408, and every room from 408 to 556 was passed; the new floor sent it to the path that shows no stream, and no room from 296 to 895 was passed.
+- L10: fixed as given, in "Tests": the four tests at `tests/results/test_execution.py:182-213` and `tests/mcp/test_reply.py:405-438` are named for rewriting to the shares.
+- L11: fixed as given: the item is dropped from "Not checked", and "Left as it is" states the schema's room and the empty `saved` list.

@@ -1,6 +1,6 @@
 # Output of `part_4_a_nul_a_reply_drawn_again_and_a_failed_save_on_each_engine.py`
 
-Run on 2026-12-13 on the branch `a-session-is-stored-under-its-owner-and-remembers-what-it-read` at `e5452672`, whose `src/` equals `dev` at `63e83d8d`, with `uv run --no-sync python <the probe>` from the repository root: SQLite on a file in a temporary directory, and Postgres 16 in the schema `probe_part_4_amend`, with pgvector installed inside that schema, dropped when done. The cut, the shares and the drawing again are the stand-ins the probe defines, not code of `dev`; the lines, the writes, the reads, `cat`, `tail`, `wc`, `grep` and `sed` are `dev` as it is.
+Run on 2026-12-13 on the branch `a-session-is-stored-under-its-owner-and-remembers-what-it-read` at `e5452672`, and run again with its two sections of round 2 at `62c2fcee`, which printed the earlier sections unchanged; whose `src/` equals `dev` at `63e83d8d`, with `uv run --no-sync python <the probe>` from the repository root: SQLite on a file in a temporary directory, and Postgres 16 in the schema `probe_part_4_amend`, with pgvector installed inside that schema, dropped when done. The cut, the shares and the drawing again are the stand-ins the probe defines, not code of `dev`; the lines, the writes, the reads, `cat`, `tail`, `wc`, `grep` and `sed` are `dev` as it is.
 
 ## SQLite, a file
 
@@ -47,6 +47,20 @@ Run on 2026-12-13 on the branch `a-session-is-stored-under-its-owner-and-remembe
 - two entries in one save, the second's name standing: vfs.exists; the first written: False
 - two entries in one save, one `content` and one `data`: ok
 
+### Round 2, L8: a run of two short streams and a fact drawn at every budget
+
+- the run: stdout 60, stderr 50, facts 103, whole text 214
+- without the round-2 rule: budgets 1 to 215; drawn text longer than the whole text at 213 budgets, by at most 137; longer than a budget the facts and the marker lines of every stream past its share fit at 0
+- with the round-2 rule: budgets 1 to 215; drawn text longer than the whole text at 0 budgets, by at most 0; longer than a budget the facts and the marker lines of every stream past its share fit at 0
+
+### Round 2, L9: the projection's floor with a marker for each stream the shares cut
+
+- the run: stdout 13,893, stderr 14,001, facts 296; one joined marker 110; a room of 408, the facts and one marker
+- today's floor, one joined marker at that room: text 557 <= 408: False; markers drawn: 2
+- the round-2 floor at that room: text 249 <= 408: True; markers drawn: 1
+- today's floor, every room from 296 to 895: rooms the text passes: 149, from 408 to 556
+- the round-2 floor, every room from 296 to 895: rooms the text passes: 0
+
 ## Postgres 16
 
 ### H1: a stream that holds U+0000, saved as `data`
@@ -92,6 +106,20 @@ Run on 2026-12-13 on the branch `a-session-is-stored-under-its-owner-and-remembe
 - two entries in one save, the second's name standing: vfs.exists; the first written: False
 - two entries in one save, one `content` and one `data`: ok
 
+### Round 2, L8: a run of two short streams and a fact drawn at every budget
+
+- the run: stdout 60, stderr 50, facts 103, whole text 214
+- without the round-2 rule: budgets 1 to 215; drawn text longer than the whole text at 213 budgets, by at most 137; longer than a budget the facts and the marker lines of every stream past its share fit at 0
+- with the round-2 rule: budgets 1 to 215; drawn text longer than the whole text at 0 budgets, by at most 0; longer than a budget the facts and the marker lines of every stream past its share fit at 0
+
+### Round 2, L9: the projection's floor with a marker for each stream the shares cut
+
+- the run: stdout 13,893, stderr 14,001, facts 296; one joined marker 110; a room of 408, the facts and one marker
+- today's floor, one joined marker at that room: text 557 <= 408: False; markers drawn: 2
+- the round-2 floor at that room: text 249 <= 408: True; markers drawn: 1
+- today's floor, every room from 296 to 895: rooms the text passes: 149, from 408 to 556
+- the round-2 floor, every room from 296 to 895: rooms the text passes: 0
+
 The schema probe_part_4_amend was dropped.
 
 ## Read across the two engines
@@ -102,3 +130,5 @@ The schema probe_part_4_amend was dropped.
 - Today's `to_str(budget=32768)` of a kernel-cut reply with one fact drops the whole standard error and the saved path; the per-stream draw keeps both at 32,768, at 32,768 less the served status line and at 8,000, and its R, counted against the whole saved stream, is what `tail -n R` of the file prints, for one saved stream and for two.
 - A failed save whose marker only swaps the saved hint for the not-saved one passes the share by 1 for `vfs.read_only` and 2 for `vfs.wrong_kind` with a folder of 9 characters; the cut run again with the not-saved hint stays within 32,768 for every one of the 29 kinds, for one stream cut and for two.
 - A save of two entries whose second name stands is refused `vfs.exists` whole, and the first file is not written; a save of one `content` entry and one `data` entry in one call lands.
+- Round 2, L8: a run of 60 characters of standard output, 50 of standard error and one fact, drawn at every budget from 1 to 215, was longer than its whole text at 213 budgets, by up to 137 characters, when every stream past its share took its cut; with a stream kept whole whenever its cut is not shorter, it was longer at none, and it passed no budget that held the facts and the marker lines of the streams past their shares.
+- Round 2, L9: with the projection's floor of one joined marker, a run whose two streams both pass their shares, at a room of its facts and one marker, took the main path and drew two markers into 557 characters of a room of 408, and every room from 408 to 556 was passed; with a floor of the wider of the joined marker and one marker line for each stream the shares cut, it took the path that shows no stream, and no room from 296 to 895 was passed.

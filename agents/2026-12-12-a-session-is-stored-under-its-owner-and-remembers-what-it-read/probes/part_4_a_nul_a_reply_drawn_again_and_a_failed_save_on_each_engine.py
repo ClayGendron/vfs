@@ -12,7 +12,8 @@ The cut this part decides is not on ``dev``. It is stood in for by the functions
 renderer's own pieces (``cut_body``, the marker's words): ``shares`` is the rule of decision 2,
 ``cut_stream`` the cut of decision 3 with the marker reserved at its widest and its counts taken
 against the whole stream, ``reply_cut`` both together, and ``draw`` the cut of a reply drawn again
-with a budget, as the amended ``fit_run`` makes it. A folder is made by the system authority and
+with a budget, as the amended ``fit_run`` makes it; ``project`` is the served projection's choice of
+path, with today's floor of one joined marker and with the floor of round 2. A folder is made by the system authority and
 ``ann`` is granted ``read_write`` there, which stands in for part 3's right that is never stored; the
 file system's permissions hold ``/tmp/a/ro`` at ``read``, so a save there is refused for its rights.
 Each save is one ``write`` with ``if_absent=True`` and ``parents=True``, by ann. Statements are
@@ -34,7 +35,9 @@ from vfs import AsyncVirtualFileSystem, Authority, Entry, Principal
 from vfs.permissions import read_write
 from vfs.result_errors import ErrorKind
 from vfs.results.cut import Body, cut_body
-from vfs.results.render import _marker, _printed_lines, _render_errors
+from vfs.mcp.reply import _SECTION_SEP, _count_printed_lines, _run_marker, clip_errors_text
+from vfs.results.execution import LINE_HINT
+from vfs.results.render import _marker, _printed_lines, _render_errors, render_errors
 from vfs.storage.backends.postgres import PostgresStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
 
@@ -100,8 +103,13 @@ def cut_stream(text: str, share: int, hint: str, removed_before: int = 0, rows_b
     return StreamCut(cut.text, removed, remaining, f"{cut.text}{marker}\n")
 
 
-def reply_cut(out: str, err: str, budget: int, hints: dict[str, str], saved: dict[str, tuple[int, int]]) -> dict[str, StreamCut]:
-    """Both streams by the shares; a saved stream is cut on its head, counted against the whole saved stream."""
+def reply_cut(
+    out: str, err: str, budget: int, hints: dict[str, str], saved: dict[str, tuple[int, int]], keep_longer: bool = True
+) -> dict[str, StreamCut]:
+    """Both streams by the shares; a saved stream is cut on its head, counted against the whole saved stream.
+
+    With ``keep_longer``, the round-2 rule: a stream whose cut is not shorter than the stream is kept whole.
+    """
     if len(out) + len(err) <= budget:
         return {}
     cuts: dict[str, StreamCut] = {}
@@ -114,18 +122,60 @@ def reply_cut(out: str, err: str, budget: int, hints: dict[str, str], saved: dic
             cuts[name] = cut_stream(head, share, hints[name], removed, rows)
         else:
             cuts[name] = cut_stream(text, share, hints[name])
+        if keep_longer and len(cuts[name].text) >= len(text):
+            del cuts[name]
     return cuts
 
 
-def draw(out: str, err: str, facts: str, budget: int, hints: dict[str, str], saved: dict[str, tuple[int, int]]) -> tuple[str, dict[str, StreamCut]]:
+def draw(
+    out: str,
+    err: str,
+    facts: str,
+    budget: int,
+    hints: dict[str, str],
+    saved: dict[str, tuple[int, int]],
+    keep_longer: bool = True,
+) -> tuple[str, dict[str, StreamCut]]:
     """The amended fit_run: the facts are kept whole, and the streams share what is left by decision 2."""
     tail = f"\n{facts}" if facts else ""
     if len(out) + len(err) + len(tail) <= budget:
         return f"{out}{err}{tail}", {}
-    cuts = reply_cut(out, err, max(0, budget - len(tail)), hints, saved)
+    cuts = reply_cut(out, err, max(0, budget - len(tail)), hints, saved, keep_longer)
     shown_out = cuts["stdout"].text if "stdout" in cuts else out
     shown_err = cuts["stderr"].text if "stderr" in cuts else err
     return f"{shown_out}{shown_err}{tail}", cuts
+
+
+def project(out: str, err: str, rendered: str, room: int, per_stream_floor: bool) -> str:
+    """The served projection's choice of path, as `_project_run` makes it, with its main path drawn per stream.
+
+    Today's floor reserves one joined marker. The round-2 floor reserves the wider of that marker and one
+    marker line, at its widest, for each stream the shares would cut in what the facts leave of the room.
+    """
+    output = out + err
+    rows = _count_printed_lines(output)
+    joined = len(_run_marker(len(output), rows, LINE_HINT)) if output else 0
+    sep = len(_SECTION_SEP)
+    floor = min(len(output), joined) + sep
+    if per_stream_floor:
+        streams_room = max(0, room - sep - len(rendered))
+        each = 0
+        if len(output) > streams_room:
+            for text, share in zip((out, err), shares(len(out), len(err), streams_room), strict=True):
+                if len(text) > share:
+                    widest = _marker(len(text), len(_printed_lines(text)), "nothing was saved" + LINE_TAIL)
+                    each += min(len(text), len(widest) + 1)
+        floor = max(floor, each + sep)
+    needs_clip = len(rendered) > room or (len(output) + sep + len(rendered) > room and len(rendered) + floor > room)
+    if not needs_clip:
+        hints = {name: "nothing was saved" + LINE_TAIL for name in ("stdout", "stderr")}
+        return draw(out, err, rendered, room, hints, {})[0]
+    if output and room > floor:
+        clipped = clip_errors_text(rendered, room - floor)
+        if len(output) + sep + len(clipped) <= room:
+            return f"{output}{_SECTION_SEP}{clipped}"
+        return f"{_run_marker(len(output), rows, LINE_HINT)}{_SECTION_SEP}{clipped}"
+    return clip_errors_text(rendered, room)
 
 
 def saved_hint(stream: str, path: str) -> str:
@@ -279,6 +329,41 @@ async def failed_saves(fs: AsyncVirtualFileSystem) -> None:
     print()
 
 
+async def round_two(fs: AsyncVirtualFileSystem) -> None:
+    print("### Round 2, L8: a run of two short streams and a fact drawn at every budget\n")
+    short = await fs.cli("printf 'a%.0s' $(seq 1 59); echo; echo err-line >&2; cat /missing", authority=ANN)
+    facts = _render_errors(list(short.errors))
+    whole = f"{short.stdout}{short.stderr}\n{facts}"
+    print(f"- the run: stdout {len(short.stdout)}, stderr {len(short.stderr)}, facts {len(facts)}, whole text {len(whole)}")
+    hints = {name: "nothing was saved" + LINE_TAIL for name in ("stdout", "stderr")}
+    for label, keep in (("without the round-2 rule", False), ("with the round-2 rule", True)):
+        longer = over = 0
+        widest_gain = 0
+        for budget in range(1, len(whole) + 2):
+            text, _ = draw(short.stdout, short.stderr, facts, budget, hints, {}, keep)
+            widest_gain = max(widest_gain, len(text) - len(whole))
+            longer += len(text) > len(whole)
+            # The marker lines the shares would draw, whether or not a stream is then kept whole.
+            markers = sum(len(c.text) - len(c.head) for c in draw(short.stdout, short.stderr, facts, budget, hints, {}, False)[1].values())
+            over += len(text) > budget and budget >= len(facts) + 1 + markers
+        print(f"- {label}: budgets 1 to {len(whole) + 1}; drawn text longer than the whole text at {longer} budgets, by at most {widest_gain}; longer than a budget the facts and the marker lines of every stream past its share fit at {over}")
+    print()
+    print("### Round 2, L9: the projection's floor with a marker for each stream the shares cut\n")
+    long = await fs.cli("seq 1 3000; seq 1 3000 >&2; cat /m1 /m2 /m3", authority=ANN)
+    rendered = render_errors(list(long.errors))
+    output = long.stdout + long.stderr
+    joined = len(_run_marker(len(output), _count_printed_lines(output), LINE_HINT))
+    room = len(rendered) + joined + len(_SECTION_SEP)
+    print(f"- the run: stdout {len(long.stdout):,}, stderr {len(long.stderr):,}, facts {len(rendered)}; one joined marker {joined}; a room of {room}, the facts and one marker")
+    for label, per_stream in (("today's floor, one joined marker", False), ("the round-2 floor", True)):
+        text = project(long.stdout, long.stderr, rendered, room, per_stream)
+        print(f"- {label} at that room: text {len(text)} <= {room}: {len(text) <= room}; markers drawn: {text.count('[output truncated: ')}")
+    for label, per_stream in (("today's floor", False), ("the round-2 floor", True)):
+        past = [r for r in range(len(rendered), len(rendered) + 600) if len(project(long.stdout, long.stderr, rendered, r, per_stream)) > r]
+        print(f"- {label}, every room from {len(rendered)} to {len(rendered) + 599}: rooms the text passes: {len(past)}" + (f", from {past[0]} to {past[-1]}" if past else ""))
+    print()
+
+
 async def run(engine_name: str, storage: Any) -> None:
     fs = AsyncVirtualFileSystem(storage=storage, permissions=read_write(read=[READ_ONLY]))
     meter = Meter()
@@ -292,6 +377,7 @@ async def run(engine_name: str, storage: Any) -> None:
         await replaced_bytes(fs, meter)
         await drawn_again(fs)
         await failed_saves(fs)
+        await round_two(fs)
     finally:
         event.remove(storage.engine.sync_engine, "before_cursor_execute", meter)
         await fs.close()
