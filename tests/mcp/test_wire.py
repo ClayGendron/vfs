@@ -25,7 +25,7 @@ from vfs.models import Entry
 from vfs.paths import Path
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator
 
 ALL_REVISIONS = tuple(sorted(STRUCTURED_REVISIONS | TEXT_ONLY_REVISIONS))
 PNG_1X1 = base64.b64decode(
@@ -41,7 +41,7 @@ async def _mcp_session(
     endpoint: str = "/mcp",
     *,
     token: str | None = None,
-) -> AsyncIterator[ClientSession]:
+) -> AsyncGenerator[ClientSession]:
     headers = {"Authorization": f"Bearer {token}"} if token is not None else None
     async with (
         mcp_http_client(app, headers=headers) as hc,

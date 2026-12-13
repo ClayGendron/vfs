@@ -925,7 +925,7 @@ class EngineHost(EngineCore):
                 state.pool = self.engine.sync_engine.pool
                 conn = await session.connection(execution_options={"vfs_writer": True, BEGIN_TAG: STATISTICS_NAME})
                 pooled = _record_of(conn)
-                state.driver = pooled.dbapi_connection._connection  # ty: ignore[unresolved-attribute]
+                state.driver = pooled.dbapi_connection._connection  # ty: ignore[missing-union-attribute]
                 await self._reload_if_moved(conn)
                 statement = self._listing()
                 listed = [str(row[0]) for row in (await conn.exec_driver_sql(statement)).all()]

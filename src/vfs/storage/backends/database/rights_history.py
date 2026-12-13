@@ -69,7 +69,7 @@ def history_row(
     now: datetime,
     *,
     ordinal: int = 0,
-    call_id: str | None | _Current = _CURRENT,
+    call_id: str | _Current | None = _CURRENT,
 ) -> dict[str, object]:
     """Build one fifteen-column ``vfs_rights_history`` row for *change* made by *authority* at *revision*."""
     source = authority.source_identity

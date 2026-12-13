@@ -25,7 +25,7 @@ from vfs.models import version as version_mod
 from vfs.params import INT_CEILING
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator
     from pathlib import Path as FilePath
 
 PNG_1X1 = base64.b64decode(
@@ -54,7 +54,7 @@ def _spy_kwargs(monkeypatch: pytest.MonkeyPatch, target: Any, attr: str) -> list
 
 
 @contextlib.asynccontextmanager
-async def _verbs_session(app: Any, token: str) -> AsyncIterator[ClientSession]:
+async def _verbs_session(app: Any, token: str) -> AsyncGenerator[ClientSession]:
     async with (
         mcp_http_client(app, headers={"Authorization": f"Bearer {token}"}) as hc,
         streamable_http_client("http://127.0.0.1:8000/mcp/verbs", http_client=hc) as (read_s, write_s),
@@ -543,9 +543,7 @@ async def test_keyed_large_write_replays_after_revoke_and_offloads_hashing(
         assert replayed.is_error is False
         assert replayed.structured_content is not None
         assert replayed.structured_content["success"] is True
-        first_rows = [{**row, "populated": sorted(row["populated"])} for row in first.structured_content["rows"]]
-        replayed_rows = [{**row, "populated": sorted(row["populated"])} for row in replayed.structured_content["rows"]]
-        assert replayed_rows == first_rows
+        assert replayed.structured_content["rows"] == first.structured_content["rows"]
         assert any(err["kind"] == "vfs.replayed" for err in replayed.structured_content["errors"])
 
 

@@ -307,7 +307,6 @@ def test_a_fence_for_one_engine_has_its_twin_or_a_reason() -> None:
             if tag_set == {None} or tag_set == {"Postgres", "SQLite"}:
                 continue
             if heading not in spec.single_engine_reasons or not spec.single_engine_reasons[heading].strip():
-                problems.append(
-                    f"{spec.name}: single-engine fence {heading!r} ({sorted(tag_set)}) has no twin or reason"
-                )
+                named_tags = sorted(tag for tag in tag_set if tag is not None)
+                problems.append(f"{spec.name}: single-engine fence {heading!r} ({named_tags}) has no twin or reason")
     assert problems == [], "\n".join(problems)

@@ -4695,7 +4695,7 @@ class StorageContract:
         assert await self._trash_history(storage) == after_res
 
     @needs("write", "delete", "mkdir")
-    async def test_the_history_names_who_made_the_change(self, storage: ConformanceBackend) -> None:
+    async def test_the_trash_history_names_who_made_the_change(self, storage: ConformanceBackend) -> None:
         if not isinstance(storage, DatabaseStorage):
             pytest.skip("backend exposes no database tables")
         assert (await storage.first_touch()).success is True

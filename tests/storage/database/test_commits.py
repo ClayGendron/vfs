@@ -55,7 +55,7 @@ from vfs.storage.grants import LEVEL_RANK
 
 if TYPE_CHECKING:
     import pathlib
-    from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator
 
     from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -668,7 +668,7 @@ async def _until_blocked(holder: AsyncConnection, pid: int, holder_pid: int) -> 
 @asynccontextmanager
 async def _storage_on(
     env_var: str | None, tmp_path: pathlib.Path, *, fresh: bool = False
-) -> AsyncIterator[DatabaseStorage]:
+) -> AsyncGenerator[DatabaseStorage]:
     """A storage on a SQLite file when *env_var* is ``None``, else on the leg's server in a schema of its own."""
     if env_var is not None:
         async with server_storage(env_var) as served:

@@ -187,7 +187,7 @@ def calls_destroyer(lifetime: timedelta) -> Destroyer:
 
         await transaction.execute(delete(subjects).where(subject_range))
         deleted = delete(calls).where(call_range).execution_options(preserve_rowcount=True)
-        return (await transaction.execute(deleted)).rowcount  # ty: ignore[unresolved-attribute]
+        return (await transaction.execute(deleted)).rowcount  # ty: ignore[missing-attribute]
 
     return destroy
 

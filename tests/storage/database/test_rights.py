@@ -88,7 +88,7 @@ from vfs.storage.grants import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 
     from sqlalchemy.engine import CursorResult, RowMapping
 
@@ -1263,7 +1263,7 @@ class TestHiddenRoadCost:
 
 
 @asynccontextmanager
-async def _engine_storage(engine: str, directory: pathlib.Path) -> AsyncIterator[DatabaseStorage]:
+async def _engine_storage(engine: str, directory: pathlib.Path) -> AsyncGenerator[DatabaseStorage]:
     if engine == "postgres":
         async with server_storage("VFS_TEST_POSTGRES_URL") as storage:
             yield storage
@@ -1764,7 +1764,7 @@ async def test_each_change_records_its_row_inside_its_own_transaction(
     monkeypatch.setattr(asyncpg.Connection, "copy_records_to_table", trace_copy)
 
     @asynccontextmanager
-    async def _opened() -> AsyncIterator[DatabaseStorage]:
+    async def _opened() -> AsyncGenerator[DatabaseStorage]:
         if env_var is not None:
             async with server_storage(env_var) as served:
                 yield served

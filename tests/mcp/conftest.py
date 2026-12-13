@@ -14,7 +14,7 @@ from vfs import AsyncVirtualFileSystem, InMemoryStorage
 from vfs.authority import Authority
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Mapping
+    from collections.abc import AsyncGenerator, AsyncIterator, Mapping
     from pathlib import Path as FilePath
 
     from vfs.result_errors import ResultError
@@ -23,7 +23,7 @@ SYSTEM = Authority.system()
 
 
 @contextlib.asynccontextmanager
-async def mcp_http_client(app: Any, *, headers: dict[str, str] | None = None) -> AsyncIterator[httpx2.AsyncClient]:
+async def mcp_http_client(app: Any, *, headers: dict[str, str] | None = None) -> AsyncGenerator[httpx2.AsyncClient]:
     """Open an in-process ASGI HTTP client against *app* on ``http://127.0.0.1:8000``."""
     transport = httpx2.ASGITransport(app=app)
     async with httpx2.AsyncClient(

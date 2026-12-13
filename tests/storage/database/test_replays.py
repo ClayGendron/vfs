@@ -107,7 +107,7 @@ from vfs.storage.replace import EditOperation
 
 if TYPE_CHECKING:
     import pathlib
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import AsyncGenerator, Awaitable, Callable
 
 KEY = "job-7/step-1"
 # What a keyed verb answers with: changes, edge changes, or the grants of a grant or a revoke.
@@ -124,7 +124,7 @@ DEADLINE = 30
 
 
 @asynccontextmanager
-async def _storage(env_var: str | None, tmp_path: pathlib.Path, **options: Any) -> AsyncIterator[DatabaseStorage]:
+async def _storage(env_var: str | None, tmp_path: pathlib.Path, **options: Any) -> AsyncGenerator[DatabaseStorage]:
     """A storage on a SQLite file under *tmp_path*, or on the server *env_var* names, first touched."""
     if env_var is None:
         storage = DatabaseStorage(url=_url(tmp_path), **options)

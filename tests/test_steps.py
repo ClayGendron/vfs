@@ -149,8 +149,8 @@ def test_no_step_class_has_a_call_row_as_a_field() -> None:
 def test_non_row_base_fields_do_not_change_built_rows() -> None:
     @dataclass(frozen=True, slots=True, kw_only=True, repr=False)
     class ExtendedBase(Step):
-        authority: object = None
-        via: object = None
+        authority: Authority
+        via: Line | None = None
         reach: tuple[Path, ...] = field(init=False, default=())
         subtree: bool = field(init=False, default=False)
 

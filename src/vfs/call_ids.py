@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Final
 from ulid import ULID
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator
 
 _EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
 _MAX_ULID_MS: Final = (1 << 48) - 1
@@ -139,7 +139,7 @@ def note_current_mount(kernel: object, mount_path: str) -> None:
 
 
 @contextmanager
-def call_scope(call: Call) -> Iterator[Call]:
+def call_scope(call: Call) -> Generator[Call]:
     """Bind *call* as the active call for the duration of the block and restore the prior one on exit."""
     token = _CURRENT_CALL.set(call)
     try:
@@ -149,7 +149,7 @@ def call_scope(call: Call) -> Iterator[Call]:
 
 
 @contextmanager
-def session_scope(session_id: str, *, kernel: object | None = None) -> Iterator[None]:
+def session_scope(session_id: str, *, kernel: object | None = None) -> Generator[None]:
     """Bind *session_id* (optionally scoped to *kernel*) for the duration of the block."""
     token = _CURRENT_SESSION.set((kernel, session_id))
     try:
@@ -170,7 +170,7 @@ def current_session_id(kernel: object | None = None) -> str | None:
 
 
 @contextmanager
-def client_scope(client: str | None) -> Iterator[None]:
+def client_scope(client: str | None) -> Generator[None]:
     """Bind the reported MCP *client* label for the duration of the block."""
     token = _CURRENT_CLIENT.set(client)
     try:

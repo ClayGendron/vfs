@@ -692,7 +692,7 @@ async def test_the_refusal_of_another_format_names_each_engines_remedy(place: Re
 async def test_a_refused_privilege_is_never_a_defect() -> None:
     """Guards a privilege refusal read as a statement defect, ``vfs.internal``, which only VFS could fix."""
     origin = AsyncAdapt_asyncpg_dbapi.ProgrammingError("permission denied for table vfs_kernel_meta")
-    origin.pgcode = origin.sqlstate = "42501"  # ty: ignore[unresolved-attribute]
+    origin.pgcode = origin.sqlstate = "42501"  # ty: ignore[missing-attribute]
     store = KernelStore(POSTGRES_PLACE)
     error = store._classify(ProgrammingError("SELECT 1", None, origin))
     defect = store._classify(ProgrammingError("SELEC 1", None, _defect()))
@@ -1235,7 +1235,7 @@ async def _scalar(transaction: Transaction, statement: Any) -> Any:
 def _defect() -> BaseException:
     """A driver error of a statement defect, SQLSTATE 42601."""
     origin = AsyncAdapt_asyncpg_dbapi.ProgrammingError("syntax error at or near SELEC")
-    origin.pgcode = origin.sqlstate = "42601"  # ty: ignore[unresolved-attribute]
+    origin.pgcode = origin.sqlstate = "42601"  # ty: ignore[missing-attribute]
     return origin
 
 

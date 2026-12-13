@@ -843,7 +843,7 @@ class TestWriteVsTopologyCoherence:
         assert errors == []
         # Nothing verifiable: the classified refusal, never a blind bump.
         blind = _ReturningSession([])
-        blind.get_bind = lambda: SimpleNamespace(  # ty: ignore[invalid-assignment]
+        blind.get_bind = lambda: SimpleNamespace(
             dialect=SimpleNamespace(
                 update_returning=False,
                 update_returning_multifrom=False,
@@ -896,16 +896,16 @@ class TestWriteVsTopologyCoherence:
             return SimpleNamespace(dialect=dialect)
 
         proven = _ReturningSession([{"entry_id": "X" * 26}])
-        proven.get_bind = lambda: insane_bind(returning=True)  # ty: ignore[invalid-assignment]
+        proven.get_bind = lambda: insane_bind(returning=True)
         assert await claim(cast("AsyncSession", proven), GENERIC, stmt, entry.c.entry_id, miss="m") is None
         missed = _ReturningSession([])
-        missed.get_bind = lambda: insane_bind(returning=True)  # ty: ignore[invalid-assignment]
+        missed.get_bind = lambda: insane_bind(returning=True)
         with pytest.raises(StaleSnapshot):
             await claim(cast("AsyncSession", missed), GENERIC, stmt, entry.c.entry_id, miss="m")
         # Nothing verifiable: the classified refusal, never a blind claim —
         # for the DELETE shape too, which consults delete_returning.
         blind = _ReturningSession([])
-        blind.get_bind = lambda: insane_bind(returning=False)  # ty: ignore[invalid-assignment]
+        blind.get_bind = lambda: insane_bind(returning=False)
         refused = await claim(cast("AsyncSession", blind), GENERIC, stmt, entry.c.entry_id, miss="m")
         assert refused is not None and refused.kind == ErrorKind.unsupported
         destroy = delete(entry).where(entry.c.entry_id == "X" * 26)

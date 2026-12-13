@@ -17,7 +17,7 @@ from vfs import AsyncVirtualFileSystem, SQLiteStorage
 from vfs.authority import Authority, Principal
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator
     from pathlib import Path
 
 SYSTEM = Authority.system()
@@ -52,7 +52,7 @@ LINES = [
 
 
 @asynccontextmanager
-async def _seeded(engine: str, tmp_path: Path) -> AsyncIterator[AsyncVirtualFileSystem]:
+async def _seeded(engine: str, tmp_path: Path) -> AsyncGenerator[AsyncVirtualFileSystem]:
     storage = SQLiteStorage(path=tmp_path / "shell.db") if engine == "sqlite" else None
     fs = AsyncVirtualFileSystem(storage=storage) if storage is not None else AsyncVirtualFileSystem()
     try:
@@ -193,7 +193,7 @@ async def test_a_replacement_costs_one_call_of_each_verb_it_needs(
 
 
 @asynccontextmanager
-async def _guarded(engine: str, tmp_path: Path) -> AsyncIterator[AsyncVirtualFileSystem]:
+async def _guarded(engine: str, tmp_path: Path) -> AsyncGenerator[AsyncVirtualFileSystem]:
     """``/rw`` the caller may write, ``/ro`` only read; each holds an ``a`` and a ``b``."""
     async with _seeded(engine, tmp_path) as fs:
         for path, body in {"/rw/a": "rw-a\n", "/rw/b": "rw-b\n", "/ro/a": "ro-a\n", "/ro/b": "ro-b\n"}.items():

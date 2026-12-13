@@ -77,7 +77,7 @@ def change_row(
     authority: Authority,
     now: datetime,
     *,
-    call_id: str | None | _Current = _CURRENT,
+    call_id: str | _Current | None = _CURRENT,
 ) -> dict[str, object]:
     """Build one eight-column ``vfs_trash_history`` row for *verb* made by *authority* at *now*."""
     source = authority.source_identity

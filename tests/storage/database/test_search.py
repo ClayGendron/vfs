@@ -63,7 +63,7 @@ from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.grants import GrantRow
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Generator, Sequence
 
     from vfs.authority import Authority
     from vfs.models import GrepHit
@@ -172,7 +172,7 @@ def _ranked(result: Ranking) -> list[tuple[str, float]]:
 
 
 @contextmanager
-def _recorded(storage: DatabaseStorage) -> Iterator[list[str]]:
+def _recorded(storage: DatabaseStorage) -> Generator[list[str]]:
     """Every statement the store issues inside the block, the planner-statistics step's left out."""
     recorded: list[str] = []
 

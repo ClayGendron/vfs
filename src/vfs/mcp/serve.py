@@ -724,7 +724,8 @@ class _MutationTracker:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         with anyio.CancelScope(shield=True):
-            return await asyncio.shield(task)
+            answer = await asyncio.shield(task)
+        return answer
 
     @staticmethod
     async def _await(coro: Awaitable[T]) -> T:

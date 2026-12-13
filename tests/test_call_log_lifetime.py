@@ -850,7 +850,7 @@ async def test_no_subject_row_stands_without_its_call_between_two_chunks(place: 
             snapshots.append(await fs._kernel_store.query(check))
             await original_between()
 
-        fs._kernel_store._writer.let_one_flush = inspect_between  # ty: ignore[invalid-assignment]
+        fs._kernel_store._writer.let_one_flush = inspect_between
         assert (await fs.destroy(authority=SYSTEM)).success
     finally:
         await fs.close()
@@ -892,7 +892,7 @@ async def test_a_pass_removes_what_had_expired_when_it_began(place: RecordPlace)
                 clock.step(60)
             await original_between()
 
-        fs._kernel_store._writer.let_one_flush = advance_mid_pass  # ty: ignore[invalid-assignment]
+        fs._kernel_store._writer.let_one_flush = advance_mid_pass
         assert (await fs.destroy(authority=SYSTEM)).success
         assert advanced is True
 

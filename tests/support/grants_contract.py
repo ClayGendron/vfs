@@ -75,7 +75,7 @@ from vfs.storage.replace import EditOperation
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 
     from vfs.models import Change
     from vfs.ops import Op
@@ -2704,7 +2704,7 @@ class GrantsContract:
         assert replayed_members == await _membership_table_rows(storage)
 
     @needs("grant", "revoke")
-    async def test_the_history_names_who_made_the_change(self, storage: GrantsBackend) -> None:
+    async def test_the_rights_history_names_who_made_the_change(self, storage: GrantsBackend) -> None:
         """Edge-token, attested, constructed, and system authorities record actor, kind, provenance, and subjects."""
         if not isinstance(storage, DatabaseStorage):
             pytest.skip("backend exposes no database tables")
@@ -3024,7 +3024,7 @@ async def _holed_world(storage: GrantsBackend) -> None:
 
 
 @contextmanager
-def _grants_selects(storage: GrantsBackend) -> Iterator[list[str]]:
+def _grants_selects(storage: GrantsBackend) -> Generator[list[str]]:
     """The ``SELECT`` statements naming the grants table, issued while the block runs."""
     host = getattr(storage, "_host", None)
     if host is None:

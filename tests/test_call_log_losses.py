@@ -197,7 +197,7 @@ async def _end_writer(place: RecordPlace, writer: str, gone: datetime) -> int:
             if is_pg and schema is not None:
                 await transaction.execute(text(f'SET LOCAL search_path TO "{schema}"'))
             res = await transaction.execute(stmt, {"gone": gone, "w": writer})
-            updated = int(res.rowcount)  # ty: ignore[unresolved-attribute]
+            updated = int(res.rowcount)  # ty: ignore[missing-attribute]
 
         await inspector.commit(write)
         return updated

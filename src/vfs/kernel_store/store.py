@@ -363,7 +363,7 @@ class KernelStore:
                 statement = statement.on_conflict_do_nothing(index_elements=list(key))
             # Read before the cursor closes: psycopg's close resets the count to -1.
             counted = statement.execution_options(preserve_rowcount=True)
-            written += (await transaction.execute(counted)).rowcount  # ty: ignore[unresolved-attribute]
+            written += (await transaction.execute(counted)).rowcount  # ty: ignore[missing-attribute]
         return written
 
     def key_chunks(self, keys: Sequence[K], *, width: int = 1) -> Iterator[Sequence[K]]:
@@ -405,7 +405,7 @@ class KernelStore:
             chosen = chosen.order_by(order_by)
         target = columns[0] if len(columns) == 1 else tuple_(*columns)
         statement = delete(table).where(target.in_(chosen.limit(limit)))
-        return (await transaction.execute(statement)).rowcount  # ty: ignore[unresolved-attribute]
+        return (await transaction.execute(statement)).rowcount  # ty: ignore[missing-attribute]
 
     async def delete_expired(
         self,

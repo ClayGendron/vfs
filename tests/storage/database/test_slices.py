@@ -42,7 +42,7 @@ from vfs.storage.backends.database.seams import installed
 from vfs.storage.backends.database.slices import SQL_INT_MAX, content_slice, data_slice
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import AsyncGenerator, Awaitable, Callable
 
     from sqlalchemy import ColumnElement, Table
     from sqlalchemy.engine import Dialect
@@ -298,7 +298,7 @@ def _bodies(storage: DatabaseStorage) -> tuple[Table, Table]:
 
 
 @asynccontextmanager
-async def _provisioned(env_var: str | None, tmp_path) -> AsyncIterator[DatabaseStorage]:
+async def _provisioned(env_var: str | None, tmp_path) -> AsyncGenerator[DatabaseStorage]:
     """A provisioned storage: a fresh SQLite file, or a schema of its own on the named server."""
     if env_var is None:
         storage = DatabaseStorage(url=_fresh_url(tmp_path))
@@ -375,7 +375,7 @@ async def _blocks(storage: DatabaseStorage, sql: str, parameters: Any) -> int:
 @asynccontextmanager
 async def _history_storage(
     env_var: str | None, tmp_path, *, trash_days: int = 1, history_days: int = 30
-) -> AsyncIterator[DatabaseStorage]:
+) -> AsyncGenerator[DatabaseStorage]:
     """A provisioned storage on SQLite or a Postgres driver leg with chosen trash/history lifetimes."""
     if env_var is None:
         storage = DatabaseStorage(url=_fresh_url(tmp_path), trash_days=trash_days, history_days=history_days)

@@ -79,7 +79,7 @@ async def test_an_in_memory_root_keeps_records_on_a_connection_of_their_own() ->
     fs = AsyncVirtualFileSystem()
     storage = fs.mounts()[0].storage
     mount_connections: list[object] = []
-    event.listen(storage.engine.sync_engine, "connect", lambda made, _record: mount_connections.append(made))  # ty: ignore[unresolved-attribute]
+    event.listen(storage.engine.sync_engine, "connect", lambda made, _record: mount_connections.append(made))  # ty: ignore[missing-attribute]
     store = fs._kernel_store
     connections = Connections(store)
     table = await probe_table(store)
@@ -202,7 +202,7 @@ async def test_a_store_that_fails_to_close_joins_the_storages_errors(storage_fai
     async def broken(*, within: float | None = None) -> None:
         raise RuntimeError("the store would not close")
 
-    fs._kernel_store.close = broken  # ty: ignore[invalid-assignment]
+    fs._kernel_store.close = broken
     raised: list[BaseException] = []
     try:
         await fs.close()

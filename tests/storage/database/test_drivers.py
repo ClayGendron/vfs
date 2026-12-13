@@ -418,5 +418,5 @@ class TestAStorageOpenedFromAUrl:
         assert (await storage.write(entries=[Entry(path=Path("/one.txt"), content="x")])).success is True
         async with storage._host.engine.connect() as connection:
             raw = await connection.get_raw_connection()
-            assert isinstance(raw.driver_connection._conn, ClosingConnection)  # ty: ignore[unresolved-attribute]
+            assert isinstance(raw.driver_connection._conn, ClosingConnection)  # ty: ignore[missing-union-attribute]
         await storage.close()

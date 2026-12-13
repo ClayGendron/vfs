@@ -18,7 +18,7 @@ from vfs.models.entry import Entry
 from vfs.shell import host as host_module
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator
     from pathlib import Path
 
     from vfs.models import EntryRow
@@ -37,7 +37,7 @@ STATEMENTS_A_STEP = 10
 
 
 @asynccontextmanager
-async def _stored(name: str, tmp_path: Path) -> AsyncIterator[tuple[AsyncVirtualFileSystem, DatabaseStorage]]:
+async def _stored(name: str, tmp_path: Path) -> AsyncGenerator[tuple[AsyncVirtualFileSystem, DatabaseStorage]]:
     if name == "sqlite":
         storage: DatabaseStorage = SQLiteStorage(path=tmp_path / "shell.db")
         fs = AsyncVirtualFileSystem(storage=storage)
@@ -55,7 +55,7 @@ async def _stored(name: str, tmp_path: Path) -> AsyncIterator[tuple[AsyncVirtual
 
 
 @asynccontextmanager
-async def _engine(name: str, tmp_path: Path) -> AsyncIterator[AsyncVirtualFileSystem]:
+async def _engine(name: str, tmp_path: Path) -> AsyncGenerator[AsyncVirtualFileSystem]:
     async with _stored(name, tmp_path) as (fs, _):
         yield fs
 
