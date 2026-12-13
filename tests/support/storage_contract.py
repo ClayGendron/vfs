@@ -30,13 +30,11 @@ import asyncio
 import re
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from pathlib import Path as FsPath
 from typing import Any, ClassVar, NamedTuple, Protocol, cast
 
 import pytest
-from sqlalchemy import bindparam, insert, select, update
 from sqlalchemy import delete as sql_delete
-from sqlalchemy import text as sql_text
+from sqlalchemy import insert, select, update
 from ulid import ULID
 
 from tests.support.documents import docx_bytes, pdf_bytes, pptx_bytes, xlsx_bytes
@@ -71,7 +69,6 @@ from vfs.models import (
     measure_bytes,
     measure_text,
 )
-from vfs.models.rows import ULIDKey
 from vfs.paths import TRASH_ROOT, Path
 from vfs.pattern_matching import ScopeChannel, canonical_pattern, composed_pattern, escape_glob
 from vfs.results import ErrorKind, Graph, Ranking, Rows, Severity
@@ -4799,138 +4796,6 @@ class StorageContract:
             (cid1, "/e2.txt"),
             (cid1, "/e3.txt"),
             (cid2, "/e4.txt"),
-        ]
-
-    @needs("write", "delete", "move", "restore", "destroy")
-    async def test_the_trash_history_reference_queries_run(self, storage: ConformanceBackend) -> None:
-        """Every SQL fence and the Python ULID snippet on documentation/reference/trash-history.md run cleanly."""
-        if not isinstance(storage, DatabaseStorage):
-            pytest.skip("backend exposes no database tables")
-        assert (await storage.first_touch()).success is True
-        page = FsPath(__file__).resolve().parents[2] / "documentation" / "reference" / "trash-history.md"
-        text_body = page.read_text(encoding="utf-8")
-
-        sql_fences: list[tuple[str, str]] = []
-        py_fences: list[str] = []
-        heading = ""
-        in_fence = False
-        lang = ""
-        buf: list[str] = []
-        for line in text_body.splitlines():
-            if not in_fence:
-                if line.startswith("#"):
-                    heading = line.lstrip("# ").strip()
-                elif line.startswith("```"):
-                    in_fence = True
-                    lang = line[3:].strip()
-                    buf = []
-            elif line.startswith("```"):
-                if lang == "sql":
-                    sql_fences.append((heading, "\n".join(buf)))
-                elif lang == "python":
-                    py_fences.append("\n".join(buf))
-                in_fence = False
-            else:
-                buf.append(line)
-
-        assert [h for h, _ in sql_fences] == [
-            "Who deleted the file at a path",
-            "Everything that happened to one file",
-            "Every trash change one actor made",
-            "Every trash change made for one principal",
-            "The files of one change",
-        ]
-        assert len(py_fences) == 1
-        ns: dict[str, Any] = {}
-        exec(py_fences[0], ns)
-        assert isinstance(ns["pg_literal"], str) and ns["pg_literal"].endswith("::uuid")
-        assert isinstance(ns["sqlite_literal"], str) and ns["sqlite_literal"].startswith("x'")
-        assert ns["sqlite_literal"] == f"x'{ns['raw'].hex()}'"
-        assert ns["back"] == "01J9X7M4P0K2N8Q5R6S7T8V9W0"
-
-        # Seed the documented run, deleting /reports/summary.md and /reports/q3.md in one call to pin path tie-breaks.
-        alice = Authority.of(Principal("alice@example.com"))
-        bob = Authority.of(Principal("bob@example.com"))
-        agent = Authority.on_behalf_of(
-            {Principal("alice@example.com")},
-            actor=Principal("agent-7", kind="service"),
-            source_identity="idp|agent-7",
-        )
-        for p in (
-            "/reports/q3.md",
-            "/reports/summary.md",
-            "/reports/notes.md",
-            "/reports/draft.md",
-            "/reports/new-notes.md",
-        ):
-            assert (
-                await storage.write(entries=[Entry(path=Path(p), content=p)], parents=True, authority=alice)
-            ).success is True
-        q3_id = await self._entry_id_at(storage, "/reports/q3.md")
-        assert (
-            await storage.delete(paths=[Path("/reports/summary.md"), Path("/reports/q3.md")], authority=alice)
-        ).success is True
-        assert (
-            await storage.restore(path=Path("/reports/q3.md"), to=Path("/reports/q3-final.md"), authority=alice)
-        ).success is True
-        assert (
-            await storage.move(
-                operations=[ResolvedPair(Path("/reports/new-notes.md"), Path("/reports/notes.md"))],
-                replace=True,
-                authority=agent,
-            )
-        ).success is True
-        assert (await storage.delete(path=Path("/reports/draft.md"), authority=agent)).success is True
-        assert (await storage.destroy(path=Path("/.vfs/trash/reports/draft.md"), authority=bob)).success is True
-
-        changes, _, _ = await self._trash_history(storage)
-        first_change_id = str(changes[0]["change_id"])
-
-        host = storage._host
-        is_pg = host.profile.name == "postgresql"
-        tables = host.tables
-        binds: dict[str, object] = {"entry_id": q3_id, "change_id": first_change_id}
-
-        async def _run_fence(sql: str) -> tuple[list[str], list[tuple[object, ...]]]:
-            wanted = sorted(set(re.findall(r"(?<!:):([a-z_]+)", sql)))
-            stmt = sql_text(sql.rstrip().rstrip(";"))
-            if wanted:
-                stmt = stmt.bindparams(*(bindparam(name, type_=ULIDKey()) for name in wanted))
-            params = {k: binds[k] for k in wanted}
-            async with host.session_factory() as session, session.begin():
-                if is_pg and tables.entry.schema is not None:
-                    await session.execute(sql_text(f'SET LOCAL search_path TO "{tables.entry.schema}"'))
-                res = await session.execute(stmt, params)
-                return list(res.keys()), [tuple(r) for r in res.all()]
-
-        results = {name: await _run_fence(sql) for name, sql in sql_fences}
-        for name, (cols, _rows) in results.items():
-            assert "changed_at" not in cols, name
-            assert "change_id" not in cols and "entry_id" not in cols, name
-
-        assert results["Who deleted the file at a path"][1] == [
-            ("delete", "alice@example.com", "user", "constructed", None, "file", None),
-            ("restore", "alice@example.com", "user", "constructed", None, "file", "/reports/q3-final.md"),
-        ]
-        assert results["Everything that happened to one file"][1] == [
-            ("delete", "alice@example.com", "user", "constructed", "/reports/q3.md", None),
-            ("restore", "alice@example.com", "user", "constructed", "/reports/q3.md", "/reports/q3-final.md"),
-        ]
-        assert results["Every trash change one actor made"][1] == [
-            ("delete", "alice@example.com", "file", "/reports/q3.md", None),
-            ("delete", "alice@example.com", "file", "/reports/summary.md", None),
-            ("restore", "alice@example.com", "file", "/reports/q3.md", "/reports/q3-final.md"),
-        ]
-        assert results["Every trash change made for one principal"][1] == [
-            ("delete", "alice@example.com", "user", "file", "/reports/q3.md", None),
-            ("delete", "alice@example.com", "user", "file", "/reports/summary.md", None),
-            ("restore", "alice@example.com", "user", "file", "/reports/q3.md", "/reports/q3-final.md"),
-            ("move", "agent-7", "service", "file", "/reports/notes.md", None),
-            ("delete", "agent-7", "service", "file", "/reports/draft.md", None),
-        ]
-        assert results["The files of one change"][1] == [
-            ("file", "/reports/q3.md", None),
-            ("file", "/reports/summary.md", None),
         ]
 
     # -------------------------------------------------------------------

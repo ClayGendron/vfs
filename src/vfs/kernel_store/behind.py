@@ -183,6 +183,7 @@ class BehindWriter:
         self._closed = False
         self._stopped = False
         self._flushing = False
+        self._sleeping = False
         self._failures = 0
         self._dropped_at_failure = 0
         self._lost_at_close = 0
@@ -280,7 +281,8 @@ class BehindWriter:
             self._start()
         waiter = _Drain(scope, mark, asyncio.get_running_loop().create_future())
         self._drains.append(waiter)
-        self._wake_task()
+        if self._sleeping:
+            self._wake_task()
         try:
             await waiter.done
         finally:
@@ -525,7 +527,11 @@ class BehindWriter:
             self._release_flush_waiters()
             if not self._buffer and not self._flight and not wake.is_set():
                 self._settle_idle_drains()
-            await wake.wait()
+            self._sleeping = True
+            try:
+                await wake.wait()
+            finally:
+                self._sleeping = False
             empty_flushed = False
         if generation == self._generation:
             self._finish()

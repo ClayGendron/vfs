@@ -543,7 +543,9 @@ async def test_keyed_large_write_replays_after_revoke_and_offloads_hashing(
         assert replayed.is_error is False
         assert replayed.structured_content is not None
         assert replayed.structured_content["success"] is True
-        assert replayed.structured_content["rows"] == first.structured_content["rows"]
+        first_rows = [{**row, "populated": sorted(row["populated"])} for row in first.structured_content["rows"]]
+        replayed_rows = [{**row, "populated": sorted(row["populated"])} for row in replayed.structured_content["rows"]]
+        assert replayed_rows == first_rows
         assert any(err["kind"] == "vfs.replayed" for err in replayed.structured_content["errors"])
 
 

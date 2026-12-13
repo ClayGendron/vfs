@@ -1298,9 +1298,15 @@ async def test_a_kind_that_owes_is_flushed_with_no_rows_once_each_wake(
     assert writes == [0]
     assert account.landed_calls == [[]]
 
-    # A second wake triggers one more empty-row flush.
-    store.wake_behind()
-    await asyncio.wait_for(store.drain(), timeout=_DEADLINE)
+    # A second wake triggers one more empty-row flush even if drain() enters while the flush is already running.
+    gate_inflight = Gate()
+    with seams.installed("kernel-store:before-flush", gate_inflight):
+        store.wake_behind()
+        await gate_inflight.reached.wait()
+        drain_task = asyncio.create_task(store.drain())
+        await turns_of_the_loop()
+        gate_inflight.open()
+        await asyncio.wait_for(drain_task, timeout=_DEADLINE)
     await turns_of_the_loop()
     assert writes == [0, 0]
 
