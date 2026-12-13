@@ -48,6 +48,7 @@ from vfs.kernel_store.destroy import destroy_pass
 from vfs.paths import ROOT
 from vfs.results import ErrorKind, Severity
 from vfs.storage.backends.database import seams
+from vfs.storage.backends.database.failures import StaleSnapshot
 from vfs.storage.grants import LEVEL_RANK, GrantLevel
 
 if TYPE_CHECKING:
@@ -235,6 +236,62 @@ async def test_two_passes_at_once_keep_a_cursor_each(stores: Callable[..., Kerne
 
     assert await asyncio.gather(named_pass("a"), named_pass("b")) == [3, 3]
     assert seen == {name: [None, f"{name}-0", f"{name}-1", f"{name}-2"] for name in ("a", "b")}
+
+
+@pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
+async def test_two_destroyers_of_one_pass_keep_a_cursor_each(stores: Callable[..., KernelStore]) -> None:
+    """Guards one cursor shared by every destroyer of a pass, so the second starts from the first one's place."""
+    store = _later_store(stores)
+    seen: dict[str, list[str | None]] = {"a": [], "b": []}
+
+    def stepping(name: str) -> Destroyer:
+        async def destroy(
+            _owner: KernelStore, _transaction: Transaction, _now: datetime, _limit: int, cursor: PassCursor
+        ) -> int:
+            seen[name].append(cursor.after)
+            step = 0 if cursor.after is None else int(cursor.after.rsplit("-", 1)[1]) + 1
+            if step == 3:
+                return 0
+            cursor.stage(f"{name}-{step}")
+            return 1
+
+        return destroy
+
+    await probe_table(store)  # a place with a kernel table, which a pass sweeps
+    store.register_destroyer("a", stepping("a"))
+    store.register_destroyer("b", stepping("b"))
+    assert await store.destroy_expired() == 6
+    assert seen == {name: [None, f"{name}-0", f"{name}-1", f"{name}-2"] for name in ("a", "b")}
+
+
+@pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
+async def test_a_place_staged_by_a_failed_try_is_never_kept(stores: Callable[..., KernelStore]) -> None:
+    """Guards a retried chunk that keeps the place its failed try staged, so a later chunk resumes from it.
+
+    The second chunk stages a place and fails with a retryable conflict;
+    its retry reads the first chunk's place and stages nothing, and the
+    third chunk still reads the first chunk's place.
+    """
+    store = _later_store(stores)
+    seen: list[str | None] = []
+
+    async def failing_once(
+        _owner: KernelStore, _transaction: Transaction, _now: datetime, _limit: int, cursor: PassCursor
+    ) -> int:
+        seen.append(cursor.after)
+        try_number = len(seen)
+        if try_number == 1:
+            cursor.stage("first")
+            return 1
+        if try_number == 2:
+            cursor.stage("failed")
+            raise StaleSnapshot("fail the second chunk's first try")
+        return 1 if try_number == 3 else 0
+
+    await probe_table(store)  # a place with a kernel table, which a pass sweeps
+    store.register_destroyer("probe", failing_once)
+    assert await store.destroy_expired() == 2
+    assert seen == [None, "first", "first", "first"]
 
 
 @pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
