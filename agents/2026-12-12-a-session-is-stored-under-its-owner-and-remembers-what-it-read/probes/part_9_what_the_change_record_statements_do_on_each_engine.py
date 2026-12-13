@@ -14,7 +14,9 @@ the point whole at READ COMMITTED and at REPEATABLE READ, with a stand-in for th
 through SQLAlchemy's async session and cuts one off at its deadline. The fifth holds every
 connection of a store's pool and reads through a connection of the confirms' own behind a lock,
 through vfs's ``EngineCore``, and asks the life's point with ``pg_try_advisory_xact_lock_shared``
-beside an ending that waits. The last section builds the
+beside an ending that waits. The sixth builds the confirms' core three ways from a place's engine
+arguments, and sends 15 confirms at once through one connection behind a lock and through four
+behind a semaphore. The last section builds the
 same table with vfs's own column types and writes one batch through vfs's own ``bulk_insert``,
 on aiosqlite and on asyncpg. It is not a test: it asserts nothing and is in no gate.
 """
@@ -35,6 +37,7 @@ from pathlib import Path
 import psycopg
 from sqlalchemy import BigInteger, Boolean, Column, Float, Identity, Index, Integer, MetaData, String, Table, event, func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import AsyncAdaptedQueuePool, NullPool
 from sqlalchemy.schema import CreateIndex, CreateTable
 from ulid import ULID
 
@@ -1049,6 +1052,105 @@ def try_point_postgres(conninfo: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Round 3: the confirms' core built from the place's arguments, and its four connections
+# ---------------------------------------------------------------------------
+
+CONFIRM_CONNECTIONS = 4  # the spec's constant: the confirms' own connections a store holds at most
+POOL_KEYS = frozenset({"pool", "poolclass", "pool_size", "max_overflow", "pool_timeout", "pool_use_lifo"})
+
+
+def confirms_arguments(place: dict[str, object] | None) -> dict[str, object]:
+    """The rule the spec decides: the place's arguments, its pool keys put aside, and a queue pool of the confirms' own size."""
+    arguments = {key: value for key, value in (place or {}).items() if key not in POOL_KEYS}
+    arguments.update(poolclass=AsyncAdaptedQueuePool, pool_size=CONFIRM_CONNECTIONS, max_overflow=0)
+    return arguments
+
+
+async def read_through(core: EngineCore, statement: str) -> object:
+    async with core.session_factory() as session:
+        return (await session.execute(text(statement))).scalar()
+
+
+async def built_from_the_place(engine_name: str, url: str, place: dict[str, object], case: str, statement: str) -> None:
+    for how, arguments in (
+        ("from the URL alone with one connection", {"pool_size": 1, "max_overflow": 0}),
+        ("from the place's arguments with the two pool keys put over them", {**place, "pool_size": 1, "max_overflow": 0}),
+        ("by the decided rule", confirms_arguments(place)),
+    ):
+        try:
+            core = EngineCore(url=url, engine_arguments=arguments)
+        except Exception as exc:  # noqa: BLE001
+            say(engine_name, f"[{case}] the confirms' core built {how}", f"refused at build: {type(exc).__name__}: {str(exc)[:110]}")
+            continue
+        try:
+            found = await asyncio.wait_for(read_through(core, statement), DEADLINE)
+            pool = core.engine.sync_engine.pool
+            say(engine_name, f"[{case}] the confirms' core built {how}", f"read {found!r}, on a {type(pool).__name__} of {pool.size()}")
+        except Exception as exc:  # noqa: BLE001
+            say(engine_name, f"[{case}] the confirms' core built {how}", f"could not read: {type(exc).__name__}: {str(exc)[:110]}")
+        finally:
+            await core.close()
+
+
+async def queued_confirms(engine_name: str, core: EngineCore, gate: asyncio.Lock | asyncio.Semaphore, statement: str, label: str) -> None:
+    async def confirm() -> float | None:
+        began = time.monotonic()
+        try:
+            async with asyncio.timeout(CONFIRM_DEADLINE), gate:
+                await read_through(core, statement)
+        except TimeoutError:
+            return None
+        return (time.monotonic() - began) * 1000
+
+    for _ in range(CONFIRM_CONNECTIONS):  # every connection opened once, as a store that has confirmed before
+        await asyncio.gather(*(confirm() for _ in range(CONFIRM_CONNECTIONS)))
+    answers = await asyncio.wait_for(asyncio.gather(*(confirm() for _ in range(15))), DEADLINE)
+    done = [a for a in answers if a is not None]
+    most = f", the slowest in {max(done):.0f} ms" if done else ""
+    say(engine_name, f"15 confirms at once, {label}", f"{len(done)} answered and {15 - len(done)} refused for time{most}")
+
+
+async def confirm_pool(conninfo: str) -> None:
+    words = dict(word.split("=", 1) for word in conninfo.split())
+    with tempfile.TemporaryDirectory() as directory:
+        url = f"sqlite+aiosqlite:///{Path(directory) / 'store.db'}"
+        await built_from_the_place("SQLite", url, {"poolclass": NullPool}, "a place that names NullPool", "SELECT 1")
+        await built_from_the_place("SQLite", url, {"connect_args": {"timeout": 7}}, "a place with connect_args", "SELECT 1")
+        slow_sqlite = await sqlite_read_of(url, 0.008)
+        for label, gate, size in (("one connection behind one lock", asyncio.Lock(), 1), (f"{CONFIRM_CONNECTIONS} connections behind a semaphore", asyncio.Semaphore(CONFIRM_CONNECTIONS), CONFIRM_CONNECTIONS)):
+            core = EngineCore(url=url, engine_arguments={"pool_size": size, "max_overflow": 0})
+            try:
+                await queued_confirms("SQLite", core, gate, "SELECT 1", f"a read of about 1 ms, {label}")
+                await queued_confirms("SQLite", core, gate, slow_sqlite, f"a read of about 8 ms, {label}")
+            finally:
+                await core.close()
+    no_user = f"postgresql+asyncpg://@/{words['dbname']}?host={words['host']}&port={words['port']}"
+    await built_from_the_place("Postgres", as_url(conninfo), {"poolclass": NullPool}, "a place that names NullPool", "SELECT 1")
+    await built_from_the_place("Postgres", no_user, {"connect_args": {"user": words["user"]}}, "a place only connect_args can open", "SELECT current_user")
+    for label, gate, size in (("one connection behind one lock", asyncio.Lock(), 1), (f"{CONFIRM_CONNECTIONS} connections behind a semaphore", asyncio.Semaphore(CONFIRM_CONNECTIONS), CONFIRM_CONNECTIONS)):
+        core = EngineCore(url=as_url(conninfo), engine_arguments={"pool_size": size, "max_overflow": 0})
+        try:
+            for read_ms in (1, 8, 20):
+                await queued_confirms("Postgres", core, gate, f"SELECT pg_sleep({read_ms / 1000})", f"a read of {read_ms} ms, {label}")
+        finally:
+            await core.close()
+
+
+async def sqlite_read_of(url: str, seconds: float) -> str:
+    """A read that takes about *seconds* on this machine: a recursive count, its length measured once and scaled."""
+    core = EngineCore(url=url)
+    try:
+        probe = 200_000
+        began = time.perf_counter()
+        await read_through(core, f"WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {probe}) SELECT count(*) FROM c")
+        per = (time.perf_counter() - began) / probe
+        steps = max(1, int(seconds / per))
+        return f"WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {steps}) SELECT count(*) FROM c"
+    finally:
+        await core.close()
+
+
+# ---------------------------------------------------------------------------
 # The table with vfs's own column types, and one batch through vfs's own bulk_insert
 # ---------------------------------------------------------------------------
 
@@ -1159,5 +1261,7 @@ if __name__ == "__main__":
     print("\n## The confirm's own connection, and the point asked without a wait\n")
     asyncio.run(confirm_checkout(sys.argv[1]))
     try_point_postgres(sys.argv[1])
+    print("\n## The confirms' core built from the place's arguments, and the queue of confirms\n")
+    asyncio.run(confirm_pool(sys.argv[1]))
     print("\n## Through vfs's own column types and bulk_insert\n")
     asyncio.run(run_bulk(sys.argv[1]))
