@@ -51,6 +51,8 @@ CREATE TABLE vfs_session_stamps (
     path VARCHAR(1024) NOT NULL,
     turn_number INTEGER NOT NULL,
     vid VARCHAR(20),
+    request_key VARCHAR(64),
+    held VARCHAR(20),
     PRIMARY KEY (session_key, path, turn_number)
 ) WITHOUT ROWID;
 """
@@ -84,6 +86,8 @@ CREATE TABLE vfs_session_stamps (
     path VARCHAR(1024) COLLATE "C" NOT NULL,
     turn_number BIGINT NOT NULL,
     vid VARCHAR(20),
+    request_key VARCHAR(64),
+    held VARCHAR(20),
     PRIMARY KEY (session_key, path, turn_number)
 );
 """
@@ -100,7 +104,7 @@ DROP_TURNS = "DELETE FROM vfs_session_turns WHERE session_key = {p} AND number >
 RESOLVE = "SELECT session_key FROM vfs_sessions WHERE owner_id = {p} AND id = {p} AND removed_at IS NULL FOR KEY SHARE"
 UPSERT = (
     "INSERT INTO vfs_session_stamps (session_key, path, turn_number, vid) VALUES ({p}, {p}, {p}, {p}) "
-    "ON CONFLICT (session_key, path, turn_number) DO UPDATE SET vid = excluded.vid"
+    "ON CONFLICT (session_key, path, turn_number) DO UPDATE SET vid = excluded.vid, request_key = excluded.request_key, held = excluded.held"
 )
 CURRENT = (
     "SELECT s.path, s.vid FROM vfs_session_stamps s WHERE s.session_key = {p} AND s.path IN ({paths}) "
@@ -130,7 +134,7 @@ FORGET_LIVE = (
     "AND s.turn_number = (SELECT max(m.turn_number) FROM vfs_session_stamps m "
     "WHERE m.session_key = s.session_key AND m.path = s.path) "
     "AND ({p} = 0 OR EXISTS (SELECT 1 FROM vfs_session_turns t WHERE t.session_key = {p} AND t.number = {p})) "
-    "ON CONFLICT (session_key, path, turn_number) DO UPDATE SET vid = NULL"
+    "ON CONFLICT (session_key, path, turn_number) DO UPDATE SET vid = NULL, request_key = NULL, held = NULL"
 )
 FIND_IN_TURN = (
     "SELECT s.session_key, EXISTS (SELECT 1 FROM vfs_session_turns t "
@@ -210,14 +214,14 @@ def run_sqlite() -> None:
         small = new_session("ann", "short", 4)
         turns, stamps = small_rows(small)
         db.executemany("INSERT INTO vfs_session_turns VALUES (?, ?, ?, ?, '2026-12-13')", turns)
-        db.executemany("INSERT INTO vfs_session_stamps VALUES (?, ?, ?, ?)", stamps)
+        db.executemany("INSERT INTO vfs_session_stamps (session_key, path, turn_number, vid) VALUES (?, ?, ?, ?)", stamps)
         long = new_session("ann", "long", LONG_TURNS)
         db.executemany(
             "INSERT INTO vfs_session_turns VALUES (?, ?, ?, ?, '2026-12-13')",
             ((long, n, f"long_{n}", STATE_TWO if n % 2 == 0 else None) for n in range(1, LONG_TURNS + 1)),
         )
         db.executemany(
-            "INSERT INTO vfs_session_stamps VALUES (?, ?, ?, ?)",
+            "INSERT INTO vfs_session_stamps (session_key, path, turn_number, vid) VALUES (?, ?, ?, ?)",
             ((long, long_stamp_path(n, at), n, f"v{n}-{at}") for n in range(1, LONG_TURNS + 1) for at in range(STAMPS_A_TURN)),
         )
         for other in range(OTHERS):
@@ -227,7 +231,7 @@ def run_sqlite() -> None:
                 ((key, n, f"m{n}") for n in range(1, 11)),
             )
             db.executemany(
-                "INSERT INTO vfs_session_stamps VALUES (?, ?, ?, 'v')",
+                "INSERT INTO vfs_session_stamps (session_key, path, turn_number, vid) VALUES (?, ?, ?, 'v')",
                 ((key, f"/o/{at}.md", 1 + at % 10) for at in range(50)),
             )
         db.execute("COMMIT")
@@ -309,7 +313,7 @@ def run_sqlite() -> None:
         # A rewind holds the file's one writer; a plain read runs beside it, and another writer waits.
         rest = new_session("bob", "held", 5)
         db.executemany("INSERT INTO vfs_session_turns VALUES (?, ?, ?, NULL, '2026-12-13')", ((rest, n, f"msg_{n}") for n in range(1, 6)))
-        db.executemany("INSERT INTO vfs_session_stamps VALUES (?, ?, ?, 'v')", ((rest, f"/h/{n}.md", n) for n in range(1, 6)))
+        db.executemany("INSERT INTO vfs_session_stamps (session_key, path, turn_number, vid) VALUES (?, ?, ?, 'v')", ((rest, f"/h/{n}.md", n) for n in range(1, 6)))
         writer = sqlite3.connect(path, isolation_level=None, timeout=0)
         reader = sqlite3.connect(path, isolation_level=None, timeout=0)
         other = sqlite3.connect(path, isolation_level=None, timeout=0)
@@ -390,7 +394,7 @@ def run_postgres(conninfo: str) -> None:
                 turns, stamps = small_rows(key)
                 with one.cursor() as cursor:
                     cursor.executemany("INSERT INTO vfs_session_turns VALUES (%s, %s, %s, %s, now())", turns)
-                    cursor.executemany("INSERT INTO vfs_session_stamps VALUES (%s, %s, %s, %s)", stamps)
+                    cursor.executemany("INSERT INTO vfs_session_stamps (session_key, path, turn_number, vid) VALUES (%s, %s, %s, %s)", stamps)
                 return key
 
             small = fill_small("ann", "short")
@@ -401,7 +405,7 @@ def run_postgres(conninfo: str) -> None:
                 (long, STATE_TWO, LONG_TURNS),
             )
             one.execute(
-                "INSERT INTO vfs_session_stamps SELECT %s, '/projects/acme/src/module_' || lpad((n %% 2500)::text, 4, '0') "
+                "INSERT INTO vfs_session_stamps (session_key, path, turn_number, vid) SELECT %s, '/projects/acme/src/module_' || lpad((n %% 2500)::text, 4, '0') "
                 "|| '/file_' || k || '.py', n, 'v' || n || '-' || k FROM generate_series(1, %s) n, generate_series(0, %s) k",
                 (long, LONG_TURNS, STAMPS_A_TURN - 1),
             )
@@ -415,7 +419,7 @@ def run_postgres(conninfo: str) -> None:
                 "FROM vfs_sessions s, generate_series(1, 10) n WHERE s.owner_id LIKE 'u%'"
             )
             one.execute(
-                "INSERT INTO vfs_session_stamps SELECT s.session_key, '/o/' || k || '.md', 1 + k % 10, 'v' "
+                "INSERT INTO vfs_session_stamps (session_key, path, turn_number, vid) SELECT s.session_key, '/o/' || k || '.md', 1 + k % 10, 'v' "
                 "FROM vfs_sessions s, generate_series(0, 49) k WHERE s.owner_id LIKE 'u%'"
             )
             one.commit()
@@ -651,6 +655,252 @@ def run_postgres(conninfo: str) -> None:
             say("Postgres", "the schema probe_part_7", "dropped")
 
 
+# ---------------------------------------------------------------------------
+# The amendment: the order of the flush's read of live numbers and part 5's delete,
+# the forgetting's test in each of its statements, and a rewind of a long session.
+# ---------------------------------------------------------------------------
+
+# Part 5's delete of a path's stamps above a number, before its upsert; and its forgetting's two statements.
+DELETE_ABOVE = "DELETE FROM vfs_session_stamps WHERE turn_number > {p} AND (session_key, path) IN ({pairs})"
+LIVE = "({p} = 0 OR EXISTS (SELECT 1 FROM vfs_session_turns t WHERE t.session_key = {p} AND t.number = {p}))"
+FORGET_DELETE = (
+    "DELETE FROM vfs_session_stamps WHERE session_key = {p} AND turn_number > {p} "
+    "AND (path >= {p} AND path < {p}){live}"
+)
+FORGET_INSERT = (
+    "INSERT INTO vfs_session_stamps (session_key, path, turn_number, vid, request_key, held) "
+    "SELECT s.session_key, s.path, {p}, NULL, NULL, NULL FROM vfs_session_stamps s "
+    "WHERE s.session_key = {p} AND (s.path >= {p} AND s.path < {p}) AND s.vid IS NOT NULL "
+    "AND s.turn_number = (SELECT max(m.turn_number) FROM vfs_session_stamps m "
+    "WHERE m.session_key = s.session_key AND m.path = s.path){live} "
+    "ON CONFLICT (session_key, path, turn_number) DO UPDATE SET vid = NULL, request_key = NULL, held = NULL"
+)
+SCALE_STAMPS = 53_600
+SCALE_TURNS = (100_000, 1_000_000)
+
+
+def made(db: object, p: str, owner: str, ident: str, counter: int) -> int:
+    """A session row; its key."""
+    return db.execute(  # type: ignore[attr-defined]
+        "INSERT INTO vfs_sessions (owner_id, id, actor, created_at, last_used_at, life, turn_counter) "
+        f"VALUES ({p}, {p}, 'bot', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'life', {p}) RETURNING session_key",
+        (owner, ident, counter),
+    ).fetchall()[0][0]
+
+
+def with_turn_five_removed(db: object, p: str, ident: str, stamps: list[tuple[str, int, str]]) -> int:
+    """Turns 1 to 4 and 6 live, 5 removed by a rewind before 5 that a later start_turn of 6 followed."""
+    key = made(db, p, "ord", ident, 6)
+    for number in (0, 1, 2, 3, 4, 6):
+        db.execute(  # type: ignore[attr-defined]
+            f"INSERT INTO vfs_session_turns VALUES ({p}, {p}, {p}, NULL, CURRENT_TIMESTAMP)",
+            (key, number, None if number == 0 else f"msg_{number}"),
+        )
+    for path, number, vid in stamps:
+        db.execute(  # type: ignore[attr-defined]
+            f"INSERT INTO vfs_session_stamps (session_key, path, turn_number, vid) VALUES ({p}, {p}, {p}, {p})",
+            (key, path, number, vid),
+        )
+    return key
+
+
+def rows_of(db: object, p: str, key: int) -> list[tuple[object, ...]]:
+    return [tuple(row) for row in db.execute(  # type: ignore[attr-defined]
+        f"SELECT path, turn_number, vid FROM vfs_session_stamps WHERE session_key = {p} ORDER BY path, turn_number", (key,)
+    ).fetchall()]
+
+
+def flush_in_order(db: object, p: str, key: int, rows: list[tuple[str, int, str]], order: str) -> tuple[int, int, int]:
+    """Part 5's write_stamps after resolve, with the read of live numbers before its deletes, after them, or not at all.
+
+    Returns the statements sent, the rows the deletes removed and the rows the upsert stored.
+    """
+    sent = deleted = stored = 0
+
+    def live_of(batch: list[tuple[str, int, str]]) -> list[tuple[str, int, str]]:
+        nonlocal sent
+        pairs = sorted({(key, number) for _, number, _ in batch if number > 0})
+        if not pairs:
+            return batch
+        sent += 1
+        found = {tuple(row) for row in db.execute(  # type: ignore[attr-defined]
+            sql(LIVE_PAIRS, p, now="", pairs=len(pairs)), tuple(x for pair in pairs for x in pair)
+        ).fetchall()}
+        return [row for row in batch if row[1] == 0 or (key, row[1]) in found]
+
+    if order == "before":
+        rows = live_of(rows)
+    for number in sorted({number for _, number, _ in rows}):
+        paths = [path for path, n, _ in rows if n == number]
+        sent += 1
+        deleted += db.execute(  # type: ignore[attr-defined]
+            sql(DELETE_ABOVE, p, now="", pairs=len(paths)), (number, *(x for path in paths for x in (key, path)))
+        ).rowcount
+    if order == "after":
+        rows = live_of(rows)
+    for path, number, vid in rows:
+        sent += 1
+        stored += db.execute(sql(UPSERT, p, now=""), (key, path, number, vid)).rowcount  # type: ignore[attr-defined]
+    return sent, deleted, stored
+
+
+def forget_with(db: object, p: str, key: int, number: int, where: str) -> tuple[int, int]:
+    """Part 5's forgetting beneath /d under *number*, with the live test in the statements *where* names."""
+    live = " AND " + LIVE
+    delete = sql(FORGET_DELETE.replace("{live}", live if where in ("both", "delete") else ""), p, now="")
+    insert = sql(FORGET_INSERT.replace("{live}", live if where in ("both", "insert") else ""), p, now="")
+    test = (number, key, number) if where in ("both", "delete") else ()
+    gone = db.execute(delete, (key, number, "/d/", "/d0", *test)).rowcount  # type: ignore[attr-defined]
+    test = (number, key, number) if where in ("both", "insert") else ()
+    wrote = db.execute(insert, (number, key, "/d/", "/d0", *test)).rowcount  # type: ignore[attr-defined]
+    return gone, wrote
+
+
+def run_orders(engine: str, db: object, p: str, commit: object) -> None:
+    """The flush's three orders and the forgetting's four placements, each on a session of its own."""
+    current_x = sql(CURRENT, p, now="", paths=1)
+    for order, label in (("before", "the read of live numbers before the deletes"),
+                         ("after", "the read of live numbers after the deletes"),
+                         ("none", "no read of live numbers")):
+        key = with_turn_five_removed(db, p, f"flush-{order}", [("/x.md", 2, "v2"), ("/x.md", 6, "v6")])
+        sent, deleted, stored = flush_in_order(db, p, key, [("/x.md", 5, "v5-late"), ("/y.md", 6, "v6y")], order)
+        commit()  # type: ignore[operator]
+        say(engine, f"a flush of a late stamp of removed turn 5 at /x.md and a stamp of live turn 6 at /y.md, {label}",
+            f"{sent} statements; the deletes removed {deleted} rows; the upsert stored {stored}; /x.md now reads "
+            f"{[tuple(r) for r in db.execute(current_x, (key, '/x.md')).fetchall()]}; rows left {rows_of(db, p, key)}")  # type: ignore[attr-defined]
+        commit()  # type: ignore[operator]
+    for where, label in (("both", "in both statements"), ("insert", "in the insert alone"),
+                         ("delete", "in the delete alone"), ("neither", "in neither")):
+        key = with_turn_five_removed(db, p, f"forget-{where}", [("/d/a.md", 2, "v2"), ("/d/a.md", 6, "v6"), ("/e.md", 6, "v6e")])
+        gone, wrote = forget_with(db, p, key, 5, where)
+        commit()  # type: ignore[operator]
+        say(engine, f"a forgetting beneath /d under removed turn 5, the live test {label}",
+            f"deleted {gone}, wrote {wrote}; /d/a.md now reads "
+            f"{[tuple(r) for r in db.execute(sql(CURRENT, p, now='', paths=1), (key, '/d/a.md')).fetchall()]}; rows left {rows_of(db, p, key)}")  # type: ignore[attr-defined]
+        commit()  # type: ignore[operator]
+    key = with_turn_five_removed(db, p, "forget-live", [("/d/a.md", 2, "v2"), ("/d/a.md", 6, "v6")])
+    gone, wrote = forget_with(db, p, key, 6, "both")
+    commit()  # type: ignore[operator]
+    say(engine, "the same forgetting under live turn 6, the test in both", f"deleted {gone}, wrote {wrote}; rows left {rows_of(db, p, key)}")
+    commit()  # type: ignore[operator]
+
+
+def scale_stamps(key: int, turns: int) -> list[tuple[object, ...]]:
+    """Part 5's bound of stamps, spread over every turn of the session, at the mean path."""
+    return [(key, f"/projects/acme/src/module_{at % 2500:04d}/file_{at}.py", 1 + at * turns // SCALE_STAMPS, f"v{at}")
+            for at in range(SCALE_STAMPS)]
+
+
+def run_scale_sqlite() -> None:
+    """A rewind before the first turn of 100,000 and of 1,000,000 turns, and what a writer and a read meet beside it."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "scale.db"
+        db = sqlite3.connect(path, isolation_level=None)
+        db.execute("PRAGMA journal_mode=WAL")
+        db.executescript(SQLITE_TABLES)
+        for turns in SCALE_TURNS:
+            db.execute("BEGIN")
+            key = made(db, "?", "big", f"t{turns}", turns)
+            db.executemany("INSERT INTO vfs_session_turns VALUES (?, ?, ?, NULL, '2026-12-13')",
+                           ((key, n, f"m{n}") for n in range(1, turns + 1)))
+            db.executemany("INSERT INTO vfs_session_stamps (session_key, path, turn_number, vid) VALUES (?, ?, ?, ?)",
+                           scale_stamps(key, turns))
+            other = made(db, "?", "big", f"other{turns}", 1)
+            db.execute("COMMIT")
+            writer = sqlite3.connect(path, isolation_level=None, timeout=0)
+            reader = sqlite3.connect(path, isolation_level=None, timeout=0)
+            statements = 0
+            started = time.perf_counter()
+            db.execute("BEGIN IMMEDIATE")
+            held = db.execute(sql(HOLD, "?", now=""), ("big", f"t{turns}")).fetchone()[0]
+            cut = db.execute(sql(CUT, "?", now=""), (held, "m1")).fetchone()[0]
+            stamps_gone = db.execute(sql(DROP_STAMPS, "?", now=""), (held, cut)).rowcount
+            turns_gone = db.execute(sql(DROP_TURNS, "?", now=""), (held, cut)).rowcount
+            statements = 4
+            try:
+                writer.execute("BEGIN IMMEDIATE")
+                beside = "began"
+                writer.execute("ROLLBACK")
+            except sqlite3.OperationalError as error:
+                beside = f"refused, {error}"
+            seen = reader.execute("SELECT count(*) FROM vfs_session_turns WHERE session_key = ?", (held,)).fetchone()[0]
+            db.execute("COMMIT")
+            took = (time.perf_counter() - started) * 1000
+            say("SQLite", f"a rewind before the first of {turns} turns with {SCALE_STAMPS} stamps",
+                f"{statements} statements in one commit; removed {stamps_gone} stamps and {turns_gone} turns; "
+                f"a writer of another session (key {other}) that allowed no wait while it was open: {beside}; "
+                f"a plain read beside it returned at once with {seen} turns; {took:.0f} ms from the hold to the commit")
+            for handle in (writer, reader):
+                handle.close()
+        db.close()
+
+
+def run_scale_postgres(conninfo: str) -> None:
+    """The same rewinds on Postgres, with what a resolve of the session and of another session meet beside them."""
+    p = "%s"
+    with psycopg.connect(conninfo, autocommit=True) as admin:
+        admin.execute("DROP SCHEMA IF EXISTS probe_part_7 CASCADE")
+        admin.execute("CREATE SCHEMA probe_part_7")
+    quick = "-c search_path=probe_part_7 -c lock_timeout=500"
+    try:
+        with psycopg.connect(conninfo, options=quick) as db, psycopg.connect(conninfo, options=quick) as two:
+            db.execute(POSTGRES_TABLES)
+            db.commit()
+            run_orders("Postgres", db, p, db.commit)
+            for turns in SCALE_TURNS:
+                key = made(db, p, "big", f"t{turns}", turns)
+                db.execute("INSERT INTO vfs_session_turns SELECT %s, n, 'm' || n, NULL, now() FROM generate_series(1, %s) n",
+                           (key, turns))
+                with db.cursor() as cursor, cursor.copy(
+                    "COPY vfs_session_stamps (session_key, path, turn_number, vid) FROM STDIN"
+                ) as copy:
+                    for row in scale_stamps(key, turns):
+                        copy.write_row(row)
+                made(db, p, "big", f"other{turns}", 1)
+                db.commit()
+                db.autocommit = True
+                db.execute("ANALYZE")
+                db.autocommit = False
+                started = time.perf_counter()
+                held = db.execute(sql(HOLD, p, now="", lock=" FOR UPDATE"), ("big", f"t{turns}")).fetchone()[0]
+                cut = db.execute(sql(CUT, p, now=""), (held, "m1")).fetchone()[0]
+                stamps_gone = db.execute(sql(DROP_STAMPS, p, now=""), (held, cut)).rowcount
+                turns_gone = db.execute(sql(DROP_TURNS, p, now=""), (held, cut)).rowcount
+                body = (time.perf_counter() - started) * 1000
+                same = waits(two, sql(RESOLVE, p, now=""), ("big", f"t{turns}"))
+                two.rollback()
+                other = waits(two, sql(RESOLVE, p, now=""), ("big", f"other{turns}"))
+                two.rollback()
+                seen = two.execute("SELECT count(*) FROM vfs_session_turns WHERE session_key = %s", (held,)).fetchone()[0]
+                two.rollback()
+                started = time.perf_counter()
+                db.commit()
+                took = body + (time.perf_counter() - started) * 1000
+                say("Postgres", f"a rewind before the first of {turns} turns with {SCALE_STAMPS} stamps",
+                    f"4 statements in one commit; removed {stamps_gone} stamps and {turns_gone} turns; while it was open "
+                    f"a resolve of the session {same}, a resolve of another session {other}, and a plain read returned "
+                    f"{seen} turns; {took:.0f} ms for the four statements and the commit, the waits beside it left out")
+    finally:
+        with psycopg.connect(conninfo, autocommit=True) as admin:
+            admin.execute("DROP SCHEMA IF EXISTS probe_part_7 CASCADE")
+            say("Postgres", "the schema probe_part_7, after the amendment's runs", "dropped")
+
+
+def run_orders_sqlite() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        db = sqlite3.connect(Path(directory) / "orders.db", isolation_level=None)
+        db.executescript(SQLITE_TABLES)
+        db.execute("BEGIN")
+
+        def commit() -> None:
+            db.execute("COMMIT")
+            db.execute("BEGIN")
+
+        run_orders("SQLite", db, "?", commit)
+        db.execute("COMMIT")
+        db.close()
+
+
 CONNINFO = ""
 
 
@@ -676,3 +926,6 @@ if __name__ == "__main__":
     CONNINFO = sys.argv[1]
     run_sqlite()
     run_postgres(sys.argv[1])
+    run_orders_sqlite()
+    run_scale_sqlite()
+    run_scale_postgres(sys.argv[1])
