@@ -1,6 +1,6 @@
 # What a walk back sends and waits for, on SQLite and on Postgres 16
 
-The output of [the probe](part_10_what_a_walk_back_sends_and_waits_for_on_each_engine.py), run again on 2026-12-13 for part 10's first amendment, with sections 5 to 10 added, and again the same day for its second, with sections 11 and 12 added, against `dev` at `63e83d8d` (no file under `src/` differs at `8c3c9c00`, the checkout this run was on); sections 13 and 14, added for its third, were run on their own the same day by the same functions on a fresh database of each engine, at `430f22d2`, and their output is placed after section 12 of each engine; section 15, added for the fourth round, was run the same way at `ce9ccbc5` and is placed after section 14 with `uv run --no-sync python agents/2026-12-12-a-session-is-stored-under-its-owner-and-remembers-what-it-read/probes/part_10_what_a_walk_back_sends_and_waits_for_on_each_engine.py`, on SQLite 3.53.1 in a file and on PostgreSQL 16.16 over a local socket through `psycopg`, in the schema `part_10_walk`, which the run dropped. Every call is the system authority's. Times are of one machine, research only, and no test reads one.
+The output of [the probe](part_10_what_a_walk_back_sends_and_waits_for_on_each_engine.py), run again on 2026-12-13 for part 10's first amendment, with sections 5 to 10 added, and again the same day for its second, with sections 11 and 12 added, against `dev` at `63e83d8d` (no file under `src/` differs at `8c3c9c00`, the checkout this run was on); sections 13 and 14, added for its third, were run on their own the same day by the same functions on a fresh database of each engine, at `430f22d2`, and their output is placed after section 12 of each engine; section 15, added for the fourth round, was run the same way at `ce9ccbc5` and is placed after section 14; section 16, added for the fifth round, was run by the same functions with `16` as the argument, on each engine at once, at `1fe68df1`, in a file and a schema of its own, `part_10_index`, which the run dropped, and is placed after section 15 with `uv run --no-sync python agents/2026-12-12-a-session-is-stored-under-its-owner-and-remembers-what-it-read/probes/part_10_what_a_walk_back_sends_and_waits_for_on_each_engine.py`, on SQLite 3.53.1 in a file and on PostgreSQL 16.16 over a local socket through `psycopg`, in the schema `part_10_walk`, which the run dropped. Every call is the system authority's. Times are of one machine, research only, and no test reads one.
 
 What it shows, read for part 10:
 
@@ -21,6 +21,7 @@ What it shows, read for part 10:
 - **Section 13, an entry the walk stepped twice.** A made file moved to its holding name and deleted there, a directory restored with `to` moved back and deleted there, and a file moved and then written: undone newest first, the second undo step on each, held to the vid its own walk step answered, is refused `vfs.conflict` on both engines with no other caller, and held to the vid the undo's step before it on the same entry answered, it is served.
 - **Section 14, the reads of a restore's notes.** A set read by its root holds the root's own row. A member directory's entries, read by the set's root and the directory's path range, are a range of a trashed-path index on both engines once the table holds other deleted sets and after `ANALYZE`; on the fresh table each engine at times chose another index.
 - **Section 15, the notes of many member directories.** For 200 member directories of two sets beside 10,000 other deleted rows after `ANALYZE`, one read a directory is 200 statements; one join of `(root, low, high)` values, a root in each row, returns the same 5,000 rows in one statement, planned on SQLite as constant rows with an index range of a trashed-path index for each; on Postgres the plain join is a hash join over a sequential scan of the table, as was the same values joined `LATERAL` with no fence in an earlier run of the section, which Postgres flattens into the plain join, and the values joined `LATERAL` to a select fenced by an `OFFSET` bound to 0 are a nested loop with an index range on `ix_vfs_entries_trashed_path` for each value row. The `LIKE` form of the generic floor returns the same rows. The restore of the 200 then brings back exactly the rows read, in 11 statements.
+- **Section 16, the index a member directory's read needs.** On `vfs_entries` as the models build it, filled through the verbs with one deleted set of 224,401 rows, 20,400 member directories of 10 files, beside 4,000 small sets of 5 rows and 50,000 live files, after `ANALYZE`: on `ix_vfs_entries_trash_root (trash_root_id)` each value row of the join seeks the set's whole range, on SQLite by `trash_root_id=?` alone and on Postgres by a `BitmapAnd` of that index and a trashed-path index, and the notes read of 200 member directories took 5,991 ms on SQLite and 883 ms on Postgres, and of 10,000 245,316 ms and 40,432 ms; `dev`'s own `restore(paths=)` of 200 and of 10,000 member directories took 5,613 ms and 226,130 ms on SQLite and 345 ms and 21,628 ms on Postgres. On an index on `(trash_root_id, path)` partial on `trash_root_id IS NOT NULL` in its place, each value row is one range of it on both engines, and the same reads took 9 ms and 969 ms on SQLite and 10 ms and 688 ms on Postgres, and the restores 231 ms and 15,173 ms on SQLite and 271 ms and 21,741 ms on Postgres. Every shape of read of a set by its root plans that index on SQLite; on Postgres a small set by its root, by a list of roots, by the join of members to their roots and beneath a path does, and the large set, 38% of the table, by `=` or in a list with a small one is a sequential scan. On Postgres the index took 15.5 MB whole and 7.5 MB partial, on a table of 131.6 MB.
 
 ## SQLite file
 
@@ -214,6 +215,34 @@ What it shows, read for part 10:
 - **the join's plan:** CO-ROUTINE v / SCAN 200 CONSTANT ROWS / SCAN v / SEARCH e USING INDEX ix_vfs_entries_trashed_owner_path (path>? AND path<?)
 - **the `LIKE` join's plan:** CO-ROUTINE v / SCAN 200 CONSTANT ROWS / SCAN v / SEARCH e USING INDEX ix_vfs_entries_trash_root (trash_root_id=?)
 - **`restore(paths=)` of the 200 member directories:** served in 11 statements; the files it brought back equal the rows read: True
+
+### 16. The index a member directory's read needs, on `vfs_entries` itself, at one large set beside many small ones
+
+- **the table, built through the verbs:** 294,455 rows, 244,401 deleted; the large set 224,401 rows, 20,400 member directories of 10 files; 4,000 small sets of 5 rows; 249 s to build
+
+**With `ix_vfs_entries_trash_root (trash_root_id)`, as the models declare it:**
+
+- **the notes read of 200 member directories:** 2,000 rows, 5,991 ms
+- **its plan:** CO-ROUTINE v / SCAN 3 CONSTANT ROWS / SCAN v / SEARCH e USING INDEX ix_vfs_entries_trash_root (trash_root_id=?)
+- **the notes read of 10,000 member directories:** 100,000 rows, 245,316 ms
+- **its plan:** CO-ROUTINE v / SCAN 3 CONSTANT ROWS / SCAN v / SEARCH e USING INDEX ix_vfs_entries_trash_root (trash_root_id=?)
+- **`restore(paths=)` of 200 member directories:** served, 11 statements, 5,613 ms
+- **`restore(paths=)` of 10,000 more:** served, 61 statements, 226,130 ms
+
+**With `ix_vfs_entries_trash_root_path (trash_root_id, path) WHERE trash_root_id IS NOT NULL` in its place; the large set now 112,201 rows:**
+
+- **the notes read of 200 member directories:** 2,000 rows, 9 ms
+- **its plan:** CO-ROUTINE v / SCAN 3 CONSTANT ROWS / SCAN v / SEARCH e USING INDEX ix_vfs_entries_trash_root_path (trash_root_id=? AND path>? AND path<?)
+- **the notes read of 10,000 member directories:** 100,000 rows, 969 ms
+- **its plan:** CO-ROUTINE v / SCAN 3 CONSTANT ROWS / SCAN v / SEARCH e USING INDEX ix_vfs_entries_trash_root_path (trash_root_id=? AND path>? AND path<?)
+- **plan of the large set by its root (`destroy_plan`, `destroy_rows`):** SEARCH vfs_entries USING INDEX ix_vfs_entries_trash_root_path (trash_root_id=?)
+- **plan of a small set by its root:** SEARCH vfs_entries USING INDEX ix_vfs_entries_trash_root_path (trash_root_id=?)
+- **plan of sets by a list of roots (`_restore_sets`, `destroy_expired_roots`), the large and a small:** SEARCH vfs_entries USING INDEX ix_vfs_entries_trash_root_path (trash_root_id=?)
+- **plan of sets by a list of roots, a small one twice:** SEARCH vfs_entries USING INDEX ix_vfs_entries_trash_root_path (trash_root_id=?)
+- **plan of members joined to their roots (`destroy_plan`):** SEARCH r USING INDEX ix_vfs_entries_trashed_path (path=? AND deleted_at>?) / SEARCH e USING INDEX ix_vfs_entries_trash_root_path (trash_root_id=?)
+- **plan of a set's rows beneath a path (`_plan_moved_restore`, `_restore_member_subtrees`, `subtrees`):** SEARCH vfs_entries USING INDEX ix_vfs_entries_trash_root_path (trash_root_id=? AND path>? AND path<?)
+- **`restore(paths=)` of 200 member directories:** served, 11 statements, 231 ms
+- **`restore(paths=)` of 10,000 more:** served, 61 statements, 15,173 ms
 
 ## Postgres 16
 
@@ -415,3 +444,32 @@ FROM part_10_walk.vfs_lock`
 - **the `LIKE` join's plan:** Hash Join  (cost=5.00..1437.18 rows=76 width=47) / Hash Cond: (e.trash_root_id = "*VALUES*".column1) / Join Filter: ((e.path)::text ~~ like_escape("*VALUES*".column2, '\'::text)) / ->  Seq Scan on vfs_entries e  (cost=0.00..1147.11 rows=15207 width=63) / Filter: (deleted_at IS NOT NULL) / ->  Hash  (cost=2.50..2.50 rows=200 width=48) / ->  Values Scan on "*VALUES*"  (cost=0.00..2.50 rows=200 width=48)
 - **the `LATERAL` join's plan:** Nested Loop  (cost=41.88..16544.15 rows=2200 width=47) / ->  Values Scan on "*VALUES*"  (cost=0.00..2.50 rows=200 width=80) / ->  Bitmap Heap Scan on vfs_entries e  (cost=41.88..82.60 rows=11 width=47) / Recheck Cond: (((path)::text > "*VALUES*".column2) AND ((path)::text < "*VALUES*".column3) AND (deleted_at IS  / ->  BitmapAnd  (cost=41.88..41.88 rows=11 width=0) / ->  Bitmap Index Scan on ix_vfs_entries_trashed_path  (cost=0.00..5.04 rows=76 width=0) / Index Cond: (((path)::text > "*VALUES*".column2) AND ((path)::text < "*VALUES*".column3)) / ->  Bitmap Index Scan on ix_vfs_entries_trash_root  (cost=0.00..36.57 rows=2172 width=0) / Index Cond: (trash_root_id = "*VALUES*".column1)
 - **`restore(paths=)` of the 200 member directories:** served in 11 statements; the files it brought back equal the rows read: True
+
+### 16. The index a member directory's read needs, on `vfs_entries` itself, at one large set beside many small ones
+
+- **the table, built through the verbs:** 294,455 rows, 244,401 deleted; the large set 224,401 rows, 20,400 member directories of 10 files; 4,000 small sets of 5 rows; 354 s to build
+
+**With `ix_vfs_entries_trash_root (trash_root_id)`, as the models declare it:**
+
+- **the notes read of 200 member directories:** 2,000 rows, 883 ms
+- **its plan:** Nested Loop  (cost=78.37..247.24 rows=3 width=45) / ->  Values Scan on "*VALUES*"  (cost=0.00..0.04 rows=3 width=80) / ->  Bitmap Heap Scan on vfs_entries e  (cost=78.37..82.39 rows=1 width=45) / Recheck Cond: ((trash_root_id = "*VALUES*".column1) AND ((path)::text > "*VALUES*".column2) AND ((path)::text  / ->  BitmapAnd  (cost=78.37..78.37 rows=1 width=0) / ->  Bitmap Index Scan on ix_vfs_entries_trash_root  (cost=0.00..5.47 rows=140 width=0) / Index Cond: (trash_root_id = "*VALUES*".column1) / ->  Bitmap Index Scan on ix_vfs_entries_trashed_path  (cost=0.00..72.65 rows=1223 width=0) / Index Cond: (((path)::text > "*VALUES*".column2) AND ((path)::text < "*VALUES*".column3))
+- **the notes read of 10,000 member directories:** 100,000 rows, 40,432 ms
+- **its plan:** Nested Loop  (cost=78.37..247.24 rows=3 width=45) / ->  Values Scan on "*VALUES*"  (cost=0.00..0.04 rows=3 width=80) / ->  Bitmap Heap Scan on vfs_entries e  (cost=78.37..82.39 rows=1 width=45) / Recheck Cond: ((trash_root_id = "*VALUES*".column1) AND ((path)::text > "*VALUES*".column2) AND ((path)::text  / ->  BitmapAnd  (cost=78.37..78.37 rows=1 width=0) / ->  Bitmap Index Scan on ix_vfs_entries_trash_root  (cost=0.00..5.47 rows=140 width=0) / Index Cond: (trash_root_id = "*VALUES*".column1) / ->  Bitmap Index Scan on ix_vfs_entries_trashed_path  (cost=0.00..72.65 rows=1223 width=0) / Index Cond: (((path)::text > "*VALUES*".column2) AND ((path)::text < "*VALUES*".column3))
+- **`restore(paths=)` of 200 member directories:** served, 11 statements, 345 ms
+- **`restore(paths=)` of 10,000 more:** served, 60 statements, 21,628 ms
+- **the index's size on Postgres:** whole 15.5 MB, partial on `trash_root_id IS NOT NULL` 7.5 MB, the table 131.6 MB
+
+**With `ix_vfs_entries_trash_root_path (trash_root_id, path) WHERE trash_root_id IS NOT NULL` in its place; the large set now 112,201 rows:**
+
+- **the notes read of 200 member directories:** 2,000 rows, 10 ms
+- **its plan:** Nested Loop  (cost=0.42..25.39 rows=3 width=45) / ->  Values Scan on "*VALUES*"  (cost=0.00..0.04 rows=3 width=80) / ->  Index Scan using ix_vfs_entries_trash_root_path on vfs_entries e  (cost=0.42..8.44 rows=1 width=45) / Index Cond: ((trash_root_id = "*VALUES*".column1) AND ((path)::text > "*VALUES*".column2) AND ((path)::text <  / Filter: (deleted_at IS NOT NULL)
+- **the notes read of 10,000 member directories:** 100,000 rows, 688 ms
+- **its plan:** Nested Loop  (cost=0.42..25.39 rows=3 width=45) / ->  Values Scan on "*VALUES*"  (cost=0.00..0.04 rows=3 width=80) / ->  Index Scan using ix_vfs_entries_trash_root_path on vfs_entries e  (cost=0.42..8.44 rows=1 width=45) / Index Cond: ((trash_root_id = "*VALUES*".column1) AND ((path)::text > "*VALUES*".column2) AND ((path)::text <  / Filter: (deleted_at IS NOT NULL)
+- **plan of the large set by its root (`destroy_plan`, `destroy_rows`):** Seq Scan on vfs_entries  (cost=0.00..19749.69 rows=114376 width=16) / Filter: (trash_root_id = '01a26fef-d845-949d-34c9-af0fcdc4d61c'::uuid)
+- **plan of a small set by its root:** Index Scan using ix_vfs_entries_trash_root_path on vfs_entries  (cost=0.42..46.41 rows=11 width=16) / Index Cond: (trash_root_id = '01a26ff3-516b-1b6d-5a57-a430fd4394f4'::uuid)
+- **plan of sets by a list of roots (`_restore_sets`, `destroy_expired_roots`), the large and a small:** Seq Scan on vfs_entries  (cost=0.00..19749.69 rows=114387 width=16) / Filter: (trash_root_id = ANY ('{01a26fef-d845-949d-34c9-af0fcdc4d61c,01a26ff3-516b-1b6d-5a57-a430fd4394f4}'::u
+- **plan of sets by a list of roots, a small one twice:** Index Scan using ix_vfs_entries_trash_root_path on vfs_entries  (cost=0.42..92.65 rows=22 width=16) / Index Cond: (trash_root_id = ANY ('{01a26ff3-516b-1b6d-5a57-a430fd4394f4,01a26ff3-516b-1b6d-5a57-a430fd4394f4}
+- **plan of members joined to their roots (`destroy_plan`):** Nested Loop  (cost=0.84..291.21 rows=1 width=16) / ->  Index Scan using ix_vfs_entries_trashed_owner_path on vfs_entries r  (cost=0.42..8.44 rows=1 width=16) / Index Cond: ((path)::text = '/L'::text) / ->  Index Scan using ix_vfs_entries_trash_root_path on vfs_entries e  (cost=0.42..282.05 rows=73 width=32) / Index Cond: (trash_root_id = r.entry_id)
+- **plan of a set's rows beneath a path (`_plan_moved_restore`, `_restore_member_subtrees`, `subtrees`):** Index Scan using ix_vfs_entries_trash_root_path on vfs_entries  (cost=0.42..8.44 rows=1 width=16) / Index Cond: ((trash_root_id = '01a26fef-d845-949d-34c9-af0fcdc4d61c'::uuid) AND ((path)::text > '/L/d10200/':: / Filter: (deleted_at IS NOT NULL)
+- **`restore(paths=)` of 200 member directories:** served, 11 statements, 271 ms
+- **`restore(paths=)` of 10,000 more:** served, 60 statements, 21,741 ms

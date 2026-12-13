@@ -5,7 +5,7 @@ Run from the repository root:
     uv run --no-sync python agents/2026-12-12-a-session-is-stored-under-its-owner-and-remembers-what-it-read/probes/part_10_what_a_walk_back_sends_and_waits_for_on_each_engine.py
 
 It runs on a SQLite file in a temporary directory and on the scratch Postgres 16, in a schema of its
-own that it drops. Fifteen sections, each on both engines:
+own that it drops. Sixteen sections, each on both engines:
 
 1. What the verbs on ``dev`` do with the moves a walk back needs: a move onto a path a delete left,
    a restore by path when two deleted rows stand at it, a write of the same body with another bit,
@@ -57,6 +57,13 @@ own that it drops. Fifteen sections, each on both engines:
     row, the same join on the ``LIKE`` patterns of the generic floor, and on Postgres the values
     joined ``LATERAL`` to a select fenced by an ``OFFSET``; statements, rows and plans, and the
     restore of the 200 compared with the rows read.
+16. Run alone, by passing ``16``, in a schema and a file of its own, for its size: on ``vfs_entries`` as
+    the models build it, filled through the verbs with one deleted set of 20,400 member directories
+    of 10 files beside 4,000 small sets and 50,000 live files, after ``ANALYZE``: the notes read of
+    200 and of 10,000 member directories and ``restore(paths=)`` of as many, timed, on
+    ``ix_vfs_entries_trash_root`` as declared, and again on an index on ``(trash_root_id, path)``
+    partial on ``trash_root_id IS NOT NULL`` in its place, with the plans of every shape of read
+    of a set by its root and, on Postgres, the sizes of that index whole and partial.
 
 It is not a test: it asserts only its own set-up and is in no gate.
 """
@@ -65,6 +72,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import sys
 import tempfile
 import time
 from pathlib import Path as FilePath
@@ -1137,6 +1145,152 @@ async def full_plan(storage: Any, pg: bool, sql: str, params: dict[str, Any]) ->
     return " / ".join(str(p[0] if pg else p[-1]).strip()[:110] for p in plan)
 
 
+# ---------------------------------------------------------------------------
+# 16. The index a member directory's read needs, on the real table at a large set
+# ---------------------------------------------------------------------------
+
+INDEX_SCHEMA = "part_10_index"
+OLD_INDEX = "ix_vfs_entries_trash_root"
+NEW_INDEX = "ix_vfs_entries_trash_root_path"
+
+
+async def make_index_mount(engine_name: str, folder: str) -> tuple[AsyncVirtualFileSystem, Any, str]:
+    """A mount of its own, so that section 16 can run beside the others on the same server."""
+    if engine_name == "Postgres 16":
+        admin = create_async_engine(URL)
+        async with admin.begin() as c:
+            await c.execute(text(f"DROP SCHEMA IF EXISTS {INDEX_SCHEMA} CASCADE"))
+        await admin.dispose()
+        storage: Any = PostgresStorage(url=URL, schema=INDEX_SCHEMA)
+        return AsyncVirtualFileSystem(storage=storage), storage, f"{INDEX_SCHEMA}."
+    storage = SQLiteStorage(path=FilePath(folder) / "index.db")
+    return AsyncVirtualFileSystem(storage=storage), storage, ""
+
+
+async def big_index(engine_name: str, dirs: int, files: int, small: int, live_rows: int, sizes: tuple[int, int]) -> None:
+    pg = engine_name == "Postgres 16"
+    print(f"\n## {engine_name}, section 16\n")
+    print("### 16. The index a member directory's read needs, on `vfs_entries` itself, at one large set beside many small ones\n")
+    with tempfile.TemporaryDirectory() as folder:
+        fs, storage, prefix = await make_index_mount(engine_name, folder)
+        counter = Counter()
+        event.listen(storage.engine.sync_engine, "before_cursor_execute", counter)
+        try:
+            await index_body(fs, storage, prefix, pg, counter, dirs, files, small, live_rows, sizes)
+        finally:
+            event.remove(storage.engine.sync_engine, "before_cursor_execute", counter)
+            await fs.close()
+            if pg:
+                admin = create_async_engine(URL)
+                async with admin.begin() as c:
+                    await c.execute(text(f"DROP SCHEMA IF EXISTS {INDEX_SCHEMA} CASCADE"))
+                await admin.dispose()
+
+
+async def index_body(fs: AsyncVirtualFileSystem, storage: Any, prefix: str, pg: bool, counter: Counter, dirs: int, files: int, small: int, live_rows: int, sizes: tuple[int, int]) -> None:
+    t = f"{prefix}vfs_entries"
+    start = time.perf_counter()
+    big = [f"/L/d{j:05}/f{i}.txt" for j in range(dirs) for i in range(files)]
+    for k in range(0, len(big), 10_000):
+        await fs.write(entries=[Entry(path=p, content="x\n") for p in big[k : k + 10_000]], parents=True, authority=SYSTEM)
+    others = [f"/s/{k:04}/f{i}.txt" for k in range(small) for i in range(4)]
+    for k in range(0, len(others), 10_000):
+        await fs.write(entries=[Entry(path=p, content="x\n") for p in others[k : k + 10_000]], parents=True, authority=SYSTEM)
+    lives = [f"/live/{k // 1000:03}/f{k % 1000:03}.txt" for k in range(live_rows)]
+    for k in range(0, len(lives), 10_000):
+        await fs.write(entries=[Entry(path=p, content="x\n") for p in lives[k : k + 10_000]], parents=True, authority=SYSTEM)
+    await fs.delete("/L", authority=SYSTEM)
+    await fs.mkdir("/L", authority=SYSTEM)
+    for k in range(small):
+        await fs.delete(f"/s/{k:04}", authority=SYSTEM)
+    async with storage.engine.begin() as c:
+        await c.execute(text("ANALYZE"))
+        total = (await c.execute(text(f"SELECT count(*), sum(CASE WHEN deleted_at IS NOT NULL THEN 1 ELSE 0 END) FROM {t}"))).one()
+        root = (await c.execute(text(f"SELECT entry_id FROM {t} WHERE path = '/L' AND deleted_at IS NOT NULL"))).scalar_one()
+        one = (await c.execute(text(f"SELECT entry_id FROM {t} WHERE path = '/s/0000' AND deleted_at IS NOT NULL"))).scalar_one()
+        in_set = (await c.execute(text(f"SELECT count(*) FROM {t} WHERE trash_root_id = :r"), {"r": root})).scalar_one()
+    say("the table, built through the verbs", f"{total[0]:,} rows, {total[1]:,} deleted; the large set {in_set:,} rows, {dirs:,} member directories of {files} files; {small:,} small sets of 5 rows; {(time.perf_counter() - start):.0f} s to build")
+
+    cols = "e.entry_id, e.path, e.kind, e.version"
+    member = [f"/L/d{j:05}" for j in range(dirs)]
+
+    def notes_read(chosen: list[str]) -> tuple[str, dict[str, Any]]:
+        vals = ", ".join(f"(:r{i}, :lo{i}, :hi{i})" for i in range(len(chosen)))
+        binds: dict[str, Any] = {}
+        for i, d in enumerate(chosen):
+            binds.update({f"r{i}": root, f"lo{i}": d + "/", f"hi{i}": d + "0"})
+        if pg:
+            sql = (
+                f"WITH v(root, lo, hi) AS (VALUES {vals}) SELECT m.* FROM v CROSS JOIN LATERAL (SELECT {cols} FROM {t} e "
+                "WHERE e.trash_root_id = v.root AND e.path > v.lo AND e.path < v.hi AND e.deleted_at IS NOT NULL OFFSET :zero) AS m"
+            )
+            binds["zero"] = 0
+        else:
+            sql = f"WITH v(root, lo, hi) AS (VALUES {vals}) SELECT {cols} FROM v JOIN {t} e ON e.trash_root_id = v.root AND e.path > v.lo AND e.path < v.hi AND e.deleted_at IS NOT NULL"
+        return sql, binds
+
+    async def timed_read(label: str, chosen: list[str]) -> None:
+        sql, binds = notes_read(chosen)
+        async with storage.engine.connect() as c:
+            if pg:
+                await c.execute(text("SET statement_timeout = '300s'"))
+            t0 = time.perf_counter()
+            try:
+                n = len((await c.execute(text(sql), binds)).all())
+                say(label, f"{n:,} rows, {(time.perf_counter() - t0) * 1000:,.0f} ms")
+            except Exception as exc:  # noqa: BLE001 - a deadline is the finding
+                say(label, f"stopped after {(time.perf_counter() - t0):.0f} s: {type(exc).__name__}")
+        say("its plan", await full_plan(storage, pg, *notes_read(chosen[:3])))
+
+    async def timed_restore(label: str, chosen: list[str]) -> None:
+        counter.take()
+        t0 = time.perf_counter()
+        try:
+            r = await asyncio.wait_for(fs.restore(paths=chosen, authority=SYSTEM), timeout=600)
+            ok = "served" if r.success else told(r)
+            say(label, f"{ok}, {counter.take()[0]} statements, {(time.perf_counter() - t0) * 1000:,.0f} ms")
+        except TimeoutError:
+            say(label, f"stopped after {(time.perf_counter() - t0):.0f} s")
+
+    small_n, large_n = sizes
+    print("\n**With `ix_vfs_entries_trash_root (trash_root_id)`, as the models declare it:**\n")
+    await timed_read(f"the notes read of {small_n:,} member directories", member[:small_n])
+    await timed_read(f"the notes read of {large_n:,} member directories", member[:large_n])
+    await timed_restore(f"`restore(paths=)` of {small_n:,} member directories", member[:small_n])
+    await timed_restore(f"`restore(paths=)` of {large_n:,} more", member[small_n : small_n + large_n])
+    rest = member[small_n + large_n :]
+
+    async with storage.engine.begin() as c:
+        await c.execute(text(f"DROP INDEX {prefix}{OLD_INDEX}"))
+        if pg:
+            await c.execute(text(f"CREATE INDEX ix_whole ON {t} (trash_root_id, path)"))
+        await c.execute(text(f"CREATE INDEX {NEW_INDEX} ON {t} (trash_root_id, path) WHERE trash_root_id IS NOT NULL"))
+        await c.execute(text("ANALYZE"))
+        if pg:
+            sizes_now = (await c.execute(text(
+                f"SELECT pg_relation_size('{prefix}ix_whole'), pg_relation_size('{prefix}{NEW_INDEX}'), pg_relation_size('{t}')"
+            ))).one()
+            await c.execute(text(f"DROP INDEX {prefix}ix_whole"))
+            say("the index's size on Postgres", f"whole {sizes_now[0] / 1e6:.1f} MB, partial on `trash_root_id IS NOT NULL` {sizes_now[1] / 1e6:.1f} MB, the table {sizes_now[2] / 1e6:.1f} MB")
+        left = (await c.execute(text(f"SELECT count(*) FROM {t} WHERE trash_root_id = :r"), {"r": root})).scalar_one()
+    print(f"\n**With `{NEW_INDEX} (trash_root_id, path) WHERE trash_root_id IS NOT NULL` in its place; the large set now {left:,} rows:**\n")
+    await timed_read(f"the notes read of {small_n:,} member directories", rest[:small_n])
+    await timed_read(f"the notes read of {large_n:,} member directories", rest[:large_n])
+    shapes = {
+        "the large set by its root (`destroy_plan`, `destroy_rows`)": (f"SELECT entry_id FROM {t} WHERE trash_root_id = :r", {"r": root}),
+        "a small set by its root": (f"SELECT entry_id FROM {t} WHERE trash_root_id = :r", {"r": one}),
+        "sets by a list of roots (`_restore_sets`, `destroy_expired_roots`), the large and a small": (f"SELECT entry_id FROM {t} WHERE trash_root_id IN (:r, :r2)", {"r": root, "r2": one}),
+        "sets by a list of roots, a small one twice": (f"SELECT entry_id FROM {t} WHERE trash_root_id IN (:r, :r2)", {"r": one, "r2": one}),
+        "members joined to their roots (`destroy_plan`)": (f"SELECT e.entry_id FROM {t} e JOIN {t} r ON e.trash_root_id = r.entry_id WHERE r.path = '/L' AND r.deleted_at IS NOT NULL", {}),
+        "a set's rows beneath a path (`_plan_moved_restore`, `_restore_member_subtrees`, `subtrees`)": (
+            f"SELECT entry_id FROM {t} WHERE trash_root_id = :r AND path > :lo AND path < :hi AND deleted_at IS NOT NULL", {"r": root, "lo": rest[0] + "/", "hi": rest[0] + "0"}),
+    }
+    for label, (sql, b) in shapes.items():
+        say(f"plan of {label}", await full_plan(storage, pg, sql, b))
+    await timed_restore(f"`restore(paths=)` of {small_n:,} member directories", rest[:small_n])
+    await timed_restore(f"`restore(paths=)` of {large_n:,} more", rest[small_n : small_n + large_n])
+
+
 def others_note(changed: int) -> str:
     return "the driver reports no row count" if changed < 0 else f"{changed:,} rows changed"
 
@@ -1173,7 +1327,10 @@ async def run(engine_name: str) -> None:
 async def main() -> None:
     print("# Part 10's probe: what a walk back sends and waits for, on each engine")
     for engine_name in ("SQLite file", "Postgres 16"):
-        await run(engine_name)
+        if sys.argv[1:] == ["16"]:
+            await big_index(engine_name, 20_400, 10, 4_000, 50_000, (200, 10_000))
+        else:
+            await run(engine_name)
 
 
 if __name__ == "__main__":
