@@ -1,0 +1,60 @@
+# Part 5: what the statements on `vfs_session_stamps` do on each engine
+
+Run on 2026-12-13 against `dev` at `63e83d8d`, by [the probe beside this page](part_5_what_the_stamp_statements_do_on_each_engine.py), on SQLite 3.53.1 and on Postgres 16.16 at READ COMMITTED. Each statement was sent as text, through `sqlite3` and `psycopg`, and not through the kernel store. "Waited" means a lock timeout of half a second fired; "did not wait" means the statement returned inside it. The Postgres plans were read on 460,018 rows, 400,000 of them of 4,000 other sessions, after `VACUUM ANALYZE`. A row is charged the bytes of its path and 256; the path the probe stores is 61 bytes.
+
+- **SQLite: version:** 3.53.1
+- **SQLite: an upsert of two new rows, then of one of them again with a new row whose vid is null, writes:** 2 and 2 rows
+- **SQLite: the rows after:** [('/a.md', 0, '00000000000000000003'), ('/b.md', 0, '00000000000000000002'), ('/c.md', 0, None)]
+- **SQLite: the current stamps of four paths, one never stamped:** [('/a.md', '00000000000000000003'), ('/b.md', '00000000000000000002'), ('/c.md', None)]
+- **SQLite: the plan of the lookup:** SEARCH s USING PRIMARY KEY (session_key=? AND path=?); CORRELATED SCALAR SUBQUERY 1; SEARCH m USING PRIMARY KEY (session_key=? AND path=?)
+- **SQLite: /a.md after a row of turn 2 is written beside its row of turn 0:** [('/a.md', '00000000000000000009')]
+- **SQLite: the plan of the statement that forgets what is beneath a directory:** SEARCH s USING PRIMARY KEY (session_key=? AND path>? AND path<?); CORRELATED SCALAR SUBQUERY 1; SEARCH m USING PRIMARY KEY (session_key=? AND path=?)
+- **SQLite: forgetting beneath /d at turn 3 writes:** 2 rows
+- **SQLite: the rows it wrote, each with a null vid:** ['/d/a.md', '/d/é.md']
+- **SQLite: rows of earlier turns left as they were:** 11
+- **SQLite: the same statement sent again writes:** 0 rows
+- **SQLite: the statement with 200 ranges runs and writes:** 0 rows
+- **SQLite: the statement with 1,200 ranges:** refused: Expression tree is too large (maximum depth 1000)
+- **SQLite: forgetting at the turn the row is of updates it in place:** 1 row, now [('/e/f.md', 0, None)]
+- **SQLite: the measure of that session, by turn: rows and bytes charged:** [(0, 4000, 1268000), (1, 4000, 1268000), (2, 4000, 1268000)]
+- **SQLite: the plan of the measure:** SEARCH vfs_session_stamps USING PRIMARY KEY (session_key=?); USE TEMP B-TREE FOR GROUP BY
+- **SQLite: length of a path of two-byte characters, as characters and as bytes:** (8, 10)
+- **SQLite: the plan of the trim inside one turn, in path order:** SEARCH vfs_session_stamps USING PRIMARY KEY (session_key=? AND path=? AND turn_number=?); LIST SUBQUERY 2; SEARCH vfs_session_stamps USING PRIMARY KEY (session_key=?)
+- **SQLite: the plan of the removal of whole turns:** SEARCH vfs_session_stamps USING PRIMARY KEY (session_key=?)
+- **SQLite: the plan of a removal from a turn on:** SEARCH vfs_session_stamps USING PRIMARY KEY (session_key=?)
+- **SQLite: the plan of a chunk of the reclaim:** SEARCH vfs_session_stamps USING PRIMARY KEY (session_key=? AND path=? AND turn_number=?); LIST SUBQUERY 2; SEARCH vfs_session_stamps USING PRIMARY KEY (session_key=?)
+- **SQLite: 12,000 rows of one session removed 5,000 at a time:** [5000, 5000, 2000, 0]
+- **SQLite: rows of the other sessions left:** 18
+- **SQLite: bytes a row of vfs_session_stamps at 100,000 rows of a 61-byte path:** 93
+- **SQLite: bytes a row of stamps_with_rowid at 100,000 rows of a 61-byte path:** 171
+- **Postgres: server:** 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)
+- **Postgres: an upsert of two new rows, then of one of them again with a new row whose vid is null, writes:** 2 and 2 rows
+- **Postgres: one statement that names one key twice:** refused: CardinalityViolation
+- **Postgres: the current stamps of four paths, one never stamped:** [('/a.md', '00000000000000000003'), ('/b.md', '00000000000000000002'), ('/c.md', None)]
+- **Postgres: /a.md after a row of turn 2 is written beside its row of turn 0:** [('/a.md', '00000000000000000009')]
+- **Postgres: a second upsert of one stamp row while the first is not committed:** waited
+- **Postgres: a plain read of that stamp meanwhile:** did not wait, and read [('/a.md', '00000000000000000009')]
+- **Postgres: an upsert of another path of the same session meanwhile:** did not wait
+- **Postgres: after the first commits, the second lands, and the stamp is the one that committed last:** [('/a.md', '0000000000000000000c')]
+- **Postgres: forgetting beneath /d at turn 3 writes:** 2 rows
+- **Postgres: the rows it wrote, each with a null vid:** ['/d/a.md', '/d/é.md']
+- **Postgres: rows of earlier turns left as they were:** 11
+- **Postgres: the same statement sent again writes:** 0 rows
+- **Postgres: the statement with 200 ranges runs and writes:** 0 rows
+- **Postgres: forgetting at the turn the row is of updates it in place:** 1 row, now [('/e/f.md', 0, None)]
+- **Postgres: rows, and bytes a row of the table with its key's index, and of the table alone:** 460018, 303 and 134
+- **Postgres: the plan of the lookup of 1,000 paths of one session:** Index Scan using vfs_session_stamps_pkey on vfs_session_stamps s; ->  Result; ->  Limit; ->  Index Only Scan Backward using vfs_session_stamps_pkey on vfs_session_stamps m
+- **Postgres: rows the lookup of 1,000 paths returns for a session that holds 100 of them:** 100
+- **Postgres: the lookup of 10,000 paths of the session of 60,000 rows returns, in one statement:** 10000 rows
+- **Postgres: the plan of that lookup:** Bitmap Heap Scan on vfs_session_stamps s; ->  Bitmap Index Scan on vfs_session_stamps_pkey; ->  Result; ->  Limit; ->  Index Only Scan Backward using vfs_session_stamps_pkey on vfs_session_stamps m
+- **Postgres: the plan of the statement that forgets what is beneath a directory:** Insert on vfs_session_stamps; ->  Bitmap Heap Scan on vfs_session_stamps s; ->  Bitmap Index Scan on vfs_session_stamps_pkey; ->  Result; ->  Limit; ->  Index Only Scan Backward using vfs_session_stamps_pkey on vfs_session_stamps m
+- **Postgres: the measure of the session of 60,000 rows, by turn: rows and bytes charged:** [(0, 20000, 6340000), (1, 20000, 6340000), (2, 20000, 6340000)]
+- **Postgres: the plan of the measure:** HashAggregate; ->  Index Only Scan using vfs_session_stamps_pkey on vfs_session_stamps
+- **Postgres: length of a path of two-byte characters, as characters and as bytes:** (8, 10)
+- **Postgres: the plan of the trim inside one turn, in path order:** Delete on vfs_session_stamps; ->  Nested Loop; ->  HashAggregate; ->  Subquery Scan on "ANY_subquery"; ->  Limit; ->  Index Only Scan using vfs_session_stamps_pkey on vfs_session_stamps vfs_session_stamps_1; ->  Index Scan using vfs_session_stamps_pkey on vfs_session_stamps
+- **Postgres: the plan of the removal of whole turns:** Delete on vfs_session_stamps; ->  Bitmap Heap Scan on vfs_session_stamps; ->  Bitmap Index Scan on vfs_session_stamps_pkey
+- **Postgres: the plan of a removal from a turn on:** Delete on vfs_session_stamps; ->  Bitmap Heap Scan on vfs_session_stamps; ->  Bitmap Index Scan on vfs_session_stamps_pkey
+- **Postgres: the plan of a chunk of the reclaim:** Delete on vfs_session_stamps; ->  Nested Loop; ->  HashAggregate; ->  Subquery Scan on "ANY_subquery"; ->  Limit; ->  Index Only Scan using vfs_session_stamps_pkey on vfs_session_stamps vfs_session_stamps_1; ->  Index Scan using vfs_session_stamps_pkey on vfs_session_stamps
+- **Postgres: 60,000 rows of one session removed 25,000 at a time:** [25000, 25000, 10000, 0]
+- **Postgres: rows of the other sessions left:** 400018
+- **Postgres: a chunk of the reclaim of a session while an upsert of one of its rows is not committed:** waited
