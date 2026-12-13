@@ -73,12 +73,13 @@ from sqlalchemy.exc import IntegrityError
 from ulid import ULID
 
 from vfs.authority import EVERYONE_NAME
+from vfs.deadline import current_stored_path_budget
 from vfs.models import Change
 from vfs.models.rows import vid_at
 from vfs.ops import VERB_RUNGS
 from vfs.paths import (
     DESTROY_ADDRESS,
-    MAX_PATH_LENGTH,
+    MAX_STORED_PATH_LENGTH,
     ROOT,
     TRASH_ROOT,
     Path,
@@ -927,7 +928,9 @@ async def _plan_moved_restore(
         ).all()
         prefix_len = len(moved.row["path"])
         descendants = [(r.entry_id, r.path, str(moved.dest) + r.path[prefix_len:]) for r in desc_rows]
-    budget = min(MAX_PATH_LENGTH, profile.key_byte_budget) if profile.key_byte_budget is not None else MAX_PATH_LENGTH
+    ambient = current_stored_path_budget()
+    ceiling = MAX_STORED_PATH_LENGTH if ambient is None else min(MAX_STORED_PATH_LENGTH, ambient)
+    budget = min(ceiling, profile.key_byte_budget)
     all_new_paths = [str(moved.dest), *(new_p for _, _, new_p in descendants)]
     if any(byte_length(p) > budget for p in all_new_paths):
         detail = "rewritten path exceeds the path length limit"

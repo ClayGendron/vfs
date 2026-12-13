@@ -505,9 +505,9 @@ async def test_shadowed_overflowing_row_under_nested_mount_does_not_truncate_lis
 
 
 async def test_long_mount_and_high_unicode_shadowed_rows_skip_in_bounded_queries() -> None:
-    """Guards: ``_past_mount`` collapsing to ``key`` on 1020-byte mounts or ``\\U0010ffff`` paths."""
-    long_mount = "".join(["/" + "m" * 203] * 5)  # 5 * 204 = 1020 bytes -> 4 bytes left for '/\uffff'
-    assert len(long_mount) == 1020
+    """Guards: ``_past_mount`` collapsing to ``key`` on long mounts or ``\\U0010ffff`` paths."""
+    long_mount = "".join(["/" + "m" * 200] * 5) + "/mm"  # 1,008 bytes (children fit 1,013; 15 bytes left for jump)
+    assert len(long_mount) == 1008
     parent_store = Spied()
     fs = AsyncVirtualFileSystem(storage=parent_store)
     await fs.add_mount(InMemoryStorage(), long_mount, parents=True, authority=SYSTEM)

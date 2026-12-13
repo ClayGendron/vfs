@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from vfs.paths import Path, rebase_overflows
+from vfs.paths import Path, rebase_overflows, resolve_path
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -523,9 +523,10 @@ class ResultError(BaseModel):
         address reconstructs at any depth as ``source + local_path``. A
         ``source`` that itself overflows clamps to *mount* — the seam
         never raises, and the nearest addressable locus wins. The second
-        entry, ``data["vfs.target"]``, rebases by the same rule: an
-        overflowing target is dropped from ``data`` and its local form
-        kept once under ``data["vfs.overflow"]["target"]``.
+        entry, ``data["vfs.target"]``, and ``data["vfs.trash_path"]``
+        rebase by the same rule: an overflowing or already-overlong value
+        is dropped from ``data`` and its local form kept once under
+        ``data["vfs.overflow"]``.
         """
         mount = Path(mount)
         clamps = self.source is None or rebase_overflows(mount, self.source)
@@ -534,31 +535,25 @@ class ResultError(BaseModel):
         data = dict(self.data or {})
         if self.path is not None:
             if rebase_overflows(mount, self.path):
-                if "vfs.overflow" not in data:
-                    data["vfs.overflow"] = {"local_path": str(self._local(self.path))}
+                overflow = dict(data.get("vfs.overflow") or {})
+                overflow.setdefault("local_path", str(self._local(self.path)))
+                data["vfs.overflow"] = overflow
                 updates["path"] = None
             else:
                 updates["path"] = self.path.with_mount(mount)
-        target = data.get(TARGET_KEY)
-        if target is not None:
-            second = Path(target)
-            if rebase_overflows(mount, second):
-                overflow = dict(data.get("vfs.overflow") or {})
-                overflow.setdefault("target", str(self._local(second)))
-                data["vfs.overflow"] = overflow
-                del data[TARGET_KEY]
-            else:
-                data[TARGET_KEY] = str(second.with_mount(mount))
-        trash_path = data.get(TRASH_PATH_KEY)
-        if trash_path is not None:
-            trashed = Path(trash_path)
-            if rebase_overflows(mount, trashed):
-                overflow = dict(data.get("vfs.overflow") or {})
-                overflow.setdefault("trash_path", str(self._local(trashed)))
-                data["vfs.overflow"] = overflow
-                del data[TRASH_PATH_KEY]
-            else:
-                data[TRASH_PATH_KEY] = str(trashed.with_mount(mount))
+        for key, overflow_key in ((TARGET_KEY, "target"), (TRASH_PATH_KEY, "trash_path")):
+            raw = data.get(key)
+            if raw is not None:
+                parsed = resolve_path(raw).path
+                if parsed is None or rebase_overflows(mount, parsed):
+                    overflow = dict(data.get("vfs.overflow") or {})
+                    overflow.setdefault(
+                        overflow_key, self._local_raw(raw) if parsed is None else str(self._local(parsed))
+                    )
+                    data["vfs.overflow"] = overflow
+                    del data[key]
+                else:
+                    data[key] = str(parsed.with_mount(mount))
         if data != (self.data or {}):
             updates["data"] = data
         return self.model_copy(update=updates)
@@ -600,6 +595,12 @@ class ResultError(BaseModel):
             return path.without_mount(self.source)
         except ValueError:
             return path
+
+    def _local_raw(self, raw: str) -> str:
+        """Unparsed *raw* stripped of ``source`` when it names a non-root prefix."""
+        if self.source is not None and self.source != "/" and raw.startswith(self.source + "/"):
+            return raw[len(self.source) :]
+        return raw
 
 
 # Kinds whose cause is never the kind alone: a producer must say what was wrong.

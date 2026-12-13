@@ -198,7 +198,7 @@ def plan_two_path(
     sources: dict[Path, Located] = {}
     dests: dict[Path, Located] = {}
     for pair in operations:
-        src = resolve_path(pair.src, mutation=op == "move")
+        src = resolve_path(pair.src, mutation=op == "move", verb=op)
         if src.path is None:
             return invalid_path_error(src, pair.src)
         dest = resolve_path(pair.dest, mutation=True)

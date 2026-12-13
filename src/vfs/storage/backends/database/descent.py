@@ -49,7 +49,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar
 
 from sqlalchemy import and_, bindparam, column, or_, select, true, values
 
-from vfs.paths import METADATA_ROOT, ROOT, TRASH_ROOT, Path, address_of, trash_path_of
+from vfs.paths import MAX_PATH_LENGTH, METADATA_ROOT, ROOT, TRASH_ROOT, Path, address_of, byte_length, trash_path_of
 from vfs.results import ErrorKind, ResultError, classified, wrong_kind
 from vfs.results.kinds import DELETED_AT_KEY, TRASH_PATH_KEY, TRASHED_KEY
 from vfs.storage.backends.database.dialects import chunked
@@ -137,7 +137,11 @@ def trashed_hint(deleted_at: datetime, *, path: str | None = None) -> dict[str, 
     """The fields a refusal at a tombstoned row carries: the flag, the time of the delete, and its trash path."""
     hint: dict[str, object] = {TRASHED_KEY: True, DELETED_AT_KEY: deleted_at.isoformat()}
     if path is not None:
-        hint[TRASH_PATH_KEY] = trash_path_of(path)
+        trashed = trash_path_of(path)
+        if byte_length(trashed) > MAX_PATH_LENGTH:
+            hint["vfs.overflow"] = {"trash_path": trashed}
+        else:
+            hint[TRASH_PATH_KEY] = trashed
     return hint
 
 

@@ -80,6 +80,7 @@ class ReadBudget:
 _DEFAULT_VERB_CEILINGS: Final = VerbCeilings()
 _VERB_CEILINGS: Final[ContextVar[VerbCeilings | None]] = ContextVar("vfs_verb_ceilings", default=None)
 _READ_BUDGET: Final[ContextVar[ReadBudget | None]] = ContextVar("vfs_read_budget", default=None)
+_STORED_PATH_BUDGET: Final[ContextVar[int | None]] = ContextVar("vfs_stored_path_budget", default=None)
 
 
 def current_row_ceiling() -> int | None:
@@ -95,6 +96,21 @@ def row_ceiling(limit: int | None) -> Generator[None]:
         yield
     finally:
         _ROW_CEILING.reset(token)
+
+
+def current_stored_path_budget() -> int | None:
+    """Return the active mount-local stored-path byte ceiling, or ``None`` when uncapped by a mount."""
+    return _STORED_PATH_BUDGET.get()
+
+
+@contextmanager
+def stored_path_budget(limit: int | None) -> Generator[None]:
+    """Tighten the ambient mount-local stored-path byte ceiling to *limit* for the duration of this block."""
+    token = _STORED_PATH_BUDGET.set(_tighter(_STORED_PATH_BUDGET.get(), limit))
+    try:
+        yield
+    finally:
+        _STORED_PATH_BUDGET.reset(token)
 
 
 def current_verb_ceilings() -> VerbCeilings:

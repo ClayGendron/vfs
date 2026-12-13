@@ -38,11 +38,12 @@ from ulid import ULID
 
 from vfs.authority import owner_for
 from vfs.batching import byte_chunked
+from vfs.deadline import current_stored_path_budget
 from vfs.models import Change, content_digest, encoded_at_creation
 from vfs.models.rows import vid_at
 from vfs.models.versioning import diff_line_count
 from vfs.ops import VERB_RUNGS
-from vfs.paths import MAX_PATH_LENGTH, ROOT, Path, byte_length
+from vfs.paths import MAX_STORED_PATH_LENGTH, ROOT, Path, byte_length
 from vfs.results import ErrorKind, ResultError, Rows, already_exists, classified, refused, stale_vid
 from vfs.results.kinds import TARGET_KEY
 from vfs.storage.backends.database.authorized import (
@@ -150,9 +151,19 @@ _OCCUPANT_COLUMNS: Final[tuple[str, ...]] = (
     "lines",
 )
 
-_PATH_BUDGET: Final = f"the path would exceed {MAX_PATH_LENGTH} bytes"
 _MUTATED_SOURCE_VID: Final = "if_vids names a source that an earlier pair in this call already moved or wrote"
 _MUTATED_DEST_VID: Final = "if_dest_vids names a destination that an earlier pair in this call already moved or wrote"
+
+
+def _stored_budget(profile: DialectProfile) -> int:
+    """Effective stored-path byte cap: stored ceiling, active mount reserve, and engine key budget."""
+    ambient = current_stored_path_budget()
+    ceiling = MAX_STORED_PATH_LENGTH if ambient is None else min(MAX_STORED_PATH_LENGTH, ambient)
+    return min(ceiling, profile.key_byte_budget)
+
+
+def _path_budget(limit: int) -> str:
+    return f"the path would exceed {limit} bytes"
 
 
 def _dest_req_refusal(
@@ -436,6 +447,9 @@ async def _judge_pair(call: _Transfer, ledger: _Ledger, pair: ResolvedPair) -> _
         return src_row
     if dest == src:
         return _judge_self(call, ledger, dest, src_row)
+    budget = _stored_budget(call.profile)
+    if byte_length(str(dest)) > budget:
+        return _Refusal([classified(ErrorKind.unaddressable, dest, target=src, detail=_path_budget(budget))])
     parent_id = await dest_parent_id(session, entry, dest, call.profile, call.membership_budget)
     if isinstance(parent_id, ResultError):
         return _Refusal([parent_id])
@@ -548,8 +562,9 @@ async def _judge_free_destination(
     if call.op == "copy":
         admit(judging(session, call.source_rung), subtree)
     new_paths = {row["entry_id"]: str(dest) + row["path"][len(str(src)) :] for row in subtree}
-    if any(byte_length(path) > MAX_PATH_LENGTH for path in new_paths.values()):
-        return _Refusal([classified(ErrorKind.unaddressable, dest, target=src, detail=_PATH_BUDGET)])
+    budget = _stored_budget(call.profile)
+    if any(byte_length(path) > budget for path in new_paths.values()):
+        return _Refusal([classified(ErrorKind.unaddressable, dest, target=src, detail=_path_budget(budget))])
     if call.op == "move":
         return _MovePlan(src_row, parent_id, None)
     return _CopyPlan(src_row, parent_id, subtree, new_paths)
@@ -866,7 +881,8 @@ async def _rewrite_descendants(
     """
     session, tables, profile, membership_budget = call.session, call.tables, call.profile, call.membership_budget
     rewrites = await _descendant_rewrites(session, tables.entry, profile, old_prefix, new_prefix)
-    if any(byte_length(r["b_path"]) > MAX_PATH_LENGTH for r in rewrites):
+    budget = _stored_budget(call.profile)
+    if any(byte_length(r["b_path"]) > budget for r in rewrites):
         raise StaleSnapshot("a late arrival under the moved prefix overflows the path budget")
     needs = VERB_RUNGS["move"]
     assert needs.create is not None

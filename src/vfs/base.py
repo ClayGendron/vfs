@@ -64,8 +64,10 @@ from vfs.deadline import (
     Deadline,
     ReadBudget,
     current_read_budget,
+    current_stored_path_budget,
     current_verb_ceilings,
     read_budget,
+    stored_path_budget,
 )
 from vfs.decisions import Policy, PolicySet
 from vfs.exceptions import MountError, raise_lone_or_group
@@ -119,9 +121,11 @@ from vfs.ops import (
 from vfs.pairs import coerce_pairs, cross_copy_refusal, plan_two_path, run_cross_groups
 from vfs.params import param_violation
 from vfs.paths import (
+    MAX_STORED_PATH_LENGTH,
     ROOT,
     TRASH_ROOT,
     Path,
+    byte_length,
     check_target_path,
     resolve_path,
 )
@@ -2658,7 +2662,8 @@ class AsyncVirtualFileSystem(Kernel):
         if issubclass(STEPS[op], Mutation):
 
             async def _probe(slot: _PlanSlot) -> Outcome:
-                refusal = await admits_refusal(slot.mount, op, who, slot.arguments)
+                with stored_path_budget(_mount_path_limit(slot.mount.path)):
+                    refusal = await admits_refusal(slot.mount, op, who, slot.arguments)
                 return Outcome(ops=(op,)) if refusal is None else refusal
 
             proofs = await gather_settled(_probe(slot) for _, slot in remaining)
@@ -3329,7 +3334,12 @@ class AsyncVirtualFileSystem(Kernel):
         sources = {k: Site(*v) for k, v in plan.sources.items()}
         dests = {k: Site(*v) for k, v in plan.dests.items()}
         src_keyed = required_by_mount(
-            src_required or {}, sources, noun=f"a source in {batch_name}", param="if_vids", mutation=op == "move"
+            src_required or {},
+            sources,
+            noun=f"a source in {batch_name}",
+            param="if_vids",
+            mutation=op == "move",
+            verb=op,
         )
         if isinstance(src_keyed, ResultError):
             return refused(op, src_keyed)
@@ -3915,7 +3925,8 @@ class AsyncVirtualFileSystem(Kernel):
         if not self._mounts:
             return refused(op, closed_error(), answer=answer)
         who = caller_for(authority, self._default_authority, op=op)
-        found = await dispatch_storage(mount.storage, op, who, kwargs)
+        with stored_path_budget(_mount_path_limit(mount.path)):
+            found = await dispatch_storage(mount.storage, op, who, kwargs)
         result = refused(op, found, answer=answer) if isinstance(found, ResultError) else as_answer(found, answer)
         return result if result.success or self._mounts else refused(op, closed_error(), answer=answer)
 
@@ -3951,6 +3962,15 @@ class AsyncVirtualFileSystem(Kernel):
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _mount_path_limit(mount_path: Path) -> int | None:
+    """Mount-local stored-path byte ceiling under *mount_path*, or ``None`` for root."""
+    if mount_path == "/":
+        return None
+    ambient = current_stored_path_budget()
+    ceiling = MAX_STORED_PATH_LENGTH if ambient is None else ambient
+    return max(0, ceiling - byte_length(mount_path))
 
 
 def _narrow_batch_call(
@@ -3996,7 +4016,8 @@ def _narrow_pairs_call(
     kept_srcs: set[Path] = set()
     kept_dests: set[Path] = set()
     for pair in operations:
-        src, dest = resolve_path(pair.src, mutation=verb == "move").path, resolve_path(pair.dest, mutation=True).path
+        src = resolve_path(pair.src, mutation=verb == "move", verb=verb).path
+        dest = resolve_path(pair.dest, mutation=True).path
         assert src is not None and dest is not None
         src_mount, dest_mount = sources[src].mount, dests[dest].mount
         part: _PartKey = src_mount if src_mount == dest_mount else _MountPair(src_mount, dest_mount)
@@ -4006,10 +4027,13 @@ def _narrow_pairs_call(
             kept_dests.add(dest)
     narrowed = dict(call)
     narrowed[batch_key] = kept
-    for param, named, mutation in (("if_vids", kept_srcs, verb == "move"), ("if_dest_vids", kept_dests, True)):
+    for param, named, mutation, key_verb in (
+        ("if_vids", kept_srcs, verb == "move", verb),
+        ("if_dest_vids", kept_dests, True, None),
+    ):
         raw_vids = call.get(param)
         if isinstance(raw_vids, Mapping):
-            narrowed[param] = _kept_vids(raw_vids, named.__contains__, mutation=mutation, verb=verb)
+            narrowed[param] = _kept_vids(raw_vids, named.__contains__, mutation=mutation, verb=key_verb)
     return narrowed
 
 
