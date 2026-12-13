@@ -103,7 +103,19 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 ## Disposition
 
-Not yet answered.
+Answered in the spec on 2026-12-13, at `6962d07c`; nothing is built.
+
+1. H1: taken. Decision 12's step 4 reads `life_of` after the folder and ends a folder of another life only when that read still answers `open_session`'s life, and otherwise runs `open_session` and the steps again; the claim on the order is reworded as proposed; the cost table's third row gains the read; the third probe was amended to the order and run again, and printed `kept` at 0 for the order decided and 9,896 and 7,488 states for the order as committed; the test is now `test_a_call_held_after_open_session_never_ends_the_folder_of_the_life_that_stands`.
+2. H2: taken with one departure. A move and a restore with `to` across `/tmp` stamp the rows they land, into `/tmp` with their chunk rows deleted; the epoch build's read and both ranked legs carry the term; decision 20 gains `topology.py` and the restore of `trash.py`; the two tests are added. The departure: both directions also clear `chunk_source_hash`, `chunk_generation`, the link stamps and `indexed_epoch`, because a fourth probe showed on both engines that a row moved or restored out of `/tmp` with its fingerprint kept is stamped `indexable` and `encoded` with no chunk row and no lexical document and is returned by no search.
+3. H3: taken and widened. `posture_below_open` leaves out the posture row at `/tmp`, and a named caller's two reads of expired roots leave out a root beneath `/tmp`, because a fifth probe showed on both engines that with the posture row left out alone the pass is refused again once a file a session deleted passes the retention period; decision 9 and the tests say so, and both tests were run as prototypes on both engines.
+4. L1: taken; decision 8's table has the rows proposed.
+5. L2: taken; the leak test runs each case at a standing and an absent folder and walks `locate`, `locate_edge`, `rmedge` and `mkedge` beside `ALL_OPS`.
+6. L3: taken; `purge_session_folder` answers `FolderLeft`, and decisions 12, 14 and 15 stop on `empty` or `live_folder`.
+7. L4: taken; decision 5 says the make is built on the staged write of `mkdir` with `parents=True` and names the row locks of its parent bumps.
+8. L5: taken; "Left as it is" names a kept answer of a removed session.
+9. L6: taken; `test_the_segments_of_the_listed_ids_are_unchanged` is added.
+10. L7: taken; the four tests are added.
+11. L8: taken; decision 16 names the path postings, and "Not checked" states the warning Postgres gave.
 
 ## Verdict
 

@@ -13,21 +13,30 @@ The five calls, all on one name, whose folder is the one path ``P``:
 
 - ``R`` removes the session of life ``L0``: close; the ending by name (delete the folder whatever
   its life, purge a row a slice, and run both once more when a live folder stands); free.
-- ``S`` is an ``fs.session`` call that found the session of ``L0`` before the close.
+- ``S`` is an ``fs.session`` call whose ``open_session`` found the session of ``L0`` before the close.
 - ``N`` is an ``fs.session`` call that makes the name again once it is free, as life ``L1``.
 - ``Y`` is a second ``fs.session`` call that finds ``N``'s session.
 - ``W`` is a handle of ``L0`` kept from before: it writes one file by path and deletes it.
+
+``S``, ``N`` and ``Y`` run decision 12 as amended on 2026-12-13: ``open_session`` answers the life
+``L``; the folder's life ``F`` is read; ``F`` equal to ``L`` returns the handle; no folder goes to
+the make; a folder of another life is ended by ``F`` only after ``life_of`` read again still answers
+``L``, and otherwise ``open_session`` and the steps run again. After the make ``life_of`` is read
+once more, as before. The steps run at most twice; a call that needs a third answers
+``vfs.unavailable``. A second ``open_session`` finds the life that stands, or makes ``L1`` when the
+name is free and ``N`` has not yet made it.
 
 The properties:
 
 - ``reach``: while a live folder carries ``L1``, no row at or beneath ``P`` is a file written into
   a folder of another life, live or in the trash, so a handle of ``L1`` can neither read nor restore one.
-- ``kept``: once ``N`` or ``Y`` returned a handle, the live folder at ``P`` carries ``L1`` in every
-  later state.
+- ``kept``: once a call returned a handle of ``L1``, the live folder at ``P`` carries ``L1`` in every
+  later state. A state that fails it is a folder of the life that stands ended wrongly.
 - ``ended``: in a final state where no call died, no row of a folder made for ``L0`` stands at or
   beneath ``P`` unless ``R`` left the row closing; a final state where a call died is counted apart.
 
-Four designs are walked: the one decided, and three that each leave out one of its parts.
+Five designs are walked: the one decided; the order as committed at ``c4764840``, which ends a
+folder of another life with no second read of the life; and three that each leave out one part.
 """
 
 from __future__ import annotations
@@ -52,6 +61,7 @@ class Design:
     life_check: bool = True  # the folder carries a life, and a call compares it with life_of
     clean_make: bool = True  # make refuses while any row stands at or beneath P
     read_after_make: bool = True  # a call reads life_of after its make and ends its own folder when stale
+    recheck: bool = True  # a folder of another life is ended only after life_of again answers open_session's life
 
 
 @dataclass(frozen=True)
@@ -161,30 +171,54 @@ def step_remover(state: State, design: Design) -> State | None:
     return None
 
 
+def open_session(state: State, call: str) -> tuple[State, str | None] | None:
+    """Part 2's ``open_session``: the life of the row found or made, ``None`` for a refusal, ``None`` overall to wait."""
+    if call == "S" and reg(state, "S.run") is None:
+        return state, (L0 if state.row0 == "live" else None)
+    if call == "N" and reg(state, "N.run") is None and state.row0 != "marker":
+        return None
+    if call == "Y" and reg(state, "Y.run") is None and state.row1 != "live":
+        return None
+    found = life_of(state)
+    if found is not None:
+        return state, found
+    if state.row0 == "marker" and state.row1 == "absent":
+        return replace(state, row1="live"), L1
+    return state, None
+
+
+def again(state: State, call: str, target: str) -> State:
+    """The steps run once more from *target*, or the call answers ``vfs.unavailable`` after its second run."""
+    if reg(state, f"{call}.run") == "2":
+        return with_pc(state, call, "unavailable")
+    return with_pc(with_reg(state, f"{call}.run", "2"), call, target)
+
+
 def step_session_call(state: State, call: str, design: Design) -> State | None:
     at = pc(state, call)
     life = reg(state, f"{call}.L")
     if at == "open":
-        if call == "S":
-            return with_pc(state, call, "folder" if state.row0 == "live" else "refused")
-        if call == "N":
-            if state.row0 != "marker" or state.row1 != "absent":
-                return None
-            return with_pc(replace(state, row1="live"), call, "folder")
-        if state.row1 != "live":
+        opened = open_session(state, call)
+        if opened is None:
             return None
-        return with_pc(state, call, "folder")
-    if at == "folder":
-        return with_pc(with_reg(state, f"{call}.F", folder_life(state, design)), call, "life")
-    if at == "life":
-        found = life_of(state)
+        state, found = opened
+        if reg(state, f"{call}.run") is None:
+            state = with_reg(state, f"{call}.run", "1")
         if found is None:
             return with_pc(state, call, "refused")
-        state = with_reg(state, f"{call}.L", found)
-        seen = reg(state, f"{call}.F")
-        if seen is not None and (seen == found or not design.life_check):
+        return with_pc(with_reg(state, f"{call}.L", found), call, "folder")
+    if at == "folder":
+        seen = folder_life(state, design)
+        state = with_reg(state, f"{call}.F", seen)
+        if seen is not None and (seen == life or not design.life_check):
             return with_pc(state, call, "returned")
-        return with_pc(state, call, "end_other" if seen is not None else "make")
+        if seen is None:
+            return with_pc(state, call, "make")
+        return with_pc(state, call, "recheck" if design.recheck else "end_other")
+    if at == "recheck":
+        if life_of(state) == life:
+            return with_pc(state, call, "end_other")
+        return again(state, call, "open")
     if at == "end_other":
         return with_pc(delete_folder(state, reg(state, f"{call}.F"), design), call, "purge_other")
     if at == "purge_other":
@@ -199,15 +233,22 @@ def step_session_call(state: State, call: str, design: Design) -> State | None:
             return with_pc(after, call, "returned" if made == life else "unavailable")
         return with_pc(after, call, "reread")
     if at == "reread":
-        if life_of(state) == life:
-            return with_pc(state, call, "returned" if reg(state, f"{call}.G") == life else "unavailable")
-        return with_pc(state, call, "end_mine")
+        if life_of(state) != life:
+            return with_pc(state, call, "end_mine")
+        made = reg(state, f"{call}.G")
+        if made == life:
+            return with_pc(state, call, "returned")
+        return again(state, call, "folder") if made is not None else with_pc(state, call, "purge_left")
+    if at == "purge_left":
+        stands = live_folder(state) is not None
+        after, left = purge_slice(state)
+        return with_pc(after, call, "purge_left") if left and not stands else again(after, call, "folder")
     if at == "end_mine":
         return with_pc(delete_folder(state, life, design), call, "purge_mine")
     if at == "purge_mine":
         stands = live_folder(state) is not None
         after, left = purge_slice(state)
-        return with_pc(after, call, "purge_mine" if left and not stands else "unavailable")
+        return with_pc(after, call, "purge_mine") if left and not stands else again(after, call, "open")
     return None
 
 
@@ -311,6 +352,7 @@ def walk(design: Design, *, folder_stands: bool) -> Count:
 def main() -> None:
     designs = [
         Design("as decided: a folder carries its life, is made only into an empty path, and is read after"),
+        Design("as committed at c4764840: a folder of another life ended with no second read of the life", recheck=False),
         Design("no life on the folder: a call takes any folder that stands", life_check=False),
         Design("a folder made over the rows of an ended folder", clean_make=False),
         Design("no read after the make", read_after_make=False),
