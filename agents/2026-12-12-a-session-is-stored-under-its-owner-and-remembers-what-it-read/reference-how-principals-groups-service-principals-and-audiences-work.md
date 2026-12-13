@@ -1,6 +1,6 @@
-# How principals, groups, service principals and parties work: a reference with examples
+# How principals, groups, service principals and audiences work: a reference with examples
 
-A reference written on 2026-12-12 and revised on 2026-12-13, against `dev` at `9c41cb12`. It is not a spec and nothing in it is newly built. It puts in one place how the four things are meant to work, with code and output, so that a difference in understanding shows as a wrong example. It follows [the plan](plan.md), rulings 14, 17 to 20 and 22 to 29.
+A reference written on 2026-12-12 and revised on 2026-12-13, against `dev` at `9c41cb12`. It is not a spec and nothing in it is newly built. It puts in one place how the four things are meant to work, with code and output, so that a difference in understanding shows as a wrong example. It follows [the plan](plan.md), rulings 14, 17 to 20 and 22 to 32. Rulings 17 to 26 say "party" where this reference says "audience", by ruling 30.
 
 Every example carries one of three marks.
 
@@ -10,10 +10,10 @@ Every example carries one of three marks.
 
 ## 1. The four things in one table
 
-| | Person | Service principal | Group | Party |
+| | Person | Service principal | Group | Audience |
 |---|---|---|---|---|
 | What it is | someone the application signed in | a program with an identity of its own | a named set that grants are given to | the people one session acts for |
-| Example id | `ann`, `u_8f3k` | `nightly-ingest`, `sp:eng` | `group:eng` | `party:7` |
+| Example id | `ann`, `u_8f3k` | `nightly-ingest`, `sp:eng` | `group:eng` | `audience:7` |
 | Who makes the id | the application | the application | the system authority | vfs |
 | Can be the subject of a call | yes | yes | no | no; its members are |
 | Can be named in a grant | yes | yes | yes | no |
@@ -24,35 +24,36 @@ Every example carries one of three marks.
 
 Two words go with the table. The **subject** of a call is who the call is judged as. The **actor** is the program that made the call. A person at a terminal is both. An agent working for a person is the actor, and the person is the subject.
 
-The one idea to hold on to: a group adds and a party narrows. A person in a group can do more. People in a party can, together, do less.
+The one idea to hold on to: a group adds and an audience narrows. A person in a group can do more. People in an audience can, together, do less.
 
 ## 2. A session is the first step
 
-An application starts by making a session for a party. Everything a conversation does goes through that session. Planned by ruling 26.
+An application starts by making a session, for one principal or for an audience of several. Everything a conversation does goes through that session. Planned by rulings 26 and 32.
 
 ```python
 from vfs import AsyncVirtualFileSystem
 
 fs = AsyncVirtualFileSystem()
 
-session = await fs.session(party=["ann"], id="thread-7")                              # one person
-session = await fs.session(party=["ann"], actor="helper-bot", id="thread-7")          # an agent for one person
-session = await fs.session(party=["ann", "bob"], actor="room-bot", id="thread-42")    # several people
+session = await fs.session("thread-7", principal="ann")                               # one person
+session = await fs.session("thread-7", principal="ann", actor="helper-bot")           # an agent for one person
+session = await fs.session("thread-42", audience=["ann", "bob"], actor="room-bot")    # several people
 
 await session.read("/eng/design.md")
 await session.cli("grep -r budget /eng")
 ```
 
-- **`party`** is the list of people the session acts for, as plain ids. A party of one is still a party.
+- **`principal`** is the one principal the session acts for, as a plain id.
+- **`audience`** is the list of principals the session acts for, when there are several. It is always a list of ids. The application never makes, names or passes an audience: it passes the people, and vfs finds the audience of exactly those people or makes it. `audience=["ann"]` is the same session as `principal="ann"`: an audience of one is still an audience.
 - **`actor`** is the program making the calls. Left out, the one person is their own actor. For several people it must be given.
-- **`id`** is the conversation's id, which the application already has.
-- **The call is the same on the first message and the hundredth.** The first time it makes the party and the session. Every later time it finds them.
+- **The first argument** is the conversation's id, which the application already has.
+- **The call is the same on the first message and the hundredth.** The first time it makes the audience and the session. Every later time it finds them.
 
-The session knows its party:
+The session knows its audience:
 
 ```python
-session.party.id          # "ann" for one person; "party:1" for several, made by vfs
-session.party.members     # ("ann", "bob")
+session.audience.id        # "ann" for one person; "audience:1" for several, made by vfs
+session.audience.members   # ("ann", "bob")
 ```
 
 **A direct call stays.** A verb called on `fs` with `authority=` is kept for work that has no conversation: set-up by the system authority, a batch job, a one-off call (ruling 27). Section 3 uses direct calls, because they run today and show the rule of rights with nothing else in the way.
@@ -92,7 +93,7 @@ subjects=['ann'] actor='helper-bot' provenance='constructed' owner_subject='ann'
 /company/handbook.md: read | /eng/design.md: read | /home/ann/notes.md: read | /deals/q4.md: read
 ```
 
-The call holds exactly what `ann` holds. The program adds nothing of its own. A file it creates is owned by `ann`, and the program's name is kept beside the version it wrote. Through a session this is `fs.session(party=["ann"], actor="helper-bot", id=...)`.
+The call holds exactly what `ann` holds. The program adds nothing of its own. A file it creates is owned by `ann`, and the program's name is kept beside the version it wrote. Through a session this is `fs.session(id, principal="ann", actor="helper-bot")`.
 
 ### 3.3 vfs does not sign anyone in
 
@@ -103,7 +104,7 @@ vfs authenticates nobody. The application decides who is calling and tells vfs. 
 vfs keeps one row for each principal it has seen: its id, its kind, and a display name.
 
 ```python
-session = await fs.session(party=["u_8f3k"], id="thread-7")     # first sight: the row is made
+session = await fs.session("thread-7", principal="u_8f3k")     # first sight: the row is made
 await fs.set_principal("u_8f3k", display_name="ann", authority=Authority.system())
 await fs.principals(authority=Authority.system())
 ```
@@ -113,7 +114,7 @@ id        kind     display_name  created_at        deleted_at
 u_8f3k    user     ann           2026-12-12 09:14  -
 ```
 
-- **First sight.** The first call that names an id, as a member of a party or as an actor, makes its row. The row is written behind the call, so no call waits for it and no call fails because of it.
+- **First sight.** The first call that names an id, as a member of an audience or as an actor, makes its row. The row is written behind the call, so no call waits for it and no call fails because of it.
 - **A row changes no right.** A principal with a row and a principal without one hold the same.
 - **The id is what everything stores.** Grants, memberships, file owners and session folders hold the id. A display name is a label on the row and is stored nowhere else.
 - **A display name is not unique** and is never accepted where an id is expected. Two people may both be `ann`.
@@ -269,7 +270,7 @@ write /eng/report.md -> ok
 ann edits /eng/report.md -> ok
 ```
 
-The subject is the group's principal and the actor is the real process, so the history says both: the group's work, done by `nightly-ingest`. Through a session this is `fs.session(party=["sp:eng"], actor="nightly-ingest", id=...)`.
+The subject is the group's principal and the actor is the real process, so the history says both: the group's work, done by `nightly-ingest`. Through a session this is `fs.session(id, principal="sp:eng", actor="nightly-ingest")`.
 
 With ruling 25 one call makes it, and vfs guards it (the call's name is proposed):
 
@@ -297,9 +298,9 @@ delete_principal("sp:eng")               -> vfs.invalid: sp:eng is the service p
 | Work that is the group's, whoever runs it | the group's service principal as the subject, the process as the actor | files are owned by `sp:eng` and the history still names the process |
 | An agent helping one person | the person as the subject, the agent as the actor | the agent holds exactly what the person holds |
 
-## 6. A party
+## 6. An audience
 
-A party is the people a session acts for. It exists because an agent in a shared conversation shows its output to everyone there, so it may read only what every one of them may read.
+An audience is the people a session acts for. It exists because an agent in a shared conversation shows its output to everyone there, so it may read only what every one of them may read.
 
 ### 6.1 What several people hold together. Runs today.
 
@@ -332,43 +333,43 @@ Four things to read off it.
 - Adding the group's service principal `sp:eng` keeps the call to what the group holds: `/deals` is gone. This is how a conversation is kept to one group's material, with nothing new to build.
 - A file written for several people has no owner. The folder's grants govern it.
 
-### 6.2 A party of one. Planned by rulings 17 and 26.
+### 6.2 An audience of one. Planned by rulings 17 and 26.
 
 ```python
-session = await fs.session(party=["ann"], id="thread-7")
+session = await fs.session("thread-7", principal="ann")
 ```
 
 ```text
-session.id              thread-7
-session.party.id        ann
-session.party.members   ('ann',)
-folder                  /tmp/ann/thread-7
+session.id                 thread-7
+session.audience.id        ann
+session.audience.members   ('ann',)
+folder                     /tmp/ann/thread-7
 ```
 
-A party of one has no record of its own. Its id is the person's id.
+An audience of one has no record of its own. Its id is the person's id.
 
-### 6.3 A party of several. Planned by rulings 17 to 20, 22 and 26.
+### 6.3 An audience of several. Planned by rulings 17 to 20, 22 and 26.
 
 ```python
-session = await fs.session(party=["ann", "bob"], actor="room-bot", id="thread-42")
+session = await fs.session("thread-42", audience=["ann", "bob"], actor="room-bot")
 ```
 
 ```text
-session.id              thread-42
-session.party.id        party:1          (made by this call)
-session.party.members   ('ann', 'bob')
-folder                  /tmp/party:1/thread-42
+session.id                 thread-42
+session.audience.id        audience:1          (made by this call)
+session.audience.members   ('ann', 'bob')
+folder                     /tmp/audience:1/thread-42
 ```
 
-- **vfs makes the id.** The application never chooses it and never passes it. It names the people, and reads the id off `session.party` when it wants it.
-- **The people named must match.** vfs reaches the party whose members are exactly the people named.
-- **A party holds many sessions.** A second conversation of the same two people, `thread-43`, lands in `party:1` beside the first.
-- **A party is no principal.** It is not judged, it is in no grant, and it is in no group.
+- **vfs makes the id.** The application never chooses it and never passes it. It names the people, and reads the id off `session.audience` when it wants it.
+- **The people named must match.** vfs reaches the audience whose members are exactly the people named.
+- **An audience holds many sessions.** A second conversation of the same two people, `thread-43`, lands in `audience:1` beside the first.
+- **An audience is no principal.** It is not judged, it is in no grant, and it is in no group.
 
 ```text
-fs.grant("/eng", "party:1", "read")      -> vfs.invalid
-fs.add_member("group:eng", "party:1")    -> vfs.invalid
-fs.session(party=["party:1"], id="x")    -> vfs.invalid
+fs.grant("/eng", "audience:1", "read")      -> vfs.invalid
+fs.add_member("group:eng", "audience:1")    -> vfs.invalid
+fs.session("x", principal="audience:1")     -> vfs.invalid
 ```
 
 ### 6.4 Someone joins. Planned by ruling 20.
@@ -378,77 +379,77 @@ fs.session(party=["party:1"], id="x")    -> vfs.invalid
 **Share what is there.** The application adds `cy` through the session it already has. From then on it names all three.
 
 ```python
-session = await fs.session(party=["ann", "bob"], actor="room-bot", id="thread-42")
-await session.party.add("cy")
+session = await fs.session("thread-42", audience=["ann", "bob"], actor="room-bot")
+await session.audience.add_member("cy")
 
 # every later request
-session = await fs.session(party=["ann", "bob", "cy"], actor="room-bot", id="thread-42")
+session = await fs.session("thread-42", audience=["ann", "bob", "cy"], actor="room-bot")
 ```
 
 ```text
-session.party.id        party:1
-session.party.members   ('ann', 'bob', 'cy')
-folder                  /tmp/party:1/thread-42      (the same folder, with what was in it)
-rights                  what ann, bob and cy all hold
+session.audience.id        audience:1
+session.audience.members   ('ann', 'bob', 'cy')
+folder                     /tmp/audience:1/thread-42      (the same folder, with what was in it)
+rights                     what ann, bob and cy all hold
 ```
 
-Adding a member shares every session of that party, `thread-43` included. `cy` can read files under `/tmp/party:1` that were made from data `cy` may not read directly. Adding a person is a deliberate act, like inviting someone to a channel with its history.
+Adding a member shares every session of that audience, `thread-43` included. `cy` can read files under `/tmp/audience:1` that were made from data `cy` may not read directly. Adding a person is a deliberate act, like inviting someone to a channel with its history.
 
 **Share nothing.** The application does not add `cy`. It simply names three people.
 
 ```python
-session = await fs.session(party=["ann", "bob", "cy"], actor="room-bot", id="thread-42")
+session = await fs.session("thread-42", audience=["ann", "bob", "cy"], actor="room-bot")
 ```
 
 ```text
-session.party.id        party:2          (made by this call)
-session.party.members   ('ann', 'bob', 'cy')
-folder                  /tmp/party:2/thread-42      (empty)
+session.audience.id        audience:2          (made by this call)
+session.audience.members   ('ann', 'bob', 'cy')
+folder                     /tmp/audience:2/thread-42      (empty)
 ```
 
-`party:1` is untouched. It is reached again only by naming exactly `ann` and `bob`.
+`audience:1` is untouched. It is reached again only by naming exactly `ann` and `bob`.
 
 ### 6.5 Someone leaves. Planned by rulings 20 and 22.
 
 ```python
-session = await fs.session(party=["ann", "bob", "cy"], actor="room-bot", id="thread-42")
-await session.party.remove("cy")
+session = await fs.session("thread-42", audience=["ann", "bob", "cy"], actor="room-bot")
+await session.audience.remove_member("cy")
 ```
 
 ```text
-session.party.id        party:1
-session.party.members   ('ann', 'bob')
-rights                  what ann and bob both hold      (wider than before)
+session.audience.id        audience:1
+session.audience.members   ('ann', 'bob')
+rights                     what ann and bob both hold      (wider than before)
 ```
 
-`cy` can no longer reach anything of `party:1`. Two parties may now have the same members, and that is allowed: a session is found by its people and its id together.
+`cy` can no longer reach anything of `audience:1`. Two audiences may now have the same members, and that is allowed: a session is found by its people and its id together.
 
-| Parties | Naming `ann` and `bob` with | Reaches |
+| Audiences | Naming `ann` and `bob` with | Reaches |
 |---|---|---|
-| `party:1` {ann, bob} holds `thread-42`; `party:3` {ann, bob} holds `thread-50` | `thread-42` | `party:1` |
-| the same | `thread-50` | `party:3` |
-| the same | `thread-99`, a new conversation | `party:1`, the oldest party of that set |
+| `audience:1` {ann, bob} holds `thread-42`; `audience:3` {ann, bob} holds `thread-50` | `thread-42` | `audience:1` |
+| the same | `thread-50` | `audience:3` |
+| the same | `thread-99`, a new conversation | `audience:1`, the oldest audience of that set |
 
-One change is refused: an add or a remove that would leave two parties of the same members each holding a session with the same id. Had `party:3` also held a `thread-42`, the removal above would have answered:
+One change is refused: an add or a remove that would leave two audiences of the same members each holding a session with the same id. Had `audience:3` also held a `thread-42`, the removal above would have answered:
 
 ```text
-session.party.remove("cy")  -> vfs.exists: party:3 has the same members and also holds thread-42
+session.audience.remove_member("cy")  -> vfs.exists: audience:3 has the same members and also holds thread-42
 ```
 
 ### 6.6 The list is out of date. Planned by ruling 19.
 
-`cy` was added to `party:1`, and the application then names only `ann` and `bob`.
+`cy` was added to `audience:1`, and the application then names only `ann` and `bob`.
 
 ```python
-session = await fs.session(party=["ann", "bob"], actor="room-bot", id="thread-42")
+session = await fs.session("thread-42", audience=["ann", "bob"], actor="room-bot")
 ```
 
 ```text
-session.party.id        party:4          (made by this call)
-folder                  /tmp/party:4/thread-42      (empty)
+session.audience.id        audience:4          (made by this call)
+folder                     /tmp/audience:4/thread-42      (empty)
 ```
 
-The call is not refused and it reaches nothing of `party:1`. It fails safe: a wrong list of people starts an empty session and can never open one that belongs to other people.
+The call is not refused and it reaches nothing of `audience:1`. It fails safe: a wrong list of people starts an empty session and can never open one that belongs to other people.
 
 ## 7. When identity arrives as a token
 
@@ -473,7 +474,7 @@ from vfs.authority import authority_from_token
 
 claims = verifier.verify(request.headers["Authorization"])     # the application's check, not vfs's
 authority = authority_from_token(claims)
-session = await fs.session(authority=authority, id=request.conversation_id)    # planned
+session = await fs.session(request.conversation_id, authority=authority)    # planned
 ```
 
 ```text
@@ -492,7 +493,7 @@ subjects=['ann'] actor='helper-bot' provenance='edge' owner_subject='ann'
 
 | The application | What it uses |
 |---|---|
-| Runs in one process and knows its user, such as a web application with its own login | `fs.session(party=[user.id], ...)`; no token function at all |
+| Runs in one process and knows its user, such as a web application with its own login | `fs.session(id, principal=user.id)`; no token function at all |
 | A network service that receives bearer tokens | `authority_from_token`, once per request |
 | The MCP server that ships with vfs | uses it internally; the developer configures a verifier and writes no code |
 | A chat service telling vfs who is in a channel over the network | `authority_from_attestation`, below |
@@ -506,7 +507,7 @@ A token names one person. A channel has several. Over a network, a trusted servi
 ```python
 service = authority_from_token(verifier.verify(service_token))
 room = authority_from_attestation(service, ["ann", "bob"])
-session = await fs.session(authority=room, id=thread.id)        # planned
+session = await fs.session(thread.id, authority=room)        # planned
 ```
 
 ```text
@@ -514,7 +515,7 @@ attested by room-bot: subjects=['ann', 'bob'] actor='room-bot' provenance='attes
 a service without the scope -> vfs.permission_denied
 ```
 
-In process, `fs.session(party=["ann", "bob"], actor="room-bot", id=...)` says the same thing with no token.
+In process, `fs.session(id, audience=["ann", "bob"], actor="room-bot")` says the same thing with no token.
 
 ## 8. Four applications and how each is configured
 
@@ -523,7 +524,7 @@ In process, `fs.session(party=["ann", "bob"], actor="room-bot", id=...)` says th
 Nothing is set up in vfs for a person. Each request (planned):
 
 ```python
-session = await fs.session(party=[user.id], actor="assistant", id=conversation.id)
+session = await fs.session(conversation.id, principal=user.id, actor="assistant")
 reply = await session.cli(tool_call.line)
 ```
 
@@ -552,18 +553,18 @@ Running the same script again after a change writes only what differs. A new per
 Each request names who is in the channel (planned):
 
 ```python
-session = await fs.session(party=channel.member_ids, actor="room-bot", id=thread.id)
+session = await fs.session(thread.id, audience=channel.member_ids, actor="room-bot")
 reply = await session.cli(tool_call.line)
 ```
 
 | Event in the application | What the application calls | What vfs does |
 |---|---|---|
-| First message in a thread | nothing extra | makes the party and the session |
-| A person joins, history shared | `await session.party.add(id)`, then names them from then on | the same sessions, now for one more person, with narrower rights |
-| A person joins, history not shared | names them from then on | a new party and empty sessions for the new set of people |
-| A person leaves | `await session.party.remove(id)`, then stops naming them | that person reaches nothing of the party; rights widen |
-| The channel is for one group's work | includes `sp:<group name>` in `party` | the calls are kept to what the group holds |
-| A one-to-one chat | `party=[user.id]` | no party record; the session is the person's own |
+| First message in a thread | nothing extra | makes the audience and the session |
+| A person joins, history shared | `await session.audience.add_member(id)`, then names them from then on | the same sessions, now for one more person, with narrower rights |
+| A person joins, history not shared | names them from then on | a new audience and empty sessions for the new set of people |
+| A person leaves | `await session.audience.remove_member(id)`, then stops naming them | that person reaches nothing of the audience; rights widen |
+| The channel is for one group's work | includes `sp:<group name>` in `audience` | the calls are kept to what the group holds |
+| A one-to-one chat | `principal=user.id` | no audience record; the session is the person's own |
 
 ### 8.4 A nightly job for a group
 
@@ -576,7 +577,7 @@ await fs.add_group_principal("group:eng", display_name="eng", authority=system)
 Each run (planned):
 
 ```python
-session = await fs.session(party=["sp:eng"], actor="nightly-ingest", id=f"ingest-{run.date}")
+session = await fs.session(f"ingest-{run.date}", principal="sp:eng", actor="nightly-ingest")
 await session.write(path="/eng/report.md", content=report)
 ```
 
@@ -596,9 +597,9 @@ await session.write(path="/eng/report.md", content=report)
 | The history of a file naming subjects and actor by id | built |
 | The token and attestation doors | built |
 | A session handle from `fs.session(authority, id)`, with no I/O | built, and stores nothing; replaced by ruling 26 |
-| `await fs.session(party=, actor=, id=)` and `session.party` | planned in this work, ruling 26 |
+| `await fs.session(id, principal=, actor=)`, `await fs.session(id, audience=[...], actor=)` and `session.audience` | planned in this work, rulings 26 and 32 |
 | A session's row, its folder under `/tmp`, what it remembers | planned in this work |
-| A party record, its id, adding and removing members | planned in this work, rulings 17 to 20 and 22 |
+| An audience record, its id, adding and removing members | planned in this work, rulings 17 to 20 and 22 |
 | `add_members`, `remove_members`, `set_members` | planned, ruling 28 |
 | The list of principals, display names, delete | planned as a spec of its own, rulings 23 and 24 |
 | A group's service principal and its guard | planned with the list, ruling 25 |
@@ -614,16 +615,16 @@ Each line is a pick made so that an example could be written. Any of them can be
 4. Naming an id in a grant or a membership makes its row in the list, as a call does.
 5. A deleted principal's row stays and is never made live again by a call. Its calls are judged like any other.
 6. A group has a row in the list, for its display name.
-7. `party:` is a reserved prefix: no principal, no grant and no member of a group may carry it. `sp:` is a convention and is not reserved, since the name gives no right.
-8. A party's id is `party:` and a number that is never used twice.
-9. `session.party.add` and `session.party.remove` may be called by whoever holds the session. The application that names a session's people is already trusted to say who they are.
-10. A party's members are people and service principals, never a group and never a party. A conversation is kept to a group's material by the group's service principal as a member.
-11. A party that shrinks to one member keeps its id and its sessions.
+7. `audience:` is a reserved prefix: no principal, no grant and no member of a group may carry it. `sp:` is a convention and is not reserved, since the name gives no right.
+8. An audience's id is `audience:` and a number that is never used twice.
+9. `session.audience.add_member`, `session.audience.remove_member` and `session.audience.set_members` may be called by whoever holds the session. The application that names a session's people is already trusted to say who they are.
+10. An audience's members are people and service principals, never a group and never an audience. A conversation is kept to a group's material by the group's service principal as a member.
+11. An audience that shrinks to one member keeps its id and its sessions.
 12. A group's service principal is made by `fs.add_group_principal(group)`, and a group is deleted by a call of its own that retires it.
 13. In a path, a person's id is escaped where it holds a character a path segment cannot, so `auth0|5f7c` is stored under `/tmp/auth0%7C5f7c`.
-14. In `fs.session`, `party` and `actor` are plain ids. `actor` may be left out for one person, who is then their own actor, and must be given for several. `authority=` is given in place of both, never beside them.
+14. In `fs.session`, `principal`, the members of `audience` and `actor` are plain ids. A bare string given as `audience` is refused as `vfs.invalid`, so that a name is never read letter by letter. `actor` may be left out for one person, who is then their own actor, and must be given for several. `authority=` is given in place of both, never beside them.
 15. `set_members` never removes a group's own service principal, and the three batch calls report what was added, removed and left alone.
 
 ## In one line
 
-An application makes a session for a party; a person or a service principal is who a call is judged as, a group adds to what its members hold, a party narrows a shared session to what all its people hold, and the list of principals only gives each id a name.
+An application makes a session for a principal or for an audience; a person or a service principal is who a call is judged as, a group adds to what its members hold, an audience narrows a shared session to what all its people hold, and the list of principals only gives each id a name.
