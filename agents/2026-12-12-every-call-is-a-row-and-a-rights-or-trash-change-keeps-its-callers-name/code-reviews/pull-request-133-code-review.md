@@ -42,6 +42,8 @@ L6 (ownership: duplication) The rights verbs repeat the record triple that C4 fo
 
 L7 (ownership: envy, `question`) The calls destroyer's per-pass cursor travels through a context variable keyed by the string `"calls"`, [destroy.py:62](../../../src/vfs/kernel_store/destroy.py) with [calls.py:150](../../../src/vfs/kernel_store/calls.py) and [calls.py:177](../../../src/vfs/kernel_store/calls.py). The `Destroyer` type does not mention it (READ). Correctness holds: staged values are cleared on each retry and promoted after commit, concurrent passes lost no row, and staging `None` is caught by two tests (mutant 7). Optional: hand the destroyer a per-pass state object, or key the cursor by the destroyer.
 
+L8 (test: unpinned, minor, `question`), raised on the re-read at `d500b075`: two halves of the `PassCursor` contract hold today but no test pins them, [destroy.py:167](../../../src/vfs/kernel_store/destroy.py) and the `cursor.discard()` in `_chunk`. One cursor created before the destroyer loop and shared by every destroyer of a pass left the 62 tests of `tests/kernel_store/test_destroy.py` and `tests/test_call_log_lifetime.py` passing, and so did removing the `discard()` a retried chunk runs first (EXECUTED, restored from backup). Both are equivalent mutants under the destroyers `src/` registers today: only `calls_destroyer` reads the cursor, a chunk that removes nothing ends its destroyer's loop, and every chunk that removes rows stages before it returns, so a stale or foreign staged value is never read (INFERRED). A second destroyer that reads its cursor, or one that can return a count without staging, would make either a lost-row or a skipped-row defect with no test to catch it. Closes with a test of two cursor-reading destroyers in one pass that each see only their own place, and one of a chunk that stages and then fails its commit, whose retry reads `after` unchanged; or with a Disposition line that leaves the contract to the `PassCursor` docstring.
+
 The twelve findings of the review at `5cb5624`:
 
 | Id | At `71f2bbd2` | Label | Evidence |
@@ -129,18 +131,34 @@ Tooling: `ruff check`, `ruff format --check` and `ty check` at zero across `src/
 
 L1 fixed in `913df37a`: the retention module docstring now says the history phase holds every statement to at most four binds.
 
+Confirmed (READ): at `d500b075` [retention.py:22](../../../src/vfs/storage/backends/database/retention.py) says "holding every statement to at most four binds", which matches the entries delete `remove_expired` issues.
+
 L2 fixed in `50ee5a6f`: part 8's decision 6 and its cost row now state a chunk as the code sends it, four statements of at most four binds with a fifth read of at most three when the read past the cursor finds nothing, and the chunk test pins the second read and the deletes exactly, the first read as one bind more after the pass's first chunk, and the last chunk as one read.
+
+Confirmed (READ, EXECUTED): part 8's decision 6 and its cost row now state four statements of at most four binds and the fifth read of at most three, which is what `calls_destroyer` sends; the chunk test asserts the second read at exactly four binds, the first read at one bind more after the first chunk, and the last chunk's read equal to the first, and it passed on SQLite at `d500b075`.
 
 L3 fixed in `913df37a`: the `destroy_pass` docstring now says that a concurrent change to a row in a chunk's range makes the chunk retry, that four lost tries fail the pass with its warning, and that the next pass resumes.
 
+Confirmed (READ, EXECUTED): [destroy.py:157](../../../src/vfs/kernel_store/destroy.py) carries the sentence, and `r3/l5_interleave.py` on Postgres 16.15 at `d500b075` reproduced the behaviour it describes unchanged: one rival commit cost one extra try and removed every row, a rival on each try raised `KernelStoreUnavailable` after four attempts with its warning and left 3 rows, and no row was lost or orphaned.
+
 L4 fixed in `7a02878c`: `remove_expired` takes and answers a resume point that `run_retention` threads from one committed slice to the next, a retried slice probes from the same point, and the slice that empties a resumed range probes once from the start so a change committed late with an older id is swept in the same pass; on Postgres 16.15 the probe read 5 buffers from the resume point against 3,064 from the start.
+
+Confirmed (EXECUTED): on Postgres 16.15 with 300,000 rows, a catch-up of 200,000 and an older snapshot held open, the probe read 82 buffers from the resume point against 3,140 from the start (`r3/explain_resume.py`); 300 randomized resumed sweeps on SQLite with 2,088 retried slices and 351 changes committed late behind the resume point left no orphan, no slice over its limit and exactly the rows below the bound removed (`r3/sweep_resume.py`); dropping the resume point in `_HistorySlice` failed 1 test and disabling the late-change probe failed 2.
 
 L5 fixed in `ca57bbf7`: `DialectProfile.accepts_nul_and_overwide_text` is removed and `GrantsContract.stores_nul_and_overwide_text` declares the fact per leg, set on the SQLite file and in-memory legs.
 
+Confirmed (EXECUTED): the field is gone from `dialects.py` and nothing under `src/` names it; `test_the_authority_page_query_finds_stored_unlawful_names` passed on the Memory and SQLite legs, and the Postgres leg keeps the default `False` it had before.
+
 L6 fixed in `5f97e181`: `rights_history.record_change` builds and appends a change's history row and subject rows, and grant, revoke, set_posture, add_member and remove_member call it once each with the rows unchanged.
 
+Confirmed (READ, EXECUTED): `record_change` wraps the same `record(history_row(...), subject_rows(revision, 0, authority))` the four sites built, the four sites in `rights.py` (1154, 1282, 1321, 1607) now call it, and `tests/storage/database/test_rights.py` passed on SQLite at `d500b075`.
+
 L7 fixed in `4ea682c6`: the `Destroyer` contract hands each destroyer a `PassCursor` of its own for the pass, staged by a chunk and promoted only after it commits, the context variable keyed by `"calls"` is gone, and a test fails if two passes at once share a cursor.
+
+Confirmed (READ, EXECUTED): `Destroyer` takes a `PassCursor`, the context variable is gone, every destroyer and caller under `src/` and `tests/` matches the five-argument signature with `ty` at zero, and one cursor shared across passes fails `test_two_passes_at_once_keep_a_cursor_each` on both legs (2 failed); concurrent passes on Postgres 16.15 (2, 3 and 4 at once) and SQLite (2) left the expected rows and 0 orphans. The per-destroyer and retry halves of the contract are unpinned, raised as L8.
 
 ## Verdict
 
 Lands: all twelve findings of the review at `5cb5624` are closed at `71f2bbd2`, each fix is pinned by a test or an executed probe that goes red when it is undone, parts 2 to 9 are met on executed evidence, and the seven new findings are Low. They are two stale statements of a bind count, a destroy pass that a rival can fail with its warning but not rob of a row, a sweep probe that re-walks dead index entries in a catch-up, a test-only profile field, a repeated recording shape and a hidden cursor channel.
+
+2026-12-13, re-read on d500b075: Lands: L1 to L7 are confirmed closed, each behavioural fix goes red when it is undone or is reproduced on Postgres 16.15, the gates are at zero, and the one finding raised on the re-read, L8, is a Low gap in the tests of a contract the code keeps today.
