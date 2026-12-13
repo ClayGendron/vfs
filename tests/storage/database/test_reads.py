@@ -30,7 +30,8 @@ from tests.support.plan_store import PATH_INDEXES, reads_a_root
 from tests.support.statements import is_statistics_statement
 from vfs import AsyncVirtualFileSystem
 from vfs import deadline as deadline_module
-from vfs.authority import Authority
+from vfs.authority import Authority, Principal
+from vfs.deadline import row_ceiling
 from vfs.models import Edge, Entry, EntryRow, content_digest
 from vfs.models.rows import SCHEMA_FORMAT_VERSION, build_vfs_tables
 from vfs.paths import Path, extract_extension
@@ -1649,5 +1650,189 @@ async def test_glob_with_max_count_streams_with_sql_limit(tmp_path) -> None:
         assert [str(r.path) for r in result.rows] == ["/f00.txt", "/f01.txt"]
         entry_selects = [sql for sql, _ in recorded if sql.startswith("SELECT") and "vfs_entries" in sql]
         assert entry_selects and all("LIMIT" in sql.upper() for sql in entry_selects)
+    finally:
+        await storage.close()
+
+
+async def test_glob_wall_cut_never_leaks_hidden_live_or_trashed_path_in_next_after(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards: a wall-time cut in ``keyset.filled`` handing back an unshown DB scan position in ``next_after``."""
+    system = Authority.system()
+    bob = Authority.of(Principal("bob"))
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        entries = [
+            Entry(path=Path("/a/pub.txt"), content="ok"),
+            *(Entry(path=Path(f"/tenant_b/secret{i}.txt"), content="s") for i in range(6)),
+            *(Entry(path=Path(f"/tenant_b/gone{i}.txt"), content="g") for i in range(6)),
+            Entry(path=Path("/z/after.txt"), content="z"),
+        ]
+        assert (await storage.write(entries=entries, parents=True, authority=system)).success is True
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=system)).success is True
+        assert (await storage.grant(path=Path("/a"), principal="bob", level="read", authority=system)).success is True
+        assert (await storage.grant(path=Path("/z"), principal="bob", level="read", authority=system)).success is True
+        doomed = [Path(f"/tenant_b/gone{i}.txt") for i in range(6)]
+        assert (await storage.delete(paths=doomed, authority=system)).success is True
+
+        real_judge = reads_module.judge_rows
+        calls = [0]
+
+        async def cut_on_second_round(executor: Any, gates: Any, rows: Any, *, deadline: Any) -> Any:
+            calls[0] += 1
+            if calls[0] >= 2:
+                return [None] * len(rows), False
+            return await real_judge(executor, gates, rows, deadline=deadline)
+
+        monkeypatch.setattr(reads_module, "judge_rows", cut_on_second_round)
+
+        # Case 1: zero visible rows past after=/tenant_b/ — must not leak /tenant_b/secret*.txt.
+        calls[0] = 0
+        live_probe = await storage.glob(patterns=("**",), after=Path("/tenant_b/"), limit=1, authority=bob)
+        assert live_probe.success is True
+        assert live_probe.rows == ()
+        assert live_probe.next_after is None
+        assert [e.kind for e in live_probe.warnings] == [ErrorKind.truncated]
+
+        # Case 2: hidden trashed rows — must not leak /.vfs/trash/tenant_b/gone*.txt.
+        calls[0] = 0
+        trash_probe = await storage.glob(
+            patterns=("/.vfs/trash/**",), after=Path("/.vfs/trash/tenant_b/"), limit=1, authority=bob
+        )
+        assert trash_probe.success is True
+        assert trash_probe.rows == ()
+        assert trash_probe.next_after is None
+        assert [e.kind for e in trash_probe.warnings] == [ErrorKind.truncated]
+
+        # Case 3: one visible row followed by hidden rows in Round 1, wall cut on Round 2 — key stays at /a/pub.txt.
+        calls[0] = 0
+        mixed = await storage.glob(patterns=("**/*.txt",), limit=2, authority=bob)
+        assert mixed.success is True
+        assert [str(r.path) for r in mixed.rows] == ["/a/pub.txt"]
+        assert mixed.next_after == Path("/a/pub.txt")
+        assert [e.kind for e in mixed.warnings] == [ErrorKind.truncated]
+
+        # Resuming from mixed.next_after without a cut reaches /z/after.txt losslessly.
+        monkeypatch.setattr(reads_module, "judge_rows", real_judge)
+        resumed = await storage.glob(patterns=("**/*.txt",), after=mixed.next_after, limit=2, authority=bob)
+        assert resumed.success is True
+        assert [str(r.path) for r in resumed.rows] == ["/z/after.txt"]
+        assert resumed.next_after is None
+        assert resumed.warnings == []
+    finally:
+        await storage.close()
+
+
+async def test_unpaged_streaming_glob_reserves_seek_binds_within_parameter_budget(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards: unpaged streaming ``glob_rows`` omitting ``PAGE_KEY_BINDS`` so Batch 2+ overruns ``parameter_budget``."""
+    budget = 1_000
+    monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda _self: budget))
+    monkeypatch.setattr(reads_module, "COMPOSED_PREFILTER_LIMIT", 0)
+    storage = DatabaseStorage(url=_url(tmp_path), glob_wall_seconds=math.inf)
+    try:
+        entries = [Entry(path=Path(f"/d{i:02d}/f{j}.e0"), content="x") for i in range(50) for j in range(2)]
+        assert (await storage.write(entries=entries, parents=True)).success is True
+        roots = tuple(Path(f"/d{i:02d}") for i in range(50))
+        exts = tuple(f"e{i}" for i in range(13))
+
+        # Both scope-root fan and pattern-arm fan under max_count and ambient row_ceiling must stay within budget.
+        for use_scope, use_ceiling in ((True, False), (True, True), (False, False), (False, True)):
+            recorded = _recorded(storage)
+            patterns = () if use_scope else tuple(f"/d{i:02d}/*.e0" for i in range(50))
+            scope = ScopeChannel(roots=roots, arms=("*",)) if use_scope else None
+            if use_ceiling:
+                with row_ceiling(1):
+                    result = await storage.glob(patterns=patterns, scope=scope, ext=exts, globs_not=("*",), kind="file")
+            else:
+                result = await storage.glob(
+                    patterns=patterns, scope=scope, ext=exts, globs_not=("*",), kind="file", max_count=1
+                )
+            assert result.success is True, result.errors
+            selects = [(sql, params) for sql, params in recorded if sql.startswith("SELECT") and "vfs_entries" in sql]
+            assert any("LIMIT" in sql.upper() and "vfs_entries.path >" in sql for sql, _ in selects), (
+                use_scope,
+                use_ceiling,
+            )
+            assert max(len(params) for _, params in selects) <= budget, (
+                use_scope,
+                use_ceiling,
+                max(len(params) for _, params in selects),
+                budget,
+            )
+    finally:
+        await storage.close()
+
+
+async def test_trashed_folded_and_scope_facts_stay_within_parameter_budget(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards: trashed newest-row subquery binds, folded caseless arms, and scope facts + large ext overrunning cap."""
+    budget = 1_000
+    monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda _self: budget))
+    monkeypatch.setattr(reads_module, "COMPOSED_PREFILTER_LIMIT", 0)
+    storage = DatabaseStorage(url=_url(tmp_path), glob_wall_seconds=math.inf)
+    try:
+        entries = [Entry(path=Path(f"/{i:02d}/f{j}.e0"), content="needle") for i in range(50) for j in range(2)]
+        assert (await storage.write(entries=entries, parents=True)).success is True
+        trash_entries = [Entry(path=Path(f"/t{i:02d}/f{j}.e0"), content="needle") for i in range(50) for j in range(2)]
+        assert (await storage.write(entries=trash_entries, parents=True)).success is True
+        assert (await storage.delete(paths=[e.path for e in trash_entries])).success is True
+
+        exts = tuple(f"e{i}" for i in range(13))
+        trash_roots = tuple(Path(f"/.vfs/trash/t{i:02d}") for i in range(50))
+        trash_patterns = tuple(f"/.vfs/trash/t{i:02d}/*.e0" for i in range(50))
+        folded_patterns = tuple(f"/{i:02d}/*.e0" for i in range(50))
+
+        # Trashed pattern-arm fan, trashed scope-root fan, and folded caseless pattern fan all stay within budget.
+        for label, patterns, scope, case_mode in (
+            ("trashed-arms", trash_patterns, None, "sensitive"),
+            ("trashed-scope", (), ScopeChannel(roots=trash_roots, arms=("*",)), "sensitive"),
+            ("folded-arms", folded_patterns, None, "insensitive"),
+        ):
+            recorded = _recorded(storage)
+            result = await storage.glob(
+                patterns=patterns,
+                scope=scope,
+                ext=exts,
+                globs_not=("*",),
+                kind="file",
+                max_count=1,
+                case_mode=case_mode,
+            )
+            assert result.success is True, (label, result.errors)
+            selects = [(sql, params) for sql, params in recorded if sql.startswith("SELECT") and "vfs_entries" in sql]
+            assert selects, label
+            assert max(len(params) for _, params in selects) <= budget, (
+                label,
+                max(len(params) for _, params in selects),
+                budget,
+            )
+
+        # Trashed scan-tier grep also accounts for newest-row subquery binds per pattern arm and scope root.
+        recorded = _recorded(storage)
+        grepped = await storage.grep(pattern="needle", globs=trash_patterns, ext=exts, allow_scan=True)
+        assert grepped.success is True, grepped.errors
+        assert len(grepped.rows) == 100
+        grep_selects = [(sql, params) for sql, params in recorded if sql.startswith("SELECT") and "vfs_entries" in sql]
+        assert grep_selects and max(len(params) for _, params in grep_selects) <= budget
+
+        # Scope facts + large ext together exceed one statement's budget: facts must drop so the query stays <= budget.
+        tight = 200
+        monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda _self: tight))
+        large_exts = tuple(f"e{i}" for i in range(120))
+        fact_arms = tuple(f"*.e{i}" for i in range(40))
+        recorded = _recorded(storage)
+        scoped = await storage.glob(
+            patterns=(),
+            scope=ScopeChannel(roots=(Path("/00"), Path("/01")), arms=fact_arms),
+            ext=large_exts,
+            kind="file",
+        )
+        assert scoped.success is True, scoped.errors
+        assert len(scoped.rows) == 4
+        fact_selects = [(sql, params) for sql, params in recorded if sql.startswith("SELECT") and "vfs_entries" in sql]
+        assert fact_selects and max(len(params) for _, params in fact_selects) <= tight
     finally:
         await storage.close()
