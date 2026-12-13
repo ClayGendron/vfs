@@ -176,6 +176,21 @@ async def test_first_use_makes_the_kernel_tables_in_the_mounts_file(tmp_path: pa
     assert (kernel, mount) == ([(1, KERNEL_FORMAT_VERSION)], [(SCHEMA_FORMAT_VERSION,)])
 
 
+async def test_the_memory_warning_names_the_call_log(tmp_path: pathlib.Path, caplog: pytest.LogCaptureFixture) -> None:
+    """The in-memory kernel-store warning names sessions, jobs, and the call log."""
+    caplog.set_level(logging.WARNING, logger="vfs.kernel_store")
+    fs = AsyncVirtualFileSystem()
+    database = SQLiteStorage(path=str(tmp_path / "mounted.db"))
+    try:
+        await fs.add_mount(database, "/mounted")
+        await fs._kernel_store.drain()
+    finally:
+        await fs.close()
+    warnings = records(caplog, "WARNING")
+    assert len(warnings) == 1
+    assert "keeps its sessions, jobs and call log in memory" in warnings[0]
+
+
 @pytest.mark.parametrize("order", ["together", "store first", "mount first"])
 async def test_close_leaves_one_file_and_no_side_file(tmp_path: pathlib.Path, order: str) -> None:
     """Guards a second engine on the mount's file that leaves its log or its index file behind at close."""

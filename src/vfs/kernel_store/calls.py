@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import functools
 import re
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Final, NamedTuple, Protocol, cast
 
+from sqlalchemy import and_, delete, exists, or_, select
+
+from vfs.call_ids import floor_ulid
 from vfs.kernel_store.behind import BehindAccount, BehindKind
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from vfs.kernel_store.destroy import Destroyer
     from vfs.kernel_store.store import KernelStore, Transaction
 
 SUBJECTS_FIELD: Final = "subjects"
@@ -119,3 +124,116 @@ def calls_kind(account: CallFlushAccount | None = None) -> BehindKind:
 
 CALLS: Final = calls_kind()
 """Stateless behind kind for call-log rows and their companion subject rows."""
+
+
+def _cutoff_and_floor(now: datetime, lifetime: timedelta) -> tuple[datetime, str] | None:
+    """Compute UTC ``(cutoff, floor_ulid(cutoff))``, or ``None`` if *now - lifetime* underflows ``datetime.min``."""
+    utc = now.astimezone(UTC) if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    try:
+        cutoff = utc - lifetime
+    except OverflowError:
+        return None
+    return (cutoff, floor_ulid(cutoff))
+
+
+def calls_destroyer(lifetime: timedelta) -> Destroyer:
+    """Remove expired ``vfs_calls`` and their ``vfs_call_subjects`` in bounded key-range chunks.
+
+    Each chunk finds the oldest standing call id below the cutoff floor and the
+    ``limit``-th call id below the floor, then deletes matching rows from
+    ``vfs_call_subjects`` and ``vfs_calls`` in one transaction over that two-sided
+    key range so Postgres avoids stale-statistics table scans.
+    """
+
+    async def destroy(store: KernelStore, transaction: Transaction, now: datetime, limit: int) -> int:
+        bounds = _cutoff_and_floor(now, lifetime)
+        if bounds is None:
+            return 0
+        _cutoff, floor = bounds
+        calls = store.tables.calls
+        subjects = store.tables.call_subjects
+
+        oldest = (
+            await transaction.execute(
+                select(calls.c.call_id).where(calls.c.call_id < floor).order_by(calls.c.call_id).limit(1)
+            )
+        ).scalar_one_or_none()
+        if oldest is None:
+            return 0
+
+        last = (
+            await transaction.execute(
+                select(calls.c.call_id)
+                .where(calls.c.call_id < floor)
+                .order_by(calls.c.call_id)
+                .limit(1)
+                .offset(limit - 1)
+            )
+        ).scalar_one_or_none()
+
+        if last is None:
+            subject_range = and_(subjects.c.call_id >= oldest, subjects.c.call_id < floor)
+            call_range = and_(calls.c.call_id >= oldest, calls.c.call_id < floor)
+        else:
+            subject_range = and_(subjects.c.call_id >= oldest, subjects.c.call_id <= last)
+            call_range = and_(calls.c.call_id >= oldest, calls.c.call_id <= last)
+
+        await transaction.execute(delete(subjects).where(subject_range))
+        deleted = delete(calls).where(call_range).execution_options(preserve_rowcount=True)
+        return (await transaction.execute(deleted)).rowcount  # ty: ignore[unresolved-attribute]
+
+    return destroy
+
+
+def call_writers_destroyer(lifetime: timedelta) -> Destroyer:
+    """Remove expired ``vfs_call_losses`` and unreferenced stale ``vfs_call_writers`` after expired calls are gone.
+
+    Checks that no expired call id still stands before removing losses or writers so
+    a concurrent pass never removes a writer while another pass is still deleting its calls.
+    """
+
+    async def destroy(store: KernelStore, transaction: Transaction, now: datetime, limit: int) -> int:
+        bounds = _cutoff_and_floor(now, lifetime)
+        if bounds is None:
+            return 0
+        cutoff, floor = bounds
+        calls = store.tables.calls
+        losses = store.tables.call_losses
+        writers = store.tables.call_writers
+
+        has_expired_calls = (
+            await transaction.execute(select(calls.c.call_id).where(calls.c.call_id < floor).limit(1))
+        ).scalar_one_or_none()
+        if has_expired_calls is not None:
+            return 0
+
+        removed = await store.delete_where(
+            transaction,
+            losses,
+            key=(losses.c.writer, losses.c.episode),
+            where=and_(losses.c.writer < floor, losses.c.last_started_at < cutoff),
+            limit=limit,
+            order_by=losses.c.writer,
+        )
+        if removed >= limit:
+            return removed
+
+        stale_writer = and_(
+            writers.c.writer < floor,
+            or_(
+                and_(writers.c.ended_at.is_not(None), writers.c.ended_at < cutoff),
+                and_(writers.c.ended_at.is_(None), writers.c.written_at < cutoff),
+            ),
+            ~exists().where(losses.c.writer == writers.c.writer),
+        )
+        removed += await store.delete_where(
+            transaction,
+            writers,
+            key=writers.c.writer,
+            where=stale_writer,
+            limit=limit - removed,
+            order_by=writers.c.writer,
+        )
+        return removed
+
+    return destroy

@@ -128,8 +128,8 @@ _CLOSED: Final = "the filesystem is closed"
 _DISPOSE_SECONDS: Final = 1.0
 
 _IN_MEMORY_WARNING: Final = (
-    "this file system keeps its sessions and jobs in memory, because its root storage names no database for "
-    "them; they end with this process and no other process sees them. A mount beneath the root is a database: "
+    "this file system keeps its sessions, jobs and call log in memory, because its root storage names no database "
+    "for them; they end with this process and no other process sees them. A mount beneath the root is a database: "
     "make the root storage a database to keep them there."
 )
 

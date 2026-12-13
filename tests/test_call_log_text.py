@@ -1201,15 +1201,17 @@ async def test_log_text_false_stores_no_text_and_keeps_the_counts(
     clock.step(1)
 
     # Even while >= 1,024 records wait, log_text=False keeps clipped=False.
+    account, kind = fs._call_log._account, fs._call_log._kind
+    assert account is not None and kind is not None
     gate = Gate()
     with seams.installed("kernel-store:before-flush", gate):
         try:
             batch: list[dict[str, object]] = []
             for _ in range(FLUSH_ROWS):
                 rec = _synthetic_call(START)
-                fs._call_log._account.put_record(str(rec["call_id"]), START)
+                account.put_record(str(rec["call_id"]), START)
                 batch.append(rec)
-            fs._kernel_store.put_behind(fs._call_log._kind, batch)
+            fs._kernel_store.put_behind(kind, batch)
             await fs.grep(f"backpressure-{marker}", authority=SYSTEM)
         finally:
             gate.open()
@@ -1238,6 +1240,8 @@ async def test_text_is_shed_while_1024_records_wait_and_kept_below(
 ) -> None:
     """Text is kept at 1,023 waiting records and shed with clipped=True at 1,024 waiting (flight included)."""
     fs, clock = _make_fs(place, monkeypatch)
+    account, kind = fs._call_log._account, fs._call_log._kind
+    assert account is not None and kind is not None
     assert (await fs.write(path="/s.txt", content="hello\n", authority=SYSTEM)).success
     await fs._kernel_store.drain()
 
@@ -1248,9 +1252,9 @@ async def test_text_is_shed_while_1024_records_wait_and_kept_below(
             batch1: list[dict[str, object]] = []
             for _ in range(FLUSH_ROWS - 1):
                 rec = _synthetic_call(START)
-                fs._call_log._account.put_record(str(rec["call_id"]), START)
+                account.put_record(str(rec["call_id"]), START)
                 batch1.append(rec)
-            fs._kernel_store.put_behind(fs._call_log._kind, batch1)
+            fs._kernel_store.put_behind(kind, batch1)
             assert fs._call_log.waiting_count == FLUSH_ROWS - 1
             await fs.grep("kept_at_1023", authority=SYSTEM)
         finally:
@@ -1264,9 +1268,9 @@ async def test_text_is_shed_while_1024_records_wait_and_kept_below(
             batch2: list[dict[str, object]] = []
             for _ in range(FLUSH_ROWS):
                 rec = _synthetic_call(START)
-                fs._call_log._account.put_record(str(rec["call_id"]), START)
+                account.put_record(str(rec["call_id"]), START)
                 batch2.append(rec)
-            fs._kernel_store.put_behind(fs._call_log._kind, batch2)
+            fs._kernel_store.put_behind(kind, batch2)
             await flight_gate.reached.wait()
             assert len(fs._kernel_store._writer._buffer) == 0
             assert fs._call_log.waiting_count == FLUSH_ROWS
@@ -1542,6 +1546,9 @@ async def test_defensive_argument_encoding_branches(place: RecordPlace, monkeypa
     assert not (await fs.edit("/ll.txt", edits=bad_edits, authority=SYSTEM)).success
     assert not (await fs.write(content=123, if_vids=_BadLenMapping(), authority=SYSTEM)).success  # ty: ignore[invalid-argument-type]
     assert not (await fs.exec("/tools/run", args=123, env=_BadLenMapping(), authority=SYSTEM)).success  # ty: ignore[invalid-argument-type]
+    counting_exec_env = _CountingMapping(20)
+    assert (await fs.exec("/tools/run", env=counting_exec_env, authority=SYSTEM)).success
+    assert counting_exec_env.steps == 20
     assert not (await fs.read("/ll.txt", verify=1, authority=SYSTEM)).success  # ty: ignore[invalid-argument-type]
     res = await fs.cli(123, authority=SYSTEM)  # ty: ignore[invalid-argument-type]
     assert not res.success
@@ -1553,6 +1560,8 @@ async def test_defensive_argument_encoding_branches(place: RecordPlace, monkeypa
     assert dict(json.loads(exec_rows[0]["arguments"])["arguments"]["first"])["r"] == {"type": "range"}
     assert json.loads(exec_rows[1]["arguments"])["env"] == {"length": 1, "first": [["K", {"chars": 6}]]}
     assert json.loads(exec_rows[2]["arguments"])["env"] == {"type": "_BadLenMapping"}
+    observed_env = json.loads(exec_rows[3]["arguments"])["env"]
+    assert (observed_env["length"], len(observed_env["first"])) == (20, 16)
 
     write_rows = [r for r in rows if r["verb"] == "write"]
     assert json.loads(write_rows[0]["arguments"]) == {"content": {"chars": 6}}

@@ -21,7 +21,7 @@ import socket
 import weakref
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence, Sized
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeVar, assert_never
 
@@ -36,7 +36,14 @@ from vfs.call_ids import (
 )
 from vfs.deadline import Stopwatch
 from vfs.kernel_store.behind import FLUSH_ROWS
-from vfs.kernel_store.calls import SUBJECTS_FIELD, CallFlushSnapshot, calls_kind, storable
+from vfs.kernel_store.calls import (
+    SUBJECTS_FIELD,
+    CallFlushSnapshot,
+    call_writers_destroyer,
+    calls_destroyer,
+    calls_kind,
+    storable,
+)
 from vfs.models import EntryRow
 from vfs.ops import ALL_OPS, FRONT_METHODS, KEYED_OPS, LOGGED_TEXT, READ_OPS, Op
 from vfs.params import PARAMS, ParamKind
@@ -51,7 +58,7 @@ from vfs.vid import is_vid
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from vfs.kernel_store.behind import DropReason
+    from vfs.kernel_store.behind import BehindKind, DropReason
     from vfs.kernel_store.store import KernelStore
 
 _log: Final = logging.getLogger(__name__)
@@ -64,6 +71,33 @@ LOG_PATHS_CHARS: Final = 2_048
 
 LOG_TEXT_CHARS: Final = 8_192
 """Maximum character length retained in each text column of ``vfs_calls``."""
+
+LOG_LIFETIME: Final = timedelta(days=365)
+"""Default minimum lifetime of call-log rows before ``destroy`` removes them."""
+
+
+def validate_log_options(
+    *,
+    log: object,
+    log_text: object,
+    log_lifetime: object,
+) -> tuple[bool, bool, timedelta | None]:
+    """Validate ``log``, ``log_text``, and ``log_lifetime`` constructor options before any I/O."""
+    if not isinstance(log, bool):
+        msg = f"log must be a bool, got {type(log).__name__}"
+        raise TypeError(msg)
+    if not isinstance(log_text, bool):
+        msg = f"log_text must be a bool, got {type(log_text).__name__}"
+        raise TypeError(msg)
+    if log_lifetime is not None:
+        if not isinstance(log_lifetime, timedelta):
+            msg = f"log_lifetime must be a timedelta or None, got {type(log_lifetime).__name__}"
+            raise TypeError(msg)
+        if log_lifetime <= timedelta(0):
+            msg = f"log_lifetime must be greater than zero, got {log_lifetime!r}"
+            raise ValueError(msg)
+    return (log, log_text if log else False, log_lifetime)
+
 
 _MIN_CUT_CHARS: Final = 64
 _MAX_INT_BITS: Final = 1_024
@@ -186,6 +220,31 @@ class _ObservedIterable:
                 if normalized is not None:
                     self.paths.append(normalized)
             yield item
+
+
+class _ObservedMapping(Mapping[object, object]):
+    """Single-pass wrapper recording the first ``LOG_PATHS`` entries as ``exec`` reads a custom mapping."""
+
+    __slots__ = ("_source", "first", "observed")
+
+    def __init__(self, source: Mapping[object, object]) -> None:
+        self._source = source
+        self.first: list[tuple[object, object]] = []
+        self.observed = False
+
+    def __getitem__(self, key: object) -> object:
+        self.observed = True
+        value = self._source[key]
+        if len(self.first) < LOG_PATHS:
+            self.first.append((key, value))
+        return value
+
+    def __iter__(self) -> Iterator[object]:
+        self.observed = True
+        return iter(self._source)
+
+    def __len__(self) -> int:
+        return len(self._source)
 
 
 @dataclass(slots=True)
@@ -559,10 +618,14 @@ def _encode_param(
             if isinstance(item, Mapping):
                 length = _safe_len(item)
                 if length is None:
-                    return _type_tag(item, limit, state)
-                pairs = [
-                    [_cut_key(k, limit, state), _size_only(v, limit, state)] for k, v in islice(item.items(), LOG_PATHS)
-                ]
+                    raw = item._source if isinstance(item, _ObservedMapping) else item
+                    return _type_tag(raw, limit, state)
+                sample = (
+                    item.first
+                    if isinstance(item, _ObservedMapping) and item.observed
+                    else islice(item.items(), LOG_PATHS)
+                )
+                pairs = [[_cut_key(k, limit, state), _size_only(v, limit, state)] for k, v in sample]
                 return {"length": length, "first": pairs}
             return _type_tag(item, limit, state)
         case "edits":
@@ -1065,40 +1128,71 @@ _LIVE_LOGS: Final[weakref.WeakSet[CallLog]] = weakref.WeakSet()
 
 
 class CallLog:
-    """Per-kernel call-log coordinator registering the calls behind kind and tracking loss accounting."""
+    """Per-kernel call-log coordinator registering the calls behind kind, destroyers, and loss accounting."""
 
-    def __init__(self, store: KernelStore, *, log_text: bool = True) -> None:
+    def __init__(
+        self,
+        store: KernelStore,
+        *,
+        log: bool = True,
+        log_text: bool = True,
+        log_lifetime: timedelta | None = LOG_LIFETIME,
+    ) -> None:
+        validated_log, validated_text, validated_lifetime = validate_log_options(
+            log=log,
+            log_text=log_text,
+            log_lifetime=log_lifetime,
+        )
         self._store = store
-        self._log_text = log_text
+        self._enabled = validated_log
+        self._log_text = validated_text
+        self._lifetime = validated_lifetime
         self._warned_failure = False
-        self._account = CallAccount(safe_now=self._safe_now)
-        self._kind = calls_kind(self._account)
-        self._store.register_behind(self._kind)
-        _LIVE_LOGS.add(self)
+        self._account: CallAccount | None = None
+        self._kind: BehindKind | None = None
+        if self._enabled:
+            account = CallAccount(safe_now=self._safe_now)
+            kind = calls_kind(account)
+            self._account = account
+            self._kind = kind
+            self._store.register_behind(kind)
+            if self._lifetime is not None:
+                self._store.register_destroyer("calls", calls_destroyer(self._lifetime))
+                self._store.register_destroyer("call_writers", call_writers_destroyer(self._lifetime))
+            _LIVE_LOGS.add(self)
+
+    @property
+    def enabled(self) -> bool:
+        """Whether this kernel writes call-log rows."""
+        return self._enabled
 
     @property
     def failed(self) -> int:
         """Count of internal defects caught inside this call log's account."""
-        return self._account.failed
+        return 0 if self._account is None else self._account.failed
 
     @property
     def writer(self) -> str:
         """This call log's writer ULID."""
+        if self._account is None:
+            msg = "call log is disabled"
+            raise RuntimeError(msg)
         return self._account.writer
 
     @property
     def is_closed(self) -> bool:
         """Whether close has begun on this call log's store or account."""
-        return self._store.is_closing or self._account.is_closing
+        return self._store.is_closing or (self._account is not None and self._account.is_closing)
 
     @property
     def waiting_count(self) -> int:
         """Number of this writer's call records currently waiting to land."""
-        return self._account.waiting_count
+        return 0 if self._account is None else self._account.waiting_count
 
     def _after_fork(self) -> None:
         """Reset writer identity, warning state, and account state in a forked child."""
         self._warned_failure = False
+        assert self._account is not None
         self._account.reset_after_fork()
 
     def _safe_now(self) -> datetime:
@@ -1114,8 +1208,16 @@ class CallLog:
                 )
             return datetime.now(UTC)
 
+    def begin_id_only(self, kernel: object) -> Call:
+        """Mint one :class:`~vfs.call_ids.Call` when logging is off without opening the store or building a row."""
+        started_at = self._safe_now()
+        parent = current_call()
+        parent_call_id = parent.call_id if parent is not None and parent.kernel is kernel else None
+        return Call(call_id=ulid_at(started_at), parent_call_id=parent_call_id, kernel=kernel)
+
     def begin(self, kernel: object, *, request_key: str | None) -> tuple[Call, datetime, Stopwatch]:
         """Mint one :class:`~vfs.call_ids.Call`, clamp ``started_at``, and wake the writer on the first call."""
+        assert self._account is not None
         started_at = self._account.stamp_start(self._safe_now())
         watch = Stopwatch.start()
         parent = current_call()
@@ -1146,6 +1248,7 @@ class CallLog:
         answer: object,
     ) -> None:
         """Build the call record and buffer it behind without ever failing the caller."""
+        assert self._account is not None and self._kind is not None
         try:
             elapsed_ns = watch.elapsed_ns()
             raw_authority = arguments.get("authority")
@@ -1274,6 +1377,10 @@ def _wrap_method(name: str, method: Callable[..., Any]) -> Callable[..., Any]:
         call_log: CallLog = self._call_log
         if not self._mounts or call_log.is_closed:
             return await method(self, *args, **kwargs)
+        if not call_log.enabled:
+            call = call_log.begin_id_only(self)
+            with call_scope(call):
+                return await method(self, *args, **kwargs)
         substituted = False
         call_args: tuple[Any, ...] = ()
         call_kwargs: dict[str, Any] = {}
@@ -1290,6 +1397,12 @@ def _wrap_method(name: str, method: Callable[..., Any]) -> Callable[..., Any]:
                     and isinstance(raw_batch, Iterable)
                 ):
                     bound.arguments[shape.batch] = _ObservedIterable(raw_batch)
+                    call_args, call_kwargs = bound.args, bound.kwargs
+                    substituted = True
+            elif name == "exec":
+                raw_env = bound.arguments.get("env")
+                if isinstance(raw_env, Mapping) and not isinstance(raw_env, dict):
+                    bound.arguments["env"] = _ObservedMapping(raw_env)
                     call_args, call_kwargs = bound.args, bound.kwargs
                     substituted = True
             bound.apply_defaults()

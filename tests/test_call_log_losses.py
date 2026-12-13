@@ -377,15 +377,17 @@ async def test_rows_dropped_by_the_bound_read_lost_with_their_count_and_times(
     first_lost_at = START
     last_lost_at = START + timedelta(milliseconds=expected_dropped - 1)
 
+    account, kind = fs._call_log._account, fs._call_log._kind
+    assert account is not None and kind is not None
     gate = Gate()
     with seams.installed("kernel-store:before-flush", gate):
         records: list[dict[str, object]] = []
         for idx in range(total):
             ts = START + timedelta(milliseconds=idx)
             rec = _synthetic_call(ts)
-            fs._call_log._account.put_record(str(rec["call_id"]), ts)
+            account.put_record(str(rec["call_id"]), ts)
             records.append(rec)
-        fs._kernel_store.put_behind(fs._call_log._kind, records)
+        fs._kernel_store.put_behind(kind, records)
         clock.step(60)
         gate.open()
         await fs._kernel_store.drain()
@@ -415,6 +417,8 @@ async def test_rows_dropped_by_the_bound_read_lost_with_their_count_and_times(
 async def test_a_flush_that_can_never_land_reads_lost(place: RecordPlace, monkeypatch: pytest.MonkeyPatch) -> None:
     """A flush rejected permanently by the database records a never_lands episode visible to the reader."""
     fs, clock = _make_fs(place, monkeypatch)
+    account, kind = fs._call_log._account, fs._call_log._kind
+    assert account is not None and kind is not None
     assert (await fs.write(path="/ok.txt", content="ok", authority=SYSTEM)).success
     await fs._kernel_store.drain()
 
@@ -423,8 +427,8 @@ async def test_a_flush_that_can_never_land_reads_lost(place: RecordPlace, monkey
     bad_rec = _synthetic_call(bad_ts)
     # Nulling a NOT NULL column makes the flush fail permanently under a savepoint (never_lands).
     bad_rec["verb"] = None
-    fs._call_log._account.put_record(str(bad_rec["call_id"]), bad_ts)
-    fs._kernel_store.put_behind(fs._call_log._kind, (bad_rec,))
+    account.put_record(str(bad_rec["call_id"]), bad_ts)
+    fs._kernel_store.put_behind(kind, (bad_rec,))
     with pytest.raises(KernelStoreUnavailable):
         await fs._kernel_store.drain()
 
@@ -506,6 +510,7 @@ async def test_a_write_run_twice_counts_nothing_twice(place: RecordPlace, monkey
     fs, clock = _make_fs(place, monkeypatch)
     store = fs._kernel_store
     account = fs._call_log._account
+    assert account is not None
     await store.ensure_ready()
 
     rec1 = _synthetic_call(START)
@@ -556,6 +561,8 @@ async def test_a_close_out_of_budget_reads_lost_or_unknown_and_never_complete(
     clock = SteppedClock(START)
     fs = AsyncVirtualFileSystem(storage=_storage_for(place), close_timeout=4.0)
     fs._kernel_store.clock = clock
+    account, kind = fs._call_log._account, fs._call_log._kind
+    assert account is not None and kind is not None
 
     # First call lands so the writer row exists in SQL.
     assert (await fs.write(path="/a.txt", content="ok", authority=SYSTEM)).success
@@ -570,9 +577,9 @@ async def test_a_close_out_of_budget_reads_lost_or_unknown_and_never_complete(
         for idx in range(FLUSH_ROWS + 3):
             ts = START + timedelta(seconds=5, milliseconds=idx)
             rec = _synthetic_call(ts)
-            fs._call_log._account.put_record(str(rec["call_id"]), ts)
+            account.put_record(str(rec["call_id"]), ts)
             batch.append(rec)
-        fs._kernel_store.put_behind(fs._call_log._kind, batch)
+        fs._kernel_store.put_behind(kind, batch)
         # Advance the clock well past the buffered timestamps before Flush 1 runs.
         clock.step(60)
 
@@ -785,19 +792,21 @@ async def test_a_forked_child_is_a_new_writer_and_ignores_the_parents_records(
     """A forked child mints a new writer id, uses its own pid, and ignores inherited parent call records."""
     # Direct in-process check of both fork hooks for coverage and deterministic state verification.
     fs, _ = _make_fs(place, monkeypatch)
+    account = fs._call_log._account
+    assert account is not None
     before_writer = fs._call_log.writer
     parent_rec = _synthetic_call(START)
-    fs._call_log._account.put_record(str(parent_rec["call_id"]), START)
+    account.put_record(str(parent_rec["call_id"]), START)
     call_ids._reset_generators_after_fork()
     call_log._reset_after_fork()
     assert fs._call_log.writer != before_writer
     # Inherited parent records are ignored on both landed and dropped.
-    fs._call_log._account.dropped((parent_rec,), "bound")
-    fs._call_log._account.landed((parent_rec,))
+    account.dropped((parent_rec,), "bound")
+    account.landed((parent_rec,))
     assert (
-        fs._call_log._account._rows_put,
-        fs._call_log._account._rows_written,
-        fs._call_log._account._rows_dropped,
+        account._rows_put,
+        account._rows_written,
+        account._rows_dropped,
     ) == (
         0,
         0,
@@ -888,6 +897,7 @@ async def test_a_defect_in_the_account_is_counted_and_stops_no_flush(
     """An internal defect in CallAccount increments CallLog.failed, logs one ERROR, and stops no flush."""
     fs, clock = _make_fs(place, monkeypatch)
     account = fs._call_log._account
+    assert account is not None
     caplog.set_level(logging.ERROR, logger="vfs.call_log")
 
     def boom(*_args: Any, **_kwargs: Any) -> Any:

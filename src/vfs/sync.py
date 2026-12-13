@@ -32,6 +32,7 @@ import warnings
 from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar
 
 from vfs.base import AsyncVirtualFileSystem
+from vfs.call_log import LOG_LIFETIME
 from vfs.models import Change, EdgeChange, EntryRow, GrepHit
 from vfs.mounts import Kernel
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
@@ -44,6 +45,7 @@ from vfs.sync_session import Session
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
     from concurrent.futures import Future
+    from datetime import timedelta
     from types import TracebackType
 
     from vfs.authority import Authority
@@ -110,6 +112,13 @@ class VirtualFileSystem(Kernel):
     A verb that takes ``request_key`` is safe to send again where the
     storage keeps answers, as :class:`~vfs.base.AsyncVirtualFileSystem`
     says under "Sending a call twice".
+
+    ``log``, ``log_text``, and ``log_lifetime`` control the call log identically to
+    :class:`~vfs.base.AsyncVirtualFileSystem`. Only ``destroy`` of the root's trash removes expired call-log rows, so
+    ``log_lifetime`` is a floor. A root in memory keeps its call log in memory, where it grows until ``destroy`` is
+    called. Use a root on a database, pass ``log=False``, or set a short ``log_lifetime`` with scheduled ``destroy``
+    calls to bound it. ``log_lifetime`` does not change a mount's ``history_days``, so set both together with
+    ``set_history_days``.
     """
 
     __slots__ = ("_calls", "_closed", "_fs", "_loop", "_thread", "_warned")
@@ -130,7 +139,9 @@ class VirtualFileSystem(Kernel):
         default_authority: Authority | None = None,
         policies: Iterable[Policy] = (),
         shell_budgets: Mapping[str, int] | None = None,
+        log: bool = True,
         log_text: bool = True,
+        log_lifetime: timedelta | None = LOG_LIFETIME,
     ) -> None:
         # Construction binds nothing to a loop, so it runs here and a refused
         # argument raises the router's own error with no thread left behind.
@@ -148,7 +159,9 @@ class VirtualFileSystem(Kernel):
             default_authority=default_authority,
             policies=policies,
             shell_budgets=shell_budgets,
+            log=log,
             log_text=log_text,
+            log_lifetime=log_lifetime,
         )
         self._attach(router)
 

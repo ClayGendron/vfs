@@ -2,7 +2,7 @@
 
 This guide shows what to change before a file system serves real users: where its files are kept, where VFS keeps its own records, and which database to choose. Read it before you deploy, because the default keeps everything in memory.
 
-**VFS keeps two kinds of data: your files, and its own records.** A record is a row VFS keeps about calls. Sessions and jobs are kept as records. Sessions and jobs are designed and not yet built, but the place their records are kept is built, and this page says where it is.
+**VFS keeps two kinds of data: your files, and its own records.** A record is a row VFS keeps about calls. The call log is built and kept as records, and sessions and jobs are designed to share the same store once built; this page says where those records live and how they are maintained.
 
 ## Before You Begin
 
@@ -22,7 +22,7 @@ Its files are in memory, and so are its records. **All of it ends when the proce
 
 ## Step 2: Give the Root a Database
 
-The storage you give the file system is its root. VFS keeps its records in the root's own database, beside the files.
+The storage you give the file system is its root. VFS keeps its records in the root's own database, beside the files. A call log that is read with SQL needs a root on a database.
 
 ```python
 from vfs import PostgresStorage, VirtualFileSystem
@@ -35,7 +35,7 @@ fs = VirtualFileSystem(
 )
 ```
 
-Now the files and the records are both in the `vfs` schema of that database, and every process that opens a file system on it sees them. VFS makes its own tables there the first time it needs them. Their names begin `vfs_kernel_`, `vfs_session` or `vfs_job`, and VFS never touches a table of yours.
+Now the files and the records are both in the `vfs` schema of that database, and every process that opens a file system on it sees them. VFS makes its own tables there the first time it needs them. Their names begin `vfs_kernel_`, `vfs_session`, `vfs_job`, or `vfs_call`, and VFS never touches a table of yours.
 
 On SQLite the records are in the same file as the files, so `vfs.db` is still the only file. A copy of it carries the records too.
 
@@ -60,7 +60,7 @@ Choose Postgres for a system with long batches or many writers at once. On Postg
 
 ## Step 5: Grant a Serving Role on Postgres
 
-VFS makes its tables at first use, so the role it connects as needs `CREATE` on the schema once. If your serving role may not create tables, connect once as a role that may, so the tables are made, then grant the serving role these rights on each table whose name begins `vfs_kernel_`, `vfs_session` or `vfs_job`:
+VFS makes its tables at first use, so the role it connects as needs `CREATE` on the schema once. If your serving role may not create tables, connect once as a role that may, so the tables are made, then grant the serving role these rights on each table whose name begins `vfs_kernel_`, `vfs_session`, `vfs_job`, or `vfs_call`:
 
 ```sql
 GRANT SELECT, INSERT, UPDATE, DELETE
@@ -71,7 +71,9 @@ Until both are done, VFS refuses its records to the serving role, and the refusa
 
 ## Step 6: Call Destroy on a Schedule
 
-**Nothing is removed until you call `fs.destroy()`.** A destroy of the root's trash, which is what `destroy()` does with no path, is the retention pass. It removes for good every file deleted longer ago than `trash_days`, and it removes the records that have expired: jobs past their lifetime, sessions past `session_lifetime` where you set one, and the answers a storage keeps for keyed calls past its `replay_hours`. A session has no lifetime unless you set one, so by default the pass never removes a session. Run it on a schedule, once a night for example.
+**Nothing is removed until you call `fs.destroy()`.** A destroy of the root's trash, which is what `destroy()` does with no path, is the retention pass. It removes for good every file deleted longer ago than `trash_days`, and it removes the records that have expired: call-log rows past `log_lifetime` (one year by default), jobs past their lifetime, sessions past `session_lifetime` where you set one, and the answers a storage keeps for keyed calls past its `replay_hours`. A session has no lifetime unless you set one, so by default the pass never removes a session. Call `destroy()` once a day as the system actor, beside `rebuild`. A `rebuild` runs on a storage directly and empties the mount's trash and trash history without touching the call log.
+
+**Set `log_lifetime` and each mount's `history_days` together.** The call log's `log_lifetime` belongs to the file system and does not change any mount's stored `history_days` (also 365 days by default). When you shorten one, update the other on each mount with `set_history_days()`.
 
 **Run the pass as the system actor.** Any other caller is refused wherever a posture of the file system is below `read_write`, whatever it is granted, and until the system actor's pass runs nothing expired is removed. A file system that masks `destroy` with `deny_ops` runs no pass either. Masking it on the file system your agents use is wise, because a destroy cannot be undone. Then call it from a file system of your own over the same database, with no mask.
 
@@ -103,8 +105,8 @@ Upgrade every process on a store before you run `rebuild`. A process older than 
 
 ## What You Did
 
-- **You gave the root a database.** VFS keeps its records in the root's own database, and a root in memory keeps them in memory.
+- **You gave the root a database.** VFS keeps its records, including the call log, in the root's own database, and a root in memory keeps them in memory.
 - **You kept the records with the files.** A database mounted beneath a memory root keeps only its files, and VFS warns once when that is the shape.
 - **You chose the engine for the load.** SQLite for a local application, Postgres for long batches and many writers.
-- **You scheduled the retention pass.** `destroy`, run as the system actor, removes what has expired from the trash and the kernel's records, and nothing is removed until it runs.
+- **You scheduled the retention pass.** `destroy`, run once a day as the system actor beside `rebuild`, removes what has expired from the trash and the kernel's records including the call log, and nothing is removed until it runs.
 - **You rebuild after an upgrade.** Until the rebuild publishes, a `grep` that reads the index may answer `unavailable`.
