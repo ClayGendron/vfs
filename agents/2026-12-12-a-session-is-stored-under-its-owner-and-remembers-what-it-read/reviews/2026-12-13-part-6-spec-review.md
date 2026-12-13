@@ -202,3 +202,7 @@ Part 6 re-read at `c725a835` against the Round 2 disposition above, with part 4 
 ### Verdict, round 3
 
 2026-12-13, re-read on `c725a835`: Fit to build. R2-H1, R2-M1 and R2-L1 are confirmed fixed, and parts 4, 5 and 6 name one route for the save. R3-L1, the count of `PWD` against `SHELL_ENV_BYTES`, is a Low write-in and does not hold the verdict.
+
+## Round 3 disposition
+
+- R3-L1: written in. Decision 12 leaves the names of `HOST_SET`, `PWD` and `TMPDIR`, out of `SHELL_ENV_BYTES`'s count, with the reason; Tests name `crates/vfs-shell/tests/end_state.rs::a_padded_cd_does_not_count_its_pwd`.
