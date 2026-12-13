@@ -255,3 +255,50 @@ Part 10 re-read at `102dd4d7` where it changed since `30fd2f7c`, the outcome, de
 2026-12-13, amended on the branch after `ce9ccbc5`; no file under `src/`, `tests/`, `crates/` or `documentation/` differs from `63e83d8d`. The probe gained section 15, run on its own on SQLite and on Postgres 16.
 
 - **R4-H1, taken, with the spelling the run required.** Part 9's decision 4 now reads a member directory's notes in one read for each chunk of member directories, sent before `_restore_member_subtrees`: a list of `(trash_root_id, low, high)` values joined to the trashed rows, chunked at `parameter_budget // 3` rows, as the fix text says. Section 15 ran the two cases the review did not, 200 member directories of 25 files in two sets beside 10,000 deleted rows of other sets, after `ANALYZE`. With a root in each value row, one join returned the same 5,000 rows as 200 reads in one statement on both engines, and the restore of the 200 brought back exactly those rows in 11 statements. On SQLite it planned 200 constant rows with an index range of a trashed-path index for each. On Postgres, unlike the review's run with the root bound once, the plain join planned a hash join over a sequential scan of the table, and so did a `LATERAL` join with no fence, which Postgres flattens into it; the values joined `LATERAL` to the select fenced by an `OFFSET` bound to 0 planned a nested loop with an index range on `ix_vfs_entries_trashed_path` for each value row. So decision 4 spells the join by the profile's `target_seek`, as `_newest_statement` does (`descent.py:510-528`): a plain join on SQLite and the fenced `LATERAL` join on Postgres. The `LIKE` form returned the same rows on both engines, planned by `ix_vfs_entries_trash_root` on SQLite and by a sequential scan on Postgres; it is served only on the generic floor, since both supported engines keep bytewise keys (`dialects.py:527`, `:579`), and decision 4 says so. Part 9's Cost replaces "k such reads" with one read a chunk and the figures run; part 10's Cost says the same; part 9's Tests gain `::test_a_restore_of_many_member_directories_reads_their_notes_in_one_statement_a_chunk`, the reads counted across two chunks, and its two plan nodes now read the join over the values of two sets, the Postgres one with no sequential scan. A line under part 9's review's "Write-in from part 10" says so.
+
+## Round 5
+
+Part 10 re-read where it changed since `102dd4d7`, and part 9's decision 4, Cost and Tests, at `fb282979`. Part 10's only changes are its head paragraph and the Cost bullet "Per restore of a directory through a session", now one read for each chunk of member directories (EXECUTED, `git diff 102dd4d7 fb282979`). Throwaway probes ran in the session's scratch directory. Because a table of ten million entries cannot be built through the verbs in a review, they ran on a stand-in table: the columns the read touches, `path` in `COLLATE "C"` on Postgres, and the five indexes of `vfs_entries` that could serve it, with the same columns and the same partial predicates. They ran on SQLite and on Postgres 16, in a schema dropped after the run. The table held 1,014,001 rows after `ANALYZE`:
+- one large deleted set of 210,001 rows: 10,000 member directories of 20 files each, with the directories and the root;
+- 4,000 small sets of 101 rows each;
+- 400,000 live rows.
+
+### Each disposition, checked
+
+- **R4-H1, confirmed as written, and its read is bounded in statements.** Part 9's decision 4 reads a member directory's notes once for each chunk of `(trash_root_id, low, high)` values at `parameter_budget // 3`. It is spelled by `target_seek`: a plain join on SQLite, and `LATERAL` with an `OFFSET 0` fence on Postgres (`descent.py:510-528`, `dialects.py:578`). The `LIKE` form is served on the generic floor alone (`dialects.py:527`, `:579`). Part 9's Cost and Tests, and part 10's Cost, say the same (all READ). The statement count no longer grows with the batch. But at the size the coordinator asked about, the plan chosen does not give a read in proportion to what it returns: R5-H1.
+
+### New findings, most severe first
+
+- **R5-H1, High: on a large set, each value row of the join reads the whole set, on both engines.** The read's two terms, `trash_root_id = v.root` and `v.low < path < v.high`, have no index that holds them together. With many sets on the table, the estimate of rows for one root is the average set. So both planners seek `ix_vfs_entries_trash_root` for each value row and filter the path range on every row of the set. Section 15's table was too small for this to show: its sets were small and its plans ranged on a trashed-path index. EXECUTED on the stand-in table, after `ANALYZE`:
+  - **SQLite, 200 directories of the large set:** the plan was `SCAN 200 CONSTANT ROWS / SEARCH e USING INDEX ix_trash_root (trash_root_id=?)`. It returned 4,000 rows in 5,748 ms.
+  - **SQLite, 10,000 directories, about a full chunk:** 200,000 rows in 266,621 ms.
+  - **Postgres, 200 directories, fenced `LATERAL`:** a nested loop with an index scan on `ix_trash_root` for each of the 200 values. Each scan took 24 ms to keep 20 rows; 672,800 buffers in all; 4,756 ms of execution.
+  - **Postgres, 10,000 directories:** cut off by a 120-second statement timeout.
+  - **Postgres, plain join:** planned the same seek.
+  - **No `BitmapAnd`:** Postgres did not combine the two indexes, so section 15's `BitmapAnd` with `ix_vfs_entries_trash_root` is not what runs on a large set. What runs is the plain index scan on the set's root, a cost of the set's size for each value row.
+
+  So the read costs directories × the size of their set, not the rows it returns. All of it runs inside the restore's transaction, holding SQLite's writer or Postgres's mount lock row. At the reference deployment, take a set of 200,000 rows: a directory with a tail of thousands of children, or a subtree deleted whole. A batch that restores member directories of it reads 200,000 index entries for each one, and a chunk of 10,000 such directories is minutes. The `_restore_member_subtrees` update on `dev` sends the same predicate for each parameter set (`trash.py:1257-1276`). So the restore already pays this cost on `dev`, and the notes double it (INFERRED from the predicate; the update was not timed at this size).
+
+  The fix was run on the same table: an index on `(trash_root_id, path)` in place of `ix_trash_root`. Both terms then fall on one range, and both engines took it:
+  - **SQLite:** `SEARCH e USING INDEX ix_trash_root_path (trash_root_id=? AND path>? AND path<?)`. 200 directories took 6 ms and 10,000 directories took 268 ms for 200,000 rows.
+  - **Postgres, fenced `LATERAL`:** 200 directories took 12 ms, 880 buffers, 3 ms of execution. 10,000 directories took 416 ms, 44,386 buffers, 91 ms of execution.
+  - **Postgres, 4,000 value rows, one in each small set:** 515 ms for 400,000 rows.
+  - **Postgres, plain join, on the new index:** at 10,000 values it planned a parallel hash join. So the fenced `LATERAL` spelling is still the one to keep.
+
+  The new index's leading column is the one `ix_vfs_entries_trash_root` leads on, so every current use of that index still seeks on it (`trash.py:607`, `:625`, `:718`, `:922`, `:1186`, `:1268`).
+
+  Fix text, for part 9's decisions 2 and 4 and its Tests, cited in part 10's Cost: "`ix_vfs_entries_trash_root` becomes `ix_vfs_entries_trash_root_path (trash_root_id, path)`, which every read of a set by its root still seeks by its leading column, and on which a member directory's read is one range for each value row: run on a table of a million rows holding a set of 210,000 beside 4,000 small sets, after `ANALYZE`, the read of 10,000 member directories took 268 ms on SQLite and 416 ms on Postgres on it, where on `(trash_root_id)` alone each engine sought the whole set for each directory, 267 s on SQLite and past 120 s on Postgres. The schema format moves with decision 13's." Two more pieces of the fix:
+  - The two plan nodes are read on a table holding one large set beside many small ones. That table is what shows the difference.
+  - The index's cost is stated. Today it holds every row, live rows with a null root among them. Made partial on `trash_root_id IS NOT NULL`, it would hold only the deleted rows, under 5% of the table at the reference deployment, and no live row's write would touch it. Whether to make it partial is part 9's choice, costed in its Cost.
+
+  Evidence that closes it: a re-run on the real `vfs_entries`, with the index decided, at a set of this size.
+
+### Checked and found clean in round 5
+
+- The statement count is bounded, as round 4 asked: one read for each chunk of `parameter_budget // 3` member directories (READ). At 30,000 binds a chunk is under asyncpg's 32,767 and SQLite's 32,766 (INFERRED).
+- The rows each spelling returned were the same in every run. With the new index, the 4,000 one-row-per-small-set values returned exactly their 400,000 rows (EXECUTED).
+- Nothing else in part 10 changed since `102dd4d7` (EXECUTED).
+
+## Verdict, round 5
+
+2026-12-13, re-read on `fb282979`: Not yet: R5-H1, the member-directory read seeks a set's whole index range for each directory on both engines once a set is large, minutes for a chunk, where an index on `(trash_root_id, path)` makes each directory one range.
