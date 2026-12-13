@@ -230,3 +230,7 @@ Fit to build. On `91200d6f`, 2026-12-13. R4-L1 is Low and can be taken when the 
 ## Round 4 disposition
 
 - R4-L1: written in. Tests name `tests/kernel_store/test_store.py::test_query_once_opens_a_place_through_its_async_creator`, on the Postgres leg, which counts the creator's calls.
+
+## Write-in from part 10
+
+- Part 10's review, H2 (`2026-12-13-part-10-spec-review.md`): decision 4 gains "A builder appends its notes in the order its changes take effect: a parent before anything made beneath it, a copied directory before every entry beneath it, a restore's parents before its root, and the file a move or a copy replaces before the move or the copy. Part 10's walk rests on this order", and Tests gain `tests/storage/database/test_session_changes.py::test_the_notes_of_one_call_are_in_the_order_its_changes_take_effect`. The write-in changes no other word of part 9; part 10 states under its "Earlier decisions this reverses" that its landing makes a restore through a session of a directory note each member as `restored_with`, which departs from decision 3 in part.

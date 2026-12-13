@@ -107,7 +107,24 @@ The spec has no section of this name; its six outcomes and "How it is seen" are 
 
 ## Disposition
 
-Awaits the answers.
+Answered the same day on the branch at `c71e8037`; the probe was run again on both engines with six more sections, and its output replaced.
+
+- H1: taken whole, as ruled. Decisions 7, 11 and 16 and the outcome: a walk stopped by a race after the plan undoes every batch it sent, newest first, each step held to the vid its own step answered (a restore to the trash row's vid, since a delete answers the version before) and marked with `undoes` of the walk's row it reverses; the memory is not rewound. A step of the undo refused by a further race is sent again one step a call, and the entries left are named `left` in the answer, with no claim that a call can finish them; a second call folds them as put back, blocks as `changed` on the raced entry, and changes nothing. A crash or a cancel sends no undo and is finished by the same call. Run on both engines: a batch undone held to the vids it answered, and the same undo one step a call around another caller's write.
+- H2: taken. Part 9's decision 4 gains the review's sentence and its Tests gain `tests/storage/database/test_session_changes.py::test_the_notes_of_one_call_are_in_the_order_its_changes_take_effect` (the file is under `tests/storage/database/`, not `backends/`), with a line under "Write-in from part 10" in part 9's review; decision 5 says the walk rests on it and adds a restored root before its members. Run on both engines: the delete batch with the directory before its files refused `vfs.not_empty`, after them served.
+- H3: a better fix than the review's, since an in-place restore stamps no time on any row and a time read has no statement on `dev`. A restore through a session of a directory notes each member as `restored_with` (part 9's decision 3 reversed in part, named); the plan, and the walk again just before the call, check every live entry beneath the directory, by `entries_beneath`, against the members and the session's own entries; and the undo is one `delete(cascade=True)` naming the directory and every entry beneath it, each held to its vid. Run on both engines: served when nothing changed, one set brought back whole; refused when another caller made a file in a subdirectory or wrote a member after the read. Decision 11's sentence now says what holds each kind of step; a directory moved back carries what is beneath it, stated with its reason.
+- H4: taken. Decision 6 names the parent of every path a move or a restore puts an entry at; a missing one is `no_parent`, `vfs.not_found`, with the review's words. Run on both engines: both refused `vfs.not_found` at the parent.
+- H5: taken, with the review's text and one more case: an entry made and then removed, by the session or by the retention pass beneath `/tmp`, needs nothing and is `unchanged`; a made entry that stands deleted as a member of a set the walk restores is deleted again after that restore. Run on both engines.
+- M1: decided for the up-front verb steps. `RewindStep`, `StepVerb`, `KERNEL_STEPS`, `for_step` and `policy_errors` are dropped; each batch is shown as `steps.build` makes its verb's step, every question before the first step, bodies read for a `WriteStep` only when a policy is typed for `write`; the policies page's example refuses a rewind under `/contracts`. The docs section names `python-api/policies.md` and `python-api/steps.md`, and the source's decision 13 is under "Earlier decisions this reverses".
+- M2: taken. "Builds on" names each part's fit to build round at `c71e8037`; decision 13's steps are (f) and (g); decision 17 names `src/vfs/kernel_store/rewinds.py`.
+- L1: taken in decision 5, run on both engines.
+- L2: taken in decision 6, with `name_too_long` in decision 2's table.
+- L3: taken in decision 16.
+- L4: taken in "What the docs must say" and in "What the code does today".
+- L5: taken in decision 9.
+- L6: taken in Cost; the holds were run at 250 and 10 on both engines and replace the proportional reading in Cost and "Not checked".
+- L7: taken in decision 6.
+- L8: taken in decision 2.
+- L9: taken under "Earlier decisions this reverses", with a test of a preview's zero counts.
 
 ## Verdict
 
