@@ -4,7 +4,7 @@ The trash history records every committed change to a mount's trash, written in 
 
 Anyone who may read the mount's database may read the trash history. On Postgres, a role needs `SELECT` on all three tables (`vfs_trash_history`, `vfs_trash_history_subjects`, and `vfs_trash_history_entries`; a grant on every table in the mount's schema includes all three, while a grant on `vfs_entries` alone does not). On SQLite, anyone who can open the database file can read all three tables. A reader sees who deleted, restored, replaced by move, destroyed, and expired each file, on whose behalf they acted, and the paths of files that have since been destroyed.
 
-The example queries below read one short run. Alice (`alice@example.com`) writes `/reports/q3.md`, `/reports/summary.md`, `/reports/notes.md`, and `/reports/draft.md`, deletes `/reports/q3.md` and `/reports/summary.md` in one call, and restores `/reports/q3.md` to `/reports/q3-final.md`. An agent (`agent-7`) acting for Alice replaces `/reports/notes.md` with a move and deletes `/reports/draft.md`, and Bob (`bob@example.com`) destroys `/reports/draft.md` from trash.
+The example queries below read one short run. Alice (`alice@example.com`) writes `/reports/q3.md`, `/reports/overview.md`, `/reports/summary.md`, `/drafts/notes.md`, and `/drafts/old.md`, deletes `/reports/summary.md` and `/drafts/notes.md` in one call, and restores `/reports/summary.md` to `/reports/summary-restored.md`. An agent (`agent-7`) acting for Alice deletes `/drafts/old.md`, and the host destroys `/drafts/notes.md` and runs the retention pass expiring `/drafts/old.md`.
 
 ## `vfs_trash_history`
 
@@ -63,20 +63,22 @@ One short row for each file or deleted root a trash change acted on.
 | text | `text` or `varchar` (`COLLATE "C"` on `path` and `to_path`) | `TEXT` |
 | time | `timestamp with time zone` | `TEXT` in UTC (`YYYY-MM-DD HH:MM:SS.ffffff`, no zone suffix) |
 
-Every `change_id` and `entry_id` is stored in big-endian byte order, so sorting or ranging by `change_id` follows chronological order on both engines without joining `changed_at`; the first twelve hex digits encode the UTC millisecond, and SQLite displays raw id bytes cleanly with `hex(change_id)`. On SQLite, compare `changed_at` against UTC literals formatted as `YYYY-MM-DD HH:MM:SS.ffffff` (with a space, not `T` or `Z`).
+Every `change_id`, `entry_id`, and `call_id` is stored in 16 big-endian bytes, so sorting or ranging by `change_id` follows chronological order on both engines without joining `changed_at`. Postgres displays an id as a `uuid` and SQLite displays raw id bytes through `hex(change_id)`. The 32 hexadecimal digits are the same on both, and the first twelve hex digits encode the UTC millisecond so ids sort by start. On SQLite, compare `changed_at` against UTC literals formatted as `YYYY-MM-DD HH:MM:SS.ffffff` (with a space, not `T` or `Z`).
 
 On Postgres, all three tables live in the mount's schema; set `search_path` to that schema or qualify each table name. In the queries below, any colon-prefixed token such as `:entry_id` or `:change_id` is a parameter whose value you supply.
 
-To convert a 26-character ULID string into SQL literals for either engine and back from hex bytes:
+To convert a printed 26-character ULID string into those 32 hexadecimal digits, into SQL literals for either engine, and back:
 
 ```python
 from uuid import UUID
 from ulid import ULID
 
-raw = ULID.from_str("01J9X7M4P0K2N8Q5R6S7T8V9W0").bytes
+printed = "01J9X7M4P0K2N8Q5R6S7T8V9W0"
+raw = ULID.from_str(printed).bytes
 pg_literal = f"'{UUID(bytes=raw)}'::uuid"
 sqlite_literal = f"x'{raw.hex()}'"
 back = str(ULID.from_bytes(bytes.fromhex(raw.hex())))
+assert back == printed
 ```
 
 ## Queries
@@ -89,8 +91,15 @@ SELECT h.verb, h.actor, h.actor_kind, h.provenance,
   FROM vfs_trash_history_entries AS e
   JOIN vfs_trash_history AS h
     ON h.change_id = e.change_id
- WHERE e.path = '/reports/q3.md'
+ WHERE e.path = '/drafts/notes.md'
  ORDER BY e.change_id;
+```
+
+```text
+verb    | actor             | actor_kind | provenance  | source_identity | kind | to_path
+--------+-------------------+------------+-------------+-----------------+------+--------
+delete  | alice@example.com | user       | constructed | NULL            | file | NULL
+destroy | system            | system     | system      | NULL            | file | NULL
 ```
 
 ### Everything that happened to one file
@@ -105,6 +114,13 @@ SELECT h.verb, h.actor, h.actor_kind, h.provenance,
  ORDER BY e.change_id;
 ```
 
+```text
+verb    | actor             | actor_kind | provenance  | path                | to_path
+--------+-------------------+------------+-------------+---------------------+-----------------------------
+delete  | alice@example.com | user       | constructed | /reports/summary.md | NULL
+restore | alice@example.com | user       | constructed | /reports/summary.md | /reports/summary-restored.md
+```
+
 ### Every trash change one actor made
 
 ```sql
@@ -114,6 +130,14 @@ SELECT h.verb, h.actor, e.kind, e.path, e.to_path
     ON e.change_id = h.change_id
  WHERE h.actor = 'alice@example.com'
  ORDER BY h.change_id, e.path;
+```
+
+```text
+verb    | actor             | kind | path                | to_path
+--------+-------------------+------+---------------------+-----------------------------
+delete  | alice@example.com | file | /drafts/notes.md    | NULL
+delete  | alice@example.com | file | /reports/summary.md | NULL
+restore | alice@example.com | file | /reports/summary.md | /reports/summary-restored.md
 ```
 
 ### Every trash change made for one principal
@@ -130,6 +154,15 @@ SELECT h.verb, h.actor, h.actor_kind, e.kind, e.path,
  ORDER BY h.change_id, e.path;
 ```
 
+```text
+verb    | actor             | actor_kind | kind | path                | to_path
+--------+-------------------+------------+------+---------------------+-----------------------------
+delete  | alice@example.com | user       | file | /drafts/notes.md    | NULL
+delete  | alice@example.com | user       | file | /reports/summary.md | NULL
+restore | alice@example.com | user       | file | /reports/summary.md | /reports/summary-restored.md
+delete  | agent-7           | service    | file | /drafts/old.md      | NULL
+```
+
 ### The files of one change
 
 ```sql
@@ -139,13 +172,20 @@ SELECT kind, path, to_path
  ORDER BY path;
 ```
 
+```text
+kind | path                | to_path
+-----+---------------------+--------
+file | /drafts/notes.md    | NULL
+file | /reports/summary.md | NULL
+```
+
 ## What the record does not say
 
 A deleted directory is recorded as one `directory` row that stands for everything beneath it; individual descendants are not listed in `vfs_trash_history_entries`, and targets covered by another target's cascade in the same delete batch get no row of their own. A parent directory minted by `restore(..., parents=True)` is a create and gets no row either.
 
 A `move` with `replace=True` that replaces live files puts those replaced files in the trash and writes one change with `verb = 'move'` naming the replaced files. A `copy`, write, edit, overwrite, or non-replacing move writes nothing here.
 
-An `expire` row is written by the retention pass when it destroys expired roots: its actor is the caller of `destroy` at the trash's head, or `system` when `rebuild` runs the pass. Removing a mount deletes its mount point as `system`, so the change row names `actor = 'system'` with no subject rows. Refused calls, resent keyed calls, and retention passes that find no expired root change nothing and write no row.
+An `expire` row is written by the retention pass when it destroys expired roots: its actor is the caller of `destroy` at the trash's head, or `system` when `rebuild` runs the pass. Removing a mount deletes its mount point as `system`, so the change row names `actor = 'system'` with no subject rows, while its `call_id` leads to `vfs_calls` where the `remove_mount` row names the caller. Refused calls, resent keyed calls, and retention passes that find no expired root change nothing and write no row.
 
 ## How long rows are kept, and how they are removed
 

@@ -4,7 +4,7 @@ The rights history records every change ever made to a mount's access rights, wr
 
 Anyone who may read the mount's database may read the rights history. On Postgres, a role needs `SELECT` on both `vfs_rights_history` and `vfs_rights_history_subjects` (a grant on every table in the mount's schema includes both; a grant on `vfs_grants` alone does not). On SQLite, anyone who can open the database file can read both tables. A reader of the history sees past grants and memberships, who changed them and on whose behalf, and the paths that held grants, including paths whose files have since been destroyed.
 
-The example queries below read one short run. The host sets the root posture to `none`, grants `alice@example.com` `read_write` on `/reports`, and adds her to `group:eng`. Alice grants `bob@example.com` `read` on `/reports`, writes `/reports/q3.md`, and later an agent (`agent-7`) acting for her grants `bob@example.com` `read` on `/reports/notes` before Alice revokes Bob's grant on `/reports` and the host removes her from `group:eng`.
+The example queries below read one short run. The host sets the root posture to `none`, grants `alice@example.com` `read_write` on `/reports` and `/drafts`, and adds her to `group:eng`. Alice grants `bob@example.com` `read` on `/reports` and writes `/reports/q3.md`, and an agent (`agent-7`) acting for her grants `bob@example.com` `read` on `/reports/notes`. Alice then revokes Bob's grant on `/reports`, and the host removes her from `group:eng`.
 
 ## `vfs_rights_history`
 
@@ -56,9 +56,23 @@ One row for each subject principal an authority acted for when making a rights c
 | big integer | `bigint` | `INTEGER` |
 | time | `timestamp with time zone` | `TEXT` in UTC (`YYYY-MM-DD HH:MM:SS.ffffff`, no zone suffix) |
 
-Changes are ordered by `(revision, ordinal)`, which follows commit order under the mount's revision lock. Because `changed_at` comes from the calling process's clock, replay always follows `(revision, ordinal)` rather than timestamps. On SQLite, compare `changed_at` against UTC literals formatted as `YYYY-MM-DD HH:MM:SS.ffffff` (with a space, not `T` or `Z`).
+Changes are ordered by `(revision, ordinal)`, which follows commit order under the mount's revision lock. Because `changed_at` comes from the calling process's clock, replay always follows `(revision, ordinal)` rather than timestamps. Every `call_id` is stored in 16 big-endian bytes matching `vfs_calls.call_id`: Postgres displays an id as a `uuid` and SQLite displays raw id bytes through `hex(call_id)`. The 32 hexadecimal digits are the same on both, and the first twelve hex digits encode the UTC millisecond the call began so ids sort by start. On SQLite, compare `changed_at` against UTC literals formatted as `YYYY-MM-DD HH:MM:SS.ffffff` (with a space, not `T` or `Z`).
 
 On Postgres, both tables live in the mount's schema; set `search_path` to that schema or qualify each table name. In the queries below, any colon-prefixed token such as `:revision` is a parameter whose value you supply.
+
+To convert a printed 26-character ULID string into those 32 hexadecimal digits, into SQL literals for either engine, and back:
+
+```python
+from uuid import UUID
+from ulid import ULID
+
+printed = "01J9X7M4P0K2N8Q5R6S7T8V9W0"
+raw = ULID.from_str(printed).bytes
+pg_literal = f"'{UUID(bytes=raw)}'::uuid"
+sqlite_literal = f"x'{raw.hex()}'"
+back = str(ULID.from_bytes(bytes.fromhex(raw.hex())))
+assert back == printed
+```
 
 ## Queries
 
@@ -72,6 +86,15 @@ SELECT revision, verb, path_prefix, group_id, level,
  ORDER BY revision, ordinal;
 ```
 
+```text
+revision | verb          | path_prefix | group_id  | level      | previous_level | actor
+---------+---------------+-------------+-----------+------------+----------------+-------
+3        | grant         | /reports    | NULL      | read_write | NULL           | system
+4        | grant         | /drafts     | NULL      | read_write | NULL           | system
+5        | add_member    | NULL        | group:eng | NULL       | NULL           | system
+9        | remove_member | NULL        | group:eng | NULL       | NULL           | system
+```
+
 ### Every change made for one principal
 
 ```sql
@@ -82,6 +105,14 @@ SELECT h.revision, h.verb, h.path_prefix, h.principal_id,
     ON h.revision = s.revision AND h.ordinal = s.ordinal
  WHERE s.principal_id = 'alice@example.com'
  ORDER BY h.revision, h.ordinal;
+```
+
+```text
+revision | verb   | path_prefix    | principal_id    | level | actor
+---------+--------+----------------+-----------------+-------+------------------
+6        | grant  | /reports       | bob@example.com | read  | alice@example.com
+7        | grant  | /reports/notes | bob@example.com | read  | agent-7
+8        | revoke | /reports       | bob@example.com | NULL  | alice@example.com
 ```
 
 ### The rights in force at a past revision
@@ -118,6 +149,17 @@ SELECT NULL, principal_id, group_id, NULL
           group_id NULLS LAST;
 ```
 
+```text
+path_prefix    | principal_id      | group_id  | level
+---------------+-------------------+-----------+-----------
+/              | *                 | NULL      | none
+/drafts        | alice@example.com | NULL      | read_write
+/reports       | alice@example.com | NULL      | read_write
+/reports       | bob@example.com   | NULL      | read
+/reports/notes | bob@example.com   | NULL      | read
+NULL           | alice@example.com | group:eng | NULL
+```
+
 ### Who granted a grant that stands today
 
 ```sql
@@ -129,6 +171,15 @@ SELECT g.path_prefix, g.principal_id, g.level,
    AND h.principal_id = g.principal_id
    AND h.path_prefix = g.path_prefix
  ORDER BY g.path_prefix, g.principal_id;
+```
+
+```text
+path_prefix    | principal_id      | level      | actor   | actor_kind | provenance  | source_identity
+---------------+-------------------+------------+---------+------------+-------------+----------------
+/              | *                 | none       | system  | system     | system      | NULL
+/drafts        | alice@example.com | read_write | system  | system     | system      | NULL
+/reports       | alice@example.com | read_write | system  | system     | system      | NULL
+/reports/notes | bob@example.com   | read       | agent-7 | service    | constructed | NULL
 ```
 
 ### The grants in force when a file version was written
@@ -156,6 +207,15 @@ SELECT path_prefix, principal_id, level
   FROM ranked
  WHERE rn = 1 AND verb <> 'revoke'
  ORDER BY path_prefix, principal_id;
+```
+
+```text
+path_prefix | principal_id      | level
+------------+-------------------+-----------
+/           | *                 | none
+/drafts     | alice@example.com | read_write
+/reports    | alice@example.com | read_write
+/reports    | bob@example.com   | read
 ```
 
 ## What the record does not say

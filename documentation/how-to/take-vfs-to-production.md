@@ -2,7 +2,7 @@
 
 This guide shows what to change before a file system serves real users: where its files are kept, where VFS keeps its own records, and which database to choose. Read it before you deploy, because the default keeps everything in memory.
 
-**VFS keeps two kinds of data: your files, and its own records.** A record is a row VFS keeps about calls. The call log is built and kept as records, and sessions and jobs are designed to share the same store once built; this page says where those records live and how they are maintained.
+**VFS keeps two kinds of data: your files, and its own records.** A record is a row VFS keeps about calls. The [call log](../reference/glossary.md#call-log) is built and kept as records, and sessions and jobs are designed to share the same store once built; this page says where those records live and how they are maintained.
 
 ## Before You Begin
 
@@ -22,7 +22,7 @@ Its files are in memory, and so are its records. **All of it ends when the proce
 
 ## Step 2: Give the Root a Database
 
-The storage you give the file system is its root. VFS keeps its records in the root's own database, beside the files. A call log that is read with SQL needs a root on a database.
+The storage you give the file system is its root. VFS keeps its records in the root's own database, beside the files. A call log that is read with SQL needs a root on a database; see [Call Log](../reference/call-log.md) for its tables and queries. Each database mount also keeps its [rights history](../reference/glossary.md#rights-history) and [trash history](../reference/glossary.md#trash-history) beside its files; see [Rights History](../reference/rights-history.md) and [Trash History](../reference/trash-history.md).
 
 ```python
 from vfs import PostgresStorage, VirtualFileSystem
@@ -71,7 +71,7 @@ Until both are done, VFS refuses its records to the serving role, and the refusa
 
 ## Step 6: Call Destroy on a Schedule
 
-**Nothing is removed until you call `fs.destroy()`.** A destroy of the root's trash, which is what `destroy()` does with no path, is the retention pass. It removes for good every file deleted longer ago than `trash_days`, and it removes the records that have expired: call-log rows past `log_lifetime` (one year by default), jobs past their lifetime, sessions past `session_lifetime` where you set one, and the answers a storage keeps for keyed calls past its `replay_hours`. A session has no lifetime unless you set one, so by default the pass never removes a session. Call `destroy()` once a day as the system actor, beside `rebuild`. A `rebuild` runs on a storage directly and empties the mount's trash and trash history without touching the call log.
+**Nothing is removed until you call `fs.destroy()`.** A destroy of the root's trash, which is what `destroy()` does with no path, is the retention pass. It removes for good every file deleted longer ago than `trash_days`, ages out expired rows from [Trash History](../reference/trash-history.md), and removes the kernel records that have expired: rows in [Call Log](../reference/call-log.md) past `log_lifetime` (one year by default), jobs past their lifetime, sessions past `session_lifetime` where you set one, and the answers a storage keeps for keyed calls past its `replay_hours`. A session has no lifetime unless you set one, so by default the pass never removes a session, and [Rights History](../reference/rights-history.md) is kept for the life of its mount. Call `destroy()` once a day as the system actor, beside `rebuild`. A `rebuild` runs on a storage directly and empties the mount's trash and trash history without touching the call log.
 
 **Set `log_lifetime` and each mount's `history_days` together.** The call log's `log_lifetime` belongs to the file system and does not change any mount's stored `history_days` (also 365 days by default). When you shorten one, update the other on each mount with `set_history_days()`.
 

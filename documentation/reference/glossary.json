@@ -10,6 +10,11 @@
     "types": []
   },
   {
+    "term": "Call log",
+    "summary": "The kernel record of every verb call, shell line, and mount change, kept in four SQL tables for at least log_lifetime.",
+    "types": []
+  },
+  {
     "term": "Deleted row",
     "summary": "A file or directory that was deleted and is kept, so it can be restored, while its name is free at once.",
     "types": []
@@ -75,6 +80,11 @@
     "types": []
   },
   {
+    "term": "Rights history",
+    "summary": "The append-only mount record of every committed change to grants and memberships, kept for the life of the mount in two SQL tables.",
+    "types": []
+  },
+  {
     "term": "Row",
     "summary": "One thing an answer names at a path: an entry with the facts the call fetched, or an edge.",
     "types": ["Row", "EntryRow", "VersionRow", "Change", "GrepHit", "SearchHit", "Node", "EdgeRow", "EdgeChange"]
@@ -102,6 +112,11 @@
   {
     "term": "Trash",
     "summary": "The view at /.vfs/trash that lists the newest deleted row at each path, where each can be read and restored.",
+    "types": []
+  },
+  {
+    "term": "Trash history",
+    "summary": "The append-only mount record of every committed delete, replacing move, restore, destroy, and expiry, kept for history_days in three SQL tables.",
     "types": []
   },
   {

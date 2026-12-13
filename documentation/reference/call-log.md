@@ -4,9 +4,9 @@ The call log keeps what callers typed: a shell line's text, a pattern, a query, 
 
 Every call made through an open kernel — every routed verb, every `cli` shell line, and every mount-table change (`add_mount`, `remove_mount`, `update_mount`) — leaves one row in `vfs_calls` and one row per authority subject in `vfs_call_subjects`, kept in the kernel store at the root storage's database. Beside them, `vfs_call_writers` records each writer's completeness watermark and lifecycle, and `vfs_call_losses` records every episode of dropped rows. Keep one file system instance for a process rather than building a new file system per request, so the process writes one writer row for its life instead of one per request. Rows are written behind the call after it returns so no call waits on its log row; meanwhile, every version row (`vfs_versions`), trash change (`vfs_trash_history`), and rights change (`vfs_rights_history`) on a mount stamps the same `call_id` inside the change's own transaction so that link commits atomically even if a call-log row is lost.
 
-Anyone who may read the root's database may read the call log. On Postgres, a role needs `SELECT` on `vfs_calls`, `vfs_call_subjects`, `vfs_call_writers`, and `vfs_call_losses` in the root's schema. On SQLite, anyone who can open the root's database file can read all four tables. A reader sees every verb called, who called it and on whose behalf, which paths and mounts it touched, how long it took, whether it succeeded, failed, raised, or was cancelled, and whether the record for any time window is complete, has known losses, or has an unclosed writer gap.
+Anyone who may read the root's database may read the call log. A call log read with SQL needs a root on a database; a root in memory keeps its call log only in its process's private memory store. On Postgres, a role needs `SELECT` on `vfs_calls`, `vfs_call_subjects`, `vfs_call_writers`, and `vfs_call_losses` in the root's schema. On SQLite, anyone who can open the root's database file can read all four tables. A reader sees every verb called, who called it and on whose behalf, which paths and mounts it touched, how long it took, whether it succeeded, failed, raised, or was cancelled, and whether the record for any time window is complete, has known losses, or has an unclosed writer gap.
 
-The example queries below read one short run. Alice (`alice@example.com`) writes `/reports/q3.md`, and an agent (`agent-7`) acting for her reads `/reports/q3.md`.
+The example queries below read one short run spanning two days on a database root. On day one the host sets the root posture to `none`, grants `alice@example.com` `read_write` on `/reports` and `/drafts`, and adds her to `group:eng`. Alice grants `bob@example.com` `read` on `/reports`, writes five files under `/reports` and `/drafts` in one call, and reads `/reports/q3.md`; an agent (`agent-7`) acting for Alice updates `/reports/q3.md`, searches `/reports`, runs `cat /reports/q3.md && ls /reports` (logging `cli`, `stat`, `read`, `stat`, and `ls`), and grants Bob `read` on `/reports/notes`. Bob reads `/reports/q3.md`, is refused when he tries to write it, and after Alice revokes his grant on `/reports` and the host removes her from `group:eng`, both `carol@example.com` and Bob are refused reading `/reports/q3.md`. Alice's write to `/drafts/scratch.md` loses its call-log row (`never_lands`) while committing its version; on day two Alice deletes `/reports/summary.md` and `/drafts/notes.md` and restores `/reports/summary.md` to `/reports/summary-restored.md`, `agent-7` deletes `/drafts/old.md`, the host destroys `/drafts/notes.md` and runs the retention pass expiring `/drafts/old.md`, and a second writer lists `/reports` as Alice before stopping without closing cleanly.
 
 ## `vfs_calls`
 
@@ -123,20 +123,22 @@ The five loss reasons are:
 | time | `timestamp with time zone` | `TEXT` in UTC (`YYYY-MM-DD HH:MM:SS.ffffff`, no zone suffix) |
 | boolean | `boolean` | `INTEGER` (`0` or `1`) |
 
-Every `call_id`, `parent_call_id`, and `writer` is stored in 16 big-endian bytes matching `vfs_versions.call_id`, `vfs_trash_history.call_id`, and `vfs_rights_history.call_id`. The first twelve hex digits encode the UTC millisecond. On SQLite, display raw id bytes with `hex(call_id)` and compare timestamps against UTC literals formatted as `YYYY-MM-DD HH:MM:SS.ffffff` (with a space, not `T` or `Z`).
+Every `call_id`, `parent_call_id`, and `writer` is stored in 16 big-endian bytes matching `vfs_versions.call_id`, `vfs_trash_history.call_id`, and `vfs_rights_history.call_id`. Postgres displays an id as a `uuid` and SQLite displays raw id bytes through `hex(call_id)`. The 32 hexadecimal digits are the same on both. The first twelve hex digits encode the UTC millisecond the call began, so ids sort in start order on both engines. On SQLite, compare timestamps against UTC literals formatted as `YYYY-MM-DD HH:MM:SS.ffffff` (with a space, not `T` or `Z`).
 
-On Postgres, all four tables live in the root storage's schema; set `search_path` to that schema or qualify each table name. In the queries below, any colon-prefixed token such as `:call_id` is a parameter whose value you supply.
+On Postgres, all four tables live in the root storage's schema; set `search_path` to that schema or qualify each table name. In the queries below, any colon-prefixed token such as `:write_call_id` or `:since` is a parameter whose value you supply.
 
-To convert a 26-character ULID string into SQL literals for either engine and back from hex bytes:
+To convert a printed 26-character ULID string into those 32 hexadecimal digits, into SQL literals for either engine, and back:
 
 ```python
 from uuid import UUID
 from ulid import ULID
 
-raw = ULID.from_str("01J9X7M4P0K2N8Q5R6S7T8V9W0").bytes
+printed = "01J9X7M4P0K2N8Q5R6S7T8V9W0"
+raw = ULID.from_str(printed).bytes
 pg_literal = f"'{UUID(bytes=raw)}'::uuid"
 sqlite_literal = f"x'{raw.hex()}'"
 back = str(ULID.from_bytes(bytes.fromhex(raw.hex())))
+assert back == printed
 ```
 
 ## Queries
@@ -144,80 +146,295 @@ back = str(ULID.from_bytes(bytes.fromhex(raw.hex())))
 ### Every call one actor made
 
 ```sql
-SELECT verb, status, error_kind, path, mounts, elapsed_ns
+SELECT verb, status, error_kind, path, mounts
   FROM vfs_calls
  WHERE actor = 'alice@example.com'
- ORDER BY started_at DESC, call_id DESC;
+ ORDER BY started_at, call_id;
+```
+
+```text
+verb    | status | error_kind | path                | mounts
+--------+--------+------------+---------------------+-------
+grant   | ok     | NULL       | /reports            | 1
+write   | ok     | NULL       | NULL                | 1
+read    | ok     | NULL       | /reports/q3.md      | 1
+revoke  | ok     | NULL       | /reports            | 1
+delete  | ok     | NULL       | NULL                | 1
+restore | ok     | NULL       | /reports/summary.md | 1
+ls      | ok     | NULL       | /reports            | 1
 ```
 
 ### Every call made for one principal
 
 ```sql
-SELECT c.verb, c.actor, c.actor_kind, c.status, c.path
+SELECT c.actor, c.actor_kind, c.verb, c.status, c.path
   FROM vfs_call_subjects AS s
   JOIN vfs_calls AS c
     ON c.call_id = s.call_id
  WHERE s.principal_id = 'alice@example.com'
- ORDER BY s.started_at DESC, s.call_id DESC;
+ ORDER BY s.started_at, s.call_id;
+```
+
+```text
+actor             | actor_kind | verb    | status | path
+------------------+------------+---------+--------+--------------------
+alice@example.com | user       | grant   | ok     | /reports
+alice@example.com | user       | write   | ok     | NULL
+alice@example.com | user       | read    | ok     | /reports/q3.md
+agent-7           | service    | write   | ok     | /reports/q3.md
+agent-7           | service    | search  | ok     | /reports
+agent-7           | service    | cli     | ok     | /
+agent-7           | service    | stat    | ok     | /reports/q3.md
+agent-7           | service    | read    | ok     | /reports/q3.md
+agent-7           | service    | stat    | ok     | /reports
+agent-7           | service    | ls      | ok     | /reports
+agent-7           | service    | grant   | ok     | /reports/notes
+alice@example.com | user       | revoke  | ok     | /reports
+alice@example.com | user       | delete  | ok     | NULL
+alice@example.com | user       | restore | ok     | /reports/summary.md
+agent-7           | service    | delete  | ok     | /drafts/old.md
+alice@example.com | user       | ls      | ok     | /reports
+```
+
+### Calls for each actor on each day
+
+```sql
+-- Postgres
+SELECT CAST(started_at AT TIME ZONE 'UTC' AS date) AS day,
+       actor, count(*) AS calls
+  FROM vfs_calls
+ GROUP BY 1, 2
+ ORDER BY 1, 2;
+```
+
+```sql
+-- SQLite
+SELECT date(started_at) AS day, actor, count(*) AS calls
+  FROM vfs_calls
+ GROUP BY 1, 2
+ ORDER BY 1, 2;
+```
+
+```text
+day        | actor             | calls
+-----------+-------------------+------
+2026-12-01 | agent-7           | 8
+2026-12-01 | alice@example.com | 4
+2026-12-01 | bob@example.com   | 3
+2026-12-01 | carol@example.com | 1
+2026-12-01 | system            | 5
+2026-12-02 | agent-7           | 1
+2026-12-02 | alice@example.com | 3
+2026-12-02 | system            | 2
+```
+
+### Refusals, by kind
+
+```sql
+SELECT error_kind, verb, count(*) AS calls
+  FROM vfs_calls
+ WHERE status = 'error'
+ GROUP BY error_kind, verb
+ ORDER BY calls DESC, error_kind, verb;
+```
+
+```text
+error_kind            | verb  | calls
+----------------------+-------+------
+vfs.not_found         | read  | 2
+vfs.permission_denied | write | 1
+```
+
+### The slowest verbs, by mean and by longest
+
+```sql
+SELECT verb, count(*) AS calls,
+       AVG(elapsed_ns) AS mean_ns,
+       MAX(elapsed_ns) AS max_ns
+  FROM vfs_calls
+ WHERE elapsed_ns IS NOT NULL
+ GROUP BY verb
+ ORDER BY max_ns DESC, verb;
+```
+
+### The slowest verbs, by percentile
+
+```sql
+-- Postgres
+SELECT verb,
+       percentile_cont(0.95) WITHIN GROUP
+         (ORDER BY elapsed_ns) AS p95_ns
+  FROM vfs_calls
+ WHERE elapsed_ns IS NOT NULL
+ GROUP BY verb
+ ORDER BY p95_ns DESC, verb;
+```
+
+### Every call of one shell line
+
+```sql
+SELECT CASE WHEN parent_call_id IS NULL THEN 'line'
+            ELSE 'verb' END AS level,
+       verb, status, path, exit_code
+  FROM vfs_calls
+ WHERE call_id = :cli_call_id
+    OR parent_call_id = :cli_call_id
+ ORDER BY started_at, call_id;
+```
+
+```text
+level | verb | status | path           | exit_code
+------+------+--------+----------------+----------
+line  | cli  | ok     | /              | 0
+verb  | stat | ok     | /reports/q3.md | NULL
+verb  | read | ok     | /reports/q3.md | NULL
+verb  | stat | ok     | /reports       | NULL
+verb  | ls   | ok     | /reports       | NULL
 ```
 
 ### The files one call wrote
 
-Run this query on the mount's database with the `call_id` of a write or copy call. When the root and the mount share one database and schema, `vfs_versions` can also be joined directly to `vfs_calls` on `call_id`; when a mount lives in a separate database, query `vfs_calls` on the root database first and then run this query on the mount database.
+Run this query on the mount's database with `:write_call_id`. When the root and the mount share one database and schema, `vfs_versions` can also be joined directly to `vfs_calls` on `call_id`; when the mount lives in another database, query `vfs_calls` on the root first and then run this query on the mount. Files destroyed after the write no longer stand in `vfs_versions`, and a file restored to another path appears under its restored path (`/reports/summary-restored.md`).
 
 ```sql
 SELECT e.path, v.version_number
   FROM vfs_versions AS v
   JOIN vfs_entries AS e
     ON e.entry_id = v.entry_id
- WHERE v.call_id = :call_id
+ WHERE v.call_id = :write_call_id
  ORDER BY e.path, v.version_number;
+```
+
+```text
+path                         | version_number
+-----------------------------+---------------
+/reports/overview.md         | 1
+/reports/q3.md               | 1
+/reports/summary-restored.md | 1
+```
+
+### Who wrote each version of a file
+
+This query joins `vfs_versions` to `vfs_calls`, so the root's database and the mount's database must be the same one; otherwise, read `call_id` from `vfs_versions` on the mount and look those ids up in `vfs_calls` on the root.
+
+```sql
+SELECT v.version_number, c.actor, c.actor_kind, c.verb
+  FROM vfs_entries AS e
+  JOIN vfs_versions AS v
+    ON v.entry_id = e.entry_id
+  LEFT JOIN vfs_calls AS c
+    ON c.call_id = v.call_id
+ WHERE e.path = '/reports/q3.md'
+   AND e.deleted_at IS NULL
+ ORDER BY v.version_number;
+```
+
+```text
+version_number | actor             | actor_kind | verb
+---------------+-------------------+------------+------
+1              | alice@example.com | user       | write
+2              | agent-7           | service    | write
+```
+
+### Changes whose call has no row
+
+This query joins mount tables to `vfs_calls`, so the root's database and the mount's database must be the same one; otherwise, collect non-null `call_id` values on the mount and look them up on the root.
+
+```sql
+SELECT 'version' AS kind, e.path AS target
+  FROM vfs_versions AS v
+  JOIN vfs_entries AS e ON e.entry_id = v.entry_id
+  LEFT JOIN vfs_calls AS c ON c.call_id = v.call_id
+ WHERE v.call_id IS NOT NULL AND c.call_id IS NULL
+UNION ALL
+SELECT 'rights', h.path_prefix
+  FROM vfs_rights_history AS h
+  LEFT JOIN vfs_calls AS c ON c.call_id = h.call_id
+ WHERE h.call_id IS NOT NULL AND c.call_id IS NULL
+UNION ALL
+SELECT 'trash', te.path
+  FROM vfs_trash_history AS th
+  JOIN vfs_trash_history_entries AS te
+    ON te.change_id = th.change_id
+  LEFT JOIN vfs_calls AS c ON c.call_id = th.call_id
+ WHERE th.call_id IS NOT NULL AND c.call_id IS NULL
+ ORDER BY 1, 2;
+```
+
+```text
+kind    | target
+--------+-------------------
+version | /drafts/scratch.md
 ```
 
 ### Whether a window is complete
 
-Run this query for a half-open window `[:a, :b)` to check whether `vfs_calls` is complete across that interval:
+Run this query for a half-open window `[:since, :until)` to check whether `vfs_calls` is complete across that interval:
 
 ```sql
-SELECT 'lost' AS state, l.writer, w.host, w.pid, w.written_at,
-       l.first_started_at AS since, l.last_started_at AS until,
-       l.rows, l.reason
+SELECT 'lost' AS state, l.writer, w.host, w.pid,
+       w.written_at, l.first_started_at AS since,
+       l.last_started_at AS until, l.rows, l.reason
   FROM vfs_call_losses AS l
   LEFT JOIN vfs_call_writers AS w
     ON w.writer = l.writer
- WHERE l.last_started_at >= :a
-   AND l.first_started_at < :b
+ WHERE l.last_started_at >= :since
+   AND l.first_started_at < :until
 UNION ALL
 SELECT 'unknown', writer, host, pid, written_at,
        complete_through, ended_at, NULL, NULL
   FROM vfs_call_writers
- WHERE complete_through < :b
+ WHERE complete_through < :until
    AND (
      ended_at IS NULL
-     OR (ended_at > complete_through AND ended_at > :a)
+     OR (ended_at > complete_through
+         AND ended_at > :since)
    );
 ```
 
 The query returns one of three answers:
 
-- **Complete** (zero rows): every writer that landed a flush stored or counted every call it began during `[:a, :b)`.
+- **Complete** (zero rows): every writer that landed a flush stored or counted every call it began during `[:since, :until)`.
 - **Lost** (`state = 'lost'`): the named writer dropped `rows` records between `since` and `until` for `reason`.
 - **Unknown** (`state = 'unknown'`): the named writer has not confirmed calls after `complete_through` (either it is still open and idle since `written_at`, it crashed, or its close could not finish). Inspect `host`, `pid`, and `written_at` to tell a live idle writer from a stopped one.
 
 ### Ending a writer known to be gone
 
-A crashed writer leaves `ended_at` null and appears as `unknown` for every later window. Once you confirm the process is gone, stamp the time it exited so windows after `:gone` stop naming it while windows up to `:gone` remain flagged:
+A crashed writer leaves `ended_at` null and appears as `unknown` for every later window. Once you confirm the process is gone, stamp `:gone` on `:crashed_writer` so windows after `:gone` stop naming it while windows up to `:gone` remain flagged:
 
 ```sql
 UPDATE vfs_call_writers
    SET ended_at = :gone
- WHERE writer = :w
+ WHERE writer = :crashed_writer
    AND ended_at IS NULL;
+```
+
+### Removing rows by hand
+
+When a root masks `destroy` with `deny_ops` and no unmasked kernel runs the retention pass, remove expired rows directly in this order — `vfs_call_subjects`, `vfs_calls`, `vfs_call_losses`, then `vfs_call_writers` — supplying the cutoff timestamp `:cutoff` and its floor id `:floor`:
+
+```sql
+DELETE FROM vfs_call_subjects WHERE call_id < :floor;
+DELETE FROM vfs_calls WHERE call_id < :floor;
+DELETE FROM vfs_call_losses
+ WHERE writer < :floor AND last_started_at < :cutoff;
+DELETE FROM vfs_call_writers
+ WHERE writer < :floor
+   AND (
+     (ended_at IS NOT NULL AND ended_at < :cutoff)
+     OR (ended_at IS NULL AND written_at < :cutoff)
+   )
+   AND NOT EXISTS (
+     SELECT 1 FROM vfs_call_losses AS l
+      WHERE l.writer = vfs_call_writers.writer
+   );
 ```
 
 ## What the record does not say
 
 Call-log rows are written behind through a bounded buffer so a call never blocks on its own audit row. A process crash, a full behind buffer, a permanent flush error, or a close timeout can drop buffered rows from `vfs_calls` and `vfs_call_subjects`. While 1,024 or more records wait to flush (including any flush in flight), newly recorded rows shed `arguments`, `line`, `stdout`, `stderr`, and `error_message` with `clipped` set to true while keeping counts, lengths, and version links. By contrast, `call_id` on `vfs_versions`, `vfs_trash_history`, and `vfs_rights_history` commits in the change's own transaction and survives even when the call's row in `vfs_calls` was dropped.
+
+A non-null `call_id` on `vfs_versions`, `vfs_trash_history`, or `vfs_rights_history` can lack a matching row in `vfs_calls` for three reasons: the file system ran with `log=False` (every call still mints a `call_id` without writing a call-log row), the row was lost before landing (check `vfs_call_losses` and `vfs_call_writers` for that window), or the row aged past `log_lifetime` and was removed by `destroy` or manual SQL deletion.
 
 Two cases read as complete in the completeness query even though calls were lost:
 
@@ -230,7 +447,11 @@ The `client` column records the name and version an MCP client self-reported whe
 
 ## How long rows are kept, and how they are removed
 
-Automatic retention and a setting to turn call logging off are not yet built. Until they are, rows stay in `vfs_calls`, `vfs_call_subjects`, `vfs_call_writers`, and `vfs_call_losses` until removed directly with SQL. When erasing rows manually, delete from `vfs_call_losses`, `vfs_call_writers`, `vfs_call_subjects`, and `vfs_calls` in that order.
+Rows are kept for at least `log_lifetime` (365 days by default; `log_lifetime=None` keeps every row until an operator removes it) and are removed only when `destroy()` runs on the root's trash (`/.vfs/trash`), never on a background timer and never by `rebuild()`. Because nothing runs until `destroy()` is called, `log_lifetime` is a floor; a host that never calls `destroy()` keeps every row. Pass `log=False` to disable call-log storage completely while still stamping a `call_id` on every change and without opening the kernel store. A root in memory keeps its call log in memory until `destroy()` runs or the process ends, so a long-lived process should put its root on a database, pass `log=False`, or set a short `log_lifetime` and call `destroy()` on a schedule.
+
+`log_lifetime` is a setting of each file system instance and is not stored in the database. Two processes sharing one database with different lifetimes each remove by their own `log_lifetime`, so the shorter lifetime wins; give every process on one database the same `log_lifetime`. `log_lifetime` does not change any mount's stored `history_days`; update each mount separately with `set_history_days()`.
+
+Each `destroy()` pass on the root's trash removes expired rows in bounded transactions of at most 5,000 calls and their subjects by key, followed by expired loss episodes and unreferenced stale writers. A dead or unended writer (`ended_at IS NULL`) is forgotten a lifetime after its last write (`written_at`) once all its expired calls and loss episodes are gone; an idle live writer whose row was removed writes its full row back on its next flush. Removing a dead writer removes its `unknown` doubt from the completeness query as well, which is the one doubt a pass can clear if a writer's flushes failed for a long stretch before it died. Removed rows return space to the table rather than immediately shrinking disk files; on Postgres, autovacuum makes freed pages reusable inside the table. When a serving kernel masks `destroy` with `deny_ops`, run `destroy()` from a separate unmasked kernel over the same database, or run the four `DELETE` statements under [Removing rows by hand](#removing-rows-by-hand).
 
 ## The promise
 
