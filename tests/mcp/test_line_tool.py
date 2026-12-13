@@ -373,6 +373,7 @@ async def test_cli_enforces_wire_search_traverse_and_versions_ceilings(cli_fs: A
     assert (await cli_fs.mkedge(source="/a.md", target="/b.md", edge_type="cites", authority=SYSTEM)).success
 
     refused_lines = [
+        ("glob -n 50000 '*'", "glob.max_count"),
         ("search -n 2147483647 hello", "search.limit"),
         ("traverse -d all outbound /a.md", "traverse.depth"),
         ("traverse -d 20 outbound /a.md", "traverse.depth"),
@@ -386,7 +387,7 @@ async def test_cli_enforces_wire_search_traverse_and_versions_ceilings(cli_fs: A
         assert expected in reply.structured_content["stderr"], (line, reply.structured_content)
 
     # Lawful values within wire ceilings continue to succeed normally.
-    for line in ("search -n 5 hello", "traverse -d 2 -n 10 outbound /a.md", "versions -n 5 /a.md"):
+    for line in ("glob -n 5 '*'", "search -n 5 hello", "traverse -d 2 -n 10 outbound /a.md", "versions -n 5 /a.md"):
         ok = await call_cli(cli_fs, {"line": line}, authority=ALICE, revision="2025-11-25")
         assert ok.is_error is False, (line, ok.structured_content)
         assert ok.structured_content is not None and ok.structured_content["exit_code"] == 0, line

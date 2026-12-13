@@ -2091,6 +2091,8 @@ class AsyncVirtualFileSystem(Kernel):
         wrong = self._gate_params("glob", **call)
         if wrong is not None:
             return refused("glob", wrong)
+        if max_count is not None and (cap := current_verb_ceilings().glob_max_count) is not None and max_count > cap:
+            return refused("glob", classified(ErrorKind.invalid, detail=f"glob.max_count: must be <= {cap}"))
         fold = folds(case_mode, pattern)
         cursor = Cursor.opened("glob", after, limit)
         if cursor is not None and (problem := cursor.refusal()) is not None:
@@ -2206,6 +2208,14 @@ class AsyncVirtualFileSystem(Kernel):
             allow_scan=allow_scan,
             columns=columns,
         )
+        byte_cap = (
+            current_verb_ceilings().read_bytes
+            if output_mode == "lines" and columns is not None and "content" in columns
+            else None
+        )
+        if byte_cap is not None:
+            with read_budget(byte_cap):
+                return await self._route_fanout("grep", Rows[GrepHit], build, call=call, paths=paths)
         return await self._route_fanout("grep", Rows[GrepHit], build, call=call, paths=paths)
 
     async def search(
@@ -3017,7 +3027,11 @@ class AsyncVirtualFileSystem(Kernel):
             named_coros, branches, skips, settle = built
             if not named_coros and not branches:
                 return self._with_skips(answer(ops=(op,)), skips)
-            results = await gather_settled([*named_coros, *(coro for _, coro in branches)])
+            all_coros = [*named_coros, *(coro for _, coro in branches)]
+            if op == "grep" and (budget := current_read_budget()) is not None:
+                results = await _run_budgeted_grep(all_coros, answer, budget)
+            else:
+                results = await gather_settled(all_coros)
             named = results[: len(named_coros)]
             branch_results = list(zip((path for path, _ in branches), results[len(named_coros) :], strict=True))
             named = named if settle is None else await settle(named, branch_results)
@@ -4088,6 +4102,43 @@ def _enforce_read_budget(result: Rows[EntryRow], budget: ReadBudget) -> Rows[Ent
                 f"batch read reached the {budget.limit}-byte wire ceiling; "
                 "read remaining paths in smaller batches or with range"
             )
+            warning = classified(
+                ErrorKind.truncated, severity=Severity.warning, detail=detail, data={"read_bytes": budget.limit}
+            )
+            return result.model_copy(update={"rows": tuple(kept), "errors": [*result.errors, warning]})
+        kept.append(row)
+    return result
+
+
+async def _run_budgeted_grep(coros: Sequence[Coroutine[Any, Any, A]], answer: type[A], budget: ReadBudget) -> list[A]:
+    """Run grep dispatches sequentially under shared *budget*, closing skipped coroutines once exhausted."""
+    results: list[A] = []
+    pending = list(coros)
+    try:
+        while pending:
+            if budget.truncated:
+                break
+            coro = pending.pop(0)
+            before_used = budget.used
+            part = await coro
+            if isinstance(part, Rows) and part.rows and budget.used == before_used and not budget.truncated:
+                part = as_answer(_enforce_grep_budget(as_answer(part, Rows[GrepHit]), budget), answer)
+            results.append(part)
+    finally:
+        for leftover in pending:
+            leftover.close()
+    while len(results) < len(coros):
+        results.append(answer(ops=("grep",)))
+    return results
+
+
+def _enforce_grep_budget(result: Rows[GrepHit], budget: ReadBudget) -> Rows[GrepHit]:
+    """Apply *budget* to a non-database storage's returned grep hits when it did not debit *budget* itself."""
+    kept: list[GrepHit] = []
+    for row in result.rows:
+        size = len(row.content.encode("utf-8")) if row.content is not None else 0
+        if not budget.charge(size):
+            detail = f"at the {budget.limit}-byte wire ceiling; {SCOPED_REFINE_GUIDANCE}"
             warning = classified(
                 ErrorKind.truncated, severity=Severity.warning, detail=detail, data={"read_bytes": budget.limit}
             )

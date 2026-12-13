@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any, cast
 from sqlalchemy import LargeBinary, func
 from sqlalchemy import cast as sql_cast
 
-from vfs.deadline import ReadBudget, current_read_budget, current_verb_ceilings
+from vfs.deadline import ReadBudget, current_read_budget, current_verb_ceilings, is_internal_read
 from vfs.models import RENDERED_STATUSES, EntryRow
 from vfs.models.media import FAILURE_STATUSES
 from vfs.paths import TRASH_ROOT, Path, address_of
@@ -105,9 +105,11 @@ async def read_rows(
         )
         return slice_rows(whole, span, checked=check is not None, strip_source=added_source)
     fetched = effective_columns(columns, content=True)
-    budget = current_read_budget()
-    if budget is None and (byte_cap := current_verb_ceilings().read_bytes) is not None and len(targets) > 1:
-        budget = ReadBudget(limit=byte_cap)
+    budget: ReadBudget | None = None
+    if not is_internal_read():
+        budget = current_read_budget()
+        if budget is None and (byte_cap := current_verb_ceilings().read_bytes) is not None and len(targets) > 1:
+            budget = ReadBudget(limit=byte_cap)
     staged: ReadBudget | None = None
     cut_warning: list[ResultError] = []
     read_targets: Sequence[Path] = targets

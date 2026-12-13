@@ -14,7 +14,7 @@ from mcp.client.streamable_http import streamable_http_client
 from sqlalchemy import event
 
 from tests.mcp.conftest import SYSTEM, mcp_http_client
-from tests.support.base_doubles import ReadFamilyStorage
+from tests.support.base_doubles import ReadFamilyStorage, RecorderStorage
 from tests.support.integrity_contract import plant_rewrite
 from tests.support.tokens import lawful_claims, sign, verifier
 from vfs import AsyncVirtualFileSystem, Authority, DatabaseStorage, EditOperation, InMemoryStorage, Principal
@@ -22,10 +22,10 @@ from vfs import offload as offload_mod
 from vfs.deadline import row_ceiling, verb_ceilings
 from vfs.mcp import HttpTransport, http_app
 from vfs.mcp import verb_tool as verb_tool_mod
-from vfs.mcp.verb_tool import WIRE_LIST_ROWS
-from vfs.models import EntryRow
+from vfs.mcp.verb_tool import WIRE_LIST_ROWS, wire_ceilings
+from vfs.models import EntryRow, GrepHit, GrepLine
 from vfs.models import version as version_mod
-from vfs.ops import ByteRange
+from vfs.ops import ByteRange, TwoPathOperation
 from vfs.params import INT_CEILING
 from vfs.paths import Path
 from vfs.results import ErrorKind, Rows
@@ -833,5 +833,135 @@ async def test_grep_content_edit_expansion_and_omitted_versions_limit_respect_wi
         assert [str(r.path) for r in checked.rows] == ["/ok.txt"]
         assert any(e.kind == ErrorKind.integrity and str(e.path) == "/corrupt.txt" for e in checked.errors)
         assert not any(e.kind == ErrorKind.truncated for e in checked.errors)
+    finally:
+        await fs.close()
+
+
+async def test_cross_mount_copy_succeeds_under_wire_read_bytes_ceiling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cross-mount batch copy stays reliable under ``wire_ceilings()`` and still reports real drift as conflict."""
+    src_storage = InMemoryStorage()
+    dst_storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=src_storage)
+    try:
+        await fs.add_mount(dst_storage, "/dst")
+        assert (await fs.write(path="/a.txt", content="a" * 3_000, authority=SYSTEM)).success
+        assert (await fs.write(path="/b.txt", content="b" * 3_000, authority=SYSTEM)).success
+        assert (await fs.write(path="/c.txt", content="c" * 1_500, authority=SYSTEM)).success
+        assert (await fs.write(path="/d.txt", content="d" * 1_500, authority=SYSTEM)).success
+
+        # Combined page bytes (6,000) exceed WIRE_READ_BYTES (4,000) but stay below TRANSFER_PAGE_BYTES (8 MiB):
+        # _pages slices at the wire ceiling and internal_read() exempts page fetches from read_bytes truncation.
+        monkeypatch.setattr(verb_tool_mod, "WIRE_READ_BYTES", 4_000)
+        with wire_ceilings():
+            copied = await fs.copy(
+                copies=[
+                    TwoPathOperation(src="/a.txt", dest="/dst/a.txt"),
+                    TwoPathOperation(src="/b.txt", dest="/dst/b.txt"),
+                ],
+                authority=SYSTEM,
+            )
+        assert copied.success is True
+        assert copied.failures == []
+        assert [e.kind for e in copied.errors] == [ErrorKind.cross_mount]
+        read_back = await fs.read(paths=["/dst/a.txt", "/dst/b.txt"], authority=SYSTEM)
+        assert [row.content for row in read_back.rows] == ["a" * 3_000, "b" * 3_000]
+
+        # Even if a second file in one page grows past read_bytes between sizing and body read,
+        # internal_read() prevents silent wire truncation so drift surfaces as conflict, not bogus not_found.
+        orig_read = src_storage.read
+        grew = False
+
+        async def grow_after_sizing(*args: Any, **kwargs: Any) -> Rows[EntryRow]:
+            nonlocal grew
+            res = await orig_read(*args, **kwargs)
+            cols = kwargs.get("columns")
+            if not grew and cols is not None and "content" not in cols:
+                grew = True
+                assert (await fs.write(path="/d.txt", content="D" * 3_500, authority=SYSTEM)).success
+            return res
+
+        monkeypatch.setattr(src_storage, "read", grow_after_sizing)
+        with wire_ceilings():
+            drifted = await fs.copy(
+                copies=[
+                    TwoPathOperation(src="/c.txt", dest="/dst/c.txt"),
+                    TwoPathOperation(src="/d.txt", dest="/dst/d.txt"),
+                ],
+                authority=SYSTEM,
+            )
+        assert drifted.success is False
+        assert any(e.kind == ErrorKind.conflict and str(e.path) == "/d.txt" for e in drifted.errors)
+        assert not any(e.kind == ErrorKind.not_found for e in drifted.errors)
+    finally:
+        await fs.close()
+
+
+async def test_multi_mount_and_non_db_grep_content_shares_one_read_byte_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``grep(..., columns={'content'})`` enforces ``read_bytes`` cumulatively across mounts and custom storages."""
+    root_storage = InMemoryStorage()
+    m2_storage = InMemoryStorage()
+    m3_storage = InMemoryStorage()
+    fs = AsyncVirtualFileSystem(storage=root_storage)
+    try:
+        await fs.add_mount(m2_storage, "/m2")
+        await fs.add_mount(m3_storage, "/m3")
+        assert (await fs.write(path="/a.txt", content="needle " + ("a" * 600), authority=SYSTEM)).success
+        assert (await fs.write(path="/a2.txt", content="needle " + ("z" * 600), authority=SYSTEM)).success
+        assert (await fs.write(path="/m2/b.txt", content="needle " + ("b" * 600), authority=SYSTEM)).success
+        assert (await fs.write(path="/m3/c.txt", content="needle " + ("c" * 600), authority=SYSTEM)).success
+
+        # Direct storage.grep enforces ambient read_bytes when called outside AsyncVirtualFileSystem.
+        with verb_ceilings(read_bytes=700):
+            direct = await root_storage.grep(
+                pattern="needle", columns=frozenset({"content"}), allow_scan=True, authority=SYSTEM
+            )
+        assert [str(r.path) for r in direct.rows] == ["/a.txt"]
+        assert any(e.kind == ErrorKind.truncated for e in direct.errors)
+
+        # Across three mounts, mount 1 spends 607 bytes, mount 2 hits the 1,000-byte ceiling, and mount 3 is skipped.
+        assert (await fs.delete(path="/a2.txt", authority=SYSTEM)).success
+        m3_calls = _spy_kwargs(monkeypatch, m3_storage, "grep")
+        with verb_ceilings(read_bytes=1_000):
+            across = await fs.grep("needle", columns=frozenset({"content"}), allow_scan=True, authority=SYSTEM)
+        assert [str(r.path) for r in across.rows] == ["/a.txt"]
+        assert sum(e.kind == ErrorKind.truncated for e in across.errors) == 1
+        assert m3_calls == []
+
+        # Custom non-database backend is also bounded by the router fallback grep budget check.
+        class _StaticGrep(RecorderStorage):
+            async def grep(self, *_args: Any, **_kwargs: Any) -> Rows[GrepHit]:
+                line = GrepLine(number=1, start=0, end=6, content="needle")
+                rows = [
+                    GrepHit(
+                        path=Path("/one.txt"),
+                        kind="file",
+                        content="needle " + ("x" * 600),
+                        lines=(line,),
+                        populated=frozenset({"path", "kind", "content", "lines"}),
+                    ),
+                    GrepHit(
+                        path=Path("/two.txt"),
+                        kind="file",
+                        content="needle " + ("y" * 600),
+                        lines=(line,),
+                        populated=frozenset({"path", "kind", "content", "lines"}),
+                    ),
+                ]
+                return Rows[GrepHit](ops=("grep",), rows=rows)
+
+        await fs.add_mount(_StaticGrep(), "/custom")
+        with verb_ceilings(read_bytes=1_000):
+            custom_cut = await fs.grep("needle", paths=["/custom"], columns=frozenset({"content"}), authority=SYSTEM)
+        assert [str(r.path) for r in custom_cut.rows] == ["/custom/one.txt"]
+        assert any(e.kind == ErrorKind.truncated for e in custom_cut.errors)
+
+        with verb_ceilings(read_bytes=2_000):
+            custom_all = await fs.grep("needle", paths=["/custom"], columns=frozenset({"content"}), authority=SYSTEM)
+        assert [str(r.path) for r in custom_all.rows] == ["/custom/one.txt", "/custom/two.txt"]
+        assert custom_all.errors == []
     finally:
         await fs.close()

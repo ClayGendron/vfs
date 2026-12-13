@@ -142,6 +142,7 @@ def verb_tool_definitions(
 def wire_ceilings() -> AbstractContextManager[None]:
     """Return a context manager applying MCP wire ceilings for bounded verbs, batch lists, reads, and edits."""
     return verb_ceilings(
+        glob_max_count=WIRE_LIST_ROWS,
         search_limit=WIRE_SEARCH_LIMIT,
         traverse_limit=WIRE_TRAVERSE_LIMIT,
         traverse_depth=WIRE_TRAVERSE_DEPTH,

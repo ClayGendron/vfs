@@ -74,7 +74,14 @@ from typing import TYPE_CHECKING, Annotated, Final, NamedTuple
 from sqlalchemy import and_, case, func, select
 
 from vfs.batching import byte_chunked
-from vfs.deadline import WALL_TIME_BUDGET, WALL_TIME_CAUSE, Deadline, current_verb_ceilings
+from vfs.deadline import (
+    WALL_TIME_BUDGET,
+    WALL_TIME_CAUSE,
+    Deadline,
+    ReadBudget,
+    current_read_budget,
+    current_verb_ceilings,
+)
 from vfs.models import GrepHit, GrepLine
 from vfs.models.code_grams import GramOr, gram_query
 from vfs.models.postings import PostingCorruptionError
@@ -398,8 +405,11 @@ async def grep_rows(
     # out of the per-row assembly path.
     projected = tuple(fetched - {"content"} - DERIVED_FIELDS)
     carry_content = "content" in fetched and output_mode == "lines"
-    content_byte_cap = current_verb_ceilings().read_bytes if carry_content else None
-    carried_bytes = 0
+    budget: ReadBudget | None = None
+    if carry_content:
+        budget = current_read_budget()
+        if budget is None and (byte_cap := current_verb_ceilings().read_bytes) is not None:
+            budget = ReadBudget(limit=byte_cap)
     row_mask = fetched if carry_content else fetched - {"content"}
     if output_mode == "lines":
         row_mask = row_mask | {"lines"}
@@ -443,13 +453,12 @@ async def grep_rows(
             )
             for (mapping, text), row in zip(paired, spans, strict=True):
                 if row:
-                    if content_byte_cap is not None:
+                    if budget is not None:
                         body_size = len(text) if isinstance(text, bytes) else len(text.encode("utf-8"))
-                        if carried_bytes > 0 and carried_bytes + body_size > content_byte_cap:
-                            truncations.append(f"{content_byte_cap}-byte wire ceiling")
+                        if not budget.charge(body_size):
+                            truncations.append(f"{budget.limit}-byte wire ceiling")
                             content_capped = True
                             break
-                        carried_bytes += body_size
                     lines = tuple(GrepLine(number=m, start=s, end=e, content=c) for s, e, m, c in row)
                     hit = _observe_hit(
                         mapping, projected, mask, text, lines, None, carry_content=carry_content, mint=mint

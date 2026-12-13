@@ -539,7 +539,7 @@ class Outcome(BaseModel):
         return {}, errors
 
     def _drop_overlong(self) -> Self:
-        """Drop rows or keys exceeding ``MAX_PATH_LENGTH`` (overridden on :class:`Rows`)."""
+        """Drop rows or keys exceeding ``MAX_PATH_LENGTH`` (overridden on :class:`Rows` and :class:`Graph`)."""
         return self
 
     @classmethod

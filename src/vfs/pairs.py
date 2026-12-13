@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 from pydantic import ValidationError
 
 from vfs.batching import byte_chunked
+from vfs.deadline import current_verb_ceilings, internal_read
 from vfs.models import MEASURED_BODY, BodyMetrics, Change, Entry, EntryRow, measure_body
 from vfs.mounts import admits_refusal, invalid_path_error
 from vfs.offload import offload_pool, offloaded_per_call
@@ -452,12 +453,14 @@ def _stale_sources(
 
 def _pages(group: CrossMountGroup, sized: Mapping[Path, EntryRow]) -> Iterator[Sequence[CrossPair]]:
     """The pages a group is copied in: its pairs in order, cut where the sized bodies pass the page budget."""
+    wire_cap = current_verb_ceilings().read_bytes
+    page_budget = TRANSFER_PAGE_BYTES if wire_cap is None else min(TRANSFER_PAGE_BYTES, wire_cap)
 
     def size_of(pair: CrossPair) -> int:
         size = sized[pair.src_full].size_bytes
-        return TRANSFER_PAGE_BYTES + 1 if size is None else size
+        return page_budget + 1 if size is None else size
 
-    return iter(byte_chunked(group.pairs, size_of, TRANSFER_PAGE_BYTES))
+    return iter(byte_chunked(group.pairs, size_of, page_budget))
 
 
 def _page_vids(page: Sequence[CrossPair], dest_vids: Mapping[Path, VidOrAbsent]) -> dict[Path, VidOrAbsent]:
@@ -609,7 +612,8 @@ async def _read_page_bodies(
     for rels, cols in ((text_rels, _TEXT_COLUMNS), (bytes_rels, _BYTES_COLUMNS)):
         if not rels:
             continue
-        res = await dispatch(src_mount, "read", Rows[EntryRow], paths=rels, columns=cols, authority=authority)
+        with internal_read():
+            res = await dispatch(src_mount, "read", Rows[EntryRow], paths=rels, columns=cols, authority=authority)
         for err in res.errors:
             if _is_dir_wrong_kind(err):
                 detail = "source changed to a directory during copy"

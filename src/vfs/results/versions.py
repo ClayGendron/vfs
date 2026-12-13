@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Final, Self
 from pydantic import Field
 
 from vfs.models import VersionRow
-from vfs.paths import Path, rebase_overflows
+from vfs.paths import ROOT, Path, rebase_overflows
 from vfs.results.cut import Block, Body, checked_budget, cut_body
 from vfs.results.envelope import Rows, S, _merged_envelope, _unaddressable
 from vfs.results.kinds import Severity
@@ -166,26 +166,36 @@ class Versions(Rows[VersionRow]):
     def with_mount(self, mount: str) -> Self:
         if not mount:
             return self
-        mount_path = Path(mount)
-        errors: list[ResultError] = [e.with_mount(mount_path) for e in self.errors]
-        if mount_path == "/":
-            return self.model_copy(update={"errors": errors})
+        return self._rebase(Path(mount))
+
+    def _drop_overlong(self) -> Self:
+        return self._rebase(None)
+
+    def _rebase(self, mount: Path | None) -> Self:
+        errors: list[ResultError] = list(self.errors) if mount is None else [e.with_mount(mount) for e in self.errors]
+        check_mount = ROOT if mount is None else mount
+        if (
+            (mount is None or mount == "/")
+            and not any(rebase_overflows(check_mount, row.path) for row in self.rows)
+            and not any(rebase_overflows(check_mount, key) for key in self.next_versions)
+        ):
+            return self if mount is None else self.model_copy(update={"errors": errors})
         rows: list[VersionRow] = []
         overflowed: set[Path] = set()
         for row in self.rows:
-            if rebase_overflows(mount_path, row.path):
+            if rebase_overflows(check_mount, row.path):
                 if row.path not in overflowed:
                     overflowed.add(row.path)
-                    errors.append(_unaddressable(mount_path, {"local_path": str(row.path)}))
+                    errors.append(_unaddressable(mount, {"local_path": str(row.path)}))
                 continue
-            rows.append(row.with_mount(mount_path))
+            rows.append(row if mount is None else row.with_mount(mount))
         next_versions: dict[Path, str] = {}
         for local_path, token in self.next_versions.items():
-            if rebase_overflows(mount_path, local_path):
+            if rebase_overflows(check_mount, local_path):
                 if local_path not in overflowed:
-                    errors.append(_unaddressable(mount_path, {"next_versions": str(local_path)}))
+                    errors.append(_unaddressable(mount, {"next_versions": str(local_path)}))
                 continue
-            next_versions[local_path.with_mount(mount_path)] = token
+            next_versions[local_path if mount is None else local_path.with_mount(mount)] = token
         return self.model_copy(update={"rows": tuple(rows), "errors": errors, "next_versions": next_versions})
 
     def without_mount(self, mount: str) -> Self:

@@ -51,6 +51,7 @@ _ROW_CEILING: Final[ContextVar[int | None]] = ContextVar("vfs_row_ceiling", defa
 class VerbCeilings:
     """Ambient wire upper bounds on expensive verb parameters, each ``None`` when uncapped."""
 
+    glob_max_count: int | None = None
     search_limit: int | None = None
     traverse_limit: int | None = None
     traverse_depth: int | None = None
@@ -81,6 +82,7 @@ _DEFAULT_VERB_CEILINGS: Final = VerbCeilings()
 _VERB_CEILINGS: Final[ContextVar[VerbCeilings | None]] = ContextVar("vfs_verb_ceilings", default=None)
 _READ_BUDGET: Final[ContextVar[ReadBudget | None]] = ContextVar("vfs_read_budget", default=None)
 _STORED_PATH_BUDGET: Final[ContextVar[int | None]] = ContextVar("vfs_stored_path_budget", default=None)
+_INTERNAL_READ: Final[ContextVar[bool]] = ContextVar("vfs_internal_read", default=False)
 
 
 def current_row_ceiling() -> int | None:
@@ -113,6 +115,21 @@ def stored_path_budget(limit: int | None) -> Generator[None]:
         _STORED_PATH_BUDGET.reset(token)
 
 
+def is_internal_read() -> bool:
+    """Whether the active read is a server-side transfer fetch exempt from wire read-byte truncation."""
+    return _INTERNAL_READ.get()
+
+
+@contextmanager
+def internal_read() -> Generator[None]:
+    """Exempt server-side transfer reads from ambient wire ``read_bytes`` truncation."""
+    token = _INTERNAL_READ.set(True)
+    try:
+        yield
+    finally:
+        _INTERNAL_READ.reset(token)
+
+
 def current_verb_ceilings() -> VerbCeilings:
     """Return the active ambient wire ceilings for bounded verbs."""
     return _VERB_CEILINGS.get() or _DEFAULT_VERB_CEILINGS
@@ -121,6 +138,7 @@ def current_verb_ceilings() -> VerbCeilings:
 @contextmanager
 def verb_ceilings(
     *,
+    glob_max_count: int | None = None,
     search_limit: int | None = None,
     traverse_limit: int | None = None,
     traverse_depth: int | None = None,
@@ -132,6 +150,7 @@ def verb_ceilings(
     """Tighten ambient wire ceilings for bounded verbs, lists, reads, and edits."""
     cur = current_verb_ceilings()
     nxt = VerbCeilings(
+        glob_max_count=_tighter(cur.glob_max_count, glob_max_count),
         search_limit=_tighter(cur.search_limit, search_limit),
         traverse_limit=_tighter(cur.traverse_limit, traverse_limit),
         traverse_depth=_tighter(cur.traverse_depth, traverse_depth),
