@@ -274,3 +274,10 @@ Not yet: H1, a point taken for a set that is not read under it lets two audience
 2026-12-13, re-read on `3852fb81`: Fit to build: H8, M7 and L12 to L14 are answered and confirmed, H8 and L12 by runs on Postgres 16 with the clock moved between rounds and two reclaimers of one marker, no High or Medium stands, and L15 to L17 are write-ins, L15 carrying the lock of the pass's reclaim into a removal's step 4.
 
 2026-12-13, re-read on `1dbc4714`: Fit to build: part 8's H1 is answered in every free, in `reclaim_markers` and in every delete of a marker, the bound of the free held on SQLite and Postgres 16 against a row opened and closed again, no order run left a marker or a child, H6, H8, L12 and L15 still hold, and L18 to L20 are write-ins.
+
+## Round 7 disposition
+
+- L18: written in. Decision 13's `reclaim_markers` names its second, unlocked read of the keys the locked read did not return; a key with no row goes in `reclaimed`, a key that stands and is not a marker in `not_markers`.
+- L19: written in. Decision 8's departure also covers a row of this process in a flush already in flight at the discard, since the discard withdraws no flush already sent.
+- L20: answered differently. The new term is renamed "Formed" and `OpenedSession` is kept: parts 2, 3, 8 and 9 cite `OpenedSession`, and the term was used once, in its definition.
+- Write-in from part 3's amendment: decision 14's "Two cases are left" said part 3's ending deletes by the life it was handed; it is handed no life, deletes by the life written on the folder, and spares a folder whose life `live_lives` reads. Reworded.
