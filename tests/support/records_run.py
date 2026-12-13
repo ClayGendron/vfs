@@ -83,8 +83,26 @@ async def build_records_run(
         _set_clock(clock, datetime(2026, 12, 1, 9, 2, tzinfo=UTC))
         assert (await fs.grant("/drafts", "alice@example.com", "read_write", authority=SYSTEM)).success
 
+        _set_clock(clock, datetime(2026, 12, 1, 9, 2, 10, tzinfo=UTC))
+        assert (await fs.grant("/scratch", "bob@example.com", "read_write", authority=SYSTEM)).success
+
+        _set_clock(clock, datetime(2026, 12, 1, 9, 2, 20, tzinfo=UTC))
+        assert (await fs.write(path="/scratch/bob.md", content="Temporary.\n", parents=True, authority=BOB)).success
+
+        _set_clock(clock, datetime(2026, 12, 1, 9, 2, 30, tzinfo=UTC))
+        assert (await fs.delete("/scratch/bob.md", authority=BOB)).success
+
+        _set_clock(clock, datetime(2026, 12, 1, 9, 2, 40, tzinfo=UTC))
+        assert (await fs.revoke("/scratch", "bob@example.com", authority=SYSTEM)).success
+
         _set_clock(clock, datetime(2026, 12, 1, 9, 3, tzinfo=UTC))
         assert (await fs.add_member("group:eng", "alice@example.com", authority=SYSTEM)).success
+
+        _set_clock(clock, datetime(2026, 12, 1, 9, 3, 10, tzinfo=UTC))
+        assert (await fs.add_member("group:reviewers", "carol@example.com", authority=SYSTEM)).success
+
+        _set_clock(clock, datetime(2026, 12, 1, 9, 3, 20, tzinfo=UTC))
+        assert (await fs.remove_member("group:reviewers", "carol@example.com", authority=SYSTEM)).success
 
         _set_clock(clock, datetime(2026, 12, 1, 9, 4, tzinfo=UTC))
         assert (await fs.grant("/reports", "bob@example.com", "read", authority=ALICE)).success
@@ -130,6 +148,14 @@ async def build_records_run(
         assert delegated_grant.success
         assert delegated_grant.grants is not None and delegated_grant.grants[0].revision is not None
         past_revision = int(delegated_grant.grants[0].revision)
+
+        # Leave a trashed draft at /reports/q3.md stamped at the newer grant_revision while keeping the original live.
+        _set_clock(clock, datetime(2026, 12, 1, 9, 10, 10, tzinfo=UTC))
+        assert (await fs.move("/reports/q3.md", "/reports/q3-keep.md", authority=SYSTEM)).success
+        _set_clock(clock, datetime(2026, 12, 1, 9, 10, 20, tzinfo=UTC))
+        assert (await fs.write(path="/reports/q3.md", content="Superseded draft.\n", authority=SYSTEM)).success
+        _set_clock(clock, datetime(2026, 12, 1, 9, 10, 30, tzinfo=UTC))
+        assert (await fs.move("/reports/q3-keep.md", "/reports/q3.md", replace=True, authority=SYSTEM)).success
 
         _set_clock(clock, datetime(2026, 12, 1, 9, 11, tzinfo=UTC))
         assert (await fs.read("/reports/q3.md", authority=BOB)).success
@@ -206,7 +232,11 @@ async def build_records_run(
                     await session.execute(
                         select(tables.versions.c.call_id)
                         .join(tables.entry, tables.entry.c.entry_id == tables.versions.c.entry_id)
-                        .where(tables.entry.c.path == "/reports/q3.md", tables.versions.c.version_number == 1)
+                        .where(
+                            tables.entry.c.path == "/reports/q3.md",
+                            tables.entry.c.deleted_at.is_(None),
+                            tables.versions.c.version_number == 1,
+                        )
                     )
                 ).scalar_one()
             )

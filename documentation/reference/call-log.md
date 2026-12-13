@@ -6,7 +6,7 @@ Every call made through an open kernel — every routed verb, every `cli` shell 
 
 Anyone who may read the root's database may read the call log. A call log read with SQL needs a root on a database; a root in memory keeps its call log only in its process's private memory store. On Postgres, a role needs `SELECT` on `vfs_calls`, `vfs_call_subjects`, `vfs_call_writers`, and `vfs_call_losses` in the root's schema. On SQLite, anyone who can open the root's database file can read all four tables. A reader sees every verb called, who called it and on whose behalf, which paths and mounts it touched, how long it took, whether it succeeded, failed, raised, or was cancelled, and whether the record for any time window is complete, has known losses, or has an unclosed writer gap.
 
-The example queries below read one short run spanning two days on a database root. On day one the host sets the root posture to `none`, grants `alice@example.com` `read_write` on `/reports` and `/drafts`, and adds her to `group:eng`. Alice grants `bob@example.com` `read` on `/reports`, writes five files under `/reports` and `/drafts` in one call, and reads `/reports/q3.md`; an agent (`agent-7`) acting for Alice updates `/reports/q3.md`, searches `/reports`, runs `cat /reports/q3.md && ls /reports` (logging `cli`, `stat`, `read`, `stat`, and `ls`), and grants Bob `read` on `/reports/notes`. Bob reads `/reports/q3.md`, is refused when he tries to write it, and after Alice revokes his grant on `/reports` and the host removes her from `group:eng`, both `carol@example.com` and Bob are refused reading `/reports/q3.md`. Alice's write to `/drafts/scratch.md` loses its call-log row (`never_lands`) while committing its version; on day two Alice deletes `/reports/summary.md` and `/drafts/notes.md` and restores `/reports/summary.md` to `/reports/summary-restored.md`, `agent-7` deletes `/drafts/old.md`, the host destroys `/drafts/notes.md` and runs the retention pass expiring `/drafts/old.md`, and a second writer lists `/reports` as Alice before stopping without closing cleanly.
+The example queries below read one short run spanning two days on a database root. On day one the host sets the root posture to `none`, grants `alice@example.com` `read_write` on `/reports` and `/drafts`, briefly grants `bob@example.com` `/scratch` (where he writes and deletes `/scratch/bob.md` before the grant is revoked), adds Alice to `group:eng`, and adds and removes `carol@example.com` in `group:reviewers`. Alice grants `bob@example.com` `read` on `/reports`, writes five files under `/reports` and `/drafts` in one call, and reads `/reports/q3.md`; an agent (`agent-7`) acting for Alice updates `/reports/q3.md`, searches `/reports`, runs `cat /reports/q3.md && ls /reports` (logging `cli`, `stat`, `read`, `stat`, and `ls`), and grants Bob `read` on `/reports/notes`, after which the host leaves a superseded draft in trash at `/reports/q3.md` via a replacing move. Bob reads `/reports/q3.md`, is refused when he tries to write it, and after Alice revokes his grant on `/reports` and the host removes her from `group:eng`, both `carol@example.com` and Bob are refused reading `/reports/q3.md`. Alice's write to `/drafts/scratch.md` loses its call-log row (`never_lands`) while committing its version; on day two Alice deletes `/reports/summary.md` and `/drafts/notes.md` and restores `/reports/summary.md` to `/reports/summary-restored.md`, `agent-7` deletes `/drafts/old.md`, the host destroys `/drafts/notes.md` and runs the retention pass expiring `/drafts/old.md`, and a second writer lists `/reports` as Alice before stopping without closing cleanly.
 
 ## `vfs_calls`
 
@@ -220,9 +220,9 @@ day        | actor             | calls
 -----------+-------------------+------
 2026-12-01 | agent-7           | 8
 2026-12-01 | alice@example.com | 4
-2026-12-01 | bob@example.com   | 3
+2026-12-01 | bob@example.com   | 5
 2026-12-01 | carol@example.com | 1
-2026-12-01 | system            | 5
+2026-12-01 | system            | 12
 2026-12-02 | agent-7           | 1
 2026-12-02 | alice@example.com | 3
 2026-12-02 | system            | 2

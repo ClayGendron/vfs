@@ -403,6 +403,8 @@ class DialectProfile:
     oldest the PostgreSQL project supports, moving with its window; ``None`` checks nothing.
     ``claim_lock_wait_ms``: how long a keyed call's claim waits, once, on another send of its key still
     running, set for that one statement; ``None`` where the wait is the writer lock's, as on SQLite.
+    ``accepts_nul_and_overwide_text``: the engine stores NUL bytes and strings wider than declared
+    ``VARCHAR(N)`` lengths in text columns (SQLite's flexible text typing); ``False`` elsewhere.
     """
 
     name: str
@@ -449,6 +451,7 @@ class DialectProfile:
     bytewise_keys: bool = False
     oldest_server: tuple[int, ...] | None = None
     claim_lock_wait_ms: int | None = None
+    accepts_nul_and_overwide_text: bool = False
 
 
 SQLITE_VEC_PROBE: Final = "SELECT vec_version()"
@@ -525,6 +528,7 @@ SQLITE: Final = DialectProfile(
     live_index_hint="INDEXED BY {index}",
     attempts_out_of_reach=True,
     bytewise_keys=True,
+    accepts_nul_and_overwide_text=True,
 )
 
 POSTGRESQL: Final = DialectProfile(

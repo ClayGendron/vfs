@@ -39,10 +39,12 @@ from vfs.call_ids import _epoch_ms, current_call, current_call_id, floor_ulid, u
 from vfs.call_log import LOG_LIFETIME
 from vfs.decisions import Decision
 from vfs.kernel_store import DESTROY_CHUNK, KernelStore
+from vfs.kernel_store import destroy as destroy_mod
 from vfs.kernel_store.calls import _cutoff_and_floor, call_writers_destroyer
 from vfs.results import Severity
 from vfs.steps import Step
 from vfs.storage.backends.database import seams
+from vfs.storage.backends.database.failures import StaleSnapshot
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
@@ -784,11 +786,14 @@ async def test_a_chunk_is_four_statements_and_removes_at_most_its_limit(place: R
         await fs.close()
 
     assert chunk_counts == [DESTROY_CHUNK, DESTROY_CHUNK, 2_000, 0]
-    for dml in chunk_stmts[:3]:
+    for idx, dml in enumerate(chunk_stmts[:3]):
         assert len(dml) == 4
         verbs = [item.sql.lstrip().split()[0].upper() for item in dml]
         assert verbs == ["SELECT", "SELECT", "DELETE", "DELETE"]
-        assert all(item.binds <= 3 for item in dml), [item.binds for item in dml]
+        assert dml[0].binds <= 4 and "ORDER BY" in dml[0].sql.upper()
+        if idx > 0:
+            assert ">" in dml[0].sql and "<" in dml[0].sql
+        assert dml[1].binds <= 4 and ">=" in dml[1].sql and "<" in dml[1].sql
         assert dml[2].binds == 2 and ">=" in dml[2].sql
         assert dml[3].binds == 2 and ">=" in dml[3].sql
     assert len(chunk_stmts[3]) == 1
@@ -1389,3 +1394,190 @@ async def test_log_lifetime_writes_nothing_to_a_mount(place: RecordPlace) -> Non
         assert meta_rows[0]["history_days"] == 90
     finally:
         await fs.close()
+
+
+@pytest.mark.parametrize("place", SERVER_ENGINES, indirect=True)
+async def test_a_concurrent_flush_during_destroy_chunk_leaves_no_orphaned_subjects(place: RecordPlace) -> None:
+    """Under Postgres REPEATABLE READ, a mid-chunk call commit cannot lose its call while keeping its subjects."""
+    lifetime = timedelta(hours=1)
+    fs, _, _ = _make_fs(place, start=START + timedelta(hours=2), log_lifetime=lifetime)
+    try:
+        assert (await fs.ls("/", authority=SYSTEM)).success
+        await fs._kernel_store.drain()
+
+        seeded_times = [START + timedelta(milliseconds=offset) for offset in (0, 1, 3, 4)]
+        seeded_rows = [_call_row(ulid_at(ts), ts, path=f"/s/{idx}.txt") for idx, ts in enumerate(seeded_times)]
+        seeded_subjects = [
+            {"call_id": row["call_id"], "principal_id": "alice@example.com", "started_at": row["started_at"]}
+            for row in seeded_rows
+        ]
+        await _seed_calls(fs._kernel_store, seeded_rows, seeded_subjects)
+
+        mid_ts = START + timedelta(milliseconds=2)
+        mid_id = ulid_at(mid_ts)
+        mid_row = _call_row(mid_id, mid_ts, path="/s/mid.txt")
+        mid_subjects: list[dict[str, object]] = [
+            {"call_id": mid_id, "principal_id": "alice@example.com", "started_at": mid_ts},
+            {"call_id": mid_id, "principal_id": "bob@example.com", "started_at": mid_ts},
+        ]
+
+        rival = KernelStore(place)
+        original_calls = fs._kernel_store._destroyers["calls"]
+        injected = False
+        orphan_counts: list[int] = []
+        mid_seen_between: list[tuple[bool, int]] = []
+
+        class _InjectAfterSubjectsDelete:
+            def __init__(self, inner: Transaction) -> None:
+                self._inner = inner
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._inner, name)
+
+            async def execute(self, statement: Any, *args: Any, **kwargs: Any) -> Any:
+                nonlocal injected
+                result = await self._inner.execute(statement, *args, **kwargs)
+                sql_text = str(statement).upper()
+                if not injected and sql_text.startswith("DELETE FROM") and "VFS_CALL_SUBJECTS" in sql_text:
+                    injected = True
+                    await _seed_calls(rival, [mid_row], mid_subjects)
+                return result
+
+        async def wrapped_calls(store: KernelStore, transaction: Transaction, now: datetime, limit: int) -> int:
+            proxy = _InjectAfterSubjectsDelete(transaction) if not injected else transaction
+            return await original_calls(store, proxy, now, limit)  # ty: ignore[invalid-argument-type]
+
+        original_between = fs._kernel_store._writer.let_one_flush
+
+        async def inspect_between() -> None:
+            calls_after = {row["call_id"] for row in await _fetch_table(place, "calls")}
+            subjects_after = await _fetch_table(place, "call_subjects")
+            orphan_counts.append(sum(1 for row in subjects_after if row["call_id"] not in calls_after))
+            mid_seen_between.append(
+                (mid_id in calls_after, sum(1 for row in subjects_after if row["call_id"] == mid_id))
+            )
+            await original_between()
+
+        fs._kernel_store._destroyers["calls"] = wrapped_calls
+        fs._kernel_store._writer.let_one_flush = inspect_between
+        try:
+            assert (await fs.destroy(authority=SYSTEM)).success
+            await fs._kernel_store.drain()
+        finally:
+            await rival.close()
+    finally:
+        await fs.close()
+
+    assert injected is True
+    assert orphan_counts and all(count == 0 for count in orphan_counts), orphan_counts
+    # After chunk 1, mid_row and both its subjects stayed invisible to chunk 1's snapshot; chunk 2 swept them.
+    assert mid_seen_between[0] == (True, 2), mid_seen_between
+    remaining_calls = {row["call_id"] for row in await _fetch_table(place, "calls")}
+    remaining_subjects = await _fetch_table(place, "call_subjects")
+    assert mid_id not in remaining_calls
+    assert all(row["call_id"] in remaining_calls for row in remaining_subjects)
+
+
+@pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
+async def test_calls_destroyer_advances_cursor_across_chunks_and_resets_on_retry(
+    place: RecordPlace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Multi-chunk destroy advances via > cursor, drops staged cursor on retry, and sweeps late-flushed older rows."""
+    monkeypatch.setattr(destroy_mod, "DESTROY_CHUNK", 2)
+    lifetime = timedelta(hours=1)
+    fs, _, clock = _make_fs(place, start=START + timedelta(hours=2), log_lifetime=lifetime)
+    try:
+        assert (await fs.ls("/", authority=SYSTEM)).success
+        await fs._kernel_store.drain()
+
+        seeded = [
+            _call_row(ulid_at(START + timedelta(milliseconds=offset)), START + timedelta(milliseconds=offset))
+            for offset in (2, 3, 4, 5)
+        ]
+        seeded_subjects = [
+            {"call_id": row["call_id"], "principal_id": "alice@example.com", "started_at": row["started_at"]}
+            for row in seeded
+        ]
+        late_ts = START + timedelta(milliseconds=1)
+        late_row = _call_row(ulid_at(late_ts), late_ts, path="/late.txt")
+        late_subject: dict[str, object] = {
+            "call_id": late_row["call_id"],
+            "principal_id": "alice@example.com",
+            "started_at": late_ts,
+        }
+        all_expired = {str(row["call_id"]) for row in (*seeded, late_row)}
+        await _seed_calls(fs._kernel_store, seeded, seeded_subjects)
+
+        # Direct call outside destroy_pass exercises the no-pass cursor path cleanly.
+        assert destroy_mod.pass_cursor_after("calls") is None
+        destroy_mod.stage_pass_cursor("calls", None)
+        direct = fs._kernel_store._destroyers["calls"]
+        direct_removed = await fs._kernel_store.commit(lambda tx: direct(fs._kernel_store, tx, START, 2))
+        assert direct_removed == 0
+
+        sent = statements_of(fs._kernel_store)
+        original_calls = fs._kernel_store._destroyers["calls"]
+        original_between = fs._kernel_store._writer.let_one_flush
+        rival = KernelStore(place)
+        attempt_probes: list[tuple[int, list[str]]] = []
+        chunk2_failed = False
+        late_inserted = False
+
+        async def wrapped_calls(store: KernelStore, transaction: Transaction, now: datetime, limit: int) -> int:
+            nonlocal chunk2_failed
+            before = len(sent)
+            removed = await original_calls(store, transaction, now, limit)
+            selects = [item.sql for item in sent[before:] if item.sql.lstrip().upper().startswith("SELECT")]
+            attempt_probes.append((removed, selects))
+            if len(attempt_probes) == 2 and not chunk2_failed:
+                chunk2_failed = True
+                raise StaleSnapshot("force chunk 2 retry before commit")
+            return removed
+
+        async def insert_late_after_chunk1() -> None:
+            nonlocal late_inserted
+            if not late_inserted:
+                late_inserted = True
+                await _seed_calls(rival, [late_row], [late_subject])
+            await original_between()
+
+        fs._kernel_store._destroyers["calls"] = wrapped_calls
+        fs._kernel_store._writer.let_one_flush = insert_late_after_chunk1
+
+        # On Postgres, hold an older REPEATABLE READ snapshot open so deleted keys stay live in the index during chunks.
+        holder_conn: Any = None
+        holder_store: KernelStore | None = None
+        try:
+            if str(place.url).startswith("postgresql"):
+                holder_store = KernelStore(place)
+                await holder_store.ensure_ready()
+                holder_conn = await holder_store._engine_core().engine.connect()
+                await holder_conn.execution_options(isolation_level="REPEATABLE READ")
+                await holder_conn.execute(select(holder_store.tables.calls.c.call_id).limit(1))
+
+            assert (await fs.destroy(authority=SYSTEM)).success
+            await fs._kernel_store.drain()
+        finally:
+            if holder_conn is not None:
+                await holder_conn.rollback()
+                await holder_conn.close()
+            if holder_store is not None:
+                await holder_store.close()
+            await rival.close()
+    finally:
+        await fs.close()
+
+    assert chunk2_failed is True and late_inserted is True
+    # Attempt 0: chunk 1 (2 rows, no >); Attempt 1: chunk 2 aborted try (2 rows, >);
+    # Attempt 2: chunk 2 retry (2 rows, STILL > c3, not c5!); Attempt 3: chunk 3 (> empty -> fallback finds late_row);
+    # Attempt 4: termination (0 rows).
+    assert [count for count, _ in attempt_probes] == [2, 2, 2, 1, 0], attempt_probes
+    assert ">" not in attempt_probes[0][1][0]
+    assert ">" in attempt_probes[1][1][0] and ">=" in attempt_probes[1][1][1]
+    assert ">" in attempt_probes[2][1][0] and ">=" in attempt_probes[2][1][1]
+    assert ">" in attempt_probes[3][1][0] and ">" not in attempt_probes[3][1][1]
+    remaining_ids = {row["call_id"] for row in await _fetch_table(place, "calls")}
+    assert all_expired.isdisjoint(remaining_ids)
+    assert all(row["call_id"] in remaining_ids for row in await _fetch_table(place, "call_subjects"))
+    assert clock() == START + timedelta(hours=2)

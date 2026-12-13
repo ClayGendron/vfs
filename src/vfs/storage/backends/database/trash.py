@@ -134,12 +134,7 @@ from vfs.storage.backends.database.serialized import (
     snapshot_columns,
 )
 from vfs.storage.backends.database.staging import occupant_exists, required_refusal
-from vfs.storage.backends.database.trash_history import (
-    change_row,
-    file_rows,
-    subject_rows,
-)
-from vfs.storage.backends.database.trash_history import record as record_trash
+from vfs.storage.backends.database.trash_history import record_change
 from vfs.storage.grants import LEVEL_RANK, ancestors_and_self
 from vfs.vid import ABSENT
 
@@ -295,9 +290,7 @@ async def delete_rows(
     deleted_roots = {Path._brand(row["path"]): row["entry_id"] for row in directories} if cascade else {}
     await admit_beneath(session, list(deleted_roots), trash_roots=deleted_roots)
     await bump_many(session, entry, profile, membership_budget, [row["parent_id"] for row in claims])
-    change = change_row("delete", who, now)
-    change_id = str(change["change_id"])
-    await record_trash(session, tables, change, subject_rows(change_id, who), file_rows(change_id, claims))
+    await record_change(session, tables, "delete", who, now, claims)
     return Rows[Change](ops=("delete",), rows=rows)
 
 
@@ -696,9 +689,7 @@ async def destroy_expired_roots(
         return refused("destroy", classified(ErrorKind.permission_denied, path)), False
     ordered = sorted(roots, key=lambda r: (r["path"], r["deleted_at"]))
     stamped = datetime.now(UTC) if now is None else now
-    change = change_row("expire", authority, stamped)
-    change_id = str(change["change_id"])
-    await record_trash(session, tables, change, subject_rows(change_id, authority), file_rows(change_id, ordered))
+    await record_change(session, tables, "expire", authority, stamped, ordered)
     rows = [_observe_destroyed(root, mint) for root in ordered]
     return Rows[Change](ops=("destroy",), rows=rows), has_more
 
@@ -733,9 +724,7 @@ async def destroy_rows(
     proof = tombstone_side(entry, trashed=True)
     await _purge(session, tables, profile, membership_budget, scope, proof, open_only=open_only, judged=True)
     root = next(member for member in plan.members if member["entry_id"] == plan.root_id)
-    change = change_row("destroy", authority, datetime.now(UTC))
-    change_id = str(change["change_id"])
-    await record_trash(session, tables, change, subject_rows(change_id, authority), file_rows(change_id, [root]))
+    await record_change(session, tables, "destroy", authority, datetime.now(UTC), [root])
     return Rows[Change](ops=("destroy",), rows=[_observe_destroyed(member, mint) for member in plan.members])
 
 
@@ -974,16 +963,8 @@ async def _apply_restore(
         return refused("restore", anchor_parents)
     await _rewire_restored(call, live, judged.claims, plan.moved, anchor_parents)
     who = Authority.system() if call.authority is None else call.authority
-    change = change_row("restore", who, now)
-    change_id = str(change["change_id"])
     to_map = {c.row["entry_id"]: str(c.dest) for c in judged.claims if not c.in_place}
-    await record_trash(
-        session,
-        call.tables,
-        change,
-        subject_rows(change_id, who),
-        file_rows(change_id, [c.row for c in judged.claims], to=to_map),
-    )
+    await record_change(session, call.tables, "restore", who, now, [c.row for c in judged.claims], to=to_map)
     pending = [
         PendingRow(c.dest, "created", c.row["kind"], c.row["version"] + 1, c.row["size_bytes"], c.row["entry_id"])
         for c in judged.claims

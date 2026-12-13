@@ -28,6 +28,8 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+import warnings
+import weakref
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, Protocol
@@ -54,6 +56,7 @@ TASK_NAME: Final = "vfs-kernel-store"
 """The name of the store's one background task."""
 
 _log: Final = logging.getLogger(__name__)
+_ABANDONED: Final[set[asyncio.Task[None]]] = set()
 
 _HELD: Final = (
     "the kernel store at %s could not be written (%s); records written behind are held in memory, "
@@ -177,6 +180,7 @@ class BehindWriter:
         self._flush_waiters: list[asyncio.Future[None]] = []
         self._task: asyncio.Task[None] | None = None
         self._wake: asyncio.Event | None = None
+        self._finalizer: weakref.finalize | None = None
         self._generation = 0
         # The close's budget, handed to the task, which takes it into a local at its next turn.
         self._told: Deadline | None = None
@@ -317,6 +321,7 @@ class BehindWriter:
             if not self._stopped and (self._buffer or self._any_owes()):
                 self._start()
             self._closed = True
+        self._detach_finalizer()
         task = self._task
         if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
             return _ended(None, None)
@@ -332,6 +337,7 @@ class BehindWriter:
         """
         self._closed = True
         self._stopped = True
+        self._detach_finalizer()
         self._drop_buffer()
         if not self._flight:
             self._report_close()
@@ -471,6 +477,11 @@ class BehindWriter:
             waiter.set_result(None)
         self._flush_waiters.clear()
 
+    def _detach_finalizer(self) -> None:
+        if self._finalizer is not None:
+            self._finalizer.detach()
+            self._finalizer = None
+
     def _start(self) -> None:
         """Start the task on the running loop, unless it runs there; a task on another loop is retired."""
         loop = asyncio.get_running_loop()
@@ -482,8 +493,16 @@ class BehindWriter:
         if elsewhere:
             # The task belongs to the loop of the last put: the old one sees a newer generation and ends.
             self._wake_task()
-        self._wake = asyncio.Event()
-        self._task = loop.create_task(self._run(self._generation), name=TASK_NAME, context=contextvars.Context())
+        self._detach_finalizer()
+        wake = asyncio.Event()
+        self._wake = wake
+        new_task = loop.create_task(
+            _drive_writer(weakref.ref(self), self._generation, wake),
+            name=TASK_NAME,
+            context=contextvars.Context(),
+        )
+        self._task = new_task
+        self._finalizer = weakref.finalize(self, _abandon_writer, new_task, wake, loop, self._label)
 
     def _wake_task(self) -> None:
         task, wake = self._task, self._wake
@@ -494,47 +513,6 @@ class BehindWriter:
             wake.set()
         elif not loop.is_closed():
             loop.call_soon_threadsafe(wake.set)
-
-    async def _run(self, generation: int) -> None:
-        """The task: flush while rows wait or an account owes once per wake, then wait to be woken."""
-        wake = self._wake
-        assert wake is not None
-        told: Deadline | None = None
-        empty_flushed = False
-        while generation == self._generation and not self._stopped:
-            if self._told is not None:
-                told, self._told = self._told, None
-            if told is not None:
-                await self._flush_at_close(told)
-                break
-            wake.clear()
-            if self._buffer:
-                ran = await self._flush_once(None)
-                if ran is not None:
-                    may_continue, outcome = ran
-                    if outcome.refused is not None and not self._buffer:
-                        empty_flushed = True
-                    elif may_continue:
-                        empty_flushed = False
-                    if may_continue:
-                        continue
-            elif self._any_owes() and not empty_flushed:
-                empty_flushed = True
-                ran = await self._flush_once(None)
-                if ran is not None and ran[0] and self._buffer:
-                    empty_flushed = False
-                    continue
-            self._release_flush_waiters()
-            if not self._buffer and not self._flight and not wake.is_set():
-                self._settle_idle_drains()
-            self._sleeping = True
-            try:
-                await wake.wait()
-            finally:
-                self._sleeping = False
-            empty_flushed = False
-        if generation == self._generation:
-            self._finish()
 
     async def _flush_at_close(self, deadline: Deadline) -> None:
         """Flush what waits, drop what remains before the last write, then run one final empty-row flush if owed."""
@@ -704,12 +682,88 @@ class BehindWriter:
 
     def _finish(self) -> None:
         """The task ends: what is left is dropped and counted, and the close's one warning is said."""
+        self._detach_finalizer()
         if self._closed:
             self._stopped = True
         self._drop_buffer()
         self._report_close()
         self._settle_drains()
         self._release_flush_waiters()
+
+
+async def _drive_writer(
+    writer_ref: weakref.ref[BehindWriter],
+    generation: int,
+    wake: asyncio.Event,
+) -> None:
+    """Drive one writer task holding only a weakref across idle waits so GC can reclaim an unclosed writer."""
+    told: Deadline | None = None
+    empty_flushed = False
+    while True:
+        writer = writer_ref()
+        if writer is None or generation != writer._generation or writer._stopped:
+            break
+        if writer._told is not None:
+            told, writer._told = writer._told, None
+        if told is not None:
+            await writer._flush_at_close(told)
+            break
+        wake.clear()
+        if writer._buffer:
+            ran = await writer._flush_once(None)
+            if ran is not None:
+                may_continue, outcome = ran
+                if outcome.refused is not None and not writer._buffer:
+                    empty_flushed = True
+                elif may_continue:
+                    empty_flushed = False
+                if may_continue:
+                    continue
+        elif writer._any_owes() and not empty_flushed:
+            empty_flushed = True
+            ran = await writer._flush_once(None)
+            if ran is not None and ran[0] and writer._buffer:
+                empty_flushed = False
+                continue
+        writer._release_flush_waiters()
+        if not writer._buffer and not writer._flight and not wake.is_set():
+            writer._settle_idle_drains()
+        writer._sleeping = True
+        del writer
+        try:
+            await wake.wait()
+        finally:
+            woken = writer_ref()
+            if woken is not None:
+                woken._sleeping = False
+            del woken
+        empty_flushed = False
+    if (final := writer_ref()) is not None and generation == final._generation:
+        final._finish()
+
+
+def _abandon_writer(
+    task: asyncio.Task[None],
+    wake: asyncio.Event,
+    loop: asyncio.AbstractEventLoop,
+    label: str,
+) -> None:
+    """Wake and cleanly finish an unclosed writer task when its owner is garbage-collected."""
+    if task.done():
+        return
+    warnings.warn(f"unclosed kernel store at {label}; call await fs.close()", ResourceWarning, stacklevel=2)
+    if loop.is_closed():
+        return
+    _ABANDONED.add(task)
+    task.add_done_callback(_ABANDONED.discard)
+    try:
+        running = asyncio.get_running_loop()
+    except RuntimeError:
+        running = None
+    if running is loop:
+        wake.set()
+    else:
+        loop.call_soon_threadsafe(wake.set)
 
 
 async def _ended(task: asyncio.Task[None] | None, timeout: float | None) -> None:

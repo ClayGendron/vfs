@@ -14,12 +14,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import gc
 import logging
 import os
 import random
 import subprocess
 import sys
-from typing import TYPE_CHECKING, Any, NamedTuple
+import warnings
+import weakref
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from uuid import uuid4
 
 import pytest
@@ -55,12 +58,13 @@ from tests.support.kernel_store import (
     without_waiting,
 )
 from tests.support.server_schemas import server_storage
-from vfs import AsyncVirtualFileSystem, RecordPlace, SQLiteStorage, VirtualFileSystem
+from vfs import AsyncVirtualFileSystem, InMemoryStorage, RecordPlace, SQLiteStorage, VirtualFileSystem
 from vfs import deadline as deadline_module
 from vfs.kernel_store import BEHIND_CAPACITY, FLUSH_ROWS, BehindKind, KernelStore, KernelStoreUnavailable
+from vfs.kernel_store import behind as behind_mod
 from vfs.models.kernel_rows import KERNEL_FORMAT_VERSION
 from vfs.results import ErrorKind
-from vfs.storage.backends.database import seams
+from vfs.storage.backends.database import DatabaseStorage, seams
 
 if TYPE_CHECKING:
     import pathlib
@@ -1619,6 +1623,92 @@ async def test_a_drop_by_the_bound_alone_is_said_once_and_counted_when_the_buffe
         await store_ref.drain()
     infos_ref = records(caplog, "INFO")
     assert len(infos_ref) == 1 and "1" in infos_ref[0]
+
+
+async def test_dropping_an_unclosed_filesystem_reclaims_cleanly_with_resource_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guards an unclosed AsyncVirtualFileSystem whose idle behind task would log Task was destroyed while pending."""
+    loop = asyncio.get_running_loop()
+    loop_errors: list[dict[str, Any]] = []
+    previous_handler = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, context: loop_errors.append(context))
+    try:
+
+        async def _make_and_drop() -> weakref.ref[AsyncVirtualFileSystem]:
+            with monkeypatch.context() as mp:
+                mp.setattr(
+                    DatabaseStorage,
+                    "__init__",
+                    getattr(DatabaseStorage.__init__, "__wrapped__", DatabaseStorage.__init__),
+                )
+                mp.setattr(
+                    KernelStore,
+                    "__init__",
+                    getattr(KernelStore.__init__, "__wrapped__", KernelStore.__init__),
+                )
+                fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+            res = await fs.ls("/")
+            assert res.success
+            await fs._kernel_store.drain()
+            return weakref.ref(fs)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            fs_ref = await _make_and_drop()
+            gc.collect()
+            await turns_of_the_loop()
+            gc.collect()
+            await turns_of_the_loop()
+
+        assert fs_ref() is None
+        resource_msgs = [str(w.message) for w in caught if issubclass(w.category, ResourceWarning)]
+        assert any("unclosed kernel store" in msg for msg in resource_msgs), resource_msgs
+        assert loop_errors == [], loop_errors
+        assert not behind_mod._ABANDONED
+
+        # Edge paths of _abandon_writer: done task (no-op), closed loop (warns only), and cross-thread wake.
+        done_task: asyncio.Task[None] = loop.create_task(asyncio.sleep(0))
+        await done_task
+        with warnings.catch_warnings(record=True) as done_caught:
+            warnings.simplefilter("always", ResourceWarning)
+            behind_mod._abandon_writer(done_task, asyncio.Event(), loop, "done")
+        assert done_caught == []
+
+        class _ClosedLoopStub:
+            def is_closed(self) -> bool:
+                return True
+
+        wake_pending = asyncio.Event()
+
+        async def _wait_none() -> None:
+            await wake_pending.wait()
+
+        pending_task: asyncio.Task[None] = loop.create_task(_wait_none())
+        await turns_of_the_loop()
+        try:
+            with warnings.catch_warnings(record=True) as closed_caught:
+                warnings.simplefilter("always", ResourceWarning)
+                behind_mod._abandon_writer(
+                    pending_task,
+                    wake_pending,
+                    cast("asyncio.AbstractEventLoop", _ClosedLoopStub()),
+                    "closed-loop",
+                )
+            assert any("closed-loop" in str(w.message) for w in closed_caught)
+            assert pending_task not in behind_mod._ABANDONED
+
+            with warnings.catch_warnings(record=True) as thread_caught:
+                warnings.simplefilter("always", ResourceWarning)
+                await asyncio.to_thread(behind_mod._abandon_writer, pending_task, wake_pending, loop, "off-thread")
+            await pending_task
+            assert any("off-thread" in str(w.message) for w in thread_caught)
+            assert not behind_mod._ABANDONED
+        finally:
+            wake_pending.set()
+            await pending_task
+    finally:
+        loop.set_exception_handler(previous_handler)
 
 
 # ---------------------------------------------------------------------------

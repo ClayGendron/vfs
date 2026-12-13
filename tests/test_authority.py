@@ -348,7 +348,8 @@ def test_the_owner_key_ignores_order_kind_scopes_and_repeats() -> None:
     one = Authority.on_behalf_of({ALICE, BOB}, actor=BOT)
     rescoped_bob = Principal("bob", kind="service", scopes=frozenset({"x"}))
     other = Authority.on_behalf_of({rescoped_bob, Principal("alice"), BOB}, actor=Principal("bot"))
-    assert other.subject_names == ("alice", "bob", "bob")
+    assert len(other.subjects) == 3
+    assert other.subject_names == ("alice", "bob")
     assert {owner_key(one), owner_key(other)} == {owner_key(one)}
 
 

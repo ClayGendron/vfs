@@ -47,8 +47,11 @@ KERNEL_TABLE_PREFIXES: Final = ("vfs_kernel_", "vfs_session", "vfs_job", "vfs_ca
 # Families cached by schema: a host with many tenants in their own schemas rebuilds the cold ones.
 _FAMILY_CACHE: Final = 64
 
-# Maximum character width of short identifier labels kept on a call row.
-_MAX_LABEL_LENGTH: Final = 255
+MAX_ERROR_KIND_LENGTH: Final = 64
+"""Maximum character width of ``vfs_calls.error_kind``."""
+
+MAX_LABEL_LENGTH: Final = 255
+"""Maximum character width of short identifier labels kept on a call or writer row."""
 
 
 class KernelTables(NamedTuple):
@@ -103,7 +106,7 @@ def build_kernel_tables(schema: str | None = None) -> KernelTables:
         Column("elapsed_ns", BigInteger, nullable=True),
         Column("verb", String(32), nullable=False),
         Column("status", String(16), nullable=False),
-        Column("error_kind", String(64), nullable=True),
+        Column("error_kind", String(MAX_ERROR_KIND_LENGTH), nullable=True),
         Column("exit_code", Integer, nullable=True),
         Column("rows", Integer, nullable=True),
         Column("rows_changed", Integer, nullable=True),
@@ -118,11 +121,11 @@ def build_kernel_tables(schema: str | None = None) -> KernelTables:
         Column("target", BytewiseString(MAX_PATH_LENGTH), nullable=True),
         Column("path_count", Integer, nullable=False),
         Column("paths", Text, nullable=True),
-        Column("session_id", BytewiseString(_MAX_LABEL_LENGTH), nullable=True),
-        Column("turn_id", BytewiseString(_MAX_LABEL_LENGTH), nullable=True),
+        Column("session_id", BytewiseString(MAX_LABEL_LENGTH), nullable=True),
+        Column("turn_id", BytewiseString(MAX_LABEL_LENGTH), nullable=True),
         Column("job_id", BytewiseString(32), nullable=True),
-        Column("request_key", BytewiseString(_MAX_LABEL_LENGTH), nullable=True),
-        Column("client", String(_MAX_LABEL_LENGTH), nullable=True),
+        Column("request_key", BytewiseString(MAX_LABEL_LENGTH), nullable=True),
+        Column("client", String(MAX_LABEL_LENGTH), nullable=True),
         Column("arguments", Text, nullable=True),
         Column("line", Text, nullable=True),
         Column("stdout", Text, nullable=True),
@@ -150,7 +153,7 @@ def build_kernel_tables(schema: str | None = None) -> KernelTables:
         "vfs_call_writers",
         metadata,
         Column("writer", ULIDKey(), primary_key=True),
-        Column("host", String(_MAX_LABEL_LENGTH), nullable=True),
+        Column("host", String(MAX_LABEL_LENGTH), nullable=True),
         Column("pid", Integer, nullable=True),
         Column("started_at", DateTime(timezone=True), nullable=False),
         Column("written_at", DateTime(timezone=True), nullable=False),

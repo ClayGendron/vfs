@@ -253,15 +253,17 @@ class KernelStore:
         """
         return await self._transact(fn, writer=False, to_its_end=False)
 
-    async def commit(self, fn: Callable[[Transaction], Awaitable[T]]) -> T:
+    async def commit(self, fn: Callable[[Transaction], Awaitable[T]], *, repeatable: bool = False) -> T:
         """Run *fn* on one writer transaction and commit it when *fn* returns; return what *fn* returns.
 
-        An exception from *fn* rolls back and is raised as it is. A store
-        failure, retries that run out among them, raises
+        With *repeatable*, the transaction runs at the engine's snapshot
+        isolation (``REPEATABLE READ`` on Postgres) so multiple statements in
+        *fn* see one snapshot. An exception from *fn* rolls back and is raised
+        as it is. A store failure, retries that run out among them, raises
         :class:`KernelStoreUnavailable`.
         """
         self._warn_of_memory()
-        return await self._transact(fn, writer=True, to_its_end=False)
+        return await self._transact(fn, writer=True, to_its_end=False, repeatable=repeatable)
 
     async def record_after(self, fn: Callable[[Transaction], Awaitable[object]]) -> ResultError | None:
         """Commit the record of a change that has landed; ``None``, or the warning the change's result carries.
@@ -621,6 +623,7 @@ class KernelStore:
         writer: bool,
         to_its_end: bool,
         at_close: Deadline | None = None,
+        repeatable: bool = False,
     ) -> T:
         # A flush at close is the close's own work: it is not refused, not counted in flight, and makes one try.
         if at_close is None:
@@ -628,7 +631,7 @@ class KernelStore:
         try:
             await self._first_touch(at_close)
             core = self._engine_core()
-            options = self._options(writer=writer, at_close=at_close)
+            options = self._options(writer=writer, at_close=at_close, repeatable=repeatable)
 
             async def body() -> T:
                 await seam("kernel-store:before-try")
@@ -671,10 +674,18 @@ class KernelStore:
                 for pool in (began_on, engine.pool):
                     await greenlet_spawn(pool.dispose)
 
-    def _options(self, *, writer: bool, at_close: Deadline | None = None) -> dict[str, str | bool | int]:
+    def _options(
+        self,
+        *,
+        writer: bool,
+        at_close: Deadline | None = None,
+        repeatable: bool = False,
+    ) -> dict[str, str | bool | int]:
         options: dict[str, str | bool | int] = {"vfs_writer": True} if writer else {}
-        # As a topology verb's: a counter and a claim read what a rival committed while they waited for its lock.
-        if (isolation := self._engine_core().profile.topology_isolation) is not None:
+        profile = self._engine_core().profile
+        # Snapshot isolation keeps multi-statement chunks on one view; otherwise topology isolation reads rivals.
+        isolation = profile.op_isolation if repeatable else profile.topology_isolation
+        if isolation is not None:
             options["isolation_level"] = isolation
         if at_close is not None and (left := at_close.remaining()) is not None:
             # Half of what is left, in milliseconds, for SQLite's wait for its writer; busy_timeout bounds it too.

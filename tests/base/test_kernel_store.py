@@ -395,3 +395,47 @@ def test_a_session_cannot_reach_the_kernel_store(face: type) -> None:
         returns = inspect.signature(member.fget if isinstance(member, property) else member).return_annotation
         assert "KernelStore" not in str(returns), name
     assert public
+
+
+async def test_first_call_on_sqlite_file_root_succeeds_when_kernel_store_first_touch_holds_write_lock(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guards SQLite first-touch lock contention when default log=True wakes the kernel store on the first call."""
+    fs = _file_kernel(tmp_path)
+    store = fs._kernel_store
+    mount_storage = fs.mounts()[0].storage
+    assert isinstance(mount_storage, SQLiteStorage)
+    lock_held = asyncio.Event()
+    release_lock = asyncio.Event()
+
+    real_point = store._serialization_point
+
+    async def hold_store_lock(connection: Any) -> None:
+        await real_point(connection)
+        lock_held.set()
+        await release_lock.wait()
+
+    real_settings = mount_storage._host.apply_file_settings
+
+    async def wait_until_store_holds_lock() -> None:
+        await lock_held.wait()
+        await real_settings()
+
+    monkeypatch.setattr(store, "_serialization_point", hold_store_lock)
+    monkeypatch.setattr(mount_storage._host, "apply_file_settings", wait_until_store_holds_lock)
+    try:
+        write_task = asyncio.create_task(fs.write(path="/first.txt", content="hello"))
+        await lock_held.wait()
+        await turns_of_the_loop()
+        assert not write_task.done()
+        release_lock.set()
+        written = await write_task
+        assert written.success is True, written.errors
+        read_back = await fs.read("/first.txt")
+        assert read_back.success is True and read_back.rows[0].content == "hello"
+        await store.drain()
+        assert await count_rows(store, store.tables.calls) >= 1
+    finally:
+        release_lock.set()
+        await fs.close()

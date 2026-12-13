@@ -39,7 +39,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import KW_ONLY, InitVar, dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Final, Literal, cast
+from typing import TYPE_CHECKING, Final, Literal, cast, get_args
 
 from vfs.result_errors import ErrorKind, ResultError, classified
 
@@ -57,7 +57,7 @@ PrincipalKind = Literal["user", "service", "system", "anonymous"]
 ``system`` the actor of :meth:`Authority.system` and nothing else;
 ``anonymous`` the named nobody of :meth:`Authority.anonymous`."""
 
-_PRINCIPAL_KINDS: Final[tuple[str, ...]] = ("user", "service", "system", "anonymous")
+_PRINCIPAL_KINDS: Final[tuple[str, ...]] = get_args(PrincipalKind)
 
 Provenance = Literal["edge", "constructed", "attested", "system"]
 """How the authority was proven: verified at the transport edge,
@@ -347,8 +347,8 @@ class Authority:
 
     @property
     def subject_names(self) -> tuple[str, ...]:
-        """Every subject's ``sub``, sorted — the shape attribution rows store."""
-        return tuple(sorted(p.sub for p in self.subjects))
+        """Every distinct subject ``sub``, sorted — the shape attribution rows store."""
+        return tuple(sorted({str.__str__(p.sub) for p in self.subjects}))
 
     @property
     def owner_subject(self) -> str | None:
@@ -605,8 +605,11 @@ def owner_key(authority: Authority) -> str:
     The key is not secret, since anyone who knows the names can work it out. It is only ever computed
     from an :class:`Authority`, and never accepted from a caller.
     """
-    names = sorted(set(authority.subject_names))
-    payload = json.dumps([OWNER_KEY_DOMAIN, authority.actor.sub, names], ensure_ascii=False, separators=(",", ":"))
+    payload = json.dumps(
+        [OWNER_KEY_DOMAIN, authority.actor.sub, authority.subject_names],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
     return hashlib.sha256(payload.encode("utf-8", "surrogatepass")).hexdigest()
 
 

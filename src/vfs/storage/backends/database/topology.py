@@ -93,8 +93,7 @@ from vfs.storage.backends.database.serialized import (
 )
 from vfs.storage.backends.database.staging import occupant_exists, occupant_record, required_refusal
 from vfs.storage.backends.database.trash import tombstone_roots
-from vfs.storage.backends.database.trash_history import change_row, file_rows, subject_rows
-from vfs.storage.backends.database.trash_history import record as record_trash
+from vfs.storage.backends.database.trash_history import record_change
 from vfs.storage.backends.database.versions import digest_raw, mint_copied_versions, mint_replaced_copy_version
 from vfs.vid import ABSENT
 
@@ -403,9 +402,7 @@ async def transfer_rows(
         return refused(op, *errors)
     if ledger.replaced:
         who = Authority.system() if authority is None else authority
-        change = change_row("move", who, call.now)
-        change_id = str(change["change_id"])
-        await record_trash(session, tables, change, subject_rows(change_id, who), file_rows(change_id, ledger.replaced))
+        await record_change(session, tables, "move", who, call.now, ledger.replaced)
     finals = await final_rows(session, entry, profile, membership_budget, [str(p.path) for p in ledger.pending])
     rows = [observe_final(p, finals.get(str(p.path)), mint, hashed=True) for p in ledger.pending]
     return Rows[Change](ops=(op,), rows=rows, errors=ledger.warnings)

@@ -16,10 +16,11 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
 from sqlalchemy import delete, insert, literal, select, tuple_
 
-from vfs.call_ids import MonotonicUlid, current_call_id
+from vfs.call_ids import MonotonicUlid
 from vfs.call_ids import floor_ulid as floor_ulid
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.failures import plain
+from vfs.storage.backends.database.rights_history import who_columns, who_subject_rows
 from vfs.storage.backends.database.slices import SQL_INT_MAX
 
 if TYPE_CHECKING:
@@ -44,15 +45,6 @@ HISTORY_SLICE_LIMIT: Final = 5_000
 _CHANGE_ULIDS: Final = MonotonicUlid()
 
 
-class _Current:
-    """Sentinel instructing :func:`change_row` to read :func:`~vfs.call_ids.current_call_id`."""
-
-    __slots__ = ()
-
-
-_CURRENT: Final = _Current()
-
-
 class ExpiredHistory(NamedTuple):
     """Outcome of one bounded history-expiry slice: file rows removed and whether more remain."""
 
@@ -72,31 +64,19 @@ def change_id_at(instant: datetime) -> str:
     return _CHANGE_ULIDS.at(instant)
 
 
-def change_row(
-    verb: TrashVerb,
-    authority: Authority,
-    now: datetime,
-    *,
-    call_id: str | _Current | None = _CURRENT,
-) -> dict[str, object]:
+def change_row(verb: TrashVerb, authority: Authority, now: datetime) -> dict[str, object]:
     """Build one eight-column ``vfs_trash_history`` row for *verb* made by *authority* at *now*."""
-    source = authority.source_identity
-    resolved_call_id = current_call_id() if isinstance(call_id, _Current) else call_id
     return {
         "change_id": change_id_at(now),
         "changed_at": now,
         "verb": plain(verb),
-        "actor": plain(authority.actor.sub),
-        "actor_kind": plain(authority.actor.kind),
-        "provenance": plain(authority.provenance),
-        "source_identity": None if source is None else plain(source),
-        "call_id": resolved_call_id,
+        **who_columns(authority),
     }
 
 
 def subject_rows(change_id: str, authority: Authority) -> list[dict[str, object]]:
     """Build one ``vfs_trash_history_subjects`` row per subject of *authority*; empty under the system actor."""
-    return [{"change_id": change_id, "principal_id": plain(name)} for name in authority.subject_names]
+    return who_subject_rows({"change_id": change_id}, authority)
 
 
 def file_rows(
@@ -137,6 +117,21 @@ async def record(
     await bulk_insert(session, tables.trash_history_entries, files)
 
 
+async def record_change(
+    session: AsyncSession,
+    tables: VFSTables,
+    verb: TrashVerb,
+    authority: Authority,
+    now: datetime,
+    rows: Sequence[Mapping[Any, Any]],
+    to: Mapping[str, str] | None = None,
+) -> None:
+    """Build and append one trash-history change with its subject and file rows."""
+    change = change_row(verb, authority, now)
+    change_id = str(change["change_id"])
+    await record(session, tables, change, subject_rows(change_id, authority), file_rows(change_id, rows, to=to))
+
+
 async def remove_expired(
     session: AsyncSession,
     tables: VFSTables,
@@ -145,12 +140,14 @@ async def remove_expired(
 ) -> ExpiredHistory:
     """Remove at most *limit* oldest trash-history file rows older than *cutoff*, plus their spent headers.
 
-    Each statement carries at most three binds. When fewer than *limit* + 1
-    file rows sit below *cutoff*, every row older than *cutoff* across all
-    three tables is deleted and ``has_more`` is false. Otherwise the *limit*
-    oldest file rows are removed by a typed composite-key range, and subject
-    and change rows are deleted up through the last change whose final file
-    row left in this slice, leaving zero orphaned headers at any stop point.
+    Each statement carries at most four binds and a two-sided scalar
+    ``change_id`` range from the ordered oldest-key probe so index range scans
+    hold even under stale planner statistics. When fewer than *limit* + 1 file
+    rows sit below *cutoff*, every row older than *cutoff* across all three
+    tables is deleted and ``has_more`` is false. Otherwise the *limit* oldest
+    file rows are removed by a typed composite-key range, and subject and
+    change rows are deleted up through the last change whose final file row
+    left in this slice, leaving zero orphaned headers at any stop point.
     """
     if limit < 1:
         raise ValueError(f"limit must be at least 1, got {limit}")
@@ -160,13 +157,14 @@ async def remove_expired(
     bound = floor_ulid(cutoff)
 
     # Quiet passes return in one key-indexed probe and issue zero DELETE statements.
-    probe = select(entries.c.change_id).where(entries.c.change_id < bound).limit(1)
-    if (await session.execute(probe)).first() is None:
+    probe = select(entries.c.change_id).where(entries.c.change_id < bound).order_by(entries.c.change_id).limit(1)
+    oldest = (await session.execute(probe)).scalar_one_or_none()
+    if oldest is None:
         return ExpiredHistory(0, False)
 
     peek_stmt = (
         select(entries.c.change_id, entries.c.entry_id)
-        .where(entries.c.change_id < bound)
+        .where(entries.c.change_id >= oldest, entries.c.change_id < bound)
         .order_by(entries.c.change_id, entries.c.entry_id)
         .offset(limit - 1)
         .limit(2)
@@ -181,20 +179,30 @@ async def remove_expired(
         )
         deleted = cast(
             "CursorResult[Any]",
-            await session.execute(delete(entries).where(tuple_(entries.c.change_id, entries.c.entry_id) <= bound_pair)),
+            await session.execute(
+                delete(entries).where(
+                    entries.c.change_id >= oldest,
+                    entries.c.change_id <= last_cid,
+                    tuple_(entries.c.change_id, entries.c.entry_id) <= bound_pair,
+                )
+            ),
         )
         if next_cid != last_cid:
-            await session.execute(delete(subjects).where(subjects.c.change_id <= last_cid))
-            await session.execute(delete(history).where(history.c.change_id <= last_cid))
+            await session.execute(
+                delete(subjects).where(subjects.c.change_id >= oldest, subjects.c.change_id <= last_cid)
+            )
+            await session.execute(delete(history).where(history.c.change_id >= oldest, history.c.change_id <= last_cid))
         else:
-            await session.execute(delete(subjects).where(subjects.c.change_id < last_cid))
-            await session.execute(delete(history).where(history.c.change_id < last_cid))
+            await session.execute(
+                delete(subjects).where(subjects.c.change_id >= oldest, subjects.c.change_id < last_cid)
+            )
+            await session.execute(delete(history).where(history.c.change_id >= oldest, history.c.change_id < last_cid))
         return ExpiredHistory(max(0, int(deleted.rowcount)), True)
 
     deleted = cast(
         "CursorResult[Any]",
-        await session.execute(delete(entries).where(entries.c.change_id < bound)),
+        await session.execute(delete(entries).where(entries.c.change_id >= oldest, entries.c.change_id < bound)),
     )
-    await session.execute(delete(subjects).where(subjects.c.change_id < bound))
-    await session.execute(delete(history).where(history.c.change_id < bound))
+    await session.execute(delete(subjects).where(subjects.c.change_id >= oldest, subjects.c.change_id < bound))
+    await session.execute(delete(history).where(history.c.change_id >= oldest, history.c.change_id < bound))
     return ExpiredHistory(max(0, int(deleted.rowcount)), False)

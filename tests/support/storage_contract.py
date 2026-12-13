@@ -4413,8 +4413,7 @@ class StorageContract:
     async def test_each_trash_change_writes_its_caller_once_and_a_row_for_each_file(
         self, storage: ConformanceBackend
     ) -> None:
-        if not isinstance(storage, DatabaseStorage):
-            pytest.skip("backend exposes no database tables")
+        assert isinstance(storage, DatabaseStorage)
         assert (await storage.first_touch()).success is True
         alice = Authority.of(Principal("alice@example.com"))
         bob = Authority.of(Principal("bob@example.com"))
@@ -4487,8 +4486,7 @@ class StorageContract:
 
     @needs("write", "delete")
     async def test_a_deleted_directory_is_one_file_row(self, storage: ConformanceBackend) -> None:
-        if not isinstance(storage, DatabaseStorage):
-            pytest.skip("backend exposes no database tables")
+        assert isinstance(storage, DatabaseStorage)
         assert (await storage.first_touch()).success is True
         alice = Authority.of(Principal("alice@example.com"))
         entries = [
@@ -4517,8 +4515,7 @@ class StorageContract:
     async def test_a_move_that_replaces_a_live_file_records_the_file_it_replaced(
         self, storage: ConformanceBackend
     ) -> None:
-        if not isinstance(storage, DatabaseStorage):
-            pytest.skip("backend exposes no database tables")
+        assert isinstance(storage, DatabaseStorage)
         assert (await storage.first_touch()).success is True
         alice = Authority.of(Principal("alice@example.com"))
         for p in ("/free.txt", "/s1.txt", "/t1.txt", "/s2.txt", "/t2.txt", "/s3.txt", "/t3.txt"):
@@ -4561,8 +4558,7 @@ class StorageContract:
 
     @needs("write", "delete", "restore")
     async def test_a_restore_to_another_path_records_both_paths(self, storage: ConformanceBackend) -> None:
-        if not isinstance(storage, DatabaseStorage):
-            pytest.skip("backend exposes no database tables")
+        assert isinstance(storage, DatabaseStorage)
         assert (await storage.first_touch()).success is True
         alice = Authority.of(Principal("alice@example.com"))
         entries = [
@@ -4612,8 +4608,7 @@ class StorageContract:
 
     @needs("write", "delete", "destroy")
     async def test_a_destroy_leaves_its_row_after_the_file_is_gone(self, storage: ConformanceBackend) -> None:
-        if not isinstance(storage, DatabaseStorage):
-            pytest.skip("backend exposes no database tables")
+        assert isinstance(storage, DatabaseStorage)
         assert (await storage.first_touch()).success is True
         alice = Authority.of(Principal("alice@example.com"))
         entries = [Entry(path=Path("/gone/a.txt"), content="a"), Entry(path=Path("/gone/b.txt"), content="b")]
@@ -4651,8 +4646,7 @@ class StorageContract:
 
     @needs("write", "edit", "delete", "restore", "move", "copy", "destroy")
     async def test_a_call_that_changes_nothing_writes_no_history(self, storage: ConformanceBackend) -> None:
-        if not isinstance(storage, DatabaseStorage):
-            pytest.skip("backend exposes no database tables")
+        assert isinstance(storage, DatabaseStorage)
         assert (await storage.first_touch()).success is True
         alice = Authority.of(Principal("alice@example.com"))
 
@@ -4696,8 +4690,7 @@ class StorageContract:
 
     @needs("write", "delete", "mkdir")
     async def test_the_trash_history_names_who_made_the_change(self, storage: ConformanceBackend) -> None:
-        if not isinstance(storage, DatabaseStorage):
-            pytest.skip("backend exposes no database tables")
+        assert isinstance(storage, DatabaseStorage)
         assert (await storage.first_touch()).success is True
         svc = Authority.on_behalf_of(
             {Principal("ann@example.com"), Principal("bob@example.com")},
@@ -4753,8 +4746,7 @@ class StorageContract:
 
     @needs("write", "delete", "destroy")
     async def test_the_retention_pass_records_every_root_it_destroys(self, storage: ConformanceBackend) -> None:
-        if not isinstance(storage, DatabaseStorage):
-            pytest.skip("backend exposes no database tables")
+        assert isinstance(storage, DatabaseStorage)
         assert (await storage.first_touch()).success is True
         rebuilder = _rebuilder_of(storage)
         pair = Authority.on_behalf_of(
@@ -4820,8 +4812,7 @@ class StorageContract:
         ids=["3-files", "10000-files"],
     )
     async def test_every_version_a_call_writes_names_that_call(self, storage: ConformanceBackend, count: int) -> None:
-        if not isinstance(storage, DatabaseStorage):
-            pytest.skip("backend exposes no database tables")
+        assert isinstance(storage, DatabaseStorage)
         assert (await storage.first_touch()).success is True
         fs = AsyncVirtualFileSystem(storage=storage)
         try:
@@ -4848,8 +4839,7 @@ class StorageContract:
     async def test_an_overwrite_names_the_new_call_and_the_old_version_keeps_its_own(
         self, storage: ConformanceBackend
     ) -> None:
-        if not isinstance(storage, DatabaseStorage):
-            pytest.skip("backend exposes no database tables")
+        assert isinstance(storage, DatabaseStorage)
         assert (await storage.first_touch()).success is True
         system = Authority.system()
         fs = AsyncVirtualFileSystem(storage=storage)
@@ -4919,8 +4909,7 @@ class StorageContract:
 
     @needs("write", "delete", "grant", "destroy")
     async def test_a_write_on_a_storage_called_directly_names_no_call(self, storage: ConformanceBackend) -> None:
-        if not isinstance(storage, DatabaseStorage):
-            pytest.skip("backend exposes no database tables")
+        assert isinstance(storage, DatabaseStorage)
         assert (await storage.first_touch()).success is True
         system = Authority.system()
         assert (
@@ -4961,8 +4950,7 @@ class StorageContract:
         "write", "delete", "move", "restore", "destroy", "grant", "revoke", "set_posture", "add_member", "remove_member"
     )
     async def test_a_rights_change_and_a_trash_change_name_their_call(self, storage: ConformanceBackend) -> None:
-        if not isinstance(storage, DatabaseStorage):
-            pytest.skip("backend exposes no database tables")
+        assert isinstance(storage, DatabaseStorage)
         assert (await storage.first_touch()).success is True
         system = Authority.system()
         child = InMemoryStorage(name="child")
@@ -5073,8 +5061,7 @@ class StorageContract:
 
     @needs("write")
     async def test_a_write_adds_no_statement_for_its_call_id(self, storage: ConformanceBackend) -> None:
-        if not isinstance(storage, DatabaseStorage):
-            pytest.skip("backend exposes no database tables")
+        assert isinstance(storage, DatabaseStorage)
         assert (await storage.first_touch()).success is True
         system = Authority.system()
         # Warm up with one file so directory/statistics setup is settled for both measurements.
@@ -5096,3 +5083,35 @@ class StorageContract:
         stamped_count = len(with_call.verbs())
 
         assert stamped_count == baseline_count
+
+    @needs("write", "delete", "restore")
+    async def test_repeated_subject_name_writes_one_subject_row_on_version_and_trash_changes(
+        self, storage: ConformanceBackend
+    ) -> None:
+        """Two subject Principals sharing one sub with different kinds/scopes succeed and store one subject row."""
+        assert isinstance(storage, DatabaseStorage)
+        assert (await storage.first_touch()).success is True
+        repeated = Authority.on_behalf_of(
+            {Principal("alice"), Principal("alice", kind="service", scopes=frozenset({"x"}))},
+            actor=Principal("bot", kind="service"),
+        )
+        assert len(repeated.subjects) == 2 and repeated.subject_names == ("alice",)
+        assert (await storage.write(entries=[Entry(path=Path("/dup.txt"), content="ok")], authority=repeated)).success
+        assert (await storage.delete(path=Path("/dup.txt"), authority=repeated)).success
+        assert (await storage.restore(path=Path("/dup.txt"), authority=repeated)).success
+
+        tables = storage._host.tables
+        async with storage._host.session_factory() as session:
+            ver_subs = (await session.execute(select(tables.version_subjects.c.principal_id))).scalars().all()
+            trash_subs = (
+                await session.execute(
+                    select(tables.trash_history.c.verb, tables.trash_history_subjects.c.principal_id)
+                    .join(
+                        tables.trash_history_subjects,
+                        tables.trash_history_subjects.c.change_id == tables.trash_history.c.change_id,
+                    )
+                    .order_by(tables.trash_history.c.change_id)
+                )
+            ).all()
+        assert ver_subs == ["alice"]
+        assert [(row.verb, row.principal_id) for row in trash_subs] == [("delete", "alice"), ("restore", "alice")]

@@ -19,6 +19,7 @@ flush goes first, so rows written behind wait a chunk and not a pass.
 from __future__ import annotations
 
 import logging
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Final, TypeAlias
 
 from sqlalchemy import and_, exists, select
@@ -46,6 +47,32 @@ _log: Final = logging.getLogger(__name__)
 _FAILED: Final = (
     "a destroy pass of the kernel store at %s failed after %d records were removed (%s); the next pass starts over"
 )
+
+
+class _PassCursor:
+    """Per-pass cursor map whose staged values promote only after their chunk commits."""
+
+    __slots__ = ("committed", "staged")
+
+    def __init__(self) -> None:
+        self.committed: dict[str, str | None] = {}
+        self.staged: dict[str, str | None] = {}
+
+
+_PASS_CURSOR: Final[ContextVar[_PassCursor | None]] = ContextVar("vfs_destroy_pass_cursor", default=None)
+
+
+def pass_cursor_after(key: str) -> str | None:
+    """Return the committed cursor for *key* in the active :func:`destroy_pass`, or ``None``."""
+    cursor = _PASS_CURSOR.get()
+    return None if cursor is None else cursor.committed.get(key)
+
+
+def stage_pass_cursor(key: str, value: str | None) -> None:
+    """Stage *value* as the cursor for *key* in the active pass; promoted only after commit."""
+    cursor = _PASS_CURSOR.get()
+    if cursor is not None:
+        cursor.staged[key] = value
 
 
 # ---------------------------------------------------------------------------
@@ -111,16 +138,21 @@ async def destroy_pass(
     *keeps_records* says whether the place holds the kernel's tables at
     all; a place that holds none is swept of nothing and given no table.
     *between* runs between two chunks, and lets the store's own flush go
-    first. A pass that fails logs one ``WARNING`` and raises.
+    first. Each chunk commits at snapshot isolation so dependent and parent
+    deletes see one view. A pass that fails logs one ``WARNING`` and raises.
     """
     removed = 0
+    cursor = _PassCursor()
+    token = _PASS_CURSOR.set(cursor)
     try:
         if not await keeps_records():
             return 0
         now = store.now()
         for destroyer in destroyers:
             while True:
-                found = await store.commit(_chunk(store, destroyer, now))
+                found = await store.commit(_chunk(store, destroyer, now, cursor), repeatable=True)
+                cursor.committed.update(cursor.staged)
+                cursor.staged.clear()
                 removed += found
                 if not found:
                     break
@@ -128,6 +160,8 @@ async def destroy_pass(
     except Exception as failure:
         _log.warning(_FAILED, label, removed, failure)
         raise
+    finally:
+        _PASS_CURSOR.reset(token)
     return removed
 
 
@@ -136,10 +170,13 @@ async def destroy_pass(
 # ---------------------------------------------------------------------------
 
 
-def _chunk(store: KernelStore, destroyer: Destroyer, now: datetime) -> Callable[[Transaction], Awaitable[int]]:
-    """The ``fn`` of one chunk's commit: one call of *destroyer*, with the pass's clock and the chunk's limit."""
+def _chunk(
+    store: KernelStore, destroyer: Destroyer, now: datetime, cursor: _PassCursor
+) -> Callable[[Transaction], Awaitable[int]]:
+    """The ``fn`` of one chunk's commit: one call of *destroyer*, clearing staged cursors on each retry."""
 
     async def chunk(transaction: Transaction) -> int:
+        cursor.staged.clear()
         return await destroyer(store, transaction, now, DESTROY_CHUNK)
 
     return chunk

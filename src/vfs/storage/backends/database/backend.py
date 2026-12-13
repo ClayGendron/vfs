@@ -131,7 +131,7 @@ from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.search import VectorLeg, search_rows
 from vfs.storage.backends.database.topology import transfer_rows
 from vfs.storage.backends.database.trash import DestroyPlan, RestorePlan, delete_rows, destroy_rows, restore_rows
-from vfs.storage.backends.database.trash_history import checked_history_days
+from vfs.storage.backends.database.trash_history import DEFAULT_HISTORY_DAYS, checked_history_days
 from vfs.storage.backends.database.traverse import GraphRequest, Site, traverse_rows
 from vfs.storage.backends.database.version_reads import VersionReadTarget, read_version_rows
 from vfs.storage.backends.database.writes import append_rows, edit_rows, measured_entries, mkdir_rows, write_rows
@@ -236,7 +236,7 @@ class DatabaseStorage:
         name: str = "database",
         description: str | None = None,
         trash_days: int = 90,
-        history_days: int = 365,
+        history_days: int = DEFAULT_HISTORY_DAYS,
         replay_hours: int = 24,
         grep_wall_seconds: float = WALL_TIME_BUDGET,
         search_wall_seconds: float = WALL_TIME_BUDGET,

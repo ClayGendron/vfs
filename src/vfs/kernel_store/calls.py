@@ -11,6 +11,7 @@ from sqlalchemy import and_, delete, exists, or_, select
 
 from vfs.call_ids import floor_ulid
 from vfs.kernel_store.behind import BehindAccount, BehindKind
+from vfs.kernel_store.destroy import pass_cursor_after, stage_pass_cursor
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -128,32 +129,14 @@ CALLS: Final = calls_kind()
 """Stateless behind kind for call-log rows and their companion subject rows."""
 
 
-def _cutoff_and_floor(now: datetime, lifetime: timedelta) -> tuple[datetime, str] | None:
-    """Compute UTC ``(cutoff, floor_ulid(cutoff))``, or ``None`` if *now - lifetime* underflows ``datetime.min``."""
-    utc = now.astimezone(UTC) if now.tzinfo is not None else now.replace(tzinfo=UTC)
-    try:
-        cutoff = utc - lifetime
-    except OverflowError:
-        return None
-    return (cutoff, floor_ulid(cutoff))
-
-
-async def _oldest_expired_call_id(transaction: Transaction, calls: Table, floor: str) -> str | None:
-    """Return the smallest ``call_id`` below *floor* via an ordered primary-key lookup, or ``None``."""
-    return (
-        await transaction.execute(
-            select(calls.c.call_id).where(calls.c.call_id < floor).order_by(calls.c.call_id).limit(1)
-        )
-    ).scalar_one_or_none()
-
-
 def calls_destroyer(lifetime: timedelta) -> Destroyer:
     """Remove expired ``vfs_calls`` and their ``vfs_call_subjects`` in bounded key-range chunks.
 
-    Each chunk finds the oldest standing call id below the cutoff floor and the
-    ``limit``-th call id below the floor, then deletes matching rows from
-    ``vfs_call_subjects`` and ``vfs_calls`` in one transaction over that two-sided
-    key range so Postgres avoids stale-statistics table scans.
+    Each chunk finds the oldest standing call id past the previous committed
+    chunk cursor and below the cutoff floor, then probes the ``limit``-th call
+    id from that lower bound and deletes matching rows from ``vfs_call_subjects``
+    and ``vfs_calls`` in one transaction over that two-sided key range so
+    Postgres avoids stale-statistics table scans and re-walking dead index keys.
     """
 
     async def destroy(store: KernelStore, transaction: Transaction, now: datetime, limit: int) -> int:
@@ -164,14 +147,18 @@ def calls_destroyer(lifetime: timedelta) -> Destroyer:
         calls = store.tables.calls
         subjects = store.tables.call_subjects
 
-        oldest = await _oldest_expired_call_id(transaction, calls, floor)
+        after = pass_cursor_after("calls")
+        oldest = await _oldest_expired_call_id(transaction, calls, floor, after=after)
+        if oldest is None and after is not None:
+            # Check once from the start in case an older call flushed behind after an earlier chunk committed.
+            oldest = await _oldest_expired_call_id(transaction, calls, floor)
         if oldest is None:
             return 0
 
         last = (
             await transaction.execute(
                 select(calls.c.call_id)
-                .where(calls.c.call_id < floor)
+                .where(calls.c.call_id >= oldest, calls.c.call_id < floor)
                 .order_by(calls.c.call_id)
                 .limit(1)
                 .offset(limit - 1)
@@ -187,6 +174,7 @@ def calls_destroyer(lifetime: timedelta) -> Destroyer:
 
         await transaction.execute(delete(subjects).where(subject_range))
         deleted = delete(calls).where(call_range).execution_options(preserve_rowcount=True)
+        stage_pass_cursor("calls", last)
         return (await transaction.execute(deleted)).rowcount  # ty: ignore[missing-attribute]
 
     return destroy
@@ -241,3 +229,28 @@ def call_writers_destroyer(lifetime: timedelta) -> Destroyer:
         return removed
 
     return destroy
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _cutoff_and_floor(now: datetime, lifetime: timedelta) -> tuple[datetime, str] | None:
+    """Compute UTC ``(cutoff, floor_ulid(cutoff))``, or ``None`` if *now - lifetime* underflows ``datetime.min``."""
+    utc = now.astimezone(UTC) if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    try:
+        cutoff = utc - lifetime
+    except OverflowError:
+        return None
+    return (cutoff, floor_ulid(cutoff))
+
+
+async def _oldest_expired_call_id(
+    transaction: Transaction, calls: Table, floor: str, *, after: str | None = None
+) -> str | None:
+    """Return the smallest ``call_id`` below *floor* (and above *after* when set) via the primary key."""
+    predicate = calls.c.call_id < floor if after is None else and_(calls.c.call_id > after, calls.c.call_id < floor)
+    return (
+        await transaction.execute(select(calls.c.call_id).where(predicate).order_by(calls.c.call_id).limit(1))
+    ).scalar_one_or_none()

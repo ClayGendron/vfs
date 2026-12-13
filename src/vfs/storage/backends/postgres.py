@@ -19,6 +19,7 @@ from vfs.deadline import WALL_TIME_BUDGET
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database.drivers import url_of_engine
 from vfs.storage.backends.database.embed import EMBED_CONCURRENCY, EMBED_TIMEOUT_SECONDS
+from vfs.storage.backends.database.trash_history import DEFAULT_HISTORY_DAYS
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -90,7 +91,7 @@ class PostgresStorage(DatabaseStorage):
         name: str = "database",
         description: str | None = None,
         trash_days: int = 90,
-        history_days: int = 365,
+        history_days: int = DEFAULT_HISTORY_DAYS,
         replay_hours: int = 24,
         grep_wall_seconds: float = WALL_TIME_BUDGET,
         search_wall_seconds: float = WALL_TIME_BUDGET,

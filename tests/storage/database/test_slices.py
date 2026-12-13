@@ -449,19 +449,51 @@ async def test_old_history_is_removed_in_slices_of_a_fixed_size(env_var: str | N
             await session.commit()
 
         assert await _history_counts(storage) == (4, 8, 12_001)
+        if env_var is not None:
+            # Capture the exact statements remove_expired emits over the 12k standing rows and verify Postgres plans.
+            captured: list[tuple[str, Any]] = []
+
+            def _capture_explain(_conn: Any, _cur: Any, sql: str, params: Any, *_rest: Any) -> None:
+                if "vfs_trash_history" in sql and sql.lstrip().upper().startswith(("SELECT", "DELETE")):
+                    captured.append((sql, params))
+
+            event.listen(storage._host.engine.sync_engine, "before_cursor_execute", _capture_explain)
+            try:
+                async with storage._host.session_factory() as probe_session:
+                    await trash_history_module.remove_expired(
+                        probe_session, tables, instant - timedelta(days=365), limit=100
+                    )
+                    await probe_session.rollback()
+            finally:
+                event.remove(storage._host.engine.sync_engine, "before_cursor_execute", _capture_explain)
+            assert len(captured) == 5
+            async with storage._host.engine.connect() as conn:
+                for sql, bind_params in captured:
+                    if "vfs_trash_history_entries" in sql:
+                        plan = "\n".join(
+                            str(r) for r in (await conn.exec_driver_sql(f"EXPLAIN {sql}", bind_params)).scalars().all()
+                        )
+                        assert "Seq Scan" not in plan, f"{sql}\n{plan}"
+
         remaining_after_slice: list[tuple[int, int, int]] = []
-        history_binds: list[int] = []
+        history_sql: list[tuple[str, int]] = []
+        inspecting = False
 
         def spy(_conn: Any, _cur: Any, sql: str, params: Any, *_rest: Any) -> None:
-            if "vfs_trash_history" in sql:
+            if not inspecting and "vfs_trash_history" in sql and sql.lstrip().upper().startswith(("SELECT", "DELETE")):
                 n = len(params) if isinstance(params, (list, tuple, dict)) else 0
-                history_binds.append(n)
+                history_sql.append((sql, n))
 
         async def after_slice() -> None:
-            await _assert_no_orphan_history_headers(storage)
-            counts = await _history_counts(storage)
-            if counts[2] < 12_001 and (not remaining_after_slice or counts != remaining_after_slice[-1]):
-                remaining_after_slice.append(counts)
+            nonlocal inspecting
+            inspecting = True
+            try:
+                await _assert_no_orphan_history_headers(storage)
+                counts = await _history_counts(storage)
+                if counts[2] < 12_001 and (not remaining_after_slice or counts != remaining_after_slice[-1]):
+                    remaining_after_slice.append(counts)
+            finally:
+                inspecting = False
 
         top_options = topology_execution_options(storage._host.profile)
         event.listen(storage._host.engine.sync_engine, "before_cursor_execute", spy)
@@ -487,7 +519,13 @@ async def test_old_history_is_removed_in_slices_of_a_fixed_size(env_var: str | N
         assert remaining_after_slice == [(2, 4, 7_001), (2, 4, 2_001)]
         await _assert_no_orphan_history_headers(storage)
         assert await _history_counts(storage) == (1, 2, 1)
-        assert history_binds and max(history_binds) <= 3, history_binds
+        assert history_sql and max(n for _, n in history_sql) <= 4, history_sql
+        selects = [sql for sql, _ in history_sql if sql.lstrip().upper().startswith("SELECT")]
+        deletes = [(sql, n) for sql, n in history_sql if sql.lstrip().upper().startswith("DELETE")]
+        assert selects and all("ORDER BY" in sql.upper() for sql in selects), selects
+        peeks = [sql for sql in selects if "entry_id" in sql]
+        assert peeks and all(">=" in sql and "<" in sql for sql in peeks), peeks
+        assert deletes and all(n <= 4 and ">=" in sql and "<" in sql for sql, n in deletes), deletes
         async with storage._host.engine.connect() as conn:
             kept = (await conn.execute(select(tables.trash_history.c.change_id))).scalars().all()
         assert kept == [seeded_cids[-1]]

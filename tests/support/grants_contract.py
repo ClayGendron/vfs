@@ -19,7 +19,6 @@ and bob at once, so it holds only what both hold.
 
 from __future__ import annotations
 
-import re
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
@@ -30,6 +29,7 @@ import pytest
 from sqlalchemy import and_, event, insert, select, text, update
 
 from tests.support.database_helpers import begin_as_writer
+from tests.support.pages import engine_tag, fences
 from tests.support.tokens import lawful_claims, sign, verifier
 from vfs.authority import (
     ATTEST_MEMBERS_SCOPE,
@@ -1153,20 +1153,17 @@ class GrantsContract:
     @needs("grant", "write")
     async def test_the_authority_page_query_finds_stored_unlawful_names(self, storage: GrantsBackend) -> None:
         """The SQL audit queries published on authority.md find every legacy unlawful name across all six tables."""
-        host = getattr(storage, "_host", None)
-        if host is None:
-            pytest.skip("backend exposes no database tables")
+        assert isinstance(storage, DatabaseStorage)
+        host = storage._host
         await _world(storage)
         page = FsPath(__file__).resolve().parents[2] / "documentation" / "reference" / "python-api" / "authority.md"
-        fences = re.findall(r"```sql\n(.*?)```", page.read_text(encoding="utf-8"), flags=re.DOTALL)
-        by_engine: dict[str, str] = {}
-        for block in fences:
-            first = block.splitlines()[0].strip() if block.splitlines() else ""
-            if first in ("-- SQLite", "-- Postgres"):
-                by_engine[first] = block
-        assert set(by_engine) == {"-- SQLite", "-- Postgres"}
-        is_pg = host.profile.name == "postgresql"
-        query = by_engine["-- Postgres" if is_pg else "-- SQLite"]
+        by_engine = {
+            tag: block.body
+            for block in fences(page.read_text(encoding="utf-8"))
+            if block.language == "sql" and (tag := engine_tag(block)) is not None
+        }
+        assert set(by_engine) == {"SQLite", "Postgres"}
+        query = by_engine["Postgres" if host.profile.creates_schema else "SQLite"]
         tables = host.tables
         now = datetime.now(UTC)
         wide_ok = "\U0001f600" * MAX_PRINCIPAL_ID_LENGTH
@@ -1289,7 +1286,7 @@ class GrantsContract:
                     "revision": 105,
                 },
             ]
-            if not is_pg:
+            if host.profile.accepts_nul_and_overwide_text:
                 for idx, val in enumerate(("a\x00b", "a\x00", "\x00a", "x" * 256), start=6):
                     grant_rows.append(
                         {
@@ -1324,7 +1321,7 @@ class GrantsContract:
                 insert(tables.principal_revisions),
                 [{"principal_id": "a\u3000b", "revision": 101}],
             )
-            if is_pg and tables.entry.schema is not None:
+            if host.profile.creates_schema and tables.entry.schema is not None:
                 await session.execute(text(f'SET LOCAL search_path TO "{tables.entry.schema}"'))
             found = {(row[0], row[1], row[2]) for row in (await session.execute(text(query))).all()}
         assert found == expected
@@ -2395,8 +2392,7 @@ class GrantsContract:
     @needs("grant", "revoke", "set_posture", "add_member", "remove_member")
     async def test_each_rights_change_writes_one_history_row(self, storage: GrantsBackend) -> None:
         """Every row of Decision 5 appends one history row with all fourteen columns and matching instant."""
-        if not isinstance(storage, DatabaseStorage):
-            pytest.skip("backend exposes no database tables")
+        assert isinstance(storage, DatabaseStorage)
         assert (await storage.first_touch()).success is True
         history0, subjects0 = await _rights_history_rows(storage)
         assert len(history0) == 1 and subjects0 == []
@@ -2570,8 +2566,7 @@ class GrantsContract:
     @needs("grant", "revoke", "set_posture", "add_member", "remove_member")
     async def test_a_change_that_changes_no_row_writes_no_history_row(self, storage: GrantsBackend) -> None:
         """No-op calls, refused calls, and resent keyed calls leave both history tables untouched."""
-        if not isinstance(storage, DatabaseStorage):
-            pytest.skip("backend exposes no database tables")
+        assert isinstance(storage, DatabaseStorage)
         await _world(storage)
         assert (
             await storage.grant(path=Path("/eng"), principal="dave", level="read", request_key="rk-g1", authority=ANN)
@@ -2612,8 +2607,7 @@ class GrantsContract:
     @needs("grant", "revoke", "set_posture")
     async def test_a_grant_made_again_records_what_it_replaced(self, storage: GrantsBackend) -> None:
         """Each replacement and revoke records the prior row's level and revision, joining back to the prior row."""
-        if not isinstance(storage, DatabaseStorage):
-            pytest.skip("backend exposes no database tables")
+        assert isinstance(storage, DatabaseStorage)
         assert (await storage.first_touch()).success is True
         assert (await storage.grant(path=Path("/eng"), principal="bob", level="read", authority=SYSTEM)).success is True
         assert (await storage.grant(path=Path("/eng"), principal="bob", level="contribute", authority=ANN)).success
@@ -2648,8 +2642,7 @@ class GrantsContract:
     @needs("grant", "revoke", "set_posture", "add_member", "remove_member")
     async def test_a_replay_of_the_history_gives_back_the_rights_tables(self, storage: GrantsBackend) -> None:
         """Replaying vfs_rights_history in key order reproduces vfs_grants and vfs_memberships column for column."""
-        if not isinstance(storage, DatabaseStorage):
-            pytest.skip("backend exposes no database tables")
+        assert isinstance(storage, DatabaseStorage)
         assert (await storage.first_touch()).success is True
         steps = [
             await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM),
@@ -2706,8 +2699,7 @@ class GrantsContract:
     @needs("grant", "revoke")
     async def test_the_rights_history_names_who_made_the_change(self, storage: GrantsBackend) -> None:
         """Edge-token, attested, constructed, and system authorities record actor, kind, provenance, and subjects."""
-        if not isinstance(storage, DatabaseStorage):
-            pytest.skip("backend exposes no database tables")
+        assert isinstance(storage, DatabaseStorage)
         assert (await storage.first_touch()).success is True
         # Direct edge-verified service (no act claim) may attest room members.
         token = sign(lawful_claims(sub="svc-bridge", kind="service", scope=ATTEST_MEMBERS_SCOPE))
@@ -2783,8 +2775,7 @@ class GrantsContract:
     @needs("grant")
     async def test_every_change_made_for_one_principal_is_found_by_its_name(self, storage: GrantsBackend) -> None:
         """Joining vfs_rights_history_subjects by principal_id returns exactly the changes made for that subject."""
-        if not isinstance(storage, DatabaseStorage):
-            pytest.skip("backend exposes no database tables")
+        assert isinstance(storage, DatabaseStorage)
         host = storage._host
         assert (await storage.first_touch()).success is True
         alice = Authority.of(Principal("alice"))
@@ -2805,6 +2796,27 @@ class GrantsContract:
         async with host.session_factory() as session:
             found = [(row.path_prefix, row.actor) for row in (await session.execute(stmt)).all()]
         assert found == [("/one", "alice"), ("/two", "bot")]
+
+    @needs("grant", "revoke")
+    async def test_repeated_subject_name_writes_one_rights_history_subject_row(self, storage: GrantsBackend) -> None:
+        """Two subject Principals sharing one sub with different kinds/scopes succeed and store one subject row."""
+        assert isinstance(storage, DatabaseStorage)
+        assert (await storage.first_touch()).success is True
+        repeated = Authority.on_behalf_of(
+            {Principal("alice"), Principal("alice", kind="service", scopes=frozenset({"x"}))},
+            actor=Principal("bot", kind="service"),
+        )
+        assert len(repeated.subjects) == 2 and repeated.subject_names == ("alice",)
+        assert (await storage.grant(path=Path("/dup"), principal="carol", level="read", authority=repeated)).success
+        assert (await storage.revoke(path=Path("/dup"), principal="carol", authority=repeated)).success
+
+        history, subjects = await _rights_history_rows(storage)
+        verbs = [row["verb"] for row in history]
+        assert verbs == ["first_touch", "grant", "revoke"]
+        by_rev: dict[int, list[str]] = {}
+        for row in subjects:
+            by_rev.setdefault(int(row["revision"]), []).append(str(row["principal_id"]))
+        assert by_rev == {int(history[1]["revision"]): ["alice"], int(history[2]["revision"]): ["alice"]}
 
 
 # ---------------------------------------------------------------------------

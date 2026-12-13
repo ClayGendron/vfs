@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 
 from vfs.deadline import WALL_TIME_BUDGET
 from vfs.embedding import HashEmbeddingProvider
-from vfs.storage.backends.sqlite import SQLiteStorage
+from vfs.storage.backends.sqlite import DEFAULT_HISTORY_DAYS, SQLiteStorage
 
 if TYPE_CHECKING:
     from vfs.embedding import EmbeddingProvider
@@ -74,7 +74,7 @@ class InMemoryStorage(SQLiteStorage):
         name: str = "memory",
         description: str = "In-memory storage",
         trash_days: int = 90,
-        history_days: int = 365,
+        history_days: int = DEFAULT_HISTORY_DAYS,
         replay_hours: int = 24,
         grep_wall_seconds: float = WALL_TIME_BUDGET,
         glob_wall_seconds: float = WALL_TIME_BUDGET,

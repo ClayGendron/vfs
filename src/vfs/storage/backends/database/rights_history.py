@@ -11,7 +11,7 @@ order reconstructs the two rights tables exactly.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final, Literal, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from sqlalchemy import insert, select
 
@@ -34,15 +34,6 @@ RightsVerb = Literal["grant", "revoke", "set_posture", "add_member", "remove_mem
 """The six actions recorded in ``vfs_rights_history.verb``."""
 
 
-class _Current:
-    """Sentinel instructing :func:`history_row` to read :func:`~vfs.call_ids.current_call_id`."""
-
-    __slots__ = ()
-
-
-_CURRENT: Final = _Current()
-
-
 class RightsChange(NamedTuple):
     """The change-specific middle columns of one ``vfs_rights_history`` row."""
 
@@ -62,6 +53,23 @@ class PriorGrant(NamedTuple):
     revision: int
 
 
+def who_columns(authority: Authority, *, from_call: bool = True) -> dict[str, object]:
+    """Build the five caller-attribution columns shared by rights and trash history rows."""
+    source = authority.source_identity
+    return {
+        "actor": plain(authority.actor.sub),
+        "actor_kind": plain(authority.actor.kind),
+        "provenance": plain(authority.provenance),
+        "source_identity": None if source is None else plain(source),
+        "call_id": current_call_id() if from_call else None,
+    }
+
+
+def who_subject_rows(key: Mapping[str, object], authority: Authority) -> list[dict[str, object]]:
+    """Build one history-subjects row per distinct subject of *authority*, stamped with *key*."""
+    return [{**key, "principal_id": plain(name)} for name in authority.subject_names]
+
+
 def history_row(
     change: RightsChange,
     authority: Authority,
@@ -69,11 +77,9 @@ def history_row(
     now: datetime,
     *,
     ordinal: int = 0,
-    call_id: str | _Current | None = _CURRENT,
+    from_call: bool = True,
 ) -> dict[str, object]:
     """Build one fifteen-column ``vfs_rights_history`` row for *change* made by *authority* at *revision*."""
-    source = authority.source_identity
-    resolved_call_id = current_call_id() if isinstance(call_id, _Current) else call_id
     return {
         "revision": revision,
         "ordinal": ordinal,
@@ -85,17 +91,13 @@ def history_row(
         "level": None if change.level is None else plain(change.level),
         "previous_level": None if change.previous_level is None else plain(change.previous_level),
         "previous_revision": change.previous_revision,
-        "actor": plain(authority.actor.sub),
-        "actor_kind": plain(authority.actor.kind),
-        "provenance": plain(authority.provenance),
-        "source_identity": None if source is None else plain(source),
-        "call_id": resolved_call_id,
+        **who_columns(authority, from_call=from_call),
     }
 
 
 def subject_rows(revision: int, ordinal: int, authority: Authority) -> list[dict[str, object]]:
     """Build one ``vfs_rights_history_subjects`` row per subject of *authority*; empty under the system actor."""
-    return [{"revision": revision, "ordinal": ordinal, "principal_id": plain(name)} for name in authority.subject_names]
+    return who_subject_rows({"revision": revision, "ordinal": ordinal}, authority)
 
 
 async def record(
@@ -120,7 +122,7 @@ def first_touch_row(posture: Posture, now: datetime) -> dict[str, object]:
         previous_level=None,
         previous_revision=None,
     )
-    return history_row(change, Authority.system(), 0, now, call_id=None)
+    return history_row(change, Authority.system(), 0, now, from_call=False)
 
 
 async def prior_grant(session: AsyncSession, tables: VFSTables, principal: str, path_prefix: str) -> PriorGrant | None:

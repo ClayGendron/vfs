@@ -4,7 +4,7 @@ The rights history records every change ever made to a mount's access rights, wr
 
 Anyone who may read the mount's database may read the rights history. On Postgres, a role needs `SELECT` on both `vfs_rights_history` and `vfs_rights_history_subjects` (a grant on every table in the mount's schema includes both; a grant on `vfs_grants` alone does not). On SQLite, anyone who can open the database file can read both tables. A reader of the history sees past grants and memberships, who changed them and on whose behalf, and the paths that held grants, including paths whose files have since been destroyed.
 
-The example queries below read one short run. The host sets the root posture to `none`, grants `alice@example.com` `read_write` on `/reports` and `/drafts`, and adds her to `group:eng`. Alice grants `bob@example.com` `read` on `/reports` and writes `/reports/q3.md`, and an agent (`agent-7`) acting for her grants `bob@example.com` `read` on `/reports/notes`. Alice then revokes Bob's grant on `/reports`, and the host removes her from `group:eng`.
+The example queries below read one short run. The host sets the root posture to `none`, grants `alice@example.com` `read_write` on `/reports` and `/drafts`, briefly grants and revokes `bob@example.com` on `/scratch`, adds Alice to `group:eng`, and adds and removes `carol@example.com` in `group:reviewers`. Alice grants `bob@example.com` `read` on `/reports` and writes `/reports/q3.md`, an agent (`agent-7`) acting for her grants `bob@example.com` `read` on `/reports/notes`, and the host replaces a superseded draft at `/reports/q3.md` with the original live file. Alice then revokes Bob's grant on `/reports`, and the host removes her from `group:eng`.
 
 ## `vfs_rights_history`
 
@@ -91,8 +91,8 @@ revision | verb          | path_prefix | group_id  | level      | previous_level
 ---------+---------------+-------------+-----------+------------+----------------+-------
 3        | grant         | /reports    | NULL      | read_write | NULL           | system
 4        | grant         | /drafts     | NULL      | read_write | NULL           | system
-5        | add_member    | NULL        | group:eng | NULL       | NULL           | system
-9        | remove_member | NULL        | group:eng | NULL       | NULL           | system
+7        | add_member    | NULL        | group:eng | NULL       | NULL           | system
+13       | remove_member | NULL        | group:eng | NULL       | NULL           | system
 ```
 
 ### Every change made for one principal
@@ -110,9 +110,9 @@ SELECT h.revision, h.verb, h.path_prefix, h.principal_id,
 ```text
 revision | verb   | path_prefix    | principal_id    | level | actor
 ---------+--------+----------------+-----------------+-------+------------------
-6        | grant  | /reports       | bob@example.com | read  | alice@example.com
-7        | grant  | /reports/notes | bob@example.com | read  | agent-7
-8        | revoke | /reports       | bob@example.com | NULL  | alice@example.com
+10       | grant  | /reports       | bob@example.com | read  | alice@example.com
+11       | grant  | /reports/notes | bob@example.com | read  | agent-7
+12       | revoke | /reports       | bob@example.com | NULL  | alice@example.com
 ```
 
 ### The rights in force at a past revision

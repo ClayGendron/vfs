@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path as FsPath
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -27,6 +28,7 @@ from tests.support.kernel_store import (
     statements_of,
     without_waiting,
 )
+from tests.support.pages import fences
 from tests.support.server_schemas import server_storage
 from vfs import AsyncVirtualFileSystem, PostgresStorage, RecordPlace, SQLiteStorage, call_ids, call_log, policy
 from vfs import deadline as deadline_module
@@ -50,33 +52,18 @@ ALICE = Authority.of(Principal("alice@example.com"))
 SYSTEM = Authority.system()
 
 _SERVER_URLS = {"postgres": "VFS_TEST_POSTGRES_URL", "postgres_psycopg": "VFS_TEST_POSTGRES_PSYCOPG_URL"}
+_CALL_LOG_PAGE = FsPath(__file__).resolve().parents[1] / "documentation" / "reference" / "call-log.md"
 
-_READER_SQL = """
-SELECT 'lost' AS state, l.writer, w.host, w.pid, w.written_at,
-       l.first_started_at AS since, l.last_started_at AS until,
-       l.rows, l.reason
-  FROM vfs_call_losses AS l
-  LEFT JOIN vfs_call_writers AS w
-    ON w.writer = l.writer
- WHERE l.last_started_at >= :a
-   AND l.first_started_at < :b
-UNION ALL
-SELECT 'unknown', writer, host, pid, written_at,
-       complete_through, ended_at, NULL, NULL
-  FROM vfs_call_writers
- WHERE complete_through < :b
-   AND (
-     ended_at IS NULL
-     OR (ended_at > complete_through AND ended_at > :a)
-   )
-"""
 
-_END_WRITER_SQL = """
-UPDATE vfs_call_writers
-   SET ended_at = :gone
- WHERE writer = :w
-   AND ended_at IS NULL
-"""
+def _doc_sql(heading: str) -> str:
+    """Return the single SQL fence published under *heading* on ``documentation/reference/call-log.md``."""
+    blocks = [
+        block.body
+        for block in fences(_CALL_LOG_PAGE.read_text(encoding="utf-8"))
+        if block.language == "sql" and block.heading == heading
+    ]
+    assert len(blocks) == 1, f"expected one sql fence under {heading!r}, got {len(blocks)}"
+    return blocks[0].rstrip().rstrip(";")
 
 
 class _SteppedMonotonic:
@@ -149,19 +136,22 @@ def _normalize_dt(value: object) -> datetime | None:
     return datetime.fromisoformat(value).replace(tzinfo=UTC)
 
 
-async def _reader_query(place: RecordPlace, a: datetime, b: datetime) -> list[dict[str, Any]]:
-    """Run the reference completeness query on *place* over [a, b)."""
+async def _reader_query(place: RecordPlace, since: datetime, until: datetime) -> list[dict[str, Any]]:
+    """Run the published completeness query from ``call-log.md`` on *place* over [since, until)."""
     inspector = KernelStore(place)
     try:
         ts_type = inspector.tables.call_writers.c.complete_through.type
         is_pg = inspector.engine.dialect.name == "postgresql"
         schema = inspector.tables.call_writers.schema
-        stmt = text(_READER_SQL).bindparams(bindparam("a", type_=ts_type), bindparam("b", type_=ts_type))
+        stmt = text(_doc_sql("Whether a window is complete")).bindparams(
+            bindparam("since", type_=ts_type),
+            bindparam("until", type_=ts_type),
+        )
 
         async def read(transaction: Transaction) -> list[dict[str, Any]]:
             if is_pg and schema is not None:
                 await transaction.execute(text(f'SET LOCAL search_path TO "{schema}"'))
-            rows = (await transaction.execute(stmt, {"a": a, "b": b})).mappings().all()
+            rows = (await transaction.execute(stmt, {"since": since, "until": until})).mappings().all()
             return [
                 {
                     "state": r["state"],
@@ -183,20 +173,23 @@ async def _reader_query(place: RecordPlace, a: datetime, b: datetime) -> list[di
 
 
 async def _end_writer(place: RecordPlace, writer: str, gone: datetime) -> int:
-    """Execute the manual UPDATE ending a crashed writer."""
+    """Execute the published manual UPDATE from ``call-log.md`` ending a crashed writer."""
     inspector = KernelStore(place)
     try:
         ts_type = inspector.tables.call_writers.c.complete_through.type
         is_pg = inspector.engine.dialect.name == "postgresql"
         schema = inspector.tables.call_writers.schema
-        stmt = text(_END_WRITER_SQL).bindparams(bindparam("gone", type_=ts_type), bindparam("w", type_=ULIDKey()))
+        stmt = text(_doc_sql("Ending a writer known to be gone")).bindparams(
+            bindparam("gone", type_=ts_type),
+            bindparam("crashed_writer", type_=ULIDKey()),
+        )
         updated = 0
 
         async def write(transaction: Transaction) -> None:
             nonlocal updated
             if is_pg and schema is not None:
                 await transaction.execute(text(f'SET LOCAL search_path TO "{schema}"'))
-            res = await transaction.execute(stmt, {"gone": gone, "w": writer})
+            res = await transaction.execute(stmt, {"gone": gone, "crashed_writer": writer})
             updated = int(res.rowcount)  # ty: ignore[missing-attribute]
 
         await inspector.commit(write)
@@ -873,7 +866,9 @@ async def test_the_writers_row_is_on_its_way_before_the_first_call_ends(
 
 
 @pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
-async def test_no_call_waits_for_a_statement_of_this_part(place: RecordPlace, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_no_verb_call_sends_a_kernel_store_statement_before_returning(
+    place: RecordPlace, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Verb calls send zero kernel-store statements before returning; writer and call rows flush behind."""
     fs, clock = _make_fs(place, monkeypatch)
     sent = statements_of(fs._kernel_store)
@@ -1046,3 +1041,80 @@ async def test_a_writer_that_never_landed_a_flush_is_not_seen(
     assert await _fetch_writers(place) == []
     assert await _fetch_losses(place) == []
     assert await _reader_query(place, START, START + timedelta(hours=1)) == []
+
+
+@pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
+async def test_completeness_lost_branch_bounds_are_half_open(
+    place: RecordPlace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pin the published completeness query's lost-branch half-open bounds [since, until)."""
+    fs, clock = _make_fs(place, monkeypatch)
+    # Land a clean baseline call first so the writer row exists and closes cleanly after the episode.
+    assert (await fs.ls("/", authority=SYSTEM)).success
+    await fs._kernel_store.drain()
+
+    clock.step(10)
+    t_first = clock()
+    clock.step(10)
+    t_last = clock()
+    clock.step(10)
+    t_after = clock()
+
+    # Record a two-call loss episode spanning [t_first, t_last] under this writer, then close cleanly.
+    account = fs._call_log._account
+    assert account is not None
+    account.record_failed(ulid_at(t_first), t_first)
+    account.record_failed(ulid_at(t_last), t_last)
+    fs._kernel_store.wake_behind()
+    await fs._kernel_store.drain()
+    writer_id = fs._call_log.writer
+    await fs.close()
+
+    # Exact upper edge: first_started_at == until -> NOT reported (kills < -> <= on first_started_at < :until).
+    assert await _reader_query(place, START, t_first) == []
+    # Wholly before the episode -> NOT reported.
+    assert await _reader_query(place, START, t_first - timedelta(seconds=1)) == []
+
+    # Overlapping upper edge: until just past first_started_at -> REPORTED.
+    hit_start = await _reader_query(place, START, t_first + timedelta(seconds=1))
+    assert len(hit_start) == 1
+    assert (hit_start[0]["state"], hit_start[0]["writer"], hit_start[0]["rows"], hit_start[0]["reason"]) == (
+        "lost",
+        writer_id,
+        2,
+        "failed",
+    )
+
+    # Exact lower edge: last_started_at == since -> REPORTED (kills >= -> > on last_started_at >= :since).
+    hit_end = await _reader_query(place, t_last, t_after)
+    assert len(hit_end) == 1
+    assert (hit_end[0]["state"], hit_end[0]["writer"], hit_end[0]["since"], hit_end[0]["until"]) == (
+        "lost",
+        writer_id,
+        t_first,
+        t_last,
+    )
+
+    # Wholly after the episode: since strictly past last_started_at -> NOT reported.
+    assert await _reader_query(place, t_last + timedelta(seconds=1), t_after) == []
+
+    # Pin the unknown-branch half-open bounds too: a crashed writer ended at t_gone.
+    fs2, clock2 = _make_fs(place, monkeypatch)
+    clock2.step(100)
+    t_crashed = clock2()
+    assert (await fs2.ls("/", authority=SYSTEM)).success
+    await fs2._kernel_store.drain()
+    crashed_writer = fs2._call_log.writer
+    fs2._kernel_store._cut_short = True
+    fs2._kernel_store._writer.cut_short()
+    await fs2.close()
+
+    t_gone = t_crashed + timedelta(seconds=30)
+    assert await _end_writer(place, crashed_writer, t_gone) == 1
+    # complete_through == until -> NOT reported (kills < -> <= on complete_through < :until).
+    assert await _reader_query(place, t_after, t_crashed) == []
+    # ended_at == since -> NOT reported (kills > -> >= on ended_at > :since).
+    assert await _reader_query(place, t_gone, t_gone + timedelta(seconds=10)) == []
+    # Inside [t_crashed, t_gone) -> REPORTED as unknown.
+    unknown_hit = await _reader_query(place, t_crashed, t_gone)
+    assert len(unknown_hit) == 1 and unknown_hit[0]["state"] == "unknown" and unknown_hit[0]["writer"] == crashed_writer
