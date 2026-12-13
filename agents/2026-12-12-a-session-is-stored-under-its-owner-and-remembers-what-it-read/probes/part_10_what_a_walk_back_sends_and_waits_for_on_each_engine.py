@@ -5,7 +5,7 @@ Run from the repository root:
     uv run --no-sync python agents/2026-12-12-a-session-is-stored-under-its-owner-and-remembers-what-it-read/probes/part_10_what_a_walk_back_sends_and_waits_for_on_each_engine.py
 
 It runs on a SQLite file in a temporary directory and on the scratch Postgres 16, in a schema of its
-own that it drops. Fourteen sections, each on both engines:
+own that it drops. Fifteen sections, each on both engines:
 
 1. What the verbs on ``dev`` do with the moves a walk back needs: a move onto a path a delete left,
    a restore by path when two deleted rows stand at it, a write of the same body with another bit,
@@ -52,6 +52,11 @@ own that it drops. Fourteen sections, each on both engines:
 14. The reads a restore's notes rest on: a member directory's entries by its set's root and its
     path range, with the read's plan as the table stands, with 10,000 more deleted rows in other
     sets, and after ``ANALYZE``; and how many rows of a set name the root itself.
+15. The notes of 200 member directories of two sets, beside 10,000 deleted rows of other sets after
+    ``ANALYZE``: one read a directory, one join of ``(root, low, high)`` values with a root in each
+    row, the same join on the ``LIKE`` patterns of the generic floor, and on Postgres the values
+    joined ``LATERAL`` to a select fenced by an ``OFFSET``; statements, rows and plans, and the
+    restore of the 200 compared with the rows read.
 
 It is not a test: it asserts only its own set-up and is in no gate.
 """
@@ -1061,6 +1066,77 @@ async def note_reads(fs: AsyncVirtualFileSystem, storage: Any, prefix: str, pg: 
     say("and after `ANALYZE`", await explain(storage, prefix, pg, sql, binds))
 
 
+# ---------------------------------------------------------------------------
+# 15. The notes of many member directories: one read a directory against one join a chunk
+# ---------------------------------------------------------------------------
+
+
+async def member_reads(fs: AsyncVirtualFileSystem, storage: Any, prefix: str, pg: bool, counter: Counter) -> None:
+    print("\n### 15. The notes of 200 member directories of two sets: one read a directory, and one join of their values a chunk\n")
+    for root in ("/q15/a", "/q15/b"):
+        await fs.write(entries=[Entry(path=f"{root}/d{j:03}/f{i:02}.txt", content="x\n") for j in range(100) for i in range(25)], parents=True, authority=SYSTEM)
+        await fs.delete(root, authority=SYSTEM)
+        await fs.mkdir(root, authority=SYSTEM)
+    for k in range(5):
+        await fs.write(entries=[Entry(path=f"/q15/o{k}/f{i:04}.txt", content="x\n") for i in range(2000)], parents=True, authority=SYSTEM)
+        await fs.delete(f"/q15/o{k}", authority=SYSTEM)
+    async with storage.engine.begin() as c:
+        await c.execute(text("ANALYZE"))
+        roots = {p: (await c.execute(text(f"SELECT entry_id FROM {prefix}vfs_entries WHERE path = :p AND deleted_at IS NOT NULL"), {"p": p})).scalar_one() for p in ("/q15/a", "/q15/b")}
+    dirs = [(roots[root], f"{root}/d{j:03}") for root in ("/q15/a", "/q15/b") for j in range(100)]
+    t = f"{prefix}vfs_entries"
+    cols = "e.entry_id, e.path, e.kind, e.version"
+    one = f"SELECT {cols} FROM {t} e WHERE e.trash_root_id = :r AND e.path > :lo AND e.path < :hi AND e.deleted_at IS NOT NULL"
+    vals = ", ".join(f"(:r{i}, :lo{i}, :hi{i})" for i in range(len(dirs)))
+    join = f"WITH v(root, lo, hi) AS (VALUES {vals}) SELECT {cols} FROM v JOIN {t} e ON e.trash_root_id = v.root AND e.path > v.lo AND e.path < v.hi AND e.deleted_at IS NOT NULL"
+    binds: dict[str, Any] = {}
+    for i, (r, d) in enumerate(dirs):
+        binds.update({f"r{i}": r, f"lo{i}": d + "/", f"hi{i}": d + "0"})
+    pvals = ", ".join(f"(:r{i}, :pat{i})" for i in range(len(dirs)))
+    like = f"WITH v(root, pat) AS (VALUES {pvals}) SELECT {cols} FROM v JOIN {t} e ON e.trash_root_id = v.root AND e.path LIKE v.pat ESCAPE '\\' AND e.deleted_at IS NOT NULL"
+    lateral = (
+        f"WITH v(root, lo, hi) AS (VALUES {vals}) SELECT m.* FROM v CROSS JOIN LATERAL (SELECT {cols} FROM {t} e "
+        "WHERE e.trash_root_id = v.root AND e.path > v.lo AND e.path < v.hi AND e.deleted_at IS NOT NULL OFFSET :zero) AS m"
+    )
+    pbinds: dict[str, Any] = {}
+    for i, (r, d) in enumerate(dirs):
+        pbinds.update({f"r{i}": r, f"pat{i}": d.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"})
+    results: dict[str, set[str]] = {}
+    async with storage.engine.connect() as c:
+        for label, run in (
+            ("one read a directory", [(one, {"r": r, "lo": d + "/", "hi": d + "0"}) for r, d in dirs]),
+            ("one join of `(root, low, high)` values, a root in each row", [(join, binds)]),
+            ("the same join on `LIKE` patterns, the generic floor's form", [(like, pbinds)]),
+            *([("the same values joined `LATERAL` to a select fenced by an `OFFSET` bound to 0", [(lateral, {**binds, "zero": 0})])] if pg else []),
+        ):
+            counter.take()
+            start = time.perf_counter()
+            got: set[str] = set()
+            for sql, b in run:
+                got.update(str(row[1]) for row in (await c.execute(text(sql), b)).all())
+            ms = (time.perf_counter() - start) * 1000
+            results[label] = got
+            say(label, f"{len(got)} rows, {counter.take()[0]} statements, {ms:.0f} ms")
+    say("every form returns the same rows", len({frozenset(v) for v in results.values()}) == 1)
+    say("the join's plan", await full_plan(storage, pg, join, binds))
+    say("the `LIKE` join's plan", await full_plan(storage, pg, like, pbinds))
+    if pg:
+        say("the `LATERAL` join's plan", await full_plan(storage, pg, lateral, {**binds, "zero": 0}))
+    counter.take()
+    r = await fs.restore(paths=[d for _, d in dirs], authority=SYSTEM)
+    sent = counter.take()[0]
+    back = {p for root in ("/q15/a", "/q15/b") for p, _ in await subtree(storage, prefix, root) if p.count("/") == 4}
+    say("`restore(paths=)` of the 200 member directories", f"{'served' if r.success else told(r)} in {sent} statements; the files it brought back equal the rows read: {back == results['one read a directory']}")
+
+
+async def full_plan(storage: Any, pg: bool, sql: str, params: dict[str, Any]) -> str:
+    """Every line of a statement's plan, where ``explain`` keeps three."""
+    head = "EXPLAIN " if pg else "EXPLAIN QUERY PLAN "
+    async with storage.engine.connect() as c:
+        plan = (await c.execute(text(head + sql), params)).all()
+    return " / ".join(str(p[0] if pg else p[-1]).strip()[:110] for p in plan)
+
+
 def others_note(changed: int) -> str:
     return "the driver reports no row count" if changed < 0 else f"{changed:,} rows changed"
 
@@ -1087,6 +1163,7 @@ async def run(engine_name: str) -> None:
             await undo_in_the_way(fs, storage, prefix)
             await stepped_twice(fs)
             await note_reads(fs, storage, prefix, pg)
+            await member_reads(fs, storage, prefix, pg, counter)
             event.remove(storage.engine.sync_engine, "before_cursor_execute", counter)
         finally:
             await fs.close()
