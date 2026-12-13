@@ -65,27 +65,6 @@ SqlCheck = Callable[[SqlResult], bool]
 # ---------------------------------------------------------------------------
 
 
-def _fence_open(line: str) -> tuple[str, int, str] | None:
-    """Return ``(marker, width, language)`` when *line* opens a backtick or tilde fence."""
-    stripped = line.lstrip()
-    if not stripped or stripped[0] not in ("`", "~"):
-        return None
-    marker = stripped[0]
-    width = len(stripped) - len(stripped.lstrip(marker))
-    if width < 3:
-        return None
-    info = stripped[width:].strip()
-    if marker == "`" and "`" in info:
-        return None
-    return (marker, width, info)
-
-
-def _fence_close(line: str, marker: str, width: int) -> bool:
-    """Return True when *line* closes a fence opened with *marker* of length *width*."""
-    stripped = line.strip()
-    return len(stripped) >= width and set(stripped) == {marker}
-
-
 def fences(page: str) -> list[Fence]:
     """Return every fenced code block on *page* in document order with its enclosing heading."""
     found: list[Fence] = []
@@ -177,9 +156,15 @@ def type_word(column: Column[Any]) -> str:
 
 
 def column_order_disagreements(page: str, live: Sequence[Table]) -> list[str]:
-    """Report missing tables, short rows, duplicate/missing/extra columns, and order mismatches."""
+    """Report missing or extra tables, short rows, duplicate/missing/extra columns, and order mismatches."""
     said: list[str] = []
     written = tables_on(page)
+    expected_names = {table.name for table in live}
+    said.extend(
+        f"{name}: the page documents a vfs table not owned by this page"
+        for name in sorted(written)
+        if name.startswith("vfs_") and name not in expected_names
+    )
     for table in live:
         rows = written.get(table.name)
         if rows is None:
@@ -309,14 +294,6 @@ def ulid_from_raw(value: object) -> str:
     raise TypeError(msg)
 
 
-def _cell(value: object) -> str:
-    if value is None:
-        return "NULL"
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    return str(value)
-
-
 def as_shown(columns: Sequence[str], rows: Sequence[Sequence[object]]) -> str:
     """Format *columns* and *rows* as shown in a page's ``text`` result fence."""
     cells = [[_cell(value) for value in row] for row in rows]
@@ -326,71 +303,6 @@ def as_shown(columns: Sequence[str], rows: Sequence[Sequence[object]]) -> str:
         return " | ".join(value.ljust(width) for value, width in zip(values, widths, strict=True)).rstrip()
 
     return "\n".join([line(columns), "-+-".join("-" * width for width in widths), *(line(row) for row in cells)])
-
-
-def _scan_sql(sql: str) -> tuple[list[str], set[str]]:
-    """Scan SQL in one pass over ``'...'`` literals and ``--`` comments, splitting statements and binds."""
-    statements: list[str] = []
-    binds: set[str] = set()
-    buf: list[str] = []
-    has_code = False
-    i = 0
-    length = len(sql)
-    while i < length:
-        ch = sql[i]
-        if ch == "'":
-            has_code = True
-            buf.append(ch)
-            i += 1
-            while i < length:
-                inner = sql[i]
-                buf.append(inner)
-                i += 1
-                if inner == "'":
-                    if i < length and sql[i] == "'":
-                        buf.append("'")
-                        i += 1
-                    else:
-                        break
-        elif ch == "-" and i + 1 < length and sql[i + 1] == "-":
-            while i < length and sql[i] != "\n":
-                buf.append(sql[i])
-                i += 1
-            if i < length:
-                buf.append(sql[i])
-                i += 1
-        elif ch == ";":
-            if has_code:
-                statements.append("".join(buf).strip())
-            buf = []
-            has_code = False
-            i += 1
-        elif ch == ":":
-            if i + 1 < length and sql[i + 1] == ":":
-                has_code = True
-                buf.append("::")
-                i += 2
-            elif i + 1 < length and (sql[i + 1].islower() or sql[i + 1] == "_"):
-                has_code = True
-                start = i + 1
-                end = start + 1
-                while end < length and (sql[end].islower() or sql[end].isdigit() or sql[end] == "_"):
-                    end += 1
-                binds.add(sql[start:end])
-                buf.append(sql[i:end])
-                i = end
-            else:
-                has_code = True
-                buf.append(ch)
-                i += 1
-        else:
-            if not ch.isspace():
-                has_code = True
-            buf.append(ch)
-            i += 1
-    if has_code:
-        statements.append("".join(buf).strip())
-    return (statements, binds)
 
 
 def split_sql(body: str) -> list[str]:
@@ -437,7 +349,7 @@ async def run_page(
         if wide:
             said.append(f"{fence.heading}: a line of {len(wide[0])} characters exceeds {CODE_WIDTH}")
         if fence.skipped:
-            if fence.heading not in not_run:
+            if fence.heading not in not_run or not not_run[fence.heading].strip():
                 said.append(f"{fence.heading}: marked as not run, and no reason is given for it")
             continue
         tag = engine_tag(fence)
@@ -520,3 +432,102 @@ def run_python_fences(page: str) -> list[str]:
         except Exception as failure:
             said.append(f"{fence.heading}: python fence raised {type(failure).__name__}: {failure}")
     return said
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _fence_open(line: str) -> tuple[str, int, str] | None:
+    """Return ``(marker, width, language)`` when *line* opens a backtick or tilde fence."""
+    stripped = line.lstrip()
+    if not stripped or stripped[0] not in ("`", "~"):
+        return None
+    marker = stripped[0]
+    width = len(stripped) - len(stripped.lstrip(marker))
+    if width < 3:
+        return None
+    info = stripped[width:].strip()
+    if marker == "`" and "`" in info:
+        return None
+    return (marker, width, info)
+
+
+def _fence_close(line: str, marker: str, width: int) -> bool:
+    """Return True when *line* closes a fence opened with *marker* of length *width*."""
+    stripped = line.strip()
+    return len(stripped) >= width and set(stripped) == {marker}
+
+
+def _cell(value: object) -> str:
+    if value is None:
+        return "NULL"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _scan_sql(sql: str) -> tuple[list[str], set[str]]:
+    """Scan SQL in one pass over ``'...'`` literals and ``--`` comments, splitting statements and binds."""
+    statements: list[str] = []
+    binds: set[str] = set()
+    buf: list[str] = []
+    has_code = False
+    i = 0
+    length = len(sql)
+    while i < length:
+        ch = sql[i]
+        if ch == "'":
+            has_code = True
+            buf.append(ch)
+            i += 1
+            while i < length:
+                inner = sql[i]
+                buf.append(inner)
+                i += 1
+                if inner == "'":
+                    if i < length and sql[i] == "'":
+                        buf.append("'")
+                        i += 1
+                    else:
+                        break
+        elif ch == "-" and i + 1 < length and sql[i + 1] == "-":
+            while i < length and sql[i] != "\n":
+                buf.append(sql[i])
+                i += 1
+            if i < length:
+                buf.append(sql[i])
+                i += 1
+        elif ch == ";":
+            if has_code:
+                statements.append("".join(buf).strip())
+            buf = []
+            has_code = False
+            i += 1
+        elif ch == ":":
+            if i + 1 < length and sql[i + 1] == ":":
+                has_code = True
+                buf.append("::")
+                i += 2
+            elif i + 1 < length and (sql[i + 1].isalpha() or sql[i + 1] == "_"):
+                has_code = True
+                start = i + 1
+                end = start + 1
+                while end < length and (sql[end].isalnum() or sql[end] == "_"):
+                    end += 1
+                binds.add(sql[start:end])
+                buf.append(sql[i:end])
+                i = end
+            else:
+                has_code = True
+                buf.append(ch)
+                i += 1
+        else:
+            if not ch.isspace():
+                has_code = True
+            buf.append(ch)
+            i += 1
+    if has_code:
+        statements.append("".join(buf).strip())
+    return (statements, binds)

@@ -109,6 +109,18 @@ def test_tables_and_headings_inside_fences_are_ignored() -> None:
 | 1 | 2 |
 ~~~
 
+````markdown
+```sql
+SELECT 99;
+```
+
+## Fake Heading Inside Four Backticks
+
+| Col | Type |
+|---|---|
+| `z` | text |
+````
+
 ```sql
 SELECT 1;
 ```
@@ -123,6 +135,7 @@ SELECT 1;
     assert [(item.language, item.heading, item.skipped) for item in parsed_fences] == [
         ("markdown", "Real Heading", False),
         ("text", "Real Heading", False),
+        ("markdown", "Real Heading", False),
         ("sql", "Real Heading", False),
     ]
     assert tables_on(page) == {"Real Table": [["`a`", "one"]]}
@@ -191,12 +204,14 @@ def test_sql_scanner_handles_literals_comments_casts_and_multi_statements() -> N
 SELECT id::uuid, 'value; with -- and :fake_in_str and ''quoted'''
   FROM items
  WHERE id = :real_id
+   AND call_id = :CallId
+   AND parent_id = :callId2
    AND label = 'group:eng';
 DELETE FROM items WHERE id = :other_id;
 -- trailing comment only
 """
     assert len(split_sql(sql)) == 2
-    assert extract_bind_names(sql) == {"real_id", "other_id"}
+    assert extract_bind_names(sql) == {"real_id", "CallId", "callId2", "other_id"}
     assert split_sql("-- comment only\n   \n") == []
     assert engine_tag(Fence("sql", "-- Postgres\nSELECT 1;", "H", False)) == "Postgres"
     assert engine_tag(Fence("sql", "\n-- SQLite\nSELECT 1;", "H", False)) == "SQLite"
@@ -226,9 +241,17 @@ def test_disagreements_catches_every_schema_and_index_drift() -> None:
     live = (calls, subjects)
     assert disagreements(_VALID_PAGE, live) == []
 
-    # Missing table.
+    # Missing table and extra vfs_* table.
     missing_table = _VALID_PAGE.replace("## `sample_subjects`", "## `other_table`")
     assert any("has no table of its columns" in msg for msg in disagreements(missing_table, live))
+
+    extra_vfs_table = (
+        _VALID_PAGE + "\n## `vfs_phantom`\n\n"
+        "| Column | Type | Null | What it holds |\n"
+        "|---|---|---|---|\n"
+        "| `id` | id | no | Ghost. |\n"
+    )
+    assert any("vfs_phantom" in msg for msg in disagreements(extra_vfs_table, live))
 
     # Missing column, extra column, duplicate column, short row, reordered columns.
     removed_col = _VALID_PAGE.replace("| `elapsed_ns` | big integer | yes | Wall duration. |\n", "")
@@ -366,6 +389,14 @@ SELECT :missing_param AS v;
 SELECT 1;
 ```
 
+### Blank skip reason
+
+<!-- skip: next -->
+
+```sql
+SELECT 1;
+```
+
 ### Heading boundary
 
 ```sql
@@ -377,6 +408,26 @@ SELECT 1 AS a;
 ```text
 a
 -
+1
+```
+
+### Heading boundary
+
+```text
+a
+-
+1
+```
+
+### Delete with shown result
+
+```sql
+DELETE FROM items WHERE id = :target;
+```
+
+```text
+id
+--
 1
 ```
 
@@ -407,15 +458,17 @@ SELECT count(*) FROM items;
                 bad_page,
                 binds,
                 {"Failing check": _always_false, "Unused check": lambda _: True},
-                {},
+                {"Blank skip reason": "   "},
             )
             joined = "\n".join(failures)
             assert "exceeds 64" in joined
             assert "no executable statement" in joined
             assert "more than one sql fence targets SQLite" in joined
             assert "missing_param" in joined
-            assert "no reason is given" in joined
+            assert "Unnamed skip: marked as not run, and no reason is given for it" in joined
+            assert "Blank skip reason: marked as not run, and no reason is given for it" in joined
             assert "Heading boundary: shows no result and no check" in joined
+            assert "Delete with shown result: shows a text result, but the statement returned no rows" in joined
             assert "Wrong shown: on SQLite the rows are not the rows the page shows" in joined
             assert "Failing check: on SQLite the rows are not what the check expects" in joined
             assert "Unused check: a check is named and no fence of that heading ran" in joined

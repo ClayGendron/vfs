@@ -25,6 +25,7 @@ from tests.support.pages import (
     index_disagreements,
     run_page,
     run_python_fences,
+    tables_on,
     ulid_from_raw,
 )
 from tests.support.records_run import BuiltRun, build_records_run
@@ -101,7 +102,7 @@ def _check_window_complete(outcome: SqlResult, run: BuiltRun) -> bool:
         by_state.setdefault(str(row[0]), []).append(row)
     lost = by_state.get("lost", [])
     unknown = by_state.get("unknown", [])
-    if len(lost) != 1 or len(unknown) != 1:
+    if len(outcome.rows) != 2 or len(lost) != 1 or len(unknown) != 1:
         return False
     lost_row = lost[0]
     unknown_row = unknown[0]
@@ -241,13 +242,19 @@ def test_every_table_of_the_three_records_is_on_one_page() -> None:
         *(name for name in kernel.metadata.tables if name.startswith("vfs_call")),
         *(name for name in mount.metadata.tables if name.startswith(("vfs_rights_history", "vfs_trash_history"))),
     }
-    seen: dict[str, list[str]] = {}
+    registered: dict[str, list[str]] = {}
+    documented: dict[str, list[str]] = {}
     for spec in RECORD_PAGES:
         for table in spec.tables:
-            seen.setdefault(table.name, []).append(spec.name)
-    duplicates = {name: pages for name, pages in seen.items() if len(pages) > 1}
-    assert duplicates == {}
-    assert set(seen) == expected
+            registered.setdefault(table.name, []).append(spec.name)
+        page_tables = {name for name in tables_on(spec.path.read_text(encoding="utf-8")) if name.startswith("vfs_")}
+        assert page_tables == {table.name for table in spec.tables}
+        for name in page_tables:
+            documented.setdefault(name, []).append(spec.name)
+    assert {name: pages for name, pages in registered.items() if len(pages) > 1} == {}
+    assert {name: pages for name, pages in documented.items() if len(pages) > 1} == {}
+    assert set(registered) == expected
+    assert set(documented) == expected
 
 
 def test_every_check_and_every_reason_names_a_fence_that_exists() -> None:
