@@ -29,6 +29,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Typing :: Typed",
 ]
 dependencies = [
@@ -78,8 +79,8 @@ dev = [
     "ipykernel>=7.2.0",
     # typing-only: lets ty resolve the lazy pgvector import in models/vector.py
     "pgvector>=0.3",
-    "ty>=0.0.60",
-    "ruff>=0.15.22",
+    "ty>=1.4.0",
+    "ruff>=0.17.7",
     "ranx>=0.3.21",
     # the root conftest runs the README and docs fences through Sybil
     "sybil>=9",
@@ -104,8 +105,9 @@ docs = [
 line-length = 120
 target-version = "py311"
 src = ["src", "tests"]
-# The shell corpus's seed tree is data the cases read, not code.
-extend-exclude = ["tests/shell/world"]
+# The shell corpus's seed tree and the frozen ranking corpus are data the tests read, not code;
+# the formatter reaches Markdown code blocks, and reformatting the corpus would change the data.
+extend-exclude = ["tests/shell/world", "tests/fixtures/ranking/vfs_native/corpus"]
 
 [tool.ruff.format]
 docstring-code-format = true

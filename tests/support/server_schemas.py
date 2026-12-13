@@ -43,7 +43,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from vfs.storage.backends.postgres import PostgresStorage
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterator
+    from collections.abc import AsyncGenerator, Generator
 
     from sqlalchemy.engine import URL
     from sqlalchemy.ext.asyncio import AsyncConnection
@@ -78,7 +78,7 @@ DRIVER_LEGS = [
 
 
 @asynccontextmanager
-async def server_storage(env_var: str, **options: Any) -> AsyncIterator[PostgresStorage]:
+async def server_storage(env_var: str, **options: Any) -> AsyncGenerator[PostgresStorage]:
     """A backend on the server named by *env_var*, in a schema of its own.
 
     Skips when *env_var* is unset. *options* pass through to
@@ -99,7 +99,7 @@ async def server_storage(env_var: str, **options: Any) -> AsyncIterator[Postgres
 
 
 @contextmanager
-def server_schema(env_var: str) -> Iterator[tuple[str, str]]:
+def server_schema(env_var: str) -> Generator[tuple[str, str]]:
     """A schema of its own on the server named by *env_var*, for a caller that owns its loop.
 
     Skips when *env_var* is unset. Yields the URL and the schema name; the
@@ -119,7 +119,7 @@ def server_schema(env_var: str) -> Iterator[tuple[str, str]]:
 
 
 @asynccontextmanager
-async def absent_schema(env_var: str, suffix: str = "") -> AsyncIterator[tuple[str, str]]:
+async def absent_schema(env_var: str, suffix: str = "") -> AsyncGenerator[tuple[str, str]]:
     """The URL of the server named by *env_var* and a fresh schema name it does not create.
 
     Skips when *env_var* is unset or empty. The name is ``vfs_t_``, twelve
@@ -137,7 +137,7 @@ async def absent_schema(env_var: str, suffix: str = "") -> AsyncIterator[tuple[s
 
 
 @asynccontextmanager
-async def server_role(env_var: str, *grants: str, connect: bool = True, options: str = "") -> AsyncIterator[URL]:
+async def server_role(env_var: str, *grants: str, connect: bool = True, options: str = "") -> AsyncGenerator[URL]:
     """The URL of a fresh login role on the server named by *env_var*, holding *grants* and nothing else.
 
     Skips when *env_var* is unset or empty. The role is ``vfs_r_`` and
@@ -163,7 +163,7 @@ async def server_role(env_var: str, *grants: str, connect: bool = True, options:
 
 
 @asynccontextmanager
-async def public_connect_revoked(env_var: str) -> AsyncIterator[None]:
+async def public_connect_revoked(env_var: str) -> AsyncGenerator[None]:
     """``CONNECT`` on the leg's database withdrawn from ``PUBLIC`` while the block runs, and given back on exit.
 
     A role made with ``connect=False`` is then refused at connect, and

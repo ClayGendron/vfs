@@ -400,7 +400,7 @@ class TestBuildVFSTables:
         statements: list[str] = []
 
         def record(sql: object, *args: object, **kwargs: object) -> None:
-            statements.append(str(sql.compile(dialect=engine.dialect)))  # ty: ignore[unresolved-attribute]
+            statements.append(str(sql.compile(dialect=engine.dialect)))  # ty: ignore[missing-attribute]
 
         engine = create_mock_engine(url, record)
         tables.metadata.create_all(engine, checkfirst=False)
@@ -544,7 +544,7 @@ class TestBuildVFSTables:
         sent: list[str] = []
 
         def record(sql: object, *args: object, **kwargs: object) -> None:
-            sent.append(str(sql.compile(dialect=engine.dialect)))  # ty: ignore[unresolved-attribute]
+            sent.append(str(sql.compile(dialect=engine.dialect)))  # ty: ignore[missing-attribute]
 
         engine = create_mock_engine("postgresql://", record)
         native.metadata.create_all(engine, checkfirst=False)

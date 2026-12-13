@@ -3,14 +3,14 @@
 # steps with the same flags and the same locked tool versions. By default it
 # runs the one leg that carries every gate — Python 3.13 with lint, format,
 # types, tests under 100% coverage, the docs fences and the wheel budget —
-# in about a minute. The other matrix legs (3.11, 3.12, 3.14) rerun the same
+# in about a minute. The other matrix legs (3.11, 3.12, 3.14, 3.15) rerun the same
 # tests to catch stdlib drift between Python versions; CI runs them on every
 # push, so locally they are opt-in, for reproducing a red CI leg.
 #
 # Usage:
 #   scripts/ci.sh              # the gate: Python 3.13
 #   scripts/ci.sh 3.14         # one other leg (reproducing a CI failure)
-#   scripts/ci.sh 3.11 3.12 3.13 3.14   # the whole CI matrix
+#   scripts/ci.sh 3.11 3.12 3.13 3.14 3.15   # the whole CI matrix
 #
 # Each leg syncs an isolated environment under .venv-ci/<version> (the main
 # .venv is never touched), so warm re-runs skip straight to the checks.

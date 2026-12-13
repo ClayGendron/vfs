@@ -83,7 +83,7 @@ from vfs.storage.replace import EditOperation
 from vfs.vid import ABSENT, VidMint
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import AsyncGenerator, Awaitable, Callable
     from pathlib import Path as FsPath
     from typing import Any
 
@@ -2078,7 +2078,7 @@ def _is_stamp_read(statement: str) -> bool:
 
 
 @asynccontextmanager
-async def _plain_store(env_var: str | None, tmp_path: FsPath) -> AsyncIterator[DatabaseStorage]:
+async def _plain_store(env_var: str | None, tmp_path: FsPath) -> AsyncGenerator[DatabaseStorage]:
     """An empty storage on SQLite, or on the server leg *env_var* names."""
     if env_var is None:
         storage = DatabaseStorage(url=_url(tmp_path))
@@ -2100,7 +2100,7 @@ def _values_row(staged: StagedEntry) -> tuple[object, ...]:
 
 
 @asynccontextmanager
-async def _label_store(env_var: str | None, tmp_path: FsPath) -> AsyncIterator[DatabaseStorage]:
+async def _label_store(env_var: str | None, tmp_path: FsPath) -> AsyncGenerator[DatabaseStorage]:
     """The label world on SQLite, or on the server leg *env_var* names, with bob granted ``read_write`` at ``/p``."""
     if env_var is None:
         storage = DatabaseStorage(url=_url(tmp_path))

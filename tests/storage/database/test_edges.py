@@ -654,7 +654,7 @@ async def test_an_edge_made_at_a_path_with_deleted_rows_reads_one_row(tmp_path) 
             returned.append(len(rows))
             return SimpleNamespace(mappings=lambda: rows)
 
-        session.execute = counted  # ty: ignore[invalid-assignment]
+        session.execute = counted
         edge = Edge(source=Path("/a.txt"), target=Path("/a.txt"), edge_type="ref")
         found = await _endpoint_rows(session, host.tables, host.profile, host.membership_budget, [edge])
     assert (list(found), returned) == (["/a.txt"], [1])

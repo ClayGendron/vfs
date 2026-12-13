@@ -44,7 +44,7 @@ from vfs.storage.backends.database.seams import installed
 from vfs.storage.protocol import ResolvedPair
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -188,7 +188,7 @@ async def _claimed(storage: DatabaseStorage, token: str = "MINE") -> str:
 
 
 @contextmanager
-def _recorded(storage: DatabaseStorage) -> Iterator[list[tuple[str, Any]]]:
+def _recorded(storage: DatabaseStorage) -> Generator[list[tuple[str, Any]]]:
     """Every ``(statement, parameters)`` the store issues inside the block, the statistics step's left out."""
     recorded: list[tuple[str, Any]] = []
 

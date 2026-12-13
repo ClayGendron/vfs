@@ -32,8 +32,8 @@ import re
 
 # The public sre_parse/sre_constants names are deprecated shims (3.11+); bind
 # the live modules directly, matching the planner's convention.
-from re import _constants as sre_constants  # ty: ignore[unresolved-import]
-from re import _parser as sre_parse  # ty: ignore[unresolved-import]
+from re import _constants as sre_constants  # ty: ignore[missing-module-member]
+from re import _parser as sre_parse  # ty: ignore[missing-module-member]
 from typing import TYPE_CHECKING, Final, NamedTuple, Protocol
 
 from vfs.models import GrepLine

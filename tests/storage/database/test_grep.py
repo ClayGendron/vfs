@@ -48,7 +48,7 @@ from vfs.storage.backends.database.rights import Clause
 from vfs.storage.backends.database.seams import installed
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Sequence
+    from collections.abc import AsyncGenerator, Sequence
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1912,7 +1912,7 @@ CALLERS = (SYSTEM, BOB, Authority.anonymous())
 
 
 @asynccontextmanager
-async def _engine_store(env_var: str | None, tmp_path: Any, files: dict[str, str]) -> AsyncIterator[DatabaseStorage]:
+async def _engine_store(env_var: str | None, tmp_path: Any, files: dict[str, str]) -> AsyncGenerator[DatabaseStorage]:
     """A rebuilt store of *files* on SQLite, or on the server leg *env_var* names."""
     if env_var is None:
         storage = await _fresh(tmp_path, files)
@@ -1931,7 +1931,7 @@ async def _engine_store(env_var: str | None, tmp_path: Any, files: dict[str, str
 
 
 @asynccontextmanager
-async def _issued(storage: DatabaseStorage) -> AsyncIterator[list[tuple[str, Any, Any]]]:
+async def _issued(storage: DatabaseStorage) -> AsyncGenerator[list[tuple[str, Any, Any]]]:
     """Every statement the store issues inside the block, with its parameters and execution context.
 
     The spy hears the whole engine, so a statistics pass an earlier write or rebuild asked for is awaited first.

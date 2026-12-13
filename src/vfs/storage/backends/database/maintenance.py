@@ -79,7 +79,7 @@ from vfs.storage.backends.database.signals import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 
     from sqlalchemy.engine import CursorResult
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -311,7 +311,9 @@ async def release_index_lease(session: AsyncSession, tables: VFSTables, token: s
 
 
 @asynccontextmanager
-async def _held_index_lease(context: MaintenanceContext, tables: VFSTables, token: str) -> AsyncIterator[asyncio.Event]:
+async def _held_index_lease(
+    context: MaintenanceContext, tables: VFSTables, token: str
+) -> AsyncGenerator[asyncio.Event]:
     """Hold a claimed lease: beat underneath, then cancel and release.
 
     The beat task is cancelled and awaited *before* the best-effort

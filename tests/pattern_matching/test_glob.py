@@ -737,7 +737,7 @@ class TestTranslateParity:
         for pattern in PARITY_PATTERNS:
             gate = compile_filter(pattern)
             # The skipif above guards this 3.13+ attribute at runtime.
-            expected = stdlib_glob.translate(  # ty: ignore[unresolved-attribute]
+            expected = stdlib_glob.translate(  # ty: ignore[missing-attribute]
                 gate.pattern, recursive=True, include_hidden=True, seps="/"
             )
             assert oracle._translate(gate.pattern, recursive=True) == expected, pattern
@@ -790,7 +790,7 @@ class TestTranslateParity:
                 if glob_defect(pattern) is not None:
                     continue
                 gate = compile_filter(pattern)
-                expected = stdlib_glob.translate(  # ty: ignore[unresolved-attribute]
+                expected = stdlib_glob.translate(  # ty: ignore[missing-attribute]
                     gate.pattern, recursive=True, include_hidden=True, seps="/"
                 )
                 assert oracle._translate(gate.pattern, recursive=True) == expected, pattern

@@ -381,7 +381,7 @@ async def test_a_removal_that_fails_to_delete_its_directory_leaves_the_path_free
     async def refuse(**kwargs: Any) -> Rows[Change]:
         raise RuntimeError("the storage failed")
 
-    backend.delete = refuse  # ty: ignore[invalid-assignment]
+    backend.delete = refuse
     with pytest.raises(RuntimeError):
         await root.remove_mount("/data")
     await root.add_mount(InMemoryStorage(name="new"), "/data")

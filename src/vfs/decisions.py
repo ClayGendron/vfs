@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Final, Union, get_args, get_origin, get_t
 from vfs.steps import STEPS, AddMemberStep, Line, RemoveMemberStep, Step
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
+    from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping
 
     from vfs.ops import Op
 
@@ -254,7 +254,7 @@ def current_context() -> CallContext:
 
 
 @contextmanager
-def in_line(line: Line) -> Iterator[None]:
+def in_line(line: Line) -> Generator[None]:
     """Mark steps invoked inside this block as originating from shell *line*."""
     ctx = _CTX.get()
     token = _CTX.set(CallContext(via=line, consulting=ctx.consulting, inner=ctx.inner))
@@ -265,7 +265,7 @@ def in_line(line: Line) -> Iterator[None]:
 
 
 @contextmanager
-def within(fs: object) -> Iterator[None]:
+def within(fs: object) -> Generator[None]:
     """Skip policy re-asking for inner kernel calls made on *fs* inside this block."""
     ctx = _CTX.get()
     token = _CTX.set(CallContext(via=ctx.via, consulting=ctx.consulting, inner=ctx.inner | {fs}))
@@ -276,7 +276,7 @@ def within(fs: object) -> Iterator[None]:
 
 
 @contextmanager
-def consulting(fs: object) -> Iterator[None]:
+def consulting(fs: object) -> Generator[None]:
     """Mark *fs* as currently consulting a policy so non-system re-entry is refused."""
     ctx = _CTX.get()
     token = _CTX.set(CallContext(via=ctx.via, consulting=ctx.consulting | {fs}, inner=ctx.inner))
