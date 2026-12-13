@@ -119,13 +119,7 @@ from vfs.storage.backends.database.revision import (
     read_revision,
     stamp_principals,
 )
-from vfs.storage.backends.database.rights_history import (
-    RightsChange,
-    history_row,
-    prior_grant,
-    record,
-    subject_rows,
-)
+from vfs.storage.backends.database.rights_history import RightsChange, prior_grant, record_change
 from vfs.storage.grants import (
     FULL,
     GRANTABLE_LEVELS,
@@ -1157,12 +1151,7 @@ async def revoke_rows(
         previous_level=prior.level,
         previous_revision=prior.revision,
     )
-    await record(
-        session,
-        tables,
-        history_row(change, authority, revision, datetime.now(UTC)),
-        subject_rows(revision, 0, authority),
-    )
+    await record_change(session, tables, change, authority, revision, datetime.now(UTC))
     return Grants(ops=("revoke",), grants=(Grant(principal_id=principal, path_prefix=prefix, level=None),))
 
 
@@ -1290,9 +1279,7 @@ async def add_member_rows(
             previous_level=None,
             previous_revision=None,
         )
-        await record(
-            session, tables, history_row(change, authority, revision, now), subject_rows(revision, 0, authority)
-        )
+        await record_change(session, tables, change, authority, revision, now)
     return Grants(ops=("add_member",), members=(Membership.model_validate(row),))
 
 
@@ -1331,12 +1318,7 @@ async def remove_member_rows(
         previous_level=None,
         previous_revision=None,
     )
-    await record(
-        session,
-        tables,
-        history_row(change, authority, revision, datetime.now(UTC)),
-        subject_rows(revision, 0, authority),
-    )
+    await record_change(session, tables, change, authority, revision, datetime.now(UTC))
     return Grants(ops=("remove_member",), members=(Membership(principal_id=member, group_id=group),))
 
 
@@ -1622,7 +1604,7 @@ async def _upsert_grant(
         previous_level=None if prior is None else prior.level,
         previous_revision=None if prior is None else prior.revision,
     )
-    await record(session, tables, history_row(change, authority, revision, now), subject_rows(revision, 0, authority))
+    await record_change(session, tables, change, authority, revision, now)
     return Grant.model_validate(row)
 
 

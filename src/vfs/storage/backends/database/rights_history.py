@@ -111,6 +111,18 @@ async def record(
     await bulk_insert(session, tables.rights_history_subjects, subjects)
 
 
+async def record_change(
+    session: AsyncSession,
+    tables: VFSTables,
+    change: RightsChange,
+    authority: Authority,
+    revision: int,
+    now: datetime,
+) -> None:
+    """Build and append the one history row of *change* at *revision*, ordinal 0, with its subject rows."""
+    await record(session, tables, history_row(change, authority, revision, now), subject_rows(revision, 0, authority))
+
+
 def first_touch_row(posture: Posture, now: datetime) -> dict[str, object]:
     """Build the revision-0 ``vfs_rights_history`` row planted beside the root posture on first touch."""
     change = RightsChange(

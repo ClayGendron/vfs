@@ -52,8 +52,10 @@ from vfs.storage.backends.database import addressing as addressing_module
 from vfs.storage.backends.database import backend as backend_module
 from vfs.storage.backends.database import reads as reads_module
 from vfs.storage.backends.database import rights as rights_module
+from vfs.storage.backends.database import rights_history as rights_history_module
 from vfs.storage.backends.database import scoped_gate as scoped_gate_module
 from vfs.storage.backends.database.addressing import addressed_by
+from vfs.storage.backends.database.cutoffs import as_utc
 from vfs.storage.backends.database.dialects import SQLITE
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.labels import Mark, Relabeller, mark_relabel
@@ -94,6 +96,7 @@ if TYPE_CHECKING:
 
     from vfs.paths import Address
     from vfs.results import Grant, Grants
+    from vfs.storage.backends.database.rights_history import RightsChange
 
 WORLDS = 30
 TREE_WORLD_SEED = 2
@@ -1704,6 +1707,48 @@ async def test_a_rights_change_adds_a_counted_number_of_statements(
         assert _count_matching(sent, "INSERT INTO", "vfs_rights_history_subjects") == 0
     finally:
         await storage.close()
+
+
+async def test_each_rights_verb_records_its_change_through_one_record_change(
+    storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards a rights verb that builds its history row and subject rows by hand beside the shared recorder.
+
+    Each verb calls ``record_change`` once, and the rows it leaves are the
+    ones ``history_row`` and ``subject_rows`` build from what it was handed.
+    """
+    pair = Authority.on_behalf_of({Principal("ann"), Principal("bob")}, actor=Principal("bot", kind="service"))
+    handed: list[tuple[RightsChange, Authority, int, datetime]] = []
+    real = rights_history_module.record_change
+
+    async def spy(
+        session: AsyncSession, tables: Any, change: RightsChange, authority: Authority, revision: int, now: datetime
+    ) -> None:
+        handed.append((change, authority, revision, now))
+        await real(session, tables, change, authority, revision, now)
+
+    monkeypatch.setattr(rights_module, "record_change", spy)
+    calls = (
+        storage.grant(path=Path("/a"), principal="carol", level="read", authority=pair),
+        storage.revoke(path=Path("/a"), principal="carol", authority=pair),
+        storage.set_posture(path=Path("/p"), posture="read_write", authority=pair),
+        storage.add_member(group="group:eng", member="carol", authority=SYSTEM),
+        storage.remove_member(group="group:eng", member="carol", authority=SYSTEM),
+    )
+    for call in calls:
+        assert (await call).success is True
+    assert [change.verb for change, *_ in handed] == ["grant", "revoke", "set_posture", "add_member", "remove_member"]
+    tables = storage._host.tables
+    h, s = tables.rights_history, tables.rights_history_subjects
+    async with storage._host.session_factory() as session:
+        for change, authority, revision, now in handed:
+            row = (await session.execute(select(h).where(h.c.revision == revision))).mappings().one()
+            subjects = (await session.execute(select(s).where(s.c.revision == revision))).mappings().all()
+            expected = rights_history_module.history_row(change, authority, revision, now)
+            assert {key: row[key] for key in expected} == {**expected, "changed_at": row["changed_at"]}
+            assert as_utc(row["changed_at"]) == as_utc(now)
+            built = rights_history_module.subject_rows(revision, 0, authority)
+            assert sorted(map(dict, subjects), key=str) == sorted(built, key=str)
 
 
 async def test_no_statement_of_vfs_removes_a_history_row(tmp_path: pathlib.Path) -> None:
