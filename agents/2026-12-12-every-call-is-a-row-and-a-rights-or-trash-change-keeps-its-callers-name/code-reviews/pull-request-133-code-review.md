@@ -127,7 +127,19 @@ Tooling: `ruff check`, `ruff format --check` and `ty check` at zero across `src/
 
 ## Disposition
 
-Awaits the author.
+L1 fixed in `913df37a`: the retention module docstring now says the history phase holds every statement to at most four binds.
+
+L2 fixed in `50ee5a6f`: part 8's decision 6 and its cost row now state a chunk as the code sends it, four statements of at most four binds with a fifth read of at most three when the read past the cursor finds nothing, and the chunk test pins the second read and the deletes exactly, the first read as one bind more after the pass's first chunk, and the last chunk as one read.
+
+L3 fixed in `913df37a`: the `destroy_pass` docstring now says that a concurrent change to a row in a chunk's range makes the chunk retry, that four lost tries fail the pass with its warning, and that the next pass resumes.
+
+L4 fixed in `7a02878c`: `remove_expired` takes and answers a resume point that `run_retention` threads from one committed slice to the next, a retried slice probes from the same point, and the slice that empties a resumed range probes once from the start so a change committed late with an older id is swept in the same pass; on Postgres 16.15 the probe read 5 buffers from the resume point against 3,064 from the start.
+
+L5 fixed in `ca57bbf7`: `DialectProfile.accepts_nul_and_overwide_text` is removed and `GrantsContract.stores_nul_and_overwide_text` declares the fact per leg, set on the SQLite file and in-memory legs.
+
+L6 fixed in `5f97e181`: `rights_history.record_change` builds and appends a change's history row and subject rows, and grant, revoke, set_posture, add_member and remove_member call it once each with the rows unchanged.
+
+L7 fixed in `4ea682c6`: the `Destroyer` contract hands each destroyer a `PassCursor` of its own for the pass, staged by a chunk and promoted only after it commits, the context variable keyed by `"calls"` is gone, and a test fails if two passes at once share a cursor.
 
 ## Verdict
 
