@@ -222,6 +222,7 @@ Reviewed: the same spec as committed at `3852fb81`, by its difference from `cfe2
 - L16: fixed: decision 14 gives the warning's words, and each name is written as `repr((owner_id, id))`, with the reason.
 - L17: fixed: each of the three sentences is in decisions 13 and 16 as given.
 - Beside the review, three write-ins asked for by the draft of part 9: `life_of` takes a `SessionScope`; step 4 keeps the marker and raises when an ending answers its life as not ended; decision 14's case of a late change cites part 9's decision 8, which closes it on both engines.
+- After the sixth round's verdict, three write-ins asked for by the amended draft of part 3: `open_session` answers an `OpenedSession` of the ref and the row's life, read by the step-A statements it already sends, so a request needs no `life_of`; decision 14 says a folder is found by name and carries the life to tell lives apart; and its second case left is closed for a folder by part 3's deletion by life.
 
 ## Verdict
 
