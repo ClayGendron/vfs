@@ -7,23 +7,31 @@ Run from the repository root:
 The one argument is a libpq connection string for a scratch Postgres. The probe makes and drops a
 schema of its own there, ``probe_part_5``, and a SQLite file in a temporary directory. It sends
 each statement as text, through ``sqlite3`` and ``psycopg``, and not through the kernel store. Its
-last section runs ``write`` and ``edit`` with ``request_key`` on a file system in memory on ``dev``,
-filled as the amended guard fills them. It is not a test: it asserts nothing and is in no gate.
+last sections run ``write``, ``edit``, ``delete``, ``move`` and ``copy`` with ``request_key`` on a
+file system in memory on ``dev``, filled as the amended guard fills them, and a kind written behind
+on a kernel store in memory whose write function trims eight rows and puts the rest behind again.
+The second round added the overlap of two flushes, the size of a row-value ``IN`` list, a key of
+64 characters, the keyed ``delete``, ``move`` and ``copy``, two callers of one key, and the trim's
+order. It is not a test: it asserts nothing and is in no gate.
 """
 
 from __future__ import annotations
 
 import asyncio
+import itertools
 import sqlite3
 import sys
 import tempfile
 import threading
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import psycopg
 
-from vfs import AsyncVirtualFileSystem, Authority
+from vfs import AsyncVirtualFileSystem, Authority, Principal, RecordPlace
+from vfs.kernel_store import BehindKind, KernelStore
+from vfs.storage.backends.database.replays import request_id_of
 
 SQLITE_TABLES = """
 CREATE TABLE vfs_session_turns (
@@ -37,7 +45,7 @@ CREATE TABLE vfs_session_stamps (
     path VARCHAR(1024) NOT NULL,
     turn_number INTEGER NOT NULL,
     vid VARCHAR(20),
-    request_key VARCHAR(255),
+    request_key VARCHAR(64),
     held VARCHAR(20),
     PRIMARY KEY (session_key, path, turn_number)
 ) WITHOUT ROWID;
@@ -64,7 +72,7 @@ CREATE TABLE vfs_session_stamps (
     path VARCHAR(1024) COLLATE "C" NOT NULL,
     turn_number BIGINT NOT NULL,
     vid VARCHAR(20),
-    request_key VARCHAR(255) COLLATE "C",
+    request_key VARCHAR(64) COLLATE "C",
     held VARCHAR(20),
     PRIMARY KEY (session_key, path, turn_number)
 );
@@ -258,14 +266,14 @@ def run_sqlite() -> None:
             for keyed in (False, True) if columns == 6 else (False,):
                 sized.execute(f"DELETE FROM {name}")
                 rows = (
-                    (1 + i // 50, path_of(i), 0, vid(i), *((f"{i:036d}", vid(i)) if keyed else (None, None)))[:columns]
+                    (1 + i // 50, path_of(i), 0, vid(i), *((f"{i:064x}", vid(i)) if keyed else (None, None)))[:columns]
                     for i in range(100_000)
                 )
                 sized.executemany(f"INSERT INTO {name} VALUES ({marks})", rows)
                 sized.commit()
                 sized.execute("VACUUM")
                 pages, size = sized.execute("PRAGMA page_count").fetchone()[0], sized.execute("PRAGMA page_size").fetchone()[0]
-                label = f"{columns} columns" + (", every row keyed with a 36-byte key" if keyed else (", the two new ones null" if columns == 6 else ""))
+                label = f"{columns} columns" + (", every row keyed with a 64-byte digest" if keyed else (", the two new ones null" if columns == 6 else ""))
                 say("SQLite", f"bytes a row at 100,000 rows of a 61-byte path, {label}", round(pages * size / 100_000))
             sized.close()
 
@@ -282,7 +290,9 @@ def run_postgres(conninfo: str) -> None:
                 e = Engine("Postgres", one, "%s")
                 scenarios(e)
                 at_size(one)
+                row_values(one)
             deadlock(conninfo)
+            overlap(conninfo)
         finally:
             admin.execute("DROP SCHEMA IF EXISTS probe_part_5 CASCADE")
 
@@ -321,10 +331,46 @@ def at_size(one: psycopg.Connection) -> None:
     total = one.execute("SELECT count(*) FROM vfs_session_stamps").fetchone()[0]
     size = one.execute("SELECT pg_total_relation_size('vfs_session_stamps'), pg_relation_size('vfs_session_stamps')").fetchone()
     say("Postgres", "rows, and bytes a row of the six-column table with its key's index, and of the table alone, the two new columns null, after VACUUM FULL", f"{total}, {round(size[0] / total)} and {round(size[1] / total)}")
-    one.execute("UPDATE vfs_session_stamps SET request_key = lpad(session_key::text, 36, '0'), held = vid WHERE session_key >= 1000")
-    one.execute("VACUUM FULL vfs_session_stamps")
-    size = one.execute("SELECT pg_total_relation_size('vfs_session_stamps'), pg_relation_size('vfs_session_stamps')").fetchone()
-    say("Postgres", "the same after VACUUM FULL with 400,000 of the rows keyed by a 36-byte key and their held vid", f"{round(size[0] / total)} and {round(size[1] / total)}")
+    # A fresh table and not an UPDATE: a snapshot held by another client of the server keeps an UPDATE's dead rows through VACUUM FULL.
+    one.execute("CREATE TABLE keyed (LIKE vfs_session_stamps INCLUDING ALL)")
+    one.execute("INSERT INTO keyed SELECT session_key, path, turn_number, vid, lpad(to_hex(session_key), 64, '0'), vid FROM vfs_session_stamps")
+    one.execute("VACUUM FULL keyed")
+    size = one.execute("SELECT pg_total_relation_size('keyed'), pg_relation_size('keyed')").fetchone()
+    say("Postgres", "the same in a fresh table whose every row is keyed by a 64-byte digest and its held vid", f"{round(size[0] / total)} and {round(size[1] / total)}")
+
+
+def row_values(one: psycopg.Connection) -> None:
+    """How many pairs one delete above takes as a row-value IN list on Postgres, each sent and rolled back."""
+    answers = {}
+    for count in (1_024, 7_000, 8_000):
+        pairs = ", ".join(["(%s, %s)"] * count)
+        args: list[object] = [0, *[bound for n in range(count) for bound in (77, path_of(n))]]
+        one.execute("BEGIN")
+        try:
+            one.execute(DELETE_ABOVE.format(p="%s", pairs=pairs), args)
+            answers[count] = "ran"
+        except psycopg.Error as refused:
+            answers[count] = f"{refused.sqlstate} {str(refused).splitlines()[0]}"
+        one.execute("ROLLBACK")
+    say("Postgres", "a delete above with a row-value IN list of 1,024, 7,000 and 8,000 pairs", answers)
+
+
+def overlap(conninfo: str) -> None:
+    """Two flushes of one path whose transactions overlap: turn 5's is open while turn 0's runs."""
+    options = "-c search_path=probe_part_5 -c lock_timeout=10000"
+    with psycopg.connect(conninfo, options=options, autocommit=True) as setup:
+        setup.execute("DELETE FROM vfs_session_stamps WHERE session_key = 91")
+    with psycopg.connect(conninfo, options=options) as five, psycopg.connect(conninfo, options=options) as zero:
+        five.execute(DELETE_ABOVE.format(p="%s", pairs="(%s, %s)"), (5, 91, "/o.md"))
+        five.execute(UPSERT.format(rows=ONE_ROW.format(p="%s")), (91, "/o.md", 5, "v1", None, None))
+        gone = zero.execute(DELETE_ABOVE.format(p="%s", pairs="(%s, %s)"), (0, 91, "/o.md")).rowcount
+        zero.execute(UPSERT.format(rows=ONE_ROW.format(p="%s")), (91, "/o.md", 0, "v2", None, None))
+        five.commit()
+        zero.commit()
+    with psycopg.connect(conninfo, options=options, autocommit=True) as read:
+        rows = [tuple(row) for row in read.execute("SELECT turn_number, vid FROM vfs_session_stamps WHERE session_key = 91 ORDER BY turn_number")]
+        current = read.execute(CURRENT.format(p="%s", paths="%s"), (91, "/o.md")).fetchall()
+    say("Postgres", "turn 5's flush open with v1, turn 0's flush deletes above 0 and stores v2, five commits, then zero: rows turn 0 deleted, rows left, current", (gone, rows, [tuple(row) for row in current]))
 
 
 def deadlock(conninfo: str) -> None:
@@ -389,7 +435,81 @@ async def keyed() -> None:
     say("dev", "sent again with no vid, the stamp's held being null", kinds(again))
     again = await fs.edit("/e.md", "old", "new", if_vid=edited.rows[0].vid, request_key="req-3", authority=system)
     say("dev", "sent again held to the vid it left", kinds(again))
+    await moved_deleted_and_copied(fs, system)
+    await two_callers(fs)
     await fs.close()
+
+
+async def moved_deleted_and_copied(fs: AsyncVirtualFileSystem, system: Authority) -> None:
+    """A keyed delete, move and copy with replace, each sent again as the stamps the amended guard leaves fill it."""
+    made = await fs.write(path="/ma.md", content="a\n", authority=system)
+    source = made.rows[0].vid
+    moved = await fs.move("/ma.md", "/mb.md", if_vid=source, request_key="mv-1", authority=system)
+    say("dev", "a move keyed mv-1 held to the source's vid: its rows", [(str(row.path), str(row.kind), str(row.status)) for row in moved.rows])
+    again = await fs.move("/ma.md", "/mb.md", request_key="mv-1", authority=system)
+    say("dev", "sent again with nothing at the source, the source's null stamp holding no held vid", kinds(again))
+    again = await fs.move("/ma.md", "/mb.md", if_vid=source, request_key="mv-1", authority=system)
+    say("dev", "sent again held to the source's held vid, as the source's null stamp now keeps it", kinds(again))
+    gone = (await fs.write(path="/md.md", content="d\n", authority=system)).rows[0].vid
+    deleted = await fs.delete("/md.md", if_vid=gone, request_key="rm-1", authority=system)
+    say("dev", "a delete keyed rm-1 held to the file's vid: its rows", [(str(row.path), str(row.kind), str(row.status)) for row in deleted.rows])
+    again = await fs.delete("/md.md", if_vid=gone, request_key="rm-1", authority=system)
+    say("dev", "sent again held to the deleted row's held vid", kinds(again))
+    await fs.write(path="/ms.md", content="s\n", authority=system)
+    target = (await fs.write(path="/mt.md", content="t\n", authority=system)).rows[0].vid
+    copied = await fs.copy("/ms.md", "/mt.md", replace=True, if_dest_vid=target, request_key="cp-1", authority=system)
+    say("dev", "a copy with replace keyed cp-1 held to the destination's vid", kinds(copied))
+    again = await fs.copy("/ms.md", "/mt.md", replace=True, if_dest_vid=copied.rows[0].vid, request_key="cp-1", authority=system)
+    say("dev", "sent again held to the vid it left at the destination", kinds(again))
+    again = await fs.copy("/ms.md", "/mt.md", replace=True, if_dest_vid=target, request_key="cp-1", authority=system)
+    say("dev", "sent again held to the destination's held vid", kinds(again))
+
+
+async def two_callers(fs: AsyncVirtualFileSystem) -> None:
+    """One key sent by two callers: the storage names a kept answer by the caller and the key."""
+    ann, bob = Authority.of(Principal("ann")), Authority.of(Principal("bob"))
+    say("dev", "request_id_of for ann and for bob with one key: lengths, and whether they differ", (len(request_id_of(ann, "k-1")), len(request_id_of(bob, "k-1")), request_id_of(ann, "k-1") != request_id_of(bob, "k-1")))
+    shown = (await fs.write(path="/c.md", content="one\n", authority=ann)).rows[0].vid
+    sent = await fs.write(path="/c.md", content="two\n", if_vid=shown, request_key="k-1", authority=ann)
+    say("dev", "ann's write keyed k-1 held to the vid shown", kinds(sent))
+    left = sent.rows[0].vid
+    other = await fs.write(path="/c.md", content="three\n", if_vid=shown, request_key="k-1", authority=bob)
+    say("dev", "bob's write with the same key, held to ann's held vid, as a guard matching the key alone fills it", kinds(other))
+    other = await fs.write(path="/c.md", content="three\n", if_vid=left, request_key="k-1", authority=bob)
+    say("dev", "bob's write with the same key, held to the stamp's vid, as a guard matching caller and key fills it", kinds(other))
+
+
+# ---------------------------------------------------------------------------
+# The trim's order: a keyed kind's rows reach its write sorted by key
+# ---------------------------------------------------------------------------
+
+
+async def trims() -> None:
+    """Twelve trim rows put in an order other than their names'; the write takes the eight put first and puts the rest again."""
+    store = KernelStore(RecordPlace.in_memory())
+    flushes: list[list[str]] = []
+    handed: list[list[str]] = []
+    counter = itertools.count()
+
+    async def write_trims(owner: KernelStore, transaction: Any, rows: Sequence[Mapping[str, object]]) -> None:
+        handed.append([str(row["id"]) for row in rows])
+        ordered = sorted(rows, key=lambda row: int(str(row["seq"])))
+        flushes.append([str(row["id"]) for row in ordered[:8]])
+        for row in ordered[8:]:
+            owner.put_behind(kind, [row], scope=("o", row["id"]))
+
+    kind = BehindKind(name="stamp_trims", write=write_trims, key=("owner_id", "id"))
+    store.register_behind(kind)
+    names = [f"s{n:02d}" for n in (11, 3, 7, 1, 9, 5, 12, 2, 10, 4, 8, 6)]
+    for name in names:
+        store.put_behind(kind, [{"owner_id": "o", "id": name, "seq": next(counter)}], scope=("o", name))
+    await store.drain()
+    await store.drain()
+    say("store", "trim rows put in this order", names)
+    say("store", "the order each flush's write was handed its rows", handed)
+    say("store", "the eight trimmed in each flush, by the order of put", flushes)
+    say("store", "rows dropped, and rows still waiting", (store.dropped, len(store.waiting_behind(kind, scope=("o", "s01")))))
+    await store.close()
 
 
 if __name__ == "__main__":
@@ -397,3 +517,4 @@ if __name__ == "__main__":
     run_sqlite()
     run_postgres(sys.argv[1])
     asyncio.run(keyed())
+    asyncio.run(trims())

@@ -7,7 +7,8 @@ Run from the repository root:
 The one argument is a libpq connection string for a scratch Postgres. The probe makes and drops
 the schema ``probe_part_6`` there, and a SQLite file in a temporary directory. The statements are
 sent as text, through ``sqlite3`` and ``psycopg``, and not through the kernel store's members.
-Its last section runs lines on a file system in memory on ``dev``. It is not a test: it asserts
+Its last section runs lines on a file system in memory on ``dev``; the second round added the cd to
+a padded path, with ``normalize_path`` and ``validate_path`` of what was typed. It is not a test: it asserts
 nothing and is in no gate.
 """
 
@@ -24,6 +25,7 @@ from typing import Any
 import psycopg
 
 from vfs import AsyncVirtualFileSystem, Authority, Principal
+from vfs.paths import normalize_path, validate_path
 
 SQLITE_TABLES = """
 CREATE TABLE vfs_sessions (
@@ -210,7 +212,30 @@ async def lines() -> None:
         out = run.stdout.strip().replace("\n", " ; ")
         err = run.stderr.strip().splitlines()[0][:90] if run.stderr.strip() else ""
         say("dev", label, f"stdout `{out}` stderr `{err}`")
+    await padded(fs)
     await fs.close()
+
+
+async def padded(fs: AsyncVirtualFileSystem) -> None:
+    """A cd to /notes padded so that the storage's normalized form is /notes while the shell keeps the text typed."""
+    ann = Authority.of(Principal("ann"))
+    cases = {
+        "1,000,000 spaces": ("p=$(printf '%1000000s' ''); ", '"/notes$p"', "/notes" + " " * 1_000_000),
+        "3,000 tabs": ("", '"/notes' + "\t" * 3_000 + '"', "/notes" + "\t" * 3_000),
+        "two 0x1c characters": ("", '"/notes' + "\x1c" * 2 + '"', "/notes" + "\x1c" * 2),
+        "2,000 ./ segments": ("", "/notes" + "/." * 2_000, "/notes" + "/." * 2_000),
+        "2,000 slashes": ("", "/notes" + "/" * 2_000, "/notes" + "/" * 2_000),
+    }
+    for label, (prefix, target, typed) in cases.items():
+        run = await fs.cli(f"{prefix}cd {target}; echo $?; pwd | wc -c; ls", cwd="/", authority=ann)
+        out = run.stdout.strip().replace("\n", " ; ")
+        normal = normalize_path(typed)
+        valid, reason = validate_path(normal)
+        stored = len(json.dumps({"cwd": normal, "env": {}}, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode())
+        say("dev", f"cd to /notes and {label}", f"stdout `{out[:80]}`; normalize_path of the text typed is `{normal}` ({len(normal.encode())} bytes), validate_path {valid}{' ' + reason if reason else ''}; stored as {stored} bytes")
+    quoted = "/" + '"' * 20
+    valid, reason = validate_path(normalize_path(quoted))
+    say("Python", "validate_path of a directory of 20 double quotes, which the stored text doubles", (valid, reason))
 
 
 if __name__ == "__main__":
