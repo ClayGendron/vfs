@@ -5,7 +5,7 @@ Run from the repository root:
     uv run --no-sync python agents/2026-12-12-a-session-is-stored-under-its-owner-and-remembers-what-it-read/probes/part_10_what_a_walk_back_sends_and_waits_for_on_each_engine.py
 
 It runs on a SQLite file in a temporary directory and on the scratch Postgres 16, in a schema of its
-own that it drops. Ten sections, each on both engines:
+own that it drops. Twelve sections, each on both engines:
 
 1. What the verbs on ``dev`` do with the moves a walk back needs: a move onto a path a delete left,
    a restore by path when two deleted rows stand at it, a write of the same body with another bit,
@@ -38,6 +38,14 @@ own that it drops. Ten sections, each on both engines:
    vids it answered, the same undo when another caller wrote one of its files first, as one batch and
    one step a call, and the undo of a delete, a restore and a move.
 10. Batches at the declared sizes, 250 entries and 10 moves, four of each, counted and timed.
+11. A restore with ``to`` and a restore of a member directory: the rows of the set read by its root
+    alone and by its root with the member directory's path range, what each restore brings back, a
+    step that deletes at the restored path against a move back to where the deleted row stood followed
+    by the delete there, the versions of the entries beneath across the move, and one held move back of
+    a restored directory of 1,010 entries, counted and timed.
+12. An undo step refused because an entry left before it stands at its path, and a restored
+    directory's delete held to the vids read with its list against vids read after another caller
+    wrote beneath it.
 
 It is not a test: it asserts only its own set-up and is in no gate.
 """
@@ -836,6 +844,138 @@ async def holds(fs: AsyncVirtualFileSystem, counter: Counter) -> None:
     await run("`move` of 10 held", [lambda c=c: fs.move(moves=[(p, "/h10b/" + p[5:]) for p in c], if_vids={p: vids[p] for p in c}, authority=SYSTEM) for c in small])
 
 
+# ---------------------------------------------------------------------------
+# 11. The three ways a restore brings entries back beneath a directory, and the undo of each
+# ---------------------------------------------------------------------------
+
+
+async def rows_under(storage: Any, prefix: str, root: str) -> list[tuple[str, int, bool, str, str | None]]:
+    """Every row at *root* or beneath it, live or deleted: path, version, deleted, entry id, set root."""
+    sql = text(
+        f"SELECT path, version, deleted_at IS NOT NULL, entry_id, trash_root_id FROM {prefix}vfs_entries "
+        "WHERE path = :p OR (path > :lo AND path < :hi) ORDER BY path, id"
+    )
+    async with storage.engine.connect() as c:
+        rows = (await c.execute(sql, {"p": root, "lo": root + "/", "hi": root + "0"})).all()
+    return [(str(r[0]), int(r[1]), bool(r[2]), str(r[3]), None if r[4] is None else str(r[4])) for r in rows]
+
+
+def shown(rows: list[tuple[str, int, bool, str, str | None]], names: dict[str, str]) -> str:
+    out = []
+    for path, version, deleted, entry_id, root in rows:
+        name = names.setdefault(entry_id, f"e{len(names)}")
+        where = "deleted" if deleted else "live"
+        set_of = "" if root is None else f" in the set of {names.setdefault(root, f'e{len(names)}')}"
+        out.append(f"`{path}` {name} v{version} {where}{set_of}")
+    return "; ".join(out)
+
+
+async def members_by(storage: Any, prefix: str, root: str, under: str | None) -> list[str]:
+    """The rows of the trash set whose deleted root stands at *root*, by the root alone or with a directory's path range."""
+    sql = (
+        f"SELECT m.path FROM {prefix}vfs_entries m JOIN {prefix}vfs_entries r ON m.trash_root_id = r.entry_id "
+        "WHERE r.path = :root AND r.deleted_at IS NOT NULL AND m.deleted_at IS NOT NULL"
+    )
+    params: dict[str, Any] = {"root": root}
+    if under is not None:
+        sql += " AND (m.path = :p OR (m.path > :lo AND m.path < :hi))"
+        params.update({"p": under, "lo": under + "/", "hi": under + "0"})
+    async with storage.engine.connect() as c:
+        return sorted(str(r[0]) for r in (await c.execute(text(sql + " ORDER BY m.path"), params)).all())
+
+
+async def other_restores(fs: AsyncVirtualFileSystem, storage: Any, prefix: str, counter: Counter) -> None:
+    print("\n### 11. A restore with `to` and a restore of a member directory: what each brings back, and the walk's step for each\n")
+    names: dict[str, str] = {}
+    await fs.write(entries=[Entry(path=p, content="y\n") for p in ("/k/e/g1", "/k/e/s/g2")], parents=True, authority=SYSTEM)
+    await fs.delete("/k/e", authority=SYSTEM)
+    before = await members_by(storage, prefix, "/k/e", None)
+    say("`/k/e` deleted whole; its set's rows by its root", before)
+    r = await fs.restore("/k/e", to="/k/e2", authority=SYSTEM)
+    say("the session restores it with `to=\"/k/e2\"`", told(r))
+    say("rows then", shown(await rows_under(storage, prefix, "/k/e") + await rows_under(storage, prefix, "/k/e2"), names))
+    after = sorted(p.replace("/k/e/", "/k/e2/", 1) for p in before if p != "/k/e")
+    beneath = [p for p, _ in await subtree(storage, prefix, "/k/e2")]
+    say("the members read before it, at their paths after it, equal the live entries beneath `/k/e2`", after == beneath)
+    await fs.write(entries=[Entry(path=p, content="y\n") for p in ("/k/f/g1", "/k/f/s/g2")], parents=True, authority=SYSTEM)
+    await fs.delete("/k/f", authority=SYSTEM)
+    await fs.restore("/k/f", to="/k/f2", authority=SYSTEM)
+    wrong = await fs.delete("/k/f2", if_vid=await vid_of(fs, "/k/f2"), authority=SYSTEM)
+    say("the same done at `/k/f`; a step that deletes at the restored path `/k/f2`", f"{told(wrong)}; trash at `/k/f2`: {await live(fs, '/.vfs/trash/k/f2')}, at `/k/f`: {await live(fs, '/.vfs/trash/k/f')}")
+    say("a restore by `/k/f`, where it was deleted, then", told(await fs.restore("/k/f", authority=SYSTEM)))
+    v = await vid_of(fs, "/k/e2")
+    moved = await fs.move("/k/e2", "/k/e", if_vid=v, authority=SYSTEM)
+    say("the walk's step for `/k/e2`: first a move from `/k/e2` back to the path the deleted row stood at, held to its vid", told(moved))
+    say("rows then", shown(await rows_under(storage, prefix, "/k/e"), names))
+    listed = ["/k/e", *[p for p, _ in await subtree(storage, prefix, "/k/e")]]
+    vids = {str(x.path): x.vid for x in (await fs.stat(paths=listed, authority=SYSTEM)).rows}
+    gone = await fs.delete(paths=listed, cascade=True, if_vids=vids, authority=SYSTEM)
+    say("then the delete at `/k/e` naming it and every entry beneath, each held", told(gone))
+    say("a restore by `/k/e` then brings back", f"{told(await fs.restore('/k/e', authority=SYSTEM))}; `/k/e/s/g2` live: {await live(fs, '/k/e/s/g2')}")
+
+    names = {}
+    await fs.write(entries=[Entry(path=p, content="x\n") for p in ("/k/d/s/f1", "/k/d/s/f2", "/k/d/g")], parents=True, authority=SYSTEM)
+    await fs.delete("/k/d", authority=SYSTEM)
+    await fs.mkdir("/k/d", authority=SYSTEM)
+    say("`/k/d` deleted whole and a new `/k/d` made; the set's rows by its root alone", await members_by(storage, prefix, "/k/d", None))
+    say("by its root and the range of `/k/d/s`", await members_by(storage, prefix, "/k/d", "/k/d/s"))
+    r = await fs.restore("/k/d/s", authority=SYSTEM)
+    say("the session restores the member directory `/k/d/s`", told(r))
+    say("rows then", shown(await rows_under(storage, prefix, "/k/d"), names))
+    listed = ["/k/d/s", *[p for p, _ in await subtree(storage, prefix, "/k/d/s")]]
+    vids = {str(x.path): x.vid for x in (await fs.stat(paths=listed, authority=SYSTEM)).rows}
+    gone = await fs.delete(paths=listed, cascade=True, if_vids=vids, authority=SYSTEM)
+    say("the walk's step for it, a delete naming `/k/d/s` and what came back beneath it, each held", told(gone))
+    say("rows then", shown(await rows_under(storage, prefix, "/k/d"), names))
+
+    # A restored directory of 1,010 entries moved back to where its deleted row stood, in one held move.
+    await fs.write(entries=[Entry(path=f"/bm/d/s{i % 10}/f{i:04}.txt", content="x\n") for i in range(1000)], parents=True, authority=SYSTEM)
+    await fs.delete("/bm/d", authority=SYSTEM)
+    await fs.restore("/bm/d", to="/bm/e", authority=SYSTEM)
+    v = await vid_of(fs, "/bm/e")
+    counter.take()
+    t = time.perf_counter()
+    r = await fs.move("/bm/e", "/bm/d", if_vid=v, authority=SYSTEM)
+    ms = (time.perf_counter() - t) * 1000
+    say("a directory of 1,010 entries restored with `to`, moved back in one held move", f"{told(r)}; {counter.take()[0]} statements, {ms:.0f} ms")
+
+
+# ---------------------------------------------------------------------------
+# 12. An undo blocked by an entry left before it, and which vids hold a restored directory's delete
+# ---------------------------------------------------------------------------
+
+
+async def undo_in_the_way(fs: AsyncVirtualFileSystem, storage: Any, prefix: str) -> None:
+    print("\n### 12. An undo step blocked by an entry left before it, and the vids that hold a restored directory's delete\n")
+    await fs.write(path="/y/p.txt", content="A\n", parents=True, authority=SYSTEM)
+    await fs.move("/y/p.txt", "/y/q.txt", authority=SYSTEM)
+    await fs.write(path="/y/p.txt", content="M, made by the session\n", authority=SYSTEM)
+    deleted = await fs.delete("/y/p.txt", if_vid=await vid_of(fs, "/y/p.txt"), authority=SYSTEM)
+    moved = await fs.move("/y/q.txt", "/y/p.txt", if_vid=await vid_of(fs, "/y/q.txt"), authority=SYSTEM)
+    say("the session moved A from `/y/p.txt` to `/y/q.txt` and made M at `/y/p.txt`; the walk deletes M and moves A back", f"{told(deleted)} | {told(moved)}")
+    await fs.write(path="/y/p.txt", content="another caller's edit of A\n", authority=SYSTEM)
+    r = await fs.move("/y/p.txt", "/y/q.txt", if_vid=moved.rows[0].vid, authority=SYSTEM)
+    say("another caller edits A; the undo's move of A, held to the vid the walk's move answered", told(r))
+    r = await fs.restore("/y/p.txt", if_vid=await vid_of(fs, "/.vfs/trash/y/p.txt"), authority=SYSTEM)
+    say("the undo's restore of M, held to its trash row's vid, though nobody changed M", told(r))
+
+    files = ["/w/d/a.txt", "/w/d/s/b.txt", "/w/d/s/t/c.txt"]
+    for label, vids_after in (("read with the list, before the write", False), ("read after the write", True)):
+        await fs.write(entries=[Entry(path=p, content="x\n") for p in files], parents=True, authority=SYSTEM)
+        await fs.delete("/w/d", authority=SYSTEM)
+        await fs.restore("/w/d", authority=SYSTEM)
+        listed = ["/w/d", *[p for p, _ in await subtree(storage, prefix, "/w/d")]]
+        vids = {str(x.path): x.vid for x in (await fs.stat(paths=listed, authority=SYSTEM)).rows}
+        await fs.write(path="/w/d/s/t/new.txt", content="another caller's\n", authority=SYSTEM)
+        if vids_after:
+            vids = {str(x.path): x.vid for x in (await fs.stat(paths=listed, authority=SYSTEM)).rows}
+        r = await fs.delete(paths=listed, cascade=True, if_vids=vids, authority=SYSTEM)
+        say(f"the list of `/w/d`'s entries read, another caller writes `/w/d/s/t/new.txt`, and the delete names the list held to vids {label}", f"{told(r)}; `new.txt` live: {await live(fs, '/w/d/s/t/new.txt')}")
+        if not r.success:
+            await fs.delete("/w/d", authority=SYSTEM)
+        await fs.destroy("/.vfs/trash/w/d", authority=SYSTEM)
+
+
 def others_note(changed: int) -> str:
     return "the driver reports no row count" if changed < 0 else f"{changed:,} rows changed"
 
@@ -858,6 +998,8 @@ async def run(engine_name: str) -> None:
             await made_and_removed(fs, storage, prefix)
             await compensation(fs)
             await holds(fs, counter)
+            await other_restores(fs, storage, prefix, counter)
+            await undo_in_the_way(fs, storage, prefix)
             event.remove(storage.engine.sync_engine, "before_cursor_execute", counter)
         finally:
             await fs.close()
