@@ -1,0 +1,439 @@
+# A session's folder under `/tmp` is reached only through that session, is in no index, and ends with its session
+
+A draft, written on 2026-12-13 against `dev` at `63e83d8d`. It is not reviewed, and nothing is built. It is part 3 of [the plan for spec 4](plan.md), "A session is stored and remembers". It is converted from [clipped output is saved as a normal file in a temporary directory](../2026-12-05-clipped-output-is-saved-as-a-normal-file-in-a-temporary-directory/spec.md), decisions 1 to 4, 7 and 8, under the plan's rulings 8, 9, 10, 11, 13, 14, 17, 20, 30 and 32. It rests on [part 2](part-2-a-session-is-made-for-a-principal-or-an-audience-and-stored-under-its-owner-id-and-its-id.md), which is specified and not built, on the session's handle, the range algebra of rights, the trash and the kernel store, all built, and on [the memo on a right that is never stored](research/2026-12-12-a-right-that-comes-from-the-callers-session-and-is-never-stored.md). Two probes were run for it on 2026-12-13. [The first](probes/part_3_what_closes_tmp_in_the_one_judgement_and_what_every_op_then_answers.py) ran a prototype of the rule against every op, on SQLite and on Postgres 16, and [printed this](probes/part_3_what_closes_tmp_in_the_one_judgement_and_what_every_op_then_answers_output.md). [The second](probes/part_3_an_owner_id_as_one_segment_and_what_an_index_pass_does_beneath_tmp.py) ran the rule for an owner's segment and read what an index pass does today, and [printed this](probes/part_3_an_owner_id_as_one_segment_and_what_an_index_pass_does_beneath_tmp_output.md).
+
+## The outcome wanted
+
+- **A session has one place where it is certain it may write.** `session.temp_path` is `/tmp/<owner's segment>/<id>`, the folder stands when `await fs.session(...)` returns, and a line run through the session finds the same path in `TMPDIR`. Seen as: `await session.write(path=f"{session.temp_path}/notes.txt", content="x")` succeeds for a caller that holds no grant at all.
+- **Nothing in a folder passes to another session.** A call through another session of the same owner, a call through a session of other people, a call through no session and the anonymous caller reach nothing in it, by any verb, listing, glob, grep or search, at its path or at its trash path. A grant at `/` does not open it, and neither does owning the rows. Seen as: one test walks every op the kernel serves and finds no row, no name and no byte of another session's folder in any answer.
+- **A refusal beneath `/tmp` says where the caller's own folder is.** Seen as: `await session.read("/tmp/ann/other/out.txt")` answers `vfs.not_found`, and its message ends "the temporary directory of this session is /tmp/ann/s2".
+- **A session's own calls change what is inside its folder and nothing else beneath `/tmp`.** They may write, edit, move, delete and restore there. They may not delete, move or change the folder itself, its owner's directory or `/tmp`.
+- **Nothing beneath `/tmp` is indexed, and no search returns it.** A session finds text in its own folder with `grep`.
+- **A folder ends with its session, for good.** When `fs.remove_session` returns, and when a destroy pass has ended an expired session, no row of the folder stands, live or deleted, so a session later made under the same name starts empty.
+
+## Builds on
+
+- **Part 2, a unit of this conversion: specified, reviewed, not built.** Relied on: its decision 2, `await fs.session(id, principal=..., actor=...)`, `audience=[...]` or `authority=...`; its decision 3, the owner id is the principal's id as given, `audience:` and a number, or `system`; its decision 5, `open_session` finds a session with one read and makes one in one `commit`; its decision 8, a handle holds a `SessionRef(owner_id, id, audience_key, members, actor)` and never a key, and `find` reads the key of a live row; its decision 9, a use is the call that makes a handle and its touch is written behind; its decision 10, the lifetime is a floor and only a destroy pass ends a session for its age; its decision 12, `fs.remove_session(owner, id)` marks, then reclaims, and "Part 3 adds the ending of the session's folder before step 1"; its decision 13, the destroyer `sessions_expired`; and its decision 14, what a session keeps outside the store "is ended before the mark, and never by a marker". This part changes the form of two of these, named in [Earlier decisions this reverses](#earlier-decisions-this-reverses). Part 3 is built after part 2 and before part 4.
+- **The session's handle, built on `dev`.** `AsyncSession` holds `_authority`, `_fs` and `_id` (`src/vfs/session.py:66`) and forwards each verb with `authority=self._authority` (`session.py:106`). `fs.session` does no I/O today (`src/vfs/base.py:774-791`).
+- **The range algebra of rights, built.** A caller's rights at a level are spans of paths, owner arms, roots and holes (`src/vfs/storage/grants.py:403-429`), judged by `admits` (`grants.py:485-498`) and `reaches` (`grants.py:477-479`), compiled and cached by `resolve_authority` (`src/vfs/storage/backends/database/rights.py:335-391`), which has one call site (`src/vfs/storage/backends/database/backend.py:1573`).
+- **The trash, built.** `delete` stamps a tombstone on a row and on every live descendant (`src/vfs/storage/backends/database/trash.py:19-29`), `destroy` is the only verb that removes rows for good (`trash.py:45-52`), and `_purge` removes a set of rows from every family table in chunks (`trash.py:1360-1428`).
+- **The kernel store and its destroy pass, built.** A pass calls each destroyer in a `commit` of its own with `DESTROY_CHUNK` (`src/vfs/kernel_store/destroy.py:7-11`, `:41`), and `fs.destroy` of the root's trash starts it (`base.py:1650-1652`).
+- **The shell host, built.** A line starts with `ENVIRONMENT`, which holds `HOME`, `PATH`, `LC_ALL` and `TZ` (`src/vfs/shell/host.py:151-157`), and `run_line` takes the caller's authority (`host.py:214-221`).
+- **Spec 2's rule for a principal's name, on a branch and not on `dev`.** Nothing of it is relied on: the rule of decision 2 here writes any id `principal_id` passes today (`src/vfs/authority.py:532`), which is wider.
+- **[A served request is given a session made from its authority](../2026-12-13-a-served-request-is-given-a-session-made-from-its-authority/spec.md), specified and not built.** It decides which served calls run through a session. This part decides only what a call through a session, and a call through none, hold beneath `/tmp`.
+
+## Terms
+
+- **The folder** of a session is the directory `/tmp/<owner's segment>/<id>`. **The owner's directory** is its parent, `/tmp/<owner's segment>`.
+- **The owner's segment** is the session's owner id written as one segment of a path, by decision 2.
+- **The keeper** is the root storage, once the kernel has told it that it keeps session folders (decision 5).
+- **Sealed.** A region of paths is sealed for a caller when no stored right admits there: no grant, no label that everyone holds, and no ownership of a row.
+- **The join** is the step that adds the one folder of a call's session to the caller's sealed rights, for that call (decision 7).
+- **The system authority** is `Authority.system()`. It is the one caller the rule does not bind.
+- **A slice** is one bounded transaction of a removal that is done in several.
+
+## What the code does today
+
+- **Nothing beneath `/tmp` is special.** No constant names it, `fs.session` stores and makes nothing (`base.py:774-791`), and no `TMPDIR` is set (`host.py:151-157`).
+- **A grant at `/` reaches every folder beneath `/tmp`.** Run, in the first probe's walk "dev as it is": a caller holding `read_write` at `/` read, listed, searched, wrote, deleted and regranted inside `/tmp/ann/s1`, made `/tmp/zed/z1`, and read a deleted file of that folder at its trash path.
+- **A posture of `none` at `/tmp` does not close it either.** Run: with `/tmp` held at `none` for everyone, a caller with no grant read a file it had written beneath `/tmp`, by the floor a row's owner holds. That floor is each owner arm's cover less the spans (`grants.py:431-434`), and one subject's arm covers `/`.
+- **A hole stops a label and nothing else.** `admits` lets a row's label pass unless the path lies in a hole, then asks the spans, then the owner floor (`grants.py:485-498`). Run: with a hole over `/tmp`, a caller holding `/` was still admitted at `/tmp/ann/s1/out.txt`, and so was the owner of a row there.
+- **A file beneath `/tmp` is indexed and searched.** Run, in the second probe: before any index pass `search` returned `/tmp/ada@example.com/thread-7.2/out.txt` from the rows not yet encoded, which a search scans (`src/vfs/storage/backends/database/search.py:33-38`); after `rebuild()` the row was chunked, indexable and encoded, with one chunk row.
+- **A body the index does not take stays on the scan side for good.** The chunk pass stamps such a row `chunked` and `NOT indexable` and makes no chunk row for it (`src/vfs/storage/backends/database/indexing.py:27-29`, `:711-724`), and the epoch build reads only rows that are `chunked` and `indexable` (`indexing.py:434`).
+- **A directory may hold a dot in its name.** The name alone reads `/tmp/ada@example.com/thread-7.2` as a file (`src/vfs/paths.py:700`). Run: `mkdir` with `parents` made both as directories, a write beneath them succeeded, `stat` answered `directory`, and a write of content at the folder's own path answered `vfs.wrong_kind`.
+- **A principal's id is far wider than a segment.** It is 1 to 255 characters, not blank, with no NUL and no unpaired surrogate (`authority.py:86`, `:532-540`); a slash, a space and a control character all pass. A segment holds at most 255 bytes (`paths.py:42`), no slash, and none of the characters `_forbidden_char_reason` names (`paths.py:955`), and `normalize_path` folds it to NFC (`paths.py:533`). A session id is already one lawful segment (`src/vfs/session_ids.py:41-70`).
+- **Only the system authority destroys a row that everyone does not hold `read_write` on** (`trash.py:59-60`), and a line never runs as the system actor (`host.py:259-260`).
+- **A replay is owned by the actor, the sorted subjects and the narrowing** (`src/vfs/storage/backends/database/replays.py:194-200`), so today a keyed resend is answered alike through any session of the same people.
+
+## The problem
+
+Ruling 9 says a folder is read and written only by calls made through its session, and that no grant row is stored for it. A grant names people, so it cannot tell two sessions of the same people apart. The right must therefore come from the handle, and every stored right must stop at `/tmp`.
+
+Three stored rights reach beneath `/tmp` today, and each was run. A grant above it reaches it. The owner floor reaches every row a caller wrote. A label that everyone holds reaches whatever its posture says. The one tool the algebra has for a closed region, a hole, stops only the third.
+
+Scale makes each wrong answer costly. At the reference deployment about 3,500 sessions are made a day and about 1,280,000 stand at a year (part 2, "Cost"). A grant row for each folder would be over a million rows, and each would enter the compiled rights of its people. A check of the session on each verb call would be a statement on each of 150,000 calls a day. And cut output, 600 to 1,200 files a day (ruling 10), would enter every index pass and the daily rebuild of 10,000,000 visits.
+
+Six things are also not decided anywhere: how an owner id that a segment cannot hold is written, when the folder is made, what a handle whose session is gone is answered, what the refusal says, how the index passes over `/tmp`, and how a folder is removed for good before its session's row is marked, when the folder is in a storage and the row is in the kernel's store.
+
+## Decisions
+
+### 1. `/tmp` is one directory of the root storage, a folder is `/tmp/<owner's segment>/<id>`, and no storage is mounted at or beneath `/tmp`
+
+**Decided 2026-12-12** (the plan's rulings 8, 13 and 14).
+
+- `TMP_ROOT: Final = "/tmp"` lives in a new module, `src/vfs/session_folders.py`, with every other name this part gives a path.
+- A folder's path is `TMP_ROOT`, the owner's segment and the session's id, joined by `/`. The id is used as given: `check_session_id` already holds it to one segment as a path keeps it (`session_ids.py:41-70`).
+- `add_mount` refuses a path that is `/tmp` or beneath it, for every caller and the system authority too. The check reads the path alone and runs before `_require_mount_rights` (`base.py:479`). It raises `MountError` whose result holds one `vfs.invalid` error with the detail "no storage is mounted at or beneath /tmp: every session's folder is kept in the root storage".
+- The rules of this part are applied to kernel paths beneath `/tmp`, which are all in the root storage. A storage mounted at `/data` that holds a directory `tmp` of its own is not touched by them.
+
+Reason: the rulings. The rule that closes a folder is applied inside the storage that holds it, so one storage holds every folder and the rule is tested in one place.
+
+### 2. An owner id is written as one segment by one rule: kept characters, `%XX` for the rest, and a digest for what is too long
+
+```python
+def owner_segment(owner_id: str) -> str: ...
+```
+
+The rule has three steps, and the first that gives a lawful segment is the answer.
+
+1. **The readable form.** Each character is kept when it is an ASCII letter or digit or one of `-`, `.`, `_`, `@`, `:`, `+`, or when it is above ASCII. A `.` in first place is not kept. Every character not kept is written as `%` and two upper-case hex digits for each byte of its UTF-8 form. `%` and `=` are never kept.
+2. **The plain form,** when the readable form is not a segment a path keeps byte for byte: the same, with no character above ASCII kept.
+3. **The digest,** when the plain form is longer than 255 bytes: `=` and the 64 lower-case hex digits of the SHA-256 of the id's UTF-8 bytes.
+
+"A segment a path keeps byte for byte" means: at most `MAX_SEGMENT_LENGTH` bytes, and `normalize_path("/" + s) == "/" + s` and `validate_path` passes (`paths.py:533`, `:42`).
+
+- **Two different owner ids never give one segment.** A segment of step 1 or 2 read back by percent-decoding is the id it was written from, so two ids with one such segment are one id. A segment of step 3 begins with `=`, which the other two never hold. Two ids with one SHA-256 digest are treated as one owner, as the tree already treats two sets of subjects with one digest (`authority.py:504-529`).
+- **The common ids are their own segments.** Run: `ann`, `audience:42`, `system`, `ada@example.com` and `ann+work@example.com` are unchanged; `auth0/ada` is `auth0%2Fada`; `auth0|5f7c8ec7` is `auth0%7C5f7c8ec7`; `.vfs` is `%2Evfs`; a name in NFC is kept and the same name in NFD is escaped, so the two differ.
+- **Run over hostile ids:** 69,900 ids built from one to four pieces, among them `/`, `%`, `%2F`, `=`, a space, a soft hyphen, a combining dot and both forms of an accented letter, gave 69,100 segments, which is the number of distinct ids among them. No two ids shared a segment, every segment was lawful, and every one read back to its id.
+- **The longest path.** A folder's path is at most 5 bytes of `/tmp/`, 255 of the segment, one separator and 255 of the id: 516 bytes of the 1,024 a path may hold (`paths.py:41`). That leaves 508 bytes beneath the longest folder, and 923 beneath the folder of a digest and an id vfs made (run). A path beneath a folder that passes 1,024 bytes is refused by the path rule as any path is; nothing is shortened.
+- **The step-2 form exists for one case that was run:** an escape that ends in a hex letter, followed by a kept combining mark, is changed by NFC (`D` and U+0307 fold to one character). Step 1's test catches it and step 2 writes it.
+
+Reason: ruling 14 wants a path that can be read and typed, made from the ids the application already provides. An id is kept whole wherever a path can hold it, and the rare id that cannot be kept is still told apart from every other. The earlier probe's rule for a joined set of ids is not carried over: by ruling 17 an audience's id is `audience:` and a number.
+
+### 3. `session.temp_path` is the folder's path, reading it does no I/O, and `session_temp_path` gives the same from a listing
+
+```python
+def session_temp_path(owner_id: str, id: str) -> str: ...        # vfs.session_folders, exported from vfs
+
+class AsyncSession:
+    @property
+    def temp_path(self) -> str | None: ...
+```
+
+- The handle computes the path once, when `fs.session` builds it, from its `SessionRef`'s `owner_id` and `id`. The synchronous handle has the same property.
+- It is `None` only where the root storage keeps no session folders (decision 5).
+- `session_temp_path` is for a host that reads `fs.sessions(...)` as the system authority and wants a session's folder from a row's `owner_id` and `id`. It raises `ValidationError` with one `vfs.invalid` error for an id `check_session_id` refuses.
+
+Reason: the source's decision 3, with the path of ruling 14.
+
+### 4. The handle's authority carries the folder, set by one rebuild door that only `fs.session` uses
+
+```python
+class Authority:
+    session_folder: str | None = None
+    def in_session(self, folder: str) -> Authority: ...
+```
+
+- `session_folder` is a field of the frozen `Authority`, beside `narrowing`, which is already "what a session has given up" (`authority.py:108-111`, `:190`). It is part of the value: two authorities of the same people through two sessions are not equal.
+- `in_session` returns a copy with the field set. It is named in `_REBUILD_DOORS`, which is empty today (`authority.py:167`). It raises `ValueError` for a path that is not `/tmp` and exactly two lawful segments.
+- The kernel's `session` calls it once and gives the result to the handle. A lint test holds that no other module of `src/vfs` calls it.
+- **The door guards nothing against a host.** Code that can build an authority can already call `fs.session` for the same people and the same id. The right is kept from other callers, who are handed results and never an authority.
+- A storage that is not the keeper ignores the field.
+
+Reason: every verb, every proof, every policy and every line of the shell is already handed the authority, so the folder reaches the one judgement with no second argument and no state beside the call. The alternative read, a context variable set by the handle, is how spec 2 names a session for the call log; a right that rode on it would be lost wherever a task is started without its context, and a missed place could not be seen in a signature.
+
+### 5. The root storage is the keeper, by a protocol of four members
+
+```python
+class SupportsSessionFolders(Protocol):                       # src/vfs/storage/protocol.py
+    def keep_session_folders(self) -> None: ...
+    async def session_folder_stands(self, folder: str) -> bool: ...
+    async def make_session_folder(self, folder: str) -> Rows[Change]: ...
+    async def purge_session_folder(self, path: str, *, limit: int) -> tuple[Rows[Change], bool]: ...
+```
+
+- The kernel's constructor calls `keep_session_folders()` on its root storage when the storage has the protocol. The call does no I/O. From then on that storage applies decisions 6, 7 and 15.
+- The database storage implements it, so the in-memory, the SQLite and the Postgres storages are keepers.
+- **A root storage without the protocol keeps no folders.** `session.temp_path` is `None`, no `TMPDIR` is set, and `/tmp` is an ordinary path there. No session data is under `/tmp`, so nothing can pass between sessions.
+- The kernel calls the three coroutines through `_call_storage` (`base.py:3762`), as the system authority, so a storage failure is classified as any verb's is.
+
+Reason: the storage judges rights (`backend.py:1573`), so the storage must be told which of its paths the kernel's rule covers. A storage mounted elsewhere is never told.
+
+### 6. In the keeper, every caller but the system authority is sealed out of `/tmp` when its rights are compiled
+
+`Rights` gains one field, `sealed: RangeSet = NO_SPANS`, and two builders.
+
+```python
+def sealed_at(self, prefix: str) -> Rights: ...                  # spans less cover(prefix); sealed plus cover(prefix)
+def with_folder(self, folder: str, *, itself: bool) -> Rights: ...   # decision 7
+```
+
+- **The spans stop at `/tmp`.** `sealed_at` subtracts `cover("/tmp")` from the spans, so a grant at `/` or at `/tmp` covers nothing at or beneath `/tmp`.
+- **The owner floor stops at `/tmp`.** `__post_init__` subtracts `sealed` from each owner arm's set, beside the spans it subtracts today (`grants.py:431-434`).
+- **A label does not count at `/tmp`.** `admits` lets the label pass only for a path in no hole and not in `sealed`. `reaches`, which judges a creation, lets the label pass only for a path not in `sealed`. `ranges()` hands the SQL predicate `holes` and `sealed` together as its holes, so the statement text and `ranges.py` do not change (`src/vfs/storage/backends/database/ranges.py:104-105`, `:122-143`).
+- `at_level` carries `sealed` (`grants.py:446-458`). `whole` is never true for sealed rights, since their spans are never everything.
+- **Where it runs.** `resolve_authority` gains `keeps_folders: bool`. When it is true, the compiled resolution of any authority but the system is sealed at `TMP_ROOT` before it is cached, so the cache holds sealed rights and a hit pays nothing. The system authority still returns `Resolution.everything()` (`rights.py:363-364`).
+- **The label is closed twice.** `make_session_folder` also writes one posture row, everyone at `none`, at `/tmp` when it makes `/tmp` (decision 12), so every row beneath it is stored with the label `none`. The rule above holds without that row; the row keeps the stored labels true for the two readers of a label that are not the judgement: the refusal worded for the anonymous caller (`rights.py:394`) and the destroy rule (`trash.py:59-60`).
+
+Run, in the first probe: with the spans cut, the owner sets cut and the label closed, a caller holding `/` and a caller holding only the owner floor were each admitted nowhere at or beneath `/tmp`, and were still admitted at `/tmp-x/f` and at `/tmp0`, so the edges of the region are exact.
+
+Reason: ruling 9, "takes away every stored right beneath `/tmp`". A new field is used and not `holes`, because a hole means a relabel in flight and is empty at rest (`grants.py:417-420`); the sealed region is permanent and also cuts the owner floor, which a hole does not.
+
+### 7. A call through a session holds its folder, joined to the caller's sealed rights for that call alone
+
+**Decided 2026-12-12** (the plan's rulings 9 and 20).
+
+- **What is held.** Everything beneath the folder, the open range from `folder + "/"` to `folder + "0"`, at every rung. The folder itself, one point, at the rungs `list` and `read` only. The folder is added to the roots, so the names of `/tmp` and of the owner's directory are on the caller's road and nothing else of them is (`rights.py:626-654`).
+- **How it joins.** `with_folder` inserts those one or two spans at their place in the sorted spans and shares every other compiled piece. Run: the insertion at one bisected place equals the union. `Resolution.through(folder)` applies it to each rung.
+- **Where it runs.** In `resolve_authority`, after the sealed resolution is read from the cache or compiled: `resolution.through(authority.session_folder)` when the field is set. Nothing is read from any store for it.
+- **A small memo.** A cached resolution keeps the joined rights of the last `JOINED_FOLDERS: Final = 8` folders asked of it, oldest dropped, so the calls of one handle in a row build the join once. The cache's weight counts them (`rights.py:317-333`).
+- **Another session of the same owner holds another folder.** Its handle carries another path, and the sealed rights admit nothing of the first.
+- **A member added to an audience reaches a folder through a handle of that session.** The audience's id does not change when a member is added, so `await fs.session(id, audience=[the new people], actor=...)` finds the same session and its handle carries the same folder. That is ruling 20. A handle made before the change keeps its folder until it is dropped, as it keeps its people (part 2, decision 8).
+- **The system authority's session has a folder, `/tmp/system/<id>`,** and needs no join.
+
+Run, on both engines: through `/tmp/ann/s2`, a caller holding `/` read and wrote its own folder, and was admitted at no path of `/tmp/ann/s1`; at `read_write` the folder itself, a sibling `/tmp/ann/s2-old/x` and `/tmp/ann/s20` were all refused.
+
+Reason: the ruling. The right is worked out from the handle, so no row is stored, no stored right changes, and a caller's compiled rights do not grow with its sessions.
+
+### 8. What every op answers at a path beneath `/tmp` that is not in the call's own folder
+
+The kinds are those the one judgement already gives; none is added. Each line but the sixth was run on SQLite and on Postgres 16 for four callers: a caller holding `/` through another session of the same owner, the same caller through no session, a caller with no grant through another session of its own, and a session of another owner. No answer held a row, a name or a byte of the folder aimed at.
+
+| Ops | Answer |
+|---|---|
+| `read`, `stat`, `versions`, `ls`, `tree`, `grep` and `search` scoped there | `vfs.not_found` |
+| `glob`, `grep`, `search`, `tree` from above, and `traverse` | success, with no row of any other folder |
+| `write` over, `write` of a new file, append, `edit`, `chmod`, `mkdir`, `delete`, `move` in or out, `copy` in or out, `mkedge` either end, `rmedge` | `vfs.not_found` |
+| `write` with `parents=True` of a missing directory, `mkdir` of a folder beside the caller's own, `mkdir` of an owner's directory | `vfs.permission_denied` |
+| `restore`, `read`, `ls` and `destroy` at the folder's trash path | `vfs.not_found`; a `glob` of the trash succeeds with no row |
+| `grant`, `revoke`, `set_posture`, `grants` | `vfs.invalid`, by decision 10 |
+| `exec` | `vfs.unsupported`, as today; `accept_body` `vfs.permission_denied`, as today |
+
+- **A listing.** Through a session, `ls /tmp` shows the caller's owner's directory alone, and `ls` of that directory shows the caller's folder alone. Through no session, `/tmp` does not exist: `ls /tmp` answers `vfs.not_found` and `tree /` shows nothing at or beneath it.
+- **A trash path** is judged at the path it addresses (`paths.py:870`), so the same rule holds there with no second rule.
+- **The anonymous caller** is answered as it is today at a path everyone holds `none` on, `vfs.unauthenticated` or `vfs.not_found`.
+- **The system authority is the one exception.** It lists `/tmp`, reads any folder and may change one (run). What code running as the system does beneath `/tmp` is the host's own act; ruling 11's "only the kernel makes and removes those" binds a session's calls (decision 9).
+- **Every op is walked by one test** (Tests). Its cases are keyed by op, and it fails when `ALL_OPS` (`src/vfs/ops.py:294`) holds an op with no case, so a verb added later cannot be left out.
+
+Reason: ruling 9, "by any verb, listing or search", and the rule is one judgement, so each op answers as it does for any path its caller cannot see.
+
+### 9. A session's calls change what is inside its folder, and never the folder, its owner's directory or `/tmp`
+
+**Decided 2026-12-12** (the plan's ruling 11).
+
+- Inside the folder a call through the session holds `read_write`: it writes, edits, makes and deletes directories, moves and copies in and out where its other rights allow, deletes a file and restores it from the trash. Run.
+- The folder itself is held at `read`. `delete`, `move` and `chmod` of the folder answer `vfs.permission_denied`. So do `delete` of its owner's directory and of `/tmp`, which are on the caller's road and held at no rung. Run.
+- **A session does not destroy.** `destroy` of what it deleted answers `vfs.permission_denied` (run), by the rule in force: only the system authority destroys a row that everyone does not hold `read_write` on. Its deleted files stand in the trash until the retention pass or the end of the session.
+- A session cannot make its own folder. Creation at the folder's path needs `add` there, which is not held, so only `make_session_folder` makes it.
+
+Reason: the ruling. The three directories are the kernel's record that a session stands, not the session's data; decision 13 rests on this.
+
+### 10. No right is stored at or beneath `/tmp`, by any caller
+
+- `grant`, `revoke`, `set_posture` and `grants` whose path is `/tmp` or beneath it are refused by the kernel before dispatch, for every caller and the system authority too, with `vfs.invalid` and the detail "no right is stored at or beneath /tmp: a session's folder is reached through its session".
+- The check reads the path alone, so the answer is the same whether or not anything stands there.
+- The one posture row at `/tmp` is written by `make_session_folder`, inside the keeper, and by nothing else.
+
+Run: through `/tmp/ann/s2` with the join alone, `grant` inside the caller's own folder succeeded, since the caller holds `read_write` there. The join does not give this decision; the refusal does.
+
+Reason: ruling 9, "no grant row is stored for a folder". A grant row beneath `/tmp` would admit nobody, since the spans stop there, and a row that reads as a right and gives none misleads whoever lists it.
+
+### 11. A refusal at a path beneath `/tmp` outside the caller's folder names the caller's folder
+
+**Decided 2026-12-12** (the plan's ruling 9).
+
+- **Which errors.** An error of kind `vfs.not_found` or `vfs.permission_denied` whose path addresses `/tmp` or a path beneath it, and not the caller's folder or a path beneath that, in a result returned to any caller but the system authority.
+- **What is added, through a session.** The message gains "; the temporary directory of this session is <temp_path>", and the error's `data` gains `"temp_path": <temp_path>`.
+- **What is added, through no session.** The message gains "; this call was made through no session, and a temporary directory is reached only through its session", and `data` gains `"temp_path": None`.
+- **Where.** One function, `with_folder_hint(result, authority)` in `vfs.session_folders`, applied by the kernel to each result that returns from the root storage. It reads the errors and the authority and nothing else.
+- **In a line of the shell,** a program that fails on such an error prints its usual words for the kind and then the sentence, on standard error.
+- **The kind does not change.** A path the caller may not see stays `vfs.not_found`.
+
+Reason: the ruling asks that the refusal name the folder the call's session does have. The sentence is added from the path alone, whether or not anything stands there, so it tells the caller nothing about another folder. It is added after the judgement, as the trashed hint is (`src/vfs/storage/backends/database/descent.py:144-165`). The memo's sixth point, that the refusal answers as for a path that is not there, is kept in the kind and widened in the words.
+
+### 12. The folder is made by `fs.session`, and every `fs.session` call makes sure it stands
+
+A session is made by one awaited call (the plan's ruling 32, and part 2's decision 5). After `open_session` returns its `SessionRef`, the kernel's `session` does three things.
+
+1. `session_folder_stands(folder)`: one statement, a read of the folder's live row. When it stands, the handle is returned.
+2. When it does not, `make_session_folder(folder)`: one transaction that makes `/tmp`, the owner's directory and the folder where each is missing, owned by nobody, and writes the posture row of decision 6 when it makes `/tmp`.
+3. Then `find` reads the session's name once more. A live row ends the call. When there is none, the session was removed while its folder was being made: the kernel ends the folder (decision 14), calls `open_session` and steps 1 to 3 once more, and if the second try ends the same way raises `VFSError` with one `vfs.unavailable` error, retryable, "the session was removed while it was being made; call fs.session again".
+
+| Case | Statements beside part 2's |
+|---|---|
+| the session is there and its folder stands | 1 read, on the root storage |
+| the session was just made, or its folder is missing | 1 read, 1 transaction of at most three directory rows, 1 read of the store |
+
+- **The folder is made with the row, not at first use.** Reason: the folder's row is how the keeper knows, with no read of the kernel's store, that a session stands. A write beneath a folder that is not there is refused as any write beneath a missing directory is. A folder made by the first write would be made again by a write through the handle of a removed session, and nothing could tell the two apart without a read of the store on every write.
+- **Every call checks.** Reason: the row is in the kernel's store and the folder in a storage, and no transaction spans both. A process that dies between the two, a folder the system authority deleted by hand, and a session whose expiry was begun and not finished (decision 15) are all put right by the next `fs.session`, which a host calls on every request.
+- **The cost of making it for every session** is one directory row for each session that stands, about 1,280,000 at a year, whether or not the session ever saves a file (Cost).
+
+### 13. A handle whose session was removed finds no folder
+
+- The ending of a session's folder comes before its mark (decision 14), and its first step deletes the folder's row. From that commit, a read beneath the folder answers `vfs.not_found`, a write answers `vfs.not_found`, and a write with `parents=True` answers `vfs.permission_denied`, each with the sentence of decision 11 absent, since the path is in the caller's own folder.
+- No verb through a handle reads the kernel's store to learn this. The answer is the storage's ordinary one for a directory that is not there.
+- **A name removed and made again is a new session at the same path, and empty.** A handle kept from before the removal then reaches the new session's folder, as it reaches the new session by name in every other part (part 2, decision 8: a handle holds a name and never a key).
+
+Reason: ruling 2, a session is its owner id and its id. A check of the session's row on each call would be a statement on each of 150,000 calls a day.
+
+### 14. A folder is ended for good by a delete and then a purge in slices, deepest first, before its session's row is marked
+
+`SESSION_FOLDER_SLICE: Final = 1_000`. The kernel ends a folder in three steps, each as the system authority.
+
+1. **`delete` of the folder,** the ordinary verb with its cascade. One serialized transaction stamps the folder and every live row beneath it (`trash.py:19-29`). From its commit nothing is read or written there, and nothing is made there, since a creation needs a live parent. A folder that is not there answers `vfs.not_found`, which is not a failure here.
+2. **`purge_session_folder(folder, limit=SESSION_FOLDER_SLICE)`,** called until it answers that nothing is left. One call is one serialized transaction: it takes the mount's serialization point first, as `destroy` does (`trash.py:713`), reads at most `limit` deleted rows at or beneath the path in descending order of path, and removes them from every family table by the chunk body of `_purge` (`trash.py:1407-1427`), with the proof that each is still deleted. Descending order removes a row before its parent, so a pass that stops between slices leaves no row without its ancestors. It answers the rows it removed and whether a deleted row is left.
+3. **The owner's directory,** when it is now empty: `delete` with `cascade=False`, which answers `not_empty` while another folder stands (`base.py:1430`) and is then left; when it succeeds, `purge_session_folder` of that one row. `/tmp` is never removed.
+
+- **A purge takes what a session had deleted itself.** The slice reads by path, not by the delete that stamped a row, so the files a session put in the trash go with the folder. Reason: the source's decision 7. A row left in the trash would be restored by a later session of the same name, which holds `read_write` at the path.
+- **Nothing of this runs inside a transaction of the kernel's store.** Reason: on SQLite the store's rows are in the root's own file (part 2, decision 1), which has one writer; a storage write begun inside a store `commit` would wait for itself.
+- **The limit is 1,000 and not `DESTROY_CHUNK`.** Reason: a slice holds the mount's serialization point for its length, and the verbs that take that point, `delete`, `restore`, `move` and `destroy`, wait behind it. A read takes no point and a plain write takes none (`trash.py:735-737`).
+- **What is not bounded** is step 1: a cascade stamps a folder of any size in one transaction, as it does for any directory today. A folder holds cut output and a line's own temporary files; the delete of a folder of 100,000 files was not timed.
+
+### 15. A removal and the expiry each read the key, end the folder, mark by key, and then look once more
+
+- **`fs.remove_session(owner, id)`,** before part 2's step 1: (a) `find` reads the live row's key by its name, and no row answers `False`; (b) the behind rows are discarded, as part 2 says; (c) the folder is ended (decision 14); (d) the mark names the key it read: `UPDATE vfs_sessions SET id = NULL, removed_at = :now WHERE session_key = :k AND removed_at IS NULL RETURNING session_key, audience_key`; a mark that takes no row answers `False`; (e) the check below; (f) part 2's step 2, the reclaim.
+- **The expiry is a step of the kernel's `destroy`,** run where `destroy_expired()` is called (`base.py:1650-1652`), before it, after the store is drained, and only when `session_lifetime` is set. A round is: (a) `sessions_expiring(store, transaction, cutoff, limit)` in a `query`: `SELECT session_key, owner_id, id FROM vfs_sessions WHERE removed_at IS NULL AND last_used_at <= :cutoff ORDER BY last_used_at LIMIT :limit`, with `SESSION_EXPIRY_CHUNK: Final = 256`; (b) each folder is ended; (c) one `commit` marks them: the statement of (d) above for the keys, cut by `store.key_chunks`, with `AND last_used_at <= :cutoff`; (d) the check below for the rows marked, and for a row not marked because a use renewed it, `make_session_folder` puts its folder back, empty. Rounds go on until a round reads no row. The destroyer `sessions_expired` of part 2 is not registered: one statement that picks its own rows gives nothing a chance to end a folder before the mark.
+- **The check after a mark.** One `query` reads which of the marked names have a live row again. For each that has none, `session_folder_stands`; a folder that stands is ended once more. Reason: between the end of a folder and the mark, an `fs.session` call may find the session, see no folder and make one (decision 12). Without the check that folder would stand with no session. With it and with step 3 of decision 12, each side looks after the other has written: a folder made after the last look of the removal is seen by the maker's own read of the name, and a mark made after the maker's read is followed by the removal's look.
+- **Where a use and an expiry meet,** the session's temporary files are gone and the session is either renewed with an empty folder or ended, as part 2's decision 10 already says of a use that is lost to the pass. This needs a session unused for its whole lifetime to be used while the pass that ends it runs.
+- **A failure.** A storage error while a folder is ended leaves the session unmarked. `remove_session` raises `VFSError` with the storage's error, and the call is made again; some of the folder's files may be gone. The expiry leaves that session for the next pass, goes on, and the result of `destroy` carries one error of severity `warning`, kind `vfs.unavailable`, "the folders of <n> expired sessions were not ended: <why>", beside the store's own (`base.py:1653-1656`).
+- **A process that dies** between a folder's end and its mark leaves a live session with no folder, which the next `fs.session` or the next pass puts right. One that dies between a mark and its check can leave a folder with no session only if an `fs.session` call for that name ran in the same moment; such a folder is emptied when a session of that name is next ended, and it is listed under Not checked.
+
+Reason: part 2's decision 14 forbids ending anything from a marker, because a marker has no name and its name may be another session's. So the folder goes first, the mark names a key and never a name, and the one window that order opens is closed by a second look.
+
+### 16. A file in a folder is an ordinary row, and nothing beneath `/tmp` is indexed or returned by a search
+
+**Decided 2026-12-12** (the plan's ruling 10).
+
+- **Ordinary.** A file there is versioned, is deleted to the trash and restored from it by its session, and is removed for good by the retention pass or with its folder. Reason: one write path. Part 5 records the version a session was shown, and a file without versions would need a second rule there.
+- **The chunk pass,** in the keeper, treats a row at a path beneath `/tmp` as a body the index does not take: it stamps the row `chunked` and `NOT indexable`, makes no chunk row and extracts no link (`indexing.py:711-724`, `:355-357`). The epoch build never reads such a row (`indexing.py:434`), so the daily rebuild passes over `/tmp` with no visit.
+- **`search`,** in the keeper, never nominates a row beneath `/tmp`, for any caller, the system authority too. The rows not yet encoded, which a search scans (`search.py:690-701`), gain one term on their nomination, `NOT (path > '/tmp/' AND path < '/tmp0')`. A search scoped to a caller's own folder succeeds with no row.
+- **`grep` is unchanged.** It reads the scan side, where these rows stay, under the caller's rights. Run through the prototype: a `grep` for a session's own text found it, and a `grep` under `/` returned nothing of another folder.
+
+Reason: the ruling. Text that is in no index cannot be returned by another session's search, whatever filter a search applies. The search term is needed beside the index rule because a row the index never takes stays among the rows a search scans: run, on `dev` a search returned a file beneath `/tmp` before any pass had run.
+
+### 17. A line run through a session is told its folder
+
+- `run_line` appends `("TMPDIR", authority.session_folder)` to the environment a line starts with, when the field is set and the environment given holds no `TMPDIR` of its own (`host.py:221`, `:267`).
+- A line run with no session has no `TMPDIR`.
+- No program of the shell reads the variable today. A line reads it by expansion, `sort big.txt > "$TMPDIR/sorted.txt"`, and part 4 saves cut output beneath it.
+
+Reason: the source's decision 8. The authority already reaches `run_line`, so nothing new is passed.
+
+### 18. A keyed resend is answered only inside its session
+
+- The owner of a replay gains `"session_folder": authority.session_folder` beside the actor, the subjects and the narrowing (`replays.py:194-200`).
+
+Reason: a stored answer may hold the bytes of a file in a folder. With the owner as it is today, the same key sent through another session of the same people would be handed the first session's answer. A call through no session keeps the owner it has today, with the field `None`.
+
+### 19. What each call returns and raises
+
+| Call | Returns | Raises or answers |
+|---|---|---|
+| `fs.session(...)` | the handle, its folder standing | part 2's, and `VFSError` with the storage's error when the folder cannot be read or made; `vfs.unavailable`, retryable, by decision 12 |
+| `session.temp_path` | `str`, or `None` with no keeper | nothing |
+| `session_temp_path(owner_id, id)` | `str` | `ValidationError`, `vfs.invalid`, for an unlawful id |
+| `Authority.in_session(folder)` | `Authority` | `ValueError` for a path that is not a folder's |
+| a verb beneath `/tmp` outside the caller's folder | the table of decision 8 | with the sentence of decision 11 |
+| `grant`, `revoke`, `set_posture`, `grants` at or beneath `/tmp` | | `vfs.invalid`, decision 10 |
+| `add_mount` at or beneath `/tmp` | | `MountError` holding `vfs.invalid`, decision 1 |
+| `fs.remove_session(...)` | part 2's `bool` | part 2's, and `VFSError` with the storage's error before the mark |
+| `fs.destroy` of the root's trash | as today | one warning of `vfs.unavailable` for folders not ended |
+
+No error kind is added.
+
+### 20. Where the code lives
+
+| File | What it gains |
+|---|---|
+| `src/vfs/session_folders.py`, new | `TMP_ROOT`, `owner_segment`, `session_temp_path`, `beneath_tmp`, `with_folder_hint`, `SESSION_FOLDER_SLICE`, `SESSION_EXPIRY_CHUNK` |
+| `src/vfs/authority.py` | `session_folder`, `in_session`, its name in `_REBUILD_DOORS` |
+| `src/vfs/storage/grants.py` | `Rights.sealed`, `sealed_at`, `with_folder`; `admits`, `reaches`, `ranges`, `at_level` |
+| `src/vfs/storage/backends/database/rights.py` | `keeps_folders` on `resolve_authority`, `Resolution.sealed_at` and `through`, `JOINED_FOLDERS`, the weight |
+| `src/vfs/storage/protocol.py` | `SupportsSessionFolders` |
+| `src/vfs/storage/backends/database/backend.py`, `trash.py` | the four members; the slice, built on the chunk body of `_purge` |
+| `src/vfs/storage/backends/database/indexing.py`, `search.py` | decision 16 |
+| `src/vfs/storage/backends/database/replays.py` | decision 18 |
+| `src/vfs/kernel_store/sessions.py` | `sessions_expiring`, the mark by key, the read of live names; `sessions_expired` removed |
+| `src/vfs/base.py` | the three steps of `session`, the ending of a folder, the expiry step, the two refusals by path, the hint on a result |
+| `src/vfs/session.py`, `src/vfs/sync_session.py` | `temp_path` |
+| `src/vfs/shell/host.py` | `TMPDIR`, and the hint's sentence on standard error |
+| `src/vfs/__init__.py` | `session_temp_path` exported |
+
+`vfs.session_folders` imports `vfs.paths`, `vfs.session_ids` and `vfs.results` alone. No statement of this part is in `vfs.base` or `vfs.session`, by rule 2 of the kernel store's rules (`documentation/maintainers/kernel-store.md:161`).
+
+## Cost
+
+Sessions are about 3,500 a day, requests about 14,000 a day, and verb calls about 150,000 a day (part 2, "Cost").
+
+- **Per verb call, 150,000 a day: no statement.** A call through a handle adds one lookup in a memo of at most 8 entries. A miss inserts two spans into a copy of the caller's spans for the rungs asked, in memory. No verb reads the kernel's store.
+- **Per narrowed read, for every named caller:** the predicate's everyone leg carries the hole test for one sealed region, one bound value of two pieces, on the rows that leg returns (`ranges.py:122-143`). The cost is in proportion to the rows returned and never to the corpus. A caller that holds a grant at `/` is no longer whole, so its reads carry the range predicate where today they carry none: five spans, each one seek.
+- **Per request, 14,000 a day:** one read of one row on the root storage, by its path. A read never waits on a writer on either engine.
+- **Per session made, 3,500 a day:** one transaction of one to three directory rows, and one read of the store. The first ever also writes one posture row at an empty region.
+- **Rows standing:** one directory row for each session, about 1,280,000 at a year, and one for each owner that holds a session. That is about 12% more rows in the entry table than the deployment's 10,000,000 files and 1,000,000 directories. A directory has no body, so none of them is visited by an index pass. An owner's directory holds one child for each of its sessions; a service principal that owns every session of a deployment has one directory of that many children, which only the system authority lists, a page at a time.
+- **Per file write beneath `/tmp`:** nothing added to the write. The next chunk pass visits the row once and stamps it; it splits nothing and writes no chunk row.
+- **Per index visit, 11,000,000 a day: none.** The epoch build's read leaves these rows out by the flag it already filters on.
+- **Per corpus, the destroy pass:** about 3,500 sessions pass their lifetime a day at a steady state. Each costs one read, a delete of its folder, at least one slice, a delete tried on its owner's directory, a share of one mark and two reads after it: about 10 statements on the storage and 3 on the store, 45,000 a day in all, in rounds of 256.
+- **Per lock.** A slice holds the mount's serialization point for one transaction of at most 1,000 rows, and so does the delete before it for a folder of any size. The calls that wait behind the point are `delete`, `restore`, `move` and `destroy` on the root mount. A read, a search and a plain write do not take it. That is about 10,500 short holds a day, almost all inside the destroy pass. The mark locks at most 256 rows of `vfs_sessions` for one commit. On SQLite each of these is the file's one writer for one commit. No table lock is taken, and no read verb issues a statement.
+- **The scan side grows with `/tmp`.** Files beneath `/tmp` are never encoded, so each stands among the rows a `grep` scans until its session ends. A named caller's `grep` reaches only its own folder's. A `grep` at `/` by the system authority meets all of them, 600 to 1,200 more a day by ruling 10's figure; what that does to the scan tier's count was not measured.
+
+## Left as it is
+
+- **`grep`, the file verbs, versions and the trash** work in a folder as anywhere.
+- **The lifetime of a file in a folder** is its session's. No shorter retention is set for temporary files; a session deletes what it no longer wants, and the retention pass removes it.
+- **What code running as the system authority does beneath `/tmp`.** It is the host's own act, and decision 12 puts a folder back.
+- **A database that is one kernel's root and another kernel's mount.** The storage object each kernel holds is told separately, so the second kernel's callers are not sealed out of that database's `/tmp`. Sharing one database that way is the host's own act and is said in the docs.
+- **Which served calls run through a session** is the served-request spec's. A served call given no session reaches nothing beneath `/tmp`, as ruling 9 says of a call over MCP.
+- **`output/` and the saving of cut output** are part 4's. This part reserves no name inside a folder.
+- **The owner id's display** in a listing is part 2's. The segment is derived from it and stored nowhere.
+
+## Tests
+
+Each is written before the code and seen failing. The storage and kernel tests run on SQLite and, where `VFS_TEST_POSTGRES_URL` is set, on Postgres; a node named "Postgres leg" runs there alone. No test reads a clock: statements, rows and calls are counted.
+
+- `tests/test_session_folders.py::test_a_common_owner_id_is_its_own_segment`, `::test_an_id_a_segment_cannot_hold_is_escaped_and_reads_back`, `::test_an_escape_a_combining_mark_would_fold_takes_the_plain_form`, `::test_an_id_too_long_to_escape_is_a_digest`, `::test_no_two_of_seventy_thousand_hostile_ids_share_a_segment`, `::test_every_segment_passes_the_rule_for_a_session_id`, `::test_the_longest_folder_path_is_516_bytes`.
+- `tests/test_authority.py::test_an_authority_in_a_session_is_equal_only_to_one_in_the_same_folder`, `::test_in_session_refuses_a_path_that_is_not_a_folder`; `tests/lint/test_code_shape.py::test_only_the_kernel_calls_in_session`.
+- `tests/storage/test_grants.py::test_a_sealed_region_admits_by_no_label_and_no_owner_floor`, `::test_sealing_cuts_a_grant_at_the_root_and_keeps_the_paths_beside_tmp`, `::test_a_joined_folder_is_held_beneath_at_every_rung_and_itself_at_read`, `::test_a_join_equals_the_union_of_its_spans`.
+- `tests/base/test_session_folder_leak.py::test_no_op_reaches_another_sessions_folder`: the leak test. It writes a body with a secret word and a file with a secret name in four folders, then runs one case for every op of `ALL_OPS` at another session's folder, for a caller holding `/` through another session of the same owner, the same caller through no session, a caller with no grant through another session of its own, a session of another owner, and the anonymous caller. It asserts the kind of each answer against the table of decision 8, that no answer's text holds a secret of another folder, and that the folder's rows are unchanged after the walk. It fails when an op has no case. Postgres leg: the same node.
+- `::test_a_grant_at_the_root_does_not_open_tmp`, `::test_the_owner_of_a_row_does_not_reach_it_through_another_session`, `::test_a_trash_path_of_another_folder_is_not_found`, `::test_a_label_everyone_holds_does_not_open_tmp`, which writes a row beneath `/tmp` with a label of `read` by hand and reads it as a named caller, `::test_the_system_authority_reads_every_folder`.
+- `::test_a_member_added_reaches_the_folder_through_a_handle_made_for_the_new_people`, `::test_a_call_for_other_people_with_the_same_id_holds_another_folder`.
+- `tests/base/test_session_folder.py::test_a_caller_with_no_grant_writes_and_reads_in_its_folder`, `::test_a_session_deletes_and_restores_inside_its_folder`, `::test_a_session_cannot_delete_move_or_chmod_its_folder_its_owners_directory_or_tmp`, `::test_a_session_cannot_destroy`, `::test_no_right_is_stored_at_or_beneath_tmp_by_any_caller`, `::test_a_refusal_beneath_tmp_names_the_callers_folder`, `::test_a_refusal_through_no_session_says_so`, `::test_the_hint_is_the_same_whether_or_not_the_path_stands`.
+- `tests/base/test_mount_admin.py::test_no_storage_is_mounted_at_or_beneath_tmp`; `tests/storage/test_protocol.py::test_a_root_without_the_protocol_has_no_temp_path`.
+- `tests/base/test_session_make.py::test_a_session_that_is_there_costs_one_read_of_its_folder`, statements counted; `::test_a_first_call_makes_tmp_the_owners_directory_and_the_folder_in_one_transaction`; `::test_a_folder_that_is_missing_is_made_again`; `::test_a_session_removed_while_its_folder_is_made_is_made_once_more_and_then_refused`, driven through a seam between the row and the folder.
+- `tests/base/test_session_management.py::test_a_removed_session_leaves_no_row_at_or_beneath_its_folder_live_or_deleted`, `::test_a_handle_of_a_removed_session_is_not_found_and_sends_no_statement_to_the_store`, `::test_a_name_made_again_has_an_empty_folder_and_nothing_to_restore`, `::test_a_folder_made_between_the_end_and_the_mark_is_ended_by_the_second_look`, `::test_a_removal_that_fails_before_the_mark_leaves_the_session`.
+- `::test_the_expiry_ends_each_folder_before_its_mark_in_rounds_of_256`, calls counted; `::test_a_session_renewed_during_the_expiry_keeps_its_row_and_gets_an_empty_folder`; `::test_an_owners_directory_goes_with_its_last_folder_and_not_before`; `::test_a_folder_that_cannot_be_ended_is_left_for_the_next_pass_with_one_warning`.
+- `tests/storage/database/test_session_folder_purge.py::test_a_slice_removes_at_most_its_limit_deepest_first`, `::test_a_folder_of_ten_thousand_files_is_purged_in_the_slices_the_limit_cuts`, marked `slow`, statements counted; `::test_a_purge_takes_what_the_session_deleted_itself`; `::test_a_purge_leaves_a_live_row`. Postgres leg: `::test_a_read_a_search_and_an_edit_return_while_a_slice_is_open`, by the system authority, a named caller and the anonymous caller, seen in `pg_locks`.
+- `tests/storage/database/test_session_folder_index.py::test_a_chunk_pass_stamps_a_file_beneath_tmp_and_makes_no_chunk`, `::test_a_rebuild_reads_no_row_beneath_tmp`, rows counted; `::test_no_search_returns_a_file_beneath_tmp_before_or_after_a_pass_to_any_caller`, the second leak test; `::test_grep_finds_a_sessions_own_text`.
+- `tests/storage/test_request_keys.py::test_a_keyed_resend_through_another_session_is_not_given_the_first_sessions_answer`, the third leak test.
+- `tests/shell/test_host.py::test_a_line_through_a_session_finds_its_folder_in_tmpdir`, `::test_a_line_with_no_session_has_no_tmpdir`; `tests/shell/test_refusal_words.py::test_a_line_that_names_another_folder_is_told_its_own`.
+- `tests/storage/database/test_rights.py::test_a_cached_resolution_is_sealed_and_joins_without_a_statement`, statements counted over 100 calls of one handle; `::test_the_memo_holds_eight_folders`.
+- `tests/test_sync.py`: the twin of `temp_path`. `tests/test_package.py`: `session_temp_path` exported.
+
+## Scope
+
+In: the files of decision 20, and the tests above.
+
+Out:
+
+- The saving of cut output, the name `output/`, and what a line with no session is told: part 4.
+- The version a session was shown for a file in its folder: part 5.
+- A session's shell directory and variables from one line to the next: part 6. This part sets `TMPDIR` on each line from the authority.
+- What a fork does with a folder: part 8. A fork is a new session with a new folder path; whether it starts with a copy is ruled there.
+- A storage mounted at `/tmp`: a later spec may open it (ruling 13).
+- A retention for temporary files shorter than their session.
+
+## What the docs must say
+
+- **The docstring of `fs.session`:** the folder stands when the call returns; the call reads one row of the root storage; what is raised when the folder cannot be made.
+- **The docstring of `AsyncSession.temp_path`:** the path, that reading it does no I/O, that only calls through this handle reach it, that nothing in it is searched, and that it ends with the session.
+- **The docstring of `Rights`:** `sealed`, and that `holes` is still empty at rest. **Of `Authority`:** `session_folder` and its door.
+- **The shell's page:** `TMPDIR`, and that a line with no session has none.
+- **A Maintainers page on sessions,** or a section of the kernel store's page: `/tmp` is the kernel's, the rule of decision 6 and its one exception, the order of decision 15 and why the folder goes before the mark, and the case under Left as it is of one database under two kernels.
+- **The glossary:** "the folder of a session".
+
+## Earlier decisions this reverses
+
+- **The source's decision 1,** `/tmp` held at `none` and a grant for each folder, and **decision 4,** the grant made with the folder: ruling 9. No grant is stored; the posture row stays, as one of two locks on the label.
+- **The source's decision 2,** a host may mount a storage at `/tmp`: ruling 13.
+- **The source's decision 4,** the folder made at first need: decision 12 makes it with the session.
+- **The source's decision 7,** in form: the folder is deleted and purged in slices by a member of the keeper, not by `destroy`, and no grant is removed.
+- **The source's decision 9,** a file there is indexed with its storage: ruling 10. Its other half, versioned and trashed as any file, stands.
+- **Part 2's decision 13, first bullet:** the destroyer `sessions_expired`, one `UPDATE` that picks its rows, is replaced by the expiry step of decision 15. The rule it carries, oldest first, a chunk at a time, the time checked again in the mark, stands.
+- **Part 2's decision 12, step 1:** the mark names the key read before the folder was ended, not the name.
+- **The memo's sixth point,** the refusal answers as for a path that is not there: kept in the kind, and the words now name the caller's folder (decision 11).
+
+## Not checked
+
+- The prototype stood in for the design in two places: the folder rode in a context variable of the probe, not in a field of the authority, and the sealed region was given to the judgement through the existing `holes` field with the owner sets cut by hand. `Rights.sealed`, `sealed_at`, `with_folder` and the memo are not written.
+- The engine run was Postgres 16 alone, of the versions 15 to 19 the deployment names. On it a `search` scoped to another session's folder answered `vfs.not_found` and `vfs.unavailable` together, where SQLite answered `vfs.not_found`; the second kind was not followed up.
+- No plan of the narrowed read with a standing hole term was read on a large table, and the time of a join for a caller holding thousands of spans was not measured.
+- The delete and the purge of a folder were not run. `_purge`'s chunk body was read and not called with a path range, and the interleaving of a purge with a restore by the system authority was not run.
+- The two looks of decisions 12 and 15 were reasoned and not run. The case of a process that dies between a mark and its check, while an `fs.session` call for the same name makes a folder, can leave a folder that no session names until a session of that name is next ended; no sweep for it is specified.
+- `make_session_folder` writing a posture row at an empty region, and two first calls making one owner's directory at once, were not run.
+- Whether any cache or table in `src/` is keyed by a whole `Authority`, which decision 4 makes differ by session, was not searched beyond the replay's owner.
+- How `_call_storage` classifies a failure of a member that is not a verb, and where a shell program takes the words it prints for an error, were not read; decisions 5 and 11 name the behaviour and the tests hold it.
+- `documentation/maintainers/kernel-store.md` was read at its rules alone (`:158-167`).
+- The served-request spec and spec 2's branch were not read again for this part.
+
+## One line
+
+A session's folder is `/tmp/<owner's segment>/<id>` in the root storage, made by `fs.session`, reached only by calls that carry its path on their authority while every stored right stops at `/tmp`, kept out of every index and search, named in the refusal of any other path beneath `/tmp`, and deleted and purged in slices before its session's row is marked.
