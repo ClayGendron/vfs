@@ -1,6 +1,6 @@
 # What a walk back sends and waits for, on SQLite and on Postgres 16
 
-The output of [the probe](part_10_what_a_walk_back_sends_and_waits_for_on_each_engine.py), run again on 2026-12-13 for part 10's first amendment, with sections 5 to 10 added, and again the same day for its second, with sections 11 and 12 added, against `dev` at `63e83d8d` (no file under `src/` differs at `8c3c9c00`, the checkout this run was on) with `uv run --no-sync python agents/2026-12-12-a-session-is-stored-under-its-owner-and-remembers-what-it-read/probes/part_10_what_a_walk_back_sends_and_waits_for_on_each_engine.py`, on SQLite 3.53.1 in a file and on PostgreSQL 16.16 over a local socket through `psycopg`, in the schema `part_10_walk`, which the run dropped. Every call is the system authority's. Times are of one machine, research only, and no test reads one.
+The output of [the probe](part_10_what_a_walk_back_sends_and_waits_for_on_each_engine.py), run again on 2026-12-13 for part 10's first amendment, with sections 5 to 10 added, and again the same day for its second, with sections 11 and 12 added, against `dev` at `63e83d8d` (no file under `src/` differs at `8c3c9c00`, the checkout this run was on); sections 13 and 14, added for its third, were run on their own the same day by the same functions on a fresh database of each engine, at `430f22d2`, and their output is placed after section 12 of each engine with `uv run --no-sync python agents/2026-12-12-a-session-is-stored-under-its-owner-and-remembers-what-it-read/probes/part_10_what_a_walk_back_sends_and_waits_for_on_each_engine.py`, on SQLite 3.53.1 in a file and on PostgreSQL 16.16 over a local socket through `psycopg`, in the schema `part_10_walk`, which the run dropped. Every call is the system authority's. Times are of one machine, research only, and no test reads one.
 
 What it shows, read for part 10:
 
@@ -18,6 +18,8 @@ What it shows, read for part 10:
 - **Section 10, the declared sizes.** Four batches each: a write of 250 is 9 statements, a delete of 250 4, a restore of 250 6, and a move of 10 125, each about a tenth of a second on both engines, a write of 250 on Postgres up to 478 ms of row locks on its own files.
 - **Section 11, a restore with `to` and a restore of a member directory.** A restore with `to` brings the directory back at its new path one version later, with the rows of its set beneath it at their new paths and their versions unmoved, and leaves no row at the path it was deleted at; read by the set's root, before the restore, those rows are exactly the live entries beneath the new path after it. A delete at the new path leaves the entry in the trash there, and a restore by the path it was deleted at is then refused `vfs.not_found`; a move back to that path, held to its vid, moves no version beneath it, and a delete there naming it and every entry beneath, each held, is served and leaves one set that a restore by that path brings back whole. A directory restored with `to` with 1,010 entries beneath it is moved back by one held move of 19 statements. A member directory restored from a set whose root's path a new directory now holds brings back exactly the rows of the set beneath it, which a read by the root and its path range finds and a read by the root alone does not tell from the rest; deleted again with what came back, each held, it stands as the root of a set of its own.
 - **Section 12.** Where a walk deleted a made file M and moved A back to M's path, and another caller then edited A, the undo's move of A is refused `vfs.conflict` and the undo's restore of M, which nobody changed, is refused `vfs.exists` at the path A still holds. A restored directory's delete naming the entries listed before another caller wrote beneath a subdirectory is refused `vfs.conflict` when held to the vids read with the list, and served, taking that caller's file to the trash, when held to vids read after the write.
+- **Section 13, an entry the walk stepped twice.** A made file moved to its holding name and deleted there, a directory restored with `to` moved back and deleted there, and a file moved and then written: undone newest first, the second undo step on each, held to the vid its own walk step answered, is refused `vfs.conflict` on both engines with no other caller, and held to the vid the undo's step before it on the same entry answered, it is served.
+- **Section 14, the reads of a restore's notes.** A set read by its root holds the root's own row. A member directory's entries, read by the set's root and the directory's path range, are a range of a trashed-path index on both engines once the table holds other deleted sets and after `ANALYZE`; on the fresh table each engine at times chose another index.
 
 ## SQLite file
 
@@ -178,6 +180,29 @@ What it shows, read for part 10:
 - **the undo's restore of M, held to its trash row's vid, though nobody changed M:** refused: vfs.exists at /y/p.txt
 - **the list of `/w/d`'s entries read, another caller writes `/w/d/s/t/new.txt`, and the delete names the list held to vids read with the list, before the write:** refused: vfs.conflict at /w/d/s/t; `new.txt` live: True
 - **the list of `/w/d`'s entries read, another caller writes `/w/d/s/t/new.txt`, and the delete names the list held to vids read after the write:** `/w/d` deleted v3, `/w/d/a.txt` deleted v1, `/w/d/s` deleted v1 and 3 more; `new.txt` live: False
+
+### 13. The undo of an entry the walk stepped twice: each step held to the walk's answer, or to the undo's step before it
+
+- **a holding name: the walk's move aside and delete there:** `/u13/m.txt.vfs-rewound-7` created v2 | `/u13/m.txt.vfs-rewound-7` deleted v2
+- **the undo's restore, held to the trash row's vid:** `/u13/m.txt.vfs-rewound-7` created v4
+- **the undo's move back, held to the vid the walk's move answered:** refused: vfs.conflict at /u13/m.txt.vfs-rewound-7
+- **the same, held to the vid the undo's restore answered:** `/u13/m.txt` created v5
+- **a restore with `to`: the walk's move back and delete there:** `/u13/e` created v4 | `/u13/e` deleted v4, `/u13/e/g1` deleted v1, `/u13/e/s` deleted v1 and 1 more
+- **the undo's restore, held to the trash row's vid:** `/u13/e` created v6
+- **the undo's move to `/u13/e2`, held to the vid the walk's move answered:** refused: vfs.conflict at /u13/e
+- **the same, held to the vid the undo's restore answered:** `/u13/e2` created v7; `/u13/e2/s/g2` live: True
+- **a file moved and then written: the walk's write and move back:** `/u13/y.txt` updated v4 | `/u13/x.txt` created v5
+- **the undo's move, held to the vid the walk's move answered:** `/u13/y.txt` created v6
+- **the undo's write, held to the vid the walk's write answered:** refused: vfs.conflict at /u13/y.txt
+- **the same, held to the vid the undo's move answered:** `/u13/y.txt` updated v7; reads "the session's\n"
+
+### 14. The reads a restore's notes rest on: a member directory's entries, and the root in its own set
+
+- **`/n14/d` deleted whole with 1,010 entries; rows read by its set's root:** 1011, of which the root itself 1
+- **a member directory's read, by the root and the range of `/n14/d/s3`:** 100 rows
+- **its plan on this mount's table as it stands:** SEARCH vfs_entries USING INDEX ix_vfs_entries_trashed_path (path>? AND path<?)
+- **its plan with 10,000 more deleted rows in five other sets:** SEARCH vfs_entries USING INDEX ix_vfs_entries_trashed_path (path>? AND path<?)
+- **and after `ANALYZE`:** SEARCH vfs_entries USING INDEX ix_vfs_entries_trashed_path (path>? AND path<?)
 
 ## Postgres 16
 
@@ -344,3 +369,26 @@ FROM part_10_walk.vfs_lock`
 - **the undo's restore of M, held to its trash row's vid, though nobody changed M:** refused: vfs.exists at /y/p.txt
 - **the list of `/w/d`'s entries read, another caller writes `/w/d/s/t/new.txt`, and the delete names the list held to vids read with the list, before the write:** refused: vfs.conflict at /w/d/s/t; `new.txt` live: True
 - **the list of `/w/d`'s entries read, another caller writes `/w/d/s/t/new.txt`, and the delete names the list held to vids read after the write:** `/w/d` deleted v3, `/w/d/a.txt` deleted v1, `/w/d/s` deleted v1 and 3 more; `new.txt` live: False
+
+### 13. The undo of an entry the walk stepped twice: each step held to the walk's answer, or to the undo's step before it
+
+- **a holding name: the walk's move aside and delete there:** `/u13/m.txt.vfs-rewound-7` created v2 | `/u13/m.txt.vfs-rewound-7` deleted v2
+- **the undo's restore, held to the trash row's vid:** `/u13/m.txt.vfs-rewound-7` created v4
+- **the undo's move back, held to the vid the walk's move answered:** refused: vfs.conflict at /u13/m.txt.vfs-rewound-7
+- **the same, held to the vid the undo's restore answered:** `/u13/m.txt` created v5
+- **a restore with `to`: the walk's move back and delete there:** `/u13/e` created v4 | `/u13/e` deleted v4, `/u13/e/g1` deleted v1, `/u13/e/s` deleted v1 and 1 more
+- **the undo's restore, held to the trash row's vid:** `/u13/e` created v6
+- **the undo's move to `/u13/e2`, held to the vid the walk's move answered:** refused: vfs.conflict at /u13/e
+- **the same, held to the vid the undo's restore answered:** `/u13/e2` created v7; `/u13/e2/s/g2` live: True
+- **a file moved and then written: the walk's write and move back:** `/u13/y.txt` updated v4 | `/u13/x.txt` created v5
+- **the undo's move, held to the vid the walk's move answered:** `/u13/y.txt` created v6
+- **the undo's write, held to the vid the walk's write answered:** refused: vfs.conflict at /u13/y.txt
+- **the same, held to the vid the undo's move answered:** `/u13/y.txt` updated v7; reads "the session's\n"
+
+### 14. The reads a restore's notes rest on: a member directory's entries, and the root in its own set
+
+- **`/n14/d` deleted whole with 1,010 entries; rows read by its set's root:** 1011, of which the root itself 1
+- **a member directory's read, by the root and the range of `/n14/d/s3`:** 100 rows
+- **its plan on this mount's table as it stands:** Index Scan using ix_vfs_entries_trash_root on vfs_entries  (cost=0.27..8.29 rows=1 width=622) / Index Cond: (trash_root_id = '01a26fcb-b4c6-d034-109f-712b434d8d2c'::uuid) / Filter: ((deleted_at IS NOT NULL) AND ((path)::text > '/n14/d/s3/'::text) AND ((path)::text < '/n14/d/s30'::text))
+- **its plan with 10,000 more deleted rows in five other sets:** Bitmap Heap Scan on vfs_entries  (cost=8.86..12.88 rows=1 width=622) / Recheck Cond: (((path)::text > '/n14/d/s3/'::text) AND ((path)::text < '/n14/d/s30'::text) AND (deleted_at IS NOT NULL)  / ->  BitmapAnd  (cost=8.86..8.86 rows=1 width=0)
+- **and after `ANALYZE`:** Index Scan using ix_vfs_entries_trashed_owner_path on vfs_entries  (cost=0.29..8.31 rows=1 width=46) / Index Cond: (((path)::text > '/n14/d/s3/'::text) AND ((path)::text < '/n14/d/s30'::text)) / Filter: (trash_root_id = '01a26fcb-b4c6-d034-109f-712b434d8d2c'::uuid)

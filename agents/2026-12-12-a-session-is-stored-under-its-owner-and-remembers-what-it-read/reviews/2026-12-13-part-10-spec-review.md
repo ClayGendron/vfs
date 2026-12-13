@@ -218,3 +218,11 @@ Part 10 re-read in full at `30fd2f7c`, with part 9's write-in from the same comm
 ## Verdict, round 3
 
 2026-12-13, re-read on `30fd2f7c`: Not yet: R3-H1, the undo holds each step to the vid its own walk step answered, so it is refused on every entry the walk stepped twice. R3-L1 is Low.
+
+## Round 3 disposition
+
+2026-12-13, amended on the branch after `430f22d2`; no file under `src/`, `tests/`, `crates/` or `documentation/` differs from `63e83d8d`. The probe gained sections 13 and 14, run on their own on SQLite and on Postgres 16.
+
+- **R3-H1, taken.** Decision 11's undo bullet now reads the review's sentence: "Each step of the undo on an entry is held to the vid the undo's step before it on the same entry answered; the first is held to the vid the entry's last walk step answered, or, where that step was a delete, to the vid of the row the delete left, read by the batch `stat` of the trash paths just before the batch." It adds the reason section 13 ran on both engines, and that once an undo step on an entry is refused no earlier step on that entry is sent and the entry is `left`. The outcome's third bullet and decision 7 say the same, and decision 11's verdict table rejects the rule it replaces. Section 13 ran the three cases with no other caller: the move back from a holding name, the move of a directory restored with `to` back to `/u13/e2`, and the write of a file moved and then written were each refused `vfs.conflict` held to their own walk step's answer, and served held to the vid the undo's step before them answered. Tests gain `::test_an_undo_of_an_entry_the_walk_stepped_twice_returns_it`.
+- **R3-L1, taken.** Part 9's decision 4 now says `_plan_moved_restore`'s read "gains `kind` and `version`, two columns and no statement", and part 10's decision 5 says the same.
+- **Part 9's round 5,** whose three Lows touch the rows this part reads, is answered in part 9 (its review's "Round 5 disposition"); part 10's decision 5 now says the in-place read comes after the roots' claims, so the root is not among its members, and its Cost bullet points to part 9's assumed rate and names the `INSERT ... SELECT` direction.
