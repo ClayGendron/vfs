@@ -198,3 +198,35 @@ Not yet: R3-M1, the confirms' own `EngineCore` as written drops the place's engi
 - **R3-M1, fixed, decision 7 ("How that core is built"):** the confirms' core is built from the store's URL and the place's own `engine_arguments`, keeping `connect_args`, `async_creator`, `pool_pre_ping` and the rest, with `pool`, `poolclass`, `pool_size`, `max_overflow`, `pool_timeout` and `pool_use_lifo` put aside and `poolclass=AsyncAdaptedQueuePool`, `pool_size=CONFIRM_CONNECTIONS`, `max_overflow=0` in their place, with the reason a queue pool is kept under a `NullPool` place; tests `::test_query_once_on_a_place_that_names_nullpool_reads_through_a_queue_pool_of_its_own` and `::test_query_once_opens_a_place_only_its_connect_args_can_open`; EXECUTED through `EngineCore` on both engines: the URL alone could not open a Postgres place only `connect_args` opens, the two keys put over a `NullPool` place were refused at build on SQLite and Postgres, and the decided rule read through a queue pool of 4 for a `NullPool` place on both engines and as the `connect_args` user on Postgres.
 - **R3-L1, fixed with four connections and a semaphore on both engines, decision 7 and decision 8 ("Confirms that arrive together share the deadline"):** `CONFIRM_CONNECTIONS: Final = 4` connections behind an `asyncio.Semaphore` replace the one connection and its lock, so the deadline still reaches every wait and confirms arriving together wait about ⌈c / 4⌉ reads; the queue is costed at 15 confirms with reads of 1, 8 and 20 ms, the reason for 4 is given, and "Not checked" names the queue across a network; test `::test_four_confirms_run_at_once_and_a_fifth_waits_for_the_gate`; EXECUTED, 15 confirms at once: on Postgres one lock answered 15, 9 and 4 at reads of 1, 8 and 20 ms, and four connections answered all 15 each time, the slowest in 16, 47 and 89 ms; on SQLite one lock answered 15 and 13 at about 1 and 8 ms, and four answered all 15, the slowest in 18 and 54 ms.
 - **R3-L2, fixed, Cost ("Connections"):** up to 4 more connections a file system, opened as needed and kept; a file system's ceiling on Postgres goes from 30 to 34; against the default `max_connections` of 100, three file systems at their ceilings go from 90 to 102 and two hold 68, so a deployment of more file systems raises `max_connections` or puts a pooler in front, which the mount's and the store's pools already require; behind a pooler the confirms keep at most 4 client connections to it.
+
+## Round 4
+
+Part 9 re-read at `91200d6f`, against the round 3 disposition above. The probes ran through `EngineCore` on a SQLite file and on Postgres 16, building the confirms' core by decision 7's rule: the place's `engine_arguments`, with `pool`, `poolclass`, `pool_size`, `max_overflow`, `pool_timeout` and `pool_use_lifo` set aside and `poolclass=AsyncAdaptedQueuePool`, `pool_size=4` and `max_overflow=0` set. No Postgres schema was made.
+
+### Each disposition, checked
+
+- **R3-M1, confirmed.** EXECUTED, the three builds on each engine. On Postgres the URL alone could not open a place that only `connect_args` opens (`role "root" does not exist`). The two pool keys put over a `NullPool` place were refused at build on SQLite and on Postgres (`TypeError: Invalid argument(s) 'pool_size','max_overflow'`). By the rule, a `NullPool` place and a `connect_args` place each read through a queue pool of 4 on both engines.
+- **R3-L1, confirmed.** EXECUTED, 15 confirms sent at once through 4 connections behind an `asyncio.Semaphore`, under a 100 ms deadline each:
+  - Postgres: all 15 answered for reads of 1, 8 and 20 ms, the slowest in 30, 45 and 90 ms.
+  - SQLite: all 15 answered for a trivial read and for a counted read of about 9 ms, the slowest in 28 and 72 ms.
+  - The 90 ms at 20 ms reads matches decision 8's "near the deadline", and "Not checked" names that case.
+- **R3-L2, confirmed** (READ, Cost "Connections"). The arithmetic holds: 15 + 15 + 4 = 34 connections a file system, and three file systems hold 102 against a default `max_connections` of 100.
+
+### What the change was checked against
+
+- **An `async_creator` place.** The kept pool honours it. EXECUTED: by the rule, a Postgres place given an `async_creator` and a URL with no user read through a queue pool of 4, and the place's creator was called once, for the one connection opened. SQLite refuses `async_creator` before any core is built (`drivers.py:167`), so the case is Postgres only (READ).
+- **Keys SQLAlchemy might reject beside a queue pool.** None was found. EXECUTED: a `NullPool` place that also gave `pool_recycle`, `pool_pre_ping`, `pool_reset_on_return`, `pool_logging_name` and `echo_pool` read through the rule's queue pool on both engines. A SQLite file place naming `StaticPool` read too. The keys valid for only some pool classes are `pool_size`, `max_overflow`, `pool_timeout` and `pool_use_lifo`, and the rule sets all four aside (INFERRED from SQLAlchemy's pool signatures).
+- **SQLite in memory.** The carve-out is needed and is written. EXECUTED: the rule applied to a place in memory is refused at build by `merge_engine_arguments` ("`poolclass` must be `StaticPool`", `drivers.py:174-179`), so a store in memory must not build the confirms' core. Decision 7 says it uses its one connection instead, and a node pins that (READ).
+- **The semaphore and a connection's check-in.** On SQLite a cut-off caller waits for its attempt, and with it the session's close, before it leaves the semaphore (`attempts.py:104-112`). On Postgres the close is shielded (`AsyncSession.__aexit__` awaits `asyncio.shield`, SQLAlchemy 2.0.52). A deadline that fires during the close itself can therefore free the semaphore before the connection is checked in. The next confirm then waits for a checkout, but on Postgres that wait is within the deadline's reach (the spec's 101 ms), so the bound in decision 7 holds. The sentence "never waits for a checkout" is exact on SQLite and almost exact on Postgres; no fix is needed for the bound (READ and INFERRED).
+
+### New findings
+
+- **R4-L1, Low: no node pins an `async_creator` place.** Decision 7 names `async_creator` first among the arguments the confirms' core keeps, for a database opened "by TLS, a password or a token given at connect". The tests pin `NullPool` and `connect_args`, not `async_creator`. Fix: on the Postgres leg, add a node in which a place gives an `async_creator` and a URL with no user, `query_once` reads the life, and the creator's calls are counted.
+
+## Verdict, round 4
+
+Fit to build. On `91200d6f`, 2026-12-13. R4-L1 is Low and can be taken when the tests are written.
+
+## Round 4 disposition
+
+- R4-L1: written in. Tests name `tests/kernel_store/test_store.py::test_query_once_opens_a_place_through_its_async_creator`, on the Postgres leg, which counts the creator's calls.
