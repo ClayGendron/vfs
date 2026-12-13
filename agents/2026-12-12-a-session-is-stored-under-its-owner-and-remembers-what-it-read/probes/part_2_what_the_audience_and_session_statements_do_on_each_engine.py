@@ -129,6 +129,8 @@ def run_sqlite() -> None:
         d = digest(["ann", "bob"])
         db.execute("INSERT INTO vfs_audiences (member_digest, created_at) VALUES (?, '2026-12-13')", (d,))
         db.executemany("INSERT INTO vfs_audience_members VALUES (1, ?)", [("ann",), ("bob",)])
+        made = db.execute("INSERT INTO vfs_audiences (member_digest, created_at) VALUES (?, '2026-12-13') RETURNING audience_key", (digest(["x", "y"]),)).fetchall()
+        say("SQLite", "an insert of an audience that returns its key gives", made)
         insert = (
             "INSERT INTO vfs_sessions (owner_id, audience_key, id, actor, created_at, last_used_at) "
             "VALUES (?, ?, ?, 'bot', '2026-12-13', '2026-12-13') ON CONFLICT (owner_id, id) DO NOTHING"
@@ -187,7 +189,7 @@ def run_postgres(conninfo: str) -> None:
             key = int.from_bytes(hashlib.blake2b(f"vfs.audience:{d}".encode(), digest_size=8).digest(), "big", signed=True)
             other = int.from_bytes(hashlib.blake2b(b"vfs.audience:another", digest_size=8).digest(), "big", signed=True)
             one.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
-            one.execute(make, (d,))
+            say("Postgres", "an insert of an audience that returns its key gives", one.execute(make, (d,)).fetchall())
             try:
                 two.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
                 waited = "did not wait"
