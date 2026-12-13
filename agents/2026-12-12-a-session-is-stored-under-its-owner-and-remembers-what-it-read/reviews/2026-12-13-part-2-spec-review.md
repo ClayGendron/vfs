@@ -124,13 +124,15 @@ The spec has no section of this name; its six outcomes and "How it is seen" are 
 - L4: fixed: the three readings are named, in decisions 2, 7 and 11. READ, confirmed.
 - L5: fixed: the three first-call rows count the last statement as a read. READ, confirmed.
 - L6: fixed: decision 7 says a member removed reaches nothing through a handle made after the removal. READ, confirmed.
-- H5: fixed: `audiences_ended` answers the audiences it settled, ended or kept, and the test of a pass past a call that only keeps is named.
-- M5: fixed: step 3 reads its audiences again `FOR UPDATE` on Postgres, in the order of their keys, and the Postgres-leg test is named; the lock was not run.
-- L7: fixed: the three sentences are in decision 13.
-- L8: fixed: decision 10 says a use renews a session when its touch is stored and that `fs.destroy` drains the store before its pass.
+- H5: fixed: `audiences_ended` answers the audiences it settled, ended or kept, and the test of a pass past a call that only keeps is named. READ, confirmed: a call answers 0 only when it settled none, and the test is named.
+- M5: fixed: step 3 reads its audiences again `FOR UPDATE` on Postgres, in the order of their keys, and the Postgres-leg test is named; the lock was not run. READ, confirmed; and EXECUTED on Postgres 16 with the row lock, in both orders: with the delete of the last marker and its flag not committed, the ending waited for the audience's row and then ended the audience; with the ending holding the row, the flag's update waited 0.6 s, the ending kept the audience and cleared its flag, the flag was then set, and the next call ended the audience. No audience was left with no session and no flag.
+- L7: fixed: the three sentences are in decision 13. READ, confirmed.
+- L8: fixed: decision 10 says a use renews a session when its touch is stored and that `fs.destroy` drains the store before its pass. READ, confirmed, in decision 10 and in the test's line.
 
 ## Verdict
 
 Not yet: H1, a point taken for a set that is not read under it lets two audiences of one set hold one id and leaves a session under a deleted audience; H2, a reclaim chunk holds thousands of points in marker order for its body; H3, `remove_session` answers `True` with rows standing against ruling 12; H4, eight choices are left to the build. On `1c0fa84c`.
 
 2026-12-13, re-read on `ba3dffdc`: Not yet: H5, `audiences_ended` answers only the rows it deleted, so a pass stops at the first call that only keeps and flagged audiences are left standing; with it M5, a flag set while it is cleared is lost. H1 to H4, M1 to M4 and L1 to L6 are confirmed, H1 by a second run of both races against the amended order of steps; L7 and L8 are write-ins.
+
+2026-12-13, re-read on `7cdf8233`: Fit to build: every finding of the three readings is answered in the spec and confirmed, H1 and M5 by runs on Postgres 16 against the amended steps, and the part is built in its turn, once spec 2's part 2 has landed on `dev`.
