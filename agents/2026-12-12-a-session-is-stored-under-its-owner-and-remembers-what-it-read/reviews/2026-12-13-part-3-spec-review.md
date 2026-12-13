@@ -143,3 +143,11 @@ Re-read: [the spec](../part-3-a-sessions-folder-under-tmp-is-reached-only-throug
 ### Verdict
 
 Fit to build: the order of decision 12, the stamp and terms of decision 16 and the retention of decision 6 hold where they were run, and the three findings of round 2 are write-ins. On `fec01c0b`, 2026-12-13.
+
+## Round 2 disposition
+
+Written into the spec on 2026-12-13, at `e55bb68f`; nothing is built.
+
+1. R2-L1: taken. "A row that moves" deletes, into `/tmp`, the row's extracted `links` out-edges by source as `links.py:134-142` does, cut by the membership budget; the Cost line of a move and the move-in test count them. The fourth probe was run again on both engines with `/docs/report.md` holding one markdown link: on `dev` and with the stamp as it stood the moved row kept its one extracted out-edge through a second rebuild, and with the stamp decided it had none from the stamp on.
+2. R2-L2: taken; the last sentence of "Every reader of the index carries the term" says the lexical document stands until an epoch is next built, which a rebuild does only when another row is pending, and that no search returns the row meanwhile.
+3. R2-L3: taken; the partial pass's two scans carry the term by the predicate `_delta_scans` shares (`indexing.py:880-892`), and "Not checked" says the review ran the term on the epoch build and on the pushdown of both ranked legs on both engines, and that the term on the partial pass's scans was not run.

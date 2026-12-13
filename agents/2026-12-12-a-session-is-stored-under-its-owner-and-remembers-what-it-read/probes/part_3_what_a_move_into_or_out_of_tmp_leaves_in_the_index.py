@@ -14,7 +14,12 @@ leg, which ranks every chunk with a vector whatever the word. Three designs:
   and a move out stamped ``chunked`` and ``encoded`` false; the fingerprint the chunk pass skips on
   (``chunk_source_hash``, ``chunk_generation``) and the link stamps are kept.
 - the stamp decided: the same, with the fingerprint, the link stamps and ``indexed_epoch`` cleared
-  in both directions, as a replacing copy clears them (``topology.py:1104-1111``).
+  in both directions, as a replacing copy clears them (``topology.py:1104-1111``), and, into
+  ``/tmp``, the row's extracted ``links`` out-edges deleted by source as the chunk pass deletes them
+  (``links.py:134-142``), as the second review asked.
+
+``/docs/report.md`` holds one markdown link to ``/docs/target.md``, so the first rebuild extracts
+one ``links`` out-edge for it, with its ``context`` line; each row's extracted out-edges are counted.
 
 The prototype stands in for the design in three places, each a patch of this process alone: the
 chunk pass's ``_assess_and_split`` sorts a row beneath ``/tmp`` as a body the index does not take
@@ -89,7 +94,9 @@ FINGERPRINT = (
 )
 
 
-async def stamp(engine: AsyncEngine, prefix: str, path: str, *, into: bool, clear_fingerprint: bool) -> None:
+async def stamp(
+    engine: AsyncEngine, prefix: str, path: str, *, into: bool, clear_fingerprint: bool, drop_links: bool
+) -> None:
     where = "deleted_at IS NULL AND (path = :p OR (path > :lo AND path < :hi))"
     binds = {"p": path, "lo": path + "/", "hi": path + "0", "f": False}
     sets = ["chunked = :f", "encoded = (kind = 'directory')"]
@@ -101,6 +108,11 @@ async def stamp(engine: AsyncEngine, prefix: str, path: str, *, into: bool, clea
         if into:
             ids = f"SELECT entry_id FROM {prefix}vfs_entries WHERE {where}"
             await c.execute(text(f"DELETE FROM {prefix}vfs_chunks WHERE entry_id IN ({ids})"), binds)
+            if drop_links:
+                extracted = "edge_type = 'links' AND provenance = 'extracted'"
+                await c.execute(
+                    text(f"DELETE FROM {prefix}vfs_edges WHERE source_id IN ({ids}) AND {extracted}"), binds
+                )
         await c.execute(text(f"UPDATE {prefix}vfs_entries SET {', '.join(sets)} WHERE {where}"), binds)
 
 
@@ -147,8 +159,18 @@ async def state(engine: AsyncEngine, prefix: str, path: str) -> str:
                 {"ep": epoch, "e": row.entry_id},
             )
         ).scalar_one()
+        links = (
+            await c.execute(
+                text(
+                    f"SELECT count(*) FROM {prefix}vfs_edges WHERE source_id = :e "
+                    "AND edge_type = 'links' AND provenance = 'extracted'"
+                ),
+                {"e": row.entry_id},
+            )
+        ).scalar_one()
     flags = f"chunked={bool(row.chunked)} indexable={bool(row.indexable)} encoded={bool(row.encoded)}"
-    return f"{flags}, chunk rows {chunks} ({vectors} with a vector), lexical docs in the published epoch {docs}"
+    lexical = f"lexical docs in the published epoch {docs}"
+    return f"{flags}, chunk rows {chunks} ({vectors} with a vector), {lexical}, extracted out-edges {links}"
 
 
 async def found(fs: AsyncVirtualFileSystem, word: str) -> list[str]:
@@ -178,7 +200,9 @@ async def run(engine_name: str, design: str) -> None:
     prototype(on)
     print(f"### {engine_name}, {design}\n")
     try:
-        await fs.write(path="/docs/report.md", content="okapiword in a report\n", parents=True, authority=SYSTEM)
+        await fs.write(path="/docs/target.md", content="a target\n", parents=True, authority=SYSTEM)
+        report = "okapiword in a report, see [the target](/docs/target.md)\n"
+        await fs.write(path="/docs/report.md", content=report, authority=SYSTEM)
         await fs.write(path="/docs/old.md", content="wombatword in an old note\n", authority=SYSTEM)
         await fs.mkdir("/tmp/ann/s1", parents=True, authority=SYSTEM)
         await fs.write(path="/tmp/ann/s1/cut.txt", content="quokkaword in cut output\n", authority=SYSTEM)
@@ -196,9 +220,9 @@ async def run(engine_name: str, design: str) -> None:
         print("- restore /tmp/ann/s1/kept.txt with to out to /docs:", (await fs.restore("/tmp/ann/s1/kept.txt", to="/docs/kept.txt", authority=SYSTEM)).success)
         if on:
             for path in ("/tmp/ann/s1/report.md", "/tmp/ann/s1/old.md"):
-                await stamp(engine, prefix, path, into=True, clear_fingerprint=clear)
+                await stamp(engine, prefix, path, into=True, clear_fingerprint=clear, drop_links=clear)
             for path in ("/docs/cut.txt", "/docs/kept.txt"):
-                await stamp(engine, prefix, path, into=False, clear_fingerprint=clear)
+                await stamp(engine, prefix, path, into=False, clear_fingerprint=clear, drop_links=False)
         print(f"- /tmp/ann/s1/report.md before the next pass: {await state(engine, prefix, '/tmp/ann/s1/report.md')}")
         print("- search okapiword before the next pass:", await found(fs, "okapiword"))
         print("- second rebuild:", (await storage.rebuild()).success)
