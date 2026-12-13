@@ -1,6 +1,6 @@
 # A session keeps the version of each file it was shown, sends each change with that version, and a change to a file that moved on is refused as `vfs.conflict.changed`
 
-A draft, written on 2026-12-13 against `dev` at `63e83d8d`. It is not reviewed, and nothing is built. It is part 5 of [the plan for spec 4](plan.md), "A session is stored and remembers", of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md). It is converted from [what a session remembers](../2026-11-22-the-session-remembers-what-it-read/spec.md) under the plan's rulings 1, 3, 12, 20, 27 and 32 and its rulings in force. It rests on the session's handle, the kernel store and the preconditions of the changing verbs, all built, and on [part 2](part-2-a-session-is-made-for-a-principal-or-an-audience-and-stored-under-its-owner-id-and-its-id.md), which is specified and not built. Two probes were run for it: what a read and a change report on `dev` ([the probe](probes/part_5_what_a_read_and_a_change_report_on_dev.py), [its output](probes/part_5_what_a_read_and_a_change_report_on_dev_output.md)), and the statements on the new table on SQLite and on Postgres 16 ([the probe](probes/part_5_what_the_stamp_statements_do_on_each_engine.py), [its output](probes/part_5_what_the_stamp_statements_do_on_each_engine_output.md)).
+A draft, written on 2026-12-13 against `dev` at `63e83d8d`. It was reviewed once, and [the review](reviews/2026-12-13-part-5-spec-review.md) found it not yet fit to build; it was amended the same day to answer every finding, together with part 6, whose review found the same defect in which of a path's stamps is current. Decision 5 now decides that rule for both parts, with its statements run on both engines, and what a stamp of a removed turn means. Nothing is built. It is part 5 of [the plan for spec 4](plan.md), "A session is stored and remembers", of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md). It is converted from [what a session remembers](../2026-11-22-the-session-remembers-what-it-read/spec.md) under the plan's rulings 1, 3, 12, 20, 27 and 32 and its rulings in force. It rests on the session's handle, the kernel store and the preconditions of the changing verbs, all built, and on [part 2](part-2-a-session-is-made-for-a-principal-or-an-audience-and-stored-under-its-owner-id-and-its-id.md), which is specified and not built. Three probes were run for it: what a read and a change report on `dev` ([the probe](probes/part_5_what_a_read_and_a_change_report_on_dev.py), [its output](probes/part_5_what_a_read_and_a_change_report_on_dev_output.md)); the statements on the new table on SQLite and on Postgres 16 ([the probe](probes/part_5_what_the_stamp_statements_do_on_each_engine.py), [its output](probes/part_5_what_the_stamp_statements_do_on_each_engine_output.md)); and, for the amendment, which stamp is current across turns, a stamp of a removed turn and a keyed change sent twice ([the probe](probes/part_5_which_stamp_is_current_across_turns_on_each_engine.py), [its output](probes/part_5_which_stamp_is_current_across_turns_on_each_engine_output.md)).
 
 ## The outcome wanted
 
@@ -34,16 +34,21 @@ await session.edit("/notes/plan.md", "theirs", "ours")         # lands
 - **[Part 2](part-2-a-session-is-made-for-a-principal-or-an-audience-and-stored-under-its-owner-id-and-its-id.md), a unit of this conversion, specified and not built.** This part is built after it lands. Relied on, by its decision numbers:
   - Decision 2: `fs.session(id, *, principal, audience, actor, authority)` is awaited and makes or finds the row. This part adds one keyword to it.
   - Decision 4: `vfs_sessions.session_key` is `BigInteger().with_variant(Integer, "sqlite")`, and `KERNEL_FORMAT_VERSION` moves by one for a change of tables.
-  - Decision 8: `SessionRef(owner_id, id, audience_key, members, actor)` with `.scope`, the pair of owner id and id; `resolve(store, transaction, refs) -> dict[SessionScope, int]`, which reads keys in a writer transaction and ends `FOR KEY SHARE` on Postgres; `find(store, transaction, ref) -> int | None`, the same read with no lock; the rule that a row is written under a session's key only in a transaction that took the key from `resolve`; and "a later part whose ref has no key drops a record that was written behind". The handle gains the slot `_ref`.
-  - Decision 12: each later part adds, before the mark of a removed session, the discard of the rows it writes behind.
-  - Decision 14: `SessionChild = Callable[[KernelStore, Transaction, int, int], Awaitable[int]]` and `SESSION_CHILDREN`, to which this part adds `remove_stamps`.
+  - Decision 8: `SessionRef(owner_id, id, audience_key, members, actor)` with `.scope`, the pair of owner id and id; `resolve(store, transaction, refs) -> dict[SessionScope, int]`, which reads the keys of live rows, `removed_at IS NULL`, in a writer transaction and ends `FOR KEY SHARE` on Postgres; `find(store, transaction, ref) -> int | None`, the same read with no lock; the rule that a row is written under a session's key only in a transaction that took the key from `resolve`; "a later part whose ref has no key drops a record that was written behind"; and that the free waits for a transaction that holds the row `FOR KEY SHARE` while the close does not. The handle gains the slot `_ref`.
+  - Decision 12: a removal closes the row (step 1), runs `store.discard_behind(SESSION_TOUCH, scope=(owner, id))` and the endings by name (step 2), frees the name (step 3) and reclaims (step 4); "each later part adds the discard of the rows it writes behind beside the discard of step 2".
+  - Decision 13: the expiry closes a row and frees it with no discard of its own.
+  - Decision 14: `SessionChild = Callable[[KernelStore, Transaction, int, int], Awaitable[int]]` and `SESSION_CHILDREN`, a module-level tuple of `src/vfs/kernel_store/sessions.py`, to which this part adds `remove_stamps`.
   - Decision 7: a member added to an audience reaches what every session of that audience was shown.
-- **Part 6, a unit of this conversion, not written when this part was.** The plan gives it the turn a handle files its records under. Until it lands every stamp is filed under turn number 0 (the plan, "The order").
+- **[Part 6](part-6-a-turn-is-stored-at-once-a-handle-files-under-its-turn-the-shell-keeps-its-directory-and-exported-variables-and-a-calls-row-names-its-turn.md), a unit of this conversion, a draft reviewed and amended beside this part, not built.** It files a stamp under the number its call's label began with (its decision 17), files under 0 a handle that started no turn (its decision 8), gives `turn_is_live` (its decision 9), and cites decision 5 of this part for which stamp is current and what a stamp of a removed turn means. Until it lands every stamp is filed under turn number 0 (the plan, "The order").
+- **[Part 7](part-7-a-rewind-removes-the-named-turn-and-every-later-one-with-what-they-were-shown-puts-the-shell-where-the-last-kept-turn-left-it-and-changes-no-file.md), a unit of this conversion, drafted and not reviewed.** It is the first landing in which a turn's number can stop being live. Its decision 3 removes a turn's stamps with `remove_stamps_from`; its decision 4 holds the session's row `FOR UPDATE` for the rewind's one commit, so a flush that resolved the session is ordered against it; its decision 7 builds the test of a live number that decision 5 of this part rules, `live_numbers` in `write_stamps` and `turn_is_live` in `forget_beneath`; its decision 8 adds to the guard's one `query` the test of the handle's own turn and of the numbers of the waiting rows it would use; its decision 12 names the window the kind's coarse key leaves.
+- **Spec 2's part 5, built on the branch `every-call-is-a-row-and-a-rights-or-trash-change-keeps-its-callers-name` and not on `dev`.** Its call log writes a call's row behind into the same buffer (`src/vfs/call_log.py:1345` on that branch), which "Cost" counts.
 
 ## Terms
 
-- **Stamp.** One row that says which version of a file a session holds at one path: the session, the path, a turn number and a vid. A stamp whose vid is null says the session holds no version of the path.
-- **Current stamp.** Of a session and a path: the stamp of the highest turn number. It is what the guard reads.
+- **Stamp.** One row that says which version of a file a session holds at one path: the session, the path, a turn number and a vid, and for a stamp a keyed change left, its key and the vid the path was filled with. A stamp whose vid is null says the session holds no version of the path.
+- **Current stamp.** Of a session and a path: the stamp stored last. Writing a stamp deletes the same session's and path's stamps of a higher turn number (decision 5), so the stamp stored last is also the one of the highest turn number. It is what the guard reads.
+- **Live number.** A turn number that is 0 or that a row of the session's turns holds (part 6, decision 9). A number whose turn a rewind removed is not live.
+- **Keyed change.** A change sent with `request_key`, which the storage answers from its replay record when the same key is sent again with the same arguments.
 - **Shown.** A session is shown a file when a `read` through it returns the file's row.
 - **Held.** A change is held to a vid when it is sent with that vid as its precondition, so the storage refuses it unless the file is still that version.
 - **Moved on.** A file moved on when its live row no longer has the vid of the session's current stamp: it was changed, replaced or deleted by a call that did not go through the session.
@@ -88,16 +93,18 @@ At the reference deployment the multipliers are the verb call and the row. About
 | `path` | `BytewiseString(MAX_PATH_LENGTH)`, not null | The path as the row or the error named it, at most 1,024 bytes (`src/vfs/paths.py:41`). |
 | `turn_number` | `BigInteger().with_variant(Integer, "sqlite")`, not null | The turn the stamp is filed under. 0 in this part. |
 | `vid` | `String(VID_LENGTH)`, null | The version the session holds, or null: the session holds none. |
+| `request_key` | `BytewiseString(255)`, null | The `request_key` of the keyed change that left this stamp, or null (decision 7). The width is the key's own in the storage's replay record. |
+| `held` | `String(VID_LENGTH)`, null | For a stamp a keyed change left, the vid the guard filled that change's precondition at this path with, or null when it filled none. Null on every other stamp. |
 
-- **The primary key is `(session_key, path, turn_number)`,** and there is no other index. Every statement of this part searched the primary key on both engines (run, [the output of the second probe](probes/part_5_what_the_stamp_statements_do_on_each_engine_output.md)).
-- **`sqlite_with_rowid=False`,** as `src/vfs/models/rows.py:792` writes a table whose key is its content. Run at 100,000 rows of a 61-byte path: 93 bytes a row without a rowid and 171 with one.
+- **The primary key is `(session_key, path, turn_number)`,** and there is no other index. Every statement of this part searched the primary key on both engines (run, [the output of the second probe](probes/part_5_what_the_stamp_statements_do_on_each_engine_output.md) and [of the third](probes/part_5_which_stamp_is_current_across_turns_on_each_engine_output.md)).
+- **`sqlite_with_rowid=False`,** as `src/vfs/models/rows.py:792` writes a table whose key is its content. Run at 100,000 rows of a 61-byte path: 93 bytes a row without a rowid and 171 with one, with the first four columns; with all six, 96 bytes a row when the last two are null and 152 when every row holds a 36-byte key and its held vid. On Postgres, after `VACUUM FULL` at 460,020 rows, the table alone was 134 bytes a row with the two columns null, as it was with four, and 183 with 400,000 rows keyed (run, the third probe).
 - **`BytewiseString`** (`rows.py:175`) pins `COLLATE "C"` on Postgres, so a range of paths is a range of bytes on both engines.
 - **No foreign key, no time and no expiry.** No table in the tree has a foreign key. A stamp is ordered by its turn number and never by a clock (the plan, "Rulings in force"). A stamp ends with its session, by decision 16, and not by an expiry of its own.
 - **The table joins `build_kernel_tables`** (`src/vfs/models/kernel_rows.py:54`), and `KernelTables` gains the field `stamps`. Its name begins with `vfs_session`, a prefix already allowed (`kernel_rows.py:30`).
 - **`KERNEL_FORMAT_VERSION` becomes the value on `dev` plus one** when this part lands, as part 2's decision 4 rules for each change of tables.
 - **A stamp adds no primitive.** It is a record the kernel keeps about calls. No storage, no mount and no verb learns of it.
 
-Reason: the source's decisions 1 and 4, kept. The key holds the turn so that part 7 can remove a turn's stamps and leave the earlier ones.
+Reason: the source's decisions 1 and 4, kept. The key holds the turn so that part 7 can remove a turn's stamps and leave the earlier ones. The two last columns are decision 7's, so that a keyed change sent again carries the arguments it was first sent with.
 
 ### 2. A `read` and the session's own changes leave stamps; a listing, a `stat`, a glob, a grep and a search leave none
 
@@ -116,7 +123,7 @@ Reason, for the plan's question on listings:
 1. The source stamped listings so that the refusal "not shown" could tell a file an agent had seen from one it had not. The plan's ruling 3 removed that refusal, and nothing else read those stamps.
 2. A stamp left by a listing would still hold a change. An agent that ran `ls` an hour ago and now overwrites a file it never opened would be told "this file changed after it was last read", of a file it never read. One more read would then let the overwrite through. The guard protects what the agent based its change on, and a name in a listing is not that.
 3. [The study of eight agent harnesses](research/2026-12-12-what-eight-agent-harnesses-do-with-a-file-the-agent-has-not-read.md) found that what matters in a store with many writers is "changed since it was shown" (its finding 4). The harnesses it read that track a file at all track a read of it.
-4. A session then stores at most one row for each call, where the source assumed 320 rows a session ("Cost").
+4. A session then stores one row for each file a read returns and each file a change leaves, and none for a name a listing shows, where the source assumed 320 rows a session ("Cost").
 
 ### 3. A `read` leaves a stamp for every file row, however many, and a null stamp where it was shown that no file is there
 
@@ -124,8 +131,8 @@ Reason, for the plan's question on listings:
 - **A partial read is a read.** A `read` with `columns=` or `range=` leaves the same stamp, since the row carries the same vid (run). A stamp records which version the session saw, not how much of it.
 - **A null stamp for "nothing is there".** An error of kind `vfs.not_found` or `vfs.wrong_kind` leaves a null stamp at the path the read named: the path in `data["vfs.target"]` when the error carries one, else the error's own path. Reason: without it a session that holds version 3 of a file, and is then shown that the file is gone, would have its next write refused as changed for ever, because the read it is told to make could never move the stamp.
 - **Any other error leaves nothing.** A read refused for rights or for a store that cannot be reached showed the session nothing.
-- **A row with no vid leaves nothing.** A mount whose storage does not issue vids returns rows without one (`src/vfs/preconditions.py:126-129`, `src/vfs/models/entry.py:559`), and a change there is not held.
-- **Past the buffer's bound the oldest rows are dropped.** A read never waits for a flush, so one read of more rows than the buffer has room for loses the stamps of its earliest rows, counted in `store.dropped`. Decision 4 says what that costs.
+- **A row with no vid leaves nothing.** A mount whose storage does not declare the vid trait fills no vid, and its rows carry a version alone (`src/vfs/storage/protocol.py:811-822`, `src/vfs/models/entry.py:559`), so a change there is not held.
+- **Past the buffer's bound the oldest rows are dropped.** A read never waits for a flush, so one read of more rows than the buffer has room for first drops the oldest rows waiting of every kind, then the stamps of its own earliest rows, each counted in `store.dropped`. Decision 4 says what a lost stamp costs, and "Cost" what a lost row of another kind costs.
 
 Reason: a read of 10,000 paths is a supported call, and a session that read 10,000 files should be held on each. The source's cap of 1,024 rows was a cap on listings, which no longer leave stamps.
 
@@ -135,13 +142,14 @@ Reason: a read of 10,000 paths is a supported call, and a session that read 10,0
 STAMPS: Final = BehindKind(name="stamps", write=write_stamps, key=("owner_id", "id", "path"))
 ```
 
-- **The row put behind** holds `owner_id`, `id`, `path`, `turn_number`, `vid` and `ref`, the handle's `SessionRef`. It is put with `store.put_behind(STAMPS, rows, scope=ref.scope)`. The kernel's constructor registers the kind.
+- **The row put behind** holds `owner_id`, `id`, `path`, `turn_number`, `vid`, `request_key`, `held` and `ref`, the handle's `SessionRef`. It is put with `store.put_behind(STAMPS, rows, scope=ref.scope)`. The kernel's constructor registers the kind.
 - **A read's whole dealing with the store is that one call,** which sends nothing and awaits nothing (`store.py:404-416`). This is rule 3 of the kernel store's rules.
 - **A change's stamps are written the same way** (decision 9).
-- **`write_stamps(store, transaction, rows)`** reads the keys with part 2's `resolve` for the refs of the flush, in the flush's own transaction. It drops each row whose session has no key, as part 2's decision 8 rules. It writes the rest with `store.upsert_rows(transaction, stamps, rows, key=("session_key", "path", "turn_number"), update=("vid",))`. A flush of 1,024 rows is one read and one upsert of four binds a row.
-- **The last to arrive wins.** The upsert takes no `newest`. Reason: every stamp is a version the session was really shown or itself left. A stamp that lands late can only be older than the file, and an older stamp can only refuse; it can never let a stale change through.
-- **The kind's key is coarser than the statement's,** as rule 7 allows: a later stamp of a path replaces a waiting one of an earlier turn. The earlier turn's row is then never stored. Only a rewind of part 7 could miss it, and only when two turns stamped one path inside one flush.
+- **`write_stamps(store, transaction, rows)`** runs, in the flush's own transaction: (1) part 2's `resolve` for the refs of the flush, and drops each row whose session has no key, as part 2's decision 8 rules; (2) from part 7's landing, the read of live numbers of decision 5 (part 7's `live_numbers`), and drops each row whose number is not live, before any delete; (3) the delete of decision 5, one statement for each turn number among the rows left; (4) `store.upsert_rows(transaction, stamps, rows, key=("session_key", "path", "turn_number"), update=("vid", "request_key", "held"))`. A flush of 1,024 rows of one turn number is one read, one delete and one upsert of six binds a row.
+- **The last to arrive wins.** The upsert takes no `newest`, and the delete of decision 5 makes the row it writes the current one. Reason: every stamp is a version the session was really shown or itself left, and vids never repeat for one storage (`src/vfs/storage/protocol.py:811-815`). A stamp that holds a vid and lands late can only be older than the file, and so can only refuse. A null stamp that lands late costs the guard on its path, as a dropped stamp does.
+- **The kind's key is coarser than the statement's, and stays so,** as rule 7 allows: a later stamp of a path replaces a waiting one whatever its turn, which is the table's own rule of decision 5, the stamp stored last is current. Reason: the guard's step 2 reads waiting rows by the key of the paths a change names (decision 6), and a key that held the turn would make it name every number that might wait for a path, which no caller knows. What the coarse key gives up is the row of the lower turn when two turns stamp one path inside one flush interval: that row would never be current while the higher turn's row stands, so it matters only to a rewind of part 7 before the higher turn. Such a rewind leaves the path what it held before both turns, or nothing, and its next change is refused once, which a read clears, or sent as written (part 7, decision 12). No dead row is stored either way.
 - **Within one process the order of puts is the order of writes.** The store has one task, flushes are one after another, and a row put while its key is in the flush in flight waits in the buffer for the next flush (`behind.py:291-297`).
+- **Across processes the order of two flushes is the engine's.** Two flushes of one session's path in two processes at once leave the stamp of the one that commits last, and on Postgres two such flushes that each hold a row the other's delete or upsert names can meet in a deadlock: run, the engine ended one with `40P01` ([the third probe](probes/part_5_which_stamp_is_current_across_turns_on_each_engine_output.md)). `40P01` is a code the engine core retries (`src/vfs/storage/backends/database/dialects.py:419`, `src/vfs/storage/backends/database/core.py:181-211`), and the store runs that flush again from its first statement.
 
 What a lost or late stamp costs:
 
@@ -150,24 +158,48 @@ What a lost or late stamp costs:
 | a read's stamp was dropped, and no stamp of the path is stored | nothing | the next change of that path is sent as written: no guard |
 | a stamp was dropped, and an older stamp of the path is stored | a version older than the file | the next change is refused as changed, once; the read it asks for clears it |
 | a read was served by one process and the change by another before the first one's flush landed | nothing, or an older version | one of the two rows above |
+| a null stamp of another process lands after the session's later stamp | nothing | the next change of that path is sent as written: no guard, as for a dropped stamp (run, the third probe) |
+| a stamp that holds a vid lands from another process after the session's later stamp | a version older than the file | one refusal, which a read clears once its own flush has landed |
 
-A lost stamp costs the guard on its own path or one refusal there, and nothing else: no other path is touched, and no path is refused twice. A caller that must have every change of a batch held states `if_vids` on the file system's own verbs, which the plan's ruling 27 keeps.
+A lost or late stamp costs the guard on its own path or one refusal there, and nothing else: no other path is touched. Within one process no path is refused twice. Across processes a read clears a refusal once its flush has landed in the store the next change's process reads; until then the change is refused again. A caller that must have every change of a batch held states `if_vids` on the file system's own verbs, which the plan's ruling 27 keeps.
 
 Reason: the plan's rule that a read adds no synchronous statement for any record, and `kernel-store.md:105`: a record that may be dropped is written behind.
 
-### 5. The current stamp of a path is its row of the highest turn number, and every row is of turn 0 until part 6 lands
+### 5. The current stamp of a path is the one stored last: a stamp deletes the path's stamps of a higher turn number, and no stamp of a turn that is not live is stored
+
+This decision rules for parts 5, 6 and 7 which of a path's stamps is current. Part 6's decision 17 files a stamp under the number its call began with, which may be below a number already stored, and its decision 8 files under 0 a handle in no turn; part 7 removes turns by number.
 
 ```python
 STAMP_TURN: Final = 0
 
-async def current_stamps(store: KernelStore, transaction: Transaction, session_key: int, paths: Sequence[str]) -> dict[str, Vid | None]: ...
+class Stamp(NamedTuple):
+    vid: Vid | None
+    request_key: str | None
+    held: Vid | None
+
+async def current_stamps(store: KernelStore, transaction: Transaction, session_key: int, paths: Sequence[str]) -> dict[str, Stamp]: ...
 ```
 
-- **One statement shape:** `SELECT s.path, s.vid FROM vfs_session_stamps s WHERE s.session_key = :k AND s.path IN (...) AND s.turn_number = (SELECT max(m.turn_number) FROM vfs_session_stamps m WHERE m.session_key = s.session_key AND m.path = s.path)`, the paths cut by `store.key_chunks`. A path with no row is left out of the answer. A path whose current row has a null vid is in it, with `None`.
-- **Run on both engines.** A row of turn 2 beside a row of turn 0 made turn 2's vid the answer. On Postgres at 460,018 rows, 1,000 paths were read by an index scan of the primary key and 10,000 paths by one statement through a bitmap scan of it.
-- **This part reads no table of turns.** The guard is handed a turn number, and the only number it is handed in this part is `STAMP_TURN`. Part 6 decides which number a handle passes. Parts 7 and 8 add their own statements on this table to the same module.
+- **The rule.** The current stamp of a session and a path is the stamp stored last. Each write of a stamp under number `n` first deletes the session's stamps of that path numbered above `n`, so the row of the highest number left is always the one stored last, and a read of the highest row reads it.
+- **The delete in `write_stamps`,** step 3 of decision 4: `DELETE FROM vfs_session_stamps WHERE turn_number > :n AND (session_key, path) IN ((:k1, :p1), …)`, one statement for each turn number among the flush's rows, the pairs cut by `store.key_chunks(pairs, width=2)`. A flush of rows of one number is one delete. Run on both engines ([the third probe](probes/part_5_which_stamp_is_current_across_turns_on_each_engine_output.md)): SQLite searched the primary key by `session_key`, `path` and a range of `turn_number` for each pair; Postgres read 1,024 pairs by one bitmap scan of the primary key, one probe a pair, and removed the 341 rows above. A flush of four rows in turns 2, 3 and 9 sent three deletes, which removed 1, 1 and 0 rows, and one upsert of four rows, and each path then read the stamp it was last given.
+- **The delete in `forget_beneath`,** before its insert of decision 9, in the same transaction: `DELETE FROM vfs_session_stamps WHERE session_key = :k AND turn_number > :n AND (<its ranges>)`. Its insert then reads the highest row left of each path, which is at or below `:n`. Run on both engines: with `/d/a.md` stamped in turns 2 and 5, at `v7` last, and `/d/b.md` under 0, a forgetting beneath `/d` under 0 removed the 2 rows above 0 and wrote 1 null row; `/d/a.md` was left with no row, which the guard reads as it reads a null stamp, `/d/b.md` read a null stamp, and `/e.md` beside the directory kept `v9`. Sent again, it removed and wrote nothing.
+- **`current_stamps` keeps one statement:** `SELECT s.path, s.vid, s.request_key, s.held FROM vfs_session_stamps s WHERE s.session_key = :k AND s.path IN (...) AND s.turn_number = (SELECT max(m.turn_number) FROM vfs_session_stamps m WHERE m.session_key = s.session_key AND m.path = s.path)`, the paths cut by `store.key_chunks`. A path with no row is left out of the answer; a path whose current row has a null vid is in it, with a `Stamp` whose `vid` is `None`. Run on both engines: on Postgres at 460,018 rows, 1,000 paths were read by an index scan of the primary key and 10,000 paths by one statement through a bitmap scan of it.
+- **What the rule changes, run on both engines,** where the reviewed draft's rule read the highest number whatever was stored after it:
 
-Reason: the plan's order: until part 6 lands, every stamp is filed under turn number 0.
+| Stamps stored, in this order | Current as reviewed | Current now |
+|---|---|---|
+| turn 5 at `v1`, then turn 4 at `v2` | `v1` | `v2`; turn 5's row is gone |
+| then, through a handle under 0, `v3` | `v1` | `v3`; only the row under 0 is left |
+| then, under 0, a null stamp | `v1` | none: the next change is sent as written |
+| then turn 6 at `v4` | `v4` | `v4` |
+| a forgetting under 0 beside turn 5's `v7` | `v7` | none |
+
+- **What a rewind of part 7 finds.** Every row the delete removed had a row of a lower number stored after it, so a rewind, which removes the rows at or above its cut, finds below the cut what the kept turns stored last. Run on both engines, with turn 1 at `v11`, turn 3 at `v13` and then turn 2 at `v16`: after a rewind before turn 4, 3 or 2 the current stamp is `v16`, `v16` and `v11`; as reviewed it was `v13`, `v16` and `v11`, so a rewind that removed nothing the session had read last brought back a version turn 2 had replaced.
+- **No stamp of a number that is not live is stored, and none is current.** A rewind removes a turn's number for good (part 7, decisions 3 and 7). Were a stamp of a removed turn stored after the rewind, its delete would remove the path's stamps of later live turns and it would be read as current. Run on both engines: with turns 1 to 4 and 6 live and turn 6's `v21` stored, a late stamp of the removed turn 5 at `v20` deleted turn 6's row and read as current. So, from part 7's landing, `write_stamps` drops each row whose number is not live after `resolve` and before its delete (step 2 of decision 4), by part 7's `live_numbers`, which on that run returned turn 6 alone of turns 5 and 6, and the path kept `v21`; and `forget_beneath` carries part 7's `turn_is_live(tables, :k, :n)` in the `WHERE` of both its delete and its insert. Number 0 is always live and is never tested. `current_stamps` carries no test, because no dead row is stored (part 7, decision 7). The review's fix text, "a row of a turn that is not live is current like any other", is not taken: a late stamp of a turn the user threw away would decide a change on the line that replaced it.
+- **`STAMP_TURN` is the number every stamp is filed under until part 6 lands.** Part 6 removes it and passes its own `NO_TURN` or the handle's turn (its decisions 8 and 17). Until then every row is of turn 0, and each delete above matches nothing.
+- **This part reads no table of turns.** The guard is handed a turn number. Parts 7 and 8 add their own statements on this table to `vfs.kernel_store.stamps`.
+
+Reason: a handle in an earlier turn, or in none, must be remembered at its own read, so that one read through any handle clears a refusal; and a rewind must find what the kept turns were last shown. The source's decision 5 deleted later turns' rows for the same reason, and the reviewed draft had dropped that step without naming it; it is restored here, with the test of a live number that the source did not need.
 
 ### 6. A change through a handle is held to the session's current stamps, and finding them costs a change at most one `query` and a read nothing
 
@@ -175,15 +207,15 @@ The guard runs these steps for a changing verb of decision 7 when the handle's `
 
 1. **Name the paths.** Each path the call names is made absolute by `normalize_path` (`src/vfs/paths.py:533`), as a row's path is. A path the gate will refuse is passed on as written.
 2. **Read what waits.** `store.waiting_behind(STAMPS, keys=...)` for those paths, which sends nothing (`store.py:418-431`). The rows come in the order they were put (`behind.py:341-347`), so the last row of a key is the latest. A path found here needs no statement.
-3. **Read the rest in one `query`.** `find(store, transaction, ref)`, then `current_stamps` for the paths step 2 did not find. When step 2 found every path, no statement is sent.
-4. **Fill.** Each path whose stamp holds a vid is sent with that vid, by the table of decision 7. A path with a null stamp or with no stamp is sent as written.
+3. **Read the rest in one `query`.** `find(store, transaction, ref)`, then `current_stamps` for the paths step 2 did not find. When step 2 found every path, this part sends no statement; part 7's decision 8 adds to this step the test of the handle's own turn, sent for every change through a handle in a turn, and of the numbers of the waiting rows step 2 would use.
+4. **Fill.** Each path whose stamp holds a vid is sent with that vid, by the table of decision 7, but for a keyed change sent again: when the change carries a `request_key` and the path's current stamp carries the same key, the path is filled with the stamp's `held`, or with nothing when `held` is null (decision 7). A path with a null stamp or with no stamp is sent as written.
 5. **Dispatch** through the file system's public verb, with the handle's authority, as today.
 6. **Word the refusal** (decision 8), and **leave the stamps** of what the change did (decision 9).
 
 - **A store that cannot be reached refuses the change.** When step 3 raises `KernelStoreUnavailable`, the guard returns a failed result that carries the store's fact, `failure.error`, and dispatches nothing. Reason: a change that the session cannot check is the change the guard exists to stop, and `fs.session` already refuses when the store is down (part 2, decision 16).
 - **A read is never touched by this.** Steps 2 and 3 run for a change alone.
 - **Nothing is held in the handle.** The handle keeps its ref and its setting. Each lookup takes the session's key from `find` in the transaction that uses it, as part 2's decision 8 requires.
-- **A handle with `write_guard=False` runs steps 5 and the stamps of step 6 alone,** and sends no statement.
+- **A handle with `write_guard=False` runs steps 5 and the stamps of step 6 alone,** and sends no statement of this part; part 7's decision 8 sends its test of the handle's turn there too.
 
 Reason: one indexed read on the caller's path, on the one call in four that changes something, and none where the session's own read or change is still waiting in the same process.
 
@@ -206,6 +238,8 @@ Reason: one indexed read on the caller's path, on the one call in four that chan
 - **`chmod` cannot be held:** the verb takes no precondition (`base.py:1949`). It still leaves its stamp (decision 9).
 - **A batch is one call.** `if_vids` holds only the paths that have a stamp with a vid. The storage refuses the whole batch when one is stale and writes none of it (run).
 - **The handle still takes no `if_vid`.** A caller that wants to state a vid uses the file system's own verb.
+- **A keyed change sent again carries what it was first sent with.** The handle's changes take `request_key` (`src/vfs/session.py:156-180`), and the storage's record of a keyed call holds its preconditions among its arguments (`src/vfs/storage/backends/database/backend.py:1933-1945`, compared at `src/vfs/storage/backends/database/replays.py:338-339`), so a second send filled with the vid the first send left would be refused `vfs.invalid`. Each stamp a keyed change leaves (decision 9) holds the change's `request_key` and, in `held`, the vid the guard filled that path with, or null. A change with the same key, through any handle of the session, at a path whose current stamp carries that key, is filled with `held`. Run on `dev` ([the third probe](probes/part_5_which_stamp_is_current_across_turns_on_each_engine_output.md)): a `write` keyed `req-1` and held to the vid shown landed; sent again held to the vid it left it was refused `vfs.invalid`, and held to the first send's vid it was answered `vfs.replayed`; another key held to the stamp's vid landed; an `edit` keyed `req-3` that was filled with nothing, sent again with nothing, was answered `vfs.replayed`.
+- **A stamp's key reaches only a change with the same key.** Any other change at that path is filled with the stamp's `vid`, as any stamp. A read's stamp carries no key, so a read between the two sends makes the second one a new change held to what the read showed, which the storage answers `vfs.invalid` as it would with no session: the key names one call.
 
 Reason: each row is a verb's own precondition, filled where the session holds a version and left empty where it does not. `move` and `copy` are filled at the destination because an overwrite by `replace=True` erases a file exactly as a `write` does.
 
@@ -264,12 +298,14 @@ And from the call's own arguments:
 | `delete` or `move` of a directory | null over every path beneath the directory that holds a vid |
 | `write` with `append=True` | by decision 10 |
 
+- **A keyed change's stamps carry its key.** Each stamp left from the rows of a change sent with `request_key` holds that key and, in `held`, the vid step 4 of decision 6 filled that path with, or null; for a destination of `move` or `copy`, the vid filled as `if_dest_vid`. Every other stamp holds null in both. A stamp from the call's own arguments, by the second table, carries the key too, with `held` null.
 - **File stamps are put behind,** as a read's are, in one `put_behind` after the result's rows are read. Reason: within a process a put lands after every earlier put of the same key (decision 4), so a read's stamp can never overwrite the stamp of the change that followed it. A stamp written in a transaction of its own could be passed by a flush already in flight, which is the common case of `sed -i`: one `read` and one `write` a few microseconds apart.
 - **The form of a file's stamp is "written behind".** It may be dropped, so it is not a record written beside its change in the sense of rule 6 of the kernel store's rules.
 - **A session's own change never refuses its next one.** A `chmod` moves a file's vid (run), so its stamp is left like any other.
-- **A directory is forgotten by one statement shape,** in `record_after`: `INSERT INTO vfs_session_stamps (session_key, path, turn_number, vid) SELECT s.session_key, s.path, :n, NULL FROM vfs_session_stamps s WHERE s.session_key = :k AND ((s.path >= :lower AND s.path < :upper) OR ...) AND s.vid IS NOT NULL AND s.turn_number = (<the highest turn of that path>) ON CONFLICT (session_key, path, turn_number) DO UPDATE SET vid = NULL`. For a directory `/d` the bounds are `/d/` and `/d0`, the byte after `/`. Run on both engines with the paths `/d`, `/d.md`, `/d0`, `/d-other/c.md` and `/da/e.md` beside it: it wrote `/d/a.md` and `/d/é.md` and no other, left the rows of earlier turns as they were, and wrote nothing when sent again.
+- **A directory is forgotten by two statements,** in one `record_after`: the delete of decision 5, `DELETE FROM vfs_session_stamps WHERE session_key = :k AND turn_number > :n AND (<the ranges>)`, then `INSERT INTO vfs_session_stamps (session_key, path, turn_number, vid, request_key, held) SELECT s.session_key, s.path, :n, NULL, NULL, NULL FROM vfs_session_stamps s WHERE s.session_key = :k AND ((s.path >= :lower AND s.path < :upper) OR ...) AND s.vid IS NOT NULL AND s.turn_number = (<the highest turn of that path>) ON CONFLICT (session_key, path, turn_number) DO UPDATE SET vid = NULL, request_key = NULL, held = NULL`. For a directory `/d` the bounds are `/d/` and `/d0`, the byte after `/`. Run on both engines with the paths `/d`, `/d.md`, `/d0`, `/d-other/c.md` and `/da/e.md` beside it: the insert wrote `/d/a.md` and `/d/é.md` and no other, left the rows of earlier turns as they were, and wrote nothing when sent again; the two together are run in decision 5.
+- **Its signature:** `async def forget_beneath(store: KernelStore, transaction: Transaction, ref: SessionRef, directories: Sequence[str], turn_number: int) -> None`. It runs `resolve` for the ref and sends nothing when the session has no key. From part 7's landing both statements carry `turn_is_live` (decision 5).
 - **At most 200 ranges a statement:** `STAMP_FORGET_RANGES: Final = 200`. Run: 200 ranges ran on both engines, and SQLite refused 1,200 with "Expression tree is too large (maximum depth 1000)". The figure is the tree's own ceiling for a fan of `OR` arms (`src/vfs/storage/backends/database/dialects.py:698`).
-- **Its form is record after.** The guard first awaits `store.drain(ref.scope)`, so that no stamp of the session waits or is in flight; then `store.record_after` runs `resolve` and the statement. This departs from the letter of rule 7, which reads `waiting_behind` and calls `discard_behind` for the keys it writes: the keys here are a range of paths and not a list, and a discard cannot reach a row of the flush in flight. After the drain no such row is the session's, which is what the rule asks to be stated. A drain that fails is passed over. A warning from `record_after` is added to the change's result, and the change stands.
+- **Its form is record after.** The guard first awaits `store.drain(ref.scope)`, so that no stamp of the session waits or is in flight; then `store.record_after` runs `forget_beneath`: `resolve` and the two statements. This departs from the letter of rule 7, which reads `waiting_behind` and calls `discard_behind` for the keys it writes: the keys here are a range of paths and not a list, and a discard cannot reach a row of the flush in flight. After the drain no such row is the session's, which is what the rule asks to be stated. The drain flushes from the head of the buffer, so it may wait on the caller's path for the flushes of every row put before it, of every session and kind: at most `BEHIND_CAPACITY / FLUSH_ROWS`, 16 flushes ("Cost"). Only a `delete` or a `move` of a directory waits so. A drain that fails is passed over. A warning from `record_after` is added to the change's result, and the change stands.
 - **What a failed forgetting costs:** a later change of a path beneath the directory is refused as changed once, and a read clears it.
 - **A file beneath a moved directory holds no stamp at its new path** until it is read there.
 
@@ -314,25 +350,31 @@ STAMP_ROW_BYTES: Final = 256
 STAMP_TRIM_BYTES: Final = 1024 * 1024
 STAMP_TRIM_ROWS: Final = 5_000
 STAMP_COUNTED_SESSIONS: Final = 4_096
+STAMP_TRIMS_A_FLUSH: Final = 8
 
 STAMP_TRIMS: Final = BehindKind(name="stamp_trims", write=write_trims, key=("owner_id", "id"))
+
+class StampMeter:
+    def charge(self, scope: SessionScope, rows: Sequence[Mapping[str, object]]) -> bool: ...   # true when a trim is due
+    def forget(self, scope: SessionScope) -> None: ...
 ```
 
-- **The charge.** A row is charged the UTF-8 bytes of its path plus `STAMP_ROW_BYTES`. Run at a 61-byte path: a row cost 93 bytes on SQLite, and 303 bytes on Postgres with its key's index, which is 242 beside the path. 256 is set above both. The source's 128 was set before Postgres was measured.
+- **The charge.** A row is charged the UTF-8 bytes of its path and of its `request_key`, plus `STAMP_ROW_BYTES`. Run at a 61-byte path: a row cost 93 bytes on SQLite, and 303 bytes on Postgres with its key's index, which is 242 beside the path. 256 is set above both. The source's 128 was set before Postgres was measured. With the two columns of decision 7, run after `VACUUM FULL`: 240 bytes a row on Postgres with the index when they are null and 288 when every row holds a 36-byte key and its held vid, 96 and 152 on SQLite, each under its charge of 317 and 353.
 - **The size.** At the 57-byte mean path the source measured, 16 MiB is about 53,600 stamps. At a path of 1,024 bytes it is about 13,100.
 - **In bytes and never in entries,** as the overview rules, because a path is up to 1,024 bytes and a count of entries would bound nothing.
-- **When a trim runs.** The kernel keeps one table in memory, a `StampMeter`, from a session's scope to the bytes of stamps this process has put behind for it since its last trim. The guard charges it after each put. A trim is put behind, one row of `owner_id`, `id` and `ref` put with `store.put_behind(STAMP_TRIMS, ..., scope=ref.scope)`, when a session enters the table and each time its count passes `STAMP_TRIM_BYTES`. The table holds at most `STAMP_COUNTED_SESSIONS` sessions; past that the one charged longest ago gives way, and is trimmed again when it comes back.
+- **When a trim runs.** The kernel keeps one table in memory, a `StampMeter`, from a session's scope to the bytes of stamps this process has put behind for it since its last trim. The guard charges it after each put. A trim is put behind, one row of `owner_id`, `id` and `ref` put with `store.put_behind(STAMP_TRIMS, ..., scope=ref.scope)`, when a session enters the table and each time its count passes `STAMP_TRIM_BYTES`. The table holds at most `STAMP_COUNTED_SESSIONS` sessions; past that the one charged longest ago gives way, and is trimmed again when it comes back. `charge` adds the rows' bytes and says whether a trim is due; `forget` takes a removed session out of the table.
 - **`STAMP_TRIMS` is registered after `STAMPS`,** so in one flush the stamps land before they are measured (`store.py:396-401`).
+- **At most `STAMP_TRIMS_A_FLUSH` sessions are trimmed in one flush.** `write_trims` trims the first eight of its rows in the order they were put and drops the rest; the meter puts a dropped session's trim again at its next mebibyte. Reason: a trim measures every row of a session, up to about 53,600 at the bound, and a flush may carry up to 1,024 trim rows, so with no cap one flush's commit could visit tens of millions of rows while, on SQLite, the mount's own writes wait for it ("Cost").
 - **What a trim does,** for each session of the flush that `resolve` gives a key:
-  1. Measure: `SELECT turn_number, count(*), sum(<bytes of path> + 256) FROM vfs_session_stamps WHERE session_key = :k GROUP BY turn_number`. The bytes of a path are `octet_length(path)` on Postgres and `length(CAST(path AS BLOB))` on SQLite, chosen from the transaction's dialect. Run: a path of 8 characters and 10 bytes measured 10 on both.
+  1. Measure: `SELECT turn_number, count(*), sum(<bytes of path> + coalesce(<bytes of request_key>, 0) + 256) FROM vfs_session_stamps WHERE session_key = :k GROUP BY turn_number`. The bytes of a path are `octet_length(path)` on Postgres and `length(CAST(path AS BLOB))` on SQLite, chosen from the transaction's dialect. Run: a path of 8 characters and 10 bytes measured 10 on both.
   2. At or under the bound: nothing more.
   3. Over it: remove whole turns, the lowest number first, while more than one turn is left and the total is over three quarters of the bound: `DELETE FROM vfs_session_stamps WHERE session_key = :k AND turn_number <= :cut`. The cut is worked out from the measure, so this is one statement.
   4. When one turn is left and it is still over three quarters: remove from it in path order with `store.delete_where(..., limit=min(STAMP_TRIM_ROWS, left), order_by=stamps.c.path)`, where the rows to remove are the bytes over three quarters divided by the turn's mean charge, rounded up.
 - **Down to three quarters and not to the bound,** so that the next mebibyte does not trim again. A trim that finds a session one mebibyte over the bound removes about 5 MiB, about 16,700 rows at the mean path, in one measure and four deletes.
-- **Inside one turn the trim cannot tell an early stamp from a late one.** A stamp holds no order but its turn, by the rule that an order is a counter and never a clock. Until part 6 lands every stamp is of turn 0, so a session past the bound loses the first quarter of its paths in byte order.
+- **Inside one turn the trim cannot tell an early stamp from a late one.** A stamp holds no order but its turn, by the rule that an order is a counter and never a clock. Until part 6 lands every stamp is of turn 0, so a session past the bound loses the first quarter of its paths in byte order. Under part 6 the rows under 0 go first, though a handle in no turn may have stored them last; a trimmed stamp costs the guard on its path and nothing else (decision 13).
 - **Every statement searched the primary key by the session** on both engines (run).
 
-Reason, for the plan's question on the size: the figure is the source's, kept. It is far above a conversation, which stores at most one row for each call, and it stops one session that reads a million files from storing a million rows.
+Reason, for the plan's question on the size: the figure is the source's, kept. It is far above the files a conversation reads, and it stops one session that reads a million files from storing a million rows.
 
 ### 13. A stamp that is forgotten, lost or never made means the file was not shown, and the change is sent as written
 
@@ -363,7 +405,7 @@ Part 2's decision 8 asks each part which of its calls must store something. None
 
 Reason: every record of this part may be dropped, and a refusal that fired only when a lookup happened to reach the store would depend on what a buffer held. A handle whose session was removed is told so by the part that must store something for it.
 
-### 16. A session's stamps end with it: `remove_stamps` joins `SESSION_CHILDREN`, and what waits is discarded before the mark
+### 16. A session's stamps end with it: `remove_stamps` joins `SESSION_CHILDREN`, and what waits is discarded in step 2 of a removal
 
 **Decided 2026-12-12** (the plan's ruling 12: a removal leaves nothing of the session).
 
@@ -372,9 +414,11 @@ async def remove_stamps(store: KernelStore, transaction: Transaction, session_ke
 ```
 
 - **It is `store.delete_where`** on the three key columns, where `session_key = :k`, with the limit. Run: 12,000 rows of one session went in chunks of 5,000, 5,000, 2,000 and 0 on SQLite, 60,000 in chunks of 25,000 on Postgres, and the other sessions' rows stood.
+- **It is defined in `src/vfs/kernel_store/session_children.py`, new,** which imports the store and the kernel's tables and nothing of `vfs.kernel_store.sessions`. `sessions.py` imports it for `SESSION_CHILDREN`, and `stamps.py`, which imports `sessions.py` for `resolve`, holds every other statement of this part. Reason: `SESSION_CHILDREN` is a module-level tuple of `sessions.py` (part 2, decision 14), so `remove_stamps` defined in `stamps.py` would make the two modules import each other. Part 6 adds its `remove_turns` to the same module.
 - **It joins `SESSION_CHILDREN`** in this part's landing, as part 2's decision 14 provides.
-- **Before the mark,** `fs.remove_session` calls `store.discard_behind(STAMPS, scope=(owner, id))` and `store.discard_behind(STAMP_TRIMS, scope=(owner, id))`, as part 2's decision 12 asks of each part.
-- **A row of the flush in flight, or of another process's buffer,** is dropped by `resolve` when it lands after the mark. Where the name was made again first, the stamp is stored under the new session. It then holds a version its predecessor was shown, which costs the new session at most one refusal that a read clears.
+- **In step 2 of a removal, after the close and before the endings by name,** `fs.remove_session` calls `store.discard_behind(STAMPS, scope=(owner, id))` and `store.discard_behind(STAMP_TRIMS, scope=(owner, id))`, and the meter's `forget`, as part 2's decision 12 asks of each part ("each later part adds the discard of the rows it writes behind beside the discard of step 2").
+- **A row of the flush in flight, or of another process's buffer,** is dropped by `resolve` once the close has committed, because `resolve` reads live rows alone. The expiry of part 2's decision 13 closes a row and needs no discard for the same reason.
+- **Where the name was freed and made again before such a row lands,** the row is stored under the new session. This departs from part 2's decision 8, "holds nothing of the old": a row written behind in another process cannot be reached by a discard in this one. It costs the new session at most one refusal that a read clears, since the stamp holds a version its predecessor was shown, or the guard on one path for a late null stamp.
 - **A member added to an audience** reaches the session's stamps with no code of this part: a stamp is found by the session's key, and the call of the new people finds the same session (part 2, decision 7; the plan's ruling 20). A stamp holds a path and a vid, and no caller can read one.
 
 Reason: the ruling, and the dead-key rule of part 2.
@@ -388,6 +432,7 @@ Reason: the ruling, and the dead-key rule of part 2.
 | a change, held, the file moved on | a failed `Rows[Change]` | one error of kind `vfs.conflict.changed` for each stale path; nothing was changed |
 | a change, and the store cannot be reached for the lookup | a failed `Rows[Change]` | the store's fact; nothing was dispatched |
 | a `delete` or a `move` of a directory whose forgetting failed | the change's own result | one warning of kind `vfs.unavailable`; the change stands |
+| a keyed change sent again with the same arguments | the storage's replay, `vfs.replayed` | nothing: the guard fills the first send's vids (decision 7) |
 | `fs.session(..., write_guard=1)` | | `TypeError` |
 
 One error kind is added, `vfs.conflict.changed`. No verb's arguments change.
@@ -397,40 +442,46 @@ One error kind is added, `vfs.conflict.changed`. No verb's arguments change.
 | File | What it gains |
 |---|---|
 | `src/vfs/models/kernel_rows.py` | the table, the field `stamps`, the format number |
-| `src/vfs/kernel_store/stamps.py`, new | `STAMPS`, `STAMP_TRIMS`, `write_stamps`, `write_trims`, `current_stamps`, `forget_beneath`, `remove_stamps`, `StampMeter`, the constants of decisions 5, 9 and 12 |
+| `src/vfs/kernel_store/stamps.py`, new | `STAMPS`, `STAMP_TRIMS`, `Stamp`, `write_stamps`, `write_trims`, `current_stamps`, `forget_beneath`, `StampMeter`, the constants of decisions 5, 9 and 12 |
+| `src/vfs/kernel_store/session_children.py`, new | `remove_stamps` (decision 16) |
 | `src/vfs/kernel_store/sessions.py` (part 2) | `remove_stamps` in `SESSION_CHILDREN` |
 | `src/vfs/result_errors.py` | `ErrorKind.changed` and its contract |
 | `src/vfs/results/envelope.py` | `changed_since_read` |
 | `src/vfs/exceptions.py` | `ErrorKind.changed` raises `WriteConflictError` |
-| `src/vfs/session_guard.py`, new | `SessionGuard`: the verbs of a handle, each with the steps of decisions 3, 6 and 9 |
-| `src/vfs/base.py` | `write_guard` on `session`; the two kinds registered and the meter made when the kernel is built; `_guarded(ref, *, write_guard, turn_number=STAMP_TURN)`; the private body of `cli` and `_session_cli`; the two discards in `remove_session` |
-| `src/vfs/session.py`, `src/vfs/sync_session.py` | the slot `_write_guard`, the property, and each verb sent through `_guarded` |
+| `src/vfs/session_guard.py`, new | `GuardedVerbs`; `SessionGuard`: the verbs of a handle, each with the steps of decisions 3, 6 and 9 |
+| `src/vfs/base.py` | `write_guard` on `session`; the two kinds registered and the meter made when the kernel is built; `_guarded(ref, *, write_guard, turn_number=STAMP_TURN)`; the private body of `cli` and `_session_cli`; the two discards and the meter's `forget` in step 2 of `remove_session` |
+| `src/vfs/session.py`, `src/vfs/sync_session.py` | the slot `_write_guard`, the property, and the verbs of `GuardedVerbs` sent through `_guarded` |
 | `src/vfs/sync.py` | `write_guard` on `session` |
 | `tests/lint/test_code_shape.py` | the rung of `vfs.session_guard` |
+| `tests/results/test_execution.py` | the count of `ErrorKind` members at `:57` becomes 30; `vfs.conflict.changed` exits 126, as its parent does, so `_EXPECTED` gains no row |
 
-- **`SessionGuard` is built for one call** by the kernel's private `_guarded`, from the store, the router, the ref and the meter. The handle keeps none of them, so no public member of a session reaches the store (`tests/base/test_kernel_store.py:378-387`).
+- **`SessionGuard` is built for one call** by the kernel's private `_guarded`, from the store, the file system, the ref and the meter. The handle keeps none of them, so no public member of a session reaches the store (`tests/base/test_kernel_store.py:378-387`).
+- **What the guard holds the file system as.** `vfs.session_guard` declares `class GuardedVerbs(Router, Protocol)`, which redeclares `read`, `write`, `edit`, `delete`, `move`, `copy` and `chmod` with every keyword the file system's own verbs take today (`src/vfs/base.py:961`, `:1193`, `:1326`, `:1403`, `:1813`, `:1880`, `:1949`), `if_vid`, `if_vids`, `if_dest_vid`, `if_dest_vids` and `request_key` among them, and adds `restore` and `accept_body` (`base.py:1469`, `:1660`). `AsyncVirtualFileSystem` is its one implementation. `SessionGuard` holds the file system as a `GuardedVerbs`, and is itself a `Router`, so `session.cli` passes it to a line. Reason: `Router` declares the narrow signatures a line uses (`src/vfs/shell/invocation.py:186-216`), and the guard sits below `vfs.base` and may not name its class.
+- **Which verbs of a handle go through the guard:** `read`, the changes `GuardedVerbs` declares, and `cli`. A handle forwards every other verb to the file system as today; the guard forwards to the file system every other verb of `Router` that a line asks of it.
 - **`vfs.session_guard` sits on a rung of its own, between `vfs.caller_rights` and `vfs.base`** (`tests/lint/test_code_shape.py:90-91`). It imports the kernel store, part 2's `vfs.session_records`, `vfs.paths`, `vfs.results` and the `Router` protocol, and nothing above it. It imports no SQLAlchemy.
-- **Every statement is in `vfs.kernel_store.stamps`,** by rule 2.
+- **Every statement is in `vfs.kernel_store.stamps`,** by rule 2, but for `remove_stamps`, in `vfs.kernel_store.session_children` for the reason of decision 16.
 - **None of the new names is exported from `vfs`.**
 
 ## Cost
 
-Agent verb calls are about 150,000 a day, three reads, lists, globs and greps to one change, so about 37,500 changes; sessions are about 3,500 a day, about 43 calls each (the plan, "Cost"; AGENTS.md's table). The share of those calls that are a `read` of a file is not measured, so each figure below takes every call as one that leaves a stamp, which is the ceiling.
+Agent verb calls are about 150,000 a day, three reads, lists, globs and greps to one change, so about 37,500 changes; sessions are about 3,500 a day, about 43 calls each (the plan, "Cost"; AGENTS.md's table). The share of those calls that are a `read` of a file, and how many files each returns, are not measured.
 
 - **Per verb call that reads, about 112,500 a day: no statement.** One `put_behind`, which builds one mapping for each row the read returned and awaits nothing. The work is in proportion to what the read returns.
-- **Per change, about 37,500 a day: at most one `query` of two indexed statements** on the caller's path, `find` and `current_stamps`, and none when the paths still wait in the process's buffer. That is at most 75,000 plain reads a day, under one a second on average and under four at the 4× peak. Then one `put_behind`.
-- **Behind the calls: at most 150,000 stamps a day,** in flushes of at most 1,024 rows, each one `resolve` and one upsert of four binds a row. One statement carries 8,175 rows under the 32,700 parameter budget, so a flush is never cut.
-- **Per trim:** one measure of one session's rows through the primary key, put behind when a session enters a process's meter and at each mebibyte. Where a process serves one request, that is one measure a request, about 14,000 a day (part 2, "Cost"), each of a few dozen rows.
-- **Per batch of 10,000 through a session.** A read puts 10,000 rows, written in 10 flushes, 20 statements, none on the caller's path. A `write` of 10,000 entries reads the waiting rows in memory and the rest in one statement, since one `IN` list holds 32,668 paths on either engine; then it puts 10,000 rows. A batch stores about 3 MiB of stamps and puts them twice, once for the read and once for the write, so a pipeline that runs a night's 100 batches through one session is trimmed about 600 times and ends holding at most 16 MiB. A pipeline has no conversation and is expected to call the file system's own verbs (the plan's ruling 27), where none of this runs.
-- **Rows standing at a year.** At most 150,000 rows a day is at most 55,000,000 rows at a year's lifetime: about 17 GB on Postgres at the measured 303 bytes a row, and about 5 GB on SQLite at 93. The source assumed 320 rows a session with listings stamped; without them a session holds at most one row for each call.
-- **Per corpus, the destroy pass.** About 3,500 sessions pass their lifetime a day with at most 150,000 stamps between them: 30 chunks of `DESTROY_CHUNK`, each a `commit` of its own.
+- **Per change, about 37,500 a day: at most one `query` of two indexed statements** on the caller's path, `find` and `current_stamps`, and none of this part when the paths still wait in the process's buffer or when `write_guard` is `False`; part 7's decision 8 adds its test of the handle's turn to that `query` for every change through a handle in a turn. That is at most 75,000 plain reads a day of this part, under one a second on average and under four at the 4× peak. Then one `put_behind`.
+- **Behind the calls: one stamp for each file a read returns and each file a change leaves,** which the plan's figures do not measure; the bound on what stands is 16 MiB a session (decision 12). They are written in flushes of at most 1,024 rows, each one `resolve`, one delete for each turn number among its rows (one until part 6 lands, and few after it, since a flush holds what a few calls just did), and one upsert of six binds a row. One upsert carries 5,450 rows under the 32,700 parameter budget, and one delete 16,334 pairs, the membership budget of 32,668 at two binds a pair, so a flush is never cut. From part 7's landing a flush also reads its live numbers in one statement (part 7, "Cost").
+- **Per trim:** one measure of one session's rows through the primary key, put behind when a session enters a process's meter and at each mebibyte. Where a process serves one request, that is one measure a request, about 14,000 a day (part 2, "Cost").
+- **The worst flush,** which on SQLite holds the root's writer for its one commit: 1,024 rows of the kinds it carries, so at most 1,024 stamp upserts and their deletes, or at most `STAMP_TRIMS_A_FLUSH` trims, each one measure of at most about 53,600 rows at the mean path and one delete of whole turns or up to four of 5,000 rows. Eight trims of sessions at the bound visit about 430,000 rows; a flush with no cap on trims could visit 1,024 times one session's rows.
+- **Per batch of 10,000 through a session.** A read puts 10,000 rows, written in 10 flushes, 30 statements, none on the caller's path. A `write` of 10,000 entries reads the waiting rows in memory and the rest in one statement, since one `IN` list holds 32,668 paths on either engine; then it puts 10,000 rows. A batch stores about 3 MiB of stamps and puts them twice, once for the read and once for the write, so a pipeline that runs a night's 100 batches through one session is trimmed about 600 times and ends holding at most 16 MiB. A pipeline has no conversation and is expected to call the file system's own verbs (the plan's ruling 27), where none of this runs.
+- **Rows standing.** The bound is per session: at most 16 MiB of charge, about 53,600 stamps at the mean path. What stands across sessions is one stamp for each file a session's reads returned and its changes left, less what the trim and the deletes of decision 5 removed, until the session is removed. Were every call one file, about 150,000 rows a day would be stored, 55,000,000 at a year's lifetime, about 17 GB on Postgres at the measured 303 bytes a row and about 5 GB on SQLite at 93; a read of many files raises that in proportion, up to each session's bound. The source assumed 320 rows a session with listings stamped.
+- **Per corpus, the destroy pass.** It removes each passed session's stamps in chunks of `DESTROY_CHUNK`, each a `commit` of its own, so its cost is in proportion to the stamps those sessions held.
+- **What a large read drops of other kinds.** The buffer's 16,384 rows are shared by every kind written behind (`behind.py:47`, `store.py:404-416`). A read that puts more rows than the room left first drops the oldest waiting rows: part 2's touches, `SESSION_TOUCH`, whose loss leaves a session's `last_used_at` at its previous stored use so that its lifetime is counted from there; this part's trims, `stamp_trims`, which the meter puts again at the next mebibyte; and, once spec 2's call log lands, call rows, each lost from the log. Each dropped row is counted in `store.dropped`; none is refused or retried.
 - **Per lock.** No table is locked, and no read verb issues a statement.
-  - A flush's upsert locks its stamp rows for one commit. Run on Postgres: a second upsert of the same row waited for the first; a plain read of that row did not wait, and read the committed value; an upsert of another path of the same session did not wait. `upsert_rows` sorts its rows by key (`store.py:317`), so two flushes lock rows in one order.
-  - `resolve` holds the flush's session rows `FOR KEY SHARE` until the flush commits. Only the mark of one of those sessions waits for it (part 2, decision 8).
+  - A flush's deletes and upsert lock their stamp rows for one commit. Run on Postgres: a second upsert of the same row waited for the first; a plain read of that row did not wait, and read the committed value; an upsert of another path of the same session did not wait. `upsert_rows` sorts its rows by key (`store.py:317`), but the deletes go by turn number before it, so two flushes of other processes that hold rows of one session's paths can lock them in two orders: run, the engine ended one with `40P01`, which the store retries from the flush's first statement (decision 4). A deadlock needs two processes flushing one session's paths at once, and costs one retry of one flush.
+  - `resolve` holds the flush's session rows `FOR KEY SHARE` until the flush commits. Only the free of one of those sessions waits for it; the close does not (part 2, decision 8). A rewind's hold of part 7 waits for it too, and a flush begun during a rewind waits at `resolve` for that one commit (part 7, decision 4).
   - A chunk of the reclaim waited for an uncommitted upsert of one of its rows (run), for that one commit.
   - A change's lookup is a plain read and waits on no writer on Postgres. On SQLite it is a `query`, which WAL serves beside the writer (`kernel-store.md:30`).
-  - On SQLite a flush is a writer of the root's file for one commit of at most 1,024 upserts, and takes its turn with the mount's own writes (`kernel-store.md:30`). A read's stamp therefore costs the file's writer one short commit a little after the read. No read waits for it.
-  - The forgetting beneath a directory is the one statement of this part on a caller's path that writes. It is a person's or an agent's `rm -r` or `mv` of a directory, and holds row locks on one session's stamps for one commit.
+  - On SQLite a flush is a writer of the root's file for one commit, at most the worst flush above, and takes its turn with the mount's own writes (`kernel-store.md:30`). A read's stamp therefore costs the file's writer one short commit a little after the read. No read waits for it.
+  - The forgetting beneath a directory is the one write of this part on a caller's path: two statements in one commit. It is a person's or an agent's `rm -r` or `mv` of a directory, and holds row locks on one session's stamps for that commit. Before it the caller waits for `store.drain(ref.scope)`, which flushes from the head of the buffer: at most `BEHIND_CAPACITY / FLUSH_ROWS`, 16 flushes, of every session and kind put before it (`behind.py:44`, `:47`). No other call waits on that drain.
 - **Memory.** The store's buffer, at most 16,384 rows for every kind together. The meter, at most 4,096 entries of a scope and a count.
 
 ## Left as it is
@@ -448,18 +499,26 @@ Agent verb calls are about 150,000 a day, three reads, lists, globs and greps to
 
 Each is written before the code and seen failing. `tests/kernel_store/` runs on SQLite and, where `VFS_TEST_POSTGRES_URL` is set, on Postgres; the nodes named "Postgres leg" run there alone. Statements are counted on the store's engine, and no test reads a clock.
 
-- `tests/models/test_kernel_rows.py::test_the_family_holds_the_stamps_table_keyed_by_session_path_and_turn`: the four columns, the key, no other index, no rowid on SQLite. The pinned format number moves by one.
+- `tests/models/test_kernel_rows.py::test_the_family_holds_the_stamps_table_keyed_by_session_path_and_turn`: the six columns, the key, no other index, no rowid on SQLite. The pinned format number moves by one.
 - `tests/results/test_result_laws.py::test_changed_is_a_child_of_conflict_with_its_own_words`: the kind's value, phrase, retry class and hint, word for word; `kind_family` of an unknown child of it gives it; `exception_for_kind` gives `WriteConflictError`.
-- `tests/kernel_store/test_stamps.py::test_a_flush_of_stamps_is_one_read_of_keys_and_one_upsert`, statements counted; `::test_a_stamp_of_a_session_that_is_not_stored_is_dropped_and_writes_no_row`; `::test_the_stamp_that_arrives_last_is_the_one_stored`; `::test_two_stamps_of_one_path_put_before_a_flush_store_the_later`.
-- `::test_the_current_stamp_is_the_row_of_the_highest_turn`, `::test_a_null_stamp_is_current_and_reads_as_none`, `::test_a_path_never_stamped_is_left_out`.
+- `tests/kernel_store/test_stamps.py::test_a_flush_of_stamps_of_one_turn_is_one_read_of_keys_one_delete_and_one_upsert`, statements counted; `::test_a_flush_sends_one_delete_for_each_turn_number_among_its_rows`, statements and rows deleted counted; `::test_a_stamp_of_a_session_that_is_not_stored_is_dropped_and_writes_no_row`; `::test_the_stamp_that_arrives_last_is_the_one_stored`; `::test_two_stamps_of_one_path_put_before_a_flush_store_the_later`.
+- `::test_a_stamp_of_a_lower_turn_written_after_a_higher_one_is_current`, rows left counted; `::test_a_stamp_under_zero_written_after_a_turns_is_current`; `::test_forgetting_under_a_lower_turn_deletes_the_rows_above_it_and_nulls_the_rest`, rows deleted and written counted; `::test_a_keyed_stamp_is_returned_with_its_key_and_held_vid`; `::test_a_null_stamp_is_current_and_reads_as_none`, `::test_a_path_never_stamped_is_left_out`. Each store and forgetting runs with rows of turn numbers above 0, which the store takes before part 6 hands a handle any.
+- `::test_two_stores_on_one_database_hold_a_change_to_the_stamp_the_other_stored`: a read through one store, flushed, and a change through a second store on the same database, held to it; and a null stamp of the first store landing after the second's later stamp leaves the path with no guard, as decision 4's table says.
 - `::test_ten_thousand_paths_are_read_in_the_statements_the_budget_cuts`, marked `slow`: one statement, counted against `key_chunks`.
-- `::test_forgetting_beneath_a_directory_nulls_what_is_beneath_and_nothing_beside_it`: the paths of the probe, `/d.md`, `/d0`, `/d-other/c.md` and a path of two-byte characters among them. `::test_forgetting_twice_writes_nothing_the_second_time`. `::test_forgetting_is_cut_at_two_hundred_ranges_a_statement`: 450 directories, three statements counted.
+- `::test_forgetting_beneath_a_directory_nulls_what_is_beneath_and_nothing_beside_it`: the paths of the probe, `/d.md`, `/d0`, `/d-other/c.md` and a path of two-byte characters among them. `::test_forgetting_twice_writes_nothing_the_second_time`. `::test_forgetting_is_cut_at_two_hundred_ranges_a_statement`: 450 directories, three deletes and three inserts counted.
 - `::test_the_trim_removes_the_lowest_turns_first`: the bound patched to 4 KiB, rows in three turns; after it the total is at or under 3 KiB and every row left is of the highest turns; one measure and one delete counted. `::test_the_trim_inside_one_turn_goes_in_path_order`. `::test_a_session_under_the_bound_is_measured_and_nothing_is_deleted`. `::test_a_path_is_charged_by_its_bytes_and_not_its_characters`, on both engines.
-- `::test_a_session_is_trimmed_on_entry_and_each_mebibyte`: the `stamp_trims` rows put behind are counted, and one more when a session gives way from the meter and comes back.
+- `::test_a_session_is_trimmed_on_entry_and_each_mebibyte`: the `stamp_trims` rows put behind are counted, and one more when a session gives way from the meter and comes back. `::test_a_flush_trims_at_most_eight_sessions_and_drops_the_rest`: twelve trim rows in one flush, eight measures counted. `::test_a_request_key_is_charged_by_its_bytes`.
 - `::test_remove_stamps_takes_one_sessions_rows_a_chunk_at_a_time_and_no_others`.
-- Postgres leg: `::test_a_plain_read_of_a_stamp_does_not_wait_for_an_upsert_of_it`; `::test_two_flushes_of_one_stamp_leave_the_one_that_committed_last`; `::test_the_mark_of_a_session_waits_for_a_flush_that_resolved_it_and_its_stamps_are_then_reclaimed`.
+- Postgres leg: `::test_a_plain_read_of_a_stamp_does_not_wait_for_an_upsert_of_it`; `::test_two_flushes_of_one_stamp_leave_the_one_that_committed_last`; `::test_the_free_of_a_session_waits_for_a_flush_that_resolved_it_and_its_stamps_are_then_reclaimed`; `::test_two_flushes_that_deadlock_on_one_sessions_paths_are_retried_and_both_land`, the retry counted.
 - `tests/base/test_session_guard.py::test_a_change_to_a_file_another_caller_changed_is_refused_as_changed_and_nothing_is_written`, for `write`, `edit`, `delete` and `move`, each a parameter: the other caller's body stands, the error has no `data`.
-- `::test_one_read_clears_the_refusal`; `::test_a_refusal_moves_no_stamp`.
+- `::test_one_read_clears_the_refusal`; `::test_a_refusal_moves_no_stamp`; `::test_a_read_through_a_handle_in_an_earlier_turn_clears_its_refusal`: guards made by `_guarded` with turn numbers 5 and then 4, a drain between them.
+- `::test_a_keyed_change_sent_twice_through_a_session_is_replayed`, for `write` and `edit`: one change written and one `vfs.replayed` counted; `::test_a_keyed_change_that_filled_nothing_is_sent_again_with_nothing`; `::test_another_key_at_a_keyed_stamp_is_held_to_its_vid`.
+- `::test_a_change_whose_stamps_wait_sends_no_statement`, statements counted at 0 (part 7's decision 8 changes this count for a handle in a turn, and pins its own).
+- `::test_a_rival_between_the_lookup_and_the_dispatch_is_refused_as_changed`, through a seam between step 3 and step 5: the rival's body stands.
+- `::test_the_system_authoritys_session_is_held`.
+- `::test_a_move_of_a_directory_forgets_beneath_its_source`: files read beneath it are sent as written at their source paths after the move, and hold no stamp at the destination; one drain and one `record_after` counted.
+- `::test_a_failed_forgetting_is_one_warning_and_the_change_stands`: the store patched to refuse the `record_after`; one warning of kind `vfs.unavailable`, and the directory is gone.
+- `::test_if_absent_and_a_row_with_no_vid_fill_nothing`: a `write` with `if_absent=True` over a stamped path, and a change on a mount that issues no vid, each sent with no `if_vid`, counted on `RecorderStorage`.
 - `::test_a_file_the_session_was_not_shown_is_changed_as_written`: a `write` over a file another caller made lands, and the storage is sent no `if_vid` (counted on `RecorderStorage`, `tests/support/base_doubles.py:108`).
 - `::test_a_read_through_a_session_sends_no_statement_to_the_store`: statements counted before any drain, over `read` of one path, of 100 paths, with `range=` and with `columns=`.
 - `::test_a_listing_a_stat_a_glob_a_grep_and_a_search_leave_no_stamp`: after each, a drain, and the table is empty.
@@ -482,7 +541,7 @@ Each is written before the code and seen failing. `tests/kernel_store/` runs on 
 - `::test_a_member_added_to_an_audience_is_held_to_what_the_session_was_shown`.
 - `tests/shell/test_session_lines.py::test_a_cat_in_one_line_and_a_sed_in_the_next_are_one_guarded_write`: another caller writes between the two lines; the second exits non-zero, the file stands, and the `Run` keeps one warning of kind `vfs.conflict.changed`. `::test_a_line_of_cat_then_sed_is_not_refused_for_its_own_read`. `::test_an_ls_and_a_grep_in_a_line_leave_no_stamp`. `::test_a_redirect_then_an_append_then_a_redirect_is_never_refused`. `::test_a_bare_line_leaves_no_stamp_and_is_not_held`.
 - `tests/base/test_session_handle.py::test_a_session_cannot_reach_the_guard_or_the_store`: the walk of `tests/base/test_kernel_store.py:378` extended to `SessionGuard`.
-- `tests/test_sync.py`: the twin of `write_guard` and of the property, and one refusal through the synchronous handle. `tests/lint/test_code_shape.py`: the rung.
+- `tests/test_sync.py`: the twin of `write_guard` and of the property, and one refusal through the synchronous handle. `tests/lint/test_code_shape.py`: the rung. `tests/results/test_execution.py::test_exit_status_reads_the_kind_and_its_parents`: the count of members becomes 30, and `vfs.conflict.changed` exits 126.
 
 ## Scope
 
@@ -491,7 +550,7 @@ In: the files of decision 18; the test files named above; the pages under "What 
 Out:
 
 - The number a handle files a stamp under, the table of turns, and `start_turn`: part 6.
-- Removing a turn's stamps, and copying stamps to a fork: parts 7 and 8, which add their statements to `vfs.kernel_store.stamps`.
+- Removing a turn's stamps, copying stamps to a fork, and the statements that test a live number in `write_stamps`, `forget_beneath` and the guard: parts 7 and 8, which add their statements to `vfs.kernel_store.stamps` and `vfs.kernel_store.turns`. Which stamp is current, and that no stamp of a number that is not live is stored, are this part's (decision 5).
 - The record of what a session changed, written with the change on the mount: part 9. A stamp is not that record and may be dropped.
 - A session made by a server from a request over MCP: [its own spec](../2026-12-13-a-served-request-is-given-a-session-made-from-its-authority/spec.md). Until it is built a call over MCP uses no session and is not held.
 - A wire code and words of its own for a stale file in the shell's crate.
@@ -503,7 +562,7 @@ Out:
 - **[The index of the planned API](../../documentation/reference/planned-api/index.md),** lines 39-40: one refusal.
 - **[Keep a Session for Each Conversation](../../documentation/how-to/keep-a-session-for-each-conversation.md).** The refusal's words at its line 79, with "nothing was changed". The unread refusal goes from its line 97. Its line 100 says that listing a directory is enough; it becomes: only a read of the file is. Its line 247 says forgetting can only cause a "Not read yet" refusal; it becomes: a forgotten file is changed as written. A line run with `session.cli` is held and a bare `fs.cli` line is not; an append is not held.
 - **[The glossary](../../documentation/reference/glossary.md).** "Session": it refuses to change a file that changed since the agent last read it, and nothing else. "Stamp": one is written when a read shows a file and when the session changes one; a listing writes none; losing one never causes a refusal for a file the agent did not read.
-- **`documentation/maintainers/kernel-store.md`.** "Not built yet" loses the stamps. A paragraph names the two kinds, that a stamp's upsert takes no `newest` and why, and the drain before the one synchronous write.
+- **`documentation/maintainers/kernel-store.md`.** "Not built yet" loses the stamps. A paragraph names the two kinds, that a stamp's upsert takes no `newest` and why, the delete above that makes the stamp stored last the current one, and the drain before the one synchronous write.
 - **Docstrings.** `fs.session`, for `write_guard`; `AsyncSession` and `Session`, that a read is remembered and a change is held; `session.cli`; `ErrorKind.changed`.
 
 ## Earlier decisions this reverses
@@ -518,19 +577,22 @@ Out:
 - **The source's decision 16:** a bare line is a strict session of its own. The ruling of 2026-12-05, carried by the plan.
 - **The source's decisions 17 and 18:** two routers for a line, and a writer that carries a vid from chunk to chunk. Decision 14, and "Left as it is".
 - **The guide on `dev`:** "nothing was written". Decision 8.
+- **Part 2's decision 8, in one case:** a session made again under a freed name "holds nothing of the old". A stamp written behind in another process that lands after the free and the new make is stored under the new session. Decision 16.
+- **The source's decision 5 is kept, not reversed:** a stamp deletes the path's stamps of later turns. The draft this amends had dropped it; decision 5 restores it and adds that no stamp of a number that is not live is stored.
 
 ## Not checked
 
 - Nothing of `src/` was changed. The guard was not run as one object: a held change was run through a router that adds `if_vid` for one path, and the statements were sent as text through `sqlite3` and `psycopg`, not through the kernel store's members.
-- The second probe ran on Postgres 16 alone.
-- `write_stamps` and `write_trims` were not run as functions. Each of their statements was.
-- What a `move` or a `copy` with `replace=True` answers when its held destination was deleted by another caller was not run. Decision 8 turns a `not_found` there into the refusal.
+- The second and third probes ran on Postgres 16 alone.
+- `write_stamps`, `forget_beneath` and `write_trims` were not run as functions. Each of their statements was, and the third probe sent a flush's deletes and its upsert in their order, each as its own statement and not inside one flush's transaction.
+- The deadlock of two flushes was made once, by ordering four statements on two connections. How often two processes flush one session's paths at once at the reference deployment's load is not measured.
+- A `move` and a `copy` with `replace=True` held to the vid of a destination another caller deleted answer `vfs.not_found` at the destination (run by the review). Decision 8 turns it into the refusal.
 - That the kernel refuses a caller for rights before a storage compares a vid was not read. The leak test of "Tests" pins it.
 - That `waiting_behind` returns a row of the flush in flight before a buffered row of the same key was read from `behind.py:338-347` and not run.
 - How `exec` reaches what it runs was not read.
-- That a mount which issues no vid returns rows with none was read from `preconditions.py:126-129` and not run.
-- The share of verb calls that are a `read` of a file is not measured. The costs take the ceiling.
-- Part 6 was not written when this part was. The turn number is an argument of the guard so that part 6 can pass its own.
+- That a mount which issues no vid returns rows with none was read from the vid trait's promise, `src/vfs/storage/protocol.py:811-822`, and not run.
+- The share of verb calls that are a `read` of a file, and how many files each returns, are not measured. "Cost" states the per-session bound instead of a figure a day.
+- Part 6 and part 7 are drafts. The turn number is an argument of the guard so that part 6 can pass its own, and the tests of a live number are part 7's to build.
 - The source was read whole for its decisions and its facts. Its run 5, the 101 bytes a row on SQLite at a 57-byte path, was not run again at that path.
 
 ## One line
