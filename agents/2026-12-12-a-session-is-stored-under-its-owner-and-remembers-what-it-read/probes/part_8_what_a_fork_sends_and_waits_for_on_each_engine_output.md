@@ -1,0 +1,104 @@
+# Part 8: what a fork sends and waits for on each engine
+
+Run on 2026-12-13 against `dev` at `63e83d8d`, by [the probe beside this page](part_8_what_a_fork_sends_and_waits_for_on_each_engine.py), on SQLite 3.53.1 and on Postgres 16.16 at READ COMMITTED. The tables are those of parts 2, 5 and 6 as those parts give them, with the four lineage columns and the check part 8 adds. The parent is the session `audience:1`/`thread-7` of `ann` and `bob`: 10,000 live turns numbered 1 to 4000 and 4101 to 10100, a ground row at 0, a stored state on every tenth turn, a counter at 10100, and 100,000 stamps over 20,000 paths, of which 1,000 are filed under the dead numbers 4001 to 4100; a second session holds 1,000 stamps. The statements were sent as text, through `sqlite3` and `psycopg`, and not through the kernel store. "Waited" means a lock timeout of half a second fired; "did not wait" means the statement returned inside it. Times are one machine's, printed as research and asserted nowhere. A Postgres plan was read with `EXPLAIN (ANALYZE, BUFFERS)` and its insert rolled back. Each chunk and the opening take the parent's row `FOR KEY SHARE` on Postgres, as part 2's `resolve` does; the rewind's hold is part 7's `FOR UPDATE`.
+
+- **SQLite: version:** 3.53.1
+- **SQLite: turns, stored states and stamps of the parent:** (10001, 1001, 100000)
+- **SQLite: turns, stored states and stamps of the other session:** (0, 0, 1000)
+- **SQLite: a fork to the same people, every turn:** made; the read: 4 statements; the making: 6 statements, 1 row written, forming=True; turns: 3 chunks of 4 statements each, rows [5000, 5000, 1]; stamps: 21 chunks of 4 statements each, rows [5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 0]; the opening: 3 statements, 1 row opened
+- **SQLite: a fork to the same people, every turn: turns, stored states and stamps it holds:** (10001, 1001, 100000)
+- **SQLite: a fork to the same people, every turn: the cut and the counter:** (10101, 10100, 1)
+- **SQLite: a fork to the same people, every turn: the longest chunk, and the whole fork (one machine, research):** 11.1 ms, 116 ms
+- **SQLite: a fork to the same people, before the turn msg_8000:** made; the read: 5 statements; the making: 7 statements, 1 row written, forming=True; turns: 2 chunks of 4 statements each, rows [5000, 2900]; stamps: 16 chunks of 4 statements each, rows [5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 4990]; the opening: 3 statements, 1 row opened
+- **SQLite: a fork to the same people, before the turn msg_8000: turns, stored states and stamps it holds:** (7900, 790, 79990)
+- **SQLite: a fork to the same people, before the turn msg_8000: the cut and the counter:** (8000, 7999, 1)
+- **SQLite: a fork to the same people, before the turn msg_8000: the longest chunk, and the whole fork (one machine, research):** 11.4 ms, 91 ms
+- **SQLite: a fork to people who were not all in it, every turn:** made; the read: 4 statements; the making: 7 statements, 1 row written, forming=True; turns: 3 chunks of 4 statements each, rows [5000, 5000, 0]; the opening: 3 statements, 1 row opened
+- **SQLite: a fork to people who were not all in it, every turn: turns, stored states and stamps it holds:** (10000, 0, 0)
+- **SQLite: a fork to people who were not all in it, every turn: the cut and the counter:** (10101, 10100, 1)
+- **SQLite: a fork to people who were not all in it, every turn: the longest chunk, and the whole fork (one machine, research):** 8.3 ms, 15 ms
+- **SQLite: the parent and the other session after three forks:** ((10001, 1001, 100000), (0, 0, 1000))
+- **SQLite: the plan of the copy of a chunk of turns:** SEARCH t USING INDEX sqlite_autoindex_vfs_session_turns_1 (session_key=? AND number>? AND number<?)
+- **SQLite: the plan of the copy of a chunk of stamps:** SEARCH s USING PRIMARY KEY (session_key=? AND (path,turn_number)>(?,?))
+- **SQLite: the plan of the same copy that also left out stamps of dead numbers:** SEARCH s USING PRIMARY KEY (session_key=? AND (path,turn_number)>(?,?)); CORRELATED SCALAR SUBQUERY 1; SEARCH t USING COVERING INDEX sqlite_autoindex_vfs_session_turns_1 (session_key=? AND number=?)
+- **SQLite: the plan of the read of the last stamp copied:** SEARCH vfs_session_stamps USING PRIMARY KEY (session_key=?)
+- **SQLite: the plan of the read of the last turn copied:** SEARCH vfs_session_turns USING COVERING INDEX sqlite_autoindex_vfs_session_turns_1 (session_key=?)
+- **SQLite: the plan of the check of the top turn below the cut:** SCAN CONSTANT ROW; SCALAR SUBQUERY 1; SEARCH vfs_session_turns USING COVERING INDEX sqlite_autoindex_vfs_session_turns_1 (session_key=? AND number>? AND number<?); SCALAR SUBQUERY 2; SEARCH vfs_session_turns USING COVERING INDEX sqlite_autoindex_vfs_session_turns_1 (session_key=?)
+- **SQLite: the plan of the read of the name by its set:** SEARCH a USING COVERING INDEX ix_vfs_audiences_digest (member_digest=?); SEARCH s USING INDEX ix_vfs_sessions_audience (audience_key=? AND id=?)
+- **SQLite: a second fork to a name the first made: the read answers:** taken
+- **SQLite: a second fork to a name the first made: the making answers:** exists
+- **SQLite: a fork before a turn the parent does not have (a dead number):** no such turn
+- **SQLite: a rewind of the parent to before its turn 9000, after a first chunk that copied up to turn 5099: it removed (turns, stamps):** (1101, 10010)
+- **SQLite: a rewind of the parent to before its turn 9000, after a first chunk that copied up to turn 5099: the opening answers:** made; the opening: 3 statements, 1 row opened
+- **SQLite: a rewind of the parent to before its turn 9000, after a first chunk that copied up to turn 5099: turns, stored states and stamps the fork holds, against the parent's:** ((8900, 890, 89990), (8900, 890, 89990))
+- **SQLite: a rewind of the parent to before its turn 3000, after a first chunk that copied up to turn 5099: it removed (turns, stamps):** (5900, 60000)
+- **SQLite: a rewind of the parent to before its turn 3000, after a first chunk that copied up to turn 5099: the opening answers:** rewound; the opening: the parent's top below the cut is 2999, the fork's is 5099
+- **SQLite: a rewind of the parent to before its turn 3000, after a first chunk that copied up to turn 5099: what the fork then removes: stamps by chunk, turns by chunk, the marker:** [5000, 5000, 5000, 5000, 5000, 4990, 5000, 0, 1]
+- **SQLite: a rewind of the parent to before its turn 3000, after a first chunk that copied up to turn 5099: the rows and the session row left under that fork's key:** ((0, 0, 0), 0)
+- **SQLite: the binds of the widest statement the fork sends itself:** 13, in the insert of the forming row; a copy sends 6 and 6
+- **SQLite: a plain read of the parent's turns while a chunk is open:** did not wait, and read 3000 rows
+- **SQLite: a plain read of the fork's turns while a chunk is open:** 0
+- **SQLite: a second writer while a chunk is open:** waited, and after 0.2 s was told: database is locked
+- **SQLite: the second writer once the chunk committed:** began
+- **Postgres: server:** 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)
+- **Postgres: isolation:** read committed
+- **Postgres: turns, stored states and stamps of the parent:** (10001, 1001, 100000)
+- **Postgres: turns, stored states and stamps of the other session:** (0, 0, 1000)
+- **Postgres: a fork to the same people, every turn:** made; the read: 4 statements; the making: 7 statements, 1 row written, forming=True; turns: 3 chunks of 4 statements each, rows [5000, 5000, 1]; stamps: 21 chunks of 4 statements each, rows [5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 0]; the opening: 3 statements, 1 row opened
+- **Postgres: a fork to the same people, every turn: turns, stored states and stamps it holds:** (10001, 1001, 100000)
+- **Postgres: a fork to the same people, every turn: the cut and the counter:** (10101, 10100, True)
+- **Postgres: a fork to the same people, every turn: the longest chunk, and the whole fork (one machine, research):** 21.5 ms, 331 ms
+- **Postgres: a fork to the same people, before the turn msg_8000:** made; the read: 5 statements; the making: 8 statements, 1 row written, forming=True; turns: 2 chunks of 4 statements each, rows [5000, 2900]; stamps: 16 chunks of 4 statements each, rows [5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 4990]; the opening: 3 statements, 1 row opened
+- **Postgres: a fork to the same people, before the turn msg_8000: turns, stored states and stamps it holds:** (7900, 790, 79990)
+- **Postgres: a fork to the same people, before the turn msg_8000: the cut and the counter:** (8000, 7999, True)
+- **Postgres: a fork to the same people, before the turn msg_8000: the longest chunk, and the whole fork (one machine, research):** 22.3 ms, 248 ms
+- **Postgres: a fork to people who were not all in it, every turn:** made; the read: 4 statements; the making: 8 statements, 1 row written, forming=True; turns: 3 chunks of 4 statements each, rows [5000, 5000, 0]; the opening: 3 statements, 1 row opened
+- **Postgres: a fork to people who were not all in it, every turn: turns, stored states and stamps it holds:** (10000, 0, 0)
+- **Postgres: a fork to people who were not all in it, every turn: the cut and the counter:** (10101, 10100, True)
+- **Postgres: a fork to people who were not all in it, every turn: the longest chunk, and the whole fork (one machine, research):** 20.3 ms, 45 ms
+- **Postgres: the parent and the other session after three forks:** ((10001, 1001, 100000), (0, 0, 1000))
+- **Postgres: the copy of a chunk of turns, run and rolled back:** Insert on vfs_session_turns (actual rows=0 loops=1) | Buffers: shared hit=21335 dirtied=91 written=91 | ->  Subquery Scan on "*SELECT*" (actual rows=5000 loops=1) | Buffers: shared hit=68 | ->  Limit (actual rows=5000 loops=1) | Buffers: shared hit=68 | ->  Index Scan using vfs_session_turns_pkey on vfs_session_turns t (actual rows=5000 loops=1) | Index Cond: ((session_key = '1'::smallint) AND (number > '5000'::smallint) AND (number < '10101'::smallint)) | Buffers: shared hit=68 | Planning: | Buffers: shared hit=50
+- **Postgres: the copy of a chunk of stamps, run and rolled back:** Insert on vfs_session_stamps (actual rows=0 loops=1) | Buffers: shared hit=15538 dirtied=125 written=125 | ->  Subquery Scan on "*SELECT*" (actual rows=5000 loops=1) | Buffers: shared hit=5076 | ->  Limit (actual rows=5000 loops=1) | Buffers: shared hit=5076 | ->  Index Scan using vfs_session_stamps_pkey on vfs_session_stamps s (actual rows=5000 loops=1) | Index Cond: ((session_key = '1'::smallint) AND (ROW((path)::text, turn_number) > ROW('/projects/acme/src/module_00050/file_05000.py'::text, '3'::smallint)) AND (turn_number < '10101'::smallint)) | Buffers: shared hit=5076 | Planning: | Buffers: shared hit=31
+- **Postgres: the same copy that also left out stamps of dead numbers, run and rolled back:** Insert on vfs_session_stamps (actual rows=0 loops=1) | Buffers: shared hit=27116 dirtied=71 written=71 | ->  Subquery Scan on "*SELECT*" (actual rows=5000 loops=1) | Buffers: shared hit=5453 | ->  Limit (actual rows=5000 loops=1) | Buffers: shared hit=5453 | ->  Index Scan using vfs_session_stamps_pkey on vfs_session_stamps s (actual rows=5000 loops=1) | Index Cond: ((session_key = '1'::smallint) AND (ROW((path)::text, turn_number) > ROW('/projects/acme/src/module_00050/file_05000.py'::text, '3'::smallint)) AND (turn_number < '10101'::smallint)) | Filter: ((turn_number = 0) OR (hashed SubPlan 2)) | Buffers: shared hit=5453 | SubPlan 2 | ->  Seq Scan on vfs_session_turns t (actual rows=37902 loops=1) | Buffers: shared hit=377 | Planning: | Buffers: shared hit=12
+- **Postgres: the read of the last stamp copied:** Limit (actual rows=1 loops=1) | Buffers: shared hit=4 | ->  Index Only Scan Backward using vfs_session_stamps_pkey on vfs_session_stamps (actual rows=1 loops=1) | Index Cond: (session_key = '3'::smallint) | Heap Fetches: 1 | Buffers: shared hit=4
+- **Postgres: the read of the last turn copied:** Limit (actual rows=1 loops=1) | Buffers: shared hit=3 | ->  Index Only Scan Backward using vfs_session_turns_pkey on vfs_session_turns (actual rows=1 loops=1) | Index Cond: (session_key = '3'::smallint) | Heap Fetches: 1 | Buffers: shared hit=3
+- **Postgres: the check of the top turn below the cut:** Result (actual rows=1 loops=1) | Buffers: shared hit=6 | InitPlan 1 (returns $0) | ->  Limit (actual rows=1 loops=1) | Buffers: shared hit=3 | ->  Index Only Scan Backward using vfs_session_turns_pkey on vfs_session_turns (actual rows=1 loops=1) | Index Cond: ((session_key = '1'::smallint) AND (number >= '0'::smallint) AND (number < '10101'::smallint)) | Heap Fetches: 1 | Buffers: shared hit=3 | InitPlan 2 (returns $1) | ->  Limit (actual rows=1 loops=1) | Buffers: shared hit=3 | ->  Index Only Scan Backward using vfs_session_turns_pkey on vfs_session_turns vfs_session_turns_1 (actual rows=1 loops=1) | Index Cond: (session_key = '3'::smallint) | Heap Fetches: 1 | Buffers: shared hit=3
+- **Postgres: a second fork to a name the first made: the read answers:** taken
+- **Postgres: a second fork to a name the first made: the making answers:** exists
+- **Postgres: a fork before a turn the parent does not have (a dead number):** no such turn
+- **Postgres: a rewind of the parent to before its turn 9000, after a first chunk that copied up to turn 5099: it removed (turns, stamps):** (1101, 10010)
+- **Postgres: a rewind of the parent to before its turn 9000, after a first chunk that copied up to turn 5099: the opening answers:** made; the opening: 3 statements, 1 row opened
+- **Postgres: a rewind of the parent to before its turn 9000, after a first chunk that copied up to turn 5099: turns, stored states and stamps the fork holds, against the parent's:** ((8900, 890, 89990), (8900, 890, 89990))
+- **Postgres: a rewind of the parent to before its turn 3000, after a first chunk that copied up to turn 5099: it removed (turns, stamps):** (5900, 60000)
+- **Postgres: a rewind of the parent to before its turn 3000, after a first chunk that copied up to turn 5099: the opening answers:** rewound; the opening: the parent's top below the cut is 2999, the fork's is 5099
+- **Postgres: a rewind of the parent to before its turn 3000, after a first chunk that copied up to turn 5099: what the fork then removes: stamps by chunk, turns by chunk, the marker:** [5000, 5000, 5000, 5000, 5000, 4990, 5000, 0, 1]
+- **Postgres: a rewind of the parent to before its turn 3000, after a first chunk that copied up to turn 5099: the rows and the session row left under that fork's key:** ((0, 0, 0), 0)
+- **Postgres: the binds of the widest statement the fork sends itself:** 13, in the insert of the forming row; a copy sends 6 and 6
+- **Postgres: while a making is open: a second making of the same set takes the point:** waited
+- **Postgres: while a making is open: an insert of the same name with no point:** waited
+- **Postgres: while a making is open: the point of another set:** did not wait
+- **Postgres: while a making is open: a plain read of the name:** did not wait
+- **Postgres: while a making is open: a plain read of the parent's turns:** did not wait
+- **Postgres: while a making is open: the parent resolved FOR KEY SHARE:** did not wait
+- **Postgres: while a making is open: a start_turn's take of a number on the parent:** did not wait
+- **Postgres: the second making, once the first committed:** read the name as forming=True, and its insert wrote 0 rows
+- **Postgres: while a chunk is open: a plain read of the parent's turns:** did not wait
+- **Postgres: while a chunk is open: a plain read of the fork's turns:** did not wait
+- **Postgres: while a chunk is open: a plain read of the fork's name:** did not wait
+- **Postgres: while a chunk is open: a start_turn's take of a number on the parent:** did not wait
+- **Postgres: while a chunk is open: a stamp's upsert on the parent:** did not wait
+- **Postgres: while a chunk is open: a rewind's delete of the parent's turns:** did not wait
+- **Postgres: while a chunk is open: the parent resolved FOR KEY SHARE:** did not wait
+- **Postgres: while a chunk is open: the point of the fork's set, as a first call of those people takes it:** did not wait
+- **Postgres: while a chunk is open: the free of the forming row, as a removal that took it on sends it:** waited
+- **Postgres: while a chunk is open: a rewind's hold of the parent FOR UPDATE:** waited
+- **Postgres: while a chunk is open: a removal's close of the parent:** did not wait
+- **Postgres: while a rewind holds the parent: a chunk's take of the parent FOR KEY SHARE:** waited
+- **Postgres: while a rewind holds the parent: a plain read of the parent's turns:** did not wait
+- **Postgres: while a chunk holds the parent: a removal's close, then its free:** closed 1; the free waited
+- **Postgres: a start_turn on the parent between the making and the copy took the number:** 10101, against the cut 10101
+- **Postgres: the fork's opening after it:** made; the opening: 3 statements, 1 row opened
+- **Postgres: the turn msg_late in the fork:** 0
+- **Postgres: eight makings of one name at once:** ['being made or removed', 'being made or removed', 'being made or removed', 'being made or removed', 'being made or removed', 'being made or removed', 'being made or removed', 'made']
+- **Postgres: rows under that name:** 1
+- **Postgres: schema dropped:** probe_part_8
