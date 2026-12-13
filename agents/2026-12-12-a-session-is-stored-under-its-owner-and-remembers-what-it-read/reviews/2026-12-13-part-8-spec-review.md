@@ -95,7 +95,14 @@ The spec's outcomes and "How it is seen" are taken as its criteria.
 
 ## Disposition
 
-Awaits the answers.
+- H1: fixed in part 2, as its seventh amendment, and cited by part 8: decision 12 now relies on part 2's decisions 5, 12 and 13 and amends none of them. Part 2 takes the fix text's four points and one addition: each free tests `removed_at <= :closed_by`, the time of its own close or the grace's bound it took the row on under, because with `removed_at IS NOT NULL` alone a removal that took a forming row on freed and reclaimed it after the fork opened and a second removal closed it (EXECUTED on both engines). The expiry's free has the same shape. Part 2 names the six tests and two Postgres-leg tests; part 8 names three of its own at the fork's level. EXECUTED on SQLite 3.53.1 and Postgres 16.16 by [part 2's probe](../probes/part_2_what_a_free_does_to_a_row_that_opened.py) ([its output](../probes/part_2_what_a_free_does_to_a_row_that_opened_output.md)), in every order this review ran and in three more. No opened fork was freed or reclaimed. A forming row freed before its opening opened nothing and was reclaimed in its round. A later pass left no marker.
+- M1: fixed. Decision 7 is restated with the fix text's reason: no stamp of a dead number is stored, citing part 5's decision 5 and part 7's decisions 6 and 7. The copy carries every column of `vfs_session_stamps` as part 5 defines it at `e5452672`. Those columns were named from part 5's working copy, which has been committed since, and `copy_stamps` builds its list from the table. The test is renamed as the fix text gives, and a test of a keyed change sent again through the fork is added. Builds on quotes part 5's amended decisions 1, 5, 7 and 12, and adds part 7. Cost drops "at most 43 stamps a session" and states the copy for a session's stamps and at part 5's bound.
+- L1: fixed with the fix text. The life is made before the making's first try. A making whose commit raised or was cancelled is freed by name and life. Step 2.6 says a retried try was rolled back, and that a commit in doubt is never run again, citing `core.py:190-192`. A test is named.
+- L2: fixed with the fix text. `fork_session` returns an `OpenedSession`, and step 5 hands its life to part 3's decision 12.
+- L3: fixed with the fix text: 0.6 a second over an eight-hour day and 2.4 at the 4× peak, and a read of 3 or 4.
+- L4: fixed with the fix text. The opening reads the parent audience's digest as its step 4.3 and ends the fork with `vfs.conflict` when the digest moved. Decisions 2, 11 and 16 say so, and a test is named.
+- L5: fixed in part 2's decision 5, with the fix text's words widened to "ends it or raises why", because a row past the grace may also be a name whose ending fails, which a removal raises. Part 8's decision 12 cites the words.
+- L6: fixed with the fix text. This landing writes `::test_a_change_through_the_fork_is_filed_under_the_forks_life_and_not_the_parents` when part 9 is on `dev`. Part 10's landing writes the rewind test.
 
 ## Verdict
 
