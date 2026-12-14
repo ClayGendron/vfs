@@ -33,6 +33,7 @@ from vfs import deadline as deadline_module
 from vfs.authority import Authority, Principal
 from vfs.deadline import row_ceiling
 from vfs.models import Edge, Entry, EntryRow, content_digest
+from vfs.models.entry import CONTENT_KINDS
 from vfs.models.rows import SCHEMA_FORMAT_VERSION, build_vfs_tables
 from vfs.paths import Path, extract_extension
 from vfs.pattern_matching import ScopeChannel
@@ -53,6 +54,7 @@ from vfs.storage.backends.database.reads import (
     ENTRY_OBSERVATION_FIELDS,
     NO_SCOPE_FACTS,
     ROOT_ARM_BINDS,
+    TRASH_NEWEST_BINDS,
     admit_scope,
     channel_facts,
     effective_columns,
@@ -1834,5 +1836,32 @@ async def test_trashed_folded_and_scope_facts_stay_within_parameter_budget(
         assert len(scoped.rows) == 4
         fact_selects = [(sql, params) for sql, params in recorded if sql.startswith("SELECT") and "vfs_entries" in sql]
         assert fact_selects and max(len(params) for _, params in fact_selects) <= tight
+    finally:
+        await storage.close()
+
+
+async def test_trashed_scan_arms_are_charged_the_newest_row_binds(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Guards: the scan tier chunking trashed pattern arms without charging each arm its newest-row subquery binds."""
+    budget = 200
+    monkeypatch.setattr(reads_module, "COMPOSED_PREFILTER_LIMIT", 0)
+    storage = DatabaseStorage(url=_url(tmp_path), glob_wall_seconds=math.inf)
+    try:
+        entries = [Entry(path=Path(f"/t{i:03d}/f.e0"), content="needle") for i in range(60)]
+        assert (await storage.write(entries=entries, parents=True)).success is True
+        assert (await storage.delete(paths=[e.path for e in entries])).success is True
+        monkeypatch.setattr(EngineHost, "parameter_budget", property(lambda _self: budget))
+        patterns = tuple(f"/.vfs/trash/t{i:03d}/*.e0" for i in range(60))
+
+        recorded = _recorded(storage)
+        grepped = await storage.grep(pattern="needle", globs=patterns, allow_scan=True)
+        assert grepped.success is True, grepped.errors
+        assert len(grepped.rows) == 60
+
+        # Each arm carries one LIKE bind ending in its pattern's tail; the chunk is set by the arm charge alone here.
+        charged = arm_budget(SQLITE, budget, ARM_FIXED_BINDS + len(CONTENT_KINDS) + TRASH_NEWEST_BINDS)
+        scans = [params for sql, params in recorded if sql.startswith("SELECT") and "vfs_entries" in sql]
+        arms = [sum(1 for p in params if isinstance(p, str) and p.endswith("/%.e0")) for params in scans]
+        assert max(arms) == charged, (arms, charged)
+        assert max(len(params) for params in scans) <= budget
     finally:
         await storage.close()

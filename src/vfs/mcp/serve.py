@@ -800,7 +800,12 @@ def _build_server(
 
 
 class _BoundedSessionManager(StreamableHTTPSessionManager):
-    """``StreamableHTTPSessionManager`` enforcing a per-owner cap on concurrent legacy HTTP sessions."""
+    """``StreamableHTTPSessionManager`` enforcing a per-owner cap on concurrent legacy HTTP sessions.
+
+    Overrides the SDK's private ``_admit_session`` and reads its private
+    ``_server_instances`` and ``_session_owners``; re-check all three
+    whenever the ``mcp`` pin moves.
+    """
 
     def __init__(self, *args: Any, max_sessions_per_owner: int = MAX_SESSIONS_PER_OWNER, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
