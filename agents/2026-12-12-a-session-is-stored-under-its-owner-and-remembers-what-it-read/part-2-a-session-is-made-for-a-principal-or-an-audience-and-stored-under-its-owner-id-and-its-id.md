@@ -71,8 +71,9 @@ Reason: the source's decision 1, unchanged. Every record of the kernel is in the
 ```python
 async def session(
     self, id: str | None = None, *,
+    authority: Authority | None = None,
     principal: str | None = None, audience: Sequence[str] | None = None,
-    actor: str | None = None, authority: Authority | None = None,
+    actor: str | None = None,
 ) -> AsyncSession: ...
 ```
 

@@ -64,8 +64,9 @@ Three things make this hard. Turns have no cap and stamps reach about 53,600 row
 async def fork(
     self, id: str | None = None, *,
     before_turn: str | None = None,
+    authority: Authority | None = None,
     principal: str | None = None, audience: Sequence[str] | None = None,
-    actor: str | None = None, authority: Authority | None = None,
+    actor: str | None = None,
 ) -> AsyncSession: ...
 ```
 
