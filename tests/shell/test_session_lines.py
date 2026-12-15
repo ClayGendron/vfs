@@ -18,6 +18,7 @@ from vfs import decisions
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
 from vfs.kernel_store.store import KernelStoreUnavailable
+from vfs.kernel_store.turns import STATE_TURN_REMOVED, TURN_REMOVED
 from vfs.native import extension
 from vfs.paths import MAX_PATH_LENGTH
 from vfs.results import ErrorKind, Severity, classified
@@ -592,6 +593,32 @@ async def test_a_session_removed_under_a_line_keeps_no_state_and_warns(
     assert warning.message.endswith(NOT_KEPT)
     assert await states(fs) == {}
     assert (await session.cli("pwd")).errors == []
+
+
+@pytest.mark.usefixtures("notes")
+async def test_a_line_of_a_removed_turn_runs_its_reads_refuses_its_changes_and_warns_that_its_state_was_not_kept(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    await session.start_turn("msg_1")
+    await session.cli("cd /notes")
+    await session.start_turn("msg_2")
+    await session.rewind(before_turn="msg_2")
+
+    assert await printed(session, "cat /a.md") == "first\n"
+    ran = await session.cli("mkdir /made; cd /other; pwd")
+
+    assert (ran.stdout, ran.stderr) == (
+        "/other\n",
+        "mkdir: cannot create directory \u2018/made\u2019: No such file or directory\n",
+    )
+    assert not (await fs.stat("/made", authority=SYSTEM)).success
+    refused, warning = ran.errors
+    assert (refused.kind, refused.severity) == (ErrorKind.not_found, Severity.warning)
+    assert refused.message.endswith(TURN_REMOVED)
+    assert (warning.kind, warning.severity) == (ErrorKind.not_found, Severity.warning)
+    assert warning.message.endswith(STATE_TURN_REMOVED)
+    assert sorted(await states(fs)) == [1]
+    assert await printed(session, "pwd") == "/notes\n"
 
 
 @pytest.mark.usefixtures("notes")

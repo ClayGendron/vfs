@@ -81,6 +81,7 @@ from vfs.deadline import (
 from vfs.decisions import Policy, PolicySet
 from vfs.exceptions import MountError, raise_lone_or_group
 from vfs.fanout import planned_scope, scope_argument, scope_skips
+from vfs.kernel_store.rewinds import rewind_turns
 from vfs.kernel_store.sessions import (
     SESSION_TOUCH,
     OpenedSession,
@@ -225,7 +226,7 @@ if TYPE_CHECKING:
     from vfs.mounts import AskStorage
     from vfs.ops import Op
     from vfs.paths import ObjectKind
-    from vfs.session_records import SessionScope
+    from vfs.session_records import Rewind, SessionScope
     from vfs.storage import FolderLeft
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.turns import Turn, TurnPage
@@ -1062,6 +1063,15 @@ class AsyncVirtualFileSystem(Kernel):
             return await start_turn(self._kernel_store, ref, lawful)
         except KernelStoreUnavailable as failure:
             raise session_error(failure.error, op="start_turn") from failure
+
+    async def _rewind(self, ref: SessionRef, before_turn: str) -> Rewind:
+        """Remove the turn *before_turn* of *ref*'s session and every later one; the one implementation of a rewind."""
+        lawful = check_turn_id(before_turn, op="rewind")
+        store = self._kernel_store
+        try:
+            return await store.commit(lambda transaction: rewind_turns(store, transaction, ref, lawful))
+        except KernelStoreUnavailable as failure:
+            raise session_error(failure.error, op="rewind") from failure
 
     async def _turns(self, ref: SessionRef, *, after: str | None, limit: int | None) -> TurnPage:
         """One page of the turns of *ref*'s session; the one implementation of a handle's page."""

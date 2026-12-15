@@ -16,10 +16,19 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from sqlalchemy import event, select
 
-from tests.support.kernel_store import BOTH_ENGINES, IN_A_FILE, ON_POSTGRES, ON_POSTGRES_PSYCOPG, SQLITE_PLACES
+from tests.support.kernel_store import (
+    BOTH_ENGINES,
+    IN_A_FILE,
+    ON_POSTGRES,
+    ON_POSTGRES_PSYCOPG,
+    SQLITE_PLACES,
+    START,
+    Gate,
+)
 from vfs.authority import Authority, Principal
 from vfs.kernel_store import KernelStore
 from vfs.kernel_store import stamps as stamps_module
+from vfs.kernel_store.rewinds import rewind_turns
 from vfs.kernel_store.session_children import remove_stamps
 from vfs.kernel_store.sessions import SESSION_CHILDREN, open_session
 from vfs.kernel_store.stamps import (
@@ -42,6 +51,7 @@ from vfs.kernel_store.stamps import (
     stamp_row,
 )
 from vfs.session_records import SessionRef
+from vfs.storage.backends.database import seams
 from vfs.turns import NO_TURN
 
 if TYPE_CHECKING:
@@ -50,6 +60,8 @@ if TYPE_CHECKING:
     from vfs.kernel_store import Transaction
 
 WINDOW = timedelta(hours=1)
+# The turns a session of these tests holds, above every number a test files a stamp under.
+TURNS = 64
 REQUEST = "a" * 64
 
 on_sqlite = pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
@@ -67,9 +79,14 @@ def ann() -> Authority:
     return Authority.on_behalf_of({Principal("ann")}, actor=Principal("bot", kind="service"))
 
 
-async def opened(store: KernelStore, name: str = "c") -> SessionRef:
-    """A stored session of ann's, with the two kinds of this module registered on first use."""
-    return (await open_session(store, ann(), name, window=WINDOW)).ref
+async def opened(store: KernelStore, name: str = "c", *, turns: int = TURNS) -> SessionRef:
+    """A stored session of ann's that holds the turns numbered 1 to *turns*, so a stamp under one is stored."""
+    ref = (await open_session(store, ann(), name, window=WINDOW)).ref
+    key = await key_of(store, ref)
+    rows = [{"session_key": key, "number": n, "turn_id": f"msg_{n}", "started_at": START} for n in range(1, turns + 1)]
+    if rows:
+        await store.commit(lambda transaction: store.insert_rows(transaction, store.tables.session_turns, rows))
+    return ref
 
 
 def with_kinds(store: KernelStore) -> KernelStore:
@@ -168,7 +185,8 @@ async def test_a_flush_sends_one_delete_for_each_turn_number_among_its_rows(
     rows = [("/a.md", 2, vid(5)), ("/b.md", 3, vid(6)), ("/c.md", 9, vid(7)), ("/d.md", 2, vid(8))]
     store.put_behind(STAMPS, [stamp_row(ref, *row) for row in rows], scope=ref.scope)
     await store.drain()
-    assert sent.words() == ["SELECT", "DELETE", "DELETE", "DELETE", "INSERT"]
+    # The keys, the live turns among the rows' numbers, a delete for each number, and the upsert.
+    assert sent.words() == ["SELECT", "SELECT", "DELETE", "DELETE", "DELETE", "INSERT"]
     assert [values[0] for statement, values in sent.sent if statement.startswith("DELETE")] == [2, 3, 9]
     assert await stored(store) == [
         ("/a.md", 2, vid(5), None, None),
@@ -736,3 +754,122 @@ async def test_two_flushes_that_overlap_leave_the_higher_number_current_and_one_
     await leave(second, ref, ("/a.md", 0, vid(3)))
     assert await stored(first) == [("/a.md", 0, vid(3), None, None)]
     assert key == await key_of(second, ref)
+
+
+# ---------------------------------------------------------------------------
+# No stamp is stored under a turn a rewind removed
+# ---------------------------------------------------------------------------
+
+
+async def remove_turns(store: KernelStore, ref: SessionRef, *numbers: int) -> None:
+    """Delete the turn rows *numbers* of *ref*'s session, as a rewind leaves them, and nothing else."""
+    turns = store.tables.session_turns
+    key = await key_of(store, ref)
+    gone = turns.delete().where(turns.c.session_key == key, turns.c.number.in_(numbers))
+    await store.commit(lambda transaction: transaction.execute(gone))
+
+
+@on_both_engines
+async def test_a_flush_drops_a_stamp_of_a_removed_turn_and_stores_the_rest(stores: Callable[..., KernelStore]) -> None:
+    """Guards a stamp stored under a dead number, which would be current wherever no later turn wrote its path."""
+    store = with_kinds(stores())
+    ref, other = await opened(store), await opened(store, "d")
+    await remove_turns(store, ref, 4)
+
+    rows = [stamp_row(ref, "/a.md", 4, vid(1)), stamp_row(ref, "/b.md", 3, vid(2)), stamp_row(ref, "/c.md", 0, vid(3))]
+    store.put_behind(STAMPS, [*rows, stamp_row(other, "/a.md", 4, vid(4))], scope=ref.scope)
+    await store.drain()
+
+    assert await stored(store, ref) == [("/b.md", 3, vid(2), None, None), ("/c.md", 0, vid(3), None, None)]
+    assert await stored(store, other) == [("/a.md", 4, vid(4), None, None)]
+
+
+@on_both_engines
+async def test_a_flush_of_stamps_under_zero_sends_no_read_of_live_numbers(stores: Callable[..., KernelStore]) -> None:
+    store = with_kinds(stores())
+    ref = await opened(store)
+    sent = Statements(store)
+
+    await leave(store, ref, ("/a.md", 0, vid(1)), ("/b.md", 0, vid(2)))
+
+    assert sent.words() == ["SELECT", "DELETE", "INSERT"]
+    assert not any("vfs_session_turns" in statement for statement, _values in sent.sent)
+
+
+@on_both_engines
+async def test_a_flush_reads_the_live_numbers_of_a_thousand_and_twenty_four_rows_in_one_statement(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Guards a read of the live turns sent once a row, or once a turn, of the flush."""
+    store = with_kinds(stores())
+    ref = await opened(store, turns=1_024)
+    await remove_turns(store, ref, *range(1, 1_025, 2))
+    sent = Statements(store)
+
+    store.put_behind(STAMPS, [stamp_row(ref, f"/f/{n}.md", n, vid(n)) for n in range(1, 1_025)], scope=ref.scope)
+    await store.drain()
+
+    reads = [statement for statement, _values in sent.sent if "vfs_session_turns" in statement]
+    assert len(reads) == 1 and reads[0].startswith("SELECT")
+    assert [turn for _path, turn, *_ in await stored(store, ref)] == sorted(range(2, 1_025, 2), key=str_of_path)
+
+
+def str_of_path(number: int) -> str:
+    """The order the stored rows come in: by path, which holds the number as text."""
+    return f"/f/{number}.md"
+
+
+@on_both_engines
+async def test_a_late_stamp_of_a_removed_turn_leaves_a_later_live_turns_stamp_of_its_path(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Guards the live turns read after the delete: a dead row's delete would remove a later live turn's stamp."""
+    store = with_kinds(stores())
+    ref = await opened(store)
+    await leave(store, ref, ("/a.md", 6, vid(6)))
+    await remove_turns(store, ref, 5)
+    sent = Statements(store)
+
+    await leave(store, ref, ("/a.md", 5, vid(5)))
+
+    assert [word for word in sent.words() if word in ("DELETE", "INSERT")] == []
+    assert await stored(store, ref) == [("/a.md", 6, vid(6), None, None)]
+    assert (await current(store, ref, ["/a.md"]))["/a.md"].vid == vid(6)
+
+
+@on_both_engines
+async def test_a_forgetting_under_a_removed_turn_deletes_no_stamp_of_a_later_turn_and_writes_no_row(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Guards the test of a live number left out of the delete, or of the insert, of a forgetting."""
+    store = with_kinds(stores())
+    ref = await opened(store)
+    await leave(store, ref, ("/d/a.md", 2, vid(2)))
+    await leave(store, ref, ("/d/b.md", 6, vid(6)))
+    await remove_turns(store, ref, 5)
+    before = await stored(store, ref)
+
+    await store.commit(lambda transaction: forget_beneath(store, transaction, ref, ["/d"], 5))
+
+    assert await stored(store, ref) == before
+    await store.commit(lambda transaction: forget_beneath(store, transaction, ref, ["/d"], 4))
+    assert await stored(store, ref) == [("/d/a.md", 2, vid(2), None, None), ("/d/a.md", 4, None, None, None)]
+
+
+@on_a_file_and_postgres
+async def test_a_stamp_of_a_removed_turn_put_before_a_rewind_and_flushed_after_it_is_not_current(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Guards a stamp that waits in one process while another process rewinds its turn."""
+    first, second = with_kinds(stores()), stores()
+    ref = await opened(first, turns=4)
+    await leave(first, ref, ("/a.md", 2, vid(2)))
+    gate = Gate()
+    with seams.installed("kernel-store:before-flush", gate):
+        first.put_behind(STAMPS, [stamp_row(ref, "/a.md", 4, vid(4))], scope=ref.scope)
+        await second.commit(lambda transaction: rewind_turns(second, transaction, ref, "msg_3"))
+        gate.open()
+        await first.drain()
+
+    assert await stored(first, ref) == [("/a.md", 2, vid(2), None, None)]
+    assert (await current(first, ref, ["/a.md"]))["/a.md"].vid == vid(2)

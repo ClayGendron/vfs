@@ -395,6 +395,22 @@ class SessionPage:
     """Pass it as ``after`` for the next page; ``None`` on the last page."""
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Rewind:
+    """What a rewind removed: the turn it cut before, and the rows that went.
+
+    Its fields are given by keyword, so a later field never moves an
+    earlier one.
+    """
+
+    before_turn: str
+    """The id of the turn the rewind cut before: that turn and every later one were removed."""
+    turns: int
+    """How many turns were removed; at least one, the turn named."""
+    stamps: int
+    """How many of the session's remembered file versions went with those turns."""
+
+
 def unavailable(detail: str, *, retryable: bool, op: str = "session") -> Exception:
     """The exception for a session that cannot be reached now, carrying one ``vfs.unavailable`` error."""
     return session_error(classified(ErrorKind.unavailable, retryable=retryable, detail=detail), op=op)

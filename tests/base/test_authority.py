@@ -351,11 +351,11 @@ def test_a_session_cannot_reach_a_mount(face: type) -> None:
     # A mount carries its storage, and reaching the storage would go around
     # permissions: a session is the verbs, cli, its turns, its authority, its name and its people, nothing else.
     public = {name for name in dir(face) if not name.startswith("_")}
-    turns = {"start_turn", "turn", "turns"}
+    turns = {"rewind", "start_turn", "turn", "turns"}
     assert public == ALL_OPS | turns | {"audience", "authority", "cli", "id", "owner_id", "temp_path", "write_guard"}
     facts = {"authority": "Authority", "id": "str", "owner_id": "str", "audience": f"{face.__name__}Audience"}
     facts |= {"temp_path": "str | None", "write_guard": "bool"}
-    facts |= {"start_turn": "Turn", "turn": "Turn | None", "turns": "TurnPage"}
+    facts |= {"rewind": "Rewind", "start_turn": "Turn", "turn": "Turn | None", "turns": "TurnPage"}
     for name in sorted(public):
         member = inspect.getattr_static(face, name)
         returns = inspect.signature(member.fget if isinstance(member, property) else member).return_annotation

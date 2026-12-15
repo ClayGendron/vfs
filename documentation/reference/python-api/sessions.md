@@ -62,6 +62,16 @@ from vfs import Turn, TurnPage
 
 ::: vfs.TurnPage
 
+## What a Rewind Removed
+
+`session.rewind(before_turn=id)` removes the turn of that id and every later one, with what the session was shown in them, and changes no file. It returns a `Rewind`: the id it cut at and the counts of what it removed.
+
+```python
+from vfs import Rewind
+```
+
+::: vfs.Rewind
+
 ## What a Handle Holds
 
 A handle holds a `SessionRef`: the session's owner id and id, and the people and the actor of the `fs.session` call that made it. `fs.session` builds it. A host reads it and never makes one.

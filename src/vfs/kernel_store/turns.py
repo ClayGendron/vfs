@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final
 
-from sqlalchemy import and_, exists, or_, select, update
+from sqlalchemy import and_, delete, exists, or_, select, tuple_, update
 
 from vfs.kernel_store.sessions import find, resolve
 from vfs.kernel_store.store import as_utc
@@ -30,6 +30,8 @@ from vfs.session_records import checked_turns_page, not_found
 from vfs.turns import NO_TURN, Turn, TurnPage
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from sqlalchemy import ColumnElement
 
     from vfs.kernel_store.store import KernelStore, Transaction
@@ -42,6 +44,15 @@ SESSION_NOT_STORED: Final = "the session is not stored: it was removed or it exp
 
 STATE_NOT_KEPT: Final = "the shell's directory and variables were not kept: the session is not stored"
 """What a line's result is warned of when its session was removed before the line ended."""
+
+STATE_TURN_REMOVED: Final = "the shell's directory and variables were not kept: a rewind removed this turn"
+"""What a line's result is warned of when a rewind removed its turn before the line ended."""
+
+TURN_REMOVED: Final = (
+    "the turn this handle is in was removed by a rewind; nothing was changed; "
+    "start the turn of the message being answered"
+)
+"""What a change is refused with when the handle it came through is in a turn a rewind removed."""
 
 # ---------------------------------------------------------------------------
 # The start
@@ -79,6 +90,49 @@ def turn_is_live(tables: KernelTables, session_key: Any, number: Any) -> ColumnE
     turns = tables.session_turns
     stored = exists().where(turns.c.session_key == session_key, turns.c.number == number)
     return or_(number == NO_TURN, stored)
+
+
+async def live_numbers(
+    store: KernelStore, transaction: Transaction, pairs: Sequence[tuple[int, int]]
+) -> set[tuple[int, int]]:
+    """Those of *pairs*, each a session's key and a turn's number, that a row of ``vfs_session_turns`` holds.
+
+    One probe of the table's key for each pair, in one statement for
+    each chunk of pairs an engine takes. Number 0 is live with or
+    without a row, so a caller sends no pair of it.
+    """
+    turns = store.tables.session_turns
+    found: set[tuple[int, int]] = set()
+    for chunk in store.key_chunks(pairs, width=2):
+        read = select(turns.c.session_key, turns.c.number).where(tuple_(turns.c.session_key, turns.c.number).in_(chunk))
+        found.update((row.session_key, row.number) for row in await transaction.execute(read))
+    return found
+
+
+async def find_in_turn(
+    store: KernelStore, transaction: Transaction, ref: SessionRef, number: int
+) -> tuple[int | None, bool]:
+    """The key of *ref*'s session when it is live, and whether it holds a turn numbered *number*; no lock.
+
+    One statement: a probe of the session's name and one of the turns'
+    key. A session that is not stored answers ``(None, False)``.
+    """
+    sessions, turns = store.tables.sessions, store.tables.session_turns
+    stored = exists().where(turns.c.session_key == sessions.c.session_key, turns.c.number == number)
+    live = and_(sessions.c.owner_id == ref.owner_id, sessions.c.id == ref.id, sessions.c.removed_at.is_(None))
+    row = (await transaction.execute(select(sessions.c.session_key, stored.label("stored")).where(live))).first()
+    return (None, False) if row is None else (row.session_key, bool(row.stored))
+
+
+async def remove_turns_from(store: KernelStore, transaction: Transaction, session_key: int, number: int) -> int:
+    """Delete the turns of the session *session_key* numbered *number* or more; return how many went.
+
+    One statement over a range of the table's key, so only the rows
+    removed are visited. The states those turns held go with them.
+    """
+    turns = store.tables.session_turns
+    gone = delete(turns).where(turns.c.session_key == session_key, turns.c.number >= number)
+    return (await transaction.execute(gone)).rowcount  # ty: ignore[missing-attribute]
 
 
 # ---------------------------------------------------------------------------
@@ -133,24 +187,25 @@ async def read_shell_state(store: KernelStore, transaction: Transaction, ref: Se
 
 async def write_shell_state(
     store: KernelStore, transaction: Transaction, ref: SessionRef, number: int, state: str
-) -> bool:
-    """Store *state* under the turn *number* of *ref*'s session; ``False`` when the session is not stored.
+) -> str | None:
+    """Store *state* under the turn *number* of *ref*'s session; ``None``, or the words for why nothing was kept.
 
-    A turn's state is an update of its row, so a turn whose row is gone
-    stores nothing and is not made again. Number 0 has no turn: its row
-    is made the first time a state is kept there and replaced after.
+    A turn's state is an update of its row, so a turn whose row a rewind
+    removed stores nothing and is not made again. Number 0 has no turn:
+    its row is made the first time a state is kept there and replaced
+    after. A session that is not stored keeps nothing.
     """
     key = (await resolve(store, transaction, [ref])).get(ref.scope)
     if key is None:
-        return False
+        return STATE_NOT_KEPT
     turns = store.tables.session_turns
     if number == NO_TURN:
         row = {"session_key": key, "number": NO_TURN, "turn_id": None, "shell_state": state, "started_at": store.now()}
         await store.upsert_rows(transaction, turns, [row], key=("session_key", "number"), update=("shell_state",))
-        return True
+        return None
     kept = update(turns).where(turns.c.session_key == key, turns.c.number == number)
-    await transaction.execute(kept.values(shell_state=state))
-    return True
+    stored = (await transaction.execute(kept.values(shell_state=state))).rowcount  # ty: ignore[missing-attribute]
+    return None if stored else STATE_TURN_REMOVED
 
 
 async def line_state(store: KernelStore, ref: SessionRef, number: int) -> str | None:
@@ -165,18 +220,20 @@ async def keep_line_state(store: KernelStore, ref: SessionRef, number: int, stat
     """Store *state* as a line of *ref*'s session left it, before the line returns; ``None``, or one warning.
 
     The line has run, so nothing is raised. A store that cannot be
-    written answers the warning of a record that was not written, and a
-    session that is no longer stored answers one of ``vfs.not_found``.
+    written answers the warning of a record that was not written. A
+    session that is no longer stored, and a turn a rewind removed, each
+    answer one of ``vfs.not_found`` that says which.
     """
-    kept: list[bool] = []
+    lost: list[str | None] = []
 
     async def write(transaction: Transaction) -> None:
-        kept[:] = [await write_shell_state(store, transaction, ref, number, state)]
+        lost[:] = [await write_shell_state(store, transaction, ref, number, state)]
 
     warning = await store.record_after(write)
-    if warning is not None or kept == [True]:
+    why = lost[0] if lost else None
+    if warning is not None or why is None:
         return warning
-    return classified(ErrorKind.not_found, severity=Severity.warning, detail=STATE_NOT_KEPT)
+    return classified(ErrorKind.not_found, severity=Severity.warning, detail=why)
 
 
 # ---------------------------------------------------------------------------

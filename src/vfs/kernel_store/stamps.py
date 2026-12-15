@@ -36,8 +36,10 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from vfs.kernel_store.behind import BehindKind
 from vfs.kernel_store.sessions import find, resolve
+from vfs.kernel_store.turns import find_in_turn, live_numbers, turn_is_live
 from vfs.models.kernel_rows import REQUEST_ID_LENGTH
 from vfs.storage.request_keys import plain
+from vfs.turns import NO_TURN
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -84,6 +86,15 @@ class Stamp(NamedTuple):
     """The vid that keyed change's precondition was filled with at this path, or ``None`` when it filled none."""
 
 
+class TurnStamps(NamedTuple):
+    """What a call in a turn finds: the stamps the session holds, and whether the call's turn still stands."""
+
+    stamps: dict[str, Stamp]
+    """The session's stamp of each path asked for that it holds one of."""
+    live: bool
+    """``False`` when the session is stored and a rewind removed the call's turn."""
+
+
 class TurnSize(NamedTuple):
     """What one turn's stamps of a session are charged: its number, its rows and their bytes."""
 
@@ -120,21 +131,27 @@ def stamp_row(
 
 
 async def write_stamps(store: KernelStore, transaction: Transaction, rows: Sequence[Mapping[str, Any]]) -> None:
-    """Store one flush of stamps: the keys read, the stamps above each row deleted, then one upsert.
+    """Store one flush of stamps: the keys read, the live turns read, the stamps above each row deleted, one upsert.
 
-    A row whose session is not stored is dropped. The deletes go one for
-    each turn number among the rows, in ascending order, and the upsert
-    after the last, so the row a flush writes is the current one of its
-    path. The upsert keeps no ``newest``: the last to arrive wins, since
-    every stamp is a version the session was shown or left itself.
+    A row whose session is not stored is dropped, and so is a row filed
+    under a turn a rewind removed: the turns are read after the keys and
+    before any delete, so a late stamp of a removed turn deletes nothing
+    and is never current. A flush whose rows are all outside every turn
+    sends no read of the turns. The deletes go one for each turn number
+    among the rows, in ascending order, and the upsert after the last,
+    so the row a flush writes is the current one of its path. The upsert
+    keeps no ``newest``: the last to arrive wins, since every stamp is a
+    version the session was shown or left itself.
     """
     keys = await resolve(store, transaction, {row["ref"] for row in rows})
     stamps = store.tables.stamps
+    named = [(keys.get((row["owner_id"], row["id"])), row) for row in rows]
+    in_turns = {(key, row["turn_number"]) for key, row in named if key is not None and row["turn_number"] > NO_TURN}
+    live = await live_numbers(store, transaction, sorted(in_turns)) if in_turns else in_turns
     stored: list[dict[str, object]] = []
     above: dict[Any, list[tuple[int, object]]] = {}
-    for row in rows:
-        key = keys.get((row["owner_id"], row["id"]))
-        if key is None:
+    for key, row in named:
+        if key is None or (row["turn_number"] > NO_TURN and (key, row["turn_number"]) not in live):
             continue
         stored.append({"session_key": key, "path": row["path"], "turn_number": row["turn_number"]})
         stored[-1].update({name: row[name] for name in _VALUES})
@@ -225,34 +242,78 @@ async def current_stamps(
 
 
 async def session_stamps(store: KernelStore, ref: SessionRef, paths: Sequence[str]) -> dict[str, Stamp]:
-    """What *ref*'s session holds of each of *paths*: the stamp that waits in this process, else the one stored.
+    """What *ref*'s session holds of each of *paths*, for a call outside every turn; see :func:`stamps_in_turn`."""
+    return (await stamps_in_turn(store, ref, paths, NO_TURN)).stamps
 
-    A path whose stamp waits needs no statement, and when every path
-    waits none is sent. The rest are read in one ``query``: the
-    session's key and their current stamps. A session that is not stored
-    holds nothing. A store that cannot be reached raises
+
+async def stamps_in_turn(store: KernelStore, ref: SessionRef, paths: Sequence[str], number: int) -> TurnStamps:
+    """What *ref*'s session holds of each of *paths*, and whether the turn *number* of the call still stands.
+
+    A path whose stamp waits in this process needs no read of the
+    stamps, and the rest are read in the one ``query`` this sends: the
+    session's key and their current stamps. A call in a turn always
+    sends that query, which reads in one statement whether its turn has
+    a row; when a rewind removed it, no stamp is answered and ``live``
+    is false. A waiting stamp filed under another turn is used only
+    while that turn has a row, which the same query reads; a path whose
+    waiting stamp names a removed turn is read from the store as if
+    nothing waited. A call outside every turn whose paths all wait under
+    0 sends nothing. A session that is not stored holds nothing stored.
+    A store that cannot be reached raises
     :class:`~vfs.kernel_store.store.KernelStoreUnavailable`.
     """
     names = [plain(path) for path in paths]
-    held: dict[str, Stamp] = {}
+    waiting: dict[str, Mapping[str, Any]] = {}
     # The rows come in the order they were put, so the last row of a path is its latest.
-    for row in store.waiting_behind(STAMPS, keys=[(ref.owner_id, ref.id, path) for path in names]):
-        held[row["path"]] = Stamp(row["vid"], row["request_key"], row["held"])  # ty: ignore[invalid-argument-type, invalid-assignment]
-    rest = [path for path in names if path not in held]
-    if not rest:
-        return held
+    keys = [(ref.owner_id, ref.id, path) for path in names]
+    for row in store.waiting_behind(STAMPS, keys=keys) if names else ():
+        waiting[row["path"]] = row  # ty: ignore[invalid-assignment]
+    others = sorted({row["turn_number"] for row in waiting.values()} - {NO_TURN, number})
+    rest = [path for path in names if path not in waiting]
+    if number == NO_TURN and not others and not rest:
+        return TurnStamps({path: _waiting_stamp(row) for path, row in waiting.items()}, live=True)
 
-    async def read(transaction: Transaction) -> dict[str, Stamp]:
-        key = await find(store, transaction, ref)
-        return {} if key is None else await current_stamps(store, transaction, key, rest)
+    async def read(transaction: Transaction) -> tuple[dict[str, Stamp], bool, set[int]]:
+        if number == NO_TURN:
+            key, live = await find(store, transaction, ref), True
+        else:
+            key, live = await find_in_turn(store, transaction, ref, number)
+        if key is None:
+            return {}, True, set()
+        if not live:
+            return {}, False, set()
+        dead: set[int] = set()
+        if others:
+            alive = await live_numbers(store, transaction, [(key, other) for other in others])
+            dead = {other for other in others if (key, other) not in alive}
+        again = [*rest, *(path for path, row in waiting.items() if row["turn_number"] in dead)]
+        return (await current_stamps(store, transaction, key, again) if again else {}), True, dead
 
-    held.update(await store.query(read))
-    return held
+    stored, live, dead = await store.query(read)
+    if not live:
+        return TurnStamps({}, live=False)
+    held = {path: _waiting_stamp(row) for path, row in waiting.items() if row["turn_number"] not in dead}
+    held.update(stored)
+    return TurnStamps(held, live=True)
 
 
 # ---------------------------------------------------------------------------
-# Forgetting what is beneath a directory
+# Forgetting what is beneath a directory, and what a rewind removes
 # ---------------------------------------------------------------------------
+
+
+async def remove_stamps_from(store: KernelStore, transaction: Transaction, session_key: int, number: int) -> int:
+    """Delete the stamps of the session *session_key* filed under *number* or more; return how many went.
+
+    One statement, which visits every stamp of the session by the prefix
+    of the table's key: the key holds the path before the turn, so the
+    cost is the session's stamps and not the stamps removed. An index on
+    the session and the turn would make it the stamps removed, at one
+    more entry for every stamp written.
+    """
+    stamps = store.tables.stamps
+    gone = delete(stamps).where(stamps.c.session_key == session_key, stamps.c.turn_number >= number)
+    return (await transaction.execute(gone)).rowcount  # ty: ignore[missing-attribute]
 
 
 async def forget_beneath(
@@ -263,9 +324,11 @@ async def forget_beneath(
     Two statements for each :data:`STAMP_FORGET_RANGES` directories: the
     delete of the stamps above the number in those ranges, then a null
     stamp under the number for each path whose current stamp holds a
-    vid. A path beside a directory, however its name begins, is not
-    touched, and a session that is not stored is sent nothing. The
-    caller drains the session's waiting stamps first.
+    vid. Each statement tests that the number still counts, so a
+    forgetting filed under a turn a rewind removed deletes nothing and
+    writes nothing. A path beside a directory, however its name begins,
+    is not touched, and a session that is not stored is sent nothing.
+    The caller drains the session's waiting stamps first.
     """
     key = (await resolve(store, transaction, [ref])).get(ref.scope)
     if key is None:
@@ -277,9 +340,10 @@ async def forget_beneath(
     for start in range(0, len(names), STAMP_FORGET_RANGES):
         beneath = or_(*(_beneath(stamps.c.path, name) for name in names[start : start + STAMP_FORGET_RANGES]))
         ours = stamps.c.session_key == key
-        await transaction.execute(delete(stamps).where(ours, stamps.c.turn_number > turn_number, beneath))
+        live = turn_is_live(store.tables, literal(key), literal(turn_number))
+        await transaction.execute(delete(stamps).where(ours, stamps.c.turn_number > turn_number, beneath, live))
         held = select(stamps.c.session_key, stamps.c.path, literal(turn_number), null(), null(), null()).where(
-            ours, beneath, stamps.c.vid.is_not(None), stamps.c.turn_number == highest
+            ours, beneath, stamps.c.vid.is_not(None), stamps.c.turn_number == highest, live
         )
         forgotten = insert(stamps).from_select([*_KEY, *_VALUES], held)
         nothing = dict.fromkeys(_VALUES)
@@ -339,6 +403,10 @@ STAMP_TRIMS: Final = BehindKind(name="stamp_trims", write=write_trims, key=("own
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _waiting_stamp(row: Mapping[str, Any]) -> Stamp:
+    return Stamp(row["vid"], row["request_key"], row["held"])
 
 
 def _highest_turn(stamps: Table) -> ScalarSelect[int]:

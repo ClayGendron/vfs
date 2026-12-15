@@ -359,7 +359,7 @@ def test_every_session_coroutine_has_a_sync_twin(name: str) -> None:
 
 
 def test_the_constructors_and_the_context_managers_are_twins() -> None:
-    assert len(SESSION_COROUTINES) == len(ALL_OPS) + 3  # cli, start_turn and turns, which are no op
+    assert len(SESSION_COROUTINES) == len(ALL_OPS) + 4  # cli, rewind, start_turn and turns, which are no op
     _assert_twins(AsyncVirtualFileSystem.__init__, VirtualFileSystem.__init__)
     _assert_twins(AsyncSession.__init__, Session.__init__)
     _assert_twins(AsyncVirtualFileSystem.session, VirtualFileSystem.session)

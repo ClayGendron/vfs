@@ -35,6 +35,8 @@ from vfs.kernel_store import KernelStore
 from vfs.kernel_store.session_children import remove_turns
 from vfs.kernel_store.sessions import SESSION_CHILDREN, SessionEndings, find, open_session, remove_session, resolve
 from vfs.kernel_store.turns import (
+    STATE_NOT_KEPT,
+    STATE_TURN_REMOVED,
     find_turn,
     read_shell_state,
     start_turn,
@@ -102,7 +104,7 @@ async def state_of(store: KernelStore, ref: SessionRef, number: int) -> str | No
     return await store.query(lambda transaction: read_shell_state(store, transaction, ref, number))
 
 
-async def keep_state(store: KernelStore, ref: SessionRef, number: int, state: str) -> bool:
+async def keep_state(store: KernelStore, ref: SessionRef, number: int, state: str) -> str | None:
     return await store.commit(lambda transaction: write_shell_state(store, transaction, ref, number, state))
 
 
@@ -243,7 +245,7 @@ async def test_a_start_and_a_lines_read_find_nothing_on_a_closing_row(stores: Ca
     store = stores(clock=SteppedClock())
     ref = await opened(store)
     await start_turn(store, ref, "msg_4")
-    assert await keep_state(store, ref, 1, "kept") is True
+    assert await keep_state(store, ref, 1, "kept") is None
     assert await state_of(store, ref, 1) == "kept"
 
     await close_row(store, ref)
@@ -252,7 +254,7 @@ async def test_a_start_and_a_lines_read_find_nothing_on_a_closing_row(stores: Ca
     with pytest.raises(NotFoundError, match="the session is not stored"):
         await start_turn(store, ref, "msg_4")
     assert await state_of(store, ref, 1) is None
-    assert await keep_state(store, ref, 1, "late") is False
+    assert await keep_state(store, ref, 1, "late") == STATE_NOT_KEPT
     assert (await turns_page(store, ref, after=None, limit=None)).rows == ()
     assert await count_rows(store, store.tables.session_turns) == 1
 
@@ -286,7 +288,7 @@ async def test_a_page_walks_every_turn_in_number_order_and_never_shows_the_groun
 ) -> None:
     store = stores(clock=SteppedClock())
     ref = await opened(store)
-    assert await keep_state(store, ref, NO_TURN, "ground") is True
+    assert await keep_state(store, ref, NO_TURN, "ground") is None
     started = [await start_turn(store, ref, f"msg_{n}") for n in range(7)]
     sent = statements_of(store)
 
@@ -420,13 +422,13 @@ async def test_a_state_is_read_from_the_nearest_turn_at_or_below(stores: Callabl
         await start_turn(store, ref, f"msg_{n}")
     assert [await state_of(store, ref, n) for n in (NO_TURN, 1, 6)] == [None, None, None]
 
-    assert await keep_state(store, ref, 2, "two") is True
-    assert await keep_state(store, ref, 5, "five") is True
+    assert await keep_state(store, ref, 2, "two") is None
+    assert await keep_state(store, ref, 5, "five") is None
     sent = statements_of(store)
 
     assert [await state_of(store, ref, n) for n in range(7)] == [None, None, "two", "two", "two", "five", "five"]
     assert sent_by(sent) == ["SELECT"] * 7
-    assert await keep_state(store, ref, NO_TURN, "ground") is True
+    assert await keep_state(store, ref, NO_TURN, "ground") is None
     assert [await state_of(store, ref, n) for n in (NO_TURN, 1, 2, 6)] == ["ground", "ground", "two", "five"]
     other = await opened(store, "d")
     assert await state_of(store, other, 6) is None
@@ -440,12 +442,12 @@ async def test_a_state_of_number_zero_makes_the_ground_row_once_and_replaces_it_
     ref, other = await opened(store), await opened(store, "d")
     sent = statements_of(store)
 
-    assert await keep_state(store, ref, NO_TURN, "first") is True
+    assert await keep_state(store, ref, NO_TURN, "first") is None
 
     assert sent_by(sent)[:2] == ["SELECT", "INSERT"]
     assert await turn_rows(store, ref) == [(0, None, "first")]
-    assert await keep_state(store, ref, NO_TURN, "second") is True
-    assert await keep_state(store, other, NO_TURN, "theirs") is True
+    assert await keep_state(store, ref, NO_TURN, "second") is None
+    assert await keep_state(store, other, NO_TURN, "theirs") is None
     assert await turn_rows(store) == [(0, None, "second"), (0, None, "theirs")]
     assert await counter_of(store, ref) == 0
     assert (await start_turn(store, ref, "msg_4")).number == 1
@@ -460,9 +462,9 @@ async def test_a_state_for_a_turn_with_no_row_stores_nothing(stores: Callable[..
     await start_turn(store, ref, "msg_4")
     sent = statements_of(store)
 
-    assert await keep_state(store, ref, 1, "one") is True
+    assert await keep_state(store, ref, 1, "one") is None
     assert sent_by(sent)[:2] == ["SELECT", "UPDATE"]
-    assert await keep_state(store, ref, 9, "nine") is True
+    assert await keep_state(store, ref, 9, "nine") == STATE_TURN_REMOVED
 
     assert await turn_rows(store, ref) == [(1, "msg_4", "one")]
     assert await state_of(store, ref, 9) == "one"
@@ -498,7 +500,7 @@ async def test_remove_turns_deletes_a_chunk_of_one_sessions_rows_and_no_others(
     ref, other = await opened(store), await opened(store, "d")
     for n in range(1, 6):
         await start_turn(store, ref, f"msg_{n}")
-    assert await keep_state(store, ref, NO_TURN, "ground") is True
+    assert await keep_state(store, ref, NO_TURN, "ground") is None
     await start_turn(store, other, "msg_1")
     key = await key_of(store, ref)
 
@@ -520,7 +522,7 @@ async def test_a_removed_sessions_turns_go_with_it_and_the_name_made_again_start
     ref = await opened(store)
     for n in range(1, 4):
         await start_turn(store, ref, f"msg_{n}")
-    assert await keep_state(store, ref, 2, "two") is True
+    assert await keep_state(store, ref, 2, "two") is None
 
     assert await remove_session(store, ref.owner_id, "c", endings=NO_ENDINGS) is True
 
@@ -552,7 +554,7 @@ async def test_a_second_start_in_one_session_waits_for_the_first_and_takes_the_n
     store = stores(clock=SteppedClock())
     ref, other = await opened(store), await opened(store, "d")
     await start_turn(store, ref, "msg_1")
-    assert await keep_state(store, ref, 1, "one") is True
+    assert await keep_state(store, ref, 1, "one") is None
     sessions = store.tables.sessions
     key = await key_of(store, ref)
     taken, release = asyncio.Event(), asyncio.Event()
@@ -616,7 +618,7 @@ async def test_a_start_in_another_session_and_every_read_of_this_one_do_not_wait
     store = stores(clock=SteppedClock())
     ref, other = await opened(store), await opened(store, "d")
     await start_turn(store, ref, "msg_1")
-    assert await keep_state(store, ref, 1, "one") is True
+    assert await keep_state(store, ref, 1, "one") is None
     sessions = store.tables.sessions
     key = await key_of(store, ref)
     taken, release = asyncio.Event(), asyncio.Event()
@@ -696,11 +698,11 @@ async def test_a_read_of_a_state_does_not_wait_for_a_store_of_it(stores: Callabl
     store = stores(clock=SteppedClock())
     ref = await opened(store)
     await start_turn(store, ref, "msg_1")
-    assert await keep_state(store, ref, 1, "one") is True
+    assert await keep_state(store, ref, 1, "one") is None
     written, release = asyncio.Event(), asyncio.Event()
 
     async def keep(transaction: Transaction) -> None:
-        assert await write_shell_state(store, transaction, ref, 1, "two") is True
+        assert await write_shell_state(store, transaction, ref, 1, "two") is None
         written.set()
         await release.wait()
 

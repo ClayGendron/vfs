@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from vfs.ops import AuthoredProvenance, ByteRange, CaseMode, GrepOutputMode, Op, TwoPathOperation
     from vfs.paths import ObjectKind
     from vfs.results import A, Run
-    from vfs.session_records import AsyncSessionAudience, AudienceChange, SessionRef
+    from vfs.session_records import AsyncSessionAudience, AudienceChange, Rewind, SessionRef
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
     from vfs.sync import VirtualFileSystem
@@ -150,6 +150,15 @@ class Session:
     def turns(self, *, after: str | None = None, limit: int | None = None) -> TurnPage:
         """One page of the session's turns, oldest first; ``next_after`` of a page is the ``after`` of the next."""
         return self._facade._await("turns", self._session.turns, after=after, limit=limit)
+
+    def rewind(self, *, before_turn: str) -> Rewind:
+        """Remove the turn ``before_turn`` and every later one, with what those turns were shown.
+
+        No file is changed, what was done outside every turn is kept, and it cannot be undone:
+        fork the session first to keep the old line. A handle still in a removed turn reads as
+        before, and each change through it is refused until it starts a turn.
+        """
+        return self._facade._await("rewind", self._session.rewind, before_turn=before_turn)
 
     # -------------------------------------------------------------------
     # reads

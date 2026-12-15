@@ -24,13 +24,14 @@ import contextlib
 from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 
-from vfs.kernel_store.stamps import forget_beneath, put_stamps, session_stamps, stamp_row
+from vfs.kernel_store.stamps import forget_beneath, put_stamps, stamp_row, stamps_in_turn
 from vfs.kernel_store.store import KernelStoreUnavailable
+from vfs.kernel_store.turns import TURN_REMOVED
 from vfs.models import Change, Entry
 from vfs.pairs import coerce_pairs
 from vfs.paths import normalize_path
 from vfs.result_errors import TARGET_KEY, ErrorKind
-from vfs.results import Rows, changed_since_read, refused
+from vfs.results import Rows, changed_since_read, classified, refused
 from vfs.shell.invocation import Router
 from vfs.storage.request_keys import request_id_of, request_key_violation
 from vfs.turns import NO_TURN
@@ -178,6 +179,14 @@ class GuardedVerbs(Router, Protocol):
 
     async def accept_body(self, path: str, *, authority: Authority | None = ...) -> Rows[Change]: ...
 
+    async def destroy(self, *args: Any, **kwargs: Any) -> Rows[Change]: ...
+
+    async def set_posture(self, *args: Any, **kwargs: Any) -> Grants: ...
+
+    async def add_member(self, *args: Any, **kwargs: Any) -> Grants: ...
+
+    async def remove_member(self, *args: Any, **kwargs: Any) -> Grants: ...
+
 
 # ---------------------------------------------------------------------------
 # The guard of one call
@@ -217,9 +226,15 @@ class SessionGuard:
     With ``write_guard`` false a change is sent as written and no
     stamp is looked up; the stamps are still left. A keyed change sent
     again is filled with what its first send was filled with, so the
-    storage replays it. Every other verb of a line is the file
-    system's own. ``turn_number`` is the number each stamp is filed
-    under.
+    storage replays it. Every verb of a line that changes nothing is
+    the file system's own. ``turn_number`` is the number each stamp is
+    filed under.
+
+    A guard in a turn sends one read for every change, of whether its
+    turn still has a row. When a rewind removed the turn the change is
+    refused ``vfs.not_found`` and nothing is dispatched, whatever
+    ``write_guard`` is; a read is served as before. A guard outside
+    every turn sends no such read.
     """
 
     __slots__ = ("_fs", "_meter", "_ref", "_store", "_turn", "_write_guard")
@@ -444,6 +459,9 @@ class SessionGuard:
         authority: Authority | None = None,
     ) -> Rows[Change]:
         """The file system's ``chmod``, which takes no precondition; the vid it left is remembered."""
+        fact = await self._refusal()
+        if fact is not None:
+            return refused("chmod", fact)
         result = await self._fs.chmod(path, paths, executable=executable, authority=authority)
         return await self._left(result, None)
 
@@ -458,6 +476,9 @@ class SessionGuard:
         authority: Authority | None = None,
     ) -> Rows[Change]:
         """The file system's ``restore``, sent as written; the vid of each file it brought back is remembered."""
+        fact = await self._refusal()
+        if fact is not None:
+            return refused("restore", fact)
         result = await self._fs.restore(
             path, paths, to=to, parents=parents, request_key=request_key, authority=authority
         )
@@ -465,7 +486,50 @@ class SessionGuard:
 
     async def accept_body(self, path: str, *, authority: Authority | None = None) -> Rows[Change]:
         """The file system's ``accept_body``, sent as written; the vid it left is remembered."""
+        fact = await self._refusal()
+        if fact is not None:
+            return refused("accept_body", fact)
         return await self._left(await self._fs.accept_body(path, authority=authority), None)
+
+    # -------------------------------------------------------------------
+    # Every other change: the file system's own, while the guard's turn stands
+    # -------------------------------------------------------------------
+
+    async def destroy(self, *args: Any, **kwargs: Any) -> Rows[Change]:
+        fact = await self._refusal()
+        return refused("destroy", fact) if fact is not None else await self._fs.destroy(*args, **kwargs)
+
+    async def mkdir(self, *args: Any, **kwargs: Any) -> Rows[Change]:
+        fact = await self._refusal()
+        return refused("mkdir", fact) if fact is not None else await self._fs.mkdir(*args, **kwargs)
+
+    async def mkedge(self, *args: Any, **kwargs: Any) -> Rows[EdgeChange]:
+        fact = await self._refusal()
+        return refused("mkedge", fact) if fact is not None else await self._fs.mkedge(*args, **kwargs)
+
+    async def rmedge(self, *args: Any, **kwargs: Any) -> Rows[EdgeChange]:
+        fact = await self._refusal()
+        return refused("rmedge", fact) if fact is not None else await self._fs.rmedge(*args, **kwargs)
+
+    async def grant(self, *args: Any, **kwargs: Any) -> Grants:
+        fact = await self._refusal()
+        return refused("grant", fact) if fact is not None else await self._fs.grant(*args, **kwargs)
+
+    async def revoke(self, *args: Any, **kwargs: Any) -> Grants:
+        fact = await self._refusal()
+        return refused("revoke", fact) if fact is not None else await self._fs.revoke(*args, **kwargs)
+
+    async def set_posture(self, *args: Any, **kwargs: Any) -> Grants:
+        fact = await self._refusal()
+        return refused("set_posture", fact) if fact is not None else await self._fs.set_posture(*args, **kwargs)
+
+    async def add_member(self, *args: Any, **kwargs: Any) -> Grants:
+        fact = await self._refusal()
+        return refused("add_member", fact) if fact is not None else await self._fs.add_member(*args, **kwargs)
+
+    async def remove_member(self, *args: Any, **kwargs: Any) -> Grants:
+        fact = await self._refusal()
+        return refused("remove_member", fact) if fact is not None else await self._fs.remove_member(*args, **kwargs)
 
     # -------------------------------------------------------------------
     # Every other verb of a line: the file system's own
@@ -492,21 +556,6 @@ class SessionGuard:
     async def traverse(self, *args: Any, **kwargs: Any) -> Graph:
         return await self._fs.traverse(*args, **kwargs)
 
-    async def mkdir(self, *args: Any, **kwargs: Any) -> Rows[Change]:
-        return await self._fs.mkdir(*args, **kwargs)
-
-    async def mkedge(self, *args: Any, **kwargs: Any) -> Rows[EdgeChange]:
-        return await self._fs.mkedge(*args, **kwargs)
-
-    async def rmedge(self, *args: Any, **kwargs: Any) -> Rows[EdgeChange]:
-        return await self._fs.rmedge(*args, **kwargs)
-
-    async def grant(self, *args: Any, **kwargs: Any) -> Grants:
-        return await self._fs.grant(*args, **kwargs)
-
-    async def revoke(self, *args: Any, **kwargs: Any) -> Grants:
-        return await self._fs.revoke(*args, **kwargs)
-
     async def grants(self, *args: Any, **kwargs: Any) -> Grants:
         return await self._fs.grants(*args, **kwargs)
 
@@ -517,26 +566,41 @@ class SessionGuard:
     async def _held(
         self, op: str, paths: Sequence[str], request_key: object, authority: Authority | None
     ) -> _Held | Rows[Change]:
-        """What the session holds of *paths*, or the refusal of *op* when the store cannot be reached.
+        """What the session holds of *paths*, or the refusal of *op*.
 
         A path whose current stamp holds this change's request id is held
         to what its first send was filled with, whatever the stamp's vid.
         Any other path is held to its stamp's vid, and one with a null
-        stamp or none is left out.
+        stamp or none is left out. The change is refused when the store
+        cannot be reached, and when a rewind removed the guard's turn,
+        which the same read finds.
         """
         request = _request(request_key, authority)
-        if not self._write_guard or not paths:
+        asked = paths if self._write_guard else ()
+        if not asked and self._turn == NO_TURN:
             return _Held(_NO_VIDS, request)
         try:
-            stamps = await session_stamps(self._store, self._ref, paths)
+            stamps, live = await stamps_in_turn(self._store, self._ref, asked, self._turn)
         except KernelStoreUnavailable as failure:
             return refused(op, failure.error, answer=Rows[Change])
+        if not live:
+            return refused(op, _turn_removed(), answer=Rows[Change])
         vids: dict[str, str] = {}
         for path, stamp in stamps.items():
             vid = stamp.held if request is not None and stamp.request_key == request else stamp.vid
             if vid is not None:
                 vids[path] = vid
         return _Held(vids, request)
+
+    async def _refusal(self) -> ResultError | None:
+        """The fact a change that looks up no stamp is refused with: its turn was removed, or the store is away."""
+        if self._turn == NO_TURN:
+            return None
+        try:
+            live = (await stamps_in_turn(self._store, self._ref, (), self._turn)).live
+        except KernelStoreUnavailable as failure:
+            return failure.error
+        return None if live else _turn_removed()
 
     def _shown(self, result: Rows[EntryRow]) -> list[dict[str, object]]:
         """The stamps of a read: the vid of each file it returned, and null where it showed nothing is there."""
@@ -605,6 +669,11 @@ class SessionGuard:
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _turn_removed() -> ResultError:
+    """The refusal of a change through a turn a rewind removed; it names no path, since no entry is missing."""
+    return classified(ErrorKind.not_found, None, detail=TURN_REMOVED)
 
 
 def _request(request_key: object, authority: Authority | None) -> str | None:

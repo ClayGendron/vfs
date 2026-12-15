@@ -17,7 +17,7 @@ from vfs import Entry
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.exceptions import WriteConflictError, exception_for_kind
-from vfs.kernel_store.stamps import STAMP_TRIMS, STAMPS, Stamp, session_stamps
+from vfs.kernel_store.stamps import STAMP_TRIMS, STAMPS, Stamp, TurnStamps, session_stamps, stamps_in_turn
 from vfs.kernel_store.store import KernelStoreUnavailable
 from vfs.models import Change
 from vfs.ops import TwoPathOperation
@@ -217,6 +217,8 @@ async def test_a_read_through_a_handle_in_an_earlier_turn_clears_its_refusal(
 ) -> None:
     """Guards a stamp of a higher turn that outlives the read of a handle whose turn is lower."""
     who, store = session.authority, fs._kernel_store
+    for number in range(1, 6):
+        await session.start_turn(f"msg_{number}")
     await rival(fs, "/a.md", "first")
     later = fs._guarded(session._ref, write_guard=True, turn_number=5)
     await later.read("/a.md", authority=who)
@@ -239,12 +241,12 @@ async def test_a_rival_between_the_lookup_and_the_dispatch_is_refused_as_changed
     await shown(session, "/a.md")
     await fs._kernel_store.drain()
 
-    async def then_the_rival(*args: Any, **kwargs: Any) -> dict[str, Stamp]:
-        found = await session_stamps(*args, **kwargs)
+    async def then_the_rival(*args: Any, **kwargs: Any) -> TurnStamps:
+        found = await stamps_in_turn(*args, **kwargs)
         await rival(fs, "/a.md")
         return found
 
-    monkeypatch.setattr("vfs.session_guard.session_stamps", then_the_rival)
+    monkeypatch.setattr("vfs.session_guard.stamps_in_turn", then_the_rival)
 
     refused_as_changed(await _write(session), "/a.md")
     assert await body(fs, "/a.md") == "theirs"

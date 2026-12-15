@@ -204,6 +204,11 @@ def test_the_session_values_are_exported_from_the_package() -> None:
     assert vfs.SessionAudience is vfs.sync_session.SessionAudience
 
 
+def test_what_a_rewind_removed_is_exported_from_the_package() -> None:
+    assert "Rewind" in vfs.__all__
+    assert vfs.Rewind is vfs.session_records.Rewind
+
+
 def test_a_turn_and_a_page_of_turns_are_exported_from_the_package() -> None:
     assert {"Turn", "TurnPage"} <= set(vfs.__all__)
     assert vfs.Turn is vfs.turns.Turn

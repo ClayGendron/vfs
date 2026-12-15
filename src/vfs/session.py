@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from vfs.paths import ObjectKind
     from vfs.results import Grants, Graph, Ranking, Rows, Run, Versions
     from vfs.session_guard import SessionGuard
+    from vfs.session_records import Rewind
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
     from vfs.turns import Turn, TurnPage
@@ -210,6 +211,28 @@ class AsyncSession:
         """
         return await self._fs._turns(self._ref, after=after, limit=limit)
 
+    async def rewind(self, *, before_turn: str) -> Rewind:
+        """Remove the turn ``before_turn`` and every later one, with what those turns were shown.
+
+        The session then remembers what it remembered before that turn. A file read in a kept
+        turn is remembered as that turn read it, the next line of the shell starts where the last
+        kept turn left it, and everything done outside every turn is kept. A cut before the first
+        turn names the first turn. No file is changed: a file a removed turn changed stays as it
+        is, and the session's next change to it is refused until the file is read again.
+
+        A rewind cannot be undone. To keep the old line of the conversation, fork the session
+        first. A removed turn's id may be started again, as a new turn with a new number.
+
+        The handle's turn is left as it is. A handle still in a removed turn reads as before, and
+        each change through it is refused as ``vfs.not_found`` until it starts a turn.
+
+        It raises ``TypeError`` for an id that is no ``str``, ``ValidationError`` for an unlawful
+        one, and ``NotFoundError`` for a session that is no longer stored and for a turn the
+        session does not have, in which case nothing is removed. It judges no right, is no use
+        of the session, and leaves no row in the call log.
+        """
+        return await self._fs._rewind(self._ref, before_turn)
+
     def __reduce__(self) -> NoReturn:
         raise TypeError(_UNPICKLABLE_DETAIL)
 
@@ -344,7 +367,7 @@ class AsyncSession:
         )
 
     async def destroy(self, path: str = "/.vfs/trash") -> Rows[Change]:
-        return await self._fs.destroy(path, authority=self._authority)
+        return await self._guard().destroy(path, authority=self._authority)
 
     async def accept_body(self, path: str) -> Rows[Change]:
         return await self._guard().accept_body(path, authority=self._authority)
@@ -352,7 +375,7 @@ class AsyncSession:
     async def mkdir(
         self, path: str, *, parents: bool = False, exist_ok: bool = False, request_key: str | None = None
     ) -> Rows[Change]:
-        return await self._fs.mkdir(
+        return await self._guard().mkdir(
             path, parents=parents, exist_ok=exist_ok, request_key=request_key, authority=self._authority
         )
 
@@ -366,7 +389,7 @@ class AsyncSession:
         provenance: AuthoredProvenance = "system",
         request_key: str | None = None,
     ) -> Rows[EdgeChange]:
-        return await self._fs.mkedge(
+        return await self._guard().mkedge(
             edges,
             source=source,
             target=target,
@@ -385,7 +408,7 @@ class AsyncSession:
         edge_type: str | None = None,
         request_key: str | None = None,
     ) -> Rows[EdgeChange]:
-        return await self._fs.rmedge(
+        return await self._guard().rmedge(
             edges,
             source=source,
             target=target,
@@ -601,19 +624,19 @@ class AsyncSession:
     # -------------------------------------------------------------------
 
     async def grant(self, path: str, principal: str, level: GrantLevel, *, request_key: str | None = None) -> Grants:
-        return await self._fs.grant(path, principal, level, request_key=request_key, authority=self._authority)
+        return await self._guard().grant(path, principal, level, request_key=request_key, authority=self._authority)
 
     async def revoke(self, path: str, principal: str, *, request_key: str | None = None) -> Grants:
-        return await self._fs.revoke(path, principal, request_key=request_key, authority=self._authority)
+        return await self._guard().revoke(path, principal, request_key=request_key, authority=self._authority)
 
     async def grants(self, path: str) -> Grants:
         return await self._fs.grants(path, authority=self._authority)
 
     async def set_posture(self, path: str, posture: Posture) -> Grants:
-        return await self._fs.set_posture(path, posture, authority=self._authority)
+        return await self._guard().set_posture(path, posture, authority=self._authority)
 
     async def add_member(self, group: str, member: str, *, path: str = "/") -> Grants:
-        return await self._fs.add_member(group, member, path=path, authority=self._authority)
+        return await self._guard().add_member(group, member, path=path, authority=self._authority)
 
     async def remove_member(self, group: str, member: str, *, path: str = "/") -> Grants:
-        return await self._fs.remove_member(group, member, path=path, authority=self._authority)
+        return await self._guard().remove_member(group, member, path=path, authority=self._authority)
