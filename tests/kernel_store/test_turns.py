@@ -38,6 +38,7 @@ from vfs.kernel_store.sessions import SESSION_CHILDREN, SessionEndings, find, op
 from vfs.kernel_store.turns import (
     STATE_NOT_KEPT,
     STATE_TURN_REMOVED,
+    find_in_turn,
     find_turn,
     read_shell_state,
     start_turn,
@@ -253,6 +254,7 @@ async def test_a_start_and_a_lines_read_find_nothing_on_a_closing_row(stores: Ca
     await close_row(store, ref)
 
     assert await store.query(lambda transaction: find_turn(store, transaction, ref, "msg_4")) is None
+    assert await store.query(lambda transaction: find_in_turn(store, transaction, ref, 1)) == (None, False)
     with pytest.raises(NotFoundError, match="the session is not stored"):
         await start_turn(store, ref, "msg_4")
     assert await state_of(store, ref, 1) is None

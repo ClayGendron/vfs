@@ -46,9 +46,9 @@ from vfs.kernel_store.stamps import (
     current_stamps,
     forget_beneath,
     put_stamps,
-    session_stamps,
     stamp_bytes,
     stamp_row,
+    stamps_in_turn,
 )
 from vfs.session_records import SessionRef
 from vfs.storage.backends.database import seams
@@ -122,6 +122,11 @@ async def stored(store: KernelStore, ref: SessionRef | None = None) -> list[tupl
 async def current(store: KernelStore, ref: SessionRef, paths: Sequence[str]) -> dict[str, Stamp]:
     key = await key_of(store, ref)
     return await store.query(lambda transaction: current_stamps(store, transaction, key, paths))
+
+
+async def session_stamps(store: KernelStore, ref: SessionRef, paths: Sequence[str]) -> dict[str, Stamp]:
+    """What *ref*'s session holds of each of *paths*, as a call outside every turn finds it."""
+    return (await stamps_in_turn(store, ref, paths, NO_TURN)).stamps
 
 
 async def leave(store: KernelStore, ref: SessionRef, *rows: tuple[Any, ...]) -> None:

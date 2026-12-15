@@ -17,7 +17,7 @@ from vfs import Entry
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.exceptions import WriteConflictError, exception_for_kind
-from vfs.kernel_store.stamps import STAMP_TRIMS, STAMPS, Stamp, TurnStamps, session_stamps, stamps_in_turn
+from vfs.kernel_store.stamps import STAMP_TRIMS, STAMPS, Stamp, TurnStamps, stamps_in_turn
 from vfs.kernel_store.store import KernelStoreUnavailable
 from vfs.models import Change
 from vfs.ops import TwoPathOperation
@@ -122,7 +122,7 @@ async def shown(session: AsyncSession, *paths: str) -> list[str | None]:
 async def held(fs: AsyncVirtualFileSystem, session: AsyncSession, *paths: str) -> dict[str, Stamp]:
     """The session's current stamp of each of *paths*, once everything that waits is stored."""
     await fs._kernel_store.drain()
-    return await session_stamps(fs._kernel_store, session._ref, list(paths))
+    return (await stamps_in_turn(fs._kernel_store, session._ref, list(paths), NO_TURN)).stamps
 
 
 async def stored(fs: AsyncVirtualFileSystem) -> list[tuple[Any, ...]]:

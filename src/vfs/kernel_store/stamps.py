@@ -5,7 +5,7 @@ turn it is filed under, and the vid the session holds there, or null
 when it holds none. A read and a change put their stamps behind with
 :func:`put_stamps`, which sends nothing, and the flush writes them with
 :func:`write_stamps`. A change finds what the session holds with
-:func:`session_stamps`: what still waits in this process, then one read
+:func:`stamps_in_turn`: what still waits in this process, then one read
 for the rest.
 
 The current stamp of a path is the one stored last. Each write of a
@@ -15,7 +15,7 @@ A stamp may be lost: a dropped stamp costs the guard on its own path,
 or one refusal that a read clears, and nothing else.
 
     put_stamps(store, meter, ref, [stamp_row(ref, "/notes/a.md", NO_TURN, vid)])
-    held = await session_stamps(store, ref, ["/notes/a.md"])
+    held = await stamps_in_turn(store, ref, ["/notes/a.md"], NO_TURN)
 
 A session keeps at most :data:`SESSION_STAMP_BYTES` of stamps. A
 :class:`StampMeter` counts what a process puts behind for each session
@@ -239,11 +239,6 @@ async def current_stamps(
         read = select(stamps.c.path, stamps.c.vid, stamps.c.request_key, stamps.c.held).where(named)
         found.update({row.path: Stamp(row.vid, row.request_key, row.held) for row in await transaction.execute(read)})
     return found
-
-
-async def session_stamps(store: KernelStore, ref: SessionRef, paths: Sequence[str]) -> dict[str, Stamp]:
-    """What *ref*'s session holds of each of *paths*, for a call outside every turn; see :func:`stamps_in_turn`."""
-    return (await stamps_in_turn(store, ref, paths, NO_TURN)).stamps
 
 
 async def stamps_in_turn(store: KernelStore, ref: SessionRef, paths: Sequence[str], number: int) -> TurnStamps:

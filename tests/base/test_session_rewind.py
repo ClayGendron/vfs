@@ -11,13 +11,13 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from tests.base.test_authority import CALLS
-from tests.base.test_session_guard import Recording, flushes_held
+from tests.base.test_session_guard import Recording, flushes_held, refused_as_changed
 from tests.base.test_session_turns import calls_of, stamps_of, words
 from tests.support.base_doubles import RecorderStorage
 from tests.support.kernel_store import statements_of
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
-from vfs.exceptions import NotFoundError, ValidationError
+from vfs.exceptions import NotFoundError, ValidationError, VFSError
 from vfs.kernel_store.rewinds import NO_SUCH_TURN
 from vfs.kernel_store.store import KernelStoreUnavailable
 from vfs.kernel_store.turns import SESSION_NOT_STORED, TURN_REMOVED
@@ -152,6 +152,27 @@ async def test_a_rewind_of_a_session_that_is_not_stored_is_not_found(
 
     assert refused.value.result is not None
     assert [error.message for error in refused.value.result.errors] == [f"Not found: {SESSION_NOT_STORED}"]
+
+
+async def test_a_store_that_is_away_raises_its_fact_from_a_rewind(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await session.start_turn("msg_1")
+    away = KernelStoreUnavailable(classified(ErrorKind.unavailable, detail="the store is away"))
+
+    async def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise away
+
+    monkeypatch.setattr(fs._kernel_store, "commit", refuse)
+
+    with pytest.raises(VFSError, match="the store is away") as raised:
+        await session.rewind(before_turn="msg_1")
+
+    monkeypatch.undo()
+    assert raised.value.result is not None and raised.value.result.ops == ("rewind",)
+    [error] = raised.value.result.errors
+    assert error.kind is ErrorKind.unavailable
+    assert [turn.id for turn in (await session.turns()).rows] == ["msg_1"]
 
 
 async def test_a_rewind_judges_no_right_leaves_no_call_and_does_not_move_last_used_at() -> None:
@@ -336,6 +357,41 @@ async def test_a_waiting_stamp_of_a_removed_turn_does_not_fill_a_precondition(
         assert written.success and storage.required("write")[-1] == {}
 
     assert await stamps_of(fs) == [("/a.md", 0, True)]
+
+
+async def test_a_kept_turns_change_is_decided_by_what_it_read_when_a_removed_turns_stamp_waits(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    """Guards a path skipped because a removed turn's row waits for it, so a kept turn's stale read is not found."""
+    await session.start_turn("msg_1")
+    assert (await session.read("/a.md")).success
+    await fs._kernel_store.drain()
+    await rival(fs)
+    later = await fs.session("thread-7", principal="ann")
+    await later.start_turn("msg_2")
+
+    with flushes_held():
+        assert (await later.read("/a.md")).success
+        await session.rewind(before_turn="msg_2")
+
+        refused_as_changed(await session.write(path="/a.md", content="mine\n"), "/a.md")
+
+    assert (await fs.read("/a.md", authority=SYSTEM)).rows[0].content == "theirs\n"
+
+
+async def test_a_change_in_a_live_turn_whose_own_stamp_waits_sends_the_one_read_of_its_turn(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    """Guards a change in a turn that trusts a waiting stamp and never asks whether its turn still stands."""
+    await session.start_turn("msg_1")
+
+    with flushes_held():
+        assert (await session.read("/a.md")).success
+        sent = statements_of(fs._kernel_store)
+
+        assert (await session.write(path="/a.md", content="mine\n")).success
+
+        assert words(sent) == ["SELECT"]
 
 
 async def test_the_handles_turn_is_left_as_it_is_and_a_start_turn_makes_its_changes_pass_again(

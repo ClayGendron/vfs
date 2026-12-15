@@ -21,6 +21,7 @@ from tests.kernel_store.test_turns import (
     NO_ENDINGS,
     NO_WAIT_SECONDS,
     NOT_STORED,
+    close_row,
     counter_of,
     keep_state,
     key_of,
@@ -39,7 +40,7 @@ from vfs.kernel_store import KernelStore
 from vfs.kernel_store.forks import fork_session
 from vfs.kernel_store.rewinds import NO_SUCH_TURN, rewind_turns
 from vfs.kernel_store.sessions import find, remove_session, resolve
-from vfs.kernel_store.stamps import Stamp, stamp_row, write_stamps
+from vfs.kernel_store.stamps import STAMPS, Stamp, TurnStamps, stamp_row, stamps_in_turn, write_stamps
 from vfs.kernel_store.turns import find_turn, start_turn, turns_page
 from vfs.results import ErrorKind
 from vfs.session_records import Rewind, SessionRef
@@ -267,6 +268,22 @@ async def test_a_rewind_of_a_session_that_is_not_stored_is_not_found_with_part_t
     refused_as_not_found(raised, NOT_STORED)
 
 
+@on_both_engines
+async def test_a_rewind_of_a_closing_session_is_not_found_and_removes_nothing(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Mutant: hold the row with no test of its removal, and a rewind cuts a session that is being ended."""
+    store = stores(clock=SteppedClock())
+    ref = await of_four_turns(store)
+    await close_row(store, ref)
+
+    with pytest.raises(NotFoundError) as raised:
+        await rewound(store, ref, "msg_3")
+
+    refused_as_not_found(raised, NOT_STORED)
+    assert await count_rows(store, store.tables.session_turns) == 4
+
+
 # ---------------------------------------------------------------------------
 # What the session remembers after
 # ---------------------------------------------------------------------------
@@ -297,6 +314,28 @@ async def test_the_current_stamp_of_each_path_after_a_rewind_is_the_kept_turns(
     assert held(await current(store, ref, [path])) == before
     await rewound(store, ref, "msg_3")
     assert held(await current(store, ref, [path])) == after
+
+
+@on_both_engines
+async def test_a_path_whose_waiting_stamp_names_a_removed_turn_is_read_again_from_the_store(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Mutant: read only the paths nothing waits for, and a kept turn is answered no stamp of what it read."""
+    store = stores(clock=SteppedClock())
+    ref = await of_four_turns(store)
+    gate = Gate()
+
+    with seams.installed("kernel-store:before-flush", gate):
+        store.put_behind(STAMPS, [stamp_row(ref, "/notes/a.md", 4, vid(0x99))], scope=ref.scope)
+        await rewound(store, ref, "msg_3")
+
+        found = await stamps_in_turn(store, ref, ["/notes/a.md"], 2)
+
+        gate.open()
+    await store.drain()
+
+    assert found == TurnStamps({"/notes/a.md": Stamp(vid(0x2A), None, None)}, live=True)
+    assert await current(store, ref, ["/notes/a.md"]) == {"/notes/a.md": Stamp(vid(0x2A), None, None)}
 
 
 @on_both_engines

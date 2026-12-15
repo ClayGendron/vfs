@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Final
 
 from sqlalchemy import select
 
+from vfs.kernel_store.sessions import locking
 from vfs.kernel_store.stamps import remove_stamps_from
 from vfs.kernel_store.turns import SESSION_NOT_STORED, remove_turns_from
 from vfs.session_records import Rewind, not_found
@@ -44,7 +45,7 @@ async def rewind_turns(store: KernelStore, transaction: Transaction, ref: Sessio
     """
     sessions, turns = store.tables.sessions, store.tables.session_turns
     live = (sessions.c.owner_id == ref.owner_id, sessions.c.id == ref.id, sessions.c.removed_at.is_(None))
-    hold = select(sessions.c.session_key).where(*live).with_for_update()
+    hold = locking(store, select(sessions.c.session_key).where(*live))
     key = (await transaction.execute(hold)).scalar_one_or_none()
     if key is None:
         raise not_found(SESSION_NOT_STORED, op="rewind")

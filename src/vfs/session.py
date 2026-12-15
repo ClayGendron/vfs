@@ -95,6 +95,11 @@ class AsyncSession:
     listing, a ``stat``, a glob, a grep and a search are not a read of a file, and an append is
     never held. What is remembered is written a moment after the call returns.
 
+    A turn changes two of those. A change through a handle whose turn a ``rewind`` removed is
+    refused as ``vfs.not_found``, and a change through a handle in a turn is refused as
+    ``vfs.unavailable`` while the kernel's store cannot be reached, each with ``write_guard``
+    true or false, because nothing can then show that the turn still stands.
+
     A handle holds its people as of the call that made it. Its turn is the one value on it that
     changes: ``start_turn`` sets it, and each call takes it once, as the call begins, so several
     calls may run through one handle at once and a ``start_turn`` part-way through a call does
@@ -228,13 +233,17 @@ class AsyncSession:
         turn is remembered as that turn read it, the next line of the shell starts where the last
         kept turn left it, and everything done outside every turn is kept. A cut before the first
         turn names the first turn. No file is changed: a file a removed turn changed stays as it
-        is, and the session's next change to it is refused until the file is read again.
+        is. The session's next change to such a file is refused until the file is read again when
+        a kept turn, or a call outside every turn, read it; a file only removed turns read is
+        changed as written, as a file the session holds no version of.
 
         A rewind cannot be undone. To keep the old line of the conversation, fork the session
         first. A removed turn's id may be started again, as a new turn with a new number.
 
         The handle's turn is left as it is. A handle still in a removed turn reads as before, and
-        each change through it is refused as ``vfs.not_found`` until it starts a turn.
+        each change through it is refused as ``vfs.not_found`` until it starts a turn. Two calls
+        through such a handle still reach a storage: an ``exec``, and a ``cli`` line whose long
+        output is saved under the session's folder.
 
         It raises ``TypeError`` for an id that is no ``str``, ``ValidationError`` for an unlawful
         one, and ``NotFoundError`` for a session that is no longer stored and for a turn the
