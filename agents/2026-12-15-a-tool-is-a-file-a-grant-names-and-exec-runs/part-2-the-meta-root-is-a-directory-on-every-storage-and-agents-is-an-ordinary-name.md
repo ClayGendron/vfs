@@ -4,7 +4,7 @@ A draft, written on 2026-12-15 against `dev` at `c279eb26`. It was reviewed that
 
 ## The outcome wanted
 
-An agent that runs `ls /.vfs` on any storage, fresh or full, at the root or at a mount, sees a directory that holds `trash`. `stat`, `ls` and `tree` agree about it, whole or a page at a time, and the answer costs no statement more than the same call at an absent path. The parts that follow have a directory to add `bin`, `mcp` and `skills` to. A `.wasm` core module written as bytes reads back `application/wasm`. `/.agents` means nothing special, and a developer who writes a skill says where it goes: `Skill(...).to_entries(at="/skills")`.
+An agent that runs `ls /.vfs` on any storage, fresh or full, at the root or at a mount, sees a directory that holds `trash`. `stat`, `ls` and `tree` agree about it, whole or a page at a time, and the answer costs no statement more than the same call at an absent path. The parts that follow have a directory to add `bin`, `mcp` and `skills` to. A `.wasm` core module written as bytes reads back `application/wasm`. `/.agents` means nothing special, and a host that writes a skill says where it goes: `Skill(...).to_entries(at="/skills")`.
 
 ## Builds on
 
