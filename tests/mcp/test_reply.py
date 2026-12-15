@@ -457,6 +457,22 @@ def test_a_run_whose_facts_leave_room_for_one_marker_and_not_two_stays_within_th
         assert len(drawn) <= text, text
 
 
+def test_a_short_stream_kept_whole_beside_a_cut_one_stays_within_the_text_budget() -> None:
+    """Breaks if the floor leaves out the stream the shares keep whole beside the one they cut."""
+    warning = classified(ErrorKind.not_found, Path("/nope"), severity=Severity.warning)
+    answer = Run(ops=("cli",), stdout=_numbered(12), stderr=_numbered(12, "err"), errors=[warning])
+    for text in range(150, 420):
+        drawn = _text(to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(text=text)))
+        assert len(drawn) <= text, text
+    for size in range(32_560, 32_680, 4):
+        wide = classified(ErrorKind.unavailable, detail="x" * size, severity=Severity.warning)
+        long = Run(
+            ops=("cli",), stdout=_numbered(5_000), stderr="cat: /nope: No such file or directory\n", errors=[wide]
+        )
+        drawn = _text(to_call_tool_result(long, revision=MODERN))
+        assert len(drawn) <= WireBudgets().text, size
+
+
 def test_a_cut_that_reaches_the_error_stream_splits_it_at_the_seam() -> None:
     """Breaks if the shown head is split between the streams anywhere but where standard output ends."""
     answer = Run(ops=("cli",), stdout=_numbered(3), stderr=_numbered(30_000, "err"), exit_code=1)

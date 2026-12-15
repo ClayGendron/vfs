@@ -56,7 +56,14 @@ from typing import TYPE_CHECKING, Any, Final, Generic, Literal, NamedTuple, Type
 from pydantic import ValidationError
 
 from vfs import decisions, judging, steps
-from vfs.authority import Authority, caller_for, owner_refusal, runs_anonymous, warn_if_system_default
+from vfs.authority import (
+    Authority,
+    caller_for,
+    effective_caller,
+    owner_refusal,
+    runs_anonymous,
+    warn_if_system_default,
+)
 from vfs.call_ids import note_current_mount
 from vfs.call_log import LOG_LIFETIME, CallLog, logs_calls, validate_log_options
 from vfs.caller_rights import shown_rights
@@ -2827,23 +2834,29 @@ class AsyncVirtualFileSystem(Kernel):
         paths: dict[Stream, str] = {stream: output_path(folder, stem, stream) for stream in _STREAMS}
         hints = {stream: stream_hint(stream, op=op, path=path) for stream, path in paths.items()}
         cuts = reply_cut(run, budget=REPLY_CHARACTERS, hints=hints)
-        entries = [_output_entry(paths[cut.stream], getattr(run, cut.stream)) for cut in cuts]
-        written = await self.write(entries, if_absent=True, parents=True, authority=who)
-        if written.success:
-            saved = tuple(
-                SavedStream(
-                    stream=cut.stream,
-                    path=paths[cut.stream],
-                    characters_removed=cut.characters_removed,
-                    rows_remaining=cut.rows_remaining,
+        try:
+            entries = [_output_entry(paths[cut.stream], getattr(run, cut.stream)) for cut in cuts]
+        except ValueError:
+            # A stream no file can hold, as a lone surrogate a storage's answer carried: the save is refused.
+            kind = ErrorKind.invalid
+        else:
+            written = await self.write(entries, if_absent=True, parents=True, authority=who)
+            if written.success:
+                saved = tuple(
+                    SavedStream(
+                        stream=cut.stream,
+                        path=paths[cut.stream],
+                        characters_removed=cut.characters_removed,
+                        rows_remaining=cut.rows_remaining,
+                    )
+                    for cut in cuts
                 )
-                for cut in cuts
-            )
-            return with_cut(run, cuts, saved=saved, refusal=None)
-        kind = kind_family(written.failures[0].kind) or ErrorKind.internal
+                return with_cut(run, cuts, saved=saved, refusal=None)
+            kind = kind_family(written.failures[0].kind) or ErrorKind.internal
+        first = Path(paths[cuts[0].stream])
         # The not-saved hint may be wider than the path, so the cut is worked out again with it.
         cuts = reply_cut(run, budget=REPLY_CHARACTERS, hints={s: stream_hint(s, op=op, refusal=kind) for s in _STREAMS})
-        refusal = classified(kind, Path(entries[0].path), detail=_NOT_SAVED_DETAIL, severity=Severity.warning)
+        refusal = classified(kind, first, detail=_NOT_SAVED_DETAIL, severity=Severity.warning)
         return with_cut(run, cuts, saved=(), refusal=refusal)
 
     def shell_deadline_ms(self) -> int:
@@ -2924,7 +2937,7 @@ class AsyncVirtualFileSystem(Kernel):
         answer = await self._route_single("exec", Outcome, path, None, call=call, authority=authority, **asked)
         # Only the kernel names a saved file: what a storage put there is dropped before the save.
         run = run_of(answer).model_copy(update={"saved": ()})
-        return await self._with_saved_output(run, caller_for(authority, self._default_authority, op="exec"))
+        return await self._with_saved_output(run, effective_caller(authority, self._default_authority))
 
     # -------------------------------------------------------------------
     # public methods — grants

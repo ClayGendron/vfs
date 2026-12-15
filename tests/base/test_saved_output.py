@@ -262,6 +262,26 @@ def test_the_synchronous_face_saves_as_the_asynchronous_one() -> None:
         assert len(session.read(saved.path).rows[0].content or "") == 108_894
 
 
+async def test_a_member_added_to_an_audience_reads_its_saved_files_and_other_people_do_not(
+    fs: AsyncVirtualFileSystem,
+) -> None:
+    """Guards a saved file that stays with the people who were there, or that the new member reaches alone."""
+    room = await fs.session("room", audience=("ann", "bob"), actor="bot")
+    (saved,) = (await room.cli(LONG)).saved
+    await room.audience.add_member("cy")
+
+    joined = await fs.session("room", audience=("ann", "bob", "cy"), actor="bot")
+    alone = await fs.session("room", principal="cy")
+    pair = Authority.on_behalf_of({Principal("ann"), Principal("bob")}, actor=Principal("bot", kind="service"))
+
+    assert len(await body(joined, saved.path)) == 108_894
+    assert [error.kind for error in (await alone.read(saved.path)).errors] == [ErrorKind.not_found]
+    for outside in (pair, Authority.of(Principal("cy"))):
+        assert [error.kind for error in (await fs.read(saved.path, authority=outside)).errors] == [ErrorKind.not_found]
+    nobody = await fs.read(saved.path, authority=Authority.anonymous())
+    assert [error.kind for error in nobody.errors] == [ErrorKind.unauthenticated]
+
+
 # ---------------------------------------------------------------------------
 # exec
 # ---------------------------------------------------------------------------
@@ -296,6 +316,46 @@ async def test_a_storages_exec_answer_cannot_claim_a_saved_file(
 
     assert (through.stdout, through.saved) == ("short\n", ())
     assert direct.saved == ()
+
+
+@pytest.mark.parametrize("stray", ["\ud800", "\x00\ud800"], ids=["surrogate", "nul-and-surrogate"])
+async def test_an_exec_stream_no_file_can_hold_is_cut_and_one_warning_says_it_was_not_saved(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, stray: str
+) -> None:
+    """Guards a tool that has run and whose reply is lost to an exception raised while its file was built."""
+    printed = f"row {stray}\n" * 9_000
+    tool = RunnerStorage(answer=Run(ops=("exec",), stdout=printed))
+    await fs.add_mount(tool, "/bin", authority=SYSTEM)
+
+    run = await session.exec("/bin/tool")
+
+    (warning,) = run.errors
+    assert (warning.kind, warning.severity, run.saved) == (ErrorKind.invalid, Severity.warning, ())
+    assert warning.message.endswith("the cut output of this call was not saved")
+    assert marker_of(run.stdout).endswith("; stdout was not saved (vfs.invalid)]")
+    assert len(run.stdout) <= REPLY_CHARACTERS and printed.startswith(run.stdout[: run.stdout.rfind("[output")])
+    assert await names(fs, FOLDER) == []
+
+
+async def test_a_reply_of_exactly_reply_characters_is_whole_and_one_more_is_cut(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards the edge of the bound: a reply that fits it is never cut, and nothing is saved for it."""
+    line = "x" * 63 + "\n"
+    at = line * (REPLY_CHARACTERS // 64)
+    tool = RunnerStorage(answer=Run(ops=("exec",), stdout=at))
+    over = RunnerStorage(answer=Run(ops=("exec",), stdout=at + "y"))
+    await fs.add_mount(tool, "/bin", authority=SYSTEM)
+    await fs.add_mount(over, "/sbin", authority=SYSTEM)
+
+    writes = spied_writes(fs, monkeypatch)
+    whole = await session.exec("/bin/tool")
+    assert writes == []
+    cut = await session.exec("/sbin/tool")
+
+    assert (len(at), whole.stdout, whole.saved, len(writes)) == (REPLY_CHARACTERS, at, (), 1)
+    assert len(cut.saved) == 1 and len(cut.stdout) < REPLY_CHARACTERS
+    assert await names(fs) == [cut.saved[0].path]
 
 
 # ---------------------------------------------------------------------------

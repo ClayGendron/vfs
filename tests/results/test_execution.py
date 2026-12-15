@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import tracemalloc
 from typing import Any
 
 import pytest
@@ -20,6 +21,7 @@ from vfs.results.execution import (
     Stream,
     exit_status,
     fit_run,
+    marker_floor,
     reply_cut,
     run_hint,
     run_of,
@@ -591,3 +593,59 @@ def test_a_run_drawn_at_every_budget_is_never_longer_than_its_whole_text() -> No
         markers = text.count("[output truncated")
         if markers == 0:
             assert text == whole, budget
+
+
+# ---------------------------------------------------------------------------
+# What a cut costs, and the edges of the shares
+# ---------------------------------------------------------------------------
+
+
+def test_a_cut_of_two_million_lines_builds_nothing_for_each_line() -> None:
+    """Guards a cut whose memory grows with the lines of the whole stream, where only its head is kept."""
+    run = Run(ops=("exec",), stdout="y\n" * 2_000_000, stderr="e\n" * 2_000_000)
+    hints = {stream: stream_hint(stream, op="exec") for stream in ("stdout", "stderr")}
+    tracemalloc.start()
+    try:
+        cuts = reply_cut(run, budget=REPLY_CHARACTERS, hints=hints)  # ty: ignore[invalid-argument-type]
+        floor = marker_floor(run, REPLY_CHARACTERS)
+        _now, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert [(cut.stream, cut.rows_remaining > 1_990_000) for cut in cuts] == [("stdout", True), ("stderr", True)]
+    assert 0 < floor < 200
+    # The heads and markers are a few times the reply; a list of every line was hundreds of megabytes.
+    assert peak < 8 * REPLY_CHARACTERS
+
+
+def test_a_stream_of_exactly_half_the_reply_is_kept_whole() -> None:
+    """Guards the edge of the shares: at half the reply a stream is whole, and one character past it is cut."""
+    half = REPLY_CHARACTERS // 2
+    hints = {stream: stream_hint(stream, op="cli") for stream in ("stdout", "stderr")}
+    at = Run(ops=("cli",), stdout=_numbered(2_000)[:half], stderr=_numbered(9_000, "err"))
+    past = Run(ops=("cli",), stdout=_numbered(2_000)[: half + 1], stderr=_numbered(9_000, "err"))
+    flipped = Run(ops=("cli",), stdout=_numbered(9_000), stderr=_numbered(2_000, "err")[:half])
+    assert [cut.stream for cut in reply_cut(at, budget=REPLY_CHARACTERS, hints=hints)] == ["stderr"]  # ty: ignore[invalid-argument-type]
+    assert [cut.stream for cut in reply_cut(past, budget=REPLY_CHARACTERS, hints=hints)] == ["stdout", "stderr"]  # ty: ignore[invalid-argument-type]
+    assert [cut.stream for cut in reply_cut(flipped, budget=REPLY_CHARACTERS, hints=hints)] == ["stdout"]  # ty: ignore[invalid-argument-type]
+
+
+def test_a_stream_cut_beside_a_saved_one_is_told_it_was_not_saved_where_a_reply_is_drawn() -> None:
+    """Guards a drawn reply that tells a stream nothing was saved while its other stream names a file."""
+    saved = SavedStream(
+        stream="stdout", path="/tmp/ann/s1/output/a.stdout.txt", characters_removed=50, rows_remaining=5
+    )
+    kept = "".join(f"line {n}\n" for n in range(40)) + "[output truncated: 50 characters removed, 5 rows remaining]\n"
+    run = Run(ops=("cli",), stdout=kept, stderr=_numbered(400, "err"), saved=(saved,))
+    fitted = fit_run(run, budget=600, max_errors=None)
+    by_stream = {cut.stream: cut.marker for cut in fitted.cuts}
+    assert by_stream["stdout"].endswith("; stdout is saved whole in /tmp/ann/s1/output/a.stdout.txt]")
+    assert by_stream["stderr"].endswith("; stderr was not saved: narrow the command or redirect it to a file]")
+
+
+def test_the_lift_drops_an_extra_named_saved() -> None:
+    """Guards a storage's plain answer whose extra names a file the kernel never wrote."""
+    claimed = [{"stream": "stdout", "path": "/tmp/ann/s1/planted.txt", "characters_removed": 1, "rows_remaining": 1}]
+    answer = Rows[EntryRow].model_validate({"ops": ["exec"], "saved": claimed, "note": "kept"})
+    lifted = run_of(answer)
+    assert lifted.saved == ()
+    assert (lifted.model_extra or {}) == {"note": "kept"}

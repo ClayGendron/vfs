@@ -18,10 +18,10 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, NamedTuple, NoR
 from pydantic import BaseModel, Field, field_validator
 
 from vfs.result_errors import ErrorKind, Severity, kind_family
-from vfs.results.cut import RENDER_CHARACTER_BUDGET, Body, checked_budget, cut_body
+from vfs.results.cut import RENDER_CHARACTER_BUDGET, checked_budget
 from vfs.results.envelope import Outcome
 from vfs.results.projection import validate_projection
-from vfs.results.render import output_marker, printed_lines, render_errors
+from vfs.results.render import output_marker, printed_line_count, render_errors, whole_lines_within
 
 if TYPE_CHECKING:
     from vfs.result_errors import ResultError
@@ -271,10 +271,7 @@ def fit_run(run: Run, *, budget: int | None, max_errors: int | None) -> FittedRu
     whole = f"{run.stdout}{run.stderr}{tail}"
     if limit is None or len(whole) <= limit - len(after):
         return FittedRun(f"{whole}{after}", run.stdout, run.stderr, 0, 0, hint)
-    op = run.op or ""
-    paths = {saved.stream: saved.path for saved in run.saved}
-    hints = {stream: stream_hint(stream, op=op, path=paths.get(stream), other_saved=bool(paths)) for stream in _STREAMS}
-    cuts = reply_cut(run, budget=max(0, limit - len(after) - len(tail)), hints=hints)
+    cuts = reply_cut(run, budget=max(0, limit - len(after) - len(tail)), hints=_hints(run))
     shown = {cut.stream: cut for cut in cuts}
     out, err = (_drawn(shown[stream]) if stream in shown else getattr(run, stream) for stream in _STREAMS)
     heads = [shown[stream].head if stream in shown else getattr(run, stream) for stream in _STREAMS]
@@ -333,18 +330,22 @@ def with_cut(
 
 
 def marker_floor(run: Run, budget: int) -> int:
-    """The characters the markers of *run* take when its streams share *budget*: one line for each stream cut.
+    """The fewest characters the streams of *run* take when they share *budget*, or 0 when both fit it whole.
 
-    Each marker is counted at its widest and with its newline, and no
-    wider than its stream, since a cut that is not shorter is not taken.
+    A stream the shares keep whole is counted in full, and a stream they
+    cut as its marker line: the marker at its widest with its newline,
+    and no wider than its stream, since a cut that is not shorter is not
+    taken.
     """
-    op = run.op or ""
-    paths = {saved.stream: saved.path for saved in run.saved}
-    floor = 0
-    for stream, _ in _shares(len(run.stdout), len(run.stderr), budget):
+    shares = _shares(len(run.stdout), len(run.stderr), budget)
+    if not shares:
+        return 0
+    cut = [stream for stream, _ in shares]
+    hints = _hints(run)
+    floor = sum(len(getattr(run, stream)) for stream in _STREAMS if stream not in cut)
+    for stream in cut:
         text = getattr(run, stream)
-        hint = stream_hint(stream, op=op, path=paths.get(stream), other_saved=bool(paths))
-        floor += min(len(text), len(output_marker(len(text), len(printed_lines(text)), hint)) + 1)
+        floor += min(len(text), len(output_marker(len(text), printed_line_count(text), hints[stream])) + 1)
     return floor
 
 
@@ -496,6 +497,13 @@ def run_of(answer: Outcome) -> Run:
 # ---------------------------------------------------------------------------
 
 
+def _hints(run: Run) -> dict[Stream, str]:
+    """The hint of each stream of *run* where a reply is drawn: its saved file, or that it has none."""
+    op = run.op or ""
+    paths = {saved.stream: saved.path for saved in run.saved}
+    return {stream: stream_hint(stream, op=op, path=paths.get(stream), other_saved=bool(paths)) for stream in _STREAMS}
+
+
 def _shares(out: int, err: int, budget: int) -> list[tuple[Stream, int]]:
     """Each stream past its share of *budget*, with that share, for streams of *out* and *err* characters."""
     if out + err <= budget:
@@ -515,17 +523,13 @@ def _stream_cut(stream: Stream, text: str, share: int, hint: str, saved: SavedSt
         # The last line of a saved stream is the marker the kernel drew: it is no row of the file.
         body = text[: text.rstrip("\n").rfind("\n") + 1]
         removed, rows = saved.characters_removed, saved.rows_remaining
-    lines = printed_lines(body)
-    widest = output_marker(len(body) + removed, len(lines) + rows, hint)
+    lines = printed_line_count(body)
+    widest = output_marker(len(body) + removed, lines + rows, hint)
     # A newline before the marker, the marker drawn at its widest, and the newline after it.
-    cut = cut_body(Body(lines, ""), max(0, share - 1 - len(widest) - 1))
-    kept = StreamCut(
-        stream,
-        cut.text,
-        removed + cut.characters_removed,
-        rows + cut.rows_remaining,
-        output_marker(removed + cut.characters_removed, rows + cut.rows_remaining, hint),
-    )
+    head = whole_lines_within(body, max(0, share - 1 - len(widest) - 1))
+    removed += len(body) - len(head)
+    rows += lines - printed_line_count(head)
+    kept = StreamCut(stream, head, removed, rows, output_marker(removed, rows, hint))
     return kept if len(_drawn(kept)) < len(text) else None
 
 

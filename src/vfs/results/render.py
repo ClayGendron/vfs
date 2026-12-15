@@ -819,6 +819,22 @@ def printed_lines(output: str) -> list[Block]:
     return blocks
 
 
+def printed_line_count(output: str) -> int:
+    """The lines of *output* as :func:`printed_lines` counts them, with no object built for a line."""
+    return output.count("\n") + (1 if output and not output.endswith("\n") else 0)
+
+
+def whole_lines_within(output: str, allowance: int) -> str:
+    """The longest run of the first whole lines of *output* within *allowance* characters; all of it when it fits.
+
+    It reads at most *allowance* characters of a longer *output*, so a
+    cut costs what it keeps and never what the stream holds.
+    """
+    if len(output) <= allowance:
+        return output
+    return output[: output.rfind("\n", 0, max(0, allowance)) + 1]
+
+
 def output_marker(removed: int, remaining: int, hint: str | None) -> str:
     """``[output truncated: N characters removed, R rows remaining; <hint>]``, without the hint when none."""
     counts = f"{_pluralize('character', removed)} removed, {_pluralize('row', remaining)} remaining"
