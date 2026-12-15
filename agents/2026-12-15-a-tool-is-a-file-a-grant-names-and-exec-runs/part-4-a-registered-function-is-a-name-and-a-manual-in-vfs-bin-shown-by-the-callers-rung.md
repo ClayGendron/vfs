@@ -185,7 +185,7 @@ Out, and where each goes:
 - Binding words to the schema, the `Usage:` line a manual gains, `stdin=`: part 6.
 - The context parameter, which is left out of the schema: part 7.
 - Finding a tool by its bare name in a line: part 9.
-- `/.vfs/mcp` and `/.vfs/skills`: parts 11 and 14.
+- `/.vfs/mcp`: part 11. `/.vfs/skills` is no directory, by the ruling of 2026-12-15 that part 14 carries.
 - `approval=` and `version=`: the second part of spec 3.
 - Ranked search over tools: after 0.1.0, by the plan's choice 6.
 - A tool registered for one session or one caller only. A tool is the file system's, and who may see it is a grant.

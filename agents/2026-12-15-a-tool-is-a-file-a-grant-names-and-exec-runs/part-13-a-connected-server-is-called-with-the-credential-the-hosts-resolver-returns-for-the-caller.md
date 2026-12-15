@@ -291,7 +291,7 @@ Out, each with where it goes:
 - A credential that is not a bearer token: a second maker, when a server needs one; choice 2.
 - A keyword for a child's environment: choice 4.
 - A way for a host to close one caller's connections at once, without waiting for that caller's next call: not specified here.
-- The skills view: part 14.
+- The listing of skills: part 14.
 
 ## What the docs must say
 

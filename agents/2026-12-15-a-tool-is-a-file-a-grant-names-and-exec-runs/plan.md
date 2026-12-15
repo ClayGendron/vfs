@@ -73,6 +73,8 @@ Two rulings of the session spec bind this work. A session's folder is `/tmp/<own
 
 Two rulings were made on 2026-12-15, on the two questions part 12 put. A block of bytes a server's tool returns is saved as a file in the session's folder, so the session spec's sentence "No block is saved as a file of its own kind" is the text that changes. With no session the caller is answered one line that names the block's media type and size, and the bytes are not kept, which reverses the last clause of ruling 60. Part 12 carries both as its decision 22.
 
+A third ruling of 2026-12-15 withdrew the skills view. A well-formed `SKILL.md` is all that identifies a skill, a skill's files are searched as any file is, and a command of the shell lets a caller see every skill it may read. Part 14 was written again to it.
+
 ## What moved in the tree since the sources were checked
 
 The 2026-11-25 sources were checked at `27f3d24d`, and the `exec` spec at `64179203`. Since then `dev` gained what those sources planned around, and each part reads its source with these in hand.
@@ -97,7 +99,7 @@ Run on 2026-12-15 by the probe, on a SQLite file system with one policy that rec
 - **The kernel asks no permission map for `exec`.** A test storage that serves `exec`, mounted beneath a root posture of `none`, ran it for a caller with no grant and for a caller with no name. That is the protocol as written: a storage that declares `exec` judges the caller itself (`src/vfs/storage/protocol.py:567`). The row `"exec": Needs("read")` of `VERB_RUNGS` (`src/vfs/ops.py:375`) is read by no judgement the probe reached.
 - **A line runs no file.** In a directory holding `s.sh` with the bit set, `./s.sh` and `/work/s.sh` answered 127 "No such file or directory", `bash s.sh` and `sh s.sh` answered 127 "command not found", and a directory added to `PATH` changed nothing. `type grep` printed "grep is a shell builtin", and `hash` printed nothing.
 - **`exec` is listed at `/mcp/verbs` only when the capabilities hold it** (`src/vfs/mcp/schemas.py:236`), and no shipped storage declares it.
-- **None of the names exists.** `tool`, `Tool`, `ToolError`, `ToolContext`, `AsyncToolContext`, `Credential`, `CredentialResolver`, `add_tool`, `remove_tool`, `add_mcp`, `remove_mcp`, `holds_all` and `skill_paths` are absent from `src/`. The root storage has `holds` and `admits`.
+- **None of the names exists.** `tool`, `Tool`, `ToolError`, `ToolContext`, `AsyncToolContext`, `Credential`, `CredentialResolver`, `add_tool`, `remove_tool`, `add_mcp`, `remove_mcp` and `holds_all` are absent from `src/`. The root storage has `holds` and `admits`.
 - **A posture and a grant already name a tool's path.** On a default file system three callers each held `read_write` at `/.vfs/bin/publish`. After `set_posture / none` each held `none`; after `set_posture /.vfs/bin read` each held `read`; after a grant of `contribute` at the path its grantee held `contribute` and the others `read`.
 
 ## The fourteen parts
@@ -117,7 +119,7 @@ Run on 2026-12-15 by the probe, on a SQLite file system with one policy that rec
 | [11](part-11-a-connected-mcp-server-is-a-directory-listed-and-read-by-the-callers-rung-and-nothing-is-called.md) | A connected MCP server is a directory: `/.vfs/mcp/<server>/tools`, `resources` and `prompts`, each tool a manual rendered from the server's own description and schema, listed and read by the caller's rung. No tool is called. | the MCP directory, the three studies and the decisions on connection, snapshots, the catalogue, the manual and resources |
 | [12](part-12-exec-of-a-connected-servers-tool-sends-one-call-behind-a-claim-committed-first-and-the-reply-is-a-run.md) | `exec` of a server's tool sends one call, behind a claim written and committed first. The reply becomes a `Run`, each failure has one classified answer, and a block that is no text reaches the caller by one stated rule. | the MCP directory, the send-once rule, the classification table and the blocks; ruling 60 |
 | [13](part-13-a-connected-server-is-called-with-the-credential-the-hosts-resolver-returns-for-the-caller.md) | A connected server is called with the credential the host's resolver returns for the call's actor and subject. Connections are pooled by that pair, a 401 is one stated answer, and no credential is logged, rendered or handed to a tool. | the per-caller credential, all sixteen decisions |
-| [14](part-14-a-host-names-the-directories-that-hold-skills-and-a-caller-reads-each-skill-it-is-shown-at-vfs-skills.md) | A host names the directories that hold skills, and each visible skill is listed at `/.vfs/skills/<name>`. | the views, decisions 5 and 6 |
+| [14](part-14-a-lines-skills-lists-every-skill-its-caller-may-read-found-by-the-skill-md-its-directory-holds.md) | A skill is a directory whose `SKILL.md` is well-formed, wherever it is stored. `skills` in a line lists each one its caller may read, and a `glob` by name seeks an index. No view is served. | the ruling of 2026-12-15, in place of the views' decisions 5 and 6 |
 
 ## The order, and what waits on what
 
@@ -129,7 +131,7 @@ Part 2 is first and stands alone. Parts 3 and 8 depend on nothing else in this w
 - Part 10 follows 5 and 8.
 - Part 11 follows 4, for the served head and the rule of visibility, and the three studies its source's decision 1 names are run before it is built.
 - Part 12 follows 11 and 6. Part 13 follows 12.
-- Part 14 follows 2, 3 and 4: part 3 for a caller with no name, and part 4's second pull request for the selection of a head.
+- Part 14 follows no other part. Its first pull request is the storage's alone.
 
 Parts 2 to 10 are the core of spec 5 without a connected server, and a host can ship tools when they land. Parts 11 to 13 are the connected server. Part 14 is the smallest and is the first to move if the release is short of time.
 
@@ -157,7 +159,7 @@ A name is made by one part and read by the others.
 | 11 | `add_mcp` with its keywords `list_floor_ms=`, `catalogue_bytes=`, `resource_bytes=` and `in_flight=`, `remove_mcp`, `mcp_servers`, `MCP_IN_FLIGHT`, `MCP_LIST_FLOOR_MS`, `MCP_CONNECT_MS`, `MCP_LIST_PAGES`, `MCP_DESCRIPTOR_BYTES`, `MCP_CATALOGUE_BYTES`, `MCP_RESOURCE_BYTES`, `MCP_FRAME_BYTES`, `MCP_SNAPSHOT_OFFLOAD_BYTES`, `MANIFEST_DESCRIPTION_BUDGET`, `MANIFEST_CELL_BUDGET` | the router's read path for the head `/.vfs/mcp` |
 | 12 | the table `vfs_call_claims` of the kernel store and its format number, `MCP_BLOCK_LIMIT` | part 11's refusal of `exec` beneath `/.vfs/mcp`, the `executable` of a server's tool, and part 10's `callable_by`, which gains a server's tools |
 | 13 | `Credential`, `CredentialResolver`, in `src/vfs/credentials.py`; the keywords `credentials=` and `caller_connections=` of `add_mcp`; `MCP_CALLER_CONNECTIONS`, `MCP_POOL_SNAPSHOTS`, `MCP_LIVE_CREDENTIALS`, `MCP_CALLER_IDLE_MS` | part 11's one connection a server, which is one for each caller where the host gave a resolver; part 11's read, which waits for a caller's first open; the order of part 12's gates on such a server; part 12's `callable_by` |
-| 14 | the constructor's `skill_paths=`; `SKILL_SLICE`, `SKILL_SLICE_CEILING`, in `src/vfs/skill_view.py` | the router's read path for the head `/.vfs/skills`; the refusal of `grant` and `set_posture` beneath it; the rung of `vfs.skills` |
+| 14 | `manifest_head` and `ManifestHead`, in `src/vfs/skills.py`; the host program `skills`, with `SKILL_PAGE` and `SKILL_HEAD_BYTES` | the index of the live rows on `(name, path)`; the equality a `glob` arm rides for a whole name; the rung of `vfs.skills` |
 
 ## What each part rules that its source left
 
@@ -215,11 +217,11 @@ Each is put once, with the side this plan takes. The first three are the ones [t
 2. **Whether the run record's status document is kept.** The side taken: it is not. The line's row in the call log holds its text, and each `exec` a line makes leaves a row whose parent is the line's.
 3. **What a tool call's reply says when its blocks are cut and there is no session's folder.** The side taken: the blocks stay in the reply, the wire adapter's budgets decide what is cut, and the marker says that nothing was saved, as a line's does.
 4. **How a block that is no text reaches a `Run`.** The side taken, for part 12 to prove or change: a text block is written to standard output; any other block is saved as a normal file in the session's folder and standard output holds one line naming its path and media type; with no session the line names the block's media type and size and says it was not kept.
-5. **Whether the skills view is in 0.1.0.** The side taken: it is, as part 14, last, and it is the first part to move after the release if time is short.
+5. **Whether skills are in 0.1.0.** Ruled on 2026-12-15: no view is served. A skill is a directory with a well-formed `SKILL.md`, and a command of the shell lists the skills a caller may read. That command is part 14, last, and it is the first part to move after the release if time is short.
 6. **Whether ranked search over the tool catalogue is in 0.1.0.** The side taken: it is not.
 7. **The question for many paths is made by part 3 and not by the job, and is named `rungs_at`.** The side taken: part 3, under that name; part 3's own choice 1 gives the other side.
 8. **The default `PATH` of a line.** The side taken, for part 9: `/.vfs/bin` alone, the one directory only a host can fill, so a registered tool is found by its bare name and no file a caller planted runs for whoever types its name.
-9. **Whether `/.vfs/bin`, `/.vfs/mcp` and `/.vfs/skills` are listed when they are empty.** The side taken: each is a directory of the root on every file system and is empty when nothing is registered, connected or configured, so `ls /.vfs/bin` never answers an error and a `PATH` never names a directory that is missing. The other side lists a head only while it holds something, and `ls /.vfs` then differs from one file system to the next.
+9. **Whether `/.vfs/bin` and `/.vfs/mcp` are listed when they are empty.** `/.vfs/skills` was the third and is no directory since the ruling of 2026-12-15. The side taken: each is a directory of the root on every file system and is empty when nothing is registered, connected or configured, so `ls /.vfs/bin` never answers an error and a `PATH` never names a directory that is missing. The other side lists a head only while it holds something, and `ls /.vfs` then differs from one file system to the next.
 
 ## Not checked
 
