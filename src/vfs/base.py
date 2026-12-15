@@ -184,10 +184,18 @@ from vfs.results import (
     refused,
     validation_message,
 )
-from vfs.results.execution import REPLY_CHARACTERS, SavedStream, Stream, reply_cut, run_of, stream_hint, with_cut
+from vfs.results.execution import (
+    REPLY_CHARACTERS,
+    STREAMS,
+    SavedStream,
+    Stream,
+    reply_cut,
+    run_of,
+    stream_hint,
+    with_cut,
+)
 from vfs.results.kinds import Severity
-from vfs.rewind import PREVIEW_ALONE, rewind_files
-from vfs.rewind import Kernel as RewindKernel
+from vfs.rewind import PREVIEW_ALONE, RewindKernel, rewind_files
 from vfs.session import AsyncSession
 from vfs.session_folders import (
     SESSION_FOLDER_SLICE,
@@ -299,7 +307,6 @@ _SHELL_STATE_DETAIL: Final = (
 
 # The detail of the warning a reply gains when its cut streams could not be saved.
 _NOT_SAVED_DETAIL: Final = "the cut output of this call was not saved"
-_STREAMS: Final[tuple[Stream, ...]] = ("stdout", "stderr")
 
 # The verbs of a pair of paths and the verbs of rights. Each group answers with one type, which its name states.
 _PairOp = Literal["move", "copy"]
@@ -3081,7 +3088,7 @@ class AsyncVirtualFileSystem(Kernel):
             return run
         op = run.op or ""
         stem = new_output_stem()
-        paths: dict[Stream, str] = {stream: output_path(folder, stem, stream) for stream in _STREAMS}
+        paths: dict[Stream, str] = {stream: output_path(folder, stem, stream) for stream in STREAMS}
         hints = {stream: stream_hint(stream, op=op, path=path) for stream, path in paths.items()}
         cuts = reply_cut(run, budget=REPLY_CHARACTERS, hints=hints)
         try:
@@ -3105,7 +3112,7 @@ class AsyncVirtualFileSystem(Kernel):
             kind = kind_family(written.failures[0].kind) or ErrorKind.internal
         first = Path(paths[cuts[0].stream])
         # The not-saved hint may be wider than the path, so the cut is worked out again with it.
-        cuts = reply_cut(run, budget=REPLY_CHARACTERS, hints={s: stream_hint(s, op=op, refusal=kind) for s in _STREAMS})
+        cuts = reply_cut(run, budget=REPLY_CHARACTERS, hints={s: stream_hint(s, op=op, refusal=kind) for s in STREAMS})
         refusal = classified(kind, first, detail=_NOT_SAVED_DETAIL, severity=Severity.warning)
         return with_cut(run, cuts, saved=(), refusal=refusal)
 

@@ -35,7 +35,7 @@ from vfs.authority import (
     caller_for,
     principal_id,
 )
-from vfs.results import ErrorKind, ResultError, classified
+from vfs.results import ErrorKind, classified
 from vfs.session_ids import check_session_id, session_error
 from vfs.steps import INT_CEILING
 from vfs.turns import TURNS_PAGE_DEFAULT
@@ -453,6 +453,11 @@ class SessionPage:
     """Pass it as ``after`` for the next page; ``None`` on the last page."""
 
 
+# ---------------------------------------------------------------------------
+# What a rewind answers
+# ---------------------------------------------------------------------------
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Rewind:
     """What a rewind removed: the turn it cut before, and the rows that went.
@@ -479,6 +484,11 @@ class Rewind:
     """How many edge changes the removed turns hold; a rewind with files counts them and puts none back."""
 
 
+# ---------------------------------------------------------------------------
+# Refusals
+# ---------------------------------------------------------------------------
+
+
 def unavailable(detail: str, *, retryable: bool, op: str = "session") -> Exception:
     """The exception for a session that cannot be reached now, carrying one ``vfs.unavailable`` error."""
     return session_error(classified(ErrorKind.unavailable, retryable=retryable, detail=detail), op=op)
@@ -487,11 +497,6 @@ def unavailable(detail: str, *, retryable: bool, op: str = "session") -> Excepti
 def not_found(detail: str, *, op: str = "session") -> Exception:
     """The exception for a session or an audience that is not stored, carrying one ``vfs.not_found`` error."""
     return session_error(classified(ErrorKind.not_found, detail=detail), op=op)
-
-
-def refusal_of(error: ResultError, *, op: str = "session") -> Exception:
-    """The exception for ``error``, of the class its kind maps to."""
-    return session_error(error, op=op)
 
 
 # ---------------------------------------------------------------------------

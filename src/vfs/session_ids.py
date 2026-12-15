@@ -1,7 +1,7 @@
 """The id of a session and of a turn: the rule both are held to, and the id vfs makes for a session given none.
 
-A session id names one session across the whole file system, and it names the session's folder,
-``/tmp/<id>``. So the rule for an id is the path's own rule for one segment, applied without
+A session id names one session of its owner, and it is the last segment of the session's folder,
+``/tmp/<owner>/<id>``. So the rule for an id is the path's own rule for one segment, applied without
 changing a character. An id is compared byte for byte, and nothing is trimmed, folded or coerced.
 
 ```python
@@ -35,7 +35,7 @@ _RESERVED_IDS: Final[dict[str, str]] = {
     AGENTS_ROOT.lstrip("/"): "the name of a mount's tools and skills",
 }
 _MADE_ID_PREFIX: Final = "ses_"
-_MADE_ID_BYTES: Final = 16
+_TOKEN_BYTES: Final = 16
 
 
 # ---------------------------------------------------------------------------
@@ -51,7 +51,7 @@ def check_session_id(id: object, *, op: str = "session") -> str:
     control character or lone surrogate, and none of the format and bidi characters a path refuses.
     It is not ``.``, ``..``, ``.vfs`` or ``.agents``. It is in NFC and has no space at either end,
     because an id that normalisation would change is refused rather than changed. So the folder
-    ``/tmp/<id>`` is exactly the folder of that id.
+    ``/tmp/<owner>/<id>`` is exactly the folder of that id.
 
     The call raises ``TypeError`` when ``id`` is not a ``str``, since coercing ``123`` would make it
     the same session as ``"123"``. It raises :class:`~vfs.exceptions.ValidationError` for any other
@@ -84,8 +84,7 @@ def new_session_id() -> str:
     makes, and two processes that make ids at the same moment do not make the same one. The prefix
     reserves nothing, and a host may pass an id of its own that begins ``ses_``.
     """
-    encoded = base64.b32encode(secrets.token_bytes(_MADE_ID_BYTES)).decode("ascii")
-    return _MADE_ID_PREFIX + encoded.rstrip("=").lower()
+    return _MADE_ID_PREFIX + new_token()
 
 
 def new_session_life() -> str:
@@ -95,8 +94,12 @@ def new_session_life() -> str:
     session with another life, so a row filed under a life on a mount passes to no later session.
     The bits come from the operating system's secure generator, as an id's do.
     """
-    encoded = base64.b32encode(secrets.token_bytes(_MADE_ID_BYTES)).decode("ascii")
-    return encoded.rstrip("=").lower()
+    return new_token()
+
+
+def new_token() -> str:
+    """Return 26 lower-case characters from 128 random bits of the operating system's secure generator."""
+    return base64.b32encode(secrets.token_bytes(_TOKEN_BYTES)).decode("ascii").rstrip("=").lower()
 
 
 def session_refusal(detail: str, *, op: str = "session") -> ValidationError:
@@ -107,8 +110,7 @@ def session_refusal(detail: str, *, op: str = "session") -> ValidationError:
 
 def turn_refusal(detail: str, *, op: str = "start_turn") -> ValidationError:
     """Return the error a call that names a turn refuses with: one ``vfs.invalid`` error, in an answer of ``op``."""
-    error = classified(ErrorKind.invalid, detail=detail)
-    return ValidationError(error.message, result=Outcome(ops=(op,), errors=[error]))
+    return session_refusal(detail, op=op)
 
 
 def session_error(error: ResultError, *, op: str = "session") -> VFSError:

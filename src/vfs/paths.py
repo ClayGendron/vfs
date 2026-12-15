@@ -243,7 +243,8 @@ class Path(str):
         backend row hydration (a stored path passed the gate at write time, so
         re-gating every read row is pure overhead — among them ``delete_rows``'
         claimed directories and a transfer's mapped path, a stored path rebased
-        onto a branded destination). Going through the public ``Path(...)``
+        onto a branded destination), and a session's folder path, which the
+        kernel builds from segments it checked. Going through the public ``Path(...)``
         constructor at those sites would recurse back into the gate; every other
         mint runs the full validation.
         """
@@ -817,6 +818,16 @@ def is_meta_path(path: Path) -> bool:
     Takes a canonical :class:`Path` and does not re-normalize.
     """
     return _under_meta_root(path)
+
+
+def parent_of(path: str) -> str:
+    """Return the directory that holds *path*, as plain text. The root is its own parent."""
+    return path[: path.rfind("/")] or ROOT
+
+
+def is_within(path: str, directory: str) -> bool:
+    """Whether *path* is *directory* or beneath it, as plain text. ``/d-x`` is not within ``/d``."""
+    return path == directory or path.startswith(directory + "/")
 
 
 def beneath_tmp(path: str) -> bool:

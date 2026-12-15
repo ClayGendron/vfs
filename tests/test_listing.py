@@ -52,13 +52,13 @@ def test_the_walk_up_a_deep_path_starts_at_the_depth_of_the_deepest_mount(
     table = {Path(path): Mount(Path(path), BindableStorage()) for path in ("/", *mounted)}
     listing = listing_module.MountListing(table)
     walked: list[str] = []
-    original = listing_module._parent
+    original = listing_module.parent_of
 
     def counted(path: str) -> str:
         walked.append(path)
         return original(path)
 
-    monkeypatch.setattr(listing_module, "_parent", counted)
+    monkeypatch.setattr(listing_module, "parent_of", counted)
     governing = listing.governing(deep_path())
     assert [mount.path for mount in governing] == [path for path in table if deep_path().startswith(path)]
     assert len(walked) == steps
@@ -97,13 +97,13 @@ def test_a_table_that_holds_only_the_root_answers_without_walking_the_path(
     table = {Path(path): Mount(Path(path), BindableStorage()) for path in ("/", *mounted)}
     listing = listing_module.MountListing(table)
     walked: list[str] = []
-    original = listing_module._parent
+    original = listing_module.parent_of
 
     def counted(path: str) -> str:
         walked.append(path)
         return original(path)
 
-    monkeypatch.setattr(listing_module, "_parent", counted)
+    monkeypatch.setattr(listing_module, "parent_of", counted)
     holder = listing.holder(deep_path())
     assert holder is not None
     assert holder.path == "/"

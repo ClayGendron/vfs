@@ -1578,12 +1578,7 @@ class DatabaseStorage:
         async def read(session: AsyncSession) -> str | None:
             return await folder_life(session, entry, folder)
 
-        if (refusal := await self._host.ensure_ready()) is not None:
-            return refusal
-        try:
-            return await self._rows("session_folder_life", read)
-        except (StaleSnapshot, SQLAlchemyError, OSError) as exc:
-            return self._host.classify_failure(exc, context="session_folder_life")
+        return await self._record_read("session_folder_life", read)
 
     async def make_session_folder(self, folder: str, *, life: str) -> str | ResultError | None:
         """Make the folder for *life* where no row stands at or beneath it, and answer the life that stands.

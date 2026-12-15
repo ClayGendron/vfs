@@ -318,7 +318,7 @@ class VirtualFileSystem(Kernel):
         """
         asked = {"authority": authority, "principal": principal, "audience": audience, "actor": actor}
         handle = self._await("session", self._fs.session, id, write_guard=write_guard, **asked)
-        return Session(self, handle.authority, handle._ref, write_guard=handle.write_guard)
+        return Session._of(self, handle)
 
     def sessions(
         self,

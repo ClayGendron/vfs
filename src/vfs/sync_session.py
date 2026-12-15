@@ -98,6 +98,11 @@ class Session:
         self._facade = fs
         self._session = AsyncSession(fs._fs, authority, ref, write_guard=write_guard)
 
+    @classmethod
+    def _of(cls, fs: VirtualFileSystem, handle: AsyncSession) -> Session:
+        """The sync handle of the session the kernel's own *handle* names, with its authority and its guard."""
+        return cls(fs, handle.authority, handle._ref, write_guard=handle.write_guard)
+
     @property
     def authority(self) -> Authority:
         """The authority every call through the handle is made as."""
@@ -196,7 +201,7 @@ class Session:
             audience=audience,
             actor=actor,
         )
-        return Session(self._facade, handle.authority, handle._ref, write_guard=handle.write_guard)
+        return Session._of(self._facade, handle)
 
     # -------------------------------------------------------------------
     # reads

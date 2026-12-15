@@ -25,7 +25,10 @@ Every path a backend method receives is already gated and terminal-relative,
 and it arrives as a branded :class:`~vfs.paths.Path` — the router resolves,
 gates, and rebases first. A bare ``str`` at this seam is out of contract:
 backends assume the branded type and may fail on anything else arbitrarily
-(string-holding callers go through the router, which resolves them). Every
+(string-holding callers go through the router, which resolves them). The one
+exception is the members the kernel alone calls, for a session's folder and
+for a rewind's reads: no caller's verb reaches them, so they take the plain
+``str`` the kernel built from segments it checked. Every
 path a backend *returns* is likewise terminal-relative and normalized — the
 funnel validates and rebases on the way out.  Every op method returns an answer
 — the single classified failure channel.  The answer is of the type its verb

@@ -41,7 +41,7 @@ _NARROW: Final = "narrow the command or redirect it to a file"
 
 Stream = Literal["stdout", "stderr"]
 """One of the two streams of a :class:`Run`."""
-_STREAMS: Final[tuple[Stream, ...]] = ("stdout", "stderr")
+STREAMS: Final[tuple[Stream, ...]] = ("stdout", "stderr")
 
 # What ``Run.merge`` raises with: the envelope's merge would answer a run with empty streams.
 _NO_MERGE: Final = "a Run is not merged: one program ran, and its output is not joined"
@@ -72,7 +72,7 @@ class SavedStream(BaseModel, frozen=True):
     left out.
     """
 
-    stream: Literal["stdout", "stderr"]
+    stream: Stream
     """Which stream the file holds: ``stdout`` or ``stderr``."""
     path: str
     """The whole path of the file, from ``/``, as a verb takes it and not quoted for a shell."""
@@ -273,8 +273,8 @@ def fit_run(run: Run, *, budget: int | None, max_errors: int | None) -> FittedRu
         return FittedRun(f"{whole}{after}", run.stdout, run.stderr, 0, 0, hint)
     cuts = reply_cut(run, budget=max(0, limit - len(after) - len(tail)), hints=_hints(run))
     shown = {cut.stream: cut for cut in cuts}
-    out, err = (_drawn(shown[stream]) if stream in shown else getattr(run, stream) for stream in _STREAMS)
-    heads = [shown[stream].head if stream in shown else getattr(run, stream) for stream in _STREAMS]
+    out, err = (_drawn(shown[stream]) if stream in shown else getattr(run, stream) for stream in STREAMS)
+    heads = [shown[stream].head if stream in shown else getattr(run, stream) for stream in STREAMS]
     removed = sum(cut.characters_removed for cut in cuts)
     remaining = sum(cut.rows_remaining for cut in cuts)
     return FittedRun(f"{out}{err}{tail}{after}", heads[0], heads[1], removed, remaining, hint, cuts)
@@ -342,7 +342,7 @@ def marker_floor(run: Run, budget: int) -> int:
         return 0
     cut = [stream for stream, _ in shares]
     hints = _hints(run)
-    floor = sum(len(getattr(run, stream)) for stream in _STREAMS if stream not in cut)
+    floor = sum(len(getattr(run, stream)) for stream in STREAMS if stream not in cut)
     for stream in cut:
         text = getattr(run, stream)
         floor += min(len(text), len(output_marker(len(text), printed_line_count(text), hints[stream])) + 1)
@@ -501,7 +501,7 @@ def _hints(run: Run) -> dict[Stream, str]:
     """The hint of each stream of *run* where a reply is drawn: its saved file, or that it has none."""
     op = run.op or ""
     paths = {saved.stream: saved.path for saved in run.saved}
-    return {stream: stream_hint(stream, op=op, path=paths.get(stream), other_saved=bool(paths)) for stream in _STREAMS}
+    return {stream: stream_hint(stream, op=op, path=paths.get(stream), other_saved=bool(paths)) for stream in STREAMS}
 
 
 def _shares(out: int, err: int, budget: int) -> list[tuple[Stream, int]]:

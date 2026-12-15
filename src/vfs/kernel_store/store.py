@@ -108,6 +108,8 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 
     from sqlalchemy import ColumnElement, Table
+    from sqlalchemy.dialects.postgresql import Insert as PostgresInsert
+    from sqlalchemy.dialects.sqlite import Insert as SQLiteInsert
     from sqlalchemy.engine import Connection
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -258,6 +260,10 @@ class KernelStore:
     def dialect_name(self) -> str:
         """The name of the place's dialect profile: ``sqlite``, ``postgresql``, or the generic floor's own."""
         return self._engine_core().profile.name
+
+    def upsert(self, table: Table) -> SQLiteInsert | PostgresInsert:
+        """The place's ``ON CONFLICT`` insert into *table*."""
+        return upsert_constructor(self._engine_core().profile)(table)
 
     def now(self) -> datetime:
         """The store's clock, read once: the one time every record and every expiry compares with."""
@@ -410,9 +416,7 @@ class KernelStore:
         """
         if not rows:
             return
-        statement = upsert_constructor(self._engine_core().profile)(table).on_conflict_do_nothing(
-            index_elements=list(key)
-        )
+        statement = self.upsert(table).on_conflict_do_nothing(index_elements=list(key))
         await transaction.execute(statement, list(rows))
 
     async def upsert_rows(
@@ -439,9 +443,8 @@ class KernelStore:
             if all(earlier[name] == later[name] for name in key):
                 raise ValueError(f"upsert_rows was given the key {[later[name] for name in key]} twice")
         written = 0
-        constructor = upsert_constructor(self._engine_core().profile)
         for chunk in self.row_chunks(ordered):
-            statement = constructor(table).values(list(chunk))
+            statement = self.upsert(table).values(list(chunk))
             if update:
                 newer = None if newest is None else statement.excluded[newest] >= table.c[newest]
                 fields = {name: statement.excluded[name] for name in update}

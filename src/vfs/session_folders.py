@@ -14,17 +14,15 @@ beneath_tmp("/.vfs/trash/tmp/ann/s1/out.txt")  # True
 
 from __future__ import annotations
 
-import base64
 import hashlib
-import secrets
 from typing import TYPE_CHECKING, Final, Literal, TypeVar
 
-from vfs.paths import MAX_SEGMENT_LENGTH, address_of, normalize_path, validate_path
+from vfs.paths import MAX_SEGMENT_LENGTH, address_of, is_within, normalize_path, validate_path
 from vfs.paths import TMP_ROOT as TMP_ROOT
 from vfs.paths import beneath_tmp as beneath_tmp
 from vfs.result_errors import TARGET_KEY
 from vfs.results import ErrorKind, Outcome, ResultError
-from vfs.session_ids import check_session_id
+from vfs.session_ids import check_session_id, new_token
 
 if TYPE_CHECKING:
     from vfs.authority import Authority
@@ -34,7 +32,6 @@ SESSION_FOLDER_SLICE: Final = 1_000
 
 OUTPUT_DIRECTORY: Final = "output"
 """The directory of a session's folder where the kernel saves the streams it cut from a reply."""
-_STEM_BYTES: Final = 16
 
 TEMP_PATH_KEY: Final = "temp_path"
 """The key of an error's ``data`` that holds the caller's own folder, or ``None`` for a call through no session."""
@@ -110,7 +107,7 @@ def new_output_stem() -> str:
     The bits come from the operating system's secure generator, so a stem is made with no read,
     no counter and no clock, no caller can guess one, and two processes do not make the same one.
     """
-    return base64.b32encode(secrets.token_bytes(_STEM_BYTES)).decode("ascii").rstrip("=").lower()
+    return new_token()
 
 
 def output_path(folder: str, stem: str, stream: Literal["stdout", "stderr"]) -> str:
@@ -182,10 +179,6 @@ def _kept_exactly(segment: str) -> bool:
     return validate_path(whole)[0] and normalize_path(whole) == whole
 
 
-def _within(path: str, root: str) -> bool:
-    return path == root or path.startswith(root + "/")
-
-
 def _addressed(error: ResultError) -> list[str]:
     """The paths ``error`` was raised for: its second entry alone where its own path is an ancestor of it."""
     locus = address_of(error.path or "/").stored
@@ -193,14 +186,14 @@ def _addressed(error: ResultError) -> list[str]:
     if second is None:
         return [locus]
     target = address_of(second).stored
-    return [target] if _within(target, locus) else [locus, target]
+    return [target] if is_within(target, locus) else [locus, target]
 
 
 def _hinted(error: ResultError, folder: str | None) -> ResultError:
     """``error`` with the sentence and the key, when it is a refusal beneath ``/tmp`` outside ``folder``."""
     if error.kind not in _HINTED_KINDS or error.path is None:
         return error
-    outside = [path for path in _addressed(error) if folder is None or not _within(path, folder)]
+    outside = [path for path in _addressed(error) if folder is None or not is_within(path, folder)]
     if not any(beneath_tmp(path) for path in outside):
         return error
     data = {**(error.data or {}), TEMP_PATH_KEY: folder}

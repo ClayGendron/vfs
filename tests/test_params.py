@@ -29,6 +29,7 @@ from vfs.params import GRANTABLE, INT_CEILING, PARAMS, POSTURES, RULES, ParamKin
 from vfs.results import ErrorKind, ResultError, Run, classified
 from vfs.results.render import _PARENTS_OPS
 from vfs.session import AsyncSession
+from vfs.session_guard import GuardedVerbs, SessionGuard
 from vfs.storage.backends.database.backend import DatabaseStorage
 from vfs.storage.grants import GRANTABLE_LEVELS, Posture
 from vfs.sync import Session, VirtualFileSystem
@@ -187,6 +188,23 @@ def test_the_filing_keyword_sits_on_the_twelve_changing_methods_of_a_storage_and
         for op in ALL_OPS:
             assert "filing" not in inspect.signature(getattr(face, op)).parameters, (face.__name__, op)
     assert all(spec.name != "filing" for specs in PARAMS.values() for spec in specs)
+
+
+GUARDED = ("read", "write", "edit", "delete", "move", "copy", "chmod", "restore", "accept_body")
+PRECONDITIONS = frozenset({"if_vid", "if_vids", "if_dest_vid", "if_dest_vids"})
+
+
+@pytest.mark.parametrize("op", GUARDED)
+def test_a_guarded_verb_takes_the_kernels_arguments_but_the_preconditions_it_fills(op: str) -> None:
+    def shape(owner: type, *, without: frozenset[str] | set[str]) -> list[tuple[str, object, object]]:
+        taken = inspect.signature(getattr(owner, op)).parameters.values()
+        return [(each.name, each.default, each.kind) for each in taken if each.name not in without]
+
+    guard = shape(SessionGuard, without=set())
+    assert guard == shape(AsyncVirtualFileSystem, without=PRECONDITIONS)
+    assert shape(AsyncSession, without=set()) == [each for each in guard if each[0] != "authority"]
+    protocol = [each.name for each in inspect.signature(getattr(GuardedVerbs, op)).parameters.values()]
+    assert protocol == [name for name, _, _ in shape(AsyncVirtualFileSystem, without=set())]
 
 
 def test_the_traverse_signature_defaults_equal_the_table_defaults() -> None:

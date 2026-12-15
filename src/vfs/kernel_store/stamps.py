@@ -31,8 +31,6 @@ from collections import OrderedDict
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from sqlalchemy import LargeBinary, and_, cast, delete, func, insert, literal, null, or_, select, tuple_
-from sqlalchemy.dialects.postgresql import insert as postgres_insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from vfs.kernel_store.behind import BehindKind
 from vfs.kernel_store.sessions import find, resolve
@@ -365,7 +363,6 @@ async def forget_beneath(
         return
     stamps = store.tables.stamps
     highest = _highest_turn(stamps)
-    insert = sqlite_insert if store.dialect_name == "sqlite" else postgres_insert
     names = sorted({plain(directory) for directory in directories})
     for start in range(0, len(names), STAMP_FORGET_RANGES):
         beneath = or_(*(_beneath(stamps.c.path, name) for name in names[start : start + STAMP_FORGET_RANGES]))
@@ -375,7 +372,7 @@ async def forget_beneath(
         held = select(stamps.c.session_key, stamps.c.path, literal(turn_number), null(), null(), null()).where(
             ours, beneath, stamps.c.vid.is_not(None), stamps.c.turn_number == highest, live
         )
-        forgotten = insert(stamps).from_select([*_KEY, *_VALUES], held)
+        forgotten = store.upsert(stamps).from_select([*_KEY, *_VALUES], held)
         nothing = dict.fromkeys(_VALUES)
         await transaction.execute(forgotten.on_conflict_do_update(index_elements=list(_KEY), set_=nothing))
 

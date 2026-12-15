@@ -306,7 +306,7 @@ A session expires `session_lifetime` after its last use, which is its last `fs.s
 | A session id, and a turn id | One segment of a path, at most 255 bytes, not `.`, `..`, `.vfs` or `.agents` |
 | An audience | 1 to 64 people |
 | `session_lifetime` | One year after the last `fs.session` call. A floor, applied by `fs.destroy()`. |
-| What one session remembers | 16 MiB of stamps, about 90,000 files. The earliest turns are forgotten first. |
+| What one session remembers | 16 MiB of stamps, about 53,000 files at paths of 57 bytes. The earliest turns are forgotten first. |
 | The exported variables a session keeps | 32,768 bytes |
 | What one line through a session returns | 32,768 characters. The rest is saved in the session folder. |
 | A page of `fs.sessions`, and of `turns` | 100 |

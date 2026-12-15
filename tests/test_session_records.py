@@ -10,7 +10,7 @@ import pytest
 
 from vfs.authority import Authority, Principal
 from vfs.exceptions import NotFoundError, ValidationError, VFSError, WriteConflictError
-from vfs.results import ErrorKind, classified
+from vfs.results import ErrorKind
 from vfs.session_records import (
     AUDIENCE_DIGEST_DOMAIN,
     SESSION_LIFETIME,
@@ -33,7 +33,6 @@ from vfs.session_records import (
     not_found,
     owner_id_of,
     people_of,
-    refusal_of,
     session_caller,
     system_alone,
     unavailable,
@@ -246,7 +245,6 @@ def test_each_exception_is_of_the_class_its_kind_maps_to() -> None:
     assert waiting.result is not None and waiting.result.errors[0].retryable is True
     assert unavailable("stuck", retryable=False).result.errors[0].retryable is False  # ty: ignore[missing-attribute]
     assert isinstance(not_found("gone", op="audience"), NotFoundError)
-    assert isinstance(refusal_of(classified(ErrorKind.exists, detail="twin")), WriteConflictError)
 
 
 # ---------------------------------------------------------------------------
@@ -259,7 +257,9 @@ def test_a_rewind_takes_its_fields_by_keyword_only_and_is_frozen() -> None:
 
     assert (removed.before_turn, removed.turns, removed.stamps) == ("msg_3", 2, 5)
     assert removed == Rewind(stamps=5, turns=2, before_turn="msg_3")
-    assert [field.name for field in dataclasses.fields(removed)] == ["before_turn", "turns", "stamps"]
+    names = [field.name for field in dataclasses.fields(removed)]
+    assert names == ["before_turn", "turns", "stamps", "files", "edges"]
+    assert removed.files is None and removed.edges == 0
     with pytest.raises(TypeError):
         Rewind("msg_3", 2, 5)  # ty: ignore[missing-argument, too-many-positional-arguments]
     with pytest.raises(dataclasses.FrozenInstanceError):

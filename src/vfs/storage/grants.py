@@ -60,7 +60,7 @@ from typing import TYPE_CHECKING, Final, NamedTuple, NewType, get_args
 
 from vfs.authority import EVERYONE_NAME
 from vfs.ops import RUNGS, Rung
-from vfs.paths import ROOT
+from vfs.paths import ROOT, parent_of
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -156,7 +156,7 @@ def ancestors_and_self(path: str) -> list[str]:
     """*path*, its parent, and so on up to the root, deepest first."""
     out = [path]
     while path != ROOT:
-        path = _parent(path)
+        path = parent_of(path)
         out.append(path)
     return out
 
@@ -716,10 +716,6 @@ def resolve(
 # ---------------------------------------------------------------------------
 
 
-def _parent(path: str) -> str:
-    return path.rsplit("/", 1)[0] or ROOT
-
-
 def _up_to(path: str) -> RangeSet:
     """Every path at or before *path*: one span from the root through it."""
     return RangeSet(((ROOT, path + _NEXT),))
@@ -779,4 +775,4 @@ def _roots(spans: RangeSet, candidates: Iterable[str]) -> tuple[str, ...]:
     A hidden directory with a visible row beneath it is a proper ancestor
     of one of these, so they are what the road is computed from.
     """
-    return tuple(p for p in sorted(set(candidates), key=tree_key) if p == ROOT or not contains(spans, _parent(p)))
+    return tuple(p for p in sorted(set(candidates), key=tree_key) if p == ROOT or not contains(spans, parent_of(p)))

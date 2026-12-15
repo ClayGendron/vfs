@@ -143,11 +143,10 @@ from vfs.storage.backends.database.serialized import (
     snapshot_columns,
 )
 from vfs.storage.backends.database.session_changes import ChangeNote, notes_of
-from vfs.storage.backends.database.session_folders import stamp_crossed
+from vfs.storage.backends.database.session_folders import folder_life, stamp_crossed
 from vfs.storage.backends.database.staging import occupant_exists, required_refusal
 from vfs.storage.backends.database.trash_history import record_change
 from vfs.storage.grants import LEVEL_RANK, ancestors_and_self
-from vfs.storage.protocol import NO_LIFE
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
@@ -794,8 +793,7 @@ async def delete_by_life(
     """
     entry = tables.entry
     await serialize(session, tables.lock)
-    found = await point_row(session, entry, folder, ("external_id",))
-    if found is None or (found["external_id"] or NO_LIFE) != life:
+    if await folder_life(session, entry, folder) != life:
         return Rows[Change](ops=("delete",), rows=[])
     return await delete_rows(
         session,
@@ -1545,8 +1543,8 @@ async def _restore_moved_entry(
             )
         )
         params = [
-            {"b_id": entry_id, "b_path": new_path, "b_level": label_of(plan.postures, new_path)}
-            for entry_id, _, new_path, _, _ in plan.descendants
+            {"b_id": row.entry_id, "b_path": row.new_path, "b_level": label_of(plan.postures, row.new_path)}
+            for row in plan.descendants
         ]
         await session.execute(desc_stmt, params)
     return None

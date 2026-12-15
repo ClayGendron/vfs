@@ -43,7 +43,7 @@ from vfs.kernel_store.store import KernelStoreUnavailable
 from vfs.models import Change, Entry, EntryRow
 from vfs.mounts import admits_refusal
 from vfs.ops import TwoPathOperation
-from vfs.paths import MAX_SEGMENT_LENGTH, Path, byte_length, rebase_overflows
+from vfs.paths import MAX_SEGMENT_LENGTH, Path, byte_length, is_within, parent_of, rebase_overflows
 from vfs.result_errors import ErrorKind, ResultError
 from vfs.results import Rows, classified
 from vfs.session_ids import session_error
@@ -134,7 +134,7 @@ _RACED: Final = "it changed after this rewind was planned, so the rewind stopped
 
 
 @dataclass(frozen=True, slots=True)
-class Kernel:
+class RewindKernel:
     """The file system as a rewind holds it: its store, its mounts, its policies, its gate and four verbs.
 
     The rewind sits beneath the kernel and so is handed what it uses,
@@ -156,7 +156,9 @@ class Kernel:
 # ---------------------------------------------------------------------------
 
 
-async def rewind_files(kernel: Kernel, ref: SessionRef, who: Authority, before_turn: str, *, preview: bool) -> Rewind:
+async def rewind_files(
+    kernel: RewindKernel, ref: SessionRef, who: Authority, before_turn: str, *, preview: bool
+) -> Rewind:
     """Put back every file *ref*'s session changed in the turn *before_turn* and later, then rewind its memory.
 
     The order is fixed: the cut is read, every mount is planned, every
@@ -367,7 +369,7 @@ class _Model:
             self.stands[entry_id] = _Stand(found.kind, found.path, live=not found.deleted, set_root=found.set_root)
             if not found.deleted:
                 self._place(entry_id)
-                self.kids[_parent(found.path)] = self.kids.get(_parent(found.path), 0) + 1
+                self.kids[parent_of(found.path)] = self.kids.get(parent_of(found.path), 0) + 1
             elif found.set_root is not None and found.set_root != entry_id:
                 self.sets.setdefault(found.set_root, []).append(entry_id)
 
@@ -413,9 +415,9 @@ class _Model:
     def as_it_stands(self, path: str) -> str | None:
         """Where *path* of the plan reads in the namespace now, or ``None`` where a moved directory left it."""
         for src, dest in reversed(self.shifts):
-            if _within(path, dest):
+            if is_within(path, dest):
                 path = src + path[len(dest) :]
-            elif _within(path, src):
+            elif is_within(path, src):
                 return None
         return path
 
@@ -732,7 +734,7 @@ class _Layout:
             return False
         at = model.stands[entry_id].path
         self._ask(entry_id, "path_taken", path, free=True, at=at)
-        parent = _parent(path)
+        parent = parent_of(path)
         if parent == "/":
             return True
         above = model.at.get(parent)
@@ -866,7 +868,7 @@ def _block(reason: Reason, path: str, whats: Sequence[str]) -> ResultError:
 # ---------------------------------------------------------------------------
 
 
-async def _unproven(kernel: Kernel, who: Authority, plan: _Plan) -> list[ResultError]:
+async def _unproven(kernel: RewindKernel, who: Authority, plan: _Plan) -> list[ResultError]:
     """The rights *who* lacks for the plan's batches: the mount's gate, and the storage's own proof of each batch.
 
     A proof judges the mount as it stands, before any step, so only a
@@ -899,7 +901,7 @@ def _proof_call(batch: Sequence[_Step]) -> dict[str, Any]:
     return {"paths": paths, "cascade": batch[0].sweep} if verb == "delete" else {"paths": paths}
 
 
-async def _denied(kernel: Kernel, who: Authority, plans: Sequence[_Plan]) -> Rows[Change] | None:
+async def _denied(kernel: RewindKernel, who: Authority, plans: Sequence[_Plan]) -> Rows[Change] | None:
     """Ask the policies about every batch of every plan, in the walk's order; the first denial, or ``None``.
 
     Each batch is shown as the step its own verb is shown as, with the
@@ -958,7 +960,7 @@ def _asked_at(found: EntryNow, step: _Step) -> VersionReadTarget:
 class _Walk:
     """The sending of one plan's steps, batch after batch, each held to the vid its entry was last left at."""
 
-    def __init__(self, kernel: Kernel, who: Authority, label: SessionLabel, plan: _Plan) -> None:
+    def __init__(self, kernel: RewindKernel, who: Authority, label: SessionLabel, plan: _Plan) -> None:
         self.kernel = kernel
         self.who = who
         self.label = label
@@ -1097,7 +1099,7 @@ class _Walk:
 
 
 async def _undone(
-    kernel: Kernel, who: Authority, label: SessionLabel, life: str, walks: Sequence[_Walk], stopped: Rows[Change]
+    kernel: RewindKernel, who: Authority, label: SessionLabel, life: str, walks: Sequence[_Walk], stopped: Rows[Change]
 ) -> Rows[Change]:
     """Undo every batch the *walks* sent, newest first, and return the report of a walk stopped by a race.
 
@@ -1324,7 +1326,7 @@ def _tangled(step: _Step, paths: Sequence[str]) -> bool:
     if step.verb not in ("move", "restore"):
         return False
     named = [each for each in (step.path, step.dest) if each is not None]
-    return any(_within(mine, theirs) or _within(theirs, mine) for mine in named for theirs in paths)
+    return any(is_within(mine, theirs) or is_within(theirs, mine) for mine in named for theirs in paths)
 
 
 def _report(
@@ -1359,21 +1361,11 @@ def _full(mount: Mount, path: str) -> str:
     return str(Path(path).with_mount(mount.path))
 
 
-def _parent(path: str) -> str:
-    """The path of the directory that holds *path*."""
-    return path.rsplit("/", 1)[0] or "/"
-
-
 def _above(path: str) -> list[str]:
     """Every directory above *path*, but for the root."""
     above: list[str] = []
-    parent = _parent(path)
+    parent = parent_of(path)
     while parent != "/":
         above.append(parent)
-        parent = _parent(parent)
+        parent = parent_of(parent)
     return above
-
-
-def _within(path: str, directory: str) -> bool:
-    """Whether *path* is *directory* or beneath it."""
-    return path == directory or path.startswith(directory + "/")
