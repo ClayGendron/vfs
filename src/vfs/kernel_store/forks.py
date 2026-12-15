@@ -102,9 +102,11 @@ async def fork_session(
     it does not have, ``vfs.exists`` for a name the new owner holds,
     ``vfs.conflict`` when the parent's people changed or it was rewound
     below what was copied, and ``vfs.unavailable`` for a name being made
-    or removed. A fork that is refused, fails or is cancelled after its
-    making frees the name before it raises, and a session never opens
-    holding part of a copy.
+    or removed. A fork that is refused, fails or is cancelled before
+    its opening commits frees the name before it raises, and a session
+    never opens holding part of a copy. An opening that committed and
+    whose answer was lost leaves the fork standing, open and whole: a
+    second call then answers ``vfs.exists`` and says it is the same fork.
     """
     people = authority.subject_names
     fork = _Fork(
@@ -293,9 +295,9 @@ async def _open(store: KernelStore, transaction: Transaction, fork: _Fork, made:
     """The opening: the copy is compared with the parent as it stands, and the forming row is made live."""
     sessions, turns, audiences = store.tables.sessions, store.tables.session_turns, store.tables.audiences
     await _take_the_parent(store, transaction, fork, made)
-    lowest = NO_TURN if fork.whole else NO_TURN + 1
-    top = select(turns.c.number).order_by(turns.c.number.desc()).limit(1)
-    kept = top.where(turns.c.session_key == made.src, turns.c.number >= lowest, turns.c.number < made.cut)
+    # Turns alone are compared: a ground row the parent gains beside the copy is no rewind.
+    top = select(turns.c.number).where(turns.c.number > NO_TURN).order_by(turns.c.number.desc()).limit(1)
+    kept = top.where(turns.c.session_key == made.src, turns.c.number < made.cut)
     copied = top.where(turns.c.session_key == made.key)
     tops = (await transaction.execute(select(kept.scalar_subquery(), copied.scalar_subquery()))).one()
     if tops[0] != tops[1]:

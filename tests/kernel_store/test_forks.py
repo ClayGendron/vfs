@@ -60,6 +60,7 @@ from vfs.kernel_store.sessions import (
     resolve,
     sessions_page,
 )
+from vfs.kernel_store.stamps import STAMPS, stamp_row
 from vfs.kernel_store.turns import start_turn
 from vfs.results import ErrorKind
 from vfs.session_records import FORK_CHUNK, SESSION_CLOSE_GRACE, SessionParent, SessionRef
@@ -1049,8 +1050,77 @@ async def test_a_read_does_not_wait_for_an_open_chunk_and_a_second_writer_begins
         async with asyncio.timeout(NO_WAIT_SECONDS):
             assert len(await turn_rows(store, parent)) == 4
         writing = asyncio.create_task(start_turn(store, parent, "msg_5"))
-        await asyncio.sleep(0)
-        assert not writing.done()
+        # A hang guard's worth of waiting: a writer let in beside the chunk would end inside it.
+        beside, _ = await asyncio.wait([writing], timeout=0.25)
+        assert not beside
 
     assert (await writing).number == 5
     assert len(await turn_rows(store, (await forking).ref)) == 4
+
+
+# ---------------------------------------------------------------------------
+# What the copy is taken from, and what a row written beside it does
+# ---------------------------------------------------------------------------
+
+
+@on_both_engines
+async def test_a_bare_fork_before_the_first_turn_of_a_parent_with_a_ground_row_opens_with_no_turn(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Guards an opening that counts the parent's ground row against a bare copy, which never holds one."""
+    store = stores(clock=SteppedClock())
+    parent = await of_four_turns(store)
+    assert await keep_state(store, parent, 0, "/ground") is None
+
+    fork = (await fork_session(store, parent, people("ann", "cy"), "d", "msg_1")).ref
+
+    assert await turn_rows(store, fork) == []
+    assert await stored(store, fork) == []
+
+
+@on_both_engines
+@pytest.mark.parametrize("held_at", [FIRST_CHUNK, SECOND_CHUNK, THE_OPENING])
+async def test_a_parent_removed_and_made_again_under_its_name_during_the_copy_is_refused_and_no_fork_stands(
+    stores: Callable[..., KernelStore], held_at: int
+) -> None:
+    """Guards a copy that takes its parent by name, and so goes on from the session made again under it."""
+    store = stores(clock=SteppedClock())
+    parent = await of_four_turns(store)
+
+    async with held_fork(store, parent, people("ann"), before_try=held_at) as forking:
+        assert await remove_session(store, parent.owner_id, parent.id, endings=NO_ENDINGS) is True
+        again = await open_session(store, people("ann"), parent.id, window=WINDOW)
+        assert again.ref.scope == parent.scope
+
+    assert isinstance(forking.exception(), VFSError)
+    assert await row_of(store, "ann", "d") is None
+
+
+@on_both_engines
+async def test_a_stamp_waiting_behind_for_the_parent_is_stored_first_and_copied(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Guards a fork that copies what is stored and leaves behind what this process had not yet written."""
+    store = stores(clock=SteppedClock())
+    parent = await of_four_turns(store)
+    store.put_behind(STAMPS, [stamp_row(parent, "/waits.md", 3, vid(77))], scope=parent.scope)
+
+    fork = await forked(store, parent)
+
+    assert ("/waits.md", 3, vid(77), None, None) in await stored(store, fork)
+
+
+@on_both_engines
+@pytest.mark.parametrize("before_turn", [None, "msg_1"])
+async def test_a_ground_row_written_beside_a_whole_fork_is_no_rewind(
+    stores: Callable[..., KernelStore], before_turn: str | None
+) -> None:
+    """Guards an opening that takes a parent's first ground row, written during the copy, for a rewind."""
+    store = stores(clock=SteppedClock())
+    parent = await of_four_turns(store)
+
+    async with held_fork(store, parent, people("ann"), "d", before_turn, before_try=THE_OPENING) as forking:
+        assert await keep_state(store, parent, 0, "/ground") is None
+
+    fork = (await forking).ref
+    assert [number for number, *_ in await turn_rows(store, fork)] == ([1, 2, 3, 4] if before_turn is None else [])

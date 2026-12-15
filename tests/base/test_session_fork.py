@@ -390,6 +390,61 @@ async def test_a_fork_whose_name_is_removed_before_its_folder_is_not_found_and_n
     assert (await fs.stat("/tmp/ann/thread-8", authority=SYSTEM)).success is False
 
 
+async def test_a_fork_whose_folder_path_holds_deleted_rows_runs_the_folder_step_again_and_returns_its_handle(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    """Guards a fork that reads a folder step asked to run again as a removed name, and calls a stored fork gone."""
+    assert (await fs.mkdir("/tmp/ann/thread-8", parents=True, authority=SYSTEM)).success
+    assert (await fs.write(path="/tmp/ann/thread-8/x.txt", content="x", authority=SYSTEM)).success
+    assert (await fs.delete("/tmp/ann/thread-8", authority=SYSTEM)).success
+
+    branch = await session.fork("thread-8")
+
+    assert branch.parent == SessionParent("ann", "thread-7", None, 4)
+    assert branch.temp_path == "/tmp/ann/thread-8"
+    assert (await fs.stat("/tmp/ann/thread-8", authority=SYSTEM)).success
+    assert (await fs.stat("/tmp/ann/thread-8/x.txt", authority=SYSTEM)).success is False
+
+
+async def test_a_fork_that_stands_and_whose_folder_could_not_be_made_is_unavailable_and_never_not_found(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards a fork that says its session is not stored whenever its folder step asks to run again."""
+    runs: list[str] = []
+
+    async def never_stands(*_arguments: Any) -> bool:
+        runs.append("run")
+        return False
+
+    monkeypatch.setattr(fs, "_folder_stands", never_stands)
+
+    with pytest.raises(VFSError) as raised:
+        await session.fork("thread-8")
+
+    refusal(raised, ErrorKind.unavailable, vfs.base._FORK_FOLDER_NOT_MADE)
+    assert len(runs) == vfs.base._FOLDER_RUNS
+    store = fs._kernel_store
+    assert await store.query(lambda transaction: life_of(store, transaction, ("ann", "thread-8"))) is not None
+
+
+async def test_a_folder_failure_of_a_fork_is_raised_under_the_forks_op(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards a fork whose folder step answers as ``session`` does, under an op the caller did not call."""
+    away = classified(ErrorKind.unavailable, detail="the root is away", retryable=True)
+
+    async def failing(_folder: str) -> Any:
+        return away
+
+    monkeypatch.setattr(storage, "session_folder_life", failing)
+
+    with pytest.raises(VFSError) as raised:
+        await session.fork("thread-8")
+
+    assert raised.value.result is not None
+    assert (raised.value.result.ops, raised.value.result.errors) == (("fork",), [away])
+
+
 # ---------------------------------------------------------------------------
 # The lineage
 # ---------------------------------------------------------------------------

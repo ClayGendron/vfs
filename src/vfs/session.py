@@ -301,8 +301,10 @@ class AsyncSession:
         already holds a session of the id, when this session's people changed after the handle was
         made, and when this session was rewound while it was being forked. A name being made or
         removed by another call raises :class:`~vfs.exceptions.VFSError` with one retryable
-        ``vfs.unavailable`` error. Whenever it raises, nothing was forked. It judges no right and
-        leaves no row in the call log.
+        ``vfs.unavailable`` error. A refusal forks nothing. A fork whose last commit landed and whose
+        answer was lost, or whose folder could not be made, stands all the same: a second call
+        then raises ``vfs.exists`` and says it is the same fork, and ``fs.session`` opens it. It
+        judges no right and leaves no row in the call log.
         """
         return await self._fs._fork(
             self,

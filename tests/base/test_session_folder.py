@@ -461,7 +461,7 @@ async def test_a_session_removed_under_every_run_of_its_make_is_answered_unavail
 ) -> None:
     runs: list[str] = []
 
-    async def never(_keeper: object, _opened: object, folder: str) -> bool:
+    async def never(_keeper: object, _opened: object, folder: str, _op: str) -> bool:
         runs.append(folder)
         return False
 
