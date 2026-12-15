@@ -64,7 +64,7 @@ from vfs import Turn, TurnPage
 
 ## What a Rewind Removed
 
-`session.rewind(before_turn=id)` removes the turn of that id and every later one, with what the session was shown in them, and changes no file. It returns a `Rewind`: the id it cut at and the counts of what it removed.
+`session.rewind(before_turn=id)` removes the turn of that id and every later one, with what the session was shown in them, and changes no file. With `files=True` it first puts back every file the session changed in those turns, all or nothing: one file another caller changed since stops it, and it then changes nothing and raises an error whose result names each such file. With `preview=True` as well it reports what it would put back and changes nothing. It returns a `Rewind`: the id it cut at, the counts of what it removed, and with files a `Rows[Change]` of what was put back. [Rewind a Conversation and Put Its Files Back](../../how-to/rewind-a-conversation-and-put-its-files-back.md) shows it in use.
 
 ```python
 from vfs import Rewind

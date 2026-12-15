@@ -56,7 +56,7 @@ An interrupted result holds one error, of the kind `vfs.interrupted`. Nothing wa
 |---|---|---|
 | `id` | `str` | 32 hexadecimal characters, made by VFS |
 | `state` | `str` | `interrupted`, `running`, `finished` or `cancelled` |
-| `kind` | `str` | `step` for one verb, `line` for a shell line, `rewind` for a rewind that puts files back |
+| `kind` | `str` | `step` for one verb, `line` for a shell line |
 | `started_by` | `str` | The caller that made the call |
 | `verb`, `path`, `paths_count` | | The step the job is stopped before |
 | `turn` | `str` or `None` | The [turn](../glossary.md#turn) the call was made in, when it came through a session |
@@ -89,7 +89,7 @@ edit would change: 1 file
   +Payment is due in 90 days.
 ```
 
-A preview exists for `write`, `edit`, `delete`, `move`, `copy`, `mkdir`, `restore` and a rewind that puts files back. For any other verb it is `None`. It lists at most 20 entries and counts the rest, and shows at most 40 lines of one file. It is worked out once, as the caller, when the job is stored. It shows only the entries the step names, so whoever may see the job may read what it shows.
+A preview exists for `write`, `edit`, `delete`, `move`, `copy`, `mkdir` and `restore`. For any other verb it is `None`. It lists at most 20 entries and counts the rest, and shows at most 40 lines of one file. It is worked out once, as the caller, when the job is stored. It shows only the entries the step names, so whoever may see the job may read what it shows.
 
 ## Resume a Job
 

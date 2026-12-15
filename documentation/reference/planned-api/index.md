@@ -1,8 +1,8 @@
 # Planned API
 
-This section lists the API of two features that are designed and not yet built. One is a [job](../glossary.md#job) that is interrupted to ask a person and resumed with the answer. The other is a [session](../glossary.md#session) that remembers what an agent has read, works in [turns](../glossary.md#turn), and can be rewound or forked.
+This section lists the API of two features that were designed together. One is a [job](../glossary.md#job) that is interrupted to ask a person and resumed with the answer, which is designed and not yet built. The other is a [session](../glossary.md#session) that remembers what an agent has read, works in [turns](../glossary.md#turn), and can be rewound or forked, which is built.
 
-> **Nothing in this section is built.** The pages are written so the API can be agreed before the code is written. Every name here may still change. The pages under [Python API](../python-api/index.md) describe the code as it is today.
+> **Sessions and turns are built, and so are policies and steps in part. Jobs and interrupts are not.** Each page says at its top what is built. A page for a part that is not built is written so the API can be agreed before the code is written, and its names may still change. The pages under [Python API](../python-api/index.md) describe the code as it is today.
 
 ## The Pages
 
@@ -25,10 +25,10 @@ Each name is imported from `vfs`.
 
 | For | Names |
 |---|---|
-| Sessions | `fs.session`, `fs.sessions`, `fs.remove_session`, `session.exists`, `SessionInfo`, `SessionPage`, and the argument `session_lifetime` |
-| Turns | `session.start_turn`, `session.turn`, `session.turns`, `session.rewind`, `session.fork`, `session.parent`, `Turn`, `Rewind` |
+| Sessions | `fs.session`, `fs.sessions`, `fs.remove_session`, `session.audience`, `session.temp_path`, `SessionInfo`, `SessionPage`, `SessionParent`, `AudienceChange`, and the argument `session_lifetime` |
+| Turns | `session.start_turn`, `session.turn`, `session.turns`, `session.rewind`, `session.fork`, `session.parent`, `Turn`, `TurnPage`, `Rewind` |
 | Policies | `policy`, `Policy`, `Decision`, `policies.review`, `fs.add_policy`, `fs.remove_policy`, `fs.policies`, and the argument `policies` |
-| Steps | `Step`, `Mutation`, `Line`, and 26 step classes such as `EditStep`, `DeleteStep`, `ExecStep` and `RewindStep` |
+| Steps | `Step`, `Mutation`, `Line`, and 26 step classes such as `EditStep`, `DeleteStep` and `ExecStep` |
 | Jobs | `interrupt`, `require_approval`, `Approval`, `Choice`, `Cancel`, `fs.resume`, `fs.jobs`, `session.resume`, `session.jobs`, `Job`, `Interrupt`, `StepPreview`, `JobPage`, and the argument `job_lifetime` |
 | Principals | `Principal(..., name=)` and `Authority.system(name=)` |
 
@@ -37,7 +37,6 @@ Each name is imported from `vfs`.
 | Kind | When |
 |---|---|
 | `vfs.conflict.changed` | A session's change is refused because the file changed after the agent was shown it |
-| `vfs.conflict.unread` | A session's change is refused because the agent was never shown the file |
 | `vfs.permission_denied.policy` | A policy denied a step, or failed |
 | `vfs.interrupted` | A call was stopped to ask a person, and its job is waiting |
 | `vfs.interrupt.denied` | The person who was asked said no |
@@ -47,7 +46,7 @@ Each name is imported from `vfs`.
 
 | Removed | Use instead |
 |---|---|
-| `fs.open_session(authority)`, `session.close()`, and `with fs.open_session(...)` | `fs.session(authority, id)`. There is nothing to close. |
+| `fs.open_session(authority)`, `session.close()`, and `with fs.open_session(...)` | `fs.session(id, principal=...)`. There is nothing to close. |
 
 ## What Is Not Designed Yet
 

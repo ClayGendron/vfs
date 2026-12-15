@@ -261,6 +261,16 @@ When a [storage](#storage) declaring the `replay` trait commits a keyed call, it
 
 A request key is scoped per caller and per [mount](#mount): an anonymous caller cannot send one, another caller reusing the same key learns nothing of the first caller's receipt, and a batch spanning two mounts replays only the mount that committed.
 
+## Rewind
+
+A rewind takes a [session](#session) back to before one of its [turns](#turn). `session.rewind(before_turn=turn_id)` removes that turn and every later one. The session then remembers what it remembered when the turn before it ended: each [stamp](#stamp) of the removed turns is gone, and the shell is where the last kept turn left it. What was done outside every turn is kept. A rewind cannot be undone, so a [fork](#fork) made first is how the old line of a conversation is kept.
+
+A rewind changes no file unless it is asked to. With `files=True` it first puts back every file the session changed in the removed turns: it writes a file's earlier content, deletes what the session made, restores what it deleted, and moves back what it moved. It puts a file back only when nobody else has changed it since the session's last change. **It is all or nothing.** One file that cannot be put back stops the rewind, which then changes nothing and raises an error that names each such file. With `preview=True` it reports what it would do and changes nothing.
+
+When another caller changes a file after the rewind has made its plan, the rewind undoes what it had put back and raises. Each batch of changes a rewind will send is shown to every [policy](#policy) as an ordinary [step](#step) of its own verb, all before the first change, so a policy needs no rule of its own for a rewind.
+
+`Rewind` is what the call returns. [Sessions and Turns](planned-api/sessions-and-turns.md) has the details.
+
 ## Rights history
 
 The rights history is the append-only record a [mount](#mount) keeps of every committed change to its grants and group memberships. Each `grant`, `revoke`, `set_posture`, `add_member`, `remove_member`, and initial root posture writes its record in the same transaction as the change itself, together with one subject record for each principal the caller acted for.
@@ -296,17 +306,17 @@ In code every row is a `Row`, which holds the `path` alone.
 
 ## Session
 
-A session is the record VFS keeps of one conversation with an agent. It remembers which files the agent has seen and which directory the agent's shell is in. It does not hold the messages. Those stay with the application.
+A session is the record VFS keeps of one conversation with an agent. It remembers which files the agent has read and where the agent's shell is, and it has a folder of its own. It does not hold the messages. Those stay with the application.
 
-A session has an id. The application usually gives it the id it already has for the conversation, such as `conv_123`. VFS saves the session in the database, so the next request can ask for the same id and get the same session back, on any server.
+A session has an id. The application usually gives it the id it already has for the conversation, such as `conv_123`. VFS saves the session in the database, so the next request can ask for the same id and get the same session back, on any server. `fs.session(id, principal=...)` finds the session or makes it, and returns a handle to it.
 
 A session belongs to the people it was made for, and is stored under their [owner id](#owner-id) and its own id. One person owns a session made for them alone, and an [audience](#audience) owns a session made for several people. Another caller who passes the same id reaches a different session, their own, and nothing of this one.
 
-A session protects files from stale changes. It refuses to change a file that has changed since the agent last saw it, and it refuses to change a file the agent never saw. The note it keeps for each file is a [stamp](#stamp). A session's work is split into [turns](#turn), and a session can be taken back to an earlier turn or copied from one.
+A session protects files from stale changes. It refuses to change a file that has changed since the agent last read it, and it refuses nothing else: a file the agent never read is changed as the call is written. The note it keeps for each file is a [stamp](#stamp). A session's work is split into [turns](#turn). A session can be taken back to an earlier turn by a [rewind](#rewind), or copied from one by a [fork](#fork).
 
 A session gives access to one thing, its own [session folder](#session-folder). Every other call made through it is checked against what its owner may do at that moment. A session is not a file and has no path.
 
-The stored session is part of a design that is not yet built. [Sessions and Turns](planned-api/sessions-and-turns.md) has its details.
+A session expires one year after it was last asked for, unless the file system is given another `session_lifetime`. Only the system authority lists sessions and removes one. [Sessions and Turns](planned-api/sessions-and-turns.md) has its details.
 
 ## Session folder
 
@@ -320,15 +330,15 @@ A session has a folder where the root [storage](#storage) keeps session folders.
 
 ## Stamp
 
-A stamp is a note that a [session](#session) keeps about one path. The note says that the agent has seen the path, and what was there when it did. What was there is a file, a directory, or nothing. For a file, the stamp keeps the file's [vid](#vid).
+A stamp is a note that a [session](#session) keeps about one file. The note says that the agent was shown the file, and which version of it. The version is kept as the file's [vid](#vid).
 
-A session writes its stamps by itself. It writes one each time a call shows the agent a file or a listing, and each time the session changes a file. A caller never writes a stamp and cannot read one.
+A session writes its stamps by itself. It writes one each time a `read` shows the agent a file, and each time the session changes a file. A listing, a `stat`, a `glob`, a `grep` and a search write none, because they do not show a file's whole content. A caller never writes a stamp and cannot read one.
 
-Stamps are how a session catches a stale change. Before it changes a file, the session checks that the file still has the vid in its stamp. If somebody else has changed the file, the change is refused and nothing is written. The agent reads the file again, which makes a new stamp, and the change then goes through.
+Stamps are how a session catches a stale change. Before it changes a file it holds a stamp of, the session checks that the file still has the vid in the stamp. If somebody else has changed the file, the change is refused and nothing is changed. The agent reads the file again, which makes a new stamp, and the change then goes through.
 
-Stamps are saved with the session, one for each path in each [turn](#turn). A session keeps a limited number of them, and when it has too many it drops the oldest. Losing a stamp is safe. The worst that follows is a refusal, and the agent reads the file again.
+Stamps are saved with the session, under the [turn](#turn) they were made in, a moment after the call that made them returns. A session keeps a limited amount of them, and when it has too many it drops those of its earliest turns. Losing a stamp is safe in one way only: it never causes a refusal. A file whose stamp was lost is changed as the call is written, as a file the agent never read.
 
-The stamp is part of a design that is not yet built. [Sessions and Turns](planned-api/sessions-and-turns.md) has its details.
+[Sessions and Turns](planned-api/sessions-and-turns.md) has the details.
 
 ## Step
 
@@ -379,11 +389,11 @@ The trash history lives in three SQL tables (`vfs_trash_history`, `vfs_trash_his
 
 A turn is one message from the user together with everything the agent does to answer it. A [session](#session) is a series of turns, one after another.
 
-The application starts a turn at the start of each request. It calls `start_turn` with an id, usually the id of the user's message. From then on, everything the session records is marked with that turn. That covers the files the agent saw, the files it changed, where its shell went, and any [job](#job) that stopped to ask a person. One turn can run over several requests, and each request starts the same id again.
+The application starts a turn at the start of each request. It calls `start_turn` with an id, which is the id of the user's message. VFS gives the turn a number, its place in the session. From then on, everything done through that handle is filed under the turn. That covers the files the agent read, the files it changed, and where its shell went. One turn can run over several requests, and each request starts the same id again. What is done through a handle that started no turn is filed under number 0, outside every turn.
 
-Turns are what let a conversation go back. When a user edits an earlier message, the application rewinds the session to before that message's turn. The session forgets everything from that turn on and keeps everything before it. A fork uses a turn in the same way. It copies the session up to that turn into a new session and leaves the first one as it is.
+Turns are what let a conversation go back. When a user edits an earlier message, the application makes a [rewind](#rewind) of the session to before that message's turn. The session forgets everything from that turn on and keeps everything before it. A [fork](#fork) uses a turn in the same way. It copies the session's turns before that one into a new session and leaves the first one as it is.
 
-The turn is part of a design that is not yet built. [Sessions and Turns](planned-api/sessions-and-turns.md) has its details.
+[Sessions and Turns](planned-api/sessions-and-turns.md) has the details.
 
 ## Vid
 
