@@ -24,7 +24,8 @@ from typing import TYPE_CHECKING, Any, Final, NoReturn, TypeVar
 from vfs.authority import Authority
 from vfs.call_ids import session_scope
 from vfs.ops import ALL_OPS, FRONT_METHODS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
-from vfs.session_records import AsyncSessionAudience, SessionRef
+from vfs.session_ids import session_refusal
+from vfs.session_records import ANONYMOUS_OWNER_DETAIL, AsyncSessionAudience, SessionRef
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -98,6 +99,8 @@ class AsyncSession:
         if not isinstance(ref, SessionRef):
             msg = f"ref must be a SessionRef, got {type(ref).__name__}; a handle is made by fs.session"
             raise TypeError(msg)
+        if authority.is_anonymous:
+            raise session_refusal(ANONYMOUS_OWNER_DETAIL)
         self._fs = fs
         self._authority = authority
         self._ref = ref
@@ -121,7 +124,7 @@ class AsyncSession:
     @property
     def audience(self) -> AsyncSessionAudience:
         """The people the session acts for, and the calls that add or remove a member."""
-        return AsyncSessionAudience(self._fs, self._ref)
+        return AsyncSessionAudience(self._fs._change_audience, self._ref)
 
     def __reduce__(self) -> NoReturn:
         raise TypeError(_UNPICKLABLE_DETAIL)

@@ -69,6 +69,7 @@ _log: Final = logging.getLogger(__name__)
 
 # Where a transaction keeps the keys it resolved, for the rest of its try.
 _RESOLVED: Final = "vfs.sessions"
+_FOUND: Final = "vfs.sessions.found"
 
 _BEING_REMOVED: Final = "the session is being made or removed; call fs.session again"
 _STUCK: Final = (
@@ -193,18 +194,26 @@ async def resolve(store: KernelStore, transaction: Transaction, refs: Iterable[S
     that resolved it, and the reclaim that follows removes what they
     wrote. What is found is kept on the transaction for the rest of its try.
     """
-    known = _known(transaction)
+    held = _known(transaction, held=True)
     scopes = [ref.scope for ref in refs]
-    await _read_keys(store, transaction, sorted(set(scopes) - known.keys()), lock=True)
-    return {scope: known[scope] for scope in scopes if scope in known}
+    await _read_keys(store, transaction, sorted(set(scopes) - held.keys()), lock=True)
+    return {scope: held[scope] for scope in scopes if scope in held}
 
 
 async def find(store: KernelStore, transaction: Transaction, ref: SessionRef) -> int | None:
-    """The key of *ref*'s session when it is live, read with no lock; safe inside a ``query``."""
-    known = _known(transaction)
-    if ref.scope not in known:
+    """The key of *ref*'s session when it is live, read with no lock; safe inside a ``query``.
+
+    A key found here is kept apart from the keys :func:`resolve` holds,
+    so a later ``resolve`` in the same transaction still sends its
+    locking read.
+    """
+    held = _known(transaction, held=True)
+    if ref.scope in held:
+        return held[ref.scope]
+    found = _known(transaction, held=False)
+    if ref.scope not in found:
         await _read_keys(store, transaction, [ref.scope], lock=False)
-    return known.get(ref.scope)
+    return found.get(ref.scope)
 
 
 async def life_of(store: KernelStore, transaction: Transaction, scope: SessionScope) -> str | None:
@@ -230,9 +239,10 @@ async def change_audience(
 ) -> AudienceChange:
     """Add and remove members of the recorded audience *ref* names, or make its members *whole*.
 
-    One ``commit``. The audience's digest and members are read, and the
+    The audience's digest and members are read with no lock, and the
     new set is worked out from the stored members, never from the
-    handle's. A change that differs in nothing writes nothing. Otherwise
+    handle's. A change that differs in nothing writes nothing and takes
+    no writer. Otherwise, in one ``commit``, the members are read again,
     the points of both sets are taken, in the order of their names, the
     audience is read again, and the try starts over when its digest
     moved. A change that would leave two audiences of one set each
@@ -242,13 +252,16 @@ async def change_audience(
     assert key is not None, "the caller refused a session with no recorded audience"
     audiences, members = store.tables.audiences, store.tables.audience_members
 
+    def planned(now: set[str]) -> tuple[set[str], tuple[str, ...], tuple[str, ...]]:
+        then = (now | set(add)) - set(remove) if whole is None else set(whole)
+        return then, tuple(sorted(then - now)), tuple(sorted(now - then))
+
     async def change(transaction: Transaction) -> AudienceChange:
         stored = await _audience(store, transaction, key)
         if stored is None:
             raise not_found(_AUDIENCE_GONE, op="audience")
         digest, now = stored
-        then = (now | set(add)) - set(remove) if whole is None else set(whole)
-        added, removed = tuple(sorted(then - now)), tuple(sorted(now - then))
+        then, added, removed = planned(now)
         if not added and not removed:
             return AudienceChange(ref.owner_id, tuple(sorted(now)), (), ())
         audience_bound_refusal(len(then))
@@ -271,6 +284,12 @@ async def change_audience(
         await transaction.execute(moved)
         return AudienceChange(ref.owner_id, tuple(sorted(then)), added, removed)
 
+    first = await store.query(lambda transaction: _audience(store, transaction, key))
+    if first is None:
+        raise not_found(_AUDIENCE_GONE, op="audience")
+    _then, adding, removing = planned(first[1])
+    if not adding and not removing:
+        return AudienceChange(ref.owner_id, tuple(sorted(first[1])), (), ())
     return await store.commit(change)
 
 
@@ -372,24 +391,31 @@ async def remove_session(store: KernelStore, owner: str, id: str, *, endings: Se
             raise _busy()
     for kind in endings.behind:
         store.discard_behind(kind, scope=(owner, id))
-    await _end_or_raise(endings.by_name, (owner, id), _NAME_NOT_ENDED)
-    closing = and_(sessions.c.session_key == key, sessions.c.id.is_not(None), sessions.c.removed_at <= closed_by)
-    freed = await store.commit(lambda t: _changed(t, update(sessions).where(closing).values(id=None)))
-    if not freed:
-        standing = await _state(store, key)
-        if standing is not None and standing.id is not None:
-            raise _busy()
-    while True:
-        answered = await store.commit(lambda t: reclaim_markers(store, t, [key], DESTROY_CHUNK))
-        if key in answered.not_markers:
-            raise _busy()
-        if key in answered.reclaimed:
-            break
-    await _end_or_raise(endings.by_life, row.life, _LIFE_NOT_ENDED)
-    audience_keys = [] if row.audience_key is None else [row.audience_key]
-    await store.commit(lambda t: _delete_markers(store, t, [key], audience_keys))
-    if audience_keys:
-        await store.commit(lambda t: audiences_ended(store, t, audience_keys))
+    stage = _NAME_NOT_ENDED
+    try:
+        await _end_or_raise(endings.by_name, (owner, id), _NAME_NOT_ENDED)
+        closing = and_(sessions.c.session_key == key, sessions.c.id.is_not(None), sessions.c.removed_at <= closed_by)
+        freed = await store.commit(lambda t: _changed(t, update(sessions).where(closing).values(id=None)))
+        if not freed:
+            standing = await _state(store, key)
+            if standing is not None and standing.id is not None:
+                raise _busy()
+        stage = _LIFE_NOT_ENDED
+        while True:
+            answered = await store.commit(lambda t: reclaim_markers(store, t, [key], DESTROY_CHUNK))
+            if key in answered.not_markers:
+                raise _busy()
+            if key in answered.reclaimed:
+                break
+        await _end_or_raise(endings.by_life, row.life, _LIFE_NOT_ENDED)
+        audience_keys = [] if row.audience_key is None else [row.audience_key]
+        await store.commit(lambda t: _delete_markers(store, t, [key], audience_keys))
+        if audience_keys:
+            await store.commit(lambda t: audiences_ended(store, t, audience_keys))
+    except KernelStoreUnavailable as failure:
+        # The close is committed: the session is gone, and the pass finishes what this call could not.
+        error = classified(ErrorKind.unavailable, detail=f"{stage}: {failure}")
+        raise session_error(error, op="remove_session") from failure
     return True
 
 
@@ -592,8 +618,9 @@ def _held(store: KernelStore, statement: Select[Any], *, shared: bool = False) -
     return statement.with_for_update(read=shared, key_share=shared)  # pragma: no cover - the Postgres leg runs it
 
 
-def _known(transaction: Transaction) -> dict[SessionScope, int]:
-    return transaction.info.setdefault(_RESOLVED, {})
+def _known(transaction: Transaction, *, held: bool) -> dict[SessionScope, int]:
+    """The keys the transaction read: those it holds by a locking read, or those it found with no lock."""
+    return transaction.info.setdefault(_RESOLVED if held else _FOUND, {})
 
 
 async def _read_keys(
@@ -601,7 +628,7 @@ async def _read_keys(
 ) -> None:
     """Read the keys of the live sessions among *scopes* into what the transaction knows."""
     sessions = store.tables.sessions
-    known = _known(transaction)
+    known = _known(transaction, held=lock)
     for chunk in store.key_chunks(scopes, width=2):
         named = and_(tuple_(sessions.c.owner_id, sessions.c.id).in_(chunk), sessions.c.removed_at.is_(None))
         read = select(sessions.c.session_key, sessions.c.owner_id, sessions.c.id).where(named)

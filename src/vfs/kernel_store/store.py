@@ -540,7 +540,7 @@ class KernelStore:
             self,
             self._destroyers.values(),
             label=self._place.label,
-            keeps_records=self._keeps_records,
+            keeps_records=self.keeps_records,
             between=self._writer.let_one_flush,
         )
 
@@ -783,7 +783,7 @@ class KernelStore:
             rows = sorted(rows, key=lambda row: tuple(row[name] for name in names))
         await kind.write(self, transaction, rows)
 
-    async def _keeps_records(self) -> bool:
+    async def keeps_records(self) -> bool:
         """Whether the place holds the kernel's tables; it makes none and runs no first touch."""
         if self._ready:
             return True

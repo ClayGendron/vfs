@@ -11,7 +11,7 @@ import pytest
 
 from vfs.authority import Authority, Principal
 from vfs.exceptions import ValidationError
-from vfs.paths import MAX_PATH_LENGTH, MAX_SEGMENT_LENGTH, normalize_path, validate_path
+from vfs.paths import MAX_PATH_LENGTH, MAX_SEGMENT_LENGTH, Path, normalize_path, validate_path
 from vfs.result_errors import ErrorKind, classified
 from vfs.results import Outcome
 from vfs.session_folders import (
@@ -200,7 +200,7 @@ THROUGH_NONE = "; this call was made through no session, and a temporary directo
 
 
 def refusal(kind: ErrorKind, path: str) -> Outcome:
-    return Outcome(ops=("read",), errors=[classified(kind, path)])
+    return Outcome(ops=("read",), errors=[classified(kind, Path(path))])
 
 
 @pytest.mark.parametrize("kind", [ErrorKind.not_found, ErrorKind.permission_denied])
@@ -248,8 +248,8 @@ def test_the_system_authority_is_given_no_hint() -> None:
 
 
 def test_the_hint_keeps_what_the_error_already_carried_and_every_other_error() -> None:
-    first = classified(ErrorKind.not_found, "/tmp/ann/s1/a", target="/docs/b", data={"vfs.note": 1})
-    second = classified(ErrorKind.not_found, "/docs/a.md")
+    first = classified(ErrorKind.not_found, Path("/tmp/ann/s1/a"), target=Path("/docs/b"), data={"vfs.note": 1})
+    second = classified(ErrorKind.not_found, Path("/docs/a.md"))
     plain = Outcome(ops=("move",), errors=[first, second])
 
     hinted = with_folder_hint(plain, IN_S2)

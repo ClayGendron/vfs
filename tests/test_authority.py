@@ -1130,4 +1130,4 @@ def test_an_authority_in_a_session_is_equal_only_to_one_in_the_same_folder() -> 
 )
 def test_in_session_refuses_a_path_that_is_not_a_folder(folder: object) -> None:
     with pytest.raises(ValueError, match="a session's folder is /tmp, its owner's segment and its id"):
-        Authority.of(Principal("ann")).in_session(folder)  # type: ignore[arg-type]
+        Authority.of(Principal("ann")).in_session(folder)  # ty: ignore[invalid-argument-type]

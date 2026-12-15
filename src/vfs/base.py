@@ -992,7 +992,8 @@ class AsyncVirtualFileSystem(Kernel):
 
         It stores what waits behind, closes and frees every session past ``session_lifetime``,
         reclaims every marker, and ends each audience left with no session. When the rows that
-        wait cannot be stored the expiry is skipped, because a use may be among them.
+        wait cannot be stored the expiry is skipped, because a use may be among them. A place
+        that holds no kernel table has no session to end, and the pass makes no table there.
         """
         store = self._kernel_store
         drained: KernelStoreUnavailable | None = None
@@ -1001,6 +1002,8 @@ class AsyncVirtualFileSystem(Kernel):
         except KernelStoreUnavailable as failure:
             drained = failure
         try:
+            if not await store.keeps_records():
+                return None
             report = await end_sessions(
                 store, lifetime=self._session_lifetime, endings=self._session_endings(), expire=drained is None
             )

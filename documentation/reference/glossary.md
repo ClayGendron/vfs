@@ -55,6 +55,16 @@ An arm is one of two kinds.
 
 One pattern may expand to at most 64 arms, the value of [`MAX_PATTERN_ARMS`](https://github.com/ClayGendron/vfs/blob/main/src/vfs/pattern_matching/glob.py). A pattern that expands past it is refused with the error "expands past the arm cap". That error is the one place a caller meets the word.
 
+## Audience
+
+An audience is the set of people a [session](#session) acts for when it acts for more than one. A session made for one person has no audience row: that person is its owner. A session made for several people belongs to their audience.
+
+VFS stores an audience the first time a session is made for its people. It gives the audience a number, and the audience's id is `audience:` and that number, such as `audience:42`. That id is the [owner id](#owner-id) of every session of the audience. Two calls that name the same people find the same audience, in any order.
+
+An audience has 1 to 64 members. A member can be added or removed through a session's handle, and the audience keeps its id when its members change. So a person added to an audience reaches every session the audience already holds, and a person removed reaches none of them. An audience ends when its last session is removed.
+
+No principal, grant or group may be named `audience:` and anything, so an audience's id is never mistaken for a person's.
+
 ## Call log
 
 The call log is the record a [kernel](#kernel) keeps of every verb call, `cli` shell line, and mount-table change. Each call writes a record behind the call after it returns so no caller waits on logging, while every version, [rights history](#rights-history) change, and [trash history](#trash-history) change stamps the same `call_id` inside its own transaction.
@@ -184,6 +194,14 @@ While a mount is attached, its path shows the top of the mounted storage and nev
 
 Adding or removing a mount is a write at its path. A read-only mount takes no new mount beneath it and loses none. The caller must also hold `read_write` at that path, as for a change to who can access it. `fs.add_mount(..., posture=...)` sets the level that everyone holds at the root of the mounted storage, before the mount can be reached. A posture set deeper in that storage stays.
 
+## Owner id
+
+An owner id is the name of whoever a [session](#session) belongs to. It is the first half of a session's name, and the session's id is the second half.
+
+An owner id has one of three forms. For a session of one person it is that person's principal id, exactly as given. For a session of several people it is the id of their [audience](#audience), `audience:` and a number. For a session of the system authority it is `system`.
+
+Two sessions may share an id when their owner ids differ. So two people can each have a session called `main`, and neither reaches the other's.
+
 ## Page
 
 A page is one part of a listing, returned by one call. `ls`, `tree` and `glob` return a page when the call passes `limit`, `after`, or both. `limit` is the most [rows](#row) the page may hold. `after` is a path, and the page starts strictly after it. The rows of a page are in path order: paths compared byte by byte, so `B.md` comes before `a.md`. The order is the same on every storage.
@@ -272,7 +290,7 @@ A session is the record VFS keeps of one conversation with an agent. It remember
 
 A session has an id. The application usually gives it the id it already has for the conversation, such as `conv_123`. VFS saves the session in the database, so the next request can ask for the same id and get the same session back, on any server.
 
-A session belongs to the caller it was made for. Its id is unique across the file system, so another caller who passes the same id is refused and reaches nothing of it.
+A session belongs to the people it was made for, and is stored under their [owner id](#owner-id) and its own id. One person owns a session made for them alone, and an [audience](#audience) owns a session made for several people. Another caller who passes the same id reaches a different session, their own, and nothing of this one.
 
 A session protects files from stale changes. It refuses to change a file that has changed since the agent last saw it, and it refuses to change a file the agent never saw. The note it keeps for each file is a [stamp](#stamp). A session's work is split into [turns](#turn), and a session can be taken back to an earlier turn or copied from one.
 

@@ -8,6 +8,7 @@ ending, and none reads a clock.
 from __future__ import annotations
 
 import logging
+import sqlite3
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -22,8 +23,10 @@ from vfs.kernel_store import KernelStore, KernelStoreUnavailable
 from vfs.results import ErrorKind, Severity, classified
 from vfs.session_records import SESSION_CLOSE_GRACE, SESSION_LIFETIME, SessionInfo
 from vfs.storage.backends.memory import InMemoryStorage
+from vfs.storage.backends.sqlite import SQLiteStorage
 
 if TYPE_CHECKING:
+    import pathlib
     from collections.abc import AsyncIterator, Sequence
 
     from vfs.session_records import SessionScope
@@ -127,6 +130,7 @@ async def test_a_listing_shows_each_session_once_and_pages_by_what_it_returned(f
     calls: list[dict[str, Any]] = [
         {"owner": "ann", "subject": "ann"},
         {"after": "x"},
+        {"after": str(2**63)},
         {"limit": 0},
         {"owner": "group:eng"},
     ]
@@ -319,6 +323,26 @@ async def test_a_store_that_fails_in_the_pass_is_a_warning_on_the_destroy(monkey
     messages = [error.message for error in warned.errors if error.severity is Severity.warning]
     assert any("the kernel's sessions were not ended: " in message for message in messages)
     monkeypatch.undo()
+    await fs.close()
+
+
+async def test_a_destroy_on_a_place_that_holds_no_kernel_table_makes_none(tmp_path: pathlib.Path) -> None:
+    """Guards a retention pass that writes the kernel's tables into a database that never held a session.
+
+    The call log is off, because a logged call's own record makes the tables.
+    """
+    fs = AsyncVirtualFileSystem(storage=SQLiteStorage(path=str(tmp_path / "knowledge.db")), log=False)
+    assert [error.message for error in (await _destroy(fs)).errors] == []
+    store = fs._kernel_store
+    assert await store.keeps_records() is False
+    connection = sqlite3.connect(tmp_path / "knowledge.db")
+    try:
+        named = connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+    finally:
+        connection.close()
+    assert store.tables.sessions.name not in {name for (name,) in named}
+    await fs.session("c", principal="ann")
+    assert await store.keeps_records() is True
     await fs.close()
 
 

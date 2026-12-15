@@ -75,6 +75,9 @@ async def test_an_anonymous_authority_owns_no_session() -> None:
         _one_invalid(refused)
     defaulted = AsyncVirtualFileSystem(storage=RecorderStorage(), default_authority=ALICE)
     assert (await defaulted.session()).authority is ALICE
+    with pytest.raises(ValidationError, match="an anonymous caller owns no session") as built:
+        AsyncSession(fs, Authority.anonymous(), REF)
+    _one_invalid(built)
 
 
 def test_the_sync_face_refuses_what_the_async_face_refuses(sync_fs: VirtualFileSystem) -> None:

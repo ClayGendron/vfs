@@ -35,3 +35,13 @@ from vfs import SessionInfo, SessionPage
 ::: vfs.SessionPage
 
 ::: vfs.SessionInfo
+
+## What a Handle Holds
+
+A handle holds a `SessionRef`: the session's owner id and id, and the people and the actor of the `fs.session` call that made it. `fs.session` builds it. A host reads it and never makes one.
+
+```python
+from vfs import SessionRef
+```
+
+::: vfs.SessionRef

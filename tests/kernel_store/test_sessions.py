@@ -21,16 +21,20 @@ from sqlalchemy import delete, insert, select, update
 from tests.support.kernel_store import (
     BOTH_ENGINES,
     IN_A_FILE,
+    ON_POSTGRES,
+    ON_POSTGRES_PSYCOPG,
     SQLITE_PLACES,
     START,
     HeldWriter,
     SteppedClock,
+    begins,
     count_rows,
     records,
     sqlite_file_of,
     statements_of,
     without_waiting,
 )
+from tests.support.lock_waits import LOCK_WAITERS
 from vfs.authority import Authority, Principal
 from vfs.exceptions import NotFoundError, ValidationError, VFSError, WriteConflictError
 from vfs.kernel_store import KernelStore, KernelStoreUnavailable
@@ -75,6 +79,10 @@ NO_ENDINGS = SessionEndings()
 on_sqlite = pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
 on_a_file = pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
 on_both_engines = pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
+on_postgres = pytest.mark.parametrize("place", [ON_POSTGRES, ON_POSTGRES_PSYCOPG], indirect=True)
+
+# How many times a test asks the server whether a statement waits on a lock before it gives up.
+LOCK_WAIT_POLLS = 600
 
 
 def people(*names: str, actor: str = "bot") -> Authority:
@@ -467,6 +475,20 @@ async def test_set_members_writes_only_the_difference(stores: Callable[..., Kern
     assert audience.member_digest == audience_digest(["ann", "bob", "dee"])
 
 
+@on_a_file
+async def test_a_change_that_differs_in_nothing_takes_no_writer(stores: Callable[..., KernelStore]) -> None:
+    """Guards a change of nothing that queues behind every writer of the store, and holds them behind it."""
+    store = stores(clock=SteppedClock())
+    room = await open_session(store, people("ann", "bob"), "c", window=WINDOW)
+    sent = statements_of(store)
+    same = await change_audience(store, room.ref, add=("ann",), remove=("cy",))
+    assert (same.members, same.added, same.removed) == (("ann", "bob"), (), ())
+    assert [begin for begin in begins(sent) if "IMMEDIATE" in begin] == []
+    assert sent_after(sent) == ["SELECT", "SELECT"]
+    await change_audience(store, room.ref, add=("cy",))
+    assert [begin for begin in begins(sent) if "IMMEDIATE" in begin] == ["BEGIN IMMEDIATE"]
+
+
 @on_sqlite
 async def test_a_change_works_from_the_stored_members_and_never_the_handles(stores: Callable[..., KernelStore]) -> None:
     """Guards a change through an old handle that puts back a member another change removed."""
@@ -601,6 +623,28 @@ async def test_resolve_find_and_life_of_return_nothing_for_a_closing_row_or_a_ma
         return [await life_of(store, transaction, ref.scope) for ref in (live.ref, closing.ref, marker.ref, never)]
 
     assert await store.query(lives) == [live.life, None, None, None]
+
+
+@on_both_engines
+async def test_a_resolve_after_a_find_of_the_same_session_still_sends_its_locking_read(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Guards a resolve answered from a key read with no lock: the free would not wait for the record under it."""
+    store = stores(clock=SteppedClock())
+    live = await open_session(store, people("ann"), "live", window=WINDOW)
+
+    async def found_then_resolved(transaction: Transaction) -> tuple[int | None, dict[SessionScope, int], int | None]:
+        found = await find(store, transaction, live.ref)
+        held = await resolve(store, transaction, [live.ref])
+        return found, held, await find(store, transaction, live.ref)
+
+    sent = statements_of(store)
+    found, held, again = await store.commit(found_then_resolved)
+    assert held == {live.ref.scope: found} and again == found
+    reads = [item.sql for item in sent if item.sql.startswith("SELECT")]
+    assert len(reads) == 2
+    if store.dialect_name == "postgresql":
+        assert ["FOR KEY SHARE" in read for read in reads] == [False, True]
 
 
 @on_sqlite
@@ -1150,6 +1194,133 @@ async def test_a_removal_whose_marker_is_live_again_before_its_reclaim_is_busy_a
         await remove_session(store, "ann", "c", endings=SessionEndings(by_life=(by_life,)))
     assert by_life.calls == [] and children.held == {made.session_key: 2}
     assert len(await session_rows(store)) == 1
+
+
+@on_sqlite
+async def test_a_removal_that_took_on_a_row_opened_and_closed_again_since_frees_nothing_and_is_busy(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Guards a free of any closing row of the key: it would free a row another call closed a moment ago."""
+    clock = SteppedClock()
+    store = stores(clock=clock)
+    await open_session(store, people("ann"), "c", window=WINDOW)
+    sessions = store.tables.sessions
+    await send(store, update(sessions).values(removed_at=clock()))
+    clock.step(SESSION_CLOSE_GRACE.total_seconds())
+
+    class ClosesAgain(Ending):
+        async def __call__(self, handed: Sequence[Any]) -> frozenset[Any]:
+            await send(store, update(sessions).values(removed_at=clock()))
+            return await super().__call__(handed)
+
+    by_life = Ending()
+    endings = SessionEndings(by_name=(ClosesAgain(),), by_life=(by_life,))
+    with pytest.raises(VFSError, match="call again") as busy:
+        await remove_session(store, "ann", "c", endings=endings)
+    assert one_error(busy).retryable is True
+    [row] = await session_rows(store)
+    assert (row.id, row.removed_at is not None, by_life.calls) == ("c", True, [])
+
+
+@on_sqlite
+async def test_a_round_reclaims_only_the_keys_its_free_returned_and_the_markers_it_read(
+    stores: Callable[..., KernelStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards a round that reclaims every key it handed the free: the rows of one closed again since would go."""
+    clock = SteppedClock()
+    store = stores(clock=clock)
+    opened = {id: await open_session(store, people("ann"), id, window=WINDOW) for id in ("a", "b", "m")}
+    sessions = store.tables.sessions
+    keys = {row.id: row.session_key for row in await session_rows(store)}
+    children = Children(dict.fromkeys(keys.values(), 1))
+    monkeypatch.setattr(sessions_module, "SESSION_CHILDREN", (children,))
+    await send(store, update(sessions).values(removed_at=clock()))
+    await send(store, update(sessions).where(sessions.c.id == "m").values(id=None))
+    clock.step(SESSION_CLOSE_GRACE.total_seconds())
+
+    class ClosesOneAgain(Ending):
+        async def __call__(self, handed: Sequence[Any]) -> frozenset[Any]:
+            await send(store, update(sessions).where(sessions.c.id == "b").values(removed_at=clock()))
+            return await super().__call__(handed)
+
+    by_name, by_life = ClosesOneAgain(), Ending()
+    await end_sessions(store, lifetime=None, endings=SessionEndings(by_name=(by_name,), by_life=(by_life,)))
+    assert by_name.calls == [[("ann", "a"), ("ann", "b")]]
+    assert sorted({key for key, _limit in children.calls}) == sorted([keys["a"], keys["m"]])
+    assert children.held == {keys["a"]: 0, keys["b"]: 1, keys["m"]: 0}
+    assert sorted(by_life.calls[0]) == sorted([opened["a"].life, opened["m"].life])
+    assert await names_of(store) == [("ann", "b")]
+
+
+@on_sqlite
+async def test_a_removal_the_store_refuses_after_the_close_says_which_step_is_left_and_the_pass_finishes_it(
+    stores: Callable[..., KernelStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards a store failure after the close that leaves the call as the store's own error, of no kind."""
+    clock = SteppedClock()
+    store = stores(clock=clock)
+    away = KernelStoreUnavailable(classified(ErrorKind.unavailable, detail="the store is away"))
+    commit = store.commit
+    refused_at: list[int] = []
+    commits = 0
+
+    async def commit_or_refuse(work: Any) -> Any:
+        nonlocal commits
+        commits += 1
+        if refused_at and commits == refused_at[0]:
+            raise away
+        return await commit(work)
+
+    for id, refused, said in (
+        ("free", 2, r"what its name holds is not yet ended; fs.destroy\(\) ends it: .*the store is away"),
+        ("reclaim", 3, r"its rows are not yet reclaimed; fs.destroy\(\) reclaims them: .*the store is away"),
+    ):
+        await open_session(store, people("ann"), id, window=WINDOW)
+        monkeypatch.setattr(store, "commit", commit_or_refuse)
+        commits, refused_at[:] = 0, [refused]
+        with pytest.raises(VFSError, match=said) as failed:
+            await remove_session(store, "ann", id, endings=NO_ENDINGS)
+        assert one_error(failed).kind is ErrorKind.unavailable
+        assert isinstance(failed.value.__cause__, KernelStoreUnavailable)
+        monkeypatch.undo()
+    [closing, marker] = await names_of(store)
+    assert (closing, marker) == (("ann", "free"), ("ann", None))
+    clock.step(SESSION_CLOSE_GRACE.total_seconds())
+    assert (await end_sessions(store, lifetime=None, endings=NO_ENDINGS)).left == 0
+    assert await session_rows(store) == []
+
+
+@on_postgres
+async def test_the_free_waits_for_a_transaction_that_resolved_the_session_and_the_close_does_not(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Guards a free that runs beside a record being written under the key, which no reclaim would then remove."""
+    store = stores(clock=SteppedClock())
+    live = await open_session(store, people("ann"), "c", window=WINDOW)
+    schema = {"schema": f"{store.tables.sessions.schema}."}
+    resolved, release = asyncio.Event(), asyncio.Event()
+
+    async def record(transaction: Transaction) -> dict[SessionScope, int]:
+        held = await resolve(store, transaction, [live.ref])
+        resolved.set()
+        await release.wait()
+        return held
+
+    recorder = asyncio.create_task(store.commit(record))
+    await resolved.wait()
+    removal = asyncio.create_task(remove_session(store, "ann", "c", endings=NO_ENDINGS))
+    for _ in range(LOCK_WAIT_POLLS):
+        if (await store.query(lambda transaction: transaction.execute(LOCK_WAITERS, schema))).scalar_one():
+            break
+        await asyncio.sleep(0.05)
+    else:
+        pytest.fail("the free never waited for the transaction that resolved the session")
+    [row] = await session_rows(store)
+    assert (row.id, row.removed_at is not None, removal.done()) == ("c", True, False)
+    release.set()
+    assert list(await recorder) == [("ann", "c")]
+    assert await removal is True
+    assert await session_rows(store) == []
 
 
 @on_sqlite

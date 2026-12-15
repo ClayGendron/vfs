@@ -195,7 +195,7 @@ def test_cli_core_commands_do_not_load_mcp_stack(tmp_path: Path) -> None:
 
 
 def test_the_session_values_are_exported_from_the_package() -> None:
-    names = {"AsyncSessionAudience", "AudienceChange", "SessionAudience", "SessionInfo", "SessionPage"}
+    names = {"AsyncSessionAudience", "AudienceChange", "SessionAudience", "SessionInfo", "SessionPage", "SessionRef"}
     assert names <= set(vfs.__all__)
     assert vfs.SessionInfo is vfs.session_records.SessionInfo
     assert vfs.SessionPage is vfs.session_records.SessionPage

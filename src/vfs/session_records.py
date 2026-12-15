@@ -5,8 +5,8 @@ A session is stored under its owner id and its id together. The owner id is the 
 handle holds a :class:`SessionRef`, which is the name and the people as of the call that made the
 handle, and never the key of the session's row.
 
-This module holds no statement. The kernel's store reads and writes the rows, and the kernel is the
-one :class:`AudienceChanger`.
+This module holds no statement. The kernel's store reads and writes the rows, and the kernel alone
+changes a stored audience's members.
 
 ```python
 audience_digest(["bob", "ann"]) == audience_digest(
@@ -24,7 +24,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Final, NamedTuple, Protocol, TypeAlias
+from typing import TYPE_CHECKING, Final, NamedTuple, TypeAlias
 
 from vfs.authority import (
     AUDIENCE_NAME_PREFIX,
@@ -41,6 +41,7 @@ from vfs.steps import INT_CEILING
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Sequence
+
 
 SessionScope: TypeAlias = tuple[str, str]
 """A session's name: its owner id and its id."""
@@ -72,11 +73,14 @@ AUDIENCE_END_CHUNK: Final = 64
 SESSIONS_PAGE_DEFAULT: Final = 100
 """The rows of a page of ``fs.sessions`` when no limit is given."""
 
+# The greatest key a store keeps: a session key is a signed 64-bit integer.
+_KEY_CEILING: Final = 2**63 - 1
+
 # A session's key is a signed 64-bit integer, so an audience's number has at most 19 digits.
 _KEY_DIGITS: Final = 19
 
 # Every anonymous caller is one principal, so a session it owned would be every anonymous caller's.
-_ANONYMOUS_OWNER_DETAIL: Final = "an anonymous caller owns no session; pass an authority that names the caller"
+ANONYMOUS_OWNER_DETAIL: Final = "an anonymous caller owns no session; pass an authority that names the caller"
 _ONLY_THE_SYSTEM: Final = {
     "sessions": "only the system authority lists sessions",
     "remove_session": "only the system authority removes a session",
@@ -104,7 +108,7 @@ class SessionRef(NamedTuple):
     actor: str
 
     @property
-    def scope(self) -> SessionScope:
+    def scope(self) -> tuple[str, str]:
         """The session's name, its owner id and its id."""
         return (self.owner_id, self.id)
 
@@ -220,7 +224,7 @@ def session_caller(
             raise _invalid(words)
         caller = caller_for(authority, default, op="session")
         if caller.is_anonymous:
-            raise _invalid(_ANONYMOUS_OWNER_DETAIL)
+            raise _invalid(ANONYMOUS_OWNER_DETAIL)
         return caller
     if principal is not None:
         people: tuple[str, ...] = (_member(principal, "principal"),)
@@ -265,7 +269,7 @@ def checked_page(
     past = 0
     if after is not None:
         key = audience_key_of(f"{AUDIENCE_NAME_PREFIX}{after}") if isinstance(after, str) else None
-        if key is None:
+        if key is None or key > _KEY_CEILING:
             raise _invalid("after is a value a page returned", op="sessions")
         past = key
     if limit is None:
@@ -296,21 +300,6 @@ class AudienceChange:
     removed: tuple[str, ...]
 
 
-class AudienceChanger(Protocol):
-    """What changes a stored audience's members: the kernel, and nothing else."""
-
-    async def _change_audience(
-        self,
-        ref: SessionRef,
-        *,
-        add: Sequence[str] = (),
-        remove: Sequence[str] = (),
-        whole: Sequence[str] | None = None,
-    ) -> AudienceChange:
-        """Add and remove members of ``ref``'s audience, or make its members ``whole``."""
-        ...
-
-
 class AsyncSessionAudience:
     """The people a session acts for: the audience's id, its members, and the three calls that change them.
 
@@ -327,10 +316,10 @@ class AsyncSessionAudience:
     session was removed raises :class:`~vfs.exceptions.NotFoundError`.
     """
 
-    __slots__ = ("_changer", "_ref")
+    __slots__ = ("_change", "_ref")
 
-    def __init__(self, changer: AudienceChanger, ref: SessionRef) -> None:
-        self._changer = changer
+    def __init__(self, change: Callable[..., Awaitable[AudienceChange]], ref: SessionRef) -> None:
+        self._change = change
         self._ref = ref
 
     @property
@@ -345,15 +334,15 @@ class AsyncSessionAudience:
 
     async def add_member(self, principal: str) -> AudienceChange:
         """Add ``principal`` to the audience; a member already there changes nothing."""
-        return await self._changer._change_audience(self._ref, add=(_member(principal, "principal"),))
+        return await self._change(self._ref, add=(_member(principal, "principal"),))
 
     async def remove_member(self, principal: str) -> AudienceChange:
         """Remove ``principal`` from the audience; a principal that is no member changes nothing."""
-        return await self._changer._change_audience(self._ref, remove=(_member(principal, "principal"),))
+        return await self._change(self._ref, remove=(_member(principal, "principal"),))
 
     async def set_members(self, principals: Sequence[str]) -> AudienceChange:
         """Make the audience's members exactly ``principals``, writing only the adds and removes that differ."""
-        return await self._changer._change_audience(self._ref, whole=people_of(principals, "principals"))
+        return await self._change(self._ref, whole=people_of(principals, "principals"))
 
 
 def audience_refusal(ref: SessionRef) -> None:

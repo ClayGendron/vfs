@@ -10,6 +10,11 @@
     "types": []
   },
   {
+    "term": "Audience",
+    "summary": "The set of people a session acts for when it acts for more than one, stored with a number of its own.",
+    "types": ["AsyncSessionAudience", "SessionAudience"]
+  },
+  {
     "term": "Call log",
     "summary": "The kernel record of every verb call, shell line, and mount change, kept in four SQL tables for at least log_lifetime.",
     "types": []
@@ -63,6 +68,11 @@
     "term": "Mount",
     "summary": "Storage attached at a path in the file tree.",
     "types": ["Mount"]
+  },
+  {
+    "term": "Owner id",
+    "summary": "The name of whoever a session belongs to: a principal id, an audience's id, or system.",
+    "types": []
   },
   {
     "term": "Page",
