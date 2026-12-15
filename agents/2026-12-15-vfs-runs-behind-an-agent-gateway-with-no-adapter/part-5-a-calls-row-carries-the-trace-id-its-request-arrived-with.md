@@ -1,6 +1,6 @@
 # A call's row carries the trace id its request arrived with
 
-A draft, written on 2026-12-15. It is not reviewed, and nothing is built. It was checked against `dev` at `c279eb26`; the branch's head, `020104d2`, changes nothing under `src/`, `tests/` or `documentation/` since that commit (EXECUTED: `git diff --stat c279eb26 HEAD -- src tests documentation` printed nothing). It is part 5 of [the plan for running vfs behind an agent gateway](plan.md), and it rules the choices that page assigns to part 5, with the plan review's changes of 2026-12-15 applied. It comes from lesson 7.5 of [the Solo.io research memo](../2026-12-15-solo-io-prior-art/2026-12-15-solo-io-governs-the-call-between-agent-and-tool-and-vfs-judges-the-rows-behind-it.md). It rests on the call log that [the call-log plan](../2026-12-12-every-call-is-a-row-and-a-rights-or-trash-change-keeps-its-callers-name/plan.md) specified and that is built on `dev`. Every choice the rulings, the tree and the standards do not settle is taken on one side and listed under Choices to confirm.
+A draft, written on 2026-12-15 and revised the same day after [its review](reviews/2026-12-15-part-5-spec-review.md), whose verdict was "Not yet"; every finding is applied, as listed under "Revised after review". Nothing is built. It was checked against `dev` at `c279eb26`; the branch's head, `020104d2`, changes nothing under `src/`, `tests/` or `documentation/` since that commit (EXECUTED: `git diff --stat c279eb26 HEAD -- src tests documentation` printed nothing). It is part 5 of [the plan for running vfs behind an agent gateway](plan.md), and it rules the choices that page assigns to part 5, with the plan review's changes of 2026-12-15 applied. It comes from lesson 7.5 of [the Solo.io research memo](../2026-12-15-solo-io-prior-art/2026-12-15-solo-io-governs-the-call-between-agent-and-tool-and-vfs-judges-the-rows-behind-it.md). It rests on the call log that [the call-log plan](../2026-12-12-every-call-is-a-row-and-a-rights-or-trash-change-keeps-its-callers-name/plan.md) specified and that is built on `dev`. Every choice the rulings, the tree and the standards do not settle is taken on one side and listed under Choices to confirm.
 
 ## The outcome wanted
 
@@ -18,7 +18,7 @@ Said again: the gateway's record and vfs's record join on one key, the trace id,
 - **The plan.** It assigns this part the `vfs_calls` columns, the kernel format bump and the request-scoped context variable for the trace ([plan.md](plan.md), "What each part owns"), and the choices in its row of "Where each open choice is ruled". Decided by the plan: vfs emits no spans of its own.
 - **The call log, built on `dev`.** `vfs_calls` has 36 columns at kernel format 3 (`src/vfs/models/kernel_rows.py:41`, `:100-142`). Each row is written behind the call by one background task, in single-row statements run by the driver's `executemany` (`src/vfs/kernel_store/calls.py:65-98`, `src/vfs/kernel_store/store.py:313-331`). This part keeps every decision of [the call log's part 5](../2026-12-12-every-call-is-a-row-and-a-rights-or-trash-change-keeps-its-callers-name/part-5-every-call-leaves-one-row-and-every-change-it-makes-names-it.md). It relies on three of them. Every row is written behind (its decision 2). No index is made on `parent_call_id`, `session_id`, `job_id` or `request_key`, because each index is paid on every call (its decision 14). The `client` column is "not verified, and never read for rights" (its decisions 4 and 11, from ruling 72).
 - **The request-scoped labels.** `client_scope` binds the client label in a context variable, and `CallLog.begin` reads it into the call (`src/vfs/call_ids.py:101-103`, `:172-184`, `src/vfs/call_log.py:568-585`). The trace follows the same path.
-- **Parts 2, 3 and 4 of this plan.** Parts 2 and 3 are independent of this part. Part 4 is built after it, and its how-to page documents the trace id. Part 2 owns the order of work inside `_HTTPAuthMiddleware.__call__`, and this part does not change it (decision 6).
+- **Parts 2, 3, 4 and 6 of this plan.** Parts 2, 3 and 4 are independent of this part, and parts 2 to 5 may be built in any order. Part 6 is built last, and its how-to page documents the trace id from this part's reference text ([plan.md](plan.md), "The order, and what waits on what"). Part 2 owns the order of work inside `_HTTPAuthMiddleware.__call__`, and this part does not change it (decision 6).
 
 ## Terms
 
@@ -80,7 +80,7 @@ The table goes from 36 to 38 columns. The two are null together or set together.
 - **Lowercase hexadecimal only.** Each field is `HEXDIGLC` (`:74`), and "vendors MUST ignore the `traceparent` when the `parent-id` is invalid (for example, if it contains non-lowercase hex characters)" (`:117`). An uppercase character gives `None`. Reason: a stored value then equals the value every tracing tool prints, and a join is exact.
 - **The version.** Two lowercase hexadecimal characters followed by `-`. `ff` is forbidden (`:83-86`) and gives `None`.
 - **Version `00` exactly.** The value is exactly 55 characters: `00-` + 32 + `-` + 16 + `-` + 2. Anything after the flags gives `None`. This is the strict reading of `version-format` (`:92-96`), and the OpenTelemetry propagator refuses the same (`tracecontext.py:68-70`).
-- **A higher version.** Any version from `01` to `fe` is read as W3C says (`:234-238`). The value is at least 55 characters. The trace id is the 32 characters after the first dash, followed by `-`. The parent id is the 16 characters after that, followed by `-`. The flags are 2 characters, followed by the end of the value or by `-`. Nothing after them is read (`:243`).
+- **A higher version.** Any version from `01` to `fe` is read as W3C says (`:234-238`). The value is at least 55 characters. The trace id is the 32 characters after the first dash, followed by `-`. The parent id is the 16 characters after that, followed by `-`. The flags are 2 characters, followed by the end of the value or by `-`. Nothing after them is read (`:243`). Each field is lowercase hexadecimal here too. W3C asks only for hex in a higher version (`:236-237`); vfs keeps the version-00 rule so that a stored value equals the printed one and a join stays exact. This is a departure, on the stricter side.
 - **All-zero ids.** A trace id of 32 zeros or a parent id of 16 zeros gives `None` (`:103`, `:111`, `:115`).
 - **`tracestate` and `baggage` are never read.** W3C forbids reading `tracestate` when `traceparent` failed (`:249`). This part has no use for either when it succeeds, so neither is parsed or stored.
 - **Nothing is logged.** A refused value is not a fault. A client could otherwise fill the process log one request at a time.
@@ -91,7 +91,7 @@ The table goes from 36 to 38 columns. The two are null together or set together.
 
 The parser is about thirty lines of the standard library, in `src/vfs/call_ids.py`. No dependency is added, to the core or to the `mcp` extra. This keeps the plan's rule of no new core dependency, and the plan review's fifth change does not arise.
 
-- **Reach.** `vfs.call_ids` may import no vfs module and no third-party package but `python-ulid` (`tests/lint/test_code_shape.py:105`). A direct Python caller with no `mcp` extra needs the parser too (decision 8). `opentelemetry-api` is reached only transitively, through `mcp`.
+- **Reach.** `vfs.call_ids` may import no vfs module and no third-party package but `python-ulid` (`tests/lint/test_code_shape.py:105`). A direct Python caller with no `mcp` extra needs the parser too (decision 9). `opentelemetry-api` is reached only transitively, through `mcp`.
 - **Strictness.** The OpenTelemetry propagator trims spaces and tabs (`tracecontext.py:24`). vfs refuses them, so that what it stores is exactly what the standard defines.
 - **Host-independence.** `opentelemetry.propagate.extract` follows the propagators a host's environment configures. The same request could then store different values under two configurations.
 - **Not the ambient span.** Reading the current OpenTelemetry span inside the handler would give the SDK's own server span when a host installs an OpenTelemetry SDK (`mcp/server/_otel.py:35-42`), and the caller's span when it does not. `parent_span_id` would then mean two things.
@@ -103,7 +103,7 @@ The parser is about thirty lines of the standard library, in `src/vfs/call_ids.p
 - `_CURRENT_TRACE: ContextVar[TraceContext | None]`, default `None`.
 - `trace_scope(traceparent: str | None)`, a context manager. It binds `parse_traceparent(traceparent)` for the block and restores the earlier value on exit. A value that does not parse binds `None`, so an outer trace is not kept inside a block whose own carrier was bad.
 - `current_trace() -> TraceContext | None`.
-- `bind_trace(trace: TraceContext | None)`, the context manager that binds an already-parsed value. `trace_scope` is built on it, and the sync face uses it (decision 9).
+- `bind_trace(trace: TraceContext | None)`, the context manager that binds an already-parsed value. `trace_scope` is built on it, and the served tool handler uses it so that a carrier is parsed once (decision 5).
 - `parse_traceparent`, `TraceContext`, `TRACE_ID_HEX`, `SPAN_ID_HEX` and `MAX_TRACEPARENT_CHARS`.
 
 `Call` gains `trace: TraceContext | None = None` (`src/vfs/call_ids.py:82-94`). `CallLog.begin` sets `trace=current_trace()` beside `client=_validated_client()` (`src/vfs/call_log.py:575-582`). `finish` writes `"trace_id"` and `"parent_span_id"` from it, or `None` for both, beside `"client"` (`src/vfs/call_log.py:679`). `begin_id_only` is unchanged: with `log=False` no row is written, so there is nothing to carry.
@@ -112,7 +112,7 @@ The value is read once, when the call begins, as every other label is. No check 
 
 ### 5. Over MCP, the header first and `_meta` second
 
-`src/vfs/mcp/serve.py` gains `_traceparent_of(ctx) -> str | None`. `on_call_tool` binds it beside the client label, as `with client_scope(_client_label(ctx)), trace_scope(_traceparent_of(ctx)):` (`src/vfs/mcp/serve.py:792`). `_traceparent_of` takes the first carrier that parses, in this order:
+`src/vfs/mcp/serve.py` gains `_trace_of(ctx) -> TraceContext | None`. `on_call_tool` binds its answer beside the client label, as `with client_scope(_client_label(ctx)), bind_trace(_trace_of(ctx)):` (`src/vfs/mcp/serve.py:792`). `_trace_of` returns the parse of the first carrier that parses, in this order, so each carrier is parsed at most once:
 
 1. **The HTTP header.** It is read from `ctx.request.scope["headers"]` when `ctx.request` is not `None`. Names compare in ASCII lowercase, as the middleware compares `authorization` (`:626`), and W3C makes the name case-insensitive. Exactly one `traceparent` header is admitted. With two or more, the header carrier is skipped. Reason: `traceparent` has one value, and two disagreeing values name no one parent. The bytes are decoded as ASCII, and a value that does not decode is skipped.
 2. **`params._meta["traceparent"]`.** It is read from `ctx.meta` when that is a mapping and the value is a `str`. Any other value is skipped.
@@ -150,7 +150,7 @@ with vfs.trace_scope(request.headers.get("traceparent")):
 
 Every call made in the block, on any file system of the process, carries the parsed trace. A value that does not parse binds nothing. Reason: the Python face is vfs's first interface, and an in-process host has the same trace to join as a gateway. Listed under Choices to confirm.
 
-**The sync face carries the trace across its thread.** The sync face runs each call on its own loop thread through `asyncio.run_coroutine_threadsafe` (`src/vfs/sync.py:1010-1017`). A task made there copies the loop thread's context, not the caller's, so a `trace_scope` opened by a sync caller would not reach the call. `_submit` therefore reads `current_trace()` in the calling thread, and the coroutine it submits rebinds that value on the loop for the call's length. The rebinding uses `bind_trace(trace: TraceContext | None)`, a context manager in `vfs.call_ids` that takes a parsed value. Only the trace is carried. The rest of the caller's context is not copied, so nothing else about the sync face changes.
+**The sync face needs no change.** It submits each call through `asyncio.run_coroutine_threadsafe` (`src/vfs/sync.py:1010-1017`), which schedules through `call_soon_threadsafe`; that copies the calling thread's context, and the call's task is created inside the copy, so a `trace_scope` opened by a sync caller reaches the call as every other context variable does. The review executed this on CPython 3.11, 3.13 and 3.14 ([the review](reviews/2026-12-15-part-5-spec-review.md), H1). `test_a_sync_call_inside_trace_scope_stores_its_trace` pins it.
 
 ### 10. The trace is recorded and never read for rights
 
@@ -160,7 +160,7 @@ No rights check, policy, judge, listing filter or `Authority` reads `current_tra
 
 No index is made on `trace_id` or `parent_span_id`. A lookup by trace is an operator's query through `ix_vfs_calls_started_at`, inside a window of time, and the reference page shows it that way.
 
-- **Reason.** Every tracing tool shows a trace's start time beside its id, so the operator has a window. At the reference deployment's peak of 20 calls a second, a ten-minute window holds about 12,000 rows, read through the time index. At the daily mean it holds about 1,000.
+- **Reason.** Every tracing tool shows a trace's start time beside its id, so the operator has a window. At the reference deployment's peak of 20 calls a second, a ten-minute window holds about 12,000 rows, read through the time index. At the working-hours mean of about 5 calls a second it holds about 3,000; at the 24-hour mean about 1,000.
 - **What an index would cost.** About 55 million entries a year on 55 million rows, written on every flush. A trace id is random, so each of a flush's 1,024 entries lands on a different leaf page. The time index and the call id index both grow at one edge. The arithmetic is under Cost.
 - **Precedent.** The call log's part 5, decision 14, refused indexes on `parent_call_id`, `session_id`, `job_id` and `request_key` for the same reason: each index is paid on every one of 150,000 calls a day.
 - **Without a window.** A query by trace id alone reads the whole table. The page says so in a sentence.
@@ -190,9 +190,8 @@ A `token_id` column beside `trace_id` would be additive. Listed under Choices to
 - **`src/vfs/call_ids.py`.** `TraceContext`, the three constants, `parse_traceparent`, `_CURRENT_TRACE`, `trace_scope`, `current_trace`, and the `trace` field of `Call`. Its module docstring adds one sentence on the trace.
 - **`src/vfs/call_log.py`.** `begin` reads the trace, and `finish` writes the two columns.
 - **`src/vfs/models/kernel_rows.py`.** The two columns after `client`, and the format at 4.
-- **`src/vfs/mcp/serve.py`.** `_traceparent_of`, and the one `with` line in `on_call_tool`. The module docstring adds one sentence: a served call records the `traceparent` it arrived with, header first, and never reads it for rights.
+- **`src/vfs/mcp/serve.py`.** `_trace_of`, and the one `with` line in `on_call_tool`. The module docstring adds one sentence: a served call records the `traceparent` it arrived with, header first, and never reads it for rights.
 - **`src/vfs/__init__.py`.** `trace_scope` exported.
-- **`src/vfs/sync.py`.** `_submit` carries the caller's trace onto the loop (decision 9).
 - **`src/vfs/kernel_store/calls.py`.** Unchanged: it writes whatever keys a record holds.
 
 ## Cost
@@ -209,7 +208,7 @@ Named by the multiplier each rides on. The rows standing are the call-log plan's
 | Rows standing | corpus | About 55 million a year. At every call traced, 55 million × 50 bytes is about 2.75 GB a year. Against the 551 to 597 bytes a call that the call log's probe measured, that is 8 to 9% more. At no call traced it is about 110 MB on SQLite and nothing on Postgres. |
 | A flush | 1,024 calls | Still two statements. The call row's single-row insert binds 38 parameters where it bound 36, at any flush size; 38 is far under SQLite's 32,766 variables and asyncpg's 32,767. |
 | An index on `trace_id`, not made | corpus, and per flush | Not made (decision 11). Had it been made: about 55 to 60 bytes an entry on either engine, so about 3.0 to 3.3 GB a year. And on every flush, 1,024 entries on random leaf pages. |
-| A lookup by trace | operator query | Through `ix_vfs_calls_started_at`: about 12,000 rows for a ten-minute window at peak, about 1,000 at the daily mean. Without a window: the whole table, 55 million rows at a year. |
+| A lookup by trace | operator query | Through `ix_vfs_calls_started_at`: about 12,000 rows for a ten-minute window at peak, about 3,000 at the working-hours mean and about 1,000 at the 24-hour mean. Without a window: the whole table, 55 million rows at a year. |
 | A lock | everyone | None that a caller waits on. The flush holds the kernel store's writer for its own length, as today. |
 
 Per index visit and per batch: nothing. A batch call is one row, as today. A rebuild writes no call row.
@@ -239,9 +238,9 @@ In `tests/test_call_log.py`, on a file system over SQLite, with the clocks repla
 
 - `test_a_call_inside_trace_scope_stores_its_trace_id_and_parent_span_id`. One `read` inside the scope and one outside. The first row holds both values and the second holds two nulls.
 - `test_a_malformed_traceparent_stores_nothing_and_changes_no_answer`. The same `read` under each malformed value of the parser's table gives an `Outcome` equal to the one with no scope, and a row whose two columns are null.
-- `test_a_verb_inside_a_traced_line_carries_the_lines_trace`. A `cli` line of two verbs inside the scope leaves three rows with one `trace_id` and one `parent_span_id`, and two of them name the line's row as parent.
+- `test_a_verb_inside_a_traced_line_carries_the_lines_trace`. A `cli` line `cat /a.md && ls /` inside the scope leaves five rows (`cli`, `stat`, `read`, `stat`, `ls`) with one `trace_id` and one `parent_span_id`, and the four verb rows name the line's row as parent.
 - `test_a_traceparent_changes_no_rights_decision`. A refused read by an anonymous caller and an admitted read by a grantee, each run with no scope, with a valid scope and with a malformed scope. Each kind of caller gets the same error kind or the same rows, all three times. This is the leak test.
-- `test_a_sync_call_inside_trace_scope_stores_its_trace`. The sync face's `read` inside the scope leaves a row that carries it, and a `read` after the block leaves a row with two nulls. Without the change to `_submit` the first row's columns are null, so this test fails first.
+- `test_a_sync_call_inside_trace_scope_stores_its_trace`. The sync face's `read` inside the scope leaves a row that carries it, and a `read` after the block leaves a row with two nulls. It fails first because the two columns and `trace_scope` do not exist; the sync face itself is not changed (decision 9).
 - `test_call_log_handles_empty_json_paths_and_unlawful_client_defensively` (`:926`) is left as it is. The parser's own cases are in `tests/test_call_ids.py`.
 
 In `tests/mcp/test_serve.py`, in the style of `test_a_served_call_names_the_client` (`:2491`), with its helpers `_init_with_client_info`, `_post_rpc` and a reader beside `_served_call_clients`:
@@ -249,7 +248,7 @@ In `tests/mcp/test_serve.py`, in the style of `test_a_served_call_names_the_clie
 - `test_a_served_call_stores_the_traceparent_header`. One `read` on `/mcp/verbs`, and one `cat` line on `/mcp`, each with a `traceparent` header. The `read` row, the `cli` row and every inner verb row hold the header's two ids.
 - `test_a_served_call_stores_the_meta_traceparent_over_stdio`. A server from `_build_server(..., transport="stdio")` over memory streams, as `:1244-1262` builds one. `ClientSession.call_tool("read", ..., meta={"traceparent": ...})` leaves a row holding the two ids.
 - `test_the_header_wins_over_meta_and_meta_fills_in_for_a_bad_header`. A valid header and a different valid `_meta` store the header's ids. A malformed header and a valid `_meta` store `_meta`'s ids.
-- `test_a_bad_or_absent_traceparent_stores_nothing_and_fails_nothing`. Six served calls, each answered 200 with `isError` false: no carrier; an uppercase header; two `traceparent` headers; a 513-character header; a `_meta` value that is a number; and a `_meta` value of version `ff`. Six rows, each with both columns null.
+- `test_a_bad_or_absent_traceparent_stores_nothing_and_fails_nothing`. Six served calls, each answered 200 with `isError` false: no carrier; an uppercase header; two `traceparent` headers; a 513-character header; a `_meta` value that is a number; and a `_meta` value of version `ff`. Six rows, each with both columns null. `_post_rpc`'s `headers` parameter widens to a sequence of name and value pairs, which `httpx` sends as repeated headers, so the duplicate-header case sends two `traceparent` fields (`tests/mcp/test_serve.py:127-145`).
 - `test_an_unauthenticated_request_with_a_traceparent_is_refused_before_any_row`. A missing bearer with a valid `traceparent` is answered 401 as today, and the call log holds no row for it.
 
 In `tests/kernel_store/test_calls.py`, on SQLite and, where `VFS_TEST_POSTGRES_URL` is set, on Postgres (the `BOTH_ENGINES` parameter its tests use; this is the Postgres leg of the schema change):
@@ -270,7 +269,7 @@ The test helpers that build a full call record add the two keys as `None`: `test
 
 In:
 
-- `src/vfs/call_ids.py`, `src/vfs/call_log.py`, `src/vfs/models/kernel_rows.py`, `src/vfs/mcp/serve.py`, `src/vfs/sync.py`, `src/vfs/__init__.py`.
+- `src/vfs/call_ids.py`, `src/vfs/call_log.py`, `src/vfs/models/kernel_rows.py`, `src/vfs/mcp/serve.py`, `src/vfs/__init__.py`.
 - `tests/test_call_ids.py`, new. `tests/test_call_log.py`, `tests/mcp/test_serve.py`, `tests/kernel_store/test_calls.py`, `tests/models/test_kernel_rows.py`, and the record helpers named above.
 - `tests/support/records_run.py`: agent-7's line `cat /reports/q3.md && ls /reports` (`:143`) runs inside `trace_scope("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")`, so that the page's new query returns rows.
 - `documentation/reference/call-log.md` and `documentation/reference/python-api/sessions.md`.
@@ -280,7 +279,7 @@ Out:
 - **Emitting spans, an exporter or a sampling rule.** The plan's "Not in this plan".
 - **Storing `jti` or any other claim.** Decision 14; part 4 owns the claims.
 - **The order of work in `_HTTPAuthMiddleware`.** Part 2.
-- **The how-to page for a gateway in front of vfs.** Part 4 writes it and cites this part's reference text.
+- **The how-to page for a gateway in front of vfs.** Part 6 writes it and cites this part's reference text.
 - **`tracestate`, `baggage` and the sampled flag.** Not read (decisions 1 and 2).
 - **A trace on `vfs_jobs`, turns or sessions.** They are not part of this plan.
 
@@ -299,14 +298,13 @@ Out:
 
 - **The published W3C Recommendation was not read.** `www.w3.org` did not resolve from this session, and fetching it needs that host allowed in the session's network settings. The rules were read from the editor's source at `w3c/trace-context@acab820b`: `spec/20-http_request_header_format.md` and `spec/30-processing-model.md`. That source is the working draft and may differ in wording from the dated Recommendation. Its privacy and security sections were not found under the file names tried and were not read.
 - **Nothing was built or run.** The Rust extension was not built, and no test was run. Every claim about the tree was read.
-- **That the sync face loses the caller's context** is read from `src/vfs/sync.py:1010-1017` and from how `asyncio` copies context into a task. It was not run; the sync test in Tests confirms it first.
 - **That `ctx.request` is the request that carried each message** is inferred from the middleware's set-and-remove of its scope key and from the passing auth tests. A stateful session's later requests were not traced through the SDK.
 - **That uvicorn's HTTP parser trims whitespace around a header value** is taken from RFC 9110, section 5.5, and was not run.
 - **agentgateway's behaviour when it does not sample a request** (whether it still forwards the incoming `traceparent`) was not traced. Its outgoing span is set only for sampled requests (`log.rs:1945-1951`).
 - **The byte figures** are arithmetic from the engines' row formats, not measured. The index figure is an estimate.
 - **The SDK and OpenTelemetry sources** were read in the wheels pinned by `uv.lock` (`mcp` 2.3.0, `mcp-types` 2.3.0, `opentelemetry-api` 1.46.1), downloaded to a scratch directory. They are not installed in this checkout.
 - **That the records run's other example queries keep their shown rows** once agent-7's line is traced was not run. None of them is known to select the two new columns.
-- **This draft has had no review by a second reader.**
+- **This spec's own probes.** That the sync face carries the caller's context was executed by the review, not by this spec; the spec relies on the review's probe.
 
 ## Choices to confirm
 
@@ -317,6 +315,18 @@ Out:
 5. **A public `vfs.trace_scope`.** The options are public in `vfs.__all__`, or kept in `vfs.call_ids` for vfs's own use. Taken: public. Reason: an in-process host has the same join to make as a gateway. Before the first release the name can be withdrawn at no cost to any user.
 6. **The sampled flag.** The options are to drop it or to store it as a small integer column. Taken: dropped. Adding the column later is additive.
 7. **The 512-character cap.** The options are 512, as OpenTelemetry uses, or 55, which admits only version `00` and its exact length. Taken: 512. Reason: W3C asks a receiver to admit future versions and to refuse only prohibitively large values.
+
+## Revised after review
+
+Each finding of [the review of 2026-12-15](reviews/2026-12-15-part-5-spec-review.md), and how it was applied.
+
+- **H1, the sync face already carries the caller's context.** Applied with the review's fix text. Decision 9's paragraph now says the sync face needs no change. `src/vfs/sync.py` left decision 15 and Scope. The sync test's failing-first reason was corrected, and the Not-checked line on the sync face was replaced.
+- **M1, the how-to page is part 6's, and parts 2 to 5 are built in any order.** Applied with the review's fix text in Builds on and in Scope's "Out".
+- **L1, the traced-line test's row count.** Applied with the review's fix text: a named line, five rows, four verb rows naming the line's row.
+- **L2, the duplicate-header helper.** Applied with the review's fix text: `_post_rpc` takes a sequence of header pairs.
+- **L3, the higher-version rule is stricter than W3C.** Applied with the review's fix text, as a named departure in decision 2.
+- **L4, the window figure.** Applied with the review's fix text, in decision 11 and in Cost.
+- **The unranked note on parsing twice.** Taken as a better fix than leaving `bind_trace` unused. `_traceparent_of` became `_trace_of`, which returns the parsed `TraceContext` and is bound with `bind_trace`, so a carrier is parsed once and `bind_trace` has a user.
 
 ## One line
 
