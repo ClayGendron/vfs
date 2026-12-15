@@ -71,6 +71,8 @@ Each was made on 2026-12-06 and is recorded in [the rulings write-up](../2026-12
 
 Two rulings of the session spec bind this work. A session's folder is `/tmp/<owner id>/<id>` and is reached only by a call made through that session's handle (its rulings 9 and 14). Output beyond what a reply holds is saved there as a normal file, and its part 4, decision 14, says a tool call's streams are cut and saved by the same rule as a line's and leaves to this work how a block that is no text reaches a `Run`.
 
+Two rulings were made on 2026-12-15, on the two questions part 12 put. A block of bytes a server's tool returns is saved as a file in the session's folder, so the session spec's sentence "No block is saved as a file of its own kind" is the text that changes. With no session the caller is answered one line that names the block's media type and size, and the bytes are not kept, which reverses the last clause of ruling 60. Part 12 carries both as its decision 22.
+
 ## What moved in the tree since the sources were checked
 
 The 2026-11-25 sources were checked at `27f3d24d`, and the `exec` spec at `64179203`. Since then `dev` gained what those sources planned around, and each part reads its source with these in hand.
