@@ -342,12 +342,11 @@ async def test_a_line_or_a_cwd_that_is_not_unicode_is_refused_as_invalid_and_nev
     fs: AsyncVirtualFileSystem, session: AsyncSession, through: str
 ) -> None:
     """Guards a lone surrogate that the shell's machine cannot take, raised out of ``cli`` as a ``ValueError``."""
-    for options in ({"cwd": "/\ud800"}, {}):
-        line = "pwd" if options else "echo \ud800"
+    for line, cwd in (("pwd", "/\ud800"), ("echo \ud800", "/")):
         if through == "fs":
-            ran = await fs.cli(line, authority=ANN, **options)
+            ran = await fs.cli(line, cwd=cwd, authority=ANN)
         else:
-            ran = await session.cli(line, **options)
+            ran = await session.cli(line, cwd=cwd)
 
         assert (ran.exit_code, ran.stdout) == (2, "")
         assert [error.kind for error in ran.errors] == [ErrorKind.invalid]
