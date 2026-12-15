@@ -61,7 +61,16 @@ from vfs.call_ids import note_current_mount
 from vfs.call_log import LOG_LIFETIME, CallLog, logs_calls, validate_log_options
 from vfs.caller_rights import shown_rights
 from vfs.cursor import Cursor
-from vfs.deadline import WALL_TIME_BUDGET, Deadline
+from vfs.deadline import (
+    WALL_TIME_BUDGET,
+    Deadline,
+    ReadBudget,
+    current_read_budget,
+    current_stored_path_budget,
+    current_verb_ceilings,
+    read_budget,
+    stored_path_budget,
+)
 from vfs.decisions import Policy, PolicySet
 from vfs.exceptions import MountError, raise_lone_or_group
 from vfs.fanout import planned_scope, scope_argument, scope_skips
@@ -114,9 +123,11 @@ from vfs.ops import (
 from vfs.pairs import coerce_pairs, cross_copy_refusal, plan_two_path, run_cross_groups
 from vfs.params import param_violation
 from vfs.paths import (
+    MAX_STORED_PATH_LENGTH,
     ROOT,
     TRASH_ROOT,
     Path,
+    byte_length,
     check_target_path,
     resolve_path,
 )
@@ -1045,6 +1056,11 @@ class AsyncVirtualFileSystem(Kernel):
             asked["verify"] = False
         if version is not None:
             asked["version"] = version
+        byte_cap = current_verb_ceilings().read_bytes
+        wants_body = columns is None or "content" in columns or "data" in columns
+        if paths is not None and len(paths) > 1 and byte_cap is not None and wants_body:
+            with read_budget(byte_cap):
+                return await self._route_single("read", Rows[EntryRow], path, paths, call=call, **asked)
         return await self._route_single("read", Rows[EntryRow], path, paths, call=call, **asked)
 
     async def stat(
@@ -1108,6 +1124,10 @@ class AsyncVirtualFileSystem(Kernel):
         }
         if (wrong := self._gate_params("versions", **call)) is not None:
             return refused("versions", wrong, answer=Versions)
+        if (cap := current_verb_ceilings().versions_limit) is not None and limit is not None and limit > cap:
+            return refused(
+                "versions", classified(ErrorKind.invalid, detail=f"versions.limit: must be <= {cap}"), answer=Versions
+            )
         ans = await self._route_single(
             "versions", Versions, path, paths, call=call, after=after, limit=limit, authority=authority
         )
@@ -1284,7 +1304,9 @@ class AsyncVirtualFileSystem(Kernel):
 
         If ``parents`` is false, every parent directory must already exist. If ``parents`` is true, the
         missing parents are made, as ``mkdir -p`` makes them. ``if_absent`` and ``parents`` apply to
-        every entry in the call.
+        every entry in the call. Writing with ``parents=True`` or writing a directory :class:`Entry`
+        to a :term:`mount` that masks ``mkdir`` is refused with ``unsupported`` before any storage is
+        called.
 
         ``executable`` sets the file's executable bit when ``True`` and clears it when ``False``; in a batch,
         each :class:`Entry` states its own, and ``executable`` with ``entries`` is ``invalid``. A write that
@@ -1527,10 +1549,11 @@ class AsyncVirtualFileSystem(Kernel):
         version history, edges, owner, and executable bit; ``to`` may not be combined with ``paths``, may not target
         reserved ``.vfs`` paths or the mount root, and refuses cross-mount destinations with ``cross_mount``.
         ``parents=True`` creates missing live ancestor directories along the destination path (leaving deleted
-        directories untouched in trash); without ``parents=True``, a missing ancestor refuses with ``not_found``
-        blaming that ancestor and hinting how to restore or create it. A path that holds a live row is refused with
-        ``exists``: move or delete it, or pass ``to`` to restore elsewhere. A storage that keeps no trash refuses
-        with ``unsupported``, and a path that is a mount point, or holds one, with ``busy``.
+        directories untouched in trash) and requires ``mkdir`` on the mount (else ``unsupported``); without
+        ``parents=True``, a missing ancestor refuses with ``not_found`` blaming that ancestor and hinting how
+        to restore or create it. A path that holds a live row is refused with ``exists``: move or delete it,
+        or pass ``to`` to restore elsewhere. A storage that keeps no trash refuses with ``unsupported``, and
+        a path that is a mount point, holds one, or lies beneath an active submount, with ``busy``.
 
         ``if_vid``, or ``if_vids`` for the paths of ``paths``, is the vid the trash view reports for the
         deleted row, and guards the row the path reaches: another is ``conflict``, and nothing is restored on its
@@ -1602,15 +1625,20 @@ class AsyncVirtualFileSystem(Kernel):
             detail = "restore to cannot cross mounts"
             return refused("restore", classified(ErrorKind.cross_mount, src_full, target=dest_full, detail=detail))
         gated_src = gated_rel("restore", src_terminal.rel).with_mount(src_terminal.mount.path)
-        if (busy := self._busy_guard(gated_src, subtree=True)) is not None:
+        if (busy := self._busy_guard(gated_src, subtree=True, owner=src_terminal.mount)) is not None:
             return refused("restore", busy)
         if (busy := self._busy_guard(dest_full, subtree=True)) is not None:
             return refused("restore", busy)
         ok, reason = check_target_path(dest_terminal.rel, verb="write")
         if not ok:
             return refused("restore", classified(ErrorKind.invalid, dest_full, detail=reason))
+        extra_caps: tuple[Op, ...] = ("mkdir",) if parents else ()
         err = self._gate_entry(
-            src_terminal.mount, "restore", write_rels=(src_terminal.rel, dest_terminal.rel), subtree=True
+            src_terminal.mount,
+            "restore",
+            write_rels=(src_terminal.rel, dest_terminal.rel),
+            subtree=True,
+            extra_caps=extra_caps,
         )
         if err is not None:
             return refused("restore", err)
@@ -1880,9 +1908,9 @@ class AsyncVirtualFileSystem(Kernel):
 
         With ``replace=True``, a file may replace an occupied file: the moved file keeps its identity, history, edges,
         owner, and executable bit while the replaced file is soft-deleted into the trash (restorable once the path is
-        free), requiring ``read_write`` (or ownership) on the occupant. Directories never replace (``exists``).
-        Pipelines replacing file bodies at scale should prefer :meth:`write` or :meth:`copy` with ``replace=True`` so
-        they do not accumulate deleted rows.
+        free), requiring ``read_write`` (or ownership) on the occupant and the ``delete`` capability on the mount
+        (else ``unsupported``). Directories never replace (``exists``). Pipelines replacing file bodies at scale
+        should prefer :meth:`write` or :meth:`copy` with ``replace=True`` so they do not accumulate deleted rows.
 
         ``if_vid`` (single form) and ``if_vids`` (batch form) always require each named source to hold its vid.
         ``if_dest_vid`` (single form) and ``if_dest_vids`` (batch form) are lawful only with ``replace=True`` and
@@ -1939,8 +1967,9 @@ class AsyncVirtualFileSystem(Kernel):
         """Copy one :term:`entry`, or each pair in ``copies``, to a new path.
 
         Arguments match :meth:`move` with ``copies`` in place of ``moves``. The source is only read, so only ``dest``
-        is write-gated and checked for ``busy``. Copied files carry their source's recorded hash, raw bytes, and
-        executable bit without laundering a damaged source.
+        is write-gated and checked for ``busy``. Copying a directory requires the ``mkdir`` capability on the mount
+        (else ``unsupported``). Copied files carry their source's recorded hash, raw bytes, and executable bit without
+        laundering a damaged source.
 
         With ``replace=True``, a file may replace an occupied file in place: the destination keeps its identity, owner,
         and executable bit while its displaced body is archived as a version (requiring ``contribute`` or ownership on
@@ -2107,6 +2136,8 @@ class AsyncVirtualFileSystem(Kernel):
         wrong = self._gate_params("glob", **call)
         if wrong is not None:
             return refused("glob", wrong)
+        if max_count is not None and (cap := current_verb_ceilings().glob_max_count) is not None and max_count > cap:
+            return refused("glob", classified(ErrorKind.invalid, detail=f"glob.max_count: must be <= {cap}"))
         fold = folds(case_mode, pattern)
         cursor = Cursor.opened("glob", after, limit)
         if cursor is not None and (problem := cursor.refusal()) is not None:
@@ -2119,7 +2150,7 @@ class AsyncVirtualFileSystem(Kernel):
         build = partial(
             self._glob_dispatches,
             filters=PathFilters(admissions=arms, exclusions=globs_not, ext=ext, ext_not=ext_not, fold=fold),
-            ask=self._call_storage if cursor is None else cursor.asking(self._call_storage),
+            cursor=cursor,
             kind=kind,
             max_count=max_count,
             columns=columns,
@@ -2222,6 +2253,14 @@ class AsyncVirtualFileSystem(Kernel):
             allow_scan=allow_scan,
             columns=columns,
         )
+        byte_cap = (
+            current_verb_ceilings().read_bytes
+            if output_mode == "lines" and columns is not None and "content" in columns
+            else None
+        )
+        if byte_cap is not None:
+            with read_budget(byte_cap):
+                return await self._route_fanout("grep", Rows[GrepHit], build, call=call, paths=paths)
         return await self._route_fanout("grep", Rows[GrepHit], build, call=call, paths=paths)
 
     async def search(
@@ -2273,6 +2312,8 @@ class AsyncVirtualFileSystem(Kernel):
         wrong = self._gate_params("search", **call)
         if wrong is not None:
             return refused("search", wrong)
+        if (cap := current_verb_ceilings().search_limit) is not None and limit > cap:
+            return refused("search", classified(ErrorKind.invalid, detail=f"search.limit: must be <= {cap}"))
         try:
             globs = expand_channel("globs", globs, verb="search")
             globs_not = expand_channel("globs_not", globs_not)
@@ -2339,6 +2380,21 @@ class AsyncVirtualFileSystem(Kernel):
         wrong = self._gate_params("traverse", **call)
         if wrong is not None:
             return refused("traverse", wrong)
+        ceilings = current_verb_ceilings()
+        if ceilings.traverse_depth is not None and (depth is None or depth > ceilings.traverse_depth):
+            detail = (
+                f"traverse.depth: must be an integer <= {ceilings.traverse_depth} (unbounded depth is not allowed)"
+                if depth is None
+                else f"traverse.depth: must be <= {ceilings.traverse_depth}"
+            )
+            return refused("traverse", classified(ErrorKind.invalid, detail=detail))
+        if ceilings.traverse_limit is not None and (limit is None or limit > ceilings.traverse_limit):
+            detail = (
+                f"traverse.limit: must be an integer <= {ceilings.traverse_limit} (unbounded limit is not allowed)"
+                if limit is None
+                else f"traverse.limit: must be <= {ceilings.traverse_limit}"
+            )
+            return refused("traverse", classified(ErrorKind.invalid, detail=detail))
         return await self._route_single("traverse", Graph, path, paths, call=call, authority=authority, **kwargs)
 
     # -------------------------------------------------------------------
@@ -2663,7 +2719,8 @@ class AsyncVirtualFileSystem(Kernel):
 
             async def _probe(slot: _PlanSlot) -> Outcome:
                 note_current_mount(self, str(slot.mount.path))
-                refusal = await admits_refusal(slot.mount, op, who, slot.arguments)
+                with stored_path_budget(_mount_path_limit(slot.mount.path)):
+                    refusal = await admits_refusal(slot.mount, op, who, slot.arguments)
                 return Outcome(ops=(op,)) if refusal is None else refusal
 
             proofs = await gather_settled(_probe(slot) for _, slot in remaining)
@@ -2717,6 +2774,19 @@ class AsyncVirtualFileSystem(Kernel):
         admitted = await self._admit(op, answer, call, plan=plan, narrow=narrow, extra=extra)
         if admitted.answer is not None:
             return admitted.answer
+        if op == "read" and (budget := current_read_budget()) is not None:
+            budgeted: list[A] = []
+            budgeted_indices: list[int] = []
+            for index, slot in admitted.kept:
+                if budget.truncated:
+                    break
+                before_used = budget.used
+                part = await dispatch(slot)
+                if isinstance(part, Rows) and part.rows and budget.used == before_used and not budget.truncated:
+                    part = as_answer(_enforce_read_budget(as_answer(part, Rows[EntryRow]), budget), answer)
+                budgeted.append(part)
+                budgeted_indices.append(index)
+            return _merge_slots(op, answer, len(plan), budgeted_indices, budgeted, admitted.settled)
         dispatches = [dispatch(slot) for _, slot in admitted.kept]
         kept_indices = [i for i, _ in admitted.kept]
         slot_count = len(plan)
@@ -2787,10 +2857,18 @@ class AsyncVirtualFileSystem(Kernel):
         full = resolved.path
         terminal = self._resolve_terminal(full)
         gated = gated_rel(op, terminal.rel).with_mount(terminal.mount.path)
-        if op in _BUSY_GUARDED_OPS and (busy := self._busy_guard(gated, subtree=True)) is not None:
+        if (
+            op in _BUSY_GUARDED_OPS
+            and (busy := self._busy_guard(gated, subtree=True, owner=terminal.mount)) is not None
+        ):
             return refused(op, busy, answer=answer)
         subtree = reaches_beneath(op, terminal.rel, kwargs)
-        if (err := self._gate_entry(terminal.mount, op, write_rels=(terminal.rel,), subtree=subtree)) is not None:
+        extra_caps: tuple[Op, ...] = ("mkdir",) if op == "restore" and kwargs.get("parents") else ()
+        if (
+            err := self._gate_entry(
+                terminal.mount, op, write_rels=(terminal.rel,), subtree=subtree, extra_caps=extra_caps
+            )
+        ) is not None:
             return refused(op, err, answer=answer)
         if required:
             site = {full: Site(terminal.mount.path, terminal.rel)}
@@ -2804,17 +2882,19 @@ class AsyncVirtualFileSystem(Kernel):
             kwargs["request_key"] = request_key
         if kwargs.get("version") is not None and (unversioned := version_read_refusal(terminal.mount)) is not None:
             return refused(op, unversioned, answer=answer)
+        listing: MountListing | None = None
         ask = None
         if cursor is not None:
             if (problem := cursor.refusal(terminal.mount.path, terminal.rel)) is not None:
                 return refused(op, classified(ErrorKind.invalid, detail=problem), answer=answer)
-            ask = cursor.asking(self._call_storage)
+            listing = self._listing
+            ask = cursor.asking(self._call_storage, covering=listing.covering_local)
         slot = _PlanSlot(terminal.mount, {"path": terminal.rel, **kwargs})
         admitted = await self._admit(op, answer, call, plan=(slot,))
         if admitted.answer is not None:
             return admitted.answer
         return await self._dispatch_read(
-            terminal.mount, op, answer, None, ask, path=terminal.rel, authority=authority, **kwargs
+            terminal.mount, op, answer, listing, ask, path=terminal.rel, authority=authority, **kwargs
         )
 
     async def _dispatch_grouped_paths(
@@ -2849,7 +2929,7 @@ class AsyncVirtualFileSystem(Kernel):
             local = resolved.path.without_mount(mount.path)
             if op in _BUSY_GUARDED_OPS:
                 gated = gated_rel(op, local).with_mount(mount.path)
-                if (busy := self._busy_guard(gated, subtree=True)) is not None:
+                if (busy := self._busy_guard(gated, subtree=True, owner=mount)) is not None:
                     return refused(op, busy, answer=answer)
             groups.setdefault(mount.path, (mount, []))[1].append(local)
             sites[resolved.path] = Site(mount.path, local)
@@ -2859,9 +2939,12 @@ class AsyncVirtualFileSystem(Kernel):
 
         # All gates run before any dispatch, so a batch touching a bad
         # entry is rejected whole per the facts visible in this table.
+        extra_caps: tuple[Op, ...] = ("mkdir",) if op == "restore" and kwargs.get("parents") else ()
         for mount, group in groups.values():
             subtree = any(reaches_beneath(op, rel, kwargs) for rel in group)
-            if (err := self._gate_entry(mount, op, write_rels=group, subtree=subtree)) is not None:
+            if (
+                err := self._gate_entry(mount, op, write_rels=group, subtree=subtree, extra_caps=extra_caps)
+            ) is not None:
                 return refused(op, err, answer=answer)
 
         mounts = {mount.path: mount for mount, _ in groups.values()}
@@ -2907,8 +2990,9 @@ class AsyncVirtualFileSystem(Kernel):
 
         A grant verb names a prefix and not a row, so the path rules for a mutation do not apply, and
         the root takes a posture like any other path. A grant verb that writes passes the mount's
-        permission maps. The membership verbs use ``path`` only to pick the mount. The dispatch puts
-        the mount's path in front of each grant's prefix, once, as it does for every answer.
+        permission maps. The membership verbs use ``path`` only to pick the mount, and are gated at
+        the mount's root so a writable carve-out cannot bypass a read-only mount default. The dispatch
+        puts the mount's path in front of each grant's prefix, once, as it does for every answer.
         """
         if not self._mounts:
             return refused(op, closed_error())
@@ -2916,7 +3000,9 @@ class AsyncVirtualFileSystem(Kernel):
         if resolved.path is None:
             return refused(op, invalid_path_error(resolved, path))
         terminal = self._resolve_terminal(resolved.path)
-        if (err := self._gate_entry(terminal.mount, op, write_rels=(terminal.rel,))) is not None:
+        gated_path = ROOT if op in _MEMBERSHIP_OPS else terminal.rel
+        subtree = reaches_beneath(op, terminal.rel, kwargs)
+        if (err := self._gate_entry(terminal.mount, op, write_rels=(gated_path,), subtree=subtree)) is not None:
             return refused(op, err)
         if request_key is not None:
             if (unkept := replay_refusal((terminal.mount,))) is not None:
@@ -2988,7 +3074,11 @@ class AsyncVirtualFileSystem(Kernel):
             named_coros, branches, skips, settle = built
             if not named_coros and not branches:
                 return self._with_skips(answer(ops=(op,)), skips)
-            results = await gather_settled([*named_coros, *(coro for _, coro in branches)])
+            all_coros = [*named_coros, *(coro for _, coro in branches)]
+            if op == "grep" and (budget := current_read_budget()) is not None:
+                results = await _run_budgeted_grep(all_coros, answer, budget)
+            else:
+                results = await gather_settled(all_coros)
             named = results[: len(named_coros)]
             branch_results = list(zip((path for path, _ in branches), results[len(named_coros) :], strict=True))
             named = named if settle is None else await settle(named, branch_results)
@@ -3053,7 +3143,7 @@ class AsyncVirtualFileSystem(Kernel):
         paths: tuple[str, ...],
         *,
         filters: PathFilters,
-        ask: AskStorage,
+        cursor: Cursor | None,
         kind: ObjectKind | None,
         max_count: int | None,
         columns: frozenset[str] | None,
@@ -3061,8 +3151,9 @@ class AsyncVirtualFileSystem(Kernel):
     ) -> _Dispatches[Rows[EntryRow]] | None:
         """Build the calls for one ``glob``. Return ``None`` if the kernel was closed while they were built.
 
-        ``ask`` is the call on a storage, which a cursor pages. ``kind``, ``max_count`` and ``columns``
-        are the caller's, and reach each storage as they are.
+        ``cursor`` pages each storage when given, reading ``listing`` so shadowed paths never leak in a
+        cursor key. ``kind``, ``max_count`` and ``columns`` are the caller's, and reach each storage as
+        they are.
 
         The caller's pattern arrives as ``filters.admissions``, already expanded into its
         :term:`arms <arm>`, and ``globs_not`` arrives as ``filters.exclusions``. A row is kept when any
@@ -3109,6 +3200,9 @@ class AsyncVirtualFileSystem(Kernel):
         )
         if not self._mounts:
             return None  # a close() landed during the hop: no table read, no dispatch
+        ask = (
+            self._call_storage if cursor is None else cursor.asking(self._call_storage, covering=listing.covering_local)
+        )
         probes, unverifiable = listing.root_probes(self._call_storage, roots, gates, kind, columns, authority)
         points = listing.matched(roots, filters, kind)
         branches = [
@@ -3301,7 +3395,12 @@ class AsyncVirtualFileSystem(Kernel):
         sources = {k: Site(*v) for k, v in plan.sources.items()}
         dests = {k: Site(*v) for k, v in plan.dests.items()}
         src_keyed = required_by_mount(
-            src_required or {}, sources, noun=f"a source in {batch_name}", param="if_vids", mutation=op == "move"
+            src_required or {},
+            sources,
+            noun=f"a source in {batch_name}",
+            param="if_vids",
+            mutation=op == "move",
+            verb=op,
         )
         if isinstance(src_keyed, ResultError):
             return refused(op, src_keyed)
@@ -3323,6 +3422,27 @@ class AsyncVirtualFileSystem(Kernel):
             return refused(op, unkept)
         if replace and (no_replace := transfer_replace_refusal(in_mounts.values())) is not None:
             return refused(op, no_replace)
+        if op == "copy":
+            for mount, group in plan.in_groups.values():
+                if "mkdir" not in mount.caps:
+                    if "stat" not in mount.caps:
+                        detail = "operation 'mkdir' is not declared by the storage mounted here"
+                        return refused("copy", classified(ErrorKind.unsupported, mount.path, detail=detail))
+                    srcs = sorted({pair.src for pair in group})
+                    probed = await self._call_storage(
+                        mount, "stat", Rows[EntryRow], authority=authority, paths=srcs, columns=frozenset({"kind"})
+                    )
+                    if any(row.kind == "directory" for row in probed.rows):
+                        detail = "operation 'mkdir' is not declared by the storage mounted here"
+                        return refused("copy", classified(ErrorKind.unsupported, mount.path, detail=detail))
+                    fatal = [
+                        error
+                        for error in probed.with_mount(mount.path).failures
+                        if error.kind
+                        not in (ErrorKind.not_found, ErrorKind.permission_denied, ErrorKind.unauthenticated)
+                    ]
+                    if fatal:
+                        return refused("copy", *fatal)
 
         in_slots_list: list[_PlanSlot] = []
         for mount, group in plan.in_groups.values():
@@ -3436,12 +3556,25 @@ class AsyncVirtualFileSystem(Kernel):
             if (unowned := owner_refusal(entry.owner_id)) is not None:
                 return refused("write", classified(ErrorKind.invalid, path=resolved.path, detail=unowned))
             terminal = self._resolve_terminal(resolved.path)
-            if (err := self._gate_entry(terminal.mount, "write", write_rels=(terminal.rel,))) is not None:
-                return refused("write", err)
-            if entry.executable is not None and "chmod" not in terminal.mount.caps:
-                return refused(
-                    "write", classified(ErrorKind.unsupported, path=terminal.mount.path, detail=_KEEPS_NO_BIT)
+            extra_caps = tuple(
+                cap
+                for cap, needed in (
+                    ("mkdir", parents or entry.kind == "directory"),
+                    ("chmod", entry.executable is not None),
                 )
+                if needed
+            )
+            cap_details: Mapping[Op, str] | None = {"chmod": _KEEPS_NO_BIT} if entry.executable is not None else None
+            if (
+                err := self._gate_entry(
+                    terminal.mount,
+                    "write",
+                    write_rels=(terminal.rel,),
+                    extra_caps=extra_caps,
+                    cap_details=cap_details,
+                )
+            ) is not None:
+                return refused("write", err)
             _b, entry_group = groups.setdefault(terminal.mount.path, (terminal.mount, []))
             local = entry.without_mount(terminal.mount.path)
             entry_group.append(local)
@@ -3697,15 +3830,19 @@ class AsyncVirtualFileSystem(Kernel):
         write_rels: Sequence[Path] = (),
         read_rels: Sequence[Path] = (),
         subtree: bool = False,
+        extra_caps: Sequence[Op] = (),
+        cap_details: Mapping[Op, str] | None = None,
     ) -> ResultError | None:
         """Ask the gate whether ``op`` may run on ``mount``, and return the error that refuses it, or ``None``.
 
-        The capability check comes first. If the :term:`mount` does not have ``op`` among its
-        capabilities, the refusal is ``unsupported`` and names the mount's path. The paths are then
-        taken in turn, the read paths first. Under an ``op`` that changes something, each path must
-        stay out of the reserved space, which is the ``.vfs`` paths the kernel keeps for itself, or
-        the refusal is ``invalid`` at the path the caller sent. A written path must then pass every
-        permission map from ``/`` down. The first check that fails is the refusal.
+        The capability check comes first. If the :term:`mount` does not have ``op`` (or any
+        ``extra_caps`` the call also exercises, such as ``delete`` on a replacing move, ``mkdir``
+        on directory creation, or ``chmod`` on an executable write) among its capabilities, the
+        refusal is ``unsupported`` and names the mount's path. The paths are then taken in turn,
+        the read paths first. Under an ``op`` that changes something, each path must stay out of
+        the reserved space, which is the ``.vfs`` paths the kernel keeps for itself, or the refusal
+        is ``invalid`` at the path the caller sent. A written path must then pass every permission
+        map from ``/`` down. The first check that fails is the refusal.
 
         ``write_rels`` holds the paths that the operation writes, each as the mount's storage sees
         it. It is empty when the path is worked out later. ``read_rels`` holds the paths that a
@@ -3720,9 +3857,14 @@ class AsyncVirtualFileSystem(Kernel):
         not the storage's ``not_found``. The gate does not ask whether a path exists or what kind it
         is. Only the storage knows that, and it answers when it is called.
         """
-        if op not in mount.caps:
-            detail = f"operation {op!r} is not declared by the storage mounted here"
-            return classified(ErrorKind.unsupported, mount.path, detail=detail)
+        for cap in (op, *extra_caps):
+            if cap not in mount.caps:
+                detail = (
+                    cap_details[cap]
+                    if cap_details is not None and cap in cap_details
+                    else f"operation {cap!r} is not declared by the storage mounted here"
+                )
+                return classified(ErrorKind.unsupported, mount.path, detail=detail)
         gated = [(rel, False) for rel in read_rels] + [(rel, True) for rel in write_rels]
         for rel, written in gated:
             full = rel.with_mount(mount.path)
@@ -3749,18 +3891,23 @@ class AsyncVirtualFileSystem(Kernel):
         who = caller_for(authority, self._default_authority, op="a mount change")
         return await require_mount_rights(self._mounts, mount_path, who, change)
 
-    def _busy_guard(self, full: Path, *, subtree: bool) -> ResultError | None:
-        """Return the ``busy`` error when ``full`` is a mount point, or ``None``.
+    def _busy_guard(self, full: Path, *, subtree: bool, owner: Mount | None = None) -> ResultError | None:
+        """Return the ``busy`` error when ``full`` is a mount point or crosses one, or ``None``.
 
-        A path that holds a :term:`mount` may not be deleted or moved out from under it. If
-        ``subtree`` is true, neither may a path with a mount anywhere beneath it. A mount whose
-        directory is gone would be worse than the refusal, so the mount must be removed first.
+        A path that holds a :term:`mount` may not be deleted, moved, restored, or destroyed out
+        from under it. If ``subtree`` is true, neither may a path with a mount anywhere beneath
+        it. When ``owner`` is given, a path owned by a deeper active mount is refused the same
+        way so parent-mount trash operations cannot reach beneath an active submount. A mount
+        whose directory is gone or shadowed would be worse than the refusal, so the mount must be
+        removed first.
         """
         at_mount = full != ROOT and full in self._mounts
         beneath = self._mounts_beneath(full) if subtree else []
-        if not at_mount and not beneath:
-            return None
-        return classified(ErrorKind.busy, full, detail="a mount point, or contains one; unmount first")
+        if at_mount or beneath:
+            return classified(ErrorKind.busy, full, detail="a mount point, or contains one; unmount first")
+        if owner is not None and self._match_mount(full) is not owner:
+            return classified(ErrorKind.busy, full, detail="lies beneath an active mount; unmount first")
+        return None
 
     # -------------------------------------------------------------------
     # the funnel — one seam from op to storage, one seam back out
@@ -3841,7 +3988,8 @@ class AsyncVirtualFileSystem(Kernel):
             return refused(op, closed_error(), answer=answer)
         note_current_mount(self, str(mount.path))
         who = caller_for(authority, self._default_authority, op=op)
-        found = await dispatch_storage(mount.storage, op, who, kwargs)
+        with stored_path_budget(_mount_path_limit(mount.path)):
+            found = await dispatch_storage(mount.storage, op, who, kwargs)
         result = refused(op, found, answer=answer) if isinstance(found, ResultError) else as_answer(found, answer)
         return result if result.success or self._mounts else refused(op, closed_error(), answer=answer)
 
@@ -3877,6 +4025,15 @@ class AsyncVirtualFileSystem(Kernel):
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _mount_path_limit(mount_path: Path) -> int | None:
+    """Mount-local stored-path byte ceiling under *mount_path*, or ``None`` for root."""
+    if mount_path == "/":
+        return None
+    ambient = current_stored_path_budget()
+    ceiling = MAX_STORED_PATH_LENGTH if ambient is None else ambient
+    return max(0, ceiling - byte_length(mount_path))
 
 
 def _narrow_batch_call(
@@ -3922,7 +4079,8 @@ def _narrow_pairs_call(
     kept_srcs: set[Path] = set()
     kept_dests: set[Path] = set()
     for pair in operations:
-        src, dest = resolve_path(pair.src, mutation=verb == "move").path, resolve_path(pair.dest, mutation=True).path
+        src = resolve_path(pair.src, mutation=verb == "move", verb=verb).path
+        dest = resolve_path(pair.dest, mutation=True).path
         assert src is not None and dest is not None
         src_mount, dest_mount = sources[src].mount, dests[dest].mount
         part: _PartKey = src_mount if src_mount == dest_mount else _MountPair(src_mount, dest_mount)
@@ -3932,10 +4090,13 @@ def _narrow_pairs_call(
             kept_dests.add(dest)
     narrowed = dict(call)
     narrowed[batch_key] = kept
-    for param, named, mutation in (("if_vids", kept_srcs, verb == "move"), ("if_dest_vids", kept_dests, True)):
+    for param, named, mutation, key_verb in (
+        ("if_vids", kept_srcs, verb == "move", verb),
+        ("if_dest_vids", kept_dests, True, None),
+    ):
         raw_vids = call.get(param)
         if isinstance(raw_vids, Mapping):
-            narrowed[param] = _kept_vids(raw_vids, named.__contains__, mutation=mutation, verb=verb)
+            narrowed[param] = _kept_vids(raw_vids, named.__contains__, mutation=mutation, verb=key_verb)
     return narrowed
 
 
@@ -3976,3 +4137,60 @@ def _merge_slots(
     for idx, res in refusals:
         slots[idx] = res
     return answer.merge([res for res in slots if res is not None], op=op)
+
+
+def _enforce_read_budget(result: Rows[EntryRow], budget: ReadBudget) -> Rows[EntryRow]:
+    """Apply *budget* to a non-database storage's returned rows when the storage did not debit it itself."""
+    kept: list[EntryRow] = []
+    for row in result.rows:
+        size = (len(row.content.encode("utf-8")) if row.content is not None else 0) + (
+            len(row.data) if row.data is not None else 0
+        )
+        if not budget.charge(size):
+            detail = (
+                f"batch read reached the {budget.limit}-byte wire ceiling; "
+                "read remaining paths in smaller batches or with range"
+            )
+            warning = classified(
+                ErrorKind.truncated, severity=Severity.warning, detail=detail, data={"read_bytes": budget.limit}
+            )
+            return result.model_copy(update={"rows": tuple(kept), "errors": [*result.errors, warning]})
+        kept.append(row)
+    return result
+
+
+async def _run_budgeted_grep(coros: Sequence[Coroutine[Any, Any, A]], answer: type[A], budget: ReadBudget) -> list[A]:
+    """Run grep dispatches sequentially under shared *budget*, closing skipped coroutines once exhausted."""
+    results: list[A] = []
+    pending = list(coros)
+    try:
+        while pending:
+            if budget.truncated:
+                break
+            coro = pending.pop(0)
+            before_used = budget.used
+            part = await coro
+            if isinstance(part, Rows) and part.rows and budget.used == before_used and not budget.truncated:
+                part = as_answer(_enforce_grep_budget(as_answer(part, Rows[GrepHit]), budget), answer)
+            results.append(part)
+    finally:
+        for leftover in pending:
+            leftover.close()
+    while len(results) < len(coros):
+        results.append(answer(ops=("grep",)))
+    return results
+
+
+def _enforce_grep_budget(result: Rows[GrepHit], budget: ReadBudget) -> Rows[GrepHit]:
+    """Apply *budget* to a non-database storage's returned grep hits when it did not debit *budget* itself."""
+    kept: list[GrepHit] = []
+    for row in result.rows:
+        size = len(row.content.encode("utf-8")) if row.content is not None else 0
+        if not budget.charge(size):
+            detail = f"at the {budget.limit}-byte wire ceiling; {SCOPED_REFINE_GUIDANCE}"
+            warning = classified(
+                ErrorKind.truncated, severity=Severity.warning, detail=detail, data={"read_bytes": budget.limit}
+            )
+            return result.model_copy(update={"rows": tuple(kept), "errors": [*result.errors, warning]})
+        kept.append(row)
+    return result

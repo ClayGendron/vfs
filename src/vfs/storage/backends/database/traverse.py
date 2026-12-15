@@ -43,7 +43,7 @@ from sqlalchemy import select
 from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.models import EdgeRow, Node
 from vfs.models.edge import RESERVED_EDGE_TYPE
-from vfs.offload import wall_truncation
+from vfs.offload import MEASURE_OFFLOAD_ITEMS, call_offloaded, offload_pool, wall_truncation
 from vfs.paths import Path, is_meta_path
 from vfs.results import ErrorKind, Graph, ResultError, Severity, classified, refused
 from vfs.storage.backends.database.descent import liveness_filters, rows_by_path
@@ -184,19 +184,33 @@ async def traverse_rows(
     if invalid:
         return refused("traverse", *invalid)
     deadline = Deadline.after(WALL_TIME_BUDGET)
-    roots = await resolve_seeds(session, site, request, seeds, view)
+    roots, seeds_walled = await resolve_seeds(session, site, request, seeds, view, deadline=deadline)
     if not roots:
+        if seeds_walled:
+            return Graph(
+                ops=TRAVERSE_OPS,
+                errors=[
+                    wall_truncation("traverse reached the wall-time budget; lower depth or limit, or narrow edge_types")
+                ],
+            )
         return Graph(ops=TRAVERSE_OPS)
-    if request.method == "meet":
+    if seeds_walled:
+        walk = Walk({root.entry_id: root for root in roots}, more=True, walled=True)
+    elif request.method == "meet":
         walk = await meet_walk(session, site, request, roots, view, deadline=deadline)
-        kept = prune(walk, roots, minimal=request.minimal)
+        if request.minimal or len(walk.nodes) >= MEASURE_OFFLOAD_ITEMS:
+            kept = await call_offloaded(
+                offload_pool(), lambda: prune(walk, roots, minimal=request.minimal, deadline=deadline)
+            )
+        else:
+            kept = prune(walk, roots, minimal=request.minimal, deadline=deadline)
         walk.edges = {
             key: edge for key, edge in walk.edges.items() if edge.source_id in kept and edge.target_id in kept
         }
         walk.nodes = {entry_id: node for entry_id, node in walk.nodes.items() if entry_id in kept}
     else:
         walk = await frontier_walk(session, site, request, roots, view, deadline=deadline)
-    return await observe(session, site, request, walk, roots)
+    return await observe(session, site, request, walk, roots, deadline=deadline)
 
 
 # ---------------------------------------------------------------------------
@@ -210,8 +224,10 @@ async def resolve_seeds(
     request: GraphRequest,
     seeds: Sequence[Path],
     view: Visibility | None,
-) -> list[WalkNode]:
-    """The seeds that resolve to live rows the caller may name, at depth 0, in input order.
+    *,
+    deadline: Deadline | None = None,
+) -> tuple[list[WalkNode], bool]:
+    """The seeds that resolve to live rows the caller may name, at depth 0, in input order, and whether the wall hit.
 
     A hidden directory is offered to the view's road, as ``read`` and
     ``tree`` offer theirs; one on the road is a bare node. Unknown,
@@ -221,7 +237,15 @@ async def resolve_seeds(
     fields = sorted((request.fetched - BODY_FIELDS - DERIVED_FIELDS) | RIGHTS_FIELDS | {"deleted_at"})
     columns: list[ColumnElement[object]] = [entry.c.entry_id, *(entry.c[name] for name in fields)]
     wanted = list(dict.fromkeys(str(seed) for seed in seeds))
-    found = await rows_by_path(session, entry, wanted, columns, site.profile, site.membership_budget, side="live")
+    found: dict[str, RowMapping] = {}
+    walled = False
+    for chunk in chunked(wanted, site.membership_budget):
+        if deadline is not None and deadline.expired():
+            walled = True
+            break
+        found.update(
+            await rows_by_path(session, entry, chunk, columns, site.profile, site.membership_budget, side="live")
+        )
     resolved: dict[str, WalkNode] = {}
     doors: list[RowMapping] = []
     for path in wanted:
@@ -233,11 +257,14 @@ async def resolve_seeds(
         elif mapping["kind"] == "directory" and view.derives_road:
             doors.append(mapping)
     if doors and view is not None:
-        road = await view.road(session, [mapping["path"] for mapping in doors])
-        for mapping in doors:
-            if mapping["path"] in road:
-                resolved[mapping["path"]] = _bare_node(mapping, 0)
-    return [resolved[path] for path in wanted if path in resolved]
+        if deadline is not None and deadline.expired():
+            walled = True
+        else:
+            road = await view.road(session, [mapping["path"] for mapping in doors])
+            for mapping in doors:
+                if mapping["path"] in road:
+                    resolved[mapping["path"]] = _bare_node(mapping, 0)
+    return [resolved[path] for path in wanted if path in resolved], walled
 
 
 # ---------------------------------------------------------------------------
@@ -453,7 +480,7 @@ async def meet_walk(
     return walk
 
 
-def prune(walk: Walk, roots: Sequence[WalkNode], *, minimal: bool) -> set[str]:
+def prune(walk: Walk, roots: Sequence[WalkNode], *, minimal: bool, deadline: Deadline | None = None) -> set[str]:
     """The kept ids of a meeting: seeds plus bridge paths, leaves stripped; *minimal* drops non-articulation nodes."""
     seeds = {root.entry_id for root in roots}
     kept = set(seeds)
@@ -465,6 +492,9 @@ def prune(walk: Walk, roots: Sequence[WalkNode], *, minimal: bool) -> set[str]:
                 node = walk.parent[node][0]
     kept = _strip_leaves(walk, kept, seeds)
     while minimal:
+        if deadline is not None and deadline.expired():
+            walk.walled = True
+            break
         adjacency = _adjacency(walk, kept)
         cut_points = _articulation_points(kept, adjacency)
         removable = sorted(
@@ -488,17 +518,22 @@ async def induced_edges(
     request: GraphRequest,
     unexpanded: Sequence[str],
     kept: set[str],
-) -> list[WalkEdge]:
+    *,
+    deadline: Deadline | None = None,
+) -> tuple[list[WalkEdge], bool]:
     """The selected edges of the kept nodes the walk never expanded, their far endpoint judged against *kept*.
 
     One membership list per statement, no join: both endpoints are kept
     nodes, already live and already admitted, so nothing else is needed.
+    Stops early and signals ``True`` when *deadline* expires between chunks.
     """
     edges = site.tables.edges
     found: list[WalkEdge] = []
     for direction in request.directions:
         near, _far = _endpoints(site, direction)
         for chunk in chunked(sorted(unexpanded), frontier_budget(site, request)):
+            if deadline is not None and deadline.expired():
+                return found, True
             stmt = select(
                 edges.c.source_id, edges.c.target_id, edges.c.edge_type, edges.c.weight, edges.c.distance
             ).where(membership(near, chunk, site.profile), *type_filter(site, request))
@@ -506,11 +541,17 @@ async def induced_edges(
                 edge = _edge_of(mapping)
                 if edge.source_id in kept and edge.target_id in kept:
                     found.append(edge)
-    return found
+    return found, False
 
 
 async def observe(
-    session: AsyncSession, site: Site, request: GraphRequest, walk: Walk, roots: Sequence[WalkNode]
+    session: AsyncSession,
+    site: Site,
+    request: GraphRequest,
+    walk: Walk,
+    roots: Sequence[WalkNode],
+    *,
+    deadline: Deadline | None = None,
 ) -> Graph:
     """The nodes in ``(depth, path)`` order cut at ``limit``, every selected edge among them, and the records."""
     ordered = sorted(walk.nodes.values(), key=lambda node: (node.depth, node.path))
@@ -518,7 +559,10 @@ async def observe(
     shown = ordered[: request.limit] if cut else ordered
     kept = {node.entry_id for node in shown}
     unexpanded = [entry_id for entry_id in kept if entry_id not in walk.expanded]
-    for edge in await induced_edges(session, site, request, unexpanded, kept):
+    extra, edges_walled = await induced_edges(session, site, request, unexpanded, kept, deadline=deadline)
+    if edges_walled:
+        walk.walled = True
+    for edge in extra:
         walk.see(edge)
     among = [edge for edge in walk.edges.values() if edge.source_id in kept and edge.target_id in kept]
     among.sort(key=lambda edge: (walk.nodes[edge.source_id].path, edge.edge_type, walk.nodes[edge.target_id].path))
@@ -645,18 +689,19 @@ def _adjacency(walk: Walk, kept: set[str]) -> dict[str, set[str]]:
 
 
 def _strip_leaves(walk: Walk, kept: set[str], seeds: set[str]) -> set[str]:
-    """Remove non-seed nodes with at most one kept neighbour, to a fixed point."""
+    """Remove non-seed nodes with at most one kept neighbour, to a fixed point in linear time."""
     kept = set(kept)
-    leaves = _leaves(walk, kept, seeds)
-    while leaves:
-        kept -= leaves
-        leaves = _leaves(walk, kept, seeds)
-    return kept
-
-
-def _leaves(walk: Walk, kept: set[str], seeds: set[str]) -> set[str]:
     adjacency = _adjacency(walk, kept)
-    return {node for node in kept if node not in seeds and len(adjacency[node]) <= 1}
+    queue = [node for node in kept if node not in seeds and len(adjacency[node]) <= 1]
+    while queue:
+        node = queue.pop()
+        kept.remove(node)
+        for neighbor in adjacency.pop(node):
+            neighbors = adjacency[neighbor]
+            neighbors.discard(node)
+            if neighbor not in seeds and len(neighbors) == 1:
+                queue.append(neighbor)
+    return kept
 
 
 def _articulation_points(nodes: set[str], adjacency: dict[str, set[str]]) -> set[str]:

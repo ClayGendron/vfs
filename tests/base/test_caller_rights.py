@@ -118,3 +118,13 @@ async def test_a_row_the_storage_shows_without_w_stays_without_it() -> None:
     fs = AsyncVirtualFileSystem()
     await fs.add_mount(storage, "/m")
     assert _rights(await fs.ls("/m", columns=CALLER, authority=ANN)) == {"/m/d": (True, False), "/m/f": (True, False)}
+
+
+async def test_a_submount_row_over_the_stored_path_ceiling_shows_no_w() -> None:
+    storage = InMemoryStorage()
+    local = Path("/" + "/".join(["a" * 200] * 5) + "/" + "b" * 6)  # 1,012 bytes local
+    assert (await storage.write(entries=[Entry(path=local, content="x")], parents=True, authority=SYSTEM)).success
+    fs = AsyncVirtualFileSystem()
+    await fs.add_mount(storage, "/m")  # global path = 1,014 bytes (> 1,013 stored ceiling)
+    shown = await fs.stat(f"/m{local}", columns=CALLER, authority=SYSTEM)
+    assert _rights(shown) == {f"/m{local}": (True, False)}

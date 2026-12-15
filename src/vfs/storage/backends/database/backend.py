@@ -1060,19 +1060,21 @@ class DatabaseStorage:
                 judged = await judge_destroy(session, self._host, self._gate, who, path=path)
                 return judged.refusals, judged.plan
 
-            return await self._execute_topology(
-                "destroy",
-                lambda session: destroy_rows(
-                    session,
-                    self._host.tables,
-                    self._host.profile,
-                    self._host.membership_budget,
-                    path=path,
-                    authority=who,
-                    judge=judge,
-                    mint=self._host.mint,
-                ),
-            )
+            return (
+                await self._execute_topology(
+                    "destroy",
+                    lambda session: destroy_rows(
+                        session,
+                        self._host.tables,
+                        self._host.profile,
+                        self._host.membership_budget,
+                        path=path,
+                        authority=who,
+                        judge=judge,
+                        mint=self._host.mint,
+                    ),
+                )
+            )._drop_overlong()
         if (refusal := await self._host.ensure_ready()) is not None:
             return refused("destroy", refusal)
 
@@ -1096,7 +1098,8 @@ class DatabaseStorage:
         # The retention pass at the trash's head also gives back the space of expired kept answers,
         # each chunk an internal commit of its own, as :meth:`_execute_maintenance` makes one.
         options = op_execution_options(self._host.profile, writer=True)
-        return await self._replays.reclaim(result, lambda op, fn: self._mutate(op, fn, options, Rows[Change]))
+        reclaimed = await self._replays.reclaim(result, lambda op, fn: self._mutate(op, fn, options, Rows[Change]))
+        return reclaimed._drop_overlong()
 
     async def accept_body(self, *, path: Path, authority: Authority | None = None) -> Rows[Change]:
         if refusals := accept_body_prelude(authority, self._host):
@@ -1669,7 +1672,7 @@ class DatabaseStorage:
             await view.prepare(session)
             return stamped(await build(session, view), view)
 
-        return await self._execute_as(op, run, answer)
+        return (await self._execute_as(op, run, answer))._drop_overlong()
 
     async def _gate(
         self, session: AsyncSession, authority: Authority | None, needs: Needs, *, cached: bool = True

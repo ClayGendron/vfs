@@ -69,6 +69,9 @@ Matches the HTTP transport's 4 MiB request body limit so base64 decoding and bat
 cannot amplify a single wire call past the transport byte budget.
 """
 
+WIRE_MAX_BATCH_ITEMS: Final[int] = 1_000
+"""Maximum number of items in any array or map parameter accepted on the MCP wire (1,000)."""
+
 
 class RawWireEntry(NamedTuple):
     """A wire-validated ``write.entries`` item before ``Entry`` construction and SHA-256 measurement."""
@@ -361,7 +364,7 @@ def _schema_bool(_spec: ParamSpec) -> dict[str, Any]:
 
 
 def _schema_dict(_spec: ParamSpec) -> dict[str, Any]:
-    return {"type": "object"}
+    return {"type": "object", "maxProperties": WIRE_MAX_BATCH_ITEMS}
 
 
 def _schema_vid(_spec: ParamSpec) -> dict[str, Any]:
@@ -369,20 +372,24 @@ def _schema_vid(_spec: ParamSpec) -> dict[str, Any]:
 
 
 def _schema_vids(_spec: ParamSpec) -> dict[str, Any]:
-    return {"type": "object", "additionalProperties": {"type": "string", "pattern": _VID_PATTERN}}
+    return {
+        "type": "object",
+        "maxProperties": WIRE_MAX_BATCH_ITEMS,
+        "additionalProperties": {"type": "string", "pattern": _VID_PATTERN},
+    }
 
 
 def _schema_str_seq(_spec: ParamSpec) -> dict[str, Any]:
-    return {"type": "array", "items": {"type": "string"}}
+    return {"type": "array", "maxItems": WIRE_MAX_BATCH_ITEMS, "items": {"type": "string"}}
 
 
 def _schema_str_set(spec: ParamSpec) -> dict[str, Any]:
     items: dict[str, Any] = {"type": "string", **({"enum": sorted(ROW_FIELDS)} if spec.name == "columns" else {})}
-    return {"type": "array", "uniqueItems": True, "items": items}
+    return {"type": "array", "maxItems": WIRE_MAX_BATCH_ITEMS, "uniqueItems": True, "items": items}
 
 
 def _schema_str_map(_spec: ParamSpec) -> dict[str, Any]:
-    return {"type": "object", "additionalProperties": {"type": "string"}}
+    return {"type": "object", "maxProperties": WIRE_MAX_BATCH_ITEMS, "additionalProperties": {"type": "string"}}
 
 
 def _schema_range(spec: ParamSpec) -> dict[str, Any]:
@@ -412,6 +419,7 @@ def _schema_version_key(_spec: ParamSpec) -> dict[str, Any]:
 def _schema_entries(_spec: ParamSpec) -> dict[str, Any]:
     return {
         "type": "array",
+        "maxItems": WIRE_MAX_BATCH_ITEMS,
         "items": {
             "type": "object",
             "properties": {
@@ -439,6 +447,7 @@ def _schema_entries(_spec: ParamSpec) -> dict[str, Any]:
 def _schema_edits(_spec: ParamSpec) -> dict[str, Any]:
     return {
         "type": "array",
+        "maxItems": WIRE_MAX_BATCH_ITEMS,
         "items": {
             "type": "object",
             "properties": {
@@ -459,6 +468,7 @@ def _schema_edits(_spec: ParamSpec) -> dict[str, Any]:
 def _schema_pairs(_spec: ParamSpec) -> dict[str, Any]:
     return {
         "type": "array",
+        "maxItems": WIRE_MAX_BATCH_ITEMS,
         "items": {
             "type": "object",
             "properties": {
@@ -474,6 +484,7 @@ def _schema_pairs(_spec: ParamSpec) -> dict[str, Any]:
 def _schema_edges(_spec: ParamSpec) -> dict[str, Any]:
     return {
         "type": "array",
+        "maxItems": WIRE_MAX_BATCH_ITEMS,
         "items": {
             "type": "object",
             "properties": {
@@ -650,9 +661,17 @@ def _parse_bool(label: str, _spec: ParamSpec, value: Any) -> tuple[Any, str | No
     return value, None
 
 
+def _item_cap_error(label: str, size: int) -> str | None:
+    if size > WIRE_MAX_BATCH_ITEMS:
+        return f"{label}: exceeds {WIRE_MAX_BATCH_ITEMS}-item wire limit"
+    return None
+
+
 def _parse_dict(label: str, _spec: ParamSpec, value: Any) -> tuple[Any, str | None]:
     if not isinstance(value, dict):
         return None, f"{label}: must be an object"
+    if (err := _item_cap_error(label, len(value))) is not None:
+        return None, err
     return dict(value), None
 
 
@@ -665,6 +684,8 @@ def _parse_vid(label: str, _spec: ParamSpec, value: Any) -> tuple[Any, str | Non
 def _parse_vids(label: str, _spec: ParamSpec, value: Any) -> tuple[Any, str | None]:
     if not isinstance(value, Mapping):
         return None, f"{label}: must be an object mapping paths to vids"
+    if (err := _item_cap_error(label, len(value))) is not None:
+        return None, err
     out_vids: dict[str, str] = {}
     for k, v in value.items():
         if not isinstance(k, str):
@@ -678,6 +699,8 @@ def _parse_vids(label: str, _spec: ParamSpec, value: Any) -> tuple[Any, str | No
 def _parse_str_seq(label: str, _spec: ParamSpec, value: Any) -> tuple[Any, str | None]:
     if not isinstance(value, list):
         return None, f"{label}: must be an array of strings"
+    if (err := _item_cap_error(label, len(value))) is not None:
+        return None, err
     for idx, item in enumerate(value):
         if not isinstance(item, str):
             return None, f"{label}[{idx}]: must be a string"
@@ -687,6 +710,8 @@ def _parse_str_seq(label: str, _spec: ParamSpec, value: Any) -> tuple[Any, str |
 def _parse_str_set(label: str, spec: ParamSpec, value: Any) -> tuple[Any, str | None]:
     if not isinstance(value, list):
         return None, f"{label}: must be an array of unique strings"
+    if (err := _item_cap_error(label, len(value))) is not None:
+        return None, err
     seen: set[str] = set()
     for idx, item in enumerate(value):
         if not isinstance(item, str):
@@ -702,6 +727,8 @@ def _parse_str_set(label: str, spec: ParamSpec, value: Any) -> tuple[Any, str | 
 def _parse_str_map(label: str, _spec: ParamSpec, value: Any) -> tuple[Any, str | None]:
     if not isinstance(value, Mapping):
         return None, f"{label}: must be an object mapping strings to strings"
+    if (err := _item_cap_error(label, len(value))) is not None:
+        return None, err
     out_map: dict[str, str] = {}
     for k, v in value.items():
         if not isinstance(k, str) or not isinstance(v, str):
@@ -745,6 +772,8 @@ def _parse_range(label: str, spec: ParamSpec, value: Any) -> tuple[ByteRange | N
 def _parse_raw_entries(label: str, value: Any) -> tuple[tuple[RawWireEntry, ...] | None, str | None]:
     if not isinstance(value, list):
         return None, f"{label}: must be an array of entry objects"
+    if (err := _item_cap_error(label, len(value))) is not None:
+        return None, err
     out: list[RawWireEntry] = []
     remaining = WIRE_MAX_RAW_BYTES
     for idx, item in enumerate(value):
@@ -807,6 +836,8 @@ def _parse_entries(label: str, _spec: ParamSpec, value: Any) -> tuple[list[Entry
 def _parse_edits(label: str, _spec: ParamSpec, value: Any) -> tuple[list[EditOperation] | None, str | None]:
     if not isinstance(value, list):
         return None, f"{label}: must be an array of edit objects"
+    if (err := _item_cap_error(label, len(value))) is not None:
+        return None, err
     out: list[EditOperation] = []
     for idx, item in enumerate(value):
         item_label = f"{label}[{idx}]"
@@ -831,6 +862,8 @@ def _parse_edits(label: str, _spec: ParamSpec, value: Any) -> tuple[list[EditOpe
 def _parse_pairs(label: str, _spec: ParamSpec, value: Any) -> tuple[list[TwoPathOperation] | None, str | None]:
     if not isinstance(value, list):
         return None, f"{label}: must be an array of pair objects"
+    if (err := _item_cap_error(label, len(value))) is not None:
+        return None, err
     out: list[TwoPathOperation] = []
     for idx, item in enumerate(value):
         item_label = f"{label}[{idx}]"
@@ -864,6 +897,8 @@ def _parse_optional_finite_number(label: str, value: Any) -> tuple[float | None,
 def _parse_edges(label: str, _spec: ParamSpec, value: Any) -> tuple[list[Edge] | None, str | None]:
     if not isinstance(value, list):
         return None, f"{label}: must be an array of edge objects"
+    if (err := _item_cap_error(label, len(value))) is not None:
+        return None, err
     out: list[Edge] = []
     for idx, item in enumerate(value):
         item_label = f"{label}[{idx}]"

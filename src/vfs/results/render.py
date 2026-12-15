@@ -33,7 +33,7 @@ import re
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeGuard, TypeVar
 
 from vfs.models import Change, EntryRow, GrepHit, GrepLine, Row, SearchHit, SearchRegion
-from vfs.paths import trash_path_of
+from vfs.paths import MAX_PATH_LENGTH, byte_length, trash_path_of
 from vfs.pattern_matching.grep import split_lines
 from vfs.results.cut import Block, Body, checked_budget, cut_body
 from vfs.results.kinds import (
@@ -926,7 +926,8 @@ def _error_hint(error: ResultError, family: ErrorKind, contract: KindContract, *
         if data.get(TRASHED_KEY):
             trash_path = data.get(TRASH_PATH_KEY)
             if not isinstance(trash_path, str):
-                trash_path = _derived_trash_path(error)
+                derived = _derived_trash_path(error)
+                trash_path = str(error.path) if byte_length(derived) > MAX_PATH_LENGTH else derived
             if takes_parents:
                 return f"Restore {trash_path} first, or pass parents=True."
             return f"Restore {trash_path} first."

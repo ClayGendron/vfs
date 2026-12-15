@@ -50,7 +50,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, Generic, Self, TypeVar, 
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from vfs.models import Row
-from vfs.paths import MAX_PATH_LENGTH, Path, rebase_overflows
+from vfs.paths import MAX_PATH_LENGTH, ROOT, Path, rebase_overflows
 from vfs.result_errors import (
     KIND_CONTRACTS,
     ErrorKind,
@@ -538,6 +538,10 @@ class Outcome(BaseModel):
                 errors.append(_quarantine(item, exc, Severity.error, "error"))
         return {}, errors
 
+    def _drop_overlong(self) -> Self:
+        """Drop rows or keys exceeding ``MAX_PATH_LENGTH`` (overridden on :class:`Rows` and :class:`Graph`)."""
+        return self
+
     @classmethod
     def _hopeless(cls, payload: Any, reason: str) -> Self:
         """Fatal ``vfs.internal`` answer for a structurally unusable payload."""
@@ -818,20 +822,32 @@ class Rows(Outcome, Generic[R]):
         """
         if not mount:
             return self
-        mount = Path(mount)
-        errors = [e.with_mount(mount) for e in self.errors]
-        if mount == "/":
-            return self.model_copy(update={"errors": errors})
+        return self._rebase(Path(mount))
+
+    def _drop_overlong(self) -> Self:
+        """Drop rows or a continuation key exceeding ``MAX_PATH_LENGTH``, with ``source=None`` warnings."""
+        return self._rebase(None)
+
+    def _rebase(self, mount: Path | None) -> Self:
+        """Rebase rows and keys under *mount*, or sanitize overlong local paths when *mount* is ``None``."""
+        errors = list(self.errors) if mount is None else [e.with_mount(mount) for e in self.errors]
+        check_mount = ROOT if mount is None else mount
+        if (
+            (mount is None or mount == "/")
+            and not any(rebase_overflows(check_mount, row.path) for row in self.rows)
+            and (self.next_after is None or not rebase_overflows(check_mount, self.next_after))
+        ):
+            return self if mount is None else self.model_copy(update={"errors": errors})
         rows: list[R] = []
         overflowed: dict[str, int] = {}
         for row in self.rows:
-            if rebase_overflows(mount, row.path):
+            if rebase_overflows(check_mount, row.path):
                 overflowed[row.path] = len(errors)
                 errors.append(_unaddressable(mount, {"local_path": str(row.path)}))
                 continue
-            rows.append(row.with_mount(mount))
+            rows.append(row if mount is None else row.with_mount(mount))
         key = self.next_after
-        if key is not None and rebase_overflows(mount, key):
+        if key is not None and rebase_overflows(check_mount, key):
             # The listing ends loudly: the row the key names was dropped above, or never shown.
             index = overflowed.get(key)
             if index is None:
@@ -839,7 +855,7 @@ class Rows(Outcome, Generic[R]):
             else:
                 errors[index] = _unaddressable(mount, {"local_path": str(key), "next_after": str(key)})
             key = None
-        elif key is not None:
+        elif key is not None and mount is not None:
             key = key.with_mount(mount)
         return self.model_copy(update={"rows": tuple(rows), "errors": errors, "next_after": key})
 
@@ -1066,8 +1082,8 @@ def _merged_envelope(results: Iterable[Outcome], op: str | None) -> tuple[tuple[
     return merged_ops, errors
 
 
-def _unaddressable(mount: Path, overflow: dict[str, str]) -> ResultError:
-    """The warning for a row or a listing key whose path is too long to rebase under ``mount``."""
+def _unaddressable(mount: Path | None, overflow: dict[str, str]) -> ResultError:
+    """The warning for a row or a listing key whose path exceeds ``MAX_PATH_LENGTH``."""
     return ResultError(
         kind=ErrorKind.unaddressable,
         message=(

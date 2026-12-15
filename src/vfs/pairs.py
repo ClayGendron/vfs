@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 from pydantic import ValidationError
 
 from vfs.batching import byte_chunked
+from vfs.deadline import current_verb_ceilings, internal_read
 from vfs.models import MEASURED_BODY, BodyMetrics, Change, Entry, EntryRow, measure_body
 from vfs.mounts import admits_refusal, invalid_path_error
 from vfs.offload import offload_pool, offloaded_per_call
@@ -108,6 +109,7 @@ class GateEntry(Protocol):
         write_rels: Sequence[Path] = (),
         read_rels: Sequence[Path] = (),
         subtree: bool = False,
+        extra_caps: Sequence[Op] = (),
     ) -> ResultError | None: ...
 
 
@@ -197,7 +199,7 @@ def plan_two_path(
     sources: dict[Path, Located] = {}
     dests: dict[Path, Located] = {}
     for pair in operations:
-        src = resolve_path(pair.src, mutation=op == "move")
+        src = resolve_path(pair.src, mutation=op == "move", verb=op)
         if src.path is None:
             return invalid_path_error(src, pair.src)
         dest = resolve_path(pair.dest, mutation=True)
@@ -225,8 +227,11 @@ def plan_two_path(
             write_rels = (src_rel, dest_rel) if op == "move" else (dest_rel,)
             read_rels = () if op == "move" else (src_rel,)
             subtree = reaches_beneath(op, dest_rel, {})
+            extra_caps: tuple[Op, ...] = ("delete",) if op == "move" and replace else ()
             if (
-                err := gate_entry(src_mount, op, write_rels=write_rels, read_rels=read_rels, subtree=subtree)
+                err := gate_entry(
+                    src_mount, op, write_rels=write_rels, read_rels=read_rels, subtree=subtree, extra_caps=extra_caps
+                )
             ) is not None:
                 return err
 
@@ -450,12 +455,14 @@ def _stale_sources(
 
 def _pages(group: CrossMountGroup, sized: Mapping[Path, EntryRow]) -> Iterator[Sequence[CrossPair]]:
     """The pages a group is copied in: its pairs in order, cut where the sized bodies pass the page budget."""
+    wire_cap = current_verb_ceilings().read_bytes
+    page_budget = TRANSFER_PAGE_BYTES if wire_cap is None else min(TRANSFER_PAGE_BYTES, wire_cap)
 
     def size_of(pair: CrossPair) -> int:
         size = sized[pair.src_full].size_bytes
-        return TRANSFER_PAGE_BYTES + 1 if size is None else size
+        return page_budget + 1 if size is None else size
 
-    return iter(byte_chunked(group.pairs, size_of, TRANSFER_PAGE_BYTES))
+    return iter(byte_chunked(group.pairs, size_of, page_budget))
 
 
 def _page_vids(page: Sequence[CrossPair], dest_vids: Mapping[Path, VidOrAbsent]) -> dict[Path, VidOrAbsent]:
@@ -607,7 +614,8 @@ async def _read_page_bodies(
     for rels, cols in ((text_rels, _TEXT_COLUMNS), (bytes_rels, _BYTES_COLUMNS)):
         if not rels:
             continue
-        res = await dispatch(src_mount, "read", Rows[EntryRow], paths=rels, columns=cols, authority=authority)
+        with internal_read():
+            res = await dispatch(src_mount, "read", Rows[EntryRow], paths=rels, columns=cols, authority=authority)
         for err in res.errors:
             if _is_dir_wrong_kind(err):
                 detail = "source changed to a directory during copy"

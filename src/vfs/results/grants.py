@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Final, NoReturn, Self
 
 from pydantic import BaseModel, ConfigDict
 
-from vfs.paths import Path, resolve_path
+from vfs.paths import Path, rebase_overflows, resolve_path
 from vfs.results.envelope import Outcome, _validated_each
 from vfs.results.projection import validate_projection
 from vfs.results.render import render_grants
@@ -196,9 +196,11 @@ class Grants(Outcome):
 
 
 def _under(grant: Grant, mount: Path) -> Grant:
-    """*grant* with *mount* in front of its prefix; a prefix that is no path is kept."""
+    """*grant* with *mount* in front of its prefix; an unparsed or overflowing prefix is kept."""
     local = resolve_path(grant.path_prefix).path
-    return grant if local is None else grant.model_copy(update={"path_prefix": str(local.with_mount(mount))})
+    if local is None or rebase_overflows(mount, local):
+        return grant
+    return grant.model_copy(update={"path_prefix": str(local.with_mount(mount))})
 
 
 def _outside(grant: Grant, mount: str) -> Grant:

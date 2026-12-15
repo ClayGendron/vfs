@@ -14,8 +14,21 @@ import pytest
 
 from vfs import AsyncVirtualFileSystem
 from vfs import results as results_package
+from vfs.models import EdgeRow, EntryRow, Node, VersionRow
 from vfs.paths import MAX_PATH_LENGTH, Path
-from vfs.results import KIND_CONTRACTS, ErrorKind, Severity, classified, refused, wrong_kind
+from vfs.results import (
+    KIND_CONTRACTS,
+    ErrorKind,
+    Grant,
+    Grants,
+    Graph,
+    Rows,
+    Severity,
+    Versions,
+    classified,
+    refused,
+    wrong_kind,
+)
 from vfs.results.kinds import DELETED_AT_KEY, TRASH_PATH_KEY, TRASH_ROOT_KEY, TRASHED_KEY
 from vfs.storage.backends import InMemoryStorage
 
@@ -214,3 +227,148 @@ def test_trash_path_key_rebases_and_records_overflow_once() -> None:
     # Re-rebasing does not overwrite the append-once overflow entry.
     again = overflowed.with_mount("/outer")
     assert (again.data or {})["vfs.overflow"]["trash_path"] == "/.vfs/trash" + long_dir
+
+
+def test_overlong_trash_path_and_root_mount_rows_classify_without_raising() -> None:
+    """Guards: an already-overlong trash_path or branded row never raises or leaks past with_mount."""
+    long_stored = "/" + "/".join(["a" * 200] * 5) + "/" + "b" * 14  # 1,020 bytes
+    overlong_trash = "/.vfs/trash" + long_stored  # 1,031 bytes > MAX_PATH_LENGTH
+    assert len(long_stored) == 1020 and len(overlong_trash) == 1031
+
+    raw = classified(
+        ErrorKind.not_found,
+        Path(long_stored),
+        data={TRASHED_KEY: True, TRASH_PATH_KEY: overlong_trash},
+    )
+    for mount in ("/", "/m"):
+        rebased = raw.with_mount(mount)
+        assert TRASH_PATH_KEY not in (rebased.data or {})
+        overflow = (rebased.data or {})["vfs.overflow"]
+        assert overflow["trash_path"] == overlong_trash
+        if mount == "/":
+            assert rebased.path == Path(long_stored)
+        else:
+            assert rebased.path == Path("/m" + long_stored)
+        again = rebased.with_mount("/outer")
+        assert (again.data or {})["vfs.overflow"]["trash_path"] == overlong_trash
+
+    # When vfs.overflow already carries trash_path and path also overflows, both keys survive.
+    pre_overflow = classified(
+        ErrorKind.not_found,
+        Path(long_stored),
+        data={TRASHED_KEY: True, "vfs.overflow": {"trash_path": overlong_trash}},
+    )
+    both = pre_overflow.with_mount("/mount_overflow_prefix")
+    assert both.path is None
+    assert (both.data or {})["vfs.overflow"] == {
+        "trash_path": overlong_trash,
+        "local_path": long_stored,
+    }
+
+    # Root-mount Rows.with_mount("/") drops an overlong branded row and continuation key.
+    bad_path = Path._brand(overlong_trash)
+    good_row = EntryRow(path=Path("/.vfs/trash/ok.txt"), kind="file")
+    bad_row = EntryRow(path=bad_path, kind="file")
+    result = Rows[EntryRow](ops=("ls",), rows=[bad_row, good_row], next_after=bad_path)
+    rebased_rows = result.with_mount("/")
+    assert rebased_rows.success is True
+    assert rebased_rows.paths == ("/.vfs/trash/ok.txt",)
+    assert rebased_rows.next_after is None
+    assert len(rebased_rows.errors) == 1
+    assert rebased_rows.errors[0].kind is ErrorKind.unaddressable
+    assert rebased_rows.errors[0].severity is Severity.warning
+    assert rebased_rows.errors[0].data == {"vfs.overflow": {"local_path": overlong_trash, "next_after": overlong_trash}}
+
+    # Overlong TARGET_KEY and already-sourced overlong trash_path classify cleanly with source stripped.
+    overlong_target = "/" + "/".join(["t" * 200] * 5) + "/" + "u" * 25  # 1,031 bytes
+    sourced = classified(
+        ErrorKind.not_found,
+        Path("/m/a"),
+        source=Path("/m"),
+        data={"vfs.target": "/m" + overlong_target, TRASH_PATH_KEY: "/m" + overlong_trash},
+    ).with_mount("/outer")
+    assert "vfs.target" not in (sourced.data or {})
+    assert TRASH_PATH_KEY not in (sourced.data or {})
+    assert (sourced.data or {})["vfs.overflow"] == {
+        "target": overlong_target,
+        "trash_path": overlong_trash,
+    }
+
+
+def test_versions_graph_and_grants_guard_overlong_paths_on_root_and_drop() -> None:
+    """``Versions``, ``Graph``, and ``Grants`` guard overlong paths on root rebase, drop, and mount rebase."""
+    long_stored = "/" + "/".join(["a" * 200] * 5) + "/" + "b" * 14  # 1,020 bytes
+    overlong_a = "/.vfs/trash" + long_stored  # 1,031 bytes > MAX_PATH_LENGTH
+    overlong_b = "/" + "/".join(["t" * 200] * 5) + "/" + "u" * 25  # 1,031 bytes > MAX_PATH_LENGTH
+    bad_a = Path._brand(overlong_a)
+    bad_b = Path._brand(overlong_b)
+
+    # Versions: clean fast-return and overlong sanitization on both with_mount("/") and _drop_overlong().
+    clean_versions = Versions(
+        ops=("versions",),
+        rows=[VersionRow(path=Path("/ok.txt"), kind="file", version=1)],
+        next_versions={Path("/ok.txt"): "tok-ok"},
+    )
+    assert clean_versions._drop_overlong() is clean_versions
+    assert clean_versions.with_mount("/").rows == clean_versions.rows
+
+    dirty_versions = Versions(
+        ops=("versions",),
+        rows=[
+            VersionRow(path=bad_a, kind="file", version=1),
+            VersionRow(path=Path("/ok.txt"), kind="file", version=1),
+        ],
+        next_versions={bad_a: "tok-a", bad_b: "tok-b", Path("/ok.txt"): "tok-ok"},
+    )
+    for checked, expected_source in (
+        (dirty_versions.with_mount("/"), Path("/")),
+        (dirty_versions._drop_overlong(), None),
+    ):
+        assert checked.success is True
+        assert checked.paths == ("/ok.txt",)
+        assert checked.next_versions == {Path("/ok.txt"): "tok-ok"}
+        assert len(checked.errors) == 2
+        assert all(err.kind is ErrorKind.unaddressable and err.severity is Severity.warning for err in checked.errors)
+        assert all(err.source == expected_source for err in checked.errors)
+        overflows = [err.data["vfs.overflow"] for err in checked.errors if err.data]
+        assert {"local_path": overlong_a} in overflows
+        assert {"next_versions": overlong_b} in overflows
+
+    # Graph: clean fast-return and overlong node/edge sanitization on both with_mount("/") and _drop_overlong().
+    clean_graph = Graph(
+        ops=("traverse",),
+        nodes=[Node(path=Path("/a.md"), kind="file", depth=0)],
+        edges=[EdgeRow(source=Path("/a.md"), type="cites", target=Path("/b.md"))],
+    )
+    assert clean_graph._drop_overlong() is clean_graph
+    assert clean_graph.with_mount("/").nodes == clean_graph.nodes
+
+    dirty_graph = Graph(
+        ops=("traverse",),
+        nodes=[
+            Node(path=bad_a, kind="file", depth=0),
+            Node(path=Path("/ok.md"), kind="file", depth=1),
+        ],
+        edges=[
+            EdgeRow(source=bad_a, type="cites", target=Path("/ok.md")),
+            EdgeRow(source=Path("/ok.md"), type="cites", target=bad_b),
+            EdgeRow(source=Path("/ok.md"), type="cites", target=Path("/peer.md")),
+        ],
+    )
+    for checked, expected_source in ((dirty_graph.with_mount("/"), Path("/")), (dirty_graph._drop_overlong(), None)):
+        assert checked.success is True
+        assert [node.path for node in checked.nodes] == [Path("/ok.md")]
+        assert [(edge.source, edge.target) for edge in checked.edges] == [(Path("/ok.md"), Path("/peer.md"))]
+        assert len(checked.errors) == 3
+        assert all(err.kind is ErrorKind.unaddressable and err.severity is Severity.warning for err in checked.errors)
+        assert all(err.source == expected_source for err in checked.errors)
+
+    # Grants: rebasing a near-limit grant prefix onto a mount whose prefix overflows keeps it without raising.
+    near_grant = Grants(
+        ops=("grants",),
+        grants=(Grant(principal_id="alice", path_prefix=long_stored, level="read"),),
+    )
+    assert near_grant._drop_overlong() is near_grant
+    rebased_grants = near_grant.with_mount("/mount_overflow_prefix")
+    assert rebased_grants.grants is not None
+    assert rebased_grants.grants[0].path_prefix == long_stored
