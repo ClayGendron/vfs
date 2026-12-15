@@ -227,6 +227,26 @@ class MountListing:
         keys = self.ordered[start : bisect.bisect_left(self.ordered, path + "0", start)]
         return [self.mounts[key] for key in sorted(keys, key=self.rank.__getitem__)]
 
+    def covering_local(self, local_path: Path, mount: Mount) -> Path | None:
+        """Return the shallowest mount beneath ``mount`` that hides ``local_path``, or ``None``.
+
+        Walks prefixes of ``local_path`` without rebasing the whole path, so a shadowed row whose
+        global path would exceed ``MAX_PATH_LENGTH`` is still recognized as covered.
+        """
+        if mount.path not in self.above or local_path == ROOT:
+            return None
+        parent = _parent(local_path)
+        if parent == ROOT:
+            return None
+        max_parts = self.deepest - mount.path.depth
+        prefix = "" if mount.path == ROOT else str(mount.path)
+        candidate = prefix
+        for segment in parent.split("/")[1 : max_parts + 1]:
+            candidate = f"{candidate}/{segment}"
+            if (deeper := self.mounts.get(candidate)) is not None:
+                return deeper.path
+        return None
+
     async def called(
         self,
         ask: AskStorage,

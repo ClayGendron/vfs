@@ -24,10 +24,18 @@ from pydantic import ValidationError
 
 from vfs import offload as offload_module
 from vfs.authority import authored_provenance
-from vfs.deadline import row_ceiling
-from vfs.mcp.budgets import DEFAULT_BUDGETS, WireBudgets
+from vfs.deadline import row_ceiling, verb_ceilings
+from vfs.mcp.budgets import DEFAULT_BUDGETS, PAYLOAD_BYTE_BUDGET, WireBudgets
 from vfs.mcp.reply import Revision, to_call_tool_result
-from vfs.mcp.schemas import RawWireEntry, call_args, fetch_columns, materialize_wire_entry, verb_tools
+from vfs.mcp.schemas import (
+    WIRE_MAX_BATCH_ITEMS,
+    WIRE_MAX_RAW_BYTES,
+    RawWireEntry,
+    call_args,
+    fetch_columns,
+    materialize_wire_entry,
+    verb_tools,
+)
 from vfs.ops import LISTING_OPS, Op
 from vfs.result_errors import ErrorKind, classified
 from vfs.results import Outcome, refused
@@ -35,6 +43,8 @@ from vfs.results.cut import RENDER_CHARACTER_BUDGET
 from vfs.results.envelope import validation_message
 
 if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+
     import mcp_types
 
     from vfs.authority import Authority
@@ -58,6 +68,9 @@ WIRE_VERSIONS_LIMIT: Final[int] = 1_000
 
 WIRE_SEARCH_LIMIT: Final[int] = 1_000
 """Maximum hit ``limit`` (1,000) accepted for ``search`` over MCP so vector recall stays bounded per request."""
+
+WIRE_READ_BYTES: Final[int] = PAYLOAD_BYTE_BUDGET
+"""Maximum cumulative body bytes (4 MiB) loaded by one batch ``read(paths=[...])`` call over MCP."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +137,20 @@ def verb_tool_definitions(
 # ---------------------------------------------------------------------------
 # One verb call
 # ---------------------------------------------------------------------------
+
+
+def wire_ceilings() -> AbstractContextManager[None]:
+    """Return a context manager applying MCP wire ceilings for bounded verbs, batch lists, reads, and edits."""
+    return verb_ceilings(
+        glob_max_count=WIRE_LIST_ROWS,
+        search_limit=WIRE_SEARCH_LIMIT,
+        traverse_limit=WIRE_TRAVERSE_LIMIT,
+        traverse_depth=WIRE_TRAVERSE_DEPTH,
+        versions_limit=WIRE_VERSIONS_LIMIT,
+        read_bytes=WIRE_READ_BYTES,
+        batch_items=WIRE_MAX_BATCH_ITEMS,
+        edit_bytes=WIRE_MAX_RAW_BYTES,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,7 +239,7 @@ class VerbCall:
             except ValidationError as exc:
                 return refused("write", classified(ErrorKind.invalid, detail=validation_message(exc)))
         method: Any = getattr(fs, self.op)
-        with row_ceiling(WIRE_LIST_ROWS):
+        with row_ceiling(WIRE_LIST_ROWS), wire_ceilings():
             return await method(**keywords)
 
     def reply(

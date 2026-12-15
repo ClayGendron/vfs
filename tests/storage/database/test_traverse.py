@@ -9,6 +9,7 @@ from __future__ import annotations
 import itertools
 import math
 import random
+import threading
 from contextlib import contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING
@@ -493,8 +494,8 @@ async def test_a_walk_the_wall_ends_part_way_keeps_what_it_reached_and_says_it_w
     assert (set(_nodes(whole)), list(whole.errors)) == (set(chain), [])
     cuts = await answers_cut_at_each_read(monkeypatch, walked)
     reached = sorted({len(cut.nodes) for cut in cuts})
-    # A cut meeting has joined nothing, so pruning leaves its seeds; a cut outbound walk keeps each level it reached.
-    assert reached == ([2] if method == "meet" else [1, 2, 3, 4, 5, 6])
+    # A cut before seeds yields 0 nodes; a cut meeting after seeds leaves its seeds; outbound keeps each level.
+    assert reached == ([0, 2] if method == "meet" else [0, 1, 2, 3, 4, 5, 6])
     for cut in cuts:
         assert cut.success is True
         assert set(_nodes(cut)) <= set(chain)
@@ -502,3 +503,97 @@ async def test_a_walk_the_wall_ends_part_way_keeps_what_it_reached_and_says_it_w
         walls = [error for error in cut.errors if at_the_wall(error)]
         assert [wall.severity for wall in walls] == [Severity.warning]
         assert walls[0].message.endswith("lower depth or limit, or narrow edge_types")
+
+
+async def test_traverse_minimal_prune_and_induced_edges_stop_when_deadline_expires(
+    storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards: ``prune(..., minimal=True)`` and ``induced_edges`` running past an expired wall-time deadline."""
+    names = {ch: f"/g/{ch}.md" for ch in "abcnomxy"}
+    entries = [Entry(path=Path(path), content="x") for path in names.values()]
+    assert (await storage.write(entries=entries, parents=True)).success is True
+    # Bridge cycle keeps removable non-articulation nodes so minimal pruning takes multiple iterations.
+    pairs = [("a", "n"), ("n", "o"), ("o", "m"), ("m", "b"), ("a", "x"), ("x", "c"), ("x", "m"), ("a", "y"), ("n", "x")]
+    edges = [Edge(source=Path(names[a]), target=Path(names[b]), edge_type="cites") for a, b in pairs]
+    assert (await storage.mkedge(edges=edges)).success is True
+
+    # 1. Expire during minimal prune iteration 1 (running off the event loop): iteration 2 stops with wall warning.
+    prune_calls = [0]
+    prune_threads: list[str] = []
+    now = [0.0]
+    real_articulation = traverse_module._articulation_points
+
+    def expire_during_prune(kept: set[str], adjacency: dict[str, set[str]]) -> set[str]:
+        prune_calls[0] += 1
+        prune_threads.append(threading.current_thread().name)
+        res = real_articulation(kept, adjacency)
+        now[0] = 999.0
+        return res
+
+    monkeypatch.setattr("vfs.deadline.monotonic", lambda: now[0])
+    monkeypatch.setattr(traverse_module, "_articulation_points", expire_during_prune)
+    seeds = [Path(names["a"]), Path(names["b"]), Path(names["c"])]
+    pruned = await storage.traverse(method="meet", paths=seeds, minimal=True, depth=None, limit=None)
+    assert pruned.success is True
+    assert any(at_the_wall(e) for e in pruned.errors)
+    assert prune_calls[0] == 1
+    assert any(name.startswith("vfs-offload") for name in prune_threads), prune_threads
+
+    # 2. Expire during multi-chunk induced_edges fetch (membership_budget=1): stops fetching remaining chunks.
+    monkeypatch.setattr(traverse_module, "_articulation_points", real_articulation)
+    monkeypatch.setattr(EngineHost, "membership_budget", property(lambda _self: 1))
+    now[0] = 0.0
+    edge_queries = [0]
+
+    def on_exec(_conn: object, _cursor: object, stmt: str, *_args: object) -> None:
+        if "vfs_edges" in stmt and "JOIN" not in stmt.upper():
+            edge_queries[0] += 1
+            now[0] = 999.0
+
+    event.listen(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
+    try:
+        out = await storage.traverse(method="outbound", path=Path(names["a"]), depth=1)
+    finally:
+        event.remove(storage._host.engine.sync_engine, "before_cursor_execute", on_exec)
+    assert out.success is True
+    assert any(at_the_wall(e) for e in out.errors)
+    assert edge_queries[0] == 1
+
+    # 3. Expire during resolve_seeds chunk fetch and before resolve_seeds road probe.
+    now[0] = 0.0
+    reads = [0]
+
+    def expire_second_read() -> float:
+        reads[0] += 1
+        return 999.0 if reads[0] >= 2 else 0.0
+
+    monkeypatch.setattr("vfs.deadline.monotonic", expire_second_read)
+    seed_cut = await storage.traverse(method="outbound", paths=[Path(names["a"]), Path(names["b"])], depth=1)
+    assert seed_cut.success is True and seed_cut.nodes == ()
+    assert any(at_the_wall(e) for e in seed_cut.errors)
+
+    reads[0] = 0
+
+    def expire_third_read() -> float:
+        reads[0] += 1
+        return 999.0 if reads[0] >= 3 else 0.0
+
+    monkeypatch.setattr("vfs.deadline.monotonic", expire_third_read)
+    partial_seed = await storage.traverse(method="meet", paths=[Path(names["a"]), Path(names["b"])], depth=1)
+    assert partial_seed.success is True and _nodes(partial_seed) == {names["a"]: 0}
+    assert any(at_the_wall(e) for e in partial_seed.errors)
+
+    # Road-probe deadline expiry: bob holds read on /g/a.md under posture none so /g is a road door.
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+    assert (await storage.grant(path=Path(names["a"]), principal="bob", level="read", authority=SYSTEM)).success
+    reads[0] = 0
+    monkeypatch.setattr("vfs.deadline.monotonic", expire_third_read)
+    road_cut = await storage.traverse(method="outbound", path=Path("/g"), depth=1, authority=BOB)
+    assert road_cut.success is True and road_cut.nodes == ()
+    assert any(at_the_wall(e) for e in road_cut.errors)
+
+    # Multi-hop leaf peel: a 3-node dead branch off a seed peels to the seed in linear time.
+    walk = traverse_module.Walk(nodes={})
+    for u, v in (("s1", "p1"), ("p1", "p2"), ("p2", "p3")):
+        walk.see(traverse_module.WalkEdge(u, v, "cites", None, None))
+    assert traverse_module._strip_leaves(walk, {"s1", "p1", "p2", "p3"}, {"s1"}) == {"s1"}

@@ -1000,3 +1000,19 @@ class TestOffloadedPerCall:
         bodies = [bytes([index % 251]) * size for index, size in enumerate(sizes)]
         out = await offloaded_per_call(offload_pool(), bodies, len, size=len)
         assert (len(counted), out) == (hops, [len(body) for body in bodies])
+
+    async def test_high_item_count_zero_byte_batch_offloads(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A batch at or past ``MEASURE_OFFLOAD_ITEMS`` offloads even when every body has zero bytes."""
+        counted: list[int] = []
+        real = offload_module.call_offloaded
+
+        async def spy(executor: Executor, work: Any) -> Any:
+            counted.append(1)
+            return await real(executor, work)
+
+        monkeypatch.setattr(offload_module, "call_offloaded", spy)
+        threshold = offload_module.MEASURE_OFFLOAD_ITEMS
+        small = await offloaded_per_call(offload_pool(), [b""] * (threshold - 1), len, size=len)
+        assert (len(counted), len(small)) == (0, threshold - 1)
+        large = await offloaded_per_call(offload_pool(), [b""] * threshold, len, size=len)
+        assert (len(counted), len(large)) == (1, threshold)

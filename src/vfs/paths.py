@@ -46,8 +46,12 @@ METADATA_ROOT = "/.vfs"
 # The trash view's address: a deleted row stays at its own path with a
 # tombstone, and this head addresses the tombstoned rows beneath ``<rest>``.
 TRASH_ROOT = f"{METADATA_ROOT}/trash"
+# The longest live path whose trash address (``TRASH_ROOT + stored``) still fits ``MAX_PATH_LENGTH``.
+MAX_STORED_PATH_LENGTH = MAX_PATH_LENGTH - len(TRASH_ROOT)  # 1013 UTF-8 bytes
 # The mutations that name a deleted row by its trash path; every other refuses a path beneath the head.
 TRASH_TARGET_VERBS: frozenset[str] = frozenset({"restore", "destroy"})
+# Verbs that place a new live path and must reserve room for ``TRASH_ROOT`` so deletion stays addressable.
+_CREATING_VERBS: frozenset[str | None] = frozenset({None, "write", "mkdir"})
 # Why destroy refuses an address outside the trash view: it acts only on what is already deleted.
 DESTROY_ADDRESS = "destroy acts on the trash: delete the entry, then destroy `/.vfs/trash/<path>`"
 
@@ -283,9 +287,10 @@ class Path(str):
     def is_mutable_target(self) -> bool:
         """Namespace-grammar half of writability — NOT a permission check.
 
-        ``/``, the ``/.vfs`` root and every path beneath it are never
-        mutable; every other path is a lawful write target. Use the
-        function ``check_mutable_path`` when the rejection *reason* is needed.
+        ``/``, the ``/.vfs`` root and every path beneath it, and paths
+        longer than ``MAX_STORED_PATH_LENGTH`` (which leave no room for
+        ``TRASH_ROOT``) are never mutable targets; every other path is.
+        Use :func:`check_mutable_path` when the rejection *reason* is needed.
         """
         ok, _ = check_mutable_path(self)
         return ok
@@ -316,16 +321,16 @@ class Path(str):
         converts that into a classified per-row error (see ``Rows.with_mount``).
         """
         mount = Path(mount)
-        if mount == "/":
-            return self
-        if self == "/":
-            return mount
         if rebase_overflows(mount, self):
             msg = (
                 f"Rebased path too long (max {MAX_PATH_LENGTH} bytes): "
                 f"mount {mount!r} + local path of {byte_length(self)} bytes"
             )
             raise ValueError(msg)
+        if mount == "/":
+            return self
+        if self == "/":
+            return mount
         return Path._brand(mount + self)
 
     def without_mount(self, mount: str) -> Path:
@@ -567,11 +572,14 @@ def rebase_overflows(mount: str, local: str) -> bool:
     """True when rebasing *local* under *mount* would exceed the path limit.
 
     The one owner of the rebase-overflow rule: a root on either side is
-    an identity rebase and never overflows; otherwise the concatenation
-    must fit ``MAX_PATH_LENGTH`` bytes.
+    an identity rebase and overflows only if the other side already
+    exceeds ``MAX_PATH_LENGTH``; otherwise the concatenation must fit
+    ``MAX_PATH_LENGTH`` bytes.
     """
-    if mount == "/" or local == "/":
-        return False
+    if mount == "/":
+        return byte_length(local) > MAX_PATH_LENGTH
+    if local == "/":
+        return byte_length(mount) > MAX_PATH_LENGTH
     return byte_length(mount) + byte_length(local) > MAX_PATH_LENGTH
 
 
@@ -891,13 +899,23 @@ def check_mutable_path(path: Path, *, verb: str | None = None) -> tuple[bool, st
     A namespace-grammar check, not a permission check: the root is
     refused, then the reserved-space rules of :func:`check_reserved_path`
     apply, so nothing beneath ``/.vfs`` is a target outside the trash
-    view. Every other path is a lawful write target. Whether the caller
-    *may* mutate is the principal-permission layer's concern, not this
-    check's.
+    view. Creating verbs (``write``, ``mkdir``, and untagged write targets)
+    also require ``byte_length(path) <= MAX_STORED_PATH_LENGTH`` so that
+    deleting the entry always produces a valid trash path within
+    ``MAX_PATH_LENGTH``. Whether the caller *may* mutate is the
+    principal-permission layer's concern, not this check's.
     """
     if path == "/":
         return False, "Cannot mutate root path"
-    return check_reserved_path(path, verb=verb)
+    ok, reason = check_reserved_path(path, verb=verb)
+    if not ok:
+        return False, reason
+    if verb in _CREATING_VERBS and byte_length(path) > MAX_STORED_PATH_LENGTH:
+        return (
+            False,
+            f"Path too long to store (max {MAX_STORED_PATH_LENGTH} bytes, reserving '{TRASH_ROOT}')",
+        )
+    return True, ""
 
 
 def check_reserved_path(path: Path, *, head_ok: bool = True, verb: str | None = None) -> tuple[bool, str]:
@@ -931,15 +949,25 @@ def check_reserved_path(path: Path, *, head_ok: bool = True, verb: str | None = 
 
 
 def check_target_path(path: Path, *, verb: str) -> tuple[bool, str]:
-    """The reserved-space rules for *verb*'s target in a mount's own coordinates, returning ``(ok, reason)``.
+    """The reserved-space and stored-length rules for *verb*'s target, returning ``(ok, reason)``.
 
     :func:`check_reserved_path`, the head passing for ``destroy`` alone,
-    and ``destroy``'s own address: the trash view's head or a trash path
-    beneath it, and nothing else, so no address of a live row reaches it.
+    ``destroy``'s own address (the trash view's head or a trash path
+    beneath it, and nothing else, so no address of a live row reaches it),
+    and ``MAX_STORED_PATH_LENGTH`` for creating verbs so stored rows stay
+    addressable once deleted.
     """
     if verb == "destroy" and not is_trash_path(path):
         return False, DESTROY_ADDRESS
-    return check_reserved_path(path, head_ok=verb == "destroy", verb=verb)
+    ok, reason = check_reserved_path(path, head_ok=verb == "destroy", verb=verb)
+    if not ok:
+        return False, reason
+    if verb in _CREATING_VERBS and byte_length(path) > MAX_STORED_PATH_LENGTH:
+        return (
+            False,
+            f"Path too long to store (max {MAX_STORED_PATH_LENGTH} bytes, reserving '{TRASH_ROOT}')",
+        )
+    return True, ""
 
 
 # ---------------------------------------------------------------------------

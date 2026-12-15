@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from sqlalchemy import select
 
 from vfs.batching import byte_chunked
+from vfs.deadline import current_verb_ceilings
 from vfs.models import CONTENT_KINDS, Entry, content_digest
 from vfs.models.rows import vid_at
 from vfs.models.version import line_count
@@ -97,9 +98,10 @@ async def stage_edits(
     if plan.errors or not eligible:
         return
 
+    max_edit_bytes = current_verb_ceilings().edit_bytes
     work = await call_offloaded(
         executor,
-        partial(_verify_and_apply_edits, distinct_rows, eligible, edits, plan.mint),
+        partial(_verify_and_apply_edits, distinct_rows, eligible, edits, plan.mint, max_edit_bytes),
     )
     if work.findings or work.decode_errors:
         confirmed = await check.confirm(work.findings) if work.findings else []
@@ -133,6 +135,7 @@ def _verify_and_apply_edits(
     eligible: Sequence[Path],
     edits: Sequence[EditOperation],
     mint: VidMint,
+    max_edit_bytes: int | None = None,
 ) -> _EditWorkResult:
     """Verify each distinct text pre-image once, then apply edits sequentially and measure each final text once."""
     findings: list[Finding] = []
@@ -205,7 +208,13 @@ def _verify_and_apply_edits(
         current_text[target] = base.body
     edit_errors: list[ResultError] = []
     for target in eligible:
-        updated = applied_text(target, kind=distinct_rows[target]["kind"], content=current_text[target], edits=edits)
+        updated = applied_text(
+            target,
+            kind=distinct_rows[target]["kind"],
+            content=current_text[target],
+            edits=edits,
+            max_bytes=max_edit_bytes,
+        )
         if isinstance(updated, ResultError):
             edit_errors.append(updated)
             continue

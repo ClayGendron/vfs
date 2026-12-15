@@ -104,6 +104,9 @@ SHELL_WORKERS: Final = os.cpu_count() or 1
 # counted, and released in batches cut to this size.
 CONTENT_BYTE_BUDGET: Final = 32 * 1024 * 1024
 
+# Item count at or past which offloaded_per_call hops to the pool even for tiny or empty bodies.
+MEASURE_OFFLOAD_ITEMS: Final = 256
+
 
 # ---------------------------------------------------------------------------
 # The wall's truncation record
@@ -219,14 +222,14 @@ async def call_offloaded(executor: Executor, work: Callable[[], T]) -> T:
 async def offloaded_per_call(
     executor: Executor, bodies: Sequence[B], work: Callable[[B], R], *, size: Callable[[B], int]
 ) -> list[R]:
-    """*work* over each of *bodies*, in input order: inline while they total under ``MEASURE_OFFLOAD_BYTES``.
+    """*work* over *bodies* in input order: inline while under ``MEASURE_OFFLOAD_ITEMS`` and ``MEASURE_OFFLOAD_BYTES``.
 
-    At or past the threshold the whole call takes one hop, so one call
-    holds one pool thread and the loop never hashes more than one
-    threshold's worth; no bodies is no hop. *size* reads a body's length,
-    ``len`` for a plain body.
+    At or past either threshold the whole call takes one hop, so one
+    call holds one pool thread and the loop never hashes or validates
+    unbounded small/empty bodies inline; no bodies is no hop. *size*
+    reads a body's length, ``len`` for a plain body.
     """
-    if sum(size(body) for body in bodies) < MEASURE_OFFLOAD_BYTES:
+    if len(bodies) < MEASURE_OFFLOAD_ITEMS and sum(size(body) for body in bodies) < MEASURE_OFFLOAD_BYTES:
         return [work(body) for body in bodies]
     return await call_offloaded(executor, lambda: [work(body) for body in bodies])
 

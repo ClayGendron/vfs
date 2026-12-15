@@ -36,6 +36,7 @@ from vfs.ops import ALL_OPS, MUTATING_OPS, TwoPathOperation
 from vfs.paths import Path
 from vfs.permissions import read_only, read_write
 from vfs.results import ErrorKind, ResultError, Rows, Run, Severity, classified, refused
+from vfs.storage import TransportError
 from vfs.sync import VirtualFileSystem
 from vfs.vid import ABSENT
 
@@ -946,3 +947,183 @@ def test_accept_body_mount_rebasing_on_sync_face() -> None:
         assert sfs.write(path="/sub/doc.txt", content="v1").success is True
         assert sfs.accept_body("/sub/doc.txt").one().path == Path("/sub/doc.txt")
         assert sfs.session(authority=system).accept_body("/sub/doc.txt").one().status == "unchanged"
+
+
+# ----------------------------------------------------------------------
+# Grant/posture subtree read-rules and cross-verb deny_ops masks
+# ----------------------------------------------------------------------
+
+
+async def test_grant_revoke_and_set_posture_refuse_read_rules_beneath() -> None:
+    """Guards: omitting ``subtree=True`` in ``_route_grant`` or omitting rights ops from ``reaches_beneath``."""
+    system = Authority.system()
+    store = InMemoryStorage()
+    plain = AsyncVirtualFileSystem(storage=store, default_authority=system)
+    assert (await plain.write(path="/proj/locked/secret.txt", content="top", parents=True)).success is True
+    assert (await plain.write(path="/stage/open.txt", content="ok", parents=True)).success is True
+    assert (await plain.set_posture("/proj", "none")).success is True
+    assert (await plain.grant("/proj", "bob", "read_write")).success is True
+
+    fs = AsyncVirtualFileSystem(storage=store, permissions=read_write(read=["/proj/locked"]))
+    for target in ("/", "/proj"):
+        for call in (
+            lambda t=target: fs.grant(t, "eve", "read", authority=BOB if t == "/proj" else system),
+            lambda t=target: fs.revoke(t, "bob", authority=BOB if t == "/proj" else system),
+            lambda t=target: fs.set_posture(t, "read", authority=system),
+        ):
+            res = await call()
+            assert res.success is False, target
+            assert res.errors[0].kind == ErrorKind.read_only
+            assert res.errors[0].data == {"rule_prefix": "/proj/locked"}
+
+    # Unrelated writable branch with no read rule beneath still passes.
+    assert (await fs.grant("/stage", "eve", "read", authority=system)).success is True
+    assert (await fs.revoke("/stage", "eve", authority=system)).success is True
+    assert (await fs.set_posture("/stage", "read", authority=system)).success is True
+
+    # Nested mounts: both parent read override beneath /m and child mount's own read override block rights ops at /m.
+    nested_parent = AsyncVirtualFileSystem(
+        storage=InMemoryStorage(), permissions=read_write(read=["/m/locked"]), default_authority=system
+    )
+    await nested_parent.add_mount(InMemoryStorage(), "/m")
+    for call in (
+        lambda: nested_parent.grant("/m", "eve", "read", authority=system),
+        lambda: nested_parent.revoke("/m", "eve", authority=system),
+        lambda: nested_parent.set_posture("/m", "read", authority=system),
+    ):
+        res = await call()
+        assert res.success is False and res.errors[0].kind == ErrorKind.read_only
+        assert res.errors[0].data == {"rule_prefix": "/m/locked"}
+    await nested_parent.close()
+
+    nested_child = AsyncVirtualFileSystem(storage=InMemoryStorage(), default_authority=system)
+    await nested_child.add_mount(InMemoryStorage(), "/m", permissions=read_write(read=["/locked"]))
+    for call in (
+        lambda: nested_child.grant("/m", "eve", "read", authority=system),
+        lambda: nested_child.revoke("/m", "eve", authority=system),
+        lambda: nested_child.set_posture("/m", "read", authority=system),
+    ):
+        res = await call()
+        assert res.success is False and res.errors[0].kind == ErrorKind.read_only
+        assert res.errors[0].data == {"rule_prefix": "/locked"}
+    await nested_child.close()
+
+
+async def test_membership_verbs_gate_at_mount_root_not_carveout_path() -> None:
+    """Guards: gating ``add_member``/``remove_member`` on ``terminal.rel`` instead of ``ROOT``."""
+    system = Authority.system()
+    # On a read_write mount with a read carve-out, mount-wide membership still passes.
+    rw_fs = AsyncVirtualFileSystem(
+        storage=InMemoryStorage(), permissions=read_write(read=["/proj/locked"]), default_authority=system
+    )
+    assert (await rw_fs.add_member("group:eng", "eve", authority=system)).success is True
+    assert (await rw_fs.remove_member("group:eng", "eve", authority=system)).success is True
+    await rw_fs.close()
+
+    # On a read_only mount with a writable carve-out, passing path="/open" cannot bypass the read-only mount default.
+    ro_fs = AsyncVirtualFileSystem(
+        storage=InMemoryStorage(), permissions=read_only(write=["/open"]), default_authority=system
+    )
+    add_res = await ro_fs.add_member("group:admins", "eve", path="/open", authority=system)
+    rem_res = await ro_fs.remove_member("group:admins", "eve", path="/open", authority=system)
+    assert add_res.success is False and add_res.errors[0].kind == ErrorKind.read_only
+    assert rem_res.success is False and rem_res.errors[0].kind == ErrorKind.read_only
+    await ro_fs.close()
+
+
+async def test_deny_ops_delete_blocks_replacing_move_without_blocking_copy_or_plain_move() -> None:
+    """Guards: omitting ``extra_caps=('delete',)`` for ``move(..., replace=True)`` in ``plan_two_path``."""
+    system = Authority.system()
+    store = InMemoryStorage()
+    seed = AsyncVirtualFileSystem(storage=store, default_authority=system)
+    assert (await seed.write(path="/a.txt", content="alpha")).success is True
+    assert (await seed.write(path="/b.txt", content="beta")).success is True
+
+    fs = AsyncVirtualFileSystem(storage=store, deny_ops={"delete"}, default_authority=system)
+    assert (await fs.move("/a.txt", "/b.txt", replace=True)).errors[0].kind == ErrorKind.unsupported
+    mv_batch = await fs.move(moves=[TwoPathOperation(src="/a.txt", dest="/b.txt")], replace=True)
+    assert mv_batch.success is False and mv_batch.errors[0].kind == ErrorKind.unsupported
+    assert (await fs.cli("mv /a.txt /b.txt", authority=system)).exit_code != 0
+    assert (await seed.read("/b.txt")).one().content == "beta"
+    assert (await fs.copy("/a.txt", "/b.txt", replace=True)).success is True
+    assert (await fs.move("/a.txt", "/c.txt", replace=False)).success is True
+
+    # Gate order: capability denial (unsupported) precedes PermissionMap (read_only).
+    ro = AsyncVirtualFileSystem(storage=store, permissions="read", deny_ops={"delete"}, default_authority=system)
+    assert (await ro.move("/c.txt", "/b.txt", replace=True)).errors[0].kind == ErrorKind.unsupported
+
+
+async def test_deny_ops_mkdir_blocks_write_restore_and_directory_copy() -> None:
+    """Guards: omitting ``mkdir`` capability checks on ``write``, ``restore``, and directory ``copy``."""
+    system = Authority.system()
+    store = InMemoryStorage()
+    seed = AsyncVirtualFileSystem(storage=store, default_authority=system)
+    assert (await seed.write(path="/existing.txt", content="v1")).success is True
+    assert (await seed.delete("/existing.txt")).success is True
+    assert (await seed.write(path="/gone/f.txt", content="v2", parents=True)).success is True
+    assert (await seed.delete("/gone", cascade=True)).success is True
+    assert (await seed.write(path="/dir/item.txt", content="d", parents=True)).success is True
+
+    fs = AsyncVirtualFileSystem(storage=store, deny_ops={"mkdir"}, default_authority=system)
+    blocked = [
+        await fs.write(path="/newdir/f.txt", content="x", parents=True),
+        await fs.write(entries=[Entry(path=Path("/newdir"), kind="directory")]),
+        await fs.write(entries=[Entry(path=Path("/newdir/f.txt"), content="x")], parents=True),
+        await fs.restore("/.vfs/trash/gone/f.txt", parents=True),
+        await fs.restore(paths=["/.vfs/trash/gone/f.txt"], parents=True),
+        await fs.restore("/.vfs/trash/existing.txt", to="/newdir/restored.txt", parents=True),
+        await fs.copy("/dir", "/dir_copy"),
+        await fs.copy(copies=[TwoPathOperation(src="/dir/item.txt", dest="/item_copy.txt"), ("/dir", "/dir_copy")]),
+    ]
+    for res in blocked:
+        assert res.success is False and res.errors[0].kind == ErrorKind.unsupported, res
+    assert (await seed.stat("/newdir")).success is False
+    assert (await seed.stat("/dir_copy")).success is False
+    assert (await seed.stat("/item_copy.txt")).success is False
+    # Plain file writes, file copies, and non-parent restores remain allowed without mkdir.
+    assert (await fs.write(path="/plain.txt", content="ok", parents=False)).success is True
+    assert (await fs.copy("/plain.txt", "/plain_copy.txt")).success is True
+    assert (await fs.restore("/.vfs/trash/existing.txt", parents=False)).success is True
+
+    # Fail closed on copy when mkdir is absent and stat either fails or is undeclared: copy is never dispatched.
+    class _BrokenStatCopy(RecorderStorage):
+        async def stat(self, **kwargs: Any) -> Rows[EntryRow]:
+            raise TransportError("stat unreachable")
+
+    broken = _BrokenStatCopy()
+    fs_broken = AsyncVirtualFileSystem(storage=broken, deny_ops={"mkdir"}, default_authority=system)
+    err_stat = await fs_broken.copy("/dir", "/dir_copy")
+    assert err_stat.success is False and err_stat.errors[0].kind == ErrorKind.backend_unavailable
+    assert broken.calls == []
+
+    no_stat = BindableStorage(caps=frozenset({"copy"}))
+    fs_nostat = AsyncVirtualFileSystem(storage=no_stat, default_authority=system)
+    err_nostat = await fs_nostat.copy("/dir", "/dir_copy")
+    assert err_nostat.success is False and err_nostat.errors[0].kind == ErrorKind.unsupported
+    assert no_stat.calls == []
+
+
+async def test_write_capability_denials_precede_read_only_and_refuse_multi_mount_batches_whole() -> None:
+    """Guards: checking ``chmod`` or ``mkdir`` after ``PermissionMap`` or after dispatching an earlier mount."""
+    system = Authority.system()
+    ro_nomk = AsyncVirtualFileSystem(
+        storage=InMemoryStorage(), permissions="read", deny_ops={"mkdir"}, default_authority=system
+    )
+    assert (await ro_nomk.write(path="/d/a.txt", content="x", parents=True)).errors[0].kind == ErrorKind.unsupported
+    ro_nochmod = AsyncVirtualFileSystem(
+        storage=InMemoryStorage(), permissions="read", deny_ops={"chmod"}, default_authority=system
+    )
+    chmod_res = await ro_nochmod.write(path="/s.sh", content="x", executable=True)
+    assert chmod_res.errors[0].kind == ErrorKind.unsupported
+    assert "keeps no executable bit" in chmod_res.errors[0].message
+
+    # Multi-mount batch: an earlier writable mount is never written when a later mount masks mkdir.
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), default_authority=system)
+    await fs.add_mount(InMemoryStorage(), "/nomk", deny_ops={"mkdir"})
+    batch = await fs.write(
+        entries=[Entry(path=Path("/root_ok.txt"), content="a"), Entry(path=Path("/nomk/sub/b.txt"), content="b")],
+        parents=True,
+    )
+    assert batch.success is False and batch.errors[0].kind == ErrorKind.unsupported
+    assert (await fs.stat("/root_ok.txt")).success is False
+    await fs.close()

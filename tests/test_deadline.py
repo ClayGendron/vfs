@@ -13,7 +13,17 @@ from dataclasses import FrozenInstanceError
 import pytest
 
 from vfs import deadline as deadline_module
-from vfs.deadline import CHECK_EVERY, WALL_TIME_BUDGET, WALL_TIME_CAUSE, Deadline
+from vfs.deadline import (
+    CHECK_EVERY,
+    WALL_TIME_BUDGET,
+    WALL_TIME_CAUSE,
+    Deadline,
+    VerbCeilings,
+    current_verb_ceilings,
+    internal_read,
+    is_internal_read,
+    verb_ceilings,
+)
 
 
 class _Clock:
@@ -147,3 +157,34 @@ def test_chunks_of_nothing_yield_nothing(monkeypatch: pytest.MonkeyPatch) -> Non
     assert clock.reads == 2
     exact = list(Deadline.after(1.0).chunks(range(128)))
     assert [len(chunk) for chunk in exact] == [64, 64]
+
+
+def test_verb_ceilings_only_tighten_and_restore_on_exit() -> None:
+    """Nested ``verb_ceilings`` blocks only lower active caps and restore cleanly on exit."""
+    assert current_verb_ceilings() == VerbCeilings()
+    assert is_internal_read() is False
+    with verb_ceilings(
+        glob_max_count=500, search_limit=100, traverse_limit=50, traverse_depth=8, versions_limit=20, read_bytes=4096
+    ):
+        assert current_verb_ceilings() == VerbCeilings(
+            glob_max_count=500,
+            search_limit=100,
+            traverse_limit=50,
+            traverse_depth=8,
+            versions_limit=20,
+            read_bytes=4096,
+        )
+        with verb_ceilings(glob_max_count=1000, search_limit=200, traverse_limit=10, traverse_depth=None):
+            assert current_verb_ceilings() == VerbCeilings(
+                glob_max_count=500,
+                search_limit=100,
+                traverse_limit=10,
+                traverse_depth=8,
+                versions_limit=20,
+                read_bytes=4096,
+            )
+        assert current_verb_ceilings().traverse_limit == 50
+        with internal_read():
+            assert is_internal_read() is True
+        assert is_internal_read() is False
+    assert current_verb_ceilings() == VerbCeilings()

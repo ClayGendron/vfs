@@ -30,8 +30,9 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 from ulid import ULID
 
+from vfs.deadline import current_stored_path_budget
 from vfs.models.rows import vid_at
-from vfs.paths import TRASH_ROOT, byte_length, is_trash_path
+from vfs.paths import MAX_STORED_PATH_LENGTH, TRASH_ROOT, byte_length, is_trash_path
 from vfs.results import ErrorKind, ResultError, already_exists, classified, stale_vid, wrong_kind
 from vfs.storage.backends.database.descent import ancestor_chain
 from vfs.vid import ABSENT
@@ -217,16 +218,18 @@ class WritePlan:
         return self.committed[str(staged.parent)]["entry_id"]
 
     def within_budget(self, path: Path) -> bool:
-        """A lawful path can still exceed an engine's index-key byte cap."""
-        if byte_length(str(path)) <= self.budget:
+        """A lawful path must fit the stored-path ceiling, any mount reserve, and the engine's key cap."""
+        ambient = current_stored_path_budget()
+        stored_cap = MAX_STORED_PATH_LENGTH if ambient is None else min(MAX_STORED_PATH_LENGTH, ambient)
+        limit = min(stored_cap, self.budget)
+        if byte_length(str(path)) <= limit:
             return True
-        self.errors.append(
-            classified(
-                ErrorKind.unaddressable,
-                path,
-                detail=f"the path exceeds this engine's {self.budget}-byte key budget",
-            )
+        detail = (
+            f"the path exceeds the {stored_cap}-byte stored path limit (reserving '{TRASH_ROOT}')"
+            if limit == stored_cap
+            else f"the path exceeds this engine's {self.budget}-byte key budget"
         )
+        self.errors.append(classified(ErrorKind.unaddressable, path, detail=detail))
         return False
 
     def within_namespace(self, path: Path) -> bool:
