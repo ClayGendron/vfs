@@ -97,13 +97,13 @@ from vfs.storage.backends.database.replays import (
     decode_answer,
     encode_answer,
     fingerprint_of,
-    request_id_of,
 )
 from vfs.storage.backends.database.writes import measured_entries
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.backends.postgres import PostgresStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
 from vfs.storage.replace import EditOperation
+from vfs.storage.request_keys import request_id_of
 
 if TYPE_CHECKING:
     import pathlib
@@ -219,7 +219,8 @@ PINNED_REQUEST_IDS = {
 _DIGESTS_IN_A_FRESH_PROCESS = """
 import json
 from vfs.authority import Authority, Principal
-from vfs.storage.backends.database.replays import request_id_of, fingerprint_of
+from vfs.storage.backends.database.replays import fingerprint_of
+from vfs.storage.request_keys import request_id_of
 from vfs.paths import Path
 alice = Authority.of(Principal("alice"))
 pair = Authority.on_behalf_of({Principal("bob"), Principal("alice")}, actor=Principal("alice"))
@@ -259,6 +260,16 @@ def test_a_request_id_is_the_digest_of_its_owner_and_key() -> None:
     assert request_id_of(Authority.of(Principal(Name("alice"))), "k") == found["alice"]
     alice, pair, _mkdir = _fresh_process_digests()
     assert (alice, pair) == (found["alice"], found["alice-and-bob"])
+
+
+def test_a_request_id_through_a_session_differs_from_the_same_call_through_none_and_through_another_session() -> None:
+    """Guards a kept answer handed to another session of the same people: the folder enters the digest."""
+    through_none = request_id_of(ALICE, "k")
+    first = request_id_of(ALICE.in_session("/tmp/alice/s1"), "k")
+    second = request_id_of(ALICE.in_session("/tmp/alice/s2"), "k")
+    assert len({through_none, first, second}) == 3
+    assert through_none == PINNED_REQUEST_IDS["alice"]
+    assert first == request_id_of(ALICE.in_session("/tmp/alice/s1"), "k")
 
 
 async def _measured(*entries: Entry) -> list[Entry]:
@@ -452,7 +463,8 @@ async def test_replace_flag_changes_replay_fingerprint_and_refuses_mismatch(op: 
 
 # The methods whose path and paths are one argument to the fingerprint, and what no fingerprint names.
 _TARGETED = {"edit", "delete", "restore"}
-_NOT_FINGERPRINTED = {"self", "authority", "request_key"}
+# ``filing`` says whose record the change joins, not what the call asks for.
+_NOT_FINGERPRINTED = {"self", "authority", "request_key", "filing"}
 
 _KEYED_CALLS: dict[str, Callable[[DatabaseStorage], Awaitable[KeyedAnswer]]] = {
     "write": lambda s: s.write(entries=[_file("/n.txt", "n")], request_key="w", authority=ALICE),
@@ -927,6 +939,11 @@ _RULES = {
     ("Run", "exit_code"): "integer",
     ("Run", "statuses"): "integer list list",
     ("Run", "fuel_used"): "integer",
+    ("Run", "saved"): "SavedStream list",
+    ("SavedStream", "stream"): "text",
+    ("SavedStream", "path"): "text",
+    ("SavedStream", "characters_removed"): "integer",
+    ("SavedStream", "rows_remaining"): "integer",
     ("Run", "(extras)"): "free-form",
     ("ResultError", "kind"): "text",
     ("ResultError", "message"): "text",

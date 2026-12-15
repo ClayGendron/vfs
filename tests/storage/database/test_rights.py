@@ -62,6 +62,7 @@ from vfs.storage.backends.database.labels import Mark, Relabeller, mark_relabel
 from vfs.storage.backends.database.ranges import visible_entries
 from vfs.storage.backends.database.revision import bump_revision
 from vfs.storage.backends.database.rights import (
+    JOINED_FOLDERS,
     Resolution,
     RightsCache,
     RightsKey,
@@ -738,6 +739,70 @@ def test_weight_counts_the_pieces_a_view_will_hold() -> None:
     wide = _resolution_over([f"/a/{n:04d}" for n in range(50)])
     assert weight(narrow) < weight(wide)
     assert weight(wide) == weight(wide)
+
+
+async def test_a_cached_resolution_is_sealed_and_joins_without_a_statement(storage: InMemoryStorage) -> None:
+    # A keeper seals a compile before it is cached, and a call through a session joins its folder in memory.
+    ann = Authority.of(Principal("ann"))
+    in_s2 = ann.in_session("/tmp/ann/s2")
+    assert (await storage.grant(path=Path("/"), principal="ann", level="read_write", authority=SYSTEM)).success
+    host = storage._host
+    cache = RightsCache()
+    args = (host.tables, host.profile, host.membership_budget)
+    async with host.session_factory() as session:
+        open_ = await resolve_authority(session, *args, ann, RightsCache())
+        assert isinstance(open_, Resolution) and open_.whole
+        plain = await resolve_authority(session, *args, ann, cache, keeps_folders=True)
+        assert isinstance(plain, Resolution) and not plain.whole
+        assert all(rights.sealed == cover("/tmp") for rights in plain.compiled())
+        assert not plain.at("read").admits("/tmp/ann/s2/x", "ann", LEVEL_RANK["read_write"])
+        statements = recorded(storage)
+        assert await resolve_authority(session, *args, ann, cache, keeps_folders=True) is plain
+        one_call = len(statements)
+        joined = [await resolve_authority(session, *args, in_s2, cache, keeps_folders=True) for _ in range(100)]
+        hundred_calls = len(statements) - one_call
+        system = await resolve_authority(session, *args, SYSTEM, cache, keeps_folders=True)
+    assert one_call > 0
+    assert hundred_calls == 100 * one_call, "the join reads nothing from any store"
+    first = joined[0]
+    assert isinstance(first, Resolution) and all(found is first for found in joined)
+    assert first.at("read_write").admits("/tmp/ann/s2/x", None, 0)
+    assert not first.at("read_write").admits("/tmp/ann/s2", None, 0), "the folder itself is held up to read"
+    assert first.at("read").admits("/tmp/ann/s2", None, 0) and first.at("list").admits("/tmp/ann/s2", None, 0)
+    assert not first.at("list").admits("/tmp/ann/s1/x", "ann", LEVEL_RANK["read_write"])
+    assert isinstance(system, Resolution) and system.whole, "the system authority is not sealed"
+
+
+def test_the_memo_holds_eight_folders() -> None:
+    assert JOINED_FOLDERS == 8
+    sealed = _resolution_over(["/a", "/b"]).sealed_at("/tmp")
+    folders = [f"/tmp/a/s{n}" for n in range(JOINED_FOLDERS + 1)]
+    joined = [sealed.through(folder) for folder in folders]
+
+    assert sealed.through(folders[-1]) is joined[-1]
+    assert sealed.through(folders[1]) is joined[1]
+    assert sealed.through(folders[0]) is not joined[0], "the oldest of nine was dropped"
+    assert sealed.through(folders[2]) is not joined[2], "and then the next oldest, since the first came back"
+    assert sealed.through(folders[1]) is joined[1], "a folder asked again is the newest"
+
+
+def test_a_join_shares_an_aliased_rungs_pieces_and_the_cache_weighs_the_memo() -> None:
+    sealed = _resolution_over([f"/a/{n:04d}" for n in range(50)]).sealed_at("/tmp")
+    assert sealed.at("list").spans is sealed.at("read").spans, "an aliased rung stays aliased through the seal"
+    cache = RightsCache()
+    cache.put(RightsKey(("a",), 1, ()), ["a"], sealed)
+    alone = cache.held
+    assert alone == weight(sealed)
+
+    joined = sealed.through("/tmp/a/s1")
+    cache.weigh_again(("a",))
+
+    assert joined.at("list").spans is joined.at("read").spans
+    assert joined.at("add").spans is joined.at("read_write").spans
+    assert joined.at("read").spans is not joined.at("add").spans, "the folder itself is a point up to read alone"
+    assert cache.held == weight(sealed) > alone
+    cache.weigh_again(("nobody",))
+    assert cache.held == weight(sealed)
 
 
 async def test_nesting_past_the_cap_on_read_is_an_authority_budget_refusal(storage: InMemoryStorage) -> None:

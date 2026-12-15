@@ -39,6 +39,7 @@ from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
 from vfs.rerank import BM25Rerank
 from vfs.results import ErrorKind, Grants, Graph, Outcome, Ranking, Rows, Versions, classified, refused
 from vfs.results.execution import run_of
+from vfs.session_records import SESSION_LIFETIME
 from vfs.shell import refused_line
 from vfs.sync_session import Session
 
@@ -57,6 +58,7 @@ if TYPE_CHECKING:
     from vfs.permissions import Permission, PermissionMap
     from vfs.rerank import Reranker
     from vfs.results import A, Run
+    from vfs.session_records import SessionPage
     from vfs.storage import StorageBackend
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
@@ -119,6 +121,10 @@ class VirtualFileSystem(Kernel):
     called. Use a root on a database, pass ``log=False``, or set a short ``log_lifetime`` with scheduled ``destroy``
     calls to bound it. ``log_lifetime`` does not change a mount's ``history_days``, so set both together with
     ``set_history_days``.
+
+    ``session_lifetime`` is how long a session lives after its last use, as on
+    :class:`~vfs.base.AsyncVirtualFileSystem`: one year by default, ``None`` for no expiry, and a floor that only
+    ``destroy`` of the root's trash enforces.
     """
 
     __slots__ = ("_calls", "_closed", "_fs", "_loop", "_thread", "_warned")
@@ -142,6 +148,7 @@ class VirtualFileSystem(Kernel):
         log: bool = True,
         log_text: bool = True,
         log_lifetime: timedelta | None = LOG_LIFETIME,
+        session_lifetime: timedelta | None = SESSION_LIFETIME,
     ) -> None:
         # Construction binds nothing to a loop, so it runs here and a refused
         # argument raises the router's own error with no thread left behind.
@@ -162,6 +169,7 @@ class VirtualFileSystem(Kernel):
             log=log,
             log_text=log_text,
             log_lifetime=log_lifetime,
+            session_lifetime=session_lifetime,
         )
         self._attach(router)
 
@@ -291,14 +299,44 @@ class VirtualFileSystem(Kernel):
     ) -> EdgeLocation:
         return self._await("locate_edge", self._fs.locate_edge, source, target, exists=exists, authority=authority)
 
-    def session(self, authority: Authority | None = None, id: str | None = None) -> Session:
-        """Return a handle to the session named ``id``, whose calls are made as ``authority``, with no hop.
+    def session(
+        self,
+        id: str | None = None,
+        *,
+        authority: Authority | None = None,
+        principal: str | None = None,
+        audience: Sequence[str] | None = None,
+        actor: str | None = None,
+        write_guard: bool = True,
+    ) -> Session:
+        """Find the session named ``id`` for one principal or an audience, or make it, and return its handle.
 
-        It takes the arguments and raises the errors of the kernel's own ``session``, and its verbs
-        are the facade's verbs with the identity argument filled in.
+        It takes the arguments and raises the errors of the kernel's own ``session``, and it reads
+        the kernel's records as that call does. Its verbs are the facade's verbs with the identity
+        argument filled in. ``write_guard`` is the kernel's: true refuses a change through the
+        handle to a file that changed since the session read it.
         """
-        handle = self._fs.session(authority, id)
-        return Session(self, handle.authority, handle.id)
+        asked = {"authority": authority, "principal": principal, "audience": audience, "actor": actor}
+        handle = self._await("session", self._fs.session, id, write_guard=write_guard, **asked)
+        return Session._of(self, handle)
+
+    def sessions(
+        self,
+        *,
+        owner: str | None = None,
+        subject: str | None = None,
+        after: str | None = None,
+        limit: int | None = None,
+        authority: Authority | None = None,
+    ) -> SessionPage:
+        """List the stored sessions, a page at a time, for the system authority alone; the kernel's ``sessions``."""
+        return self._await(
+            "sessions", self._fs.sessions, owner=owner, subject=subject, after=after, limit=limit, authority=authority
+        )
+
+    def remove_session(self, owner: str, id: str, *, authority: Authority | None = None) -> bool:
+        """Remove the session ``id`` of ``owner`` for good, for the system authority alone; the kernel's own call."""
+        return self._await("remove_session", self._fs.remove_session, owner, id, authority=authority)
 
     def capabilities(self) -> frozenset[str]:
         return self._fs.capabilities()

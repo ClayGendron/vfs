@@ -258,7 +258,7 @@ def test_copy_and_pickle_round_trip_every_door() -> None:
 
 def test_the_door_is_not_a_field() -> None:
     """Making the token a field puts it in equality, the hash, ``repr`` and every pickle."""
-    names = ("subjects", "actor", "provenance", "narrowing", "source_identity")
+    names = ("subjects", "actor", "provenance", "narrowing", "source_identity", "session_folder")
     assert tuple(f.name for f in dataclasses.fields(Authority)) == names
     assert tuple(Authority.__slots__) == names
     assert "door" not in repr(Authority.system())
@@ -1086,3 +1086,48 @@ def test_str_subclasses_cannot_bypass_reserved_or_safe_formatting() -> None:
     spoof_group = ReservedSpoof("group:eng")
     assert membership_refusal("add_member", spoof_group, "alice", Authority.system()) is None
     assert membership_refusal("add_member", ReservedSpoof("not-a-group"), "alice", Authority.system()) is not None
+
+
+def test_a_name_that_begins_audience_is_no_principal() -> None:
+    """Mutant: admit the prefix, and a principal named as an audience is the owner of that audience's sessions."""
+    for name in ("audience:1", "audience:", "audience:eng"):
+        assert principal_id(name) is None
+        assert _lawful_principal(name) is False
+    with pytest.raises(ValueError, match="a sub may not start with 'audience:': that names the audience of a session"):
+        Principal("audience:1")
+    assert principal_id("audiences") == "audiences"
+
+
+# ---------------------------------------------------------------------------
+# The folder of a session
+# ---------------------------------------------------------------------------
+
+
+def test_an_authority_in_a_session_is_equal_only_to_one_in_the_same_folder() -> None:
+    ann = Authority.of(Principal("ann"))
+
+    in_s1 = ann.in_session("/tmp/ann/s1")
+
+    assert ann.session_folder is None
+    assert in_s1.session_folder == "/tmp/ann/s1"
+    assert in_s1 == ann.in_session("/tmp/ann/s1")
+    assert hash(in_s1) == hash(ann.in_session("/tmp/ann/s1"))
+    assert in_s1 != ann
+    assert in_s1 != ann.in_session("/tmp/ann/s2")
+    assert (in_s1.subjects, in_s1.actor, in_s1.provenance, in_s1.narrowing) == (
+        ann.subjects,
+        ann.actor,
+        ann.provenance,
+        ann.narrowing,
+    )
+    assert pickle.loads(pickle.dumps(in_s1)) == in_s1
+    assert copy.deepcopy(in_s1) == in_s1
+
+
+@pytest.mark.parametrize(
+    "folder",
+    ["/tmp", "/tmp/ann", "/tmp/ann/s1/x", "/tmpx/ann/s1", "/tmp/ann/", "/tmp//s1", "/tmp/ann/..", "/docs/a/b", "", 7],
+)
+def test_in_session_refuses_a_path_that_is_not_a_folder(folder: object) -> None:
+    with pytest.raises(ValueError, match="a session's folder is /tmp, its owner's segment and its id"):
+        Authority.of(Principal("ann")).in_session(folder)  # ty: ignore[invalid-argument-type]

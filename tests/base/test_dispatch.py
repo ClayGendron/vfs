@@ -1349,7 +1349,7 @@ def _on_two_replaying_mounts(face: str, call: Callable[..., Any], **kw: Any) -> 
             reset()
             if face == "AsyncVirtualFileSystem":
                 return await call(fs, authority=ALICE, **kw)
-            return await call(fs.session(ALICE), **kw)
+            return await call(await fs.session(authority=ALICE), **kw)
         finally:
             await fs.close()
 
@@ -1362,7 +1362,7 @@ def _on_two_replaying_mounts(face: str, call: Callable[..., Any], **kw: Any) -> 
             if face == "VirtualFileSystem":
                 result = call(sync_fs, authority=ALICE, **kw)
             else:
-                result = call(sync_fs.session(ALICE), **kw)
+                result = call(sync_fs.session(authority=ALICE), **kw)
     assert result.success is True, (face, result)
     return [root, child]
 
@@ -2408,7 +2408,7 @@ def test_all_read_faces_serve_the_same_range() -> None:
     with VirtualFileSystem(storage=InMemoryStorage()) as fs:
         assert fs.write(path="/a.txt", content="a😀z").success
         assert _served(fs.read("/a.txt", range=(2, 1))) == [("😀", 1, 4)]
-        session = fs.session(Authority.system())
+        session = fs.session(authority=Authority.system())
         assert _served(session.read("/a.txt", range=(2, 1))) == [("😀", 1, 4)]
 
 
@@ -2417,7 +2417,7 @@ async def test_both_async_read_faces_serve_the_same_range() -> None:
     try:
         assert (await fs.write(path="/a.txt", content="a😀z")).success
         assert _served(await fs.read("/a.txt", range=ByteRange(2, 1))) == [("😀", 1, 4)]
-        session = fs.session(Authority.system())
+        session = await fs.session(authority=Authority.system())
         assert _served(await session.read("/a.txt", range=[2, 1])) == [("😀", 1, 4)]
     finally:
         await fs.close()

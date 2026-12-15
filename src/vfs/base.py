@@ -46,19 +46,27 @@ has already been checked.
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 from collections.abc import Iterable, Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import TYPE_CHECKING, Any, Final, Generic, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, Generic, Literal, NamedTuple, TypeVar
 
 from pydantic import ValidationError
 
 from vfs import decisions, judging, steps
-from vfs.authority import Authority, caller_for, owner_refusal, runs_anonymous, warn_if_system_default
-from vfs.call_ids import note_current_mount
-from vfs.call_log import LOG_LIFETIME, CallLog, logs_calls, validate_log_options
+from vfs.authority import (
+    Authority,
+    caller_for,
+    effective_caller,
+    owner_refusal,
+    runs_anonymous,
+    warn_if_system_default,
+)
+from vfs.call_ids import current_session, note_current_mount
+from vfs.call_log import LOG_LIFETIME, CallLog, logged_as, logs_calls, validate_log_options
 from vfs.caller_rights import shown_rights
 from vfs.cursor import Cursor
 from vfs.deadline import (
@@ -72,9 +80,25 @@ from vfs.deadline import (
     stored_path_budget,
 )
 from vfs.decisions import Policy, PolicySet
-from vfs.exceptions import MountError, raise_lone_or_group
+from vfs.exceptions import MountError, VFSError, raise_lone_or_group
 from vfs.fanout import planned_scope, scope_argument, scope_skips
+from vfs.kernel_store.forks import fork_session
+from vfs.kernel_store.rewinds import rewind_turns
+from vfs.kernel_store.sessions import (
+    SESSION_TOUCH,
+    OpenedSession,
+    SessionEndings,
+    change_audience,
+    end_sessions,
+    life_of,
+    live_lives,
+    open_session,
+    remove_session,
+    sessions_page,
+)
+from vfs.kernel_store.stamps import STAMP_TRIMS, STAMPS, StampMeter
 from vfs.kernel_store.store import KernelStore, KernelStoreUnavailable, store_for_root
+from vfs.kernel_store.turns import SESSION_NOT_STORED, keep_line_state, line_state, start_turn, turns_page
 from vfs.listing import SCOPED_REFINE_GUIDANCE, MountListing, PathFilters, gather_settled, skip_record
 from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
 from vfs.mounts import (
@@ -156,29 +180,82 @@ from vfs.results import (
     Versions,
     as_answer,
     classified,
+    kind_family,
     refused,
     validation_message,
 )
-from vfs.results.execution import run_of
+from vfs.results.execution import (
+    REPLY_CHARACTERS,
+    STREAMS,
+    SavedStream,
+    Stream,
+    reply_cut,
+    run_of,
+    stream_hint,
+    with_cut,
+)
 from vfs.results.kinds import Severity
+from vfs.rewind import PREVIEW_ALONE, RewindKernel, rewind_files
 from vfs.session import AsyncSession
-from vfs.session_ids import new_session_id
-from vfs.shell.host import refused_line, router_lines, run_cli
+from vfs.session_folders import (
+    SESSION_FOLDER_SLICE,
+    beneath_tmp,
+    new_output_stem,
+    output_path,
+    session_temp_path,
+    with_folder_hint,
+)
+from vfs.session_guard import SessionGuard
+from vfs.session_ids import check_session_id, check_turn_id, new_session_id, session_error
+from vfs.session_records import (
+    SESSION_LIFETIME,
+    AudienceChange,
+    EndingByLife,
+    EndingByName,
+    SessionPage,
+    SessionRef,
+    audience_refusal,
+    check_fork,
+    checked_lifetime,
+    checked_page,
+    checked_removal,
+    not_found,
+    session_caller,
+    system_alone,
+    use_window,
+)
+from vfs.shell.host import START_STATE, line_refusal, refused_line, router_lines, run_cli, run_session_cli
 from vfs.steps import STEPS, Mutation
-from vfs.storage import StorageBackend, SupportsClose, SupportsInstallExtensions
+from vfs.storage import (
+    StorageBackend,
+    SupportsClose,
+    SupportsInstallExtensions,
+    SupportsSessionChanges,
+    SupportsSessionFolders,
+)
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.dispatch import dispatch_storage
 from vfs.storage.replace import EditOperation
+from vfs.storage.session_changes import CONFIRM_DEADLINE, REWIND_UNDOES, Filing, records_changes
+from vfs.turns import decode_shell_state, encode_shell_state
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Sequence
     from datetime import timedelta
 
+    from vfs.call_ids import SessionLabel
+    from vfs.kernel_store import Transaction
+    from vfs.kernel_store.behind import BehindKind
     from vfs.mounts import AskStorage
     from vfs.ops import Op
     from vfs.paths import ObjectKind
+    from vfs.session_records import Rewind, SessionScope
+    from vfs.storage import FolderLeft
     from vfs.storage.grants import GrantLevel, Posture
+    from vfs.turns import Turn, TurnPage
     from vfs.vid import Vid, VidOrAbsent
+
+_log: Final = logging.getLogger(__name__)
 
 # How many more kernels the current request may enter. One is spent per
 # kernel entered and never per mount.
@@ -195,11 +272,41 @@ _ADMIN_AUTHORITY: Final = Authority.system()
 # The grant verbs that change membership rows: mount-wide, so they carry no path.
 _MEMBERSHIP_OPS: frozenset[Op] = frozenset({"add_member", "remove_member"})
 
+T = TypeVar("T")
+
+# How many times ``fs.session`` and the ending of folders run their steps before they give up.
+_FOLDER_RUNS: Final = 2
+
+# The kinds that say a storage could not be reached, which stop the ending of folders.
+_STORAGE_AWAY: Final = frozenset({ErrorKind.unavailable, ErrorKind.backend_unavailable, ErrorKind.in_doubt})
+
+_REMOVED_WHILE_MAKING: Final = "the session was removed while its folder was being made; call fs.session again"
+_FORK_FOLDER_NOT_MADE: Final = "the fork is stored and its folder could not be made; open it with fs.session"
+
+# A change through a session, to a mount whose storage does not declare the record, is refused in these words.
+_KEEPS_NO_RECORD: Final = (
+    "the storage mounted here keeps no record of what a session changes, so a session cannot change anything there"
+)
+_CONFIRM_LATE: Final = "the kernel store did not answer the session's confirm in time; call again"
+_RECORD_NOT_ENDED: Final = (
+    "the record of what sessions changed could not be ended on the mount at %s (%s);"
+    " %d sessions keep their markers until it can"
+)
+_WRITE_GUARD_DETAIL: Final = "write_guard is True or False"
+_NO_MOUNT_AT_TMP: Final = "no storage is mounted at or beneath /tmp: every session's folder is kept in the root storage"
+_NO_RIGHT_AT_TMP: Final = "no right is stored at or beneath /tmp: a session's folder is reached through its session"
+
 # A write that states the executable bit, to a mount whose storage keeps none, is refused with these words.
 _KEEPS_NO_BIT: Final = "the storage mounted here keeps no executable bit"
 
 # Refusal detail when a running policy re-enters its own kernel as a non-system authority.
 _CONSULTING_DETAIL: Final = "a policy calls its file system as the system authority; this call named another"
+_SHELL_STATE_DETAIL: Final = (
+    "the shell's stored directory and variables could not be read; vfs wrote them, so report this"
+)
+
+# The detail of the warning a reply gains when its cut streams could not be saved.
+_NOT_SAVED_DETAIL: Final = "the cut output of this call was not saved"
 
 # The verbs of a pair of paths and the verbs of rights. Each group answers with one type, which its name states.
 _PairOp = Literal["move", "copy"]
@@ -332,6 +439,12 @@ class AsyncVirtualFileSystem(Kernel):
     ``log_lifetime`` does not change any mount's ``history_days``. A host that shortens one sets the other with
     ``set_history_days``.
 
+    ``session_lifetime`` is how long a :term:`session` lives after its last use, one year by default, or ``None``
+    for a session that never expires for its age. It is this process's value and is stored nowhere, so of two
+    processes on one database the shorter wins. It is a floor too: only ``destroy`` of the root's trash ends a
+    session past its lifetime, and until one does the session is found and used as any other. Anything but ``None``
+    or a ``timedelta`` above zero raises ``ValueError``.
+
     A ``storage`` that cannot be read or is a kernel, a reranker with no ``rerank`` method, a ``log`` or ``log_text``
     that is not a ``bool``, or a ``log_lifetime`` that is neither a ``timedelta`` nor ``None`` raises ``TypeError``. A
     ``deny_ops`` that masks a read operation, a ``shell_budgets`` that names no budget or no count, or a
@@ -390,7 +503,9 @@ class AsyncVirtualFileSystem(Kernel):
         log: bool = True,
         log_text: bool = True,
         log_lifetime: timedelta | None = LOG_LIFETIME,
+        session_lifetime: timedelta | None = SESSION_LIFETIME,
     ) -> None:
+        self._session_lifetime = checked_lifetime(session_lifetime)
         validated_log, validated_text, validated_lifetime = validate_log_options(
             log=log,
             log_text=log_text,
@@ -436,6 +551,21 @@ class AsyncVirtualFileSystem(Kernel):
             log_text=validated_text,
             log_lifetime=validated_lifetime,
         )
+        # What ends the things a session keeps outside its own row; a later record appends its own.
+        self._endings_by_name: list[EndingByName] = []
+        self._endings_by_life: list[EndingByLife] = []
+        self._session_behind: list[BehindKind] = [SESSION_TOUCH, STAMPS, STAMP_TRIMS]
+        for kind in self._session_behind:
+            self._kernel_store.register_behind(kind)
+        # What each session's stamps have been charged since its last trim, in this process.
+        self._stamp_meter = StampMeter()
+        # A root that keeps session folders seals ``/tmp`` from now on, and a session's end ends its folder.
+        self._folder_keeper: SupportsSessionFolders | None = None
+        if isinstance(storage, SupportsSessionFolders):
+            storage.keep_session_folders()
+            self._folder_keeper = storage
+            self._endings_by_name.append(self._end_session_folders)
+        self._endings_by_life.append(self._end_session_changes)
         self._class_name = self.__class__.__name__
         warn_if_system_default(default_authority)
 
@@ -512,6 +642,10 @@ class AsyncVirtualFileSystem(Kernel):
             msg = "add_mount needs a path or a named storage"
             raise ValueError(msg)
         mount_path = normalize_mount_path(mount_name)
+        if beneath_tmp(mount_path):
+            at_tmp = classified(ErrorKind.invalid, mount_path, detail=_NO_MOUNT_AT_TMP)
+            refusal = refused("mkdir", at_tmp, answer=Rows[Change])
+            raise MountError(f"Cannot mount at {mount_path}: {_NO_MOUNT_AT_TMP}", result=refusal)
         # Validated before the mkdir, so a rejected mask or posture leaves no directory behind.
         mask = validate_deny_ops(deny_ops)
         posture = validate_posture(posture)
@@ -812,24 +946,483 @@ class AsyncVirtualFileSystem(Kernel):
             reason = f"the target does not exist: {tgt.path}"
         return EdgeLocation(source=src, target=tgt, same_storage=same, reason=reason)
 
-    def session(self, authority: Authority | None = None, id: str | None = None) -> AsyncSession:
-        """Return a handle to the :term:`session` named ``id``, whose calls are made as ``authority``.
+    async def session(
+        self,
+        id: str | None = None,
+        *,
+        authority: Authority | None = None,
+        principal: str | None = None,
+        audience: Sequence[str] | None = None,
+        actor: str | None = None,
+        write_guard: bool = True,
+    ) -> AsyncSession:
+        """Find the :term:`session` named ``id`` for one principal or an :term:`audience`, or make it, and return it.
 
-        Every verb of the handle is the same call on the :term:`kernel` with ``authority`` filled in,
-        so a result through a handle equals the direct one. The call does no I/O and stores nothing,
-        and there is nothing to close. It returns a new :class:`AsyncSession` each time, and the same
-        call names the same session whether or not that session has stored anything.
+        ```python
+        one = await fs.session("thread-7", principal="ann", actor="assistant")
+        room = await fs.session("thread-42", audience=["ann", "bob"], actor="room-bot")
+        ```
 
-        If ``authority`` is ``None``, the kernel's ``default_authority`` is used, else the anonymous
-        caller. If ``id`` is ``None``, vfs makes one that no caller can guess. An id is kept exactly as
-        given. It must be one segment of a path, written as a path keeps it, of at most 255 bytes.
+        It is the same call on a conversation's first message and on every later one. A session is
+        stored under its :term:`owner id` and its id, so two owners that say one id have two sessions.
+        ``principal`` is one principal's id. ``audience`` is a list of 1 to 64 principal ids, and
+        vfs finds the audience of exactly those people or makes it: a call that names other people
+        reaches another session, and is never refused. ``audience=["ann"]`` and ``principal="ann"``
+        name the same session. ``actor`` is the id of the program making the calls. It is no part
+        of the owner, and it may be left out for one principal, who then acts for itself.
+        ``authority`` is an :class:`~vfs.authority.Authority` built elsewhere, given in place of
+        the other three. With none of them the caller is the kernel's ``default_authority``. If
+        ``id`` is ``None``, vfs makes one that no caller can guess. An id is kept exactly as given.
+        It must be one segment of a path, written as a path keeps it, of at most 255 bytes.
 
-        The call raises ``TypeError`` for an ``authority`` or an ``id`` of the wrong type. It raises
-        :class:`~vfs.exceptions.ValidationError`, carrying one ``vfs.invalid`` error, for the anonymous
-        caller, who owns no session, and for an unlawful id.
+        The call reads the kernel's records once, or twice for one principal whose session
+        belongs to an audience that shrank to it, and writes only when it makes the session. It
+        is the session's use: ``last_used_at`` moves at most once an hour, in the background, and
+        no verb through the handle moves it. Every verb of the handle is the same call on the
+        :term:`kernel` with the session's authority filled in.
+
+        A session remembers the version of each file a ``read`` through it showed, and of each
+        file it changed. With ``write_guard`` true, a change through the handle to a file that
+        changed since then is refused as ``vfs.conflict.changed``, and nothing is changed until
+        the file is read again. A file the session holds no version of is changed as written.
+        With ``write_guard`` false nothing is refused so, and the handle still remembers what it
+        read and changed. The setting is the handle's and is stored nowhere, so two handles of
+        one session may differ. A change sent with ``request_key`` is sent again through a
+        handle of the same setting: the other fills a different precondition, and the storage
+        refuses a key reused with other arguments as ``vfs.invalid``.
+
+        Where the root storage keeps them, the session has a :term:`session folder`, and it stands
+        when the call returns: ``session.temp_path``, which is ``/tmp``, the owner's segment and
+        the id. A call through the handle reads and writes there with no grant, and a line run
+        through it finds the path in ``TMPDIR``. No other session, no call made through no session
+        and no grant reaches the folder; only the system authority does. A refusal beneath ``/tmp``
+        outside the caller's folder ends with the caller's own folder, also under ``temp_path`` in
+        the error's ``data``. The folder and everything in it are removed for good when the session
+        is. On a call for a session that is there, the folder costs one read of the root storage.
+
+        The call raises ``TypeError`` for an ``authority`` or an ``id`` of the wrong type, and for a
+        ``write_guard`` that is not ``True`` or ``False``. It raises
+        :class:`~vfs.exceptions.ValidationError`, carrying one ``vfs.invalid`` error, for two of
+        ``principal``, ``audience`` and ``authority`` together, an ``audience`` given as a ``str``,
+        an unlawful id, several people with no ``actor``, an ``actor`` beside an ``authority``,
+        and the anonymous caller, who owns no session. It raises
+        :class:`~vfs.exceptions.VFSError` with one ``vfs.unavailable`` error while the session is
+        being removed, with the store's own error when the kernel's records cannot be reached, and
+        with the root storage's own error when the folder cannot be read or made.
         """
-        caller = caller_for(authority, self._default_authority, op="session")
-        return AsyncSession(self, caller, new_session_id() if id is None else id)
+        if not isinstance(write_guard, bool):
+            raise TypeError(_WRITE_GUARD_DETAIL)
+        caller = session_caller(
+            authority=authority, principal=principal, audience=audience, actor=actor, default=self._default_authority
+        )
+        name = new_session_id() if id is None else check_session_id(id)
+        for _run in range(_FOLDER_RUNS):
+            handle = await self._handle_of(caller, await self._open_session(caller, name), write_guard=write_guard)
+            if handle is not None:
+                return handle
+        raise session_error(classified(ErrorKind.unavailable, detail=_REMOVED_WHILE_MAKING, retryable=True))
+
+    async def sessions(
+        self,
+        *,
+        owner: str | None = None,
+        subject: str | None = None,
+        after: str | None = None,
+        limit: int | None = None,
+        authority: Authority | None = None,
+    ) -> SessionPage:
+        """List the stored sessions, a page at a time, for the system authority alone.
+
+        With no filter the page walks every session in the order they were made. ``owner`` keeps
+        one owner's: ``system``, a principal's id, or an audience's id as a listing shows it.
+        ``subject`` keeps one person's: the sessions the person owns alone, and the sessions of
+        every audience the person is a member of now. The two are not given together. ``after`` is
+        the ``next_after`` of an earlier page, and ``limit`` is 100 unless given. Each row is a
+        :class:`~vfs.session_records.SessionInfo`.
+
+        Only the system authority may call it. Any other caller, its own sessions included, is
+        refused before any statement is sent, with the class of ``vfs.permission_denied``. The
+        call raises :class:`~vfs.exceptions.ValidationError` for an unlawful argument.
+        """
+        system_alone(caller_for(authority, self._default_authority, op="sessions"), "sessions")
+        lawful_owner, lawful_subject, past, size = checked_page(owner, subject, after, limit)
+        try:
+            return await sessions_page(
+                self._kernel_store,
+                owner=lawful_owner,
+                subject=lawful_subject,
+                after=past,
+                limit=size,
+                lifetime=self._session_lifetime,
+            )
+        except KernelStoreUnavailable as failure:
+            raise session_error(failure.error, op="sessions") from failure
+
+    async def remove_session(self, owner: str, id: str, *, authority: Authority | None = None) -> bool:
+        """Remove the session ``id`` of ``owner`` for good, for the system authority alone.
+
+        ``owner`` is an owner id as a listing shows it. The call answers ``True`` when it removed
+        a session and ``False`` when no session holds the name. Nothing of the session is left
+        when it returns: its row, its turns, what it was shown, the record of what it changed on
+        every mount and the files of its folder are removed by that call, with no trash and no
+        period in which it can be undone. An audience ends with its last session.
+
+        Only the system authority may call it; any other caller is refused before any statement.
+        A session another call or ``destroy`` is removing raises :class:`~vfs.exceptions.VFSError`
+        with one retryable ``vfs.unavailable`` error. When a step fails after the session is
+        closed, the session is gone, what it kept stands until the next ``destroy``, and the call
+        raises and says so.
+        """
+        system_alone(caller_for(authority, self._default_authority, op="remove_session"), "remove_session")
+        lawful_owner, lawful_id = checked_removal(owner, id)
+        try:
+            return await remove_session(self._kernel_store, lawful_owner, lawful_id, endings=self._session_endings())
+        except KernelStoreUnavailable as failure:
+            raise session_error(failure.error, op="remove_session") from failure
+        finally:
+            self._stamp_meter.forget((lawful_owner, lawful_id))
+
+    def _guarded(self, ref: SessionRef, *, write_guard: bool, turn_number: int) -> SessionGuard:
+        """The guard of one call through a handle of *ref*'s session: its reads remembered, its changes held."""
+        return SessionGuard(
+            self, self._kernel_store, ref, self._stamp_meter, write_guard=write_guard, turn_number=turn_number
+        )
+
+    async def _start_turn(self, ref: SessionRef, id: str) -> Turn:
+        """The turn *id* of *ref*'s session, stored before this returns; the one implementation of a handle's start."""
+        lawful = check_turn_id(id)
+        try:
+            return await start_turn(self._kernel_store, ref, lawful)
+        except KernelStoreUnavailable as failure:
+            raise session_error(failure.error, op="start_turn") from failure
+
+    async def _rewind(
+        self, ref: SessionRef, before_turn: str, *, authority: Authority, files: bool = False, preview: bool = False
+    ) -> Rewind:
+        """Remove the turn *before_turn* of *ref*'s session and every later one; the one implementation of a rewind.
+
+        With *files*, every entry the session changed in those turns is put back first, as
+        *authority*, by :func:`~vfs.rewind.rewind_files`; a *preview* of that changes nothing.
+        """
+        lawful = check_turn_id(before_turn, op="rewind")
+        if preview and not files:
+            raise session_error(classified(ErrorKind.invalid, detail=PREVIEW_ALONE), op="rewind")
+        store = self._kernel_store
+        if files:
+            return await rewind_files(self._rewind_kernel(), ref, authority, lawful, preview=preview)
+        try:
+            return await store.commit(lambda transaction: rewind_turns(store, transaction, ref, lawful))
+        except KernelStoreUnavailable as failure:
+            raise session_error(failure.error, op="rewind") from failure
+
+    def _rewind_kernel(self) -> RewindKernel:
+        """The file system as a rewind that puts files back holds it."""
+        return RewindKernel(
+            fs=self,
+            store=self._kernel_store,
+            mounts=self.mounts(),
+            policies=self._policies,
+            mount_of=self._mount_path_of,
+            gate=lambda mount, op, rels: self._gate_entry(mount, op, write_rels=rels, subtree=op != "write"),
+            verbs={"write": self.write, "delete": self.delete, "restore": self.restore, "move": self.move},
+        )
+
+    async def _fork(
+        self,
+        parent: AsyncSession,
+        ref: SessionRef,
+        id: str | None,
+        *,
+        before_turn: str | None,
+        authority: Authority | None,
+        principal: str | None,
+        audience: Sequence[str] | None,
+        actor: str | None,
+    ) -> AsyncSession:
+        """Fork *ref*'s session and return the fork's handle; the one implementation of a handle's fork.
+
+        Every argument is checked before any statement. The folder is made as ``session`` makes
+        one, its step run again when deleted rows stood at the path, but the find-or-make is never
+        run again: a fork whose name was removed before its folder stood ends the folder it made
+        and raises ``vfs.not_found``, since a session made again under the name would be empty and
+        no fork. A fork that still stands with no folder raises ``vfs.unavailable``.
+        """
+        name = new_session_id() if id is None else check_session_id(id, op="fork")
+        cut = None if before_turn is None else check_turn_id(before_turn, op="fork")
+        caller = session_caller(
+            authority=authority,
+            principal=principal,
+            audience=audience,
+            actor=actor,
+            default=parent.authority,
+            op="fork",
+        )
+        check_fork(ref, caller, name)
+        try:
+            opened = await fork_session(self._kernel_store, ref, caller, name, cut)
+        except KernelStoreUnavailable as failure:
+            raise session_error(failure.error, op="fork") from failure
+        for _run in range(_FOLDER_RUNS):
+            handle = await self._handle_of(caller, opened, write_guard=parent.write_guard, op="fork")
+            if handle is not None:
+                return handle
+            if await self._standing_life(opened.ref, op="fork") != opened.life:
+                raise not_found(SESSION_NOT_STORED, op="fork")
+        raise session_error(classified(ErrorKind.unavailable, detail=_FORK_FOLDER_NOT_MADE), op="fork")
+
+    async def _turns(self, ref: SessionRef, *, after: str | None, limit: int | None) -> TurnPage:
+        """One page of the turns of *ref*'s session; the one implementation of a handle's page."""
+        try:
+            return await turns_page(self._kernel_store, ref, after=after, limit=limit)
+        except KernelStoreUnavailable as failure:
+            raise session_error(failure.error, op="turns") from failure
+
+    async def _open_session(self, caller: Authority, id: str) -> OpenedSession:
+        """Find or make the session *id* of *caller*; a store failure is raised as the answer's error."""
+        try:
+            return await open_session(self._kernel_store, caller, id, window=use_window(self._session_lifetime))
+        except KernelStoreUnavailable as failure:
+            raise session_error(failure.error) from failure
+
+    async def _handle_of(
+        self, caller: Authority, opened: OpenedSession, *, write_guard: bool, op: str = "session"
+    ) -> AsyncSession | None:
+        """The handle of *opened* for *caller*, its folder standing where the root keeps them.
+
+        ``None`` when the folder's steps must run again: the session was removed while its folder
+        was being made, and the folder this call made is ended, or deleted rows stood at its path
+        and were purged. A failure is raised under *op*, the call the caller made.
+        """
+        if self._folder_keeper is None:
+            return AsyncSession(self, caller, opened.ref, write_guard=write_guard)
+        folder = session_temp_path(opened.ref.owner_id, opened.ref.id)
+        if not await self._folder_stands(self._folder_keeper, opened, folder, op):
+            return None
+        return AsyncSession(self, caller.in_session(folder), opened.ref, write_guard=write_guard)
+
+    async def _folder_stands(
+        self, keeper: SupportsSessionFolders, opened: OpenedSession, folder: str, op: str = "session"
+    ) -> bool:
+        """Make sure *opened*'s folder stands with its life; false when the steps must run again.
+
+        A folder that carries the session's life is found by one read. A folder of another life
+        is ended only after a read of the store finds this session still standing, since a life
+        is never made twice and so that folder is no session's. A folder this call made is kept
+        only when the session still stands after the make; otherwise the call ends it by its life.
+        """
+        life = opened.life
+        stands = _folder_answer(await keeper.session_folder_life(folder), op)
+        if stands == life:
+            return True
+        if stands is not None:
+            if await self._standing_life(opened.ref, op=op) != life:
+                return False
+            _folder_answer(await self._end_path(keeper, folder, stands), op)
+        made = _folder_answer(await keeper.make_session_folder(folder, life=life), op)
+        if await self._standing_life(opened.ref, op=op) != life:
+            _folder_answer(await self._end_path(keeper, folder, life), op)
+            return False
+        if made is None:
+            _folder_answer(await self._purge_path(keeper, folder, SESSION_FOLDER_SLICE), op)
+        return made == life
+
+    async def _standing_life(self, ref: SessionRef, *, op: str = "session") -> str | None:
+        """The life of the session that stands under *ref*'s name now, in one read of the kernel's store."""
+        store = self._kernel_store
+        try:
+            return await store.query(lambda transaction: life_of(store, transaction, ref.scope))
+        except KernelStoreUnavailable as failure:
+            raise session_error(failure.error, op=op) from failure
+
+    async def _end_path(
+        self, keeper: SupportsSessionFolders, folder: str, life: str | None
+    ) -> FolderLeft | ResultError:
+        """Delete the folder at *folder* when it carries *life*, then purge its path; what the purge left."""
+        if life is not None:
+            deleted = await keeper.delete_session_folder(folder, life=life)
+            if not deleted.success:
+                return deleted.errors[0]
+        return await self._purge_path(keeper, folder, SESSION_FOLDER_SLICE)
+
+    @staticmethod
+    async def _purge_path(keeper: SupportsSessionFolders, path: str, limit: int) -> FolderLeft | ResultError:
+        """Purge *path* a slice of *limit* rows at a time until no deleted row is left or a live row stands there."""
+        while True:
+            removed, left = await keeper.purge_session_folder(path, limit=limit)
+            if not removed.success:
+                return removed.errors[0]
+            if left != "deleted_rows":
+                return left
+
+    async def _end_session_folders(self, names: Sequence[SessionScope]) -> frozenset[SessionScope]:
+        """End the folder of each of *names* for good, and answer the names whose folder it could not end.
+
+        Each folder's life is read first, then one read of the kernel's store says which of the
+        names a session stands under now. A folder that carries the life that stands is left: it
+        belongs to a session made again under the name. Any other folder is deleted by the life
+        read on it and purged a slice at a time, and its owner's directory is removed when that
+        leaves it empty. A name whose purge met a live folder, one made after its life was read,
+        runs once more. A storage that cannot be reached stops the ending, and every name not yet
+        ended is answered; when no name was ended, its error is raised.
+        """
+        keeper = self._folder_keeper
+        assert keeper is not None, "the ending is registered only where the root keeps session folders"
+        every = list(dict.fromkeys(names))
+        ended: set[SessionScope] = set()
+        pending = every
+        for _run in range(_FOLDER_RUNS):
+            away, pending = await self._end_folders_once(keeper, pending, ended)
+            if away is not None:
+                if not ended:
+                    raise session_error(away, op="remove_session")
+                break
+            if not pending:
+                break
+        return frozenset(every) - ended
+
+    async def _end_session_changes(self, lives: Sequence[str]) -> frozenset[str]:
+        """End the record of each of *lives* on every mount that keeps one; the lives some mount could not end.
+
+        The mounts are ended one after another, and every life is ended on every one of them,
+        whether or not it holds a row there. A mount whose ending raises answers every life it
+        was handed. Each mount that could not end a life is named in one ``WARNING``, with the
+        fact's code and how many lives it answered, and with no life and no name: a life names a
+        session's record, and a log is read by more people than the store. When every life is
+        answered by some mount, the first failure is raised.
+        """
+        every = list(dict.fromkeys(lives))
+        kept: set[str] = set()
+        first: VFSError | None = None
+        for mount in self.mounts():
+            storage = mount.storage
+            if not (records_changes(storage) and isinstance(storage, SupportsSessionChanges)):
+                continue
+            try:
+                left = await storage.end_session_changes(every)
+            except VFSError as failure:
+                facts = [] if failure.result is None else failure.result.errors
+                code = str(facts[0].kind) if facts else ErrorKind.unavailable.value
+                answered, raised = set(every), failure
+            else:
+                if not left:
+                    continue
+                fact = next(iter(left.values()))
+                code, answered, raised = str(fact.kind), set(left), session_error(fact, op="remove_session")
+            _log.warning(_RECORD_NOT_ENDED, mount.path, code, len(answered))
+            kept |= answered
+            first = first or raised
+        if first is not None and len(kept) == len(every):
+            raise first
+        return frozenset(kept)
+
+    async def _end_folders_once(
+        self, keeper: SupportsSessionFolders, names: Sequence[SessionScope], ended: set[SessionScope]
+    ) -> tuple[ResultError | None, list[SessionScope]]:
+        """One run of the ending: the error that stopped it, and the names to run once more.
+
+        Each name it ended is added to *ended*. A name a step refused for a reason of its own is
+        left out of both, and so is answered as not ended.
+        """
+        store = self._kernel_store
+        lives: dict[SessionScope, str | None] = {}
+        for name in names:
+            found = await keeper.session_folder_life(session_temp_path(*name))
+            if not isinstance(found, ResultError):
+                lives[name] = found
+            elif found.kind in _STORAGE_AWAY:
+                return found, []
+        with_folder = [name for name, life in lives.items() if life is not None]
+        try:
+            standing = await store.query(lambda transaction: live_lives(store, transaction, with_folder))
+        except KernelStoreUnavailable as failure:
+            return failure.error, []
+        again: list[SessionScope] = []
+        for name, life in lives.items():
+            if life is not None and standing.get(name) == life:
+                ended.add(name)
+                continue
+            folder = session_temp_path(*name)
+            left = await self._end_path(keeper, folder, life)
+            if isinstance(left, ResultError):
+                if left.kind in _STORAGE_AWAY:
+                    return left, []
+            elif left == "live_folder":
+                again.append(name)
+            else:
+                ended.add(name)
+                await self._end_owner_directory(keeper, folder.rsplit("/", 1)[0])
+        return None, again
+
+    async def _end_owner_directory(self, keeper: SupportsSessionFolders, directory: str) -> None:
+        """Remove an owner's directory that holds no folder; one that holds another is left as it is.
+
+        It counts for no session: one left standing is tried again when the owner's next folder ends.
+        """
+        emptied = await self._call_storage(
+            self._mounts[ROOT],
+            "delete",
+            Rows[Change],
+            authority=_ADMIN_AUTHORITY,
+            path=Path._brand(directory),
+            cascade=False,
+        )
+        if emptied.success:
+            await self._purge_path(keeper, directory, 1)
+
+    async def _change_audience(
+        self,
+        ref: SessionRef,
+        *,
+        add: Sequence[str] = (),
+        remove: Sequence[str] = (),
+        whole: Sequence[str] | None = None,
+    ) -> AudienceChange:
+        """Change the members of *ref*'s recorded audience; the one implementation a handle's audience calls."""
+        audience_refusal(ref)
+        try:
+            return await change_audience(self._kernel_store, ref, add=add, remove=remove, whole=whole)
+        except KernelStoreUnavailable as failure:
+            raise session_error(failure.error, op="audience") from failure
+
+    def _session_endings(self) -> SessionEndings:
+        return SessionEndings(
+            by_name=tuple(self._endings_by_name),
+            by_life=tuple(self._endings_by_life),
+            behind=tuple(self._session_behind),
+        )
+
+    async def _end_sessions(self) -> ResultError | None:
+        """The kernel's pass over its sessions, before the store's own; ``None``, or the warning a destroy carries.
+
+        It stores what waits behind, closes and frees every session past ``session_lifetime``,
+        reclaims every marker, and ends each audience left with no session. When the rows that
+        wait cannot be stored the expiry is skipped, because a use may be among them. A place
+        that holds no kernel table has no session to end, and the pass makes no table there.
+        """
+        store = self._kernel_store
+        drained: KernelStoreUnavailable | None = None
+        try:
+            await store.drain()
+        except KernelStoreUnavailable as failure:
+            drained = failure
+        try:
+            if not await store.keeps_records():
+                return None
+            report = await end_sessions(
+                store, lifetime=self._session_lifetime, endings=self._session_endings(), expire=drained is None
+            )
+        except KernelStoreUnavailable as failure:
+            why = failure.error.message
+            detail = f"the retention pass ran, and the kernel's sessions were not ended: {why}"
+            return classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail)
+        why = report.first_failure if drained is None else drained.error.message
+        if report.left or drained is not None:
+            detail = (
+                f"the retention pass ran, and {report.left} sessions past their lifetime or removed "
+                f"are not yet ended: {why}"
+            )
+            return classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail)
+        return None
 
     def capabilities(self) -> frozenset[str]:
         """Return the operations this kernel can answer, which is every capability of every :term:`mount`.
@@ -1703,8 +2296,11 @@ class AsyncVirtualFileSystem(Kernel):
 
         A destroy of the root's trash also removes the kernel's own expired records. It removes call-log rows past
         ``log_lifetime``, jobs past ``job_lifetime``, and sessions past ``session_lifetime`` where one is set, once
-        the retention has succeeded, in chunks of their own. A root that masks ``destroy``, a trash path beneath the
-        head, and a refused caller remove none of them.
+        the retention has succeeded, in chunks of their own. A session is ended by this pass and by nothing else:
+        until a destroy ends it, a session past its lifetime is found and used as any other, and a use renews it. The
+        pass also finishes every removal an earlier call left, and ends each audience whose last session is gone. A
+        session it ends leaves nothing, the record of what it changed on every mount included. A
+        root that masks ``destroy``, a trash path beneath the head, and a refused caller remove none of them.
 
         The call returns a :class:`Rows` whose rows have status ``destroyed`` at their trash paths. A path that is
         a mount point, or holds one, is refused with ``busy``. When the kernel's records could not be removed, the
@@ -1721,13 +2317,15 @@ class AsyncVirtualFileSystem(Kernel):
             return refused("destroy", wrong)
         result = await self._route_single("destroy", Rows[Change], path, None, call=call, authority=authority)
         if result.success and self._is_the_roots_trash(path):
+            warnings = [] if (left := await self._end_sessions()) is None else [left]
             try:
                 await self._kernel_store.destroy_expired()
             except KernelStoreUnavailable as failure:
                 why = failure.error.message
                 detail = f"the retention pass ran, and the kernel's expired records were not removed: {why}"
-                warning = classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail)
-                result = result.model_copy(update={"errors": [*result.errors, warning]})
+                warnings.append(classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail))
+            if warnings:
+                result = result.model_copy(update={"errors": [*result.errors, *warnings]})
         return result
 
     async def accept_body(self, path: str, *, authority: Authority | None = None) -> Rows[Change]:
@@ -2417,11 +3015,106 @@ class AsyncVirtualFileSystem(Kernel):
         A budget spent while the line runs, a program's verb calls counted, ends it with status 137; one spent
         before it starts (``fuel``, ``tokens``, ``depth``, ``source_bytes``, ``memory_bytes``) fails it with status 2.
         A line never runs as the system actor. :mod:`vfs.shell` holds the whole contract.
+
+        A line run through a :term:`session` returns at most 32,768 characters of its two streams.
+        A stream past its share keeps its first whole lines and one marker line, and the whole
+        stream is saved as a file under ``output/`` in the :term:`session folder` before the call
+        returns. The marker names the file, and so does ``saved`` on the result. A line run through
+        no session is returned whole and saves nothing.
+
+        A line run through a session is one of the session's calls: a file it shows is remembered,
+        and a file it changes is held to the version the session was shown. A line run through
+        no session remembers nothing and is not held.
         """
         if self in decisions.current_context().consulting:
             return refused_line(classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL))
         who = caller_for(authority, self._default_authority, op="cli")
-        return await run_cli(self, line, who, self._lines, limits=limits, cwd=cwd, stdin=stdin)
+        run = await run_cli(self, line, who, self._lines, limits=limits, cwd=cwd, stdin=stdin)
+        return await self._with_saved_output(run, who)
+
+    @logged_as("cli")
+    async def _session_cli(
+        self,
+        router: SessionGuard,
+        line: str,
+        *,
+        cwd: str | None = None,
+        stdin: bytes = b"",
+        limits: Mapping[str, int] | None = None,
+        authority: Authority | None = None,
+    ) -> Run:
+        """A handle's ``cli``: the line run from its session's shell, the guard its *router*, logged as a ``cli`` call.
+
+        One read finds what the session's shell kept at the call's turn, after every refusal that
+        needs no statement. The line runs from it, and when it ran to its end and left another
+        state, that state is stored before the reply is cut and returned. A store that cannot be
+        read refuses the line, and one that cannot be written leaves the result with a warning.
+        """
+        if self in decisions.current_context().consulting:
+            return refused_line(classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL))
+        who = caller_for(authority, self._default_authority, op="cli")
+        refusal = line_refusal(who, self._lines, limits)
+        if refusal is not None:
+            return refusal
+        store, ref, number = self._kernel_store, router.ref, router.turn_number
+        try:
+            stored = await line_state(store, ref, number)
+            state = START_STATE if stored is None else decode_shell_state(stored)
+        except KernelStoreUnavailable as failure:
+            return refused_line(failure.error)
+        except ValueError:
+            return refused_line(classified(ErrorKind.internal, None, detail=_SHELL_STATE_DETAIL))
+        run, end = await run_session_cli(
+            router, line, who, self._lines, state=state, cwd=cwd, limits=limits, stdin=stdin
+        )
+        if end is not None and end != state:
+            warning = await keep_line_state(store, ref, number, encode_shell_state(end))
+            if warning is not None:
+                run = run.model_copy(update={"errors": [*run.errors, warning]})
+        return await self._with_saved_output(run, who)
+
+    async def _with_saved_output(self, run: Run, who: Authority) -> Run:
+        """*run* as its caller is handed it: cut to the reply, each cut stream saved whole in the session's folder.
+
+        Only the outermost call through a :term:`session` is cut. A call with no session, and a call
+        made while a line runs, is returned as it is. The save is one ordinary ``write`` by the
+        caller's own authority that only creates. When it is refused the reply is still cut, its
+        markers say the streams were not saved, and one warning carries the kind.
+        """
+        folder = who.session_folder
+        if folder is None or decisions.current_context().via is not None:
+            return run
+        if len(run.stdout) + len(run.stderr) <= REPLY_CHARACTERS:
+            return run
+        op = run.op or ""
+        stem = new_output_stem()
+        paths: dict[Stream, str] = {stream: output_path(folder, stem, stream) for stream in STREAMS}
+        hints = {stream: stream_hint(stream, op=op, path=path) for stream, path in paths.items()}
+        cuts = reply_cut(run, budget=REPLY_CHARACTERS, hints=hints)
+        try:
+            entries = [_output_entry(paths[cut.stream], getattr(run, cut.stream)) for cut in cuts]
+        except ValueError:
+            # A stream no file can hold, as a lone surrogate a storage's answer carried: the save is refused.
+            kind = ErrorKind.invalid
+        else:
+            written = await self.write(entries, if_absent=True, parents=True, authority=who)
+            if written.success:
+                saved = tuple(
+                    SavedStream(
+                        stream=cut.stream,
+                        path=paths[cut.stream],
+                        characters_removed=cut.characters_removed,
+                        rows_remaining=cut.rows_remaining,
+                    )
+                    for cut in cuts
+                )
+                return with_cut(run, cuts, saved=saved, refusal=None)
+            kind = kind_family(written.failures[0].kind) or ErrorKind.internal
+        first = Path(paths[cuts[0].stream])
+        # The not-saved hint may be wider than the path, so the cut is worked out again with it.
+        cuts = reply_cut(run, budget=REPLY_CHARACTERS, hints={s: stream_hint(s, op=op, refusal=kind) for s in STREAMS})
+        refusal = classified(kind, first, detail=_NOT_SAVED_DETAIL, severity=Severity.warning)
+        return with_cut(run, cuts, saved=(), refusal=refusal)
 
     def shell_deadline_ms(self) -> int:
         """The ceiling in milliseconds on the deadline of one shell line, as this file system was built with.
@@ -2479,6 +3172,11 @@ class AsyncVirtualFileSystem(Kernel):
         | ``budget_exhausted.authority`` | 126 |
         | ``budget_exhausted`` and its other children | 137 |
         | every other kind | 126 |
+
+        An ``exec`` through a :term:`session` is cut and saved as a line is: its reply holds at most
+        32,768 characters of its two streams, and a stream past its share is saved whole in the
+        :term:`session folder` and named by its marker and by ``saved``. A storage's own answer
+        never names a saved file.
         """
         # The words and the environment are read once, so the storage is handed exactly what the gate judged.
         words = tuple(args) if isinstance(args, (tuple, list)) else args
@@ -2493,7 +3191,10 @@ class AsyncVirtualFileSystem(Kernel):
         asked["cwd"] = directory.path
         call["cwd"] = directory.path
         # A storage may answer exec with a type of its own, which is lifted, so the route asks for any answer.
-        return run_of(await self._route_single("exec", Outcome, path, None, call=call, authority=authority, **asked))
+        answer = await self._route_single("exec", Outcome, path, None, call=call, authority=authority, **asked)
+        # Only the kernel names a saved file: what a storage put there is dropped before the save.
+        run = run_of(answer).model_copy(update={"saved": ()})
+        return await self._with_saved_output(run, effective_caller(authority, self._default_authority))
 
     # -------------------------------------------------------------------
     # public methods — grants
@@ -2999,6 +3700,8 @@ class AsyncVirtualFileSystem(Kernel):
         resolved = resolve_path(path)
         if resolved.path is None:
             return refused(op, invalid_path_error(resolved, path))
+        if self._folder_keeper is not None and op not in _MEMBERSHIP_OPS and beneath_tmp(resolved.path):
+            return refused(op, classified(ErrorKind.invalid, resolved.path, detail=_NO_RIGHT_AT_TMP))
         terminal = self._resolve_terminal(resolved.path)
         gated_path = ROOT if op in _MEMBERSHIP_OPS else terminal.rel
         subtree = reaches_beneath(op, terminal.rel, kwargs)
@@ -3982,16 +4685,69 @@ class AsyncVirtualFileSystem(Kernel):
         An error made here names the root of the :term:`mount` as the storage sees it. The step that
         restores paths then turns that into the mount's path. Every call on a storage comes here, so
         once ``close()`` has emptied the mount table every verb is refused here, before the storage.
+        A changing call through a session carries the session's filing; a call a policy makes for
+        itself while it is being asked is not the session's change and carries none.
         A call a close overtook in the storage gets that refusal for any failed answer, rows and all; a success is kept.
         """
         if not self._mounts:
             return refused(op, closed_error(), answer=answer)
         note_current_mount(self, str(mount.path))
+        if (
+            op in MUTATING_OPS
+            and (label := current_session(self)) is not None
+            and self not in decisions.current_context().consulting
+        ):
+            filing = await self._filing(mount, label)
+            if isinstance(filing, ResultError):
+                return refused(op, filing, answer=answer)
+            kwargs["filing"] = filing
         who = caller_for(authority, self._default_authority, op=op)
         with stored_path_budget(_mount_path_limit(mount.path)):
             found = await dispatch_storage(mount.storage, op, who, kwargs)
         result = refused(op, found, answer=answer) if isinstance(found, ResultError) else as_answer(found, answer)
-        return result if result.success or self._mounts else refused(op, closed_error(), answer=answer)
+        if not result.success and not self._mounts:
+            return refused(op, closed_error(), answer=answer)
+        if self._folder_keeper is not None and mount.path == ROOT:
+            return with_folder_hint(result, who)
+        return result
+
+    async def _filing(self, mount: Mount, label: SessionLabel) -> Filing | ResultError:
+        """Where a change through the session of *label* is recorded on *mount*, or why it may not be made.
+
+        A storage that keeps no record refuses, since the change could not be put back. The
+        session's life is then read from the kernel's store, once for this storage call and before
+        the storage is called, so its retries hold nothing of the mount; a session that is not
+        stored refuses. The filing's ``stands`` reads the life again, in one try under
+        ``CONFIRM_DEADLINE``, and the storage awaits it inside the change's own transaction: a
+        session removed, or removed and made again, between the two reads is refused there. A
+        step of a rewind carries the rows it closes, read from ``REWIND_UNDOES``.
+        """
+        if not records_changes(mount.storage):
+            return classified(ErrorKind.unsupported, ROOT, detail=_KEEPS_NO_RECORD)
+        store = self._kernel_store
+        scope = (label.owner_id, label.id)
+
+        async def standing(transaction: Transaction) -> str | None:
+            return await life_of(store, transaction, scope)
+
+        try:
+            life = await store.query(standing)
+        except KernelStoreUnavailable as failure:
+            return failure.error
+        if life is None:
+            return classified(ErrorKind.not_found, detail=SESSION_NOT_STORED)
+
+        async def stands() -> ResultError | None:
+            deadline = Deadline.after(CONFIRM_DEADLINE)
+            try:
+                found = await store.query_once(standing, deadline=deadline)
+            except KernelStoreUnavailable as failure:
+                if deadline.expired():
+                    return classified(ErrorKind.unavailable, retryable=True, detail=_CONFIRM_LATE)
+                return failure.error
+            return None if found == life else classified(ErrorKind.not_found, detail=SESSION_NOT_STORED)
+
+        return Filing(life, label.turn_number, stands, REWIND_UNDOES.get())
 
     # -------------------------------------------------------------------
     # merging
@@ -4025,6 +4781,20 @@ class AsyncVirtualFileSystem(Kernel):
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _output_entry(path: str, text: str) -> Entry:
+    """The file that holds a cut stream whole: text, or its UTF-8 bytes when it holds U+0000, which text refuses."""
+    if "\x00" in text:
+        return Entry(path=Path(path), data=text.encode())
+    return Entry(path=Path(path), content=text)
+
+
+def _folder_answer(answer: T | ResultError, op: str = "session") -> T:
+    """*answer* of a keeper's call, or the exception the call *op* about a session raises for its failure."""
+    if isinstance(answer, ResultError):
+        raise session_error(answer, op=op)
+    return answer
 
 
 def _mount_path_limit(mount_path: Path) -> int | None:

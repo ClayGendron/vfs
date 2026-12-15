@@ -34,13 +34,13 @@ async def contracts_need_a_person(step: Mutation) -> Decision:
 
 `require_approval` interrupts the job with a yes-or-no question. When the job is resumed with the person's answer, the policy runs again, `require_approval` returns `Decision.allow()` for a yes and `Decision.deny(reason)` for a no, and the policy returns that decision. [Interrupt With Any Answer](#interrupt-with-any-answer) shows the general form, for a policy that needs more than a yes or a no.
 
-The type you give the argument decides which steps the policy sees. `Mutation` is every step that changes something: a write, an edit, a delete, a move, a copy, a new directory, a restore, an edge made or removed, a destroy, a change to who may access a path, and a rewind that puts files back. A policy typed this way is never asked about a read, so it costs nothing on the calls an agent makes most. Each verb has a step type of its own as well, such as `EditStep` or `DeleteStep`, and `Step` is every step, reads included. A union such as `DeleteStep | MoveStep` covers the two.
+The type you give the argument decides which steps the policy sees. `Mutation` is every step that changes something: a write, an edit, a delete, a move, a copy, a new directory, a restore, an edge made or removed, a destroy, and a change to who may access a path. A rewind that puts files back sends ordinary writes, deletes, restores and moves, so the policy sees those. A policy typed this way is never asked about a read, so it costs nothing on the calls an agent makes most. Each verb has a step type of its own as well, such as `EditStep` or `DeleteStep`, and `Step` is every step, reads included. A union such as `DeleteStep | MoveStep` covers the two.
 
 Every step carries the same core attributes, and each type adds the arguments of its own verb.
 
 | Attribute | What it holds |
 |---|---|
-| `step.verb` | The name of the verb, such as `"edit"`, `"delete"`, `"exec"` for a tool, or `"rewind"` for a rewind that puts files back |
+| `step.verb` | The name of the verb, such as `"edit"`, `"delete"`, or `"exec"` for a tool |
 | `step.reach` | Every path the step acts on |
 | `step.authority` | Who is making the call |
 | `step.subtree` | `True` when the step acts on everything beneath its reach, as a delete of a directory does |
@@ -92,7 +92,7 @@ scout_for_ada = Authority.on_behalf_of(
     {ada_is}, actor=Principal("scout", kind="service")
 )
 
-scout = fs.session(scout_for_ada, "conv_123")
+scout = fs.session("conv_123", authority=scout_for_ada)
 scout.read("/contracts/acme.md")
 
 result = scout.edit(
@@ -484,8 +484,8 @@ A session can carry policies of its own, which is how one application runs a car
 
 ```python
 careful = fs.session(
-    scout_for_ada,
     "conv_124",
+    authority=scout_for_ada,
     policies=[policies.review(paths=["/"])],
 )
 ```

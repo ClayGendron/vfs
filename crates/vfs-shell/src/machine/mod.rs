@@ -532,6 +532,11 @@ pub fn status_bytes(entry: &[i32]) -> usize {
     entry.len().saturating_add(1).saturating_mul(4)
 }
 
+/// 32 KiB of names and values: many times a working environment, and what a session reads
+/// back at the start of every line.
+pub const ENV_BYTES: usize = 32_768;
+/// The variables a host sets for every line, which a line's end never counts or reports.
+pub const HOST_SET: [&str; 2] = ["PWD", "TMPDIR"];
 /// The exit status of a line a budget or a cancel ended.
 pub const BUDGET_STATUS: i32 = 137;
 pub const CANCELLED_STATUS: i32 = 130;
@@ -554,6 +559,17 @@ pub struct TerminalSpan {
     pub end: u64,
 }
 
+/// Where a line that ran to its end left its top-level shell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndState {
+    /// The working directory, as the last `cd` of the top-level shell set it.
+    pub cwd: String,
+    /// The bytes of the names and values of every exported scalar outside `HOST_SET`.
+    pub bytes: u64,
+    /// Those variables by name, or `None` when `bytes` is over `ENV_BYTES`.
+    pub exported: Option<Vec<(String, String)>>,
+}
+
 #[derive(Debug)]
 pub struct Step {
     /// What the line printed since the last step, in order.
@@ -565,6 +581,8 @@ pub struct Step {
     pub statuses: Vec<Vec<i32>>,
     /// The completed terminal plain `cat` stdout byte range, present only on `Status::Done`.
     pub terminal: Option<TerminalSpan>,
+    /// Where the line ended, present only on `Status::Done`.
+    pub end: Option<EndState>,
 }
 
 /// Why a line could not start.
@@ -634,14 +652,16 @@ impl Machine {
                 status: status.clone(),
                 statuses: Vec::new(),
                 terminal: None,
+                end: None,
             };
         }
         self.hub.borrow_mut().begin_step(replies);
         let status = self.run();
-        let terminal = if matches!(status, Status::Done(_)) {
-            self.hub.borrow_mut().take_terminal()
+        let (terminal, end) = if matches!(status, Status::Done(_)) {
+            let mut hub = self.hub.borrow_mut();
+            (hub.take_terminal(), hub.take_end())
         } else {
-            None
+            (None, None)
         };
         let batch = self.hub.borrow_mut().finish_step();
         if !matches!(status, Status::Running) {
@@ -654,6 +674,7 @@ impl Machine {
             status,
             statuses: batch.statuses,
             terminal,
+            end,
         }
     }
 

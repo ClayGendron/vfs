@@ -52,7 +52,6 @@ history, so the step issues nothing there.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import sqlite3
 from contextlib import suppress
@@ -70,7 +69,7 @@ from vfs.models.rows import SCHEMA_FORMAT_VERSION, build_vfs_tables
 from vfs.models.vector import NativeEmbeddingConfig
 from vfs.results import ErrorKind, ResultError, Severity, classified
 from vfs.storage.backends.database.attempts import run_out_of_reach
-from vfs.storage.backends.database.core import BEGIN_TAG, EngineCore, begin_statement
+from vfs.storage.backends.database.core import BEGIN_TAG, EngineCore, advisory_key, begin_statement
 from vfs.storage.backends.database.dialects import (
     PROFILES,
     StaleSnapshot,
@@ -150,18 +149,6 @@ STATISTICS_VERSION = (3, 46)
 _FRESH = object()
 
 
-def advisory_key(text: str) -> int:
-    """Stable signed-64 advisory-lock key derived from *text*.
-
-    Every rival instance hashing the same handle — the durable mount
-    identity once adopted, the schema-qualified table name before it exists —
-    lands on the same key, and the signed range is what Postgres's
-    ``pg_advisory_xact_lock(bigint)`` accepts.
-    """
-    digest = hashlib.blake2b(text.encode(), digest_size=8).digest()
-    return int.from_bytes(digest, "big", signed=True)
-
-
 class _AnalysisPass:
     """One analysis pass's handles for the task that owns it: the driver connection, its pool, and an interrupt."""
 
@@ -202,6 +189,7 @@ class EngineHost(EngineCore):
         if embedder is not None and native_embedding is None:
             native_embedding = NativeEmbeddingConfig(dimension=embedder.dimension)
         self.tables: VFSTables = build_vfs_tables(schema=schema, native_embedding=native_embedding)
+        self.keeps_folders = False
         self.embedder = embedder
         self.native_embedding = native_embedding
         # What everyone holds at the root of a freshly provisioned mount;

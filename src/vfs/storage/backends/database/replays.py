@@ -66,11 +66,10 @@ from vfs.storage.backends.database.dialects import (
     sqlstate_attribute,
     upsert_constructor,
 )
-from vfs.storage.backends.database.failures import plain
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.protocol import ResolvedPair
 from vfs.storage.replace import EditOperation
-from vfs.storage.request_keys import request_key_violation
+from vfs.storage.request_keys import canonical_json, digest, plain, request_id_of, request_key_violation
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -87,8 +86,7 @@ ANSWER_PAGE_BYTES: Final = BLOB_PAGE_BYTES
 REPLAY_RECLAIM_ROWS: Final = 5_000
 """The most expired rows one statement of the retention pass removes, each chunk its own transaction."""
 
-# The domain tags of the two digests: a change to either canonical form moves its tag.
-_REPLAY_TAG: Final = "vfs.replay.1"
+# The domain tag of a call's fingerprint: a change to its canonical form moves it.
 _CALL_TAG: Final = "vfs.call.1"
 
 # The kept answer's layout; a change to it moves the number, and a reader refuses any other.
@@ -184,22 +182,8 @@ def checked_replay_hours(value: object) -> int:
 
 
 # ---------------------------------------------------------------------------
-# The request id and the fingerprint
+# The fingerprint
 # ---------------------------------------------------------------------------
-
-
-def request_id_of(authority: Authority, request_key: str) -> str:
-    """The SHA-256 hex of the caller's owner form and *request_key*: the one name a kept answer has.
-
-    The owner is the actor, the sorted subjects and the narrowing, each principal as its ``sub``, its
-    kind and its sorted scopes; how the proof of the identity arrived is left out.
-    """
-    owner = {
-        "actor": _principal(authority.actor),
-        "subjects": sorted(_principal(subject) for subject in authority.subjects),
-        "narrowing": authority.narrowing.value,
-    }
-    return _digest([_REPLAY_TAG, owner, plain(request_key)])
 
 
 def fingerprint_of(op: str, arguments: Mapping[str, object]) -> str:
@@ -208,7 +192,7 @@ def fingerprint_of(op: str, arguments: Mapping[str, object]) -> str:
     A path is its text, a float its ``float.hex()``, a map is sorted and an empty one is ``null``; an
     entry is every field but the stamps and the body, whose measured hash stands for it.
     """
-    return _digest([_CALL_TAG, op, {name: _canonical(value) for name, value in arguments.items()}])
+    return digest([_CALL_TAG, op, {name: _canonical(value) for name, value in arguments.items()}])
 
 
 # ---------------------------------------------------------------------------
@@ -242,7 +226,7 @@ def encode_answer(result: Outcome) -> bytes:
         raise UnkeptAnswerError(type(result).__name__, [])
     places: dict[str, list[Any]] = {"datetimes": [], "floats": []}
     _walk(result, [], places)
-    record = f'{{"format":{_FORMAT},"places":{_json(places)},"result":{result.model_dump_json()}}}'
+    record = f'{{"format":{_FORMAT},"places":{canonical_json(places)},"result":{result.model_dump_json()}}}'
     return zlib.compress(record.encode(), 1)
 
 
@@ -509,40 +493,6 @@ def _utc(moment: datetime) -> datetime:
 
 def _refused(op: str, kind: ErrorKind, detail: str, answer: type[A]) -> A:
     return refused(op, classified(kind, detail=detail), answer=answer)
-
-
-def _json(value: object) -> str:
-    """The canonical JSON text of *value*: sorted keys, no spaces, ASCII only, and no float that is not finite."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
-
-
-def _digest(value: list[object]) -> str:
-    """The SHA-256 hex of *value*'s canonical JSON text, fed one list element or map entry at a time."""
-    hasher = hashlib.sha256()
-    _feed(hasher, value)
-    return hasher.hexdigest()
-
-
-def _feed(hasher: Any, value: object) -> None:
-    """Feed *value*'s canonical text: a list one element at a time, a map one sorted entry at a time."""
-    if isinstance(value, list):
-        hasher.update(b"[")
-        for index, item in enumerate(value):
-            hasher.update(b"," if index else b"")
-            _feed(hasher, item)
-        hasher.update(b"]")
-    elif isinstance(value, dict):
-        hasher.update(b"{")
-        for index, key in enumerate(sorted(value)):
-            hasher.update(f"{',' if index else ''}{_json(key)}:".encode())
-            _feed(hasher, value[key])
-        hasher.update(b"}")
-    else:
-        hasher.update(_json(value).encode())
-
-
-def _principal(principal: Any) -> list[object]:
-    return [plain(principal.sub), principal.kind, sorted(plain(scope) for scope in principal.scopes)]
 
 
 def _canonical(value: object) -> object:

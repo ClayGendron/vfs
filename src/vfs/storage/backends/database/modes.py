@@ -27,6 +27,7 @@ from vfs.storage.backends.database.descent import hinted, tombstone_side
 from vfs.storage.backends.database.dialects import StaleSnapshot, chunked
 from vfs.storage.backends.database.membership import locked_lookup, membership
 from vfs.storage.backends.database.seams import seam
+from vfs.storage.backends.database.session_changes import ChangeNote, notes_of
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -96,9 +97,22 @@ async def chmod_rows(
     changing = sorted(row["entry_id"] for row in locked.values() if row["executable"] != executable)
     landed = await _set_bits(session, entry, profile, membership_budget, changing, executable)
     rows: list[Change] = []
+    notes = notes_of(session)
     for target in ordered:
         row = locked[str(target)]
         version = landed.get(row["entry_id"], row["version"])
+        if notes is not None and row["entry_id"] in landed:
+            notes.append(
+                ChangeNote(
+                    "mode",
+                    row["kind"],
+                    row["entry_id"],
+                    str(target),
+                    version_before=row["version"],
+                    version_after=version,
+                    executable_before=bool(row["executable"]),
+                )
+            )
         rows.append(
             Change(
                 path=target,

@@ -148,8 +148,10 @@ def _synthetic_call(started_at: Any) -> dict[str, object]:
         "target": None,
         "path_count": 1,
         "paths": None,
+        "session_owner_id": None,
         "session_id": None,
         "turn_id": None,
+        "turn_number": None,
         "job_id": None,
         "request_key": None,
         "client": None,
@@ -1334,7 +1336,7 @@ def test_arguments_parity_across_async_sync_and_session_faces(tmp_path: Path, mo
             await fs.grep("hello", authority=ALICE)
             await fs.cli("true", authority=ALICE)
             await fs.add_mount(InMemoryStorage(name="mem1"), "/mem1", authority=SYSTEM)
-            session = fs.session(authority=ALICE)
+            session = await fs.session(authority=ALICE)
             await session.write(path="/p2.txt", content="hello")
             await session.read("/p2.txt")
             await session.grep("hello")

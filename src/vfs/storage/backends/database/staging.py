@@ -82,6 +82,8 @@ class PreImage:
     data: bytes | None = None
     lines: int | None = None
     verified: bool = False
+    mime_type: str | None = None  # the type the row held, for the record of a session's change
+    executable: bool | None = None  # the bit the row held
 
 
 @dataclass
@@ -479,6 +481,8 @@ class WritePlan:
                     else None
                 ),
                 data=row.get("data"),
+                mime_type=row.get("mime_type"),
+                executable=row.get("executable"),
             ),
             version=row["version"] + 1,
         )

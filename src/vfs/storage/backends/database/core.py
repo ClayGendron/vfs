@@ -37,6 +37,7 @@ its first touch and its planner statistics.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import random
 from typing import TYPE_CHECKING, Any, Final, TypeVar
 
@@ -99,6 +100,18 @@ _LOWERED_FROM: Final = "vfs_busy_timeout_lowered_from"
 # ---------------------------------------------------------------------------
 # The statement that begins a SQLite transaction
 # ---------------------------------------------------------------------------
+
+
+def advisory_key(text: str) -> int:
+    """Stable signed-64 advisory-lock key derived from *text*.
+
+    Every rival instance hashing the same handle — the durable mount
+    identity once adopted, the schema-qualified table name before it exists —
+    lands on the same key, and the signed range is what Postgres's
+    ``pg_advisory_xact_lock(bigint)`` accepts.
+    """
+    digest = hashlib.blake2b(text.encode(), digest_size=8).digest()
+    return int.from_bytes(digest, "big", signed=True)
 
 
 def begin_statement(*, writer: bool, tag: str | None = None) -> str:
@@ -273,6 +286,29 @@ class EngineCore:
         """
         if self.profile.name == "postgresql":
             await connection.execute(select(func.pg_advisory_xact_lock(key)))
+
+    async def try_shared_point(self, connection: AsyncConnection, key: int) -> bool:
+        """Ask the point *key* shared and without a wait, held until the transaction ends; whether it was granted.
+
+        Many transactions hold one point shared at once, and each makes a
+        holder of the whole point, :meth:`serialization_point`, wait for
+        its commit. On Postgres it is ``pg_try_advisory_xact_lock_shared``,
+        which answers false when the whole point is held or waited for.
+        Elsewhere nothing is sent and the answer is true: SQLite's writer
+        is the point, and an engine with no declared point has none.
+        """
+        if self.profile.name != "postgresql":
+            return True
+        asked = await connection.execute(select(func.pg_try_advisory_xact_lock_shared(key)))
+        return bool(asked.scalar_one())
+
+    async def shared_point(self, connection: AsyncConnection, key: int) -> None:
+        """Take the point *key* shared, waiting for a holder of the whole point; nothing is sent off Postgres.
+
+        It is ``pg_advisory_xact_lock_shared``, held until the transaction ends.
+        """
+        if self.profile.name == "postgresql":
+            await connection.execute(select(func.pg_advisory_xact_lock_shared(key)))
 
     @staticmethod
     def has_table(connection: Connection, table: Table) -> bool:

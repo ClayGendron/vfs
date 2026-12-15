@@ -41,6 +41,7 @@ from dataclasses import KW_ONLY, InitVar, dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Final, Literal, cast, get_args
 
+from vfs.paths import TMP_ROOT, normalize_path, validate_path
 from vfs.result_errors import ErrorKind, ResultError, classified
 
 if TYPE_CHECKING:
@@ -81,9 +82,14 @@ EVERYONE_NAME: Final = "*"
 GROUP_NAME_PREFIX: Final = "group:"
 """Group ids carry this prefix; no caller's ``sub`` does, so the two never collide."""
 
+AUDIENCE_NAME_PREFIX: Final = "audience:"
+"""A recorded audience's owner id carries this prefix; no principal, grant or group member does."""
+
 MAX_SUBJECTS: Final = 64
 """The declared bound on a subject set. An oversize set is refused at the
 edge with a classified error; the type's own check is narrowing only."""
+
+_RESERVED_PREFIXES: Final = (GROUP_NAME_PREFIX, AUDIENCE_NAME_PREFIX)
 
 MAX_PRINCIPAL_ID_LENGTH: Final = 255
 """The widest principal id, in characters: what an owner, actor, subject,
@@ -163,12 +169,12 @@ def principal_id(value: object) -> str | None:
     """Return ``value`` when it is a lawful, unreserved principal name, else ``None``.
 
     The name must pass :func:`lawful_name` and may not be ``system``,
-    ``anon``, ``*`` or a ``group:`` name.
+    ``anon``, ``*``, a ``group:`` name or an ``audience:`` name.
     """
     if not isinstance(value, str) or not lawful_name(value):
         return None
     text = str.__str__(value)
-    if text in _RESERVED_NAMES or text == EVERYONE_NAME or text.startswith(GROUP_NAME_PREFIX):
+    if text in _RESERVED_NAMES or text == EVERYONE_NAME or text.startswith(_RESERVED_PREFIXES):
         return None
     return text
 
@@ -211,6 +217,9 @@ class Principal:
         if sub == EVERYONE_NAME or sub.startswith(GROUP_NAME_PREFIX):
             msg = f"a sub may not be {EVERYONE_NAME!r} or start with {GROUP_NAME_PREFIX!r}: those name grant rows"
             raise ValueError(msg)
+        if sub.startswith(AUDIENCE_NAME_PREFIX):
+            msg = f"a sub may not start with {AUDIENCE_NAME_PREFIX!r}: that names the audience of a session"
+            raise ValueError(msg)
         if _RESERVED_NAMES.get(sub) != kind and (sub in _RESERVED_NAMES or kind in _RESERVED_NAMES.values()):
             msg = f"the names {sorted(_RESERVED_NAMES)} are reserved for their own principal kinds, which take no other"
             raise ValueError(msg)
@@ -238,7 +247,17 @@ _DOORS: Final = (
     "authority_from_token",
     "authority_from_attestation",
 )
-_REBUILD_DOORS: Final[tuple[str, ...]] = ()
+_REBUILD_DOORS: Final[tuple[str, ...]] = ("Authority.in_session",)
+
+_SESSION_FOLDER_SEGMENTS: Final = 2
+
+
+def _is_session_folder(folder: str) -> bool:
+    """Whether *folder* is the folders' root and exactly two segments, written as a path keeps them."""
+    head = TMP_ROOT + "/"
+    if not folder.startswith(head) or not validate_path(folder)[0] or normalize_path(folder) != folder:
+        return False
+    return len(folder[len(head) :].split("/")) == _SESSION_FOLDER_SEGMENTS
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,6 +275,12 @@ class Authority:
     and a call without the module's own token raises ``TypeError`` naming
     them. ``door`` is that token and no caller's argument. A class
     statement that subclasses it raises ``TypeError``.
+
+    ``session_folder`` is the :term:`session folder` of the session a
+    call is made through, and ``None`` for a call made through none. No
+    caller sets it: a handle that ``fs.session`` returns carries it. It
+    is part of the value, so the same people through two sessions are
+    two authorities, and each holds its own folder alone.
     """
 
     subjects: frozenset[Principal]
@@ -263,6 +288,7 @@ class Authority:
     provenance: Provenance
     narrowing: Narrowing = Narrowing.NONE
     source_identity: str | None = None
+    session_folder: str | None = None
     _: KW_ONLY
     door: InitVar[object] = None
 
@@ -336,6 +362,28 @@ class Authority:
         """Nobody in particular, by name: holds only what a mount gives everyone."""
         nobody = Principal(ANONYMOUS_NAME, kind="anonymous")
         return cls(subjects=frozenset({nobody}), actor=nobody, provenance="constructed", door=_DOOR)
+
+    def in_session(self, folder: str) -> Authority:
+        """Return this authority carrying *folder*, the folder of the session a call is made through.
+
+        The kernel's ``session`` calls it once for each handle, and no other code does. A call
+        that carries a folder holds everything beneath it in the root storage, and holds nothing
+        else beneath ``/tmp``. Two authorities of the same people through two sessions are not
+        equal. It raises ``ValueError`` for a path that is not ``/tmp`` and exactly two segments
+        written as a path keeps them.
+        """
+        if not isinstance(folder, str) or not _is_session_folder(folder):
+            msg = f"a session's folder is /tmp, its owner's segment and its id, got {describe_name(folder)}"
+            raise ValueError(msg)
+        return Authority(
+            subjects=self.subjects,
+            actor=self.actor,
+            provenance=self.provenance,
+            narrowing=self.narrowing,
+            source_identity=self.source_identity,
+            session_folder=folder,
+            door=_DOOR,
+        )
 
     @property
     def is_system(self) -> bool:

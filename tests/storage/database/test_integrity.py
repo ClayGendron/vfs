@@ -545,6 +545,9 @@ async def test_accept_body_sqlite_invalid_utf8_offload_bounds_fallback_and_diale
         raw_bytes=b"v2",
         text="v2",
         metrics=acceptance_module.BodyMetrics("b" * 64, 2, 1),
+        kind="file",
+        mime_type="text/plain",
+        executable=False,
     )
     assert await acceptance_module._lock_body(_FakeSession(), tables, POSTGRESQL, cand) is True  # ty: ignore[invalid-argument-type]
     assert "convert_to(vfs_content.content, 'UTF8')" in compiled_sql[0] and "FOR UPDATE" in compiled_sql[0]

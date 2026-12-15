@@ -56,7 +56,16 @@ def test_run_has_no_length_and_no_rows() -> None:
         run[0]  # ty: ignore[not-subscriptable]
     for name in ("rows", "next_after", "paths", "filter"):
         assert not hasattr(run, name), name
-    assert set(Run.model_fields) == {"ops", "errors", "stdout", "stderr", "exit_code", "statuses", "fuel_used"}
+    assert set(Run.model_fields) == {
+        "ops",
+        "errors",
+        "stdout",
+        "stderr",
+        "saved",
+        "exit_code",
+        "statuses",
+        "fuel_used",
+    }
     assert set(Outcome.model_fields) == {"ops", "errors"}
 
 

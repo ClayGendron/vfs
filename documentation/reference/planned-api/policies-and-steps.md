@@ -2,7 +2,7 @@
 
 A [policy](../glossary.md#policy) is a function you write that VFS shows each [step](../glossary.md#step) before the step runs. The policy allows the step, denies it, or (when asking ships) asks its caller. This page lists the full design, including what is still planned. [Interrupt a Job and Ask a Person](../../how-to/interrupt-a-job-and-ask-a-person.md) shows it in use.
 
-> **Partially built.** `@policy`, `Policy`, `Decision`, `Step`, `Mutation`, `Line`, all 26 verb step classes, and `policies=` / `add_policy` / `remove_policy` / `policies()` on the file system are built — see [Policies](../python-api/policies.md) and [Steps](../python-api/steps.md). Asking (`interrupt`, `require_approval`, `policies.review`), `step.parameters()`, `step.to_payload()`, `RewindStep`, and per-session policies remain planned.
+> **Partially built.** `@policy`, `Policy`, `Decision`, `Step`, `Mutation`, `Line`, all 26 verb step classes, and `policies=` / `add_policy` / `remove_policy` / `policies()` on the file system are built — see [Policies](../python-api/policies.md) and [Steps](../python-api/steps.md). Asking (`interrupt`, `require_approval`, `policies.review`), `step.parameters()`, `step.to_payload()`, and per-session policies remain planned. A rewind that puts files back is built, and has no step class of its own.
 
 Every name is imported from `vfs`.
 
@@ -49,7 +49,7 @@ fs.add_policy(a_policy)
 fs.remove_policy(a_policy)
 fs.policies()                      # a tuple, in order
 
-fs.session(authority, id, policies=[...])
+await fs.session(id, principal=..., policies=[...])
 ```
 
 Policies are kept and asked in the order they were added. A change to the list is seen by the next step. Two different policies may not share a name. Nothing about a policy is stored. Each process holds its own list, and a session's policies are passed each time the session is asked for.
@@ -72,7 +72,7 @@ VFS builds a step and hands it to a policy. A step is frozen, so a policy reads 
 
 | Attribute | Type | Meaning |
 |---|---|---|
-| `step.verb` | `str` | The verb's name, such as `"edit"`, or `"rewind"` |
+| `step.verb` | `str` | The verb's name, such as `"edit"` |
 | `step.reach` | Tuple of paths | Every path the step acts on |
 | `step.subtree` | `bool` | True when the step acts on everything beneath its reach, as a delete of a directory does |
 | `step.authority` | `Authority` | The caller |
@@ -85,14 +85,14 @@ Each step class adds the arguments of its own verb. An `EditStep` has `path`, `o
 
 ### The Step Classes
 
-There are 27 step classes, one for each of the 26 verbs and one more, `RewindStep`. `Step` is the base of them all, and `Mutation` is the base of the 17 that change something.
+There are 26 step classes, one for each of the 26 verbs. `Step` is the base of them all, and `Mutation` is the base of the 16 that change something.
 
 | Group | Classes |
 |---|---|
-| Under `Mutation` | `WriteStep`, `EditStep`, `DeleteStep`, `RestoreStep`, `DestroyStep`, `MkdirStep`, `MkedgeStep`, `RmedgeStep`, `MoveStep`, `CopyStep`, `ChmodStep`, `GrantStep`, `RevokeStep`, `SetPostureStep`, `AddMemberStep`, `RemoveMemberStep`, `RewindStep` |
+| Under `Mutation` | `WriteStep`, `EditStep`, `DeleteStep`, `RestoreStep`, `DestroyStep`, `MkdirStep`, `MkedgeStep`, `RmedgeStep`, `MoveStep`, `CopyStep`, `ChmodStep`, `GrantStep`, `RevokeStep`, `SetPostureStep`, `AddMemberStep`, `RemoveMemberStep` |
 | Not under `Mutation` | `ReadStep`, `StatStep`, `LsStep`, `TreeStep`, `GlobStep`, `GrepStep`, `SearchStep`, `TraverseStep`, `GrantsStep`, `ExecStep` |
 
-`RewindStep` is the one step that is no verb. It is a rewind that puts a session's files back, and a policy is asked about it once, as a whole. `ExecStep` is a call of `exec`. It is in no group, so a policy names it directly, as `Mutation | ExecStep`.
+A rewind that puts a session's files back is no verb and has no step class. Each batch it will send is shown to the policies as the step of its own verb, a `WriteStep`, a `DeleteStep`, a `RestoreStep` or a `MoveStep`, all before the first change. `ExecStep` is a call of `exec`. It is in no group, so a policy names it directly, as `Mutation | ExecStep`.
 
 ## When a Policy Is Asked
 

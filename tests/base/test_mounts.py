@@ -494,7 +494,7 @@ async def test_attach_mount_step_refuses_a_kernel() -> None:
 async def test_a_session_keeps_the_read_family_refusal() -> None:
     """Kills: a kernel test that refuses any object with a mount table; a session holds none."""
     fs = AsyncVirtualFileSystem()
-    session = fs.session(Authority.system())
+    session = await fs.session(authority=Authority.system())
     with pytest.raises(TypeError, match="read family"):
         await fs.add_mount(session, "/s")  # ty: ignore[invalid-argument-type]
 

@@ -81,6 +81,7 @@ from sqlalchemy import and_, column, delete, insert, or_, select, text, update, 
 
 from vfs.authority import (
     ANONYMOUS_NAME,
+    AUDIENCE_NAME_PREFIX,
     EVERYONE_NAME,
     GROUP_NAME_PREFIX,
     SYSTEM_NAME,
@@ -89,7 +90,7 @@ from vfs.authority import (
 )
 from vfs.deadline import Deadline
 from vfs.ops import VERB_RUNGS, Needs
-from vfs.paths import ROOT, Path
+from vfs.paths import ROOT, TMP_ROOT, Path
 from vfs.results import ErrorKind, Grant, Grants, Membership, ResultError, Severity, classified, refused
 from vfs.storage.backends.database.descent import (
     ancestor_chain,
@@ -102,7 +103,6 @@ from vfs.storage.backends.database.descent import (
     tombstone_side,
 )
 from vfs.storage.backends.database.dialects import arm_budget, chunked, membership_budget
-from vfs.storage.backends.database.failures import plain
 from vfs.storage.backends.database.labels import (
     inflight_marks,
     inflight_postures,
@@ -134,9 +134,10 @@ from vfs.storage.grants import (
     resolve,
     subtract,
 )
+from vfs.storage.request_keys import plain
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     from sqlalchemy import CTE, Column, ColumnElement, FromClause, Select, Subquery, Table
     from sqlalchemy.engine import CursorResult, RowMapping
@@ -148,6 +149,9 @@ if TYPE_CHECKING:
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.backends.database.labels import Mark
     from vfs.storage.grants import GrantLevel, Pieces, Posture, PostureRows
+
+JOINED_FOLDERS: Final = 8
+"""The joins with a session's folder one cached resolution remembers, oldest dropped."""
 
 RIGHTS_CACHE: Final = 1_024
 """Resolved authorities remembered per mount at most, one per subject set."""
@@ -198,10 +202,11 @@ class Resolution:
     weighs them once.
     """
 
-    __slots__ = ("_by_rung",)
+    __slots__ = ("_by_rung", "_joined")
 
     def __init__(self, by_rung: Mapping[GrantLevel, Rights]) -> None:
         self._by_rung: dict[GrantLevel, Rights] = dict(by_rung)
+        self._joined: OrderedDict[str, Resolution] = OrderedDict()
 
     @classmethod
     def compile(
@@ -236,6 +241,59 @@ class Resolution:
     def compiled(self) -> tuple[Rights, ...]:
         """Every compile, highest rung first."""
         return tuple(self._by_rung[level] for level in reversed(GRANTABLE_LEVELS))
+
+    def sealed_at(self, prefix: str) -> Resolution:
+        """These rights with *prefix* and everything beneath it sealed at every rung (:meth:`Rights.sealed_at`)."""
+        return self._restated(lambda rights: rights.sealed_at(prefix), lambda _level: None)
+
+    def through(self, folder: str) -> Resolution:
+        """These rights joined with *folder*, the folder of the session a call is made through.
+
+        Everything beneath *folder* is held at every rung, and the
+        folder itself at ``list`` and ``read`` alone, so a call through
+        the session changes what is inside its folder and never the
+        folder. The last :data:`JOINED_FOLDERS` joins are remembered,
+        oldest dropped, so the calls of one handle in a row build the
+        join once.
+        """
+        found = self._joined.get(folder)
+        if found is not None:
+            self._joined.move_to_end(folder)
+            return found
+        shown = LEVEL_RANK["read"]
+        joined = self._restated(
+            lambda rights: rights.with_folder(folder, itself=rights.need <= shown),
+            lambda level: LEVEL_RANK[level] <= shown,
+        )
+        self._joined[folder] = joined
+        while len(self._joined) > JOINED_FOLDERS:
+            self._joined.popitem(last=False)
+        return joined
+
+    def remembers(self, folder: str) -> bool:
+        """Whether the join with *folder* is among those remembered."""
+        return folder in self._joined
+
+    def joined(self) -> tuple[Resolution, ...]:
+        """The joins remembered, oldest first."""
+        return tuple(self._joined.values())
+
+    def _restated(self, change: Callable[[Rights], Rights], apart: Callable[[GrantLevel], object]) -> Resolution:
+        """Each rung's rights passed through *change*, a rung aliased to the one above it kept aliased.
+
+        Two neighbouring rungs for which *apart* answers differently
+        are changed separately even when one restates the other.
+        """
+        by_rung: dict[GrantLevel, Rights] = {}
+        above: Rights | None = None
+        changed: Rights | None = None
+        for level in reversed(GRANTABLE_LEVELS):
+            rights = self._by_rung[level]
+            alias = above is not None and rights.restates(above) and apart(level) == apart(above.level)
+            changed = changed.at_level(level) if alias and changed is not None else change(rights)
+            by_rung[level] = changed
+            above = rights
+        return Resolution(by_rung)
 
 
 class RightsKey(NamedTuple):
@@ -315,6 +373,17 @@ class RightsCache:
         while len(self._cached) > 1 and (len(self._cached) > self._entries or self._held > self._budget):
             self._drop(next(iter(self._cached)))
 
+    def weigh_again(self, subjects: tuple[str, ...]) -> None:
+        """Weigh the entry held for *subjects* again, after its resolution remembered another join."""
+        found = self._cached.get(subjects)
+        if found is None:
+            return
+        entry = found._replace(weight=weight(found.resolution))
+        self._cached[subjects] = entry
+        self._held += entry.weight - found.weight
+        while len(self._cached) > 1 and self._held > self._budget:
+            self._drop(next(iter(self._cached)))
+
     def _drop(self, subjects: tuple[str, ...]) -> None:
         gone = self._cached.pop(subjects, None)
         if gone is not None:
@@ -327,14 +396,16 @@ def weight(resolution: Resolution) -> int:
     The pieces are computed here if they were not yet, so the estimate
     counts what a view will hold, not only what the compile made. A
     tuple two compiles share — an aliased rung's spans or pieces — is
-    counted once.
+    counted once. The joins the resolution remembers are counted with
+    it, a string they share with it once.
     """
     held = 0
     seen: set[int] = set()
+    compiles = [rights for found in (resolution, *resolution.joined()) for rights in found.compiled()]
     # The arm tuples are built here; holding them keeps their ids from being reused mid-count.
-    kept = [tuple((arm.owner, arm.prefixes) for arm in rights.owner_arms) for rights in resolution.compiled()]
-    for rights, arms in zip(resolution.compiled(), kept, strict=True):
-        for part in (rights.spans, rights.roots, rights.holes, arms, rights.ranges()):
+    kept = [tuple((arm.owner, arm.prefixes) for arm in rights.owner_arms) for rights in compiles]
+    for rights, arms in zip(compiles, kept, strict=True):
+        for part in (rights.spans, rights.roots, rights.holes, rights.sealed, arms, rights.ranges()):
             held += _size(part, seen)
     return held
 
@@ -346,8 +417,15 @@ async def resolve_authority(
     membership_budget: int,
     authority: Authority,
     cache: RightsCache | None,
+    *,
+    keeps_folders: bool = False,
 ) -> Resolution | ResultError:
     """*authority*'s rights, from the cache or from the rows; a refusal when the walk breaks its bound.
+
+    With *keeps_folders*, the storage keeps session folders: every
+    authority but the system's is sealed out of ``/tmp`` before its
+    compile is cached, and an authority that carries a session's folder
+    is then joined with that one folder, in memory.
 
     A held entry is revalidated by its own ids' stamps, read before the
     relabel marks so a write that lands between the two is one the next
@@ -369,6 +447,30 @@ async def resolve_authority(
     """
     if authority.is_system:
         return Resolution.everything()
+    found = await _sealed_resolution(
+        session, tables, profile, membership_budget, authority, cache, keeps_folders=keeps_folders
+    )
+    folder = authority.session_folder
+    if isinstance(found, ResultError) or not keeps_folders or folder is None:
+        return found
+    remembered = found.remembers(folder)
+    joined = found.through(folder)
+    if cache is not None and not remembered:
+        cache.weigh_again(authority.subject_names)
+    return joined
+
+
+async def _sealed_resolution(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    authority: Authority,
+    cache: RightsCache | None,
+    *,
+    keeps_folders: bool,
+) -> Resolution | ResultError:
+    """A named or anonymous *authority*'s stored rights, sealed out of ``/tmp`` where the storage keeps folders."""
     subjects = authority.subject_names
     known = cache.ids(subjects) if cache is not None else None
     if cache is not None and known is not None:
@@ -393,6 +495,8 @@ async def resolve_authority(
     rows += [GrantRow(EVERYONE_NAME, prefix, level) for prefix, level in postures.items()]
     pending = [mark.path for mark in marks]
     resolution = Resolution.compile(closures, rows, owner_floor=not authority.is_anonymous, pending=pending)
+    if keeps_folders:
+        resolution = resolution.sealed_at(TMP_ROOT)
     if cache is not None and await read_revision(session, tables) == opened:
         cache.put(RightsKey(subjects, stamp, marks), stamped, resolution)
     return resolution
@@ -1420,8 +1524,8 @@ def _units(entry: Table, rights: Rights, bind_cap: int) -> list[Clause]:
     ranges = rights.ranges()
     everyone = entry.c.everyone_level >= rights.need
     units = [Clause(everyone, 1)]
-    if rights.holes:
-        outside = _piece_units(entry.c.path, pieces(subtract(FULL, rights.holes)))
+    if rights.unlabelled:
+        outside = _piece_units(entry.c.path, pieces(subtract(FULL, rights.unlabelled)))
         units = [Clause(and_(unit.predicate, everyone), unit.binds + 1) for unit in outside]
     units += _piece_units(entry.c.path, ranges.arms)
     per_unit = max(1, min(_OWNER_PIECES_PER_UNIT, (bind_cap - 1) // 2))
@@ -1561,8 +1665,11 @@ def membership_refusal(op: str, group: str, member: str, authority: Authority) -
 
 
 def _lawful_principal(principal: object) -> bool:
-    """Whether *principal* may be named on a row: a lawful name and not reserved."""
-    return isinstance(principal, str) and lawful_name(principal) and str.__str__(principal) not in RESERVED_PRINCIPALS
+    """Whether *principal* may be named on a row: a lawful name, not reserved, and no audience's id."""
+    if not isinstance(principal, str) or not lawful_name(principal):
+        return False
+    text = str.__str__(principal)
+    return text not in RESERVED_PRINCIPALS and not text.startswith(AUDIENCE_NAME_PREFIX)
 
 
 async def _upsert_grant(

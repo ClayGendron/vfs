@@ -229,6 +229,7 @@ async def grep_rows(
     mint: VidMint,
     wall_seconds: float = WALL_TIME_BUDGET,
     view: Visibility | None = None,
+    kept_out: Sequence[str] = (),
     scope: AdmittedScope | None = None,
 ) -> Rows[GrepHit]:
     """One row per matching entry, index side unioned with the scan side.
@@ -248,7 +249,9 @@ async def grep_rows(
     partial *view* every candidate passes the view beside the structural
     gates, before any body is fetched, so the matcher never reads a row
     the caller cannot see. The scan tier's cut counts only rows the caller may read; the index side's cuts,
-    over surrogate ids, still count hidden ones, files awaiting the index among them.
+    over surrogate ids, still count hidden ones, files awaiting the index among them. *kept_out* names the
+    directories whose bodies no index takes and the caller reaches: their files that await nothing are read
+    by one more fetch of the scan tier, bounded to those directories, so no other caller's grep visits them.
     """
     try:
         admissions, trashed = trash_scope(globs, scope)
@@ -383,6 +386,37 @@ async def grep_rows(
                     view=view,
                 )
                 scanned = len(nominated)
+                if overflow and "candidate budget" not in truncations:
+                    truncations.append("candidate budget")
+                admitted, completed = await _gated(
+                    executor, gates, nominated, gated=gated, trashed=trashed, deadline=deadline
+                )
+                if not completed and WALL_TIME_CAUSE not in truncations:
+                    truncations.append(WALL_TIME_CAUSE)
+                for mapping in admitted:
+                    candidates.setdefault(mapping["path"], mapping)
+            room = remaining - scanned
+            if kept_out and not scan_all and room > 0:
+                # Bodies no index takes await nothing: they are read by the range of their directory.
+                nominated, overflow = await entries_for_scan(
+                    session,
+                    tables,
+                    profile,
+                    parameter_budget,
+                    membership_budget,
+                    (*gates.admissions, *channels.prefilter),
+                    wanted,
+                    everything=False,
+                    fetched=fetched,
+                    limit=room,
+                    deadline=deadline,
+                    trashed=trashed,
+                    scope_roots=channels.roots,
+                    scope_facts=scope_facts(tables.entry, profile, parameter_budget, membership_budget, channels.arms),
+                    view=view,
+                    kept_out=kept_out,
+                )
+                scanned += len(nominated)
                 if overflow and "candidate budget" not in truncations:
                     truncations.append("candidate budget")
                 admitted, completed = await _gated(

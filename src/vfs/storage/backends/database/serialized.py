@@ -3,8 +3,8 @@
 A serialized verb rewrites or hides part of the namespace that other
 rows depend on — a subtree's path caches, the tombstone over a whole
 tree, the rows a purge destroys — so it cannot interleave with another
-such verb. Each one's first statement takes the per-mount serialization
-point (:func:`serialize`: a locking read of the one-row lock table,
+such verb. The first statement of each one's body takes the per-mount
+serialization point (:func:`serialize`: a locking read of the one-row lock table,
 which nothing else reads, so a verb never holds up a write, a read or a
 rights compile), and every read runs after it inside the same
 transaction, so refusal checks judge post-rival state and later targets
@@ -126,7 +126,11 @@ class PendingRow(NamedTuple):
 
 
 async def serialize(session: AsyncSession, lock: Table) -> None:
-    """Take the serialization point — always the verb's first statement.
+    """Take the serialization point — always the first statement of the verb's body.
+
+    A change through a session takes its life's point and confirms its
+    session before its body, where it holds nothing another caller needs,
+    so a verb waiting there holds up no other verb.
 
     One locking read of the mount's single lock row, held to the end of
     the transaction: rival serialized verbs queue on it, and nothing

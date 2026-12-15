@@ -34,7 +34,7 @@ from vfs.paths import TRASH_ROOT, _under_meta_root
 from vfs.pattern_matching import ROW_GATE_FIELDS, PatternError, compile_filter, escape_glob
 from vfs.storage.backends.database import dialects
 from vfs.storage.backends.database.addressing import address_channel
-from vfs.storage.backends.database.descent import liveness_filters
+from vfs.storage.backends.database.descent import descendants, liveness_filters
 from vfs.storage.backends.database.dialects import EXPRESSION_DEPTH_RESERVE, arm_budget, chunked
 from vfs.storage.backends.database.membership import rare
 from vfs.storage.backends.database.pathterms import ChannelTerms, compile_channel
@@ -208,6 +208,7 @@ def pushdown_terms(
     *,
     hide_meta: bool,
     trashed: bool = False,
+    index_bounds: Sequence[ColumnElement[bool]] = (),
 ) -> Pushdown:
     """The SQL terms the candidate fetch may carry beside the id chunk.
 
@@ -221,9 +222,10 @@ def pushdown_terms(
     budget so the id chunk always keeps room, and a channel wider than
     *fan_arms* (the caller's channel fan, one OR branch per arm) is
     dropped whole — narrowing is a convenience the statement may
-    decline; ``passes_gates`` stays the authority.
+    decline; ``passes_gates`` stays the authority. A search's
+    *index_bounds* always ride, beside the liveness term.
     """
-    liveness = liveness_filters(entry, profile, include_meta=not hide_meta, trashed=trashed)
+    liveness = [*liveness_filters(entry, profile, include_meta=not hide_meta, trashed=trashed), *index_bounds]
     terms: list[ColumnElement[bool]] = [*liveness]
     binds = static_binds(liveness)
     ceiling = membership_budget // 2
@@ -279,6 +281,8 @@ async def entries_for_scan(
     scope_roots: Sequence[str] = (),
     scope_facts: ScopeFacts = NO_SCOPE_FACTS,
     view: Visibility | None = None,
+    index_bounds: Sequence[ColumnElement[bool]] = (),
+    kept_out: Sequence[str] = (),
 ) -> ScanNominees:
     """Scan-tier candidate entry rows in path order, capped at *limit*.
 
@@ -313,18 +317,26 @@ async def entries_for_scan(
     group's terms, and the deadline, read before each statement, does
     not interrupt one in flight; a predicate over a bound list of the
     caller's spans is the direction that stops that work growing with
-    the caller's grants.
+    the caller's grants. *index_bounds* are a search's own terms, which
+    every statement carries beside the base and which spend their binds
+    with the rights. With *kept_out*, the fetch reads in place of the
+    rows awaiting the index the ``encoded`` rows beneath those
+    directories: bodies no index takes, which await nothing, each
+    directory one range of the path's key.
     """
     entry = tables.entry
     kinds = kind_membership(entry)
-    base = [kinds.predicate]
-    if not everything:
+    beneath = [or_(*(descendants(entry.c.path, root, profile) for root in kept_out))] if kept_out else []
+    base = [kinds.predicate, *index_bounds, *beneath]
+    if kept_out:
+        base.append(entry.c.encoded)
+    elif not everything:
         base.append(rare(profile, ~entry.c.encoded))
     columns = [entry.c.entry_id, *(entry.c[field] for field in sorted((fetched | FETCH_RIDE) - {"content", "vid"}))]
     clauses = None if view is None else view.clauses()
     cap = min(parameter_budget // 2, profile.expression_depth_budget - EXPRESSION_DEPTH_RESERVE)
     groups = [] if clauses is None else _packed(clauses, cap)
-    spend = max((group.binds for group in groups), default=0)
+    spend = max((group.binds for group in groups), default=0) + static_binds([*index_bounds, *beneath])
     rights: list[tuple[ColumnElement[bool], ...]] = [()] if clauses is None else [(g.predicate,) for g in groups]
     # The ext ride fits what the widest group leaves; wider, it drops to the gate.
     room = min(membership_budget, dialects.membership_budget(profile, parameter_budget - spend))

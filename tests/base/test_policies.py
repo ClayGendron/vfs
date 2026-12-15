@@ -681,7 +681,8 @@ async def test_the_proofs_of_three_cross_mount_groups_read_the_callers_rights_on
             await fs.close()
 
     def rights_reads(log: Recorded) -> int:
-        return sum("FROM vfs_grants" in sql for sql in log)
+        # The read of the caller's own grants, by principal; a posture read names one principal and a chain.
+        return sum("vfs_grants.principal_id IN" in sql for sql in log)
 
     added: dict[int, int] = {}
     for count in (10, 1_000):

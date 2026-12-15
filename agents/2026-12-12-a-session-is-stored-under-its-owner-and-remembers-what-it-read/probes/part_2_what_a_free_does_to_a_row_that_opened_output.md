@@ -1,0 +1,51 @@
+# Part 2: what a free does to a row that opened
+
+Run on 2026-12-13 against `dev` at `63e83d8d`, by [the probe beside this page](part_2_what_a_free_does_to_a_row_that_opened.py), on SQLite 3.53.1 in WAL mode and on Postgres 16.16 at READ COMMITTED, for part 2's seventh round, which answers H1 of [the review of part 8](../reviews/2026-12-13-part-8-spec-review.md). Each statement was sent as text, through `sqlite3` and `psycopg`, and not through the kernel store. A forming row is a row of `vfs_sessions` inserted with `removed_at` set and `id` kept, as part 8's making writes it, and its opening is part 8's step 4.3. The statements are part 2's as amended: the reclaim's read; its free, `UPDATE vfs_sessions SET id = NULL WHERE session_key IN (...) AND id IS NOT NULL AND removed_at <= :grace RETURNING session_key`; `reclaim_markers`'s read of `id IS NULL AND removed_at IS NOT NULL`, `FOR UPDATE` on Postgres, and the deletes of children for the keys it read alone; the delete of markers with the same test; the removal's close, its free `... AND removed_at <= :closed_by`, where `closed_by` is the time of its own close or the grace's bound when it took the row on, and its second read when the free changes no row. Every row has four turns, which stand in for `SESSION_CHILDREN`. The row's age is a clock value the probe binds: a row closed at 12:00 and a pass at 14:00, so the grace's bound is 13:00. "Waited" means the second statement had not returned 0.4 s after it was sent and returned once the first committed. Line 1b runs the free as it stood at `3852fb81`, and the second line 5 runs the removal's free with `removed_at IS NOT NULL` alone, the review's fix text, each for the difference. The orders are those the review ran, on both engines here: its case 1 is line 1, its case 2 line 2, its case 3 line 4, its case 4 lines 1 and 6, and its case 5 the free of line 1; its one SQLite order is line 1. Lines 3, 5 and 7 are added: the opening sent while the free is open, a row opened and closed again before the free, and a later pass.
+
+- **SQLite: version:** 3.53.1
+- **SQLite: 1. the fork's opening, after the pass's read:** 1 row opened
+- **SQLite: 1. the round, with a forming row opened since its read, a closing row and a marker:** {'read as closing': [1, 2], 'read as markers': [3], 'freed': [2], 'reclaimed': [2, 3], 'not markers': [], 'children deleted': 8, 'markers deleted': 2}
+- **SQLite: 1. the opened fork after the round:** live, id 'fork-1', 4 turns
+- **SQLite: 1. the closing row and the marker after the round:** ('no row, 0 turns', 'no row, 0 turns')
+- **SQLite: 1b. the same order with the free as it stood at 3852fb81:** freed 1; the fork: live, id None, 4 turns
+- **SQLite: 2. the free sent while the opening was open: waited, then freed:** True, []
+- **SQLite: 2. the opened fork after the round:** live, id 'fork-2', 4 turns
+- **SQLite: 3. the opening sent while the free was open: waited, then opened:** True, 0 rows: the fork answers that it was ended before it was made
+- **SQLite: 3. the round's reclaim of the freed key:** reclaimed [6], 4 turns, 1 marker; the key: no row, 0 turns
+- **SQLite: 4. a removal that took on a forming row before its opening:** took it on past the grace; the free changed no row; read again: live; busy, no step 4
+- **SQLite: 4. the opened fork after it:** live, id 'fork-4', 4 turns
+- **SQLite: 4. the removal called again:** closed it; freed 1; step 4 deleted 4 turns and 1 marker; True
+- **SQLite: 4. the fork's key after it:** no row, 0 turns
+- **SQLite: 5. as amended: the first removal, after the fork opened and a second removal closed it:** took it on past the grace; the free changed no row; read again: closing; busy, no step 4
+- **SQLite: 5. as amended: the row the second removal is closing:** closing, id 'fork-5as', 4 turns
+- **SQLite: 5. with removed_at IS NOT NULL alone: the first removal, after the fork opened and a second removal closed it:** took it on past the grace; freed 1; step 4 deleted 4 turns and 1 marker; True
+- **SQLite: 5. with removed_at IS NOT NULL alone: the row the second removal is closing:** no row, 0 turns
+- **SQLite: 6. reclaim_markers of a live row's key: reclaimed, not markers, turns deleted:** ([], [10], 0)
+- **SQLite: 6. the delete of markers by that key:** 0 rows; the row: live, id 'fork-6', 4 turns
+- **SQLite: 7. a later pass's round:** {'read as closing': [8], 'read as markers': [], 'freed': [8], 'reclaimed': [8], 'not markers': [], 'children deleted': 4, 'markers deleted': 1}
+- **SQLite: 7. markers left after it:** 0
+- **SQLite: 7. rows standing, id and live:** [('fork-1', True), ('fork-1b', True), ('fork-2', True), ('fork-6', True)]
+- **Postgres: server:** 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)
+- **Postgres: 1. the fork's opening, after the pass's read:** 1 row opened
+- **Postgres: 1. the round, with a forming row opened since its read, a closing row and a marker:** {'read as closing': [1, 2], 'read as markers': [3], 'freed': [2], 'reclaimed': [2, 3], 'not markers': [], 'children deleted': 8, 'markers deleted': 2}
+- **Postgres: 1. the opened fork after the round:** live, id 'fork-1', 4 turns
+- **Postgres: 1. the closing row and the marker after the round:** ('no row, 0 turns', 'no row, 0 turns')
+- **Postgres: 1b. the same order with the free as it stood at 3852fb81:** freed 1; the fork: live, id None, 4 turns
+- **Postgres: 2. the free sent while the opening was open: waited, then freed:** True, []
+- **Postgres: 2. the opened fork after the round:** live, id 'fork-2', 4 turns
+- **Postgres: 3. the opening sent while the free was open: waited, then opened:** True, 0 rows: the fork answers that it was ended before it was made
+- **Postgres: 3. the round's reclaim of the freed key:** reclaimed [6], 4 turns, 1 marker; the key: no row, 0 turns
+- **Postgres: 4. a removal that took on a forming row before its opening:** took it on past the grace; the free changed no row; read again: live; busy, no step 4
+- **Postgres: 4. the opened fork after it:** live, id 'fork-4', 4 turns
+- **Postgres: 4. the removal called again:** closed it; freed 1; step 4 deleted 4 turns and 1 marker; True
+- **Postgres: 4. the fork's key after it:** no row, 0 turns
+- **Postgres: 5. as amended: the first removal, after the fork opened and a second removal closed it:** took it on past the grace; the free changed no row; read again: closing; busy, no step 4
+- **Postgres: 5. as amended: the row the second removal is closing:** closing, id 'fork-5as', 4 turns
+- **Postgres: 5. with removed_at IS NOT NULL alone: the first removal, after the fork opened and a second removal closed it:** took it on past the grace; freed 1; step 4 deleted 4 turns and 1 marker; True
+- **Postgres: 5. with removed_at IS NOT NULL alone: the row the second removal is closing:** no row, 0 turns
+- **Postgres: 6. reclaim_markers of a live row's key: reclaimed, not markers, turns deleted:** ([], [10], 0)
+- **Postgres: 6. the delete of markers by that key:** 0 rows; the row: live, id 'fork-6', 4 turns
+- **Postgres: 7. a later pass's round:** {'read as closing': [8], 'read as markers': [], 'freed': [8], 'reclaimed': [8], 'not markers': [], 'children deleted': 4, 'markers deleted': 1}
+- **Postgres: 7. markers left after it:** 0
+- **Postgres: 7. rows standing, id and live:** [('fork-1', True), ('fork-1b', True), ('fork-2', True), ('fork-6', True)]
+- **Postgres: schema dropped:** probe_part_2_r7

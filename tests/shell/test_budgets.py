@@ -109,7 +109,7 @@ def test_the_verb_budget_is_one_named_default_the_machine_shares() -> None:
 async def test_a_host_budget_applies_to_every_line_on_the_router(sent: list[str]) -> None:
     fs = AsyncVirtualFileSystem(shell_budgets={"verb_calls": 5})
     first = await fs.cli(touches(100), authority=ADA)
-    second = await fs.session(ADA).cli(touches(100))
+    second = await (await fs.session(authority=ADA)).cli(touches(100))
     spent(first)
     spent(second)
     assert len(sent) == 10
@@ -218,7 +218,7 @@ async def test_the_router_lowers_a_budget_and_refuses_a_raise(sent: list[str]) -
 
 
 async def test_the_session_lowers_a_budget_and_refuses_a_raise(sent: list[str]) -> None:
-    session = AsyncVirtualFileSystem(shell_budgets={"verb_calls": 8}).session(ADA)
+    session = await AsyncVirtualFileSystem(shell_budgets={"verb_calls": 8}).session(authority=ADA)
     await _every_face_holds(lambda line, limits: session.cli(line, limits=limits), sent)
 
 
@@ -238,7 +238,7 @@ def test_the_sync_facade_lowers_a_budget_and_refuses_a_raise(sent: list[str]) ->
 
 def test_the_sync_session_lowers_a_budget_and_refuses_a_raise(sent: list[str]) -> None:
     with VirtualFileSystem(shell_budgets={"verb_calls": 8}) as fs:
-        session = fs.session(ADA)
+        session = fs.session(authority=ADA)
         _sync_face_holds(lambda line, limits: session.cli(line, limits=limits), sent)
 
 
@@ -435,12 +435,12 @@ async def test_deadline_ms_host_budget_and_lowering(monkeypatch: pytest.MonkeyPa
         captured_seconds.append(seconds)
         return orig_after(seconds)
 
-    async def stub_run_line(*_args: Any, **kwargs: Any) -> Run:
+    async def stub_run_line(*_args: Any, **kwargs: Any) -> tuple[Run, None]:
         captured_deadlines.append(kwargs.get("deadline"))
-        return host_module.Run(ops=("cli",), stdout="ok\n", stderr="", exit_code=0)
+        return host_module.Run(ops=("cli",), stdout="ok\n", stderr="", exit_code=0), None
 
     monkeypatch.setattr(host_module.Deadline, "after", classmethod(spy_after))
-    monkeypatch.setattr(host_module, "run_line", stub_run_line)
+    monkeypatch.setattr(host_module, "_line_run", stub_run_line)
     ok = await fs.cli("echo ok", limits={"deadline_ms": 4_000}, authority=ADA)
     assert ok.success and ok.stdout == "ok\n"
     assert captured_seconds == [4.0]

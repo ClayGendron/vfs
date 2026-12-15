@@ -41,7 +41,7 @@ from vfs.decisions import Decision
 from vfs.kernel_store import DESTROY_CHUNK, KernelStore, PassCursor
 from vfs.kernel_store import destroy as destroy_mod
 from vfs.kernel_store.calls import _cutoff_and_floor, call_writers_destroyer
-from vfs.results import Severity
+from vfs.results import ResultError, Severity
 from vfs.steps import Step
 from vfs.storage.backends.database import seams
 from vfs.storage.backends.database.failures import StaleSnapshot
@@ -134,8 +134,10 @@ def _call_row(call_id: str, started_at: datetime, *, verb: str = "read", path: s
         "target": None,
         "path_count": 1,
         "paths": None,
+        "session_owner_id": None,
         "session_id": None,
         "turn_id": None,
+        "turn_number": None,
         "job_id": None,
         "request_key": None,
         "client": None,
@@ -262,8 +264,10 @@ async def test_log_false_writes_no_row_and_opens_no_store(place: RecordPlace, tm
         assert (await fs.write(path="/a.txt", content="hello\n", authority=SYSTEM)).success
         assert (await fs.read("/a.txt", authority=ALICE)).success
         assert (await fs.cli("cat /a.txt", authority=ALICE)).success
-        assert (await fs.destroy(authority=SYSTEM)).success
         assert fs._kernel_store._core is None
+        # The pass looks whether the place keeps sessions another process made, and makes no table to look.
+        assert (await fs.destroy(authority=SYSTEM)).success
+        assert fs._kernel_store._ready is False
     finally:
         await fs.close()
 
@@ -278,7 +282,7 @@ async def test_log_false_writes_no_row_and_opens_no_store(place: RecordPlace, tm
     assert [name for name in existing if name.startswith(("vfs_kernel_", "vfs_call"))] == []
 
     # Part B: a log=False kernel over an existing database with expired rows writes nothing, removes nothing,
-    # and opens zero kernel-store connections even across destroy().
+    # and opens zero kernel-store connections until destroy() looks for sessions to end.
     seed_fs, _, seed_clock = _make_fs(place, log=True, log_lifetime=timedelta(seconds=10))
     try:
         assert (await seed_fs.read("/a.txt", authority=ALICE)).success
@@ -307,27 +311,29 @@ async def test_log_false_writes_no_row_and_opens_no_store(place: RecordPlace, tm
         assert (await off_fs.write(path="/b.txt", content="two\n", authority=SYSTEM)).success
         assert (await off_fs.read("/b.txt", authority=ALICE)).success
         assert (await off_fs.cli("cat /b.txt", authority=ALICE)).success
-        assert (await off_fs.destroy(authority=SYSTEM)).success
         assert off_fs._kernel_store._core is None
+        assert opened == []
+        # The pass reads the kernel's tables for sessions to end, which no log setting turns off.
+        assert (await off_fs.destroy(authority=SYSTEM)).success
     finally:
         event.remove(Pool, "connect", on_connect)
         await off_fs.close()
 
-    assert opened == []
     assert await _fetch_table(place, "calls") == before_calls
     assert await _fetch_table(place, "call_subjects") == before_subjects
     assert await _fetch_table(place, "call_writers") == before_writers
     assert await _fetch_table(place, "call_losses") == before_losses
 
-    # Part C: sync VirtualFileSystem(log=False) end-to-end opens no kernel store.
+    # Part C: sync VirtualFileSystem(log=False) opens no kernel store before its destroy, which makes no table.
     sync_db = tmp_path / "sync_off.db"
 
     def run_sync_off() -> None:
         with VirtualFileSystem(storage=SQLiteStorage(path=str(sync_db)), log=False) as sync_fs:
             assert sync_fs.write(path="/s.txt", content="sync", authority=SYSTEM).success
             assert sync_fs.read("/s.txt", authority=ALICE).success
-            assert sync_fs.destroy(authority=SYSTEM).success
             assert sync_fs._fs._kernel_store._core is None
+            assert sync_fs.destroy(authority=SYSTEM).success
+            assert sync_fs._fs._kernel_store._ready is False
 
     await asyncio.to_thread(run_sync_off)
 
@@ -1305,10 +1311,20 @@ async def test_a_failed_pass_keeps_its_chunks_and_warns(place: RecordPlace, capl
         await _seed_calls(fs._kernel_store, expired_rows)
 
         tries = 0
+        sessions_ended = False
+        end_sessions = fs._end_sessions
+
+        async def end_sessions_then_count() -> ResultError | None:
+            nonlocal sessions_ended
+            left = await end_sessions()
+            sessions_ended = True
+            return left
+
+        fs._end_sessions = end_sessions_then_count
 
         async def fail_third_chunk() -> None:
             nonlocal tries
-            tries += 1
+            tries += sessions_ended
             if tries == 3:
                 seams.clear("kernel-store:before-try")
                 raise DatabaseError("DELETE", {}, RuntimeError("injected chunk 3 fault"))

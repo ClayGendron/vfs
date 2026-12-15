@@ -212,12 +212,15 @@ async def _stat_rows(storage: DatabaseStorage, table: str | None = None) -> list
     return [(str(row[0]), None if row[1] is None else str(row[1]), str(row[2])) for row in rows]
 
 
-async def _trash_root_stat(storage: DatabaseStorage) -> str:
-    """The trash-root index's ``sqlite_stat1`` text: the row count, then the rows per distinct value, all one NULL."""
+async def _rows_analyzed(storage: DatabaseStorage) -> str:
+    """The row count a pass analyzed and the rows per everyone level, which are equal on a store of one level.
+
+    The first two numbers of the everyone-path index's ``sqlite_stat1`` text: that index holds every row.
+    """
     [stat] = [
-        stat for _tbl, idx, stat in await _stat_rows(storage, "vfs_entries") if idx == "ix_vfs_entries_trash_root"
+        stat for _tbl, idx, stat in await _stat_rows(storage, "vfs_entries") if idx == "ix_vfs_entries_everyone_path"
     ]
-    return stat
+    return " ".join(stat.split()[:2])
 
 
 async def _index_list(storage: DatabaseStorage, table: str) -> Sequence[Any]:
@@ -346,7 +349,7 @@ class TestPlannerStatistics:
         rows = await _stat_rows(storage, "vfs_entries")
         indexes = await _index_list(storage, "vfs_entries")
         assert len(rows) == len(indexes) == 18
-        assert await _trash_root_stat(storage) == "11201 11201"
+        assert await _rows_analyzed(storage) == "11201 11201"
         await storage.close()
 
     @pytest.mark.slow
@@ -547,7 +550,7 @@ class TestPlannerStatistics:
         async with storage._host.session_factory() as session:
             conn = await session.connection(execution_options={"vfs_no_begin": True})
             assert (await conn.exec_driver_sql("PRAGMA analysis_limit")).scalar_one() == 0
-        stat = await _trash_root_stat(storage)
+        stat = await _rows_analyzed(storage)
         first, second = stat.split()
         assert first == second and first.isdigit()
         await storage.close()
@@ -652,7 +655,7 @@ class TestPlannerStatistics:
         assert read.success is True and len(read.rows) == len(entries)
         await storage._host.settle_statistics()
         rows = len(entries) + CROSSING_ROOTS * 3 + 1
-        assert await _trash_root_stat(storage) == f"{rows} {rows}"
+        assert await _rows_analyzed(storage) == f"{rows} {rows}"
         assert _count(traced, PASS_BEGIN) == 1
         assert _count(traced, ENTRIES_ANALYZE) == 1
         assert _pass_outcome(traced) == "commit"

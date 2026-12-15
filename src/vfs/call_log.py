@@ -25,7 +25,7 @@ from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence, S
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import islice
-from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol, TypeVar, assert_never
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol, TypeVar, assert_never, cast
 
 from vfs.authority import Authority, effective_caller, lawful_name, owner_key
 from vfs.call_ids import (
@@ -33,7 +33,7 @@ from vfs.call_ids import (
     call_scope,
     current_call,
     current_client,
-    current_session_id,
+    current_session,
     ulid_at,
 )
 from vfs.deadline import Stopwatch
@@ -576,10 +576,12 @@ class CallLog:
             call_id=ulid_at(started_at),
             parent_call_id=parent_call_id,
             kernel=kernel,
-            session_id=current_session_id(kernel),
             request_key=request_key,
             client=_validated_client(),
         )
+        label = current_session(kernel)
+        if label is not None:
+            call.session_owner_id, call.session_id, call.turn_id, call.turn_number = label
         if self._account.enter_call(call.call_id, started_at):
             self._store.wake_behind()
         return (call, started_at, watch)
@@ -672,8 +674,10 @@ class CallLog:
                 "target": target_val,
                 "path_count": path_count,
                 "paths": paths_json,
+                "session_owner_id": call.session_owner_id,
                 "session_id": call.session_id,
                 "turn_id": call.turn_id,
+                "turn_number": call.turn_number,
                 "job_id": call.job_id,
                 "request_key": call.request_key,
                 "client": call.client,
@@ -707,6 +711,7 @@ class CallLog:
 # ---------------------------------------------------------------------------
 
 _Cls = TypeVar("_Cls", bound=type[Any])
+_Method = TypeVar("_Method", bound="Callable[..., Any]")
 
 
 def logs_calls(cls: _Cls) -> _Cls:
@@ -717,6 +722,19 @@ def logs_calls(cls: _Cls) -> _Cls:
             raise AttributeError(msg)
         setattr(cls, name, _wrap_method(name, cls.__dict__[name]))
     return cls
+
+
+def logged_as(name: str) -> Callable[[_Method], _Method]:
+    """Decorate a private kernel coroutine so each call of it is logged as the public method *name*.
+
+    The coroutine takes the arguments of *name* by the same names, since
+    the log reads a call's paths and text by name.
+    """
+
+    def decorate(method: _Method) -> _Method:
+        return cast("_Method", _wrap_method(name, method))
+
+    return decorate
 
 
 # ---------------------------------------------------------------------------
@@ -743,7 +761,7 @@ _OP_PATH_COLS: Final[dict[Op, frozenset[str]]] = {
     for op, shape in OP_PATHS.items()
 }
 _NON_OP_OMIT: Final[dict[str, frozenset[str]]] = {
-    "cli": frozenset({"line", "cwd", "authority"}),
+    "cli": frozenset({"line", "cwd", "authority", "router"}),
     "add_mount": frozenset({"path", "authority"}),
     "remove_mount": frozenset({"path", "authority"}),
     "update_mount": frozenset({"path", "authority"}),

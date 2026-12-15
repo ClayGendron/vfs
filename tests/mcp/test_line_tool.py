@@ -100,6 +100,13 @@ def test_cli_tool_metadata_constants() -> None:
     assert "A final plain cat of one image can return it inline within the media budget." in CLI_DESCRIPTION
 
 
+def test_the_cli_description_says_output_past_the_reply_is_not_saved() -> None:
+    """Guards the sentence a model reads before it writes a line: a long command is redirected to a file first."""
+    told = "Output past the reply is cut and not saved: narrow it with head, tail or sed -n, or redirect it to a file."
+    assert CLI_DESCRIPTION.endswith(told)
+    assert "Use head, tail or sed -n to narrow large output." not in CLI_DESCRIPTION
+
+
 @pytest.mark.parametrize("revision", ALL_REVISIONS)
 def test_cli_tool_definition_matches_revision(revision: Revision) -> None:
     tool = cli_tool_definition(revision=revision)

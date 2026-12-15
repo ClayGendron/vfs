@@ -3,7 +3,7 @@
 Topology verbs rewrite the namespace's shape — parent pointers, path
 caches, and the segment postings that mirror the path column inside the
 same transaction. Each is a serialized verb (``serialized.py``): its
-first statement takes the per-mount serialization point, its claims are
+body's first statement takes the per-mount serialization point, its claims are
 guarded on the version it judged, and a guard miss redrives the whole
 verb from a fresh snapshot. The tombstone verbs that hide and reveal
 rows without moving them live in ``trash.py``.
@@ -43,7 +43,7 @@ from vfs.models import Change, content_digest, encoded_at_creation
 from vfs.models.rows import vid_at
 from vfs.models.versioning import diff_line_count
 from vfs.ops import VERB_RUNGS
-from vfs.paths import MAX_STORED_PATH_LENGTH, ROOT, Path, byte_length
+from vfs.paths import MAX_STORED_PATH_LENGTH, ROOT, Path, beneath_tmp, byte_length
 from vfs.results import ErrorKind, ResultError, Rows, already_exists, classified, refused, stale_vid
 from vfs.results.kinds import TARGET_KEY
 from vfs.storage.backends.database.authorized import (
@@ -92,6 +92,8 @@ from vfs.storage.backends.database.serialized import (
     serialize,
     snapshot_columns,
 )
+from vfs.storage.backends.database.session_changes import ChangeNote, notes_of
+from vfs.storage.backends.database.session_folders import stamp_crossed
 from vfs.storage.backends.database.staging import occupant_exists, occupant_record, required_refusal
 from vfs.storage.backends.database.trash import tombstone_roots
 from vfs.storage.backends.database.trash_history import record_change
@@ -149,6 +151,7 @@ _OCCUPANT_COLUMNS: Final[tuple[str, ...]] = (
     "source",
     "mime_type",
     "lines",
+    "executable",
 )
 
 _MUTATED_SOURCE_VID: Final = "if_vids names a source that an earlier pair in this call already moved or wrote"
@@ -205,6 +208,7 @@ class _Transfer:
     dest_required: Mapping[Path, VidOrAbsent]
     move_srcs: Counter[Path]
     committed_kinds: dict[str, str]
+    keeps_folders: bool = False
 
     @property
     def entry(self) -> Table:
@@ -342,6 +346,7 @@ async def transfer_rows(
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
     if_dest_vids: Mapping[Path, VidOrAbsent] | None = None,
     mint: VidMint,
+    keeps_folders: bool = False,
 ) -> Rows[Change]:
     """Adjudicate and apply a batch of moves or copies, pair by pair.
 
@@ -388,6 +393,7 @@ async def transfer_rows(
         dest_required=if_dest_vids or {},
         move_srcs=move_srcs,
         committed_kinds=committed_kinds,
+        keeps_folders=keeps_folders,
     )
     ledger = _Ledger()
     for pair in operations:
@@ -598,6 +604,19 @@ async def _apply_replacing_copy(call: _Transfer, dest: Path, plan: _ReplacingCop
     version = occupant["version"] if status == "unchanged" else occupant["version"] + 1
     carried = occupant if status == "unchanged" else src_full
     change = _pending(dest, status, carried, version, occupant["entry_id"])
+    if status != "unchanged" and (notes := notes_of(call.session)) is not None:
+        notes.append(
+            ChangeNote(
+                "written",
+                occupant["kind"],
+                occupant["entry_id"],
+                str(dest),
+                version_before=occupant["version"],
+                version_after=version,
+                mime_before=occupant["mime_type"],
+                executable_before=bool(occupant["executable"]),
+            )
+        )
     return _Landed(change, [occupant["entry_id"]], mutated=status != "unchanged", warnings=pair_warnings)
 
 
@@ -621,7 +640,14 @@ async def _apply_move(
     moved = await _execute_move(call, src_row, dest, plan.parent_id, postures, own)
     if isinstance(moved, ResultError):
         return _Refusal([moved])
+    into_tmp = beneath_tmp(str(dest))
+    if call.keeps_folders and into_tmp != beneath_tmp(src_row["path"]):
+        landed = [src_row["entry_id"], *moved]
+        await stamp_crossed(call.session, call.tables, call.profile, call.membership_budget, landed, into_tmp=into_tmp)
     change = _pending(dest, "created", src_row, src_row["version"] + 1, src_row["entry_id"])
+    if (notes := notes_of(call.session)) is not None:
+        # The file the move replaced is noted first: it left the path before the source took it.
+        notes.extend(_changed(what, row, str(dest)) for what, row in (("deleted", occupant), ("moved", src_row)) if row)
     return _Landed(change, [src_row["entry_id"], *moved], replaced=occupant)
 
 
@@ -640,7 +666,20 @@ async def _apply_copy(
     # The fallback only: a copy's destination is always re-read, so its row reports the hash the copy inserted.
     carried = next(row for row in subtree if row["path"] == str(src))
     change = _pending(dest, "created", carried, 1, id_map[plan.src_row["entry_id"]])
+    if (notes := notes_of(session)) is not None:
+        # By the path each landed at, so the copied directory is noted before every entry beneath it.
+        landed = sorted((plan.new_paths[row["entry_id"]], row) for row in subtree)
+        notes.extend(
+            ChangeNote("made", row["kind"], id_map[row["entry_id"]], path, version_after=1) for path, row in landed
+        )
     return _Landed(change, list(id_map.values()))
+
+
+def _changed(what: Literal["deleted", "moved"], row: RowMapping, dest: str) -> ChangeNote:
+    """The note of a root a move took to *dest*, or of the live file it replaced there, one version on."""
+    path_before = row["path"] if what == "moved" else None
+    versions = {"version_before": row["version"], "version_after": row["version"] + 1}
+    return ChangeNote(what, row["kind"], row["entry_id"], dest, path_before=path_before, **versions)
 
 
 async def _enrich_move_misses(

@@ -10,6 +10,11 @@
     "types": []
   },
   {
+    "term": "Audience",
+    "summary": "The set of people a session acts for when it acts for more than one, stored with a number of its own.",
+    "types": ["AsyncSessionAudience", "SessionAudience"]
+  },
+  {
     "term": "Call log",
     "summary": "The kernel record of every verb call, shell line, and mount change, kept in four SQL tables for at least log_lifetime.",
     "types": []
@@ -40,6 +45,11 @@
     "types": []
   },
   {
+    "term": "Fork",
+    "summary": "A new session that holds another session's turns before a cut, and shares its files.",
+    "types": ["SessionParent"]
+  },
+  {
     "term": "Hit",
     "summary": "A row of grep or search: one entry the verb found, with the lines it matched or the score and regions that ranked it.",
     "types": ["GrepHit", "SearchHit"]
@@ -65,6 +75,11 @@
     "types": ["Mount"]
   },
   {
+    "term": "Owner id",
+    "summary": "The name of whoever a session belongs to: a principal id, an audience's id, or system.",
+    "types": []
+  },
+  {
     "term": "Page",
     "summary": "One part of a listing from ls, tree or glob: at most limit rows after a key, and the key of the next part.",
     "types": []
@@ -80,6 +95,11 @@
     "types": []
   },
   {
+    "term": "Rewind",
+    "summary": "Taking a session back to before one of its turns, and, when asked, putting back the files it changed since, all or nothing.",
+    "types": ["Rewind"]
+  },
+  {
     "term": "Rights history",
     "summary": "The append-only mount record of every committed change to grants and memberships, kept for the life of the mount in two SQL tables.",
     "types": []
@@ -91,12 +111,17 @@
   },
   {
     "term": "Session",
-    "summary": "The record VFS keeps of one conversation with an agent, which remembers the files the agent has seen and where its shell is.",
+    "summary": "The record VFS keeps of one conversation with an agent, which remembers the files the agent has read and where its shell is.",
     "types": ["AsyncSession", "Session"]
   },
   {
+    "term": "Session folder",
+    "summary": "The directory under /tmp a session keeps its working files in, reached only through that session and removed with it.",
+    "types": []
+  },
+  {
     "term": "Stamp",
-    "summary": "A note a session keeps that the agent has seen one path, and what was there when it did.",
+    "summary": "A note a session keeps that the agent was shown one file, and at which version.",
     "types": []
   },
   {
@@ -122,7 +147,7 @@
   {
     "term": "Turn",
     "summary": "One message from the user and everything the agent does to answer it, as one part of a session.",
-    "types": []
+    "types": ["Turn", "TurnPage"]
   },
   {
     "term": "Vid",

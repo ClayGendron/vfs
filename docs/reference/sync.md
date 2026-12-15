@@ -52,7 +52,7 @@ assert not any(t.name == "vfs-sync-loop" for t in threading.enumerate())
 
 Every verb of `AsyncVirtualFileSystem`, with the same parameters: `read`, `stat`, `ls`, `tree`, `write`, `edit`, `delete`, `restore`, `sweep`, `mkdir`, `mkedge`, `rmedge`, `move`, `copy`, `glob`, `grep`, `search`, `traverse`, `exec`, `grant`, `revoke`, `grants`, `set_posture`, `add_member`, `remove_member`. Each returns what the kernel's returns: `exec` a `Run`, every other verb a `Rows`.
 
-Every management method, with the same parameters: `add_mount`, `remove_mount`, `update_mount`, `locate`, `locate_edge`. Each returns what the kernel's returns and raises what the kernel's raises. `mounts()` and `capabilities()` answer without a hop. `session(authority, id)` returns a `Session` without a hop.
+Every management method, with the same parameters: `add_mount`, `remove_mount`, `update_mount`, `locate`, `locate_edge`. Each returns what the kernel's returns and raises what the kernel's raises. `mounts()` and `capabilities()` answer without a hop. `session(id, ...)`, `sessions(...)` and `remove_session(owner, id)` each make the hop and return what the kernel's returns.
 
 ## Refusals
 
@@ -86,7 +86,7 @@ assert refused.errors[0].kind is ErrorKind.backend_unavailable
 
 ## Session
 
-`VirtualFileSystem.session(authority: Authority | None = None, id: str | None = None) -> Session`. The call makes no hop, issues no statement and stores nothing; its arguments, defaults and refusals are [AsyncSession](session.md#construction)'s. The twin wraps an `AsyncSession` over the facade's kernel; `authority` and `id` are the wrapped session's. There is nothing to close.
+`VirtualFileSystem.session(id: str | None = None, *, authority: Authority | None = None, principal: str | None = None, audience: Sequence[str] | None = None, actor: str | None = None) -> Session`. The call makes the hop and finds the stored session or makes it; its arguments, defaults and refusals are [AsyncSession](session.md#construction)'s. The twin wraps an `AsyncSession` over the facade's kernel; `authority`, `id`, `owner_id` and `audience` are the wrapped session's. There is nothing to close.
 
 Every session verb, with `AsyncSession`'s parameters, goes through the facade's hop. On a closed facade a session verb answers as the facade's own verb does.
 
@@ -94,7 +94,7 @@ Every session verb, with `AsyncSession`'s parameters, goes through the facade's 
 from vfs import Authority, Principal
 
 with VirtualFileSystem(storage=InMemoryStorage()) as owner_fs:
-    s = owner_fs.session(Authority.of(Principal("alice")), "conv_123")
+    s = owner_fs.session("conv_123", authority=Authority.of(Principal("alice")))
     assert s.id == "conv_123"
     assert s.write(path="/a.txt", content="x").success is True
     assert s.read("/a.txt").one().content == "x"

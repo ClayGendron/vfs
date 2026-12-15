@@ -52,6 +52,8 @@ struct OutputState {
     progress: bool,
     terminal: Option<super::TerminalSpan>,
     active_terminal: Option<ActiveTerminal>,
+    /// Where the line ended, set once by a line that ran to its end.
+    end: Option<super::EndState>,
 }
 
 /// Memory, execution slice, loop, verb-call budgets, cancellation, and latched fatal state.
@@ -106,6 +108,7 @@ impl Hub {
                 progress: false,
                 terminal: None,
                 active_terminal: None,
+                end: None,
             },
             budgets: BudgetState {
                 memory_used: 0,
@@ -251,6 +254,14 @@ impl Hub {
 
     pub fn take_terminal(&mut self) -> Option<super::TerminalSpan> {
         self.output.terminal.take()
+    }
+
+    pub fn set_end(&mut self, end: super::EndState) {
+        self.output.end = Some(end);
+    }
+
+    pub fn take_end(&mut self) -> Option<super::EndState> {
+        self.output.end.take()
     }
 
     pub fn emit(&mut self, stream: Stream, bytes: &[u8]) -> Result<(), Fatal> {
