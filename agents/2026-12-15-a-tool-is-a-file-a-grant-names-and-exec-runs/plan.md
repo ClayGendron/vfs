@@ -105,7 +105,7 @@ Run on 2026-12-15 by the probe, on a SQLite file system with one policy that rec
 | 1 | This plan. | the ten specs |
 | [2](part-2-the-meta-root-is-a-directory-on-every-storage-and-agents-is-an-ordinary-name.md) | `/.vfs` is a directory on every storage: `stat` answers it, `ls` lists the trash head, and it stays out of every listing that does not name it. `/.agents` is an ordinary name. A WebAssembly module is sniffed as `application/wasm`. | the meta root, decisions 1 to 6, 12, 15 to 17, 19 and 21 |
 | [3](part-3-a-storage-answers-the-rung-a-caller-holds-at-each-of-many-paths-in-one-call.md) | A storage answers what one caller holds at many paths in one call, `rungs_at`, as a mapping from path to rung, in one statement for each budget slice. | the rung at many paths; the job spec's decision 18, whose `holds_all` it replaces for a catalogue |
-| 4 | A function marked `@tool` and registered is a name and a manual at `/.vfs/bin/<name>`. `stat`, `ls`, `tree`, scoped `glob` and `grep`, and `read` answer it by the caller's rung, and a name below `list` leaves no trace. Nothing runs. | the host tool, decisions on registration, names, the schema and the manual; the views, decisions 2 to 4 and 6 |
+| [4](part-4-a-registered-function-is-a-name-and-a-manual-in-vfs-bin-shown-by-the-callers-rung.md) | A function marked `@tool` and registered is a name and a manual at `/.vfs/bin/<name>`. `stat`, `ls`, `tree`, scoped `glob` and `grep`, and `read` answer it by the caller's rung, and a name below `list` leaves no trace. Nothing runs. | the host tool, decisions on registration, names, the schema and the manual; the views, decisions 2 to 4 and 6 |
 | 5 | `exec` of a tool's path runs the function for a caller who holds `contribute`, given an object: `arguments={...}`, or the words `--json '{...}'`. `--help` prints the manual at `read` and runs nothing. The return becomes a `Run`, a `ToolError` an exit status, and a deadline or a spent budget its own status. The call is one policy step and one log row. | the umbrella, decisions 2, 3, 5, 6, 7 and 9; the host tool, the run step, the return and the budgets |
 | 6 | The words of a call are bound to the tool's schema by one table: options, positional words, connected input, and `@path`. A word the grammar refuses is exit status 2 and names the option. | the host tool, the binding table, the input binding and the feeding rule |
 | 7 | A tool's function is handed a context that carries the verbs as the caller, resolved from the directory the tool was run in, and names the caller, the directory, the environment and the session or `None`. | the host tool, the context; rulings 61, 62 and 65 |
@@ -145,7 +145,7 @@ A name is made by one part and read by the others.
 |---|---|---|
 | 2 | `media.WASM` | the synthesized rows of `/.vfs`; removes `AGENTS_ROOT`, `tool_path`, `skill_path` and the manifest names from `src/vfs/paths.py`; `Skill.to_entries(at=...)` |
 | 3 | `rungs_at`, `SupportsRungsAt` and the answer `Rungs` | the chunked rights read of the database storage |
-| 4 | `tool`, `Tool`, `add_tool`, `remove_tool`, the constructor's `tools=`, the catalogue, the manual's text, `SCHEMA_BYTES`, `TOOL_CATALOGUE_BYTES` | the router's read path for the head `/.vfs/bin` |
+| 4 | `tool`, `Tool`, `add_tool`, `remove_tool`, `tools()`, the constructor's `tools=`, the catalogue, the manual's text, the extension's exports `SHELL_BUILTINS` and `SHELL_KEYWORDS`; it declares no cap in bytes on a registered tool | the router's read path for the head `/.vfs/bin` |
 | 5 | `ToolError`, `TOOL_INPUT_BYTES`, `TOOL_OUTPUT_BYTES`, the executor a plain function runs in | the route of `exec` for a path the kernel serves; the row for `exec` in `VERB_RUNGS` (`src/vfs/ops.py:375`) |
 | 6 | the binding table and its refusals | nothing outside the tools directory |
 | 7 | `ToolContext`, `AsyncToolContext` | nothing outside the tools directory |
@@ -199,7 +199,7 @@ Each part repeats its own under the template's heading. The umbrella's section "
 - `ctx.interrupt`, `approval=True`, the identity of a waiting call by `version=`, and an MCP server's elicitation: the second part of spec 3.
 - A stored WebAssembly program, the language guests and every wasiverse program: spec 6.
 - `jq`: spec 6, which folds it.
-- A manual printed by each builtin, which the umbrella's choice 1 names as work ruling 53 leaves: the shell's, and no part of this work.
+- A manual printed by each builtin, which the umbrella's choice 1 names as work ruling 53 leaves. It is the shell's and is on `dev`: `NAME --help`, `help NAME` and `man NAME` print it (`src/vfs/shell/manuals.py:1-10`). No part of this work adds to it.
 - A request key for `exec`: ruling 56 leaves it out of 0.1.0.
 - A tool that is another framework's object: ruling 68.
 - A bare name on the default `PATH` for a connected server's tool. The MCP directory's choice 1 keeps the full path and lets a caller add the server's `tools` directory to its own `PATH`; part 11 carries it.
