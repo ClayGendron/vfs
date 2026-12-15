@@ -141,7 +141,16 @@ The part was built as written and failed. The three most likely ways, each INFER
 
 ## Disposition
 
-Awaits the answers.
+Written on 2026-12-15 with the answers. Every finding is accepted.
+
+- **H1: accepted and fixed.** Decision 20 gains the two rows for a posted request's answer. The third row given is not a row of its own: the row for a lost connection now says how one arrives over HTTP, with the same answer. The sentence beneath the table is the one given. "Builds on" says the gate was run for HTTP and what it showed. Part 11's decision 38 tells a lost session by the recorded 404 and reads no message, and part 13's decision 37 reads the same record; both are listed under the reversals. The cases are added to `test_each_end_has_one_answer` and `test_nothing_is_sent_again`.
+- **M1: accepted and fixed**, with the row and the sentence given, and the three rows after the send now say "after the request was entered".
+- **M2: accepted and fixed**, with the three texts. What a call does when the snapshot is due and no walk may start is also the part's new choice 7, since the side taken stops every tool of a server one of whose lists fails.
+- **M3: accepted and fixed.** Decision 22 and the test, and one sentence in part 9's decision 17.
+- **M4: accepted and fixed.** "Builds on" and Scope; the sentence in decision 22 is removed.
+- **L1 to L9: accepted and fixed**, each with the text given. L9 gains a test of its own.
+
+The part has not been reviewed a third time.
 
 ## Verdict
 
