@@ -26,10 +26,10 @@ To resolve a path:
 2. If one matches, use that override's permission.
 3. Otherwise, use the default.
 4. Then apply the :data:`~vfs.ops.WRITE_GATED_OPS` check.
-5. For a verb that reaches beneath its path (a cascading delete, a move
-   or a copy), a path that resolves
-   ``read_write`` is still refused when a ``read`` override lies
-   strictly beneath it.
+5. For a verb that reaches beneath its path (a cascading delete, a move,
+   a copy, or a prefix-inherited rights mutation — ``grant``, ``revoke``,
+   or ``set_posture``), a path that resolves ``read_write`` is still
+   refused when a ``read`` override lies strictly beneath it.
 
 Sort order is established once at construction time, so resolution is
 a single linear pass.  This is the same algorithm that ``_match_mount``
@@ -281,11 +281,12 @@ def check_writable_composed(layers: Iterable[PermissionLayer], op: str, *, subtr
 def reaches_beneath(op: Op, rel: Path, kwargs: Mapping[str, Any]) -> bool:
     """Return whether ``op`` at ``rel`` acts on every path beneath it.
 
-    A delete that cascades does, and so do a move and a copy. A delete that does not cascade, a
-    restore and a destroy only finish or undo an earlier delete, so a permission map judges them at
-    their own path alone.
+    A delete that cascades does, and so do a move, a copy, and the prefix-inherited rights
+    mutations (``grant``, ``revoke``, ``set_posture``). A delete that does not cascade, a
+    restore and a destroy only finish or undo an earlier delete, so a permission map judges
+    them at their own path alone.
     """
-    if op in ("move", "copy"):
+    if op in ("move", "copy", "grant", "revoke", "set_posture"):
         return True
     return op == "delete" and bool(kwargs.get("cascade", True))
 

@@ -19,12 +19,14 @@ from vfs.paths import (
     MAX_PATH_LENGTH,
     MAX_SEGMENT_LENGTH,
     METADATA_ROOT,
+    TRASH_ROOT,
     LocalAfter,
     Path,
     RelativePath,
     ResolvedPath,
     ResolvedRelativePath,
     address_of,
+    byte_length,
     check_mutable_path,
     check_reserved_path,
     check_target_path,
@@ -37,6 +39,7 @@ from vfs.paths import (
     normalize_path,
     normalize_relative_path,
     parse_kind,
+    rebase_overflows,
     resolve_path,
     resolve_relative_path,
     skill_manifest_path,
@@ -821,6 +824,63 @@ class TestRebaseLengthPolicy:
         local = global_path.without_mount(mount)
         assert local == DEEP_LOCAL
         assert isinstance(local, Path)
+
+    def test_rebase_overflows_catches_already_overlong_identity_paths(self):
+        overlong = "/" + "a" * MAX_PATH_LENGTH
+        assert byte_length(overlong) == MAX_PATH_LENGTH + 1
+        assert rebase_overflows("/", overlong) is True
+        assert rebase_overflows(overlong, "/") is True
+        assert rebase_overflows("/", DEEP_LOCAL) is False
+        assert rebase_overflows(DEEP_LOCAL, "/") is False
+        with pytest.raises(ValueError, match="Rebased path too long"):
+            Path._brand(overlong).with_mount("/")
+
+    def test_creating_mutations_reserve_room_for_trash_root(self):
+        # 1,013 bytes fits with /.vfs/trash (1,024); 1,014 overflows trash addressing.
+        max_stored = MAX_PATH_LENGTH - len(TRASH_ROOT)
+        stored_ok = Path("/" + "/".join(["a" * 200] * 5) + "/" + "b" * (max_stored - 1006))
+        stored_over = Path("/" + "/".join(["a" * 200] * 5) + "/" + "b" * (max_stored - 1005))
+        assert byte_length(stored_ok) == max_stored
+        assert byte_length(stored_over) == max_stored + 1
+
+        # Multibyte UTF-8 paths measure bytes, not characters: len < 1,013 but byte_length in {1013, 1014}.
+        mb_ok = Path("/" + "/".join(["é" * 100] * 5) + "/" + "a" * (max_stored - 1006))
+        mb_over = Path("/" + "/".join(["é" * 100] * 5) + "/" + "a" * (max_stored - 1005))
+        assert len(mb_over) < max_stored and byte_length(mb_ok) == max_stored and byte_length(mb_over) == max_stored + 1
+
+        # 1,013 bytes passes every creating and non-creating verb.
+        assert stored_ok.is_mutable_target is True
+        assert mb_ok.is_mutable_target is True
+        for op in (None, "write", "mkdir", "move", "edit", "delete"):
+            assert check_mutable_path(stored_ok, verb=op) == (True, ""), op
+            assert check_mutable_path(mb_ok, verb=op) == (True, ""), op
+        assert check_target_path(stored_ok, verb="write") == (True, "")
+        assert check_target_path(mb_ok, verb="write") == (True, "")
+
+        # 1,014 bytes is refused for creating verbs, but existing-path verbs still address it.
+        assert stored_over.is_mutable_target is False
+        assert mb_over.is_mutable_target is False
+        for op in (None, "write", "mkdir"):
+            for over in (stored_over, mb_over):
+                ok, reason = check_mutable_path(over, verb=op)
+                assert not ok and str(max_stored) in reason and TRASH_ROOT in reason, (op, reason)
+                assert resolve_path(str(over), mutation=True, verb=op).path is None
+        for over in (stored_over, mb_over):
+            ok, reason = check_target_path(over, verb="write")
+            assert not ok and str(max_stored) in reason
+        for op in ("move", "edit", "delete", "chmod"):
+            assert check_mutable_path(stored_over, verb=op) == (True, ""), op
+            assert resolve_path(str(stored_over), mutation=True, verb=op).path == stored_over
+
+        # Trash-addressing verbs (restore, destroy) accept full 1,024-byte root and submount trash paths.
+        root_trash_1024 = Path(TRASH_ROOT + str(stored_ok))
+        sub_stored = "/" + "/".join(["a" * 200] * 5) + "/" + "b" * (max_stored - 1008)
+        sub_trash_1024 = Path("/m" + TRASH_ROOT + sub_stored)
+        assert byte_length(root_trash_1024) == MAX_PATH_LENGTH
+        assert byte_length(sub_trash_1024) == MAX_PATH_LENGTH
+        for trash_addr in (root_trash_1024, sub_trash_1024):
+            for op in ("restore", "destroy"):
+                assert resolve_path(str(trash_addr), mutation=True, verb=op).path == trash_addr
 
     # --- brand-equivalence: the fast path agrees with the full gate ---
 

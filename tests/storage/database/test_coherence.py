@@ -25,7 +25,7 @@ from vfs.authority import Authority
 from vfs.models import Entry, EntryRow
 from vfs.models.rows import build_vfs_tables
 from vfs.offload import offload_pool
-from vfs.paths import MAX_PATH_LENGTH, Path
+from vfs.paths import Path
 from vfs.results import ErrorKind, Rows, Severity
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
@@ -1004,8 +1004,9 @@ class TestWriteVsTopologyCoherence:
         host = storage._host
         entry = host.tables.entry
         now = datetime.now(UTC)
-        # Fits as a live path; overflows once the longer destination prefix lands on /d.
-        long_tail = "/d/sub/" + "x" * (MAX_PATH_LENGTH - len("/d/sub/") - 10)
+        # Fits MAX_STORED_PATH_LENGTH (1,005 B); moved under /mmmmmmmmmmmm (13 B) -> 1,016 B (<=1,024, >1,013).
+        long_tail = "/d/sub/" + "/".join(["é" * 99] * 5) + "/x.t"
+        assert len(long_tail) < 1013 and len(long_tail.encode()) == 1005
         async with host.session_factory() as session:
             await begin_as_writer(session)
 
@@ -1035,7 +1036,7 @@ class TestWriteVsTopologyCoherence:
                     host.parameter_budget,
                     host.membership_budget,
                     op="move",
-                    operations=[ResolvedPair(src=Path("/d"), dest=Path("/" + "m" * 20))],
+                    operations=[ResolvedPair(src=Path("/d"), dest=Path("/mmmmmmmmmmmm"))],
                     authority=None,
                     mint=host.mint,
                 )

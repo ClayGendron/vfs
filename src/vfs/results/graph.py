@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Final, Self
 from pydantic import model_validator
 
 from vfs.models import EdgeRow, Node
-from vfs.paths import Path, rebase_overflows
+from vfs.paths import ROOT, Path, rebase_overflows
 from vfs.results.envelope import Outcome, _unaddressable, _validated_each, _validated_indexed
 from vfs.results.projection import validate_projection
 from vfs.results.render import render_graph
@@ -100,27 +100,42 @@ class Graph(Outcome):
         """New graph re-rooted under *mount*: every node, both ends of every edge, and every error.
 
         An empty *mount* is the identity, and a root *mount* stamps the
-        errors' provenance alone. A node or an edge whose path under the
-        mount would be longer than a path may be is dropped and recorded
-        as a ``vfs.unaddressable`` warning, as a row is.
+        errors' provenance while still guarding against already-overlong
+        nodes or edges. A node or an edge whose path under the mount
+        would be longer than a path may be is dropped and recorded as a
+        ``vfs.unaddressable`` warning, as a row is.
         """
-        rebased = super().with_mount(mount)
-        if not mount or mount == "/":
-            return rebased
-        prefix = Path(mount)
-        errors = list(rebased.errors)
+        if not mount:
+            return self
+        return self._rebase(Path(mount))
+
+    def _drop_overlong(self) -> Self:
+        return self._rebase(None)
+
+    def _rebase(self, mount: Path | None) -> Self:
+        errors = list(self.errors) if mount is None else [e.with_mount(mount) for e in self.errors]
+        check_mount = ROOT if mount is None else mount
+        if (
+            (mount is None or mount == "/")
+            and not any(rebase_overflows(check_mount, node.path) for node in self.nodes)
+            and not any(
+                rebase_overflows(check_mount, edge.source) or rebase_overflows(check_mount, edge.target)
+                for edge in self.edges
+            )
+        ):
+            return self if mount is None else self.model_copy(update={"errors": errors})
         nodes: list[Node] = []
         for node in self.nodes:
-            if rebase_overflows(prefix, node.path):
-                errors.append(_unaddressable(prefix, {"local_path": str(node.path)}))
+            if rebase_overflows(check_mount, node.path):
+                errors.append(_unaddressable(mount, {"local_path": str(node.path)}))
                 continue
-            nodes.append(node.with_mount(prefix))
+            nodes.append(node if mount is None else node.with_mount(mount))
         edges: list[EdgeRow] = []
         for edge in self.edges:
-            if rebase_overflows(prefix, edge.source) or rebase_overflows(prefix, edge.target):
-                errors.append(_unaddressable(prefix, {"local_path": str(edge.source), "target": str(edge.target)}))
+            if rebase_overflows(check_mount, edge.source) or rebase_overflows(check_mount, edge.target):
+                errors.append(_unaddressable(mount, {"local_path": str(edge.source), "target": str(edge.target)}))
                 continue
-            edges.append(edge.with_mount(prefix))
+            edges.append(edge if mount is None else edge.with_mount(mount))
         return self.model_copy(update={"nodes": tuple(nodes), "edges": tuple(edges), "errors": errors})
 
     def without_mount(self, mount: str) -> Self:

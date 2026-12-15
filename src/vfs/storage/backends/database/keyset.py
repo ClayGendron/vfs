@@ -86,15 +86,15 @@ async def filled(
     ``limit=None`` each stream is read whole in one statement. The
     frontier is the last path the slowest unfinished stream fetched;
     every row at or before it is in hand. A fill after the first batch
-    asks only the streams at the frontier. ``cut`` names the first path
-    the batch ``emit`` last handled left unjudged, as when its judge ran
-    out of time, or ``None``. Once a batch is cut, the fill ends with the
-    round: its stream stands at the last row it showed before that path,
-    every other is finished or stands where it last read, as with no cut,
-    and the frontier is the least of them, so the next page reads again
-    what was not judged and loses no row of another stream. A stop that leaves no row past ``after`` safe ends the fill
-    with no row and no frontier, and the caller's warning says the
-    listing was cut short.
+    asks only the streams at the frontier. ``cut`` names the first path the batch ``emit`` last handled left
+    unjudged, as when its judge ran out of time, or ``None``. Once a
+    batch is cut, the fill ends with the round: the frontier holds at
+    the last row shown strictly before that path, or at the slowest
+    other unfinished stream when that lies earlier, so the next page
+    reads again what was not judged and loses no row of another stream
+    without leaking an unshown path. A stop that leaves no shown row
+    past ``after`` before the cut ends the fill with no row and no
+    frontier, and the caller's warning says the listing was cut short.
     """
     after = None if after is None else page_order(after)
     positions: list[str | None] = [after] * len(streams)
@@ -136,14 +136,18 @@ def _held(shown: dict[str, EntryRow], positions: list[str | None], unfinished: l
     """The rows a cut fill can serve: those at or before the least position of every stream with rows left.
 
     Each stream whose batch was cut is among them. When that least
-    position is no further than ``after``, nothing can be served safely.
+    position is no further than ``after``, or no shown row lies at or
+    before it, nothing can be served safely; otherwise the frontier is
+    the last shown row's position, never an unshown row scanned past.
     """
     bounds = [positions[index] for index in unfinished]
-    frontier = None if None in bounds else min(bound for bound in bounds if bound is not None)
-    if frontier is None or (after is not None and frontier <= after):
+    horizon = None if None in bounds else min(bound for bound in bounds if bound is not None)
+    if horizon is None or (after is not None and horizon <= after):
         return Filled([], None)
-    held = [path for path in sorted(shown, key=page_order) if page_order(path) <= frontier]
-    return Filled([shown[path] for path in held], frontier)
+    held = [path for path in sorted(shown, key=page_order) if page_order(path) <= horizon]
+    if not held:
+        return Filled([], None)
+    return Filled([shown[path] for path in held], page_order(held[-1]))
 
 
 async def merged_statements(

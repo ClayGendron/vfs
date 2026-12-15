@@ -64,6 +64,7 @@ from vfs.pattern_matching import (
     expand_channel,
 )
 from vfs.results import ErrorKind, ResultError, Rows, Severity, classified, refused, wrong_kind
+from vfs.storage.backends.database import dialects
 from vfs.storage.backends.database.addressing import address_channel, literal_prefix
 from vfs.storage.backends.database.descent import (
     LIKE_ESCAPE,
@@ -381,8 +382,11 @@ ARM_FIXED_BINDS: Final = 8
 # the strict-descendant pair, the kind fact, the meta-liveness three.
 ROOT_ARM_BINDS: Final = 7
 
-# The bind a page's key adds to each arm and each root clause; charged only on a paged call.
+# The bind a page's key adds to each arm and each root clause; charged on every streaming call.
 PAGE_KEY_BINDS: Final = 1
+
+# The newest-tombstone subquery's LIMIT/OFFSET binds; charged on trashed arms and root clauses.
+TRASH_NEWEST_BINDS: Final = 2
 
 # At most this many composed patterns on a side, a scope prefilters as composition did:
 # within one statement's measured OR-fan sweet spot, and a tighter fetch than the roots alone.
@@ -481,6 +485,8 @@ async def glob_rows(
     A stored folded name key with its own index is the direction.
     """
     paged = after is not None or limit is not None
+    cap = current_row_ceiling()
+    streaming = paged or max_count is not None or cap is not None
     try:
         addresses = address_channel("pattern", patterns)
         excluded = address_channel("globs_not", globs_not)
@@ -502,8 +508,7 @@ async def glob_rows(
     if scope is not None and (scope.live or scope.trashed) and not fold:
         facts = scope_facts(entry, profile, parameter_budget, membership_budget, scope.channel.arms)
     ride = ext_membership(entry, wanted, membership_budget)
-    keyed_binds = PAGE_KEY_BINDS if paged else 0
-    chunk = arm_budget(profile, parameter_budget, ARM_FIXED_BINDS + ride.binds + keyed_binds)
+    keyed_binds = PAGE_KEY_BINDS if streaming else 0
 
     # One builder per statement of the fan, so a stream rebuilds its own arms alone at each position it reads from.
     builders: list[Callable[[str | None], ColumnElement[bool]]] = []
@@ -515,16 +520,30 @@ async def glob_rows(
             prefilter += [compile_filter(pattern) for pattern in composed]
         elif scope is not None:
             roots = scope.roots(trashed=trashed)
-            per_statement = scope_chunk(entry, profile, parameter_budget, membership_budget, facts, wanted, keyed=paged)
+            side_facts = _fitting_facts(
+                entry, profile, parameter_budget, membership_budget, facts, wanted, trashed=trashed, keyed=streaming
+            )
+            per_statement = scope_chunk(
+                entry,
+                profile,
+                parameter_budget,
+                membership_budget,
+                side_facts,
+                wanted,
+                trashed=trashed,
+                keyed=streaming,
+            )
             budgets = (parameter_budget, membership_budget)
             builders += [
-                partial(_scope_where, entry, profile, budgets, part, facts, wanted, kind, trashed, paged)
+                partial(_scope_where, entry, profile, budgets, part, side_facts, wanted, kind, trashed, streaming)
                 for part in chunked(list(roots), per_statement)
             ]
         for glob in prefilter:
             arm = pattern_arm(entry, glob, wanted, profile, membership_budget, kind=kind, trashed=trashed, fold=fold)
             if arm is not None:
                 live_arms.append((glob, trashed, arm))
+    trash_binds = TRASH_NEWEST_BINDS if any(t for _glob, t, _arm in live_arms) else 0
+    chunk = arm_budget(profile, parameter_budget, ARM_FIXED_BINDS + ride.binds + keyed_binds + trash_binds)
     arm_parts = list(chunked(live_arms, chunk))
     arm_builders = [
         partial(_arms_where, entry, part, wanted, profile, membership_budget, kind, fold) for part in arm_parts
@@ -570,7 +589,6 @@ async def glob_rows(
         return [observed[path] for path in sorted(observed, key=page_order)]
 
     key: Path | None = None
-    cap = current_row_ceiling()
     capped = False
     if paged:
         streams = statement_streams(session, entry, entry_columns(entry, queried), builders, twinned)
@@ -788,8 +806,27 @@ def scope_fan(
     """
     if not roots:
         return []
+    facts = _fitting_facts(
+        entry,
+        profile,
+        parameter_budget,
+        membership_budget,
+        facts,
+        wanted,
+        trashed=trashed,
+        reserved=reserved,
+        keyed=keyed,
+    )
     chunk = scope_chunk(
-        entry, profile, parameter_budget, membership_budget, facts, wanted, reserved=reserved, keyed=keyed
+        entry,
+        profile,
+        parameter_budget,
+        membership_budget,
+        facts,
+        wanted,
+        trashed=trashed,
+        reserved=reserved,
+        keyed=keyed,
     )
     built = [
         scope_root_arm(entry, root, wanted, profile, membership_budget, kind=kind, trashed=trashed, after=after)
@@ -809,12 +846,13 @@ def scope_chunk(
     facts: ScopeFacts,
     wanted: frozenset[str],
     *,
+    trashed: bool = False,
     reserved: int = 0,
     keyed: bool = False,
 ) -> int:
     """The most root clauses one statement of :func:`scope_fan` holds, on what the facts and *reserved* leave."""
     ride = ext_membership(entry, wanted, membership_budget)
-    per_root = ROOT_ARM_BINDS + ride.binds + (PAGE_KEY_BINDS if keyed else 0)
+    per_root = _root_binds(ride.binds, trashed=trashed, keyed=keyed)
     return arm_budget(profile, parameter_budget - facts.binds - reserved, per_root)
 
 
@@ -986,6 +1024,33 @@ def meta_scoped(pattern: str) -> bool:
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _root_binds(ext_binds: int, *, trashed: bool, keyed: bool) -> int:
+    """Per-root bind charge for a scope root clause: fixed binds, ext ride, seek key, and trash newest subquery."""
+    return ROOT_ARM_BINDS + ext_binds + (PAGE_KEY_BINDS if keyed else 0) + (TRASH_NEWEST_BINDS if trashed else 0)
+
+
+def _fitting_facts(
+    entry: Table,
+    profile: DialectProfile,
+    parameter_budget: int,
+    membership_budget: int,
+    facts: ScopeFacts,
+    wanted: frozenset[str],
+    *,
+    trashed: bool = False,
+    reserved: int = 0,
+    keyed: bool = False,
+) -> ScopeFacts:
+    """*facts* when a single root clause with *facts* and *reserved* fits the bind budget; else ``NO_SCOPE_FACTS``."""
+    if facts.predicate is None:
+        return facts
+    ride = ext_membership(entry, wanted, membership_budget)
+    per_root = _root_binds(ride.binds, trashed=trashed, keyed=keyed)
+    if facts.binds + reserved + per_root > dialects.membership_budget(profile, parameter_budget):
+        return NO_SCOPE_FACTS
+    return facts
 
 
 def _side_gates(

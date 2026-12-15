@@ -20,6 +20,7 @@ import subprocess
 import sys
 from collections import Counter
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from math import ceil
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -36,7 +37,7 @@ from tests.support.server_schemas import server_storage
 from tests.support.statements import is_statistics_statement, recorded
 from tests.support.tokens import lawful_claims, sign, verifier
 from tests.support.vids import vid_in, vids_in
-from vfs import AsyncVirtualFileSystem, PostgresStorage, SQLiteStorage, VirtualFileSystem
+from vfs import AsyncVirtualFileSystem, Decision, PostgresStorage, SQLiteStorage, Step, VirtualFileSystem, policy
 from vfs.authority import ATTEST_MEMBERS_SCOPE, Authority, Principal, authority_from_attestation, authority_from_token
 from vfs.models import Change, Edge, Entry
 from vfs.models.rows import SCHEMA_FORMAT_VERSION, build_vfs_tables
@@ -3841,3 +3842,357 @@ class TestStoredTrashRetention:
         assert refused.errors[0].kind == ErrorKind.schema_mismatch
         assert refused.errors[0].data == {"found": 35, "expected": SCHEMA_FORMAT_VERSION}
         await legacy_storage.close()
+
+    async def test_stored_path_ceiling_keeps_trash_addressable_at_root_and_submount(self, tmp_path) -> None:
+        root_dir, sub_dir = tmp_path / "root", tmp_path / "sub"
+        root_dir.mkdir()
+        sub_dir.mkdir()
+        root_storage = DatabaseStorage(url=_url(root_dir))
+        sub_storage = DatabaseStorage(url=_url(sub_dir))
+        fs = AsyncVirtualFileSystem(storage=root_storage)
+        await fs.add_mount(sub_storage, "/m")
+
+        def path_of_bytes(total: int, prefix: str = "") -> str:
+            body_len = total - len(prefix)
+            # Build <=200-byte segments that sum to exact byte length `total`.
+            full, rem = divmod(body_len - 5, 201)
+            segs = [prefix] if prefix else []
+            segs.extend(["/" + "d" * 200] * full)
+            if rem > 1:
+                segs.append("/" + "e" * (rem - 1))
+            out = "".join(segs)
+            tail_len = total - len(out) - 1
+            out += "/" + "f" * (tail_len - 2) + ".t"
+            assert len(out.encode()) == total
+            return out
+
+        max_stored = MAX_PATH_LENGTH - len(TRASH_ROOT)  # 1,013 bytes
+        root_1013 = path_of_bytes(max_stored)
+        root_1014 = path_of_bytes(max_stored + 1)
+        sub_1013 = path_of_bytes(max_stored, prefix="/m")
+        sub_1014 = path_of_bytes(max_stored + 1, prefix="/m")
+
+        # 1. Creating a 1,014-byte path is refused cleanly on root and submount (write, mkdir, move, copy, restore to).
+        for bad in (root_1014, sub_1014):
+            assert (await fs.write(path=bad, content="no", parents=True)).errors[0].kind == ErrorKind.invalid
+            assert (await fs.mkdir(bad, parents=True)).errors[0].kind == ErrorKind.invalid
+        assert (await fs.write(path="/seed.txt", content="ok")).success is True
+        assert (await fs.move(src="/seed.txt", dest=root_1014)).errors[0].kind == ErrorKind.invalid
+        assert (await fs.copy(src="/seed.txt", dest=root_1014)).errors[0].kind == ErrorKind.invalid
+        assert (await fs.delete("/seed.txt")).success is True
+        assert (await fs.restore("/.vfs/trash/seed.txt", to=root_1014, parents=True)).errors[
+            0
+        ].kind == ErrorKind.invalid
+        assert (await fs.destroy("/.vfs/trash/seed.txt")).success is True
+
+        # Direct DatabaseStorage write/mkdir/move/copy also cap stored paths at 1,013 bytes.
+        direct_1014 = Path(root_1014)
+        assert (await root_storage.write(entries=[Entry(path=direct_1014, content="no")], parents=True)).errors[
+            0
+        ].kind == ErrorKind.unaddressable
+        assert (await root_storage.mkdir(path=direct_1014, parents=True)).errors[0].kind == ErrorKind.unaddressable
+        assert (await root_storage.write(entries=[Entry(path=Path("/mv/x.txt"), content="ok")], parents=True)).success
+        deep_parent = Path("/" + "/".join(["p" * 200] * 5))
+        assert (await root_storage.mkdir(path=deep_parent, parents=True)).success is True
+        deep_dest = Path(f"{deep_parent}/" + "q" * 7)  # 1,013 bytes -> + /x.txt = 1,019 > 1,013
+        assert len(str(deep_dest)) == max_stored
+        assert (await root_storage.move(operations=[ResolvedPair(src=Path("/mv"), dest=deep_dest)])).errors[
+            0
+        ].kind == ErrorKind.unaddressable
+
+        # 2. Max-length 1,013-byte paths on both root and submount delete, hint, paginate, restore, and destroy cleanly.
+        for target, after_sibling, trash_root, expected_trash, expected_after in (
+            (root_1013, "/z_after.txt", TRASH_ROOT, TRASH_ROOT + root_1013, f"{TRASH_ROOT}/z_after.txt"),
+            (
+                sub_1013,
+                "/m/z_after.txt",
+                f"/m{TRASH_ROOT}",
+                f"/m{TRASH_ROOT}{sub_1013[len('/m') :]}",
+                f"/m{TRASH_ROOT}/z_after.txt",
+            ),
+        ):
+            assert len(expected_trash.encode()) == MAX_PATH_LENGTH
+            assert (await fs.write(path=target, content="max", parents=True)).success is True
+            assert (await fs.write(path=after_sibling, content="after")).success is True
+            assert (await fs.delete(target)).success is True
+            assert (await fs.delete(after_sibling)).success is True
+
+            missed = await fs.read(target)
+            assert missed.success is False
+            assert missed.errors[0].kind == ErrorKind.not_found
+            assert (missed.errors[0].data or {}).get("vfs.trash_path") == expected_trash
+            assert Path(expected_trash) == expected_trash
+
+            # Paginate across the exact 1,024-byte trash entry and resume with its 1,024-byte continuation key.
+            page1 = await fs.ls(trash_root, limit=1)
+            assert page1.success is True
+            assert page1.paths == (expected_trash,)
+            assert page1.next_after == expected_trash
+            assert len(page1.next_after.encode()) == MAX_PATH_LENGTH
+            page2 = await fs.ls(trash_root, after=str(page1.next_after), limit=1)
+            assert page2.success is True
+            assert page2.paths == (expected_after,)
+            assert page2.next_after is None
+
+            # Targeted restore and targeted destroy both accept the 1,024-byte trash address.
+            restored = await fs.restore(expected_trash)
+            assert restored.success is True
+            assert (await fs.delete(target)).success is True
+            destroyed = await fs.destroy(expected_trash)
+            assert destroyed.success is True
+            assert destroyed.paths == (expected_trash,)
+            assert (await fs.destroy(expected_after)).success is True
+
+            # Also verify trash root listing succeeds cleanly.
+            assert (await fs.ls(trash_root)).success is True
+
+        # 3. Moved restore descendant in 1,014..1,024-byte band (including multibyte UTF-8) is refused as unaddressable.
+        mb_child = "/r/" + "/".join(["é" * 99] * 5) + "/f.t"  # 3 + 994 + 4 = 1,001 bytes (<1,013), 506 chars
+        assert len(mb_child) < max_stored and len(mb_child.encode()) == 1001
+        assert (await root_storage.write(entries=[Entry(path=Path(mb_child), content="mb")], parents=True)).success
+        assert (await root_storage.delete(path=Path("/r"))).success is True
+        # Rewriting /r -> /rrrrrrrrrrrrrrr adds 13 bytes -> 1,014 bytes (<=1,024, >1,013).
+        mb_overflow = await root_storage.restore(path=Path("/r"), to=Path("/" + "r" * 15), parents=True)
+        assert mb_overflow.success is False
+        assert mb_overflow.errors[0].kind == ErrorKind.unaddressable
+
+        # Multibyte write directly to DatabaseStorage at 1,014 bytes (len < 1,013) is refused as unaddressable.
+        mb_1014 = Path("/" + "/".join(["é" * 100] * 5) + "/" + "a" * 8)  # 1,014 bytes, 514 chars
+        assert len(str(mb_1014)) < max_stored and len(str(mb_1014).encode()) == max_stored + 1
+        assert (await root_storage.write(entries=[Entry(path=mb_1014, content="no")], parents=True)).errors[
+            0
+        ].kind == ErrorKind.unaddressable
+
+        await fs.close()
+
+    async def test_submount_directory_transfers_and_restores_honor_global_stored_ceiling(self, tmp_path) -> None:
+        root_dir, sub_dir = tmp_path / "root", tmp_path / "sub"
+        root_dir.mkdir()
+        sub_dir.mkdir()
+        root_storage = DatabaseStorage(url=_url(root_dir))
+        sub_storage = DatabaseStorage(url=_url(sub_dir))
+        policy_seen: list[str] = []
+
+        @policy
+        async def observe_restore(step: Step) -> Decision:
+            policy_seen.append(type(step).__name__)
+            return Decision.allow()
+
+        fs = AsyncVirtualFileSystem(storage=root_storage, policies=[observe_restore])
+        await fs.add_mount(sub_storage, "/submount", authority=Authority.system())  # 9 B -> local ceiling = 1,004 B
+
+        # Global length: 9 (/submount) + 2 (/a) + 1000 (5 x 200-byte segments) = 1,011 bytes (local = 1,002 bytes).
+        tail = "/" + "/".join(["x" * 199] * 5)  # 1,000 bytes
+        assert len(tail) == 1000
+        orig = f"/submount/a{tail}"
+        assert len(orig) == 1011
+        assert (await fs.write(path=orig, content="ok", parents=True, authority=Authority.system())).success is True
+
+        # Moving /a -> /aaa adds 2 bytes -> global 1,013 (exact ceiling, local 1,004) -> succeeds!
+        moved_ok = await fs.move(src="/submount/a", dest="/submount/aaa", authority=Authority.system())
+        assert moved_ok.success is True
+        # Moving /aaa -> /aaaa adds 1 byte -> global 1,014 (>1,013, local 1,005 <= 1,013) -> refused as unaddressable!
+        moved_over = await fs.move(src="/submount/aaa", dest="/submount/aaaa", authority=Authority.system())
+        assert moved_over.success is False
+        assert moved_over.errors[0].kind == ErrorKind.unaddressable
+        # Copying /aaa -> /bbbb also overflows global 1,014 -> refused as unaddressable!
+        copied_over = await fs.copy(src="/submount/aaa", dest="/submount/bbbb", authority=Authority.system())
+        assert copied_over.success is False
+        assert copied_over.errors[0].kind == ErrorKind.unaddressable
+
+        # Moved restore under /submount honors the same global ceiling (including through policy admits).
+        assert (await fs.delete("/submount/aaa", authority=Authority.system())).success is True
+        policy_seen.clear()
+        restore_over = await fs.restore("/submount/.vfs/trash/aaa", to="/submount/cccc", authority=ANN)
+        assert restore_over.success is False
+        assert restore_over.errors[0].kind == ErrorKind.unaddressable
+        assert policy_seen == []  # refused by admits before consulting host policy
+
+        restore_ok = await fs.restore("/submount/.vfs/trash/aaa", to="/submount/ccc", authority=ANN)
+        assert restore_ok.success is True
+        assert policy_seen == ["RestoreStep"]
+
+        await fs.close()
+
+    async def test_legacy_overlong_tombstone_never_crashes_or_leaks_overlong_paths(self, tmp_path) -> None:
+        root_dir, locked_dir = tmp_path / "root", tmp_path / "locked"
+        root_dir.mkdir()
+        locked_dir.mkdir()
+        storage = DatabaseStorage(url=_url(root_dir))
+        locked_storage = DatabaseStorage(url=_url(locked_dir))
+        assert (await storage.set_trash_days(0)).success is True
+        seen_narrowed: list[Step] = []
+
+        @policy
+        async def record_move(step: Step) -> Decision:
+            seen_narrowed.append(step)
+            return Decision.allow()
+
+        fs = AsyncVirtualFileSystem(storage=storage, policies=[record_move])
+        await fs.add_mount(locked_storage, "/locked", authority=Authority.system())
+        parent = "/" + "/".join(["a" * 200] * 5)  # 1,005 bytes
+        sibling = f"{parent}/z.txt"  # 1,011 bytes -> trash = 1,022 bytes
+        assert (await fs.write(path=sibling, content="ok", parents=True, authority=Authority.system())).success is True
+        assert (await fs.delete(sibling, authority=Authority.system())).success is True
+        assert (await fs.write(path="/short.txt", content="src", authority=Authority.system())).success is True
+
+        # Insert legacy >1,013-byte tombstoned file, tombstoned dir, and live file directly in SQL.
+        host = storage._host
+        entry = host.tables.entry
+        past = datetime.now(UTC) - timedelta(seconds=5)
+        legacy_deleted = f"{parent}/" + "b" * 14  # 1,020 bytes -> trash = 1,031 bytes (sorts before z.txt)
+        legacy_dir = f"{parent}/" + "c" * 9  # 1,015 bytes -> trash = 1,026 bytes
+        legacy_live = f"{parent}/" + "d" * 14  # 1,020 bytes
+        assert len(legacy_deleted) == 1020 and len(legacy_dir) == 1015 and len(legacy_live) == 1020
+        async with host.session_factory() as session:
+            await begin_as_writer(session)
+            parent_id = (await session.execute(select(entry.c.entry_id).where(entry.c.path == parent))).scalar_one()
+            await session.execute(update(entry).where(entry.c.path == sibling).values(deleted_at=past))
+            tomb_id = str(ULID())
+            dir_tomb_id = str(ULID())
+            await session.execute(
+                insert(entry).values(
+                    entry_id=tomb_id,
+                    parent_id=parent_id,
+                    path=legacy_deleted,
+                    name=legacy_deleted.rsplit("/", 1)[-1],
+                    kind="file",
+                    version=1,
+                    name_generation=1,
+                    everyone_level=LEVEL_RANK["read_write"],
+                    size_bytes=0,
+                    lines=0,
+                    created_at=past,
+                    updated_at=past,
+                    deleted_at=past,
+                    trash_root_id=tomb_id,
+                )
+            )
+            await session.execute(
+                insert(entry).values(
+                    entry_id=dir_tomb_id,
+                    parent_id=parent_id,
+                    path=legacy_dir,
+                    name=legacy_dir.rsplit("/", 1)[-1],
+                    kind="directory",
+                    version=1,
+                    name_generation=1,
+                    everyone_level=LEVEL_RANK["read_write"],
+                    size_bytes=0,
+                    lines=0,
+                    created_at=past,
+                    updated_at=past,
+                    deleted_at=past,
+                    trash_root_id=dir_tomb_id,
+                )
+            )
+            await session.execute(
+                insert(entry).values(
+                    entry_id=str(ULID()),
+                    parent_id=parent_id,
+                    path=legacy_live,
+                    name=legacy_live.rsplit("/", 1)[-1],
+                    kind="file",
+                    version=1,
+                    name_generation=0,
+                    everyone_level=LEVEL_RANK["read_write"],
+                    size_bytes=0,
+                    lines=0,
+                    created_at=past,
+                    updated_at=past,
+                )
+            )
+            await session.commit()
+
+        # 1. Reading the legacy tombstoned path returns classified not_found with overflow record, never ValueError.
+        missed = await fs.read(legacy_deleted)
+        assert missed.success is False
+        assert missed.errors[0].kind == ErrorKind.not_found
+        data = missed.errors[0].data or {}
+        assert data.get(TRASHED_KEY) is True
+        assert "vfs.trash_path" not in data
+        assert data["vfs.overflow"]["trash_path"] == TRASH_ROOT + legacy_deleted
+
+        # Missing-parent refusal under a legacy deleted dir renders an addressable restore hint (not >1,024-byte trash).
+        child_miss = await fs.read(f"{legacy_dir}/x.txt")
+        assert child_miss.success is False and child_miss.errors[0].kind == ErrorKind.not_found
+        rendered = child_miss.to_str()
+        assert f"Restore {legacy_dir} first." in rendered and TRASH_ROOT not in rendered
+        assert (await fs.restore(legacy_dir, to="/rescued_dir", authority=Authority.system())).success is True
+
+        # 2. Direct DatabaseStorage trash reads never leak >1,024-byte Paths (warning has source=None).
+        direct_ls = await storage.ls(path=Path(TRASH_ROOT))
+        assert direct_ls.success is True
+        assert direct_ls.paths == (f"{TRASH_ROOT}{sibling}",)
+        assert any(
+            e.kind is ErrorKind.unaddressable and e.severity is Severity.warning and e.source is None
+            for e in direct_ls.errors
+        )
+        direct_paged = await storage.ls(path=Path(TRASH_ROOT), limit=1)
+        assert direct_paged.success is True and direct_paged.paths == () and direct_paged.next_after is None
+
+        # Router-level listing/paginating stamps source="/" and keeps siblings intact.
+        listed = await fs.ls(TRASH_ROOT)
+        assert listed.success is True
+        assert listed.paths == (f"{TRASH_ROOT}{sibling}",)
+        assert all(len(p.encode()) <= MAX_PATH_LENGTH for p in listed.paths)
+        assert any(
+            e.kind is ErrorKind.unaddressable and e.severity is Severity.warning and e.source == Path("/")
+            for e in listed.errors
+        )
+
+        paged_trash = await fs.ls(TRASH_ROOT, limit=1)
+        assert paged_trash.success is True
+        assert paged_trash.paths == ()
+        assert paged_trash.next_after is None
+        assert any(e.kind is ErrorKind.unaddressable and e.severity is Severity.warning for e in paged_trash.errors)
+
+        # 3. Direct DatabaseStorage.destroy(TRASH_ROOT) purges the legacy row without leaking overlong Change.path.
+        emptied = await storage.destroy(path=Path(TRASH_ROOT), authority=Authority.system())
+        assert emptied.success is True
+        assert emptied.paths == (f"{TRASH_ROOT}{sibling}",)
+        assert all(len(p.encode()) <= MAX_PATH_LENGTH for p in emptied.paths)
+        assert any(
+            e.kind is ErrorKind.unaddressable and e.severity is Severity.warning and e.source is None
+            for e in emptied.errors
+        )
+
+        # 4. Direct DatabaseStorage replace=True move/copy onto legacy >1,013-byte dest is refused as unaddressable.
+        mv_replace = await storage.move(
+            operations=[ResolvedPair(src=Path("/short.txt"), dest=Path(legacy_live))], replace=True
+        )
+        assert mv_replace.success is False and mv_replace.errors[0].kind == ErrorKind.unaddressable
+        cp_replace = await storage.copy(
+            operations=[ResolvedPair(src=Path("/short.txt"), dest=Path(legacy_live))], replace=True
+        )
+        assert cp_replace.success is False and cp_replace.errors[0].kind == ErrorKind.unaddressable
+
+        # Narrowed engine key_byte_budget is enforced on transfers too.
+        saved_profile = storage._host._profile
+        storage._host._profile = replace(saved_profile, key_byte_budget=32)
+        try:
+            short_over = Path("/" + "k" * 40 + ".txt")
+            assert (await storage.move(operations=[ResolvedPair(src=Path("/short.txt"), dest=short_over)])).errors[
+                0
+            ].kind == ErrorKind.unaddressable
+        finally:
+            storage._host._profile = saved_profile
+
+        # 5. Policy-narrowed move batch with a legacy >1,013-byte source + if_vids succeeds for the admitted mount.
+        assert (await fs.write(path="/locked/a.txt", content="l", authority=Authority.system())).success is True
+        assert (await fs.set_posture("/locked", "read", authority=Authority.system())).success is True
+        live_stat = await fs.stat(legacy_live, authority=ANN)
+        assert live_stat.success is True
+        live_vid = live_stat.rows[0].vid
+        assert live_vid is not None
+        seen_narrowed.clear()
+        rescued = await fs.move(
+            moves=[(legacy_live, "/rescued.txt"), ("/locked/a.txt", "/locked/b.txt")],
+            if_vids={legacy_live: live_vid},
+            authority=ANN,
+        )
+        assert rescued.paths == ("/rescued.txt",)
+        assert any(e.kind is ErrorKind.permission_denied for e in rescued.errors)
+        assert len(seen_narrowed) == 1
+
+        await fs.close()

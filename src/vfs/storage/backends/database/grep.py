@@ -74,7 +74,14 @@ from typing import TYPE_CHECKING, Annotated, Final, NamedTuple
 from sqlalchemy import and_, case, func, select
 
 from vfs.batching import byte_chunked
-from vfs.deadline import WALL_TIME_BUDGET, WALL_TIME_CAUSE, Deadline
+from vfs.deadline import (
+    WALL_TIME_BUDGET,
+    WALL_TIME_CAUSE,
+    Deadline,
+    ReadBudget,
+    current_read_budget,
+    current_verb_ceilings,
+)
 from vfs.models import GrepHit, GrepLine
 from vfs.models.code_grams import GramOr, gram_query
 from vfs.models.postings import PostingCorruptionError
@@ -398,6 +405,11 @@ async def grep_rows(
     # out of the per-row assembly path.
     projected = tuple(fetched - {"content"} - DERIVED_FIELDS)
     carry_content = "content" in fetched and output_mode == "lines"
+    budget: ReadBudget | None = None
+    if carry_content:
+        budget = current_read_budget()
+        if budget is None and (byte_cap := current_verb_ceilings().read_bytes) is not None:
+            budget = ReadBudget(limit=byte_cap)
     row_mask = fetched if carry_content else fetched - {"content"}
     if output_mode == "lines":
         row_mask = row_mask | {"lines"}
@@ -407,6 +419,7 @@ async def grep_rows(
     # Verify leaves the loop: each batch call runs on the executor, the absolute
     # deadline crossing the hop. Batches stay sequential by law.
     verify = VerifyOffload(verifier, executor)
+    content_capped = False
     for batch in byte_chunked(ordered, stored_size, CONTENT_BYTE_BUDGET):
         if deadline.expired():
             if WALL_TIME_CAUSE not in truncations:
@@ -440,11 +453,19 @@ async def grep_rows(
             )
             for (mapping, text), row in zip(paired, spans, strict=True):
                 if row:
+                    if budget is not None:
+                        body_size = len(text) if isinstance(text, bytes) else len(text.encode("utf-8"))
+                        if not budget.charge(body_size):
+                            truncations.append(f"{budget.limit}-byte wire ceiling")
+                            content_capped = True
+                            break
                     lines = tuple(GrepLine(number=m, start=s, end=e, content=c) for s, e, m, c in row)
                     hit = _observe_hit(
                         mapping, projected, mask, text, lines, None, carry_content=carry_content, mint=mint
                     )
                     rows.append(hit)
+        if content_capped:
+            break
         if not completed:
             # The matcher hit the wall mid-batch: bodies it never reached
             # are unverified, so the record must say so loudly.

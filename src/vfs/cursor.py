@@ -25,17 +25,35 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.models import EntryRow
-from vfs.paths import Path, local_after, rebase_overflows, resolve_path
-from vfs.results import Rows, as_answer
+from vfs.offload import wall_truncation
+from vfs.paths import (
+    MAX_PATH_LENGTH,
+    MAX_SEGMENT_LENGTH,
+    ROOT,
+    TRASH_ROOT,
+    Path,
+    address_of,
+    byte_length,
+    is_trash_path,
+    local_after,
+    rebase_overflows,
+    resolve_path,
+)
+from vfs.results import ErrorKind, Rows, as_answer, classified, refused
 from vfs.results.paging import FOREIGN_KEY, paged, resumes
 from vfs.storage import SupportsTraits
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping
+
     from vfs.authority import Authority
     from vfs.mounts import AskStorage, Mount
     from vfs.ops import ListingOp, Op
     from vfs.results import A
+
+    Covering = Callable[[Path, Mount], Path | None]
 
 # ---------------------------------------------------------------------------
 # The cursor of one call
@@ -88,11 +106,14 @@ class Cursor:
             return None
         return FOREIGN_KEY
 
-    def asking(self, ask: AskStorage) -> AskStorage:
+    def asking(self, ask: AskStorage, *, covering: Covering | None = None) -> AskStorage:
         """Return ``ask``, with each call of this cursor's verb turned into a call for that storage's page.
 
         Every other call passes through unchanged. A storage with no row
-        after the key is not called, and counts as finished.
+        after the key is not called, and counts as finished. When
+        *covering* is given (taking a mount-local path and its mount),
+        rows and keys shadowed by a deeper mount are skipped so
+        ``next_after`` never discloses a covered path.
         """
 
         async def paged_ask(
@@ -101,12 +122,17 @@ class Cursor:
             if op != self.op:
                 return await ask(mount, op, answer, authority=authority, **kwargs)
             # A page of this cursor's verb is rows of entries, the type the verb's caller handed down.
-            return as_answer(await self._asked(ask, mount, authority, kwargs), answer)
+            return as_answer(await self._asked(ask, mount, authority, kwargs, covering), answer)
 
         return paged_ask
 
     async def _asked(
-        self, ask: AskStorage, mount: Mount, authority: Authority | None, kwargs: dict[str, Any]
+        self,
+        ask: AskStorage,
+        mount: Mount,
+        authority: Authority | None,
+        kwargs: dict[str, Any],
+        covering: Covering | None = None,
     ) -> Rows[EntryRow]:
         """Ask the storage of ``mount`` for its page of this listing, and record the key it gave back."""
         local = local_after(self.after, mount.path)
@@ -114,16 +140,71 @@ class Cursor:
             self.keys.append(None)
             return Rows[EntryRow](ops=(self.op,))
         if pages_itself(mount):
+            start_key = local.key
+            may_jump = not _touches_trash(kwargs)
+            if (
+                may_jump
+                and covering is not None
+                and start_key is not None
+                and (start_cover := covering(start_key, mount)) is not None
+            ):
+                start_key = _past_mount(start_cover.without_mount(mount.path), start_key)
             answer = await ask(
-                mount, self.op, Rows[EntryRow], authority=authority, after=local.key, limit=self.limit, **kwargs
+                mount, self.op, Rows[EntryRow], authority=authority, after=start_key, limit=self.limit, **kwargs
             )
+            if answer.success and covering is not None:
+                answer = await self._skip_covered(ask, mount, authority, kwargs, answer, covering, may_jump=may_jump)
         else:
             whole = await ask(mount, self.op, Rows[EntryRow], authority=authority, **kwargs)
+            if whole.success and covering is not None and whole.rows:
+                shown = tuple(row for row in whole.rows if covering(row.path, mount) is None)
+                if len(shown) != len(whole.rows):
+                    whole = whole.model_copy(update={"rows": shown})
             answer = paged(whole, (), after=local.key, limit=self.limit)
         key = answer.next_after if answer.success else None
         # A key too long to rebase ends that mount's listing; the rebase of the answer records why.
         self.keys.append(None if key is None or rebase_overflows(mount.path, key) else key.with_mount(mount.path))
         return answer
+
+    async def _skip_covered(
+        self,
+        ask: AskStorage,
+        mount: Mount,
+        authority: Authority | None,
+        kwargs: dict[str, Any],
+        answer: Rows[EntryRow],
+        covering: Covering,
+        *,
+        may_jump: bool,
+    ) -> Rows[EntryRow]:
+        """Advance past any trailing subtree shadowed by a deeper mount so ``next_after`` stays visible."""
+        key = answer.next_after
+        cover = None if key is None else covering(key, mount)
+        if cover is None:
+            return answer
+        kept = [row for row in answer.rows if covering(row.path, mount) is None]
+        errors = list(answer.errors)
+        deadline = Deadline.after(WALL_TIME_BUDGET)
+        while cover is not None and key is not None:
+            if any(error.kind is ErrorKind.truncated for error in errors) or deadline.expired():
+                if not any(error.kind is ErrorKind.truncated for error in errors):
+                    errors.append(wall_truncation("listing reached the wall-time budget while skipping covered mounts"))
+                key = None
+                break
+            jump = _past_mount(cover.without_mount(mount.path), key) if may_jump else key
+            remaining = None if self.limit is None else max(1, self.limit - len(kept))
+            step = await ask(mount, self.op, Rows[EntryRow], authority=authority, after=jump, limit=remaining, **kwargs)
+            if not step.success:
+                return step
+            errors.extend(step.errors)
+            kept.extend(row for row in step.rows if covering(row.path, mount) is None)
+            next_key = step.next_after
+            if next_key is not None and _order_key(next_key) <= _order_key(jump):
+                detail = "storage listing cursor did not advance"
+                return refused(self.op, classified(ErrorKind.backend_unavailable, ROOT, detail=detail))
+            key = next_key
+            cover = None if key is None else covering(key, mount)
+        return answer.model_copy(update={"rows": tuple(kept), "errors": errors, "next_after": key})
 
     def page(self, result: Rows[EntryRow]) -> Rows[EntryRow]:
         """Return the merged ``result`` of this call cut to its page, with the page's key, by the frontier rule.
@@ -140,3 +221,36 @@ def pages_itself(mount: Mount) -> bool:
     """Return whether the storage of ``mount`` declares that it pages its own listings by key."""
     storage = mount.storage
     return isinstance(storage, SupportsTraits) and storage.traits().get("listing_cursor") == "keyset"
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _order_key(path: Path) -> tuple[str, bool]:
+    """Ordering key matching database keyset order (stored path, then live before trashed)."""
+    address = address_of(str(path))
+    return (address.stored, address.trashed)
+
+
+def _touches_trash(kwargs: Mapping[str, Any]) -> bool:
+    """Return whether a listing call's patterns or scope may interleave rows from the trash view."""
+    patterns = kwargs.get("patterns")
+    if patterns and any(TRASH_ROOT in str(value) for value in patterns):
+        return True
+    scope = kwargs.get("scope")
+    if scope is not None and any(is_trash_path(str(root)) for root in scope.roots):
+        return True
+    path = kwargs.get("path")
+    return path is not None and is_trash_path(str(path))
+
+
+def _past_mount(local_cover: Path, key: Path) -> Path:
+    """Return a canonical key past paths under *local_cover* and strictly before ``local_cover + '0'``."""
+    remaining = min(MAX_SEGMENT_LENGTH, MAX_PATH_LENGTH - byte_length(local_cover) - 1)
+    whole, rem = divmod(remaining, 4)
+    tail = "" if rem == 0 else ("~", "\u07ff", "\uffff")[rem - 1]
+    segment = ("\U0010ffff" * whole) + tail
+    candidate = resolve_path(f"{local_cover}/{segment}").path
+    return candidate if candidate is not None and candidate > key else key

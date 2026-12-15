@@ -15,8 +15,9 @@ from sqlalchemy import select
 
 from vfs import AsyncVirtualFileSystem
 from vfs.authority import Authority, Principal
-from vfs.deadline import Deadline
+from vfs.deadline import Deadline, verb_ceilings
 from vfs.mcp import line_tool as line_tool_mod
+from vfs.mcp import verb_tool as verb_tool_mod
 from vfs.mcp.line_tool import (
     CLI_DESCRIPTION,
     CLI_INPUT_SCHEMA,
@@ -363,3 +364,53 @@ async def test_cli_find_still_prints_rows_and_warns_at_row_ceiling(
     assert reply.structured_content["exit_code"] == 1
     assert "3-row ceiling" in reply.structured_content["stderr"]
     assert "limit and after" not in reply.structured_content["stderr"]
+
+
+async def test_cli_enforces_wire_search_traverse_and_versions_ceilings(cli_fs: AsyncVirtualFileSystem) -> None:
+    """MCP ``cli`` refuses unbounded or oversized search, traverse, and versions parameters."""
+    assert (await cli_fs.write(path="/a.md", content="hello world", authority=SYSTEM)).success
+    assert (await cli_fs.write(path="/b.md", content="neighbor", authority=SYSTEM)).success
+    assert (await cli_fs.mkedge(source="/a.md", target="/b.md", edge_type="cites", authority=SYSTEM)).success
+
+    refused_lines = [
+        ("glob -n 50000 '*'", "glob.max_count"),
+        ("search -n 2147483647 hello", "search.limit"),
+        ("traverse -d all outbound /a.md", "traverse.depth"),
+        ("traverse -d 20 outbound /a.md", "traverse.depth"),
+        ("traverse -n 2000 outbound /a.md", "traverse.limit"),
+        ("versions -n 2000 /a.md", "versions.limit"),
+    ]
+    for line, expected in refused_lines:
+        reply = await call_cli(cli_fs, {"line": line}, authority=ALICE, revision="2025-11-25")
+        assert reply.structured_content is not None, line
+        assert reply.structured_content["exit_code"] != 0, (line, reply.structured_content)
+        assert expected in reply.structured_content["stderr"], (line, reply.structured_content)
+
+    # Lawful values within wire ceilings continue to succeed normally.
+    for line in ("glob -n 5 '*'", "search -n 5 hello", "traverse -d 2 -n 10 outbound /a.md", "versions -n 5 /a.md"):
+        ok = await call_cli(cli_fs, {"line": line}, authority=ALICE, revision="2025-11-25")
+        assert ok.is_error is False, (line, ok.structured_content)
+        assert ok.structured_content is not None and ok.structured_content["exit_code"] == 0, line
+
+    # Direct traverse with unbounded limit=None is also refused under an ambient traverse_limit ceiling.
+    with verb_ceilings(traverse_limit=10):
+        unbounded = await cli_fs.traverse("outbound", "/a.md", limit=None, authority=ALICE)
+    assert unbounded.success is False
+    assert unbounded.errors[0].kind is ErrorKind.invalid
+    assert "traverse.limit" in unbounded.errors[0].message
+
+
+async def test_cli_enforces_files_from_batch_item_ceiling(
+    cli_fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--files-from`` over MCP ``cli`` refuses path lists exceeding ``WIRE_MAX_BATCH_ITEMS``."""
+    assert (
+        await cli_fs.write(path="/list.txt", content="\n".join(f"/f{i}.txt" for i in range(6)) + "\n", authority=SYSTEM)
+    ).success
+    monkeypatch.setattr(verb_tool_mod, "WIRE_MAX_BATCH_ITEMS", 3)
+    reply = await call_cli(
+        cli_fs, {"line": "search --files-from=/list.txt hello"}, authority=ALICE, revision="2025-11-25"
+    )
+    assert reply.structured_content is not None
+    assert reply.structured_content["exit_code"] == 2
+    assert "3-item wire limit" in reply.structured_content["stderr"]

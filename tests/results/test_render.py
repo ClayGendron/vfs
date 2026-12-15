@@ -292,6 +292,22 @@ class TestErrorRendering:
         rendered_mismatch = refused("restore", fallback_mismatch).to_str()
         assert "Restore /.vfs/trash/other/d first, or pass parents=True." in rendered_mismatch
 
+        # When the derived trash path exceeds MAX_PATH_LENGTH, hint names the addressable error.path instead.
+        long_dir = "/" + "/".join(["a" * 200] * 5) + "/" + "b" * 9  # 1,015 bytes -> trash = 1,026 > 1,024
+        overflow_root = ResultError(
+            kind=ErrorKind.not_found,
+            message="Not found",
+            path=Path(long_dir),
+            data={
+                "vfs.target": f"{long_dir}/a.txt",
+                "vfs.trashed": True,
+                "vfs.overflow": {"trash_path": f"/.vfs/trash{long_dir}"},
+            },
+        )
+        rendered_overlong = refused("read", overflow_root).to_str()
+        assert f"Restore {long_dir} first." in rendered_overlong
+        assert "/.vfs/trash" not in rendered_overlong
+
         # Absent/destroyed ancestor, including two levels deep, on verbs that accept parents=True.
         absent = classified(ErrorKind.not_found, Path("/a"), target=Path("/a/b/c.txt"))
         assert "Create /a first (mkdir /a), or pass parents=True." in refused("restore", absent).to_str()

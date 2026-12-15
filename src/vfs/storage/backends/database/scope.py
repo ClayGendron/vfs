@@ -41,6 +41,7 @@ from vfs.storage.backends.database.pathterms import ChannelTerms, compile_channe
 from vfs.storage.backends.database.reads import (
     ARM_FIXED_BINDS,
     NO_SCOPE_FACTS,
+    TRASH_NEWEST_BINDS,
     ScopeFacts,
     channel_facts,
     ext_membership,
@@ -331,7 +332,10 @@ async def entries_for_scan(
     if gates or scope_roots:
         built = (pattern_arm(entry, gate, wanted, profile, room, trashed=trashed) for gate in gates)
         arms = [arm for arm in built if arm is not None]
-        chunk_size = arm_budget(profile, parameter_budget - spend, ARM_FIXED_BINDS + ride.binds + kinds.binds)
+        trash_binds = TRASH_NEWEST_BINDS if trashed else 0
+        chunk_size = arm_budget(
+            profile, parameter_budget - spend, ARM_FIXED_BINDS + ride.binds + kinds.binds + trash_binds
+        )
         wheres = [or_(*chunk) for chunk in chunked(arms, chunk_size)]
         wheres += scope_fan(
             entry,
