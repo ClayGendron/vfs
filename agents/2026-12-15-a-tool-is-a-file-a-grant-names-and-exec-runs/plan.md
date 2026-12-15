@@ -127,7 +127,7 @@ Part 2 is first and stands alone. Parts 3 and 8 depend on nothing else in this w
 - Part 10 follows 5 and 8.
 - Part 11 follows 4, for the served head and the rule of visibility, and the three studies its source's decision 1 names are run before it is built.
 - Part 12 follows 11 and 6. Part 13 follows 12.
-- Part 14 follows 2 and 3 and nothing else.
+- Part 14 follows 2, 3 and 4: part 3 for a caller with no name, and part 4's second pull request for the selection of a head.
 
 Parts 2 to 10 are the core of spec 5 without a connected server, and a host can ship tools when they land. Parts 11 to 13 are the connected server. Part 14 is the smallest and is the first to move if the release is short of time.
 

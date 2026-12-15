@@ -156,7 +156,22 @@ The part was built as written and failed. The four most likely ways, each INFERR
 
 ## Disposition
 
-Awaits the answers.
+Written on 2026-12-15 with the answers. Every finding is accepted. One is answered with another text than the one given, and two are taken as choices.
+
+- **H1: accepted and fixed.** Decision 8 asks each container alone, counts a policy's refusal and an over-long manifest path as no offer, and does not ask a container after a name's winner. Decisions 12, 16 and 18 ask one `stat` a container, in the host's order, one after another. The Cost and the count test say `C`, and a test holds a policy scoped to one container.
+- **M1: accepted, as a choice.** Decision 30, new: the entered call is a child row of the call log with the stored path, and the questions are made beneath the wrapper and write none. Choice 8 names the other side. That a verb entered beneath the wrapper keeps its session, plan slot and policies is under "Not checked".
+- **M2: accepted and fixed.** Decision 12, with the text given, and a test that counts the `ls` calls of the review's two shapes.
+- **M3: accepted, with the first text, as a choice.** Decision 14 answers the frontier as the key and keeps the warning; a stream cut by the cursor's wall ends the page the same way. The departure from the listing spec's decision 1 is under the reversals and is choice 9. What a line's `ls` does with a page that carries both a warning and a key is under "Not checked".
+- **M4: accepted and fixed.** Decision 19 gains `next_versions`, `data["vfs.trash_path"]` and the error with no path; decision 18 places that error; three tests are added.
+- **M5: accepted and fixed.** Decision 18 with the text given; decision 10 names no mask; the two tests are for a `glob` and for a storage that declares no `grep`.
+- **M6: accepted and fixed.** Decision 29 names part 3, and the plan's line reads "Part 14 follows 2, 3 and 4".
+- **L1: accepted, with another text.** Decision 21: the view takes no hop of its own, so a file system built with `hop_budget=1` serves a skill. The text given held a hop and answered `vfs.budget_exhausted` there; the budget ends a loop of mounts, and the view adds no way to loop.
+- **L2, L4 to L10 and L12: accepted and fixed**, each with the text given, where the part's section "Answers to the review of 2026-12-15" names.
+- **L3: accepted, in part with another text.** `grant` at the head is refused. The two membership verbs are said to be unchanged, and their `path=` is not described.
+- **L11: accepted and fixed.** Every line of the Tests names its file and node.
+- **The promises with no test, and the two files outside the Scope.** A test is named for each promise listed. `tests/support/base_doubles.py` is in the Scope; `src/vfs/shell/served.py` is not changed, since the walked forms are served or refused by the verbs as decision 23 now says.
+
+The revised part has not been reviewed again.
 
 ## Verdict
 
