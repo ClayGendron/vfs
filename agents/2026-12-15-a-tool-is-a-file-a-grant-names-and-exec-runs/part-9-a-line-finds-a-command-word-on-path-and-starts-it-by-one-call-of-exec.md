@@ -1,0 +1,237 @@
+# A line finds a command word on `PATH` and starts it by one call of `exec`
+
+A draft, written on 2026-12-15 against `dev` at `c279eb26`. It is not reviewed and not built. It is part 9 of [the plan](plan.md) for spec 5 of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md). It is written from decision 8 and rulings 1, 3, 7 and 13 of [the `exec` spec](../2026-12-06-exec-is-the-one-verb-that-runs-the-thing-at-a-path/spec.md), which are rulings 47, 49, 53 and 59 of [the rulings write-up](../2026-12-05-the-hard-specs-are-ruled-in-part-and-what-each-group-still-needs/work.md), and from decisions 7 to 11 of [the views spec](../2026-11-25-the-router-serves-the-program-and-skill-views-and-resolves-a-name-by-the-index/spec.md). [A probe](probes/part_9_what_a_line_answers_for_a_name_and_what_one_stat_of_many_candidates_costs.py) was run on `dev` for the facts below, and [its output](probes/part_9_output.md) is beside it.
+
+## The outcome wanted
+
+In a line, a caller runs a tool or a stored script by typing its name.
+
+```console
+$ publish --target staging
+published to staging
+$ ./deploy.sh staging && echo done
+done
+$ PATH=/work/bin:$PATH; type deploy
+deploy is /work/bin/deploy
+$ bash notes.sh
+```
+
+- A registered tool is found by its bare name, since `/.vfs/bin` is first on the default `PATH`.
+- A word that holds a slash is run at that path, and a bare word is searched for in each directory of `PATH`.
+- What is found is started by one call of `exec`, as the line's caller, so every rule of parts 5 and 8 holds for it.
+- `type`, `command -v`, `which` and `hash` report the same file a command would run.
+- `bash s.sh` and `sh s.sh` run a file the caller may read, with no bit asked for.
+- A file the caller cannot list answers exactly as a file that is not there.
+
+## Builds on
+
+- **The shell of 0.1.0**, on `dev`: the machine, its requests to its host, and the host that answers each with a public verb.
+- **[Part 8](part-8-exec-runs-a-stored-script-in-a-new-shell-as-its-caller.md)**, drafted and not built: `exec` of a stored file, and the way a script's shell is started. This part is built after it.
+- **[Part 6](part-6-the-words-of-a-call-are-bound-to-the-tools-schema-by-one-table.md)**, drafted and not built: the binding of a tool's words, and the seam by which a line learns whether a call's words take connected input. A tool typed with options waits on it; a script does not.
+- **[Part 5](part-5-exec-runs-a-registered-function-for-a-caller-who-holds-contribute-given-an-object.md)** and **[part 4](part-4-a-registered-function-is-a-name-and-a-manual-in-vfs-bin-shown-by-the-callers-rung.md)**, drafted and not built: a tool's path, what `stat` answers for it, and its call.
+
+## Terms
+
+- **A command word**: the first word of a simple command, after its assignments.
+- **A builtin**: a command word the shell runs with no file: a builtin of bash, a program of the shell's library, or a program the host resolves. `is_shell_builtin` says which (`crates/vfs-shell/src/machine/builtins/mod.rs:102-104`).
+- **A candidate**: one full path at which a command word might be a file.
+- **Runnable**: a candidate that is a file, carries the executable bit, and may be read by the caller.
+- **Directly connected**: a command whose input is a pipeline's earlier stage or its own redirect, which the machine marks `piped` (`crates/vfs-shell/src/machine/exec/command.rs:510`).
+- **A request**: one question the machine asks its host, such as `Stat` or `Start` (`crates/vfs-shell/src/machine/mod.rs:324`).
+
+## What the code does today
+
+Each fact is cited at `c279eb26`, or was run that day by the probe, in the directory `/work`, which held `s.sh` with the bit.
+
+- **`PATH` is set and never searched.** A line starts with `PATH=/usr/bin:/bin` (`src/vfs/shell/host.py:151-156`). Run: `s.sh`, and `s.sh` with `/work` put first on `PATH`, each answered 127, "command not found".
+- **A word with a slash is refused before the host is asked.** `run_program` answers 127, "No such file or directory", for any name that holds a slash (`crates/vfs-shell/src/machine/exec/command.rs:664-672`). Run: `./s.sh` and `/work/s.sh one` each answered so.
+- **Any other word that is no builtin is put to the host by `Start`**, with its name, its words, the directory and `piped` (`command.rs:680-685`). The host runs its own program, hands the word to the library, refuses it from one of two tables, or answers not found (`src/vfs/shell/host_components.py:215-238`). `Start` carries no environment.
+- **Two tables hold names the host knows and never runs.** `curl` answers 126 with a reason; `python3`, `git` and others answer 127 with a hint (`src/vfs/shell/unavailable.py:63`, `:103-110`).
+- **A program the host runs writes bytes in the order it made them**, a stream and its bytes (`src/vfs/shell/invocation.py:272-276`), and is fed its input only if it asks at its start.
+- **`type`, `command` and `which` know no file.** Run: `type s.sh` answered "not found", status 1; `command -v s.sh` printed nothing, status 1; `type -P grep` printed nothing; `which grep s.sh` printed nothing, status 1 (`crates/vfs-shell/src/machine/builtins/control.rs:378`, `:484`; `crates/vfs-shell/src/programs/pure.rs:548`).
+- **`hash` reads its options and does nothing** (`crates/vfs-shell/src/machine/builtins/mod.rs:281-287`). Run: `hash`, `hash s.sh`, `hash -t grep` and `hash -r` each printed nothing, status 0.
+- **`bash` and `sh` are not found.** Run: `bash s.sh`, `sh s.sh` and `bash -c 'echo hi'` each answered 127.
+- **The environment of a command holds the exported variables and its own assignments.** Run: after `export A=1; B=2`, the command `A=3 C=4 env` held `A` and `C` and not `B`.
+- **A line reads its call's input at `/dev/stdin`.** Run: `cat < /dev/stdin` printed the input given to `cli`.
+- **One `stat` answers many paths, and its statements do not grow with them.** Run, as a named caller on SQLite: one `stat` of 3, of 51 and of 501 candidates, one of them found, each issued four statements. A candidate whose directory is absent or hidden answered `vfs.not_found` at that directory, and a found row held `kind`, `executable` and `can_read`. A set of seven candidates that found three rows of two kinds issued ten.
+
+## The problem
+
+A stored script and a registered tool can each be run by `exec` from Python once parts 5 and 8 land, and neither can be typed. An agent in a line works by typing: it writes `deploy.sh`, marks it executable and types `./deploy.sh`, and the shell answers that there is no such file. A tool a host registered is listed at `/.vfs/bin/publish` and cannot be called by `publish`.
+
+The search must not become a second way to learn what a caller may not see. A bare word is tried in several directories, and a caller may be denied some of them.
+
+## Decisions
+
+### Which words are looked up
+
+1. **A keyword, a function and a builtin are resolved as today, and only a word that is none of them is looked up.** A file never takes the place of a builtin: `grep` is the shell's own whatever `PATH` holds. Reason: rulings 47, 53 and 70.
+2. **The lookup comes before the host's two tables of refused names.** `git`, `python3` and `curl` are looked up as any word is, and the table's line is printed when nothing was found. Reason: a hint is for a miss; a caller who stored an executable under that name on its `PATH` means that file.
+3. **A word that holds a slash names one candidate.** A relative word is joined to the line's directory, and `..` is resolved as a path resolves it. No directory of `PATH` is tried.
+4. **A bare word is tried in each directory of `PATH`, left to right.** The machine forms the candidates, since it holds `PATH`, the command's own assignments and the directory. An empty component, and a `PATH` that is empty or unset, mean the line's directory. A relative component is joined to the line's directory. Equal candidates are tried once, at their first place. `PATH=/x name` searches `/x` for that command alone.
+5. **The default `PATH` is `/.vfs/bin:/usr/bin:/bin`.** Reason: a registered tool is then found by its bare name, and nothing a script written for Linux expects is removed. `command -p` searches this value. It is choice 1.
+
+### The lookup
+
+6. **The machine asks one new request, `Lookup`, and the host answers it with one `stat`.** The request holds the candidates in order. The host calls the public verb `stat` once, as the line's caller, for all of them, with the columns `path`, `kind`, `executable` and `can_read`. The reply holds each candidate the caller can see, in the order asked, with those three facts. No directory is listed. Reason: one judged call whatever the length of `PATH`, and a directory of 10,000 files costs what a directory of one costs.
+7. **The first runnable candidate is the one found.** For a bare word a directory is passed over, as bash passes it. Where no candidate is runnable, the first file the caller can see is remembered, and the command answers 126. Where no candidate is seen at all, the command answers 127.
+8. **A candidate the caller cannot list is a candidate that is not there.** It is absent from the reply. The line's two streams, its status and its warnings are the same, byte for byte, as on a file system that never held it. Reason: the plan's rule that a hidden name leaves no trace.
+9. **A lookup that could not finish is not a miss.** Where the `stat` answers a fatal error other than `vfs.not_found`, the command answers 126, the fact is kept as a warning of the line, and nothing runs. No later directory is used in place of one that could not be read. Reason: an earlier directory wins, and a storage that is down must not hand the name to a later one.
+10. **Nothing found is remembered.** Each use of a word looks it up again. Reason: a right at a path can be revoked between two commands of one line; a remembered path would have to be checked as the caller on every use, which is the same one `stat`. It is choice 2.
+11. **A tool is found as a file is.** Part 4 answers `stat` of a tool's path by the caller's rung, with `executable` true where the caller holds `contribute`. So a tool the caller may call is runnable, one it may only read answers 126, and one it cannot list is not there.
+
+### Starting what was found
+
+12. **The machine asks one new request, `Execute`, and the host answers it with one call of `exec`.** The request holds the path found, the words, the directory, `piped` and the environment. The call is made as the line's caller. It is gated, it is one step whose `via` is the line, and it leaves one row whose parent is the line's row. Reason: the `exec` spec's decision 8.
+13. **What the lookup found is a place and never a right.** The call of `exec` proves the caller's rights again, by part 5 for a tool and by part 8 for a file. A file changed, or a right taken away, between the lookup and the call is answered by the call.
+14. **The environment handed over is the command's.** It holds each exported variable and the command's own assignments, as `env` printed in its place would show. Reason: a new process on Linux is handed that and nothing else; run, the machine already keeps the two apart.
+15. **Input is handed over only where it is directly connected.** For a tool, the host first asks the catalogue whether the words take input, by part 6. For a stored file, and for a thing a storage runs, directly connected input is gathered whole and handed over as `stdin`. A command whose input is not directly connected is handed `stdin=None`, and the input stays for the line's next reader. A script that must read the call's own input is typed `./s.sh < /dev/stdin`. Reason: the bytes must be handed over before the thing starts, so a script in a `while read` loop would otherwise take the loop's input whether it reads or not. It is choice 5.
+16. **Gathered input is bounded by `DEFAULT_STDIN_BYTES`, 16 MiB** (`src/vfs/shell/host_components.py:41`). Input past it is not handed over: the command answers 137, the fact is kept as `vfs.budget_exhausted`, and nothing runs. A tool's input keeps the bound part 5 gives it.
+17. **Output reaches the line as bytes, in the order written.** Every route of `exec` ends in one function of the kernel, `exec_streams`, which answers the writes in order as bytes, the status and the errors. The verb `exec` on each face makes a `Run` of that answer, and a line's host takes the answer as it is, through the `Router` protocol (`src/vfs/shell/invocation.py`). Both are the one call: one gate, one step, one row whose verb is `exec`. A storage that declares `exec` answers text, which is written as its UTF-8 bytes. Reason: part 5's decision 20, "inside the kernel the two streams stay bytes, so a line can redirect them exactly".
+18. **Output is written when the call returns, and not while the thing runs.** So `./slow.sh | head -1` waits for the script to end. Reason: `exec` answers once.
+19. **`$?` is the thing's exit status, and a refusal prints one line in bash's words.**
+
+    | What the call answered | The line prints, after "bash: line N: " and the word | Status |
+    |---|---|---|
+    | nothing found, a bare word | "command not found", or the table's line by decision 2 | 127 |
+    | nothing found, a word with a slash | "No such file or directory" | 127 |
+    | a directory, a word with a slash | "Is a directory" | 126 |
+    | a file without the bit, a file or a tool the caller may not run, a policy's denial | "Permission denied" | 126 |
+    | another interpreter | "`<interpreter>`: bad interpreter: No such file or directory" | 126 |
+    | a binary file | "cannot execute binary file: Exec format error" | 126 |
+    | words a tool's grammar refuses | the lines part 6 gives | 2 |
+    | any other failed call | the error's words | the status `exec` gives |
+
+    Each refusal is kept as a warning of the line, as a builtin's is today. A script that does not parse prints its own shell's message.
+20. **`$0` of a script is its full path.** bash gives the word as typed. Reason: `exec` takes a path and no name, and a second name for one file is not added. It is choice 6.
+21. **A script a line starts runs by part 8's decision 20.** It takes no second turn, it runs under the line's ceilings and it ends at the line's deadline. It takes one hop, so a script that runs itself ends with status 137 at the hop budget, and the machines alive for one line are at most that budget.
+22. **The call is awaited inside the line's deadline and is cancelled with the line.** A change the thing had in flight may have landed, as for any verb a line awaits.
+
+### What `type`, `command`, `which` and `hash` report
+
+23. **Each reports what the lookup of decisions 3 to 9 finds, and runs nothing.**
+
+    | The command | For a keyword, a function or a builtin | For a runnable file | For nothing found |
+    |---|---|---|---|
+    | `type name` | as today | "`name` is `<path>`" | "not found", status 1, as today |
+    | `type -t name` | as today | `file` | nothing, status 1 |
+    | `type -p name` | nothing | the path | nothing, status 1 |
+    | `type -P name` | the path of a file, if one is found | the path | nothing, status 1 |
+    | `type -a name` | as today, then each runnable file | each runnable file, in the order of `PATH` | "not found", status 1 |
+    | `command -v name` | as today | the path | nothing, status 1 |
+    | `command -V name` | as today | "`name` is `<path>`" | "not found", status 1 |
+    | `which name` | nothing, status 1, as today | the path | nothing, status 1 |
+
+    A word with a slash is reported as itself where it is runnable. A file that is seen and is not runnable is not reported.
+24. **`command name` passes over a function and then resolves as any word does.** It reaches `run_program` today (`control.rs:543`), so it gains the lookup with no change of its own.
+25. **`hash` remembers nothing and reports what is found now.** `hash name` looks the name up, prints nothing, and answers 0 where a runnable file is found and 1 with "not found" where none is. `hash -t name` prints the path. `hash -r` does nothing, status 0. `hash` alone prints "hash: hash table empty" on standard error, as bash does for an empty table, status 0. Reason: decision 10.
+
+### `bash` and `sh`
+
+26. **`bash FILE [WORD...]` and `sh FILE [WORD...]` run a file the caller may read.** `bash` and `sh` become builtins the host resolves. The host reads the file by one `read` as the caller and runs its text in a new shell as part 8 starts one: the words become the positional parameters, the environment is the command's, and directly connected input is handed over. `$0` is `FILE` as typed. The bit is not asked for, and the `#!` line is not consulted. Reason: ruling 59, "`bash s.sh` needs `read` alone", as on Linux.
+27. **It is no call of `exec`.** The steps a policy is shown are the `read` of the file and each verb of the script. It takes one hop, as a script does. Reason: nothing is executed by its path; the caller ran text it may read, which it could also paste into a line.
+28. **What part 8 refuses, `bash` refuses in bash's words.** A missing file is 127, "No such file or directory"; a directory is 126; a binary body is 126, "cannot execute binary file"; a text past `source_bytes` is 137.
+29. **Every other form is refused, status 2, in words that name what to type.** `bash -c TEXT` answers "bash: -c: not taken; type the line itself". An option before the file, `bash -s`, and `bash` with no file each answer one line. It is choice 4.
+
+### The wire
+
+30. **The two requests and their replies are one definition in three places.** The native reference host, the Python binding and the WebAssembly wire share each request, each reply tag and the order of requests, as they do for `Start` (`crates/vfs-shell-wasm/src/wire.rs:419`). `Start` is unchanged: a builtin the host resolves is still started by it.
+31. **Each request draws one of the line's `verb_calls`.** A lookup is one and a call is one.
+
+## Cost
+
+The multiplier is the verb call, about 150,000 a day and about 20 a second at peak. The share that are a typed file or tool is not known.
+
+- **A builtin costs nothing more.** `cat`, `grep` and every verb's spelling are resolved inside the machine as today, with no lookup.
+- **A command word that is no builtin costs one `stat` and, where something is found, one `exec`.** The `stat` is one step and one row, and four statements for a named caller in the run above, whatever the number of directories on `PATH`: 3, 51 and 501 candidates each issued four. A word that is a typing error costs the one `stat`.
+- **The call of `exec`** costs what part 5 gives for a tool and part 8 for a script.
+- **No directory is listed**, so the cost does not grow with the files beside the one found.
+- **Nothing is remembered**, so a line holds no table of paths, and a revoke costs nothing to honour.
+- **Machines alive at once** are at most the turns of `lines` times the hop budget, 16 by default, each within `memory_bytes`. A script that runs scripts in a loop is bounded in time by its line's deadline.
+- **No lock and no transaction is held** by a lookup or across a call.
+
+## Left as it is
+
+- **The order in which a keyword, a function and a builtin are resolved**, and every builtin.
+- **`Start`, `Feed` and the programs the host resolves.**
+- **The constructs a line refuses.** `exec` as a command that replaces the shell, `source`, `.` and `eval` stay refused.
+- **Installing a script.** A caller writes a file, sets its bit with `chmod`, and puts its directory on `PATH`, each by the ordinary verb under its ordinary right. There is no package manager and no write made on a read.
+- **`/.vfs/bin`**: what it lists is part 4's. No builtin has a path there.
+
+## Tests
+
+Each is written and seen failing before the code.
+
+- `crates/vfs-shell/tests/laws.rs::a_command_word_is_looked_up_after_a_function_and_a_builtin`: a function, a builtin and a file of one name; the prefix assignment of `PATH`; an empty component, an empty and an unset `PATH`; a relative component after `cd`; `command -p`; a slash word; equal candidates asked once. Each asserts the candidates of the `Lookup` request, in order.
+- `crates/vfs-shell/tests/laws.rs::type_command_which_and_hash_report_what_a_command_would_run`: each cell of decision 23's table and each form of decision 25, against the reference host.
+- `crates/vfs-shell-wasm/tests/wire_roundtrip.rs::lookup_and_execute_round_trip`: each request and each reply tag, a miss, an unusable candidate and a refusal included.
+- `tests/shell/test_lookup.py::test_a_script_is_run_by_its_path_and_by_its_name`: `./s.sh`, `/work/s.sh one` and `s.sh` with its directory on `PATH`; the streams, `$?`, and `$0`.
+- `tests/shell/test_lookup.py::test_one_stat_answers_the_lookup_whatever_the_path`: a `PATH` of 50 directories and a directory of 10,000 siblings; a spy on the storage counts one `stat` call, no `ls` and no `read` before the call of `exec`; the statements of the lookup are the same for 3 and for 50 directories. Marked `slow`.
+- `tests/shell/test_lookup.py::test_a_hidden_candidate_answers_as_an_absent_one`: two file systems, one holding an executable in a directory the caller cannot list, earlier on `PATH`; the streams, the status, the warnings and the output of `type -a`, `which` and `hash -t` are equal, byte for byte.
+- `tests/shell/test_lookup.py::test_the_first_runnable_file_wins_and_an_unusable_one_is_126`: a file without the bit ahead of a runnable one; a file without the bit alone; a directory of the name; a slash word that names a directory.
+- `tests/shell/test_lookup.py::test_a_lookup_that_failed_is_126_and_runs_nothing`: a storage that answers `vfs.unavailable` for the first directory, with a runnable file in the second; nothing runs and the fact is a warning.
+- `tests/shell/test_lookup.py::test_a_right_taken_away_after_the_lookup_is_answered_by_the_call`: a policy that revokes the caller's `read` when it is shown the `stat`; the command answers 126 and no machine is made.
+- `tests/shell/test_lookup.py::test_exec_from_a_line_is_one_step_and_one_row_beneath_the_line`: the step's `via` is the line, the row's verb is `exec` and its parent the line's row, and the script's verbs are rows beneath it.
+- `tests/shell/test_lookup.py::test_the_environment_and_the_input_a_script_is_handed`: an exported variable and a command's own assignment reach the script and a plain variable does not; `printf x | ./s.sh` hands the input; in `printf 'a\nb\n' | while read l; do ./s.sh; done` the script reads nothing and the loop runs twice; `./s.sh < /dev/stdin` hands the call's input.
+- `tests/shell/test_lookup.py::test_a_scripts_bytes_reach_a_redirect_exactly`: a script that prints the bytes `ff 00 fe` redirected to a file stores those three bytes, and the two streams keep the order they were written in.
+- `tests/shell/test_lookup.py::test_each_refusal_prints_bashs_line`: one case for each row of decision 19's table.
+- `tests/shell/test_lookup.py::test_a_name_the_host_refuses_is_looked_up_first`: `git` with no file prints the table's hint, 127; with an executable `git` on `PATH`, that file runs.
+- `tests/shell/test_lookup.py::test_bash_and_sh_run_a_file_at_read`: a file without the bit runs; a policy is shown a `read` and no `ExecStep`; `$0` is the word typed; each refused form of decision 29 is status 2 with its line; a missing file, a directory and a binary body.
+- `tests/shell/test_lookup.py::test_a_script_that_runs_itself_ends_at_the_hop_budget`, and the two cases part 8 left for this part: a script run from a line takes no second turn and runs under the line's lowered ceilings and its deadline.
+- `tests/shell/test_lookup.py::test_a_tool_is_found_by_its_bare_name`: `publish --target staging`, `type publish`, a tool held at `read` answering 126 and one below `list` answering 127 as a missing word does. It waits on parts 4 to 6 and is marked so.
+- `tests/shell/test_engines.py::test_install_and_lookup_obey_the_callers_rights`, on SQLite and on Postgres: a write refused below `add`, a file that cannot run until its bit is set, a bit set by its owner, and a revoke between two commands of one line.
+- `tests/base/test_exec.py`: `exec` and the line's answer come from the one function; a storage's text answer reaches a line as its UTF-8 bytes.
+
+## Scope
+
+In: `crates/vfs-shell/src/machine/mod.rs` (the two requests and their replies); `crates/vfs-shell/src/machine/exec/command.rs` (`run_program`); `crates/vfs-shell/src/machine/builtins/control.rs` and `builtins/mod.rs` (`type`, `command`, `hash`); `crates/vfs-shell/src/programs/pure.rs` (`which`); `crates/vfs-shell/src/host/memory.rs` (the reference host); `crates/vfs-shell-wasm/src/wire.rs`; `src/vfs/shell/host.py` (the two answers, and the default `PATH`); `src/vfs/shell/host_components.py` (the runner of a call, beside the runner of a program); `src/vfs/shell/programs.py` (`bash` and `sh`); `src/vfs/shell/invocation.py` (the `Router` protocol); `src/vfs/base.py` (`exec_streams`); `src/vfs/_native.pyi`; the documentation named below; and the tests named. After the Rust change the extension is built again, by `uv sync --all-extras --group dev --reinstall-package vfs-py`.
+
+Out:
+
+- `bash -c`, `bash -s`, an option of `bash`, and a script read from standard input.
+- Output streamed while a thing runs.
+- A table of remembered paths.
+- A stored WebAssembly program and `python3 s.py`: spec 6.
+- A bare name for a connected server's tool on the default `PATH`: part 11.
+- `exec`, `source` and `eval` as constructs of a line.
+
+## What the docs must say
+
+- `documentation/reference/shell.md`: how a command word is resolved, in order; the default `PATH`; that a file never takes the place of a builtin; what `type`, `command -v`, `which` and `hash` print; that nothing is remembered; how a script is handed its input, with `< /dev/stdin`; that output arrives when the thing ends; `bash FILE` and the forms refused; and how a script is installed.
+- The module docstring of `src/vfs/shell/host.py` (`:20-22`): "Every command word of the shell is a builtin, at no path" becomes the order of decision 1, and "`which grep` prints nothing" stays true and gains what `which` prints for a file.
+- The manuals the shell prints for `type`, `command`, `which` and `hash`.
+- `documentation/reference/access-levels.md`: one sentence, that a file on `PATH` is found only by a caller who may list it and read it.
+
+## Earlier decisions this reverses
+
+- **The `exec` spec's cost**, "one `stat` for each directory of `PATH` searched until the name is found". It is one `stat` of all of them (decision 6).
+- **The views spec's decision 1**, a default `PATH` of `/.vfs/bin` alone. `/usr/bin:/bin` stays behind it (decision 5).
+- **The views spec's decision 7**, where the request carries `PATH` and the reply an execution class of four kinds. The machine forms the candidates, and the reply holds what `stat` holds; the classes "machine library" and "shipped host program" are gone with ruling 53.
+- **The views spec's decision 9**, where a byte program with no runtime is `vfs.unsupported`. It is `vfs.wrong_kind`, by part 8.
+- **The views spec's decision 10**, where a shell keeps hints of found paths and checks each on use. Nothing is kept (decisions 10 and 25).
+- **The shell's rule that every command word is a builtin at no path**, on `dev`: a word that is no builtin is now a file.
+- **The executable-bit spec's kept decision 5**, where a script is handed the line's open descriptors and its exported functions. It is handed the three streams and the environment (decisions 14, 15 and 17).
+
+## Not checked
+
+- Nothing of the design was prototyped. No request was added to the machine, and the probe shows what a line answers today.
+- Whether a program of the library that starts a command, such as `xargs`, `env` or `find -exec`, reaches `run_program` was not read. Where one does, it gains the lookup; where one does not, it is unchanged.
+- The statements of the lookup's `stat` were counted on SQLite, in one mount. A `PATH` that spans mounts adds a dispatch for each mount, which was not counted, and the Postgres leg was not run.
+- What bash prints for each row of decision 19's table was written from memory of bash 5 and not run against one.
+- That the machine can form the candidates with a relative `PATH` component inside a subshell was not read.
+- That `exec_streams` can carry the call log's wrapper and the policy gate that `exec` has today was read at `src/vfs/base.py:2440-2496` and not built.
+- No spec review was run on this part.
+
+## Choices to confirm
+
+1. **The default `PATH`.** The side taken: `/.vfs/bin:/usr/bin:/bin` (decision 5). It is the plan's choice 8.
+2. **Whether a shell remembers where a name was found.** The side taken: it does not, and `hash` reports what is found now (decisions 10 and 25). The other side keeps bash's table and checks each entry as the caller on every use, which costs the same `stat` and adds state to a line.
+3. **Whether a file may take a refused name.** The side taken: `git`, `python3` and `curl` are looked up first, and the table answers a miss (decision 2). The other side keeps the tables ahead of every file, so no stored file can be named `curl`.
+4. **`bash -c TEXT`.** The side taken: refused, with words that say to type the line itself (decision 29). The other side runs the text in a new shell, which is what an agent that copies a command from elsewhere expects, and adds a way to run text built while the line runs.
+5. **What input a script is handed.** The side taken: only input that is directly connected, and `< /dev/stdin` for the call's own (decision 15). The other side hands a script whatever input the line has, which is bash's and which empties a `while read` loop's input on the first script it runs.
+6. **`$0` of a script a line runs.** The side taken: its full path (decision 20). The other side adds a name to `exec`'s inner call so `$0` is the word typed.
+7. **One `stat` for every candidate, or one for each directory until a file is found.** The side taken: one for all (decision 6). The other side reads less when the first directory holds the file and makes a judged call for each directory of a miss.
+
+## One line
+
+A word that is no function and no builtin is looked up by one `stat` of its candidates on `PATH`, started by one call of `exec` as the line's caller, and reported by `type`, `command -v`, `which` and `hash`; a hidden file is an absent one, nothing found is remembered, and `bash FILE` runs a file at `read` alone.
