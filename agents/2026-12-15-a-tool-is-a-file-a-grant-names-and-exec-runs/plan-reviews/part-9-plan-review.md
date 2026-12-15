@@ -141,7 +141,18 @@ Built as written, the three most likely failures. First: on a deployment whose r
 
 ## Disposition
 
-Awaits the answers.
+Written on 2026-12-15 with the answers. Every finding is accepted, two of them in part, and the part was revised to each.
+
+- **H1: accepted, the table rule in part.** The default `PATH` is `/.vfs/bin` alone, the one directory only a host can fill (decision 5, choice 1; the plan's choice 8 is moved with it). `curl` and `wget` are refused at `Start`, before any lookup. The hint table is still read after the lookup: part 4 admits a tool named `git`, and the table holds some seventy common words that a table-first rule would keep from every host. What keeps a planted file from running is that no directory a caller can fill is on the default `PATH`; the other side is the part's choice 3. The test and the sentence for `access-levels.md` are added.
+- **H2: accepted, with another rule for the caller with no name.** A candidate the path check refuses is left out before the `stat`. A caller with no name is asked one `stat` a candidate, in order, to the first runnable one, and `vfs.unauthenticated` at a candidate counts it as not there; this was taken over a second question after a first refusal, since it is one rule with no second pass. A refusal that names no candidate is 126. Decision 8 states the rule, and the two tests are widened.
+- **H3: accepted and fixed.** Decisions 1, 2, 6, 12, 15, 30 and 31 give the order of `Start`, `Lookup` and `Execute`, the replies of each, the protocol name `exec_takes_input`, and what each draws from `verb_calls`. `bash` and `sh` are builtins of the machine that send `Execute` with `interpreter` set, and the host answers them itself with part 8's function.
+- **M1: accepted and fixed.** Decision 32; `children.rs` and `programs/run.rs` are in Scope; one test of three cases.
+- **M2: accepted and fixed.** Decision 17: one private function below the call log's wrapper, entered by `exec` and by `exec_streams`; `LINE_METHODS` in `src/vfs/ops.py`; one row whose verb is `exec`; a test of each.
+- **M3: accepted and fixed.** Decision 27 says what a policy and the call log are shown, decision 26 the second read and `bash name`; the part's choice 8 is new.
+- **M4: accepted and fixed.** The seven tests are under Tests, with the two cases part 8 moved here.
+- **L1 to L9: accepted and fixed.** `hash` of a builtin, of a miss and alone; the interpreter row named as vfs's own, with the bash version that was run; four to ten statements for a lookup; `type -a` printing a file once; the default `PATH` handed to the machine for `command -p`; the bytes of one chain, and commands in the background run one after another; input inside a function, a group and a subshell; `shell_binding.rs`, the docs gate and the release notes in Scope; a `PATH` across the catalogue and two mounts in the test; and part 4's decision 12 and part 6's decision 11 quoted under Builds on.
+
+The depth of `exec` is a variable of `src/vfs/deadline.py` in parts 7, 8 and 9, so the host of a line can count `bash FILE` in it.
 
 ## Verdict
 
