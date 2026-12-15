@@ -36,7 +36,7 @@ from sqlalchemy import bindparam, delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from ulid import ULID
 
-from vfs.authority import owner_for
+from vfs.authority import Authority, owner_for
 from vfs.batching import byte_chunked
 from vfs.models import Change, content_digest, encoded_at_creation
 from vfs.models.rows import vid_at
@@ -93,6 +93,7 @@ from vfs.storage.backends.database.serialized import (
 )
 from vfs.storage.backends.database.staging import occupant_exists, occupant_record, required_refusal
 from vfs.storage.backends.database.trash import tombstone_roots
+from vfs.storage.backends.database.trash_history import record_change
 from vfs.storage.backends.database.versions import digest_raw, mint_copied_versions, mint_replaced_copy_version
 from vfs.vid import ABSENT
 
@@ -104,7 +105,6 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from vfs.authority import Authority
     from vfs.models.rows import VFSTables
     from vfs.ops import Rung
     from vfs.storage.backends.database.authorized import Attempt
@@ -242,6 +242,7 @@ class _Landed(NamedTuple):
     ids: Collection[str]
     mutated: bool = True
     warnings: Sequence[ResultError] = ()
+    replaced: RowMapping | None = None
 
 
 class _MovePlan(NamedTuple):
@@ -289,16 +290,19 @@ class _Ledger:
     reported_stale_src: set[Path] = field(default_factory=set)
     source_misses: dict[int, Path] = field(default_factory=dict)
     pending: list[PendingRow] = field(default_factory=list)
+    replaced: list[RowMapping] = field(default_factory=list)
     errors: list[ResultError] = field(default_factory=list)
     warnings: list[ResultError] = field(default_factory=list)
 
     def land(self, landed: _Landed) -> None:
-        """Record a pair that landed: its ids, its destination, its warnings and its change."""
+        """Record a pair that landed: its ids, its destination, its warnings, any replaced file, and its change."""
         self.own.update(landed.ids)
         if landed.mutated:
             self.mutated_own.update(landed.ids)
         self.prior_dests.add(landed.change.path)
         self.warnings.extend(landed.warnings)
+        if landed.replaced is not None:
+            self.replaced.append(landed.replaced)
         self.pending.append(landed.change)
 
     def refuse(self, refusal: _Refusal) -> None:
@@ -396,6 +400,9 @@ async def transfer_rows(
                 own=ledger.own,
             )
         return refused(op, *errors)
+    if ledger.replaced:
+        who = Authority.system() if authority is None else authority
+        await record_change(session, tables, "move", who, call.now, ledger.replaced)
     finals = await final_rows(session, entry, profile, membership_budget, [str(p.path) for p in ledger.pending])
     rows = [observe_final(p, finals.get(str(p.path)), mint, hashed=True) for p in ledger.pending]
     return Rows[Change](ops=(op,), rows=rows, errors=ledger.warnings)
@@ -600,7 +607,7 @@ async def _apply_move(
     if isinstance(moved, ResultError):
         return _Refusal([moved])
     change = _pending(dest, "created", src_row, src_row["version"] + 1, src_row["entry_id"])
-    return _Landed(change, [src_row["entry_id"], *moved])
+    return _Landed(change, [src_row["entry_id"], *moved], replaced=occupant)
 
 
 async def _apply_copy(

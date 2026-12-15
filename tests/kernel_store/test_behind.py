@@ -14,12 +14,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import gc
 import logging
 import os
 import random
 import subprocess
 import sys
-from typing import TYPE_CHECKING, Any, NamedTuple
+import warnings
+import weakref
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from uuid import uuid4
 
 import pytest
@@ -55,12 +58,13 @@ from tests.support.kernel_store import (
     without_waiting,
 )
 from tests.support.server_schemas import server_storage
-from vfs import AsyncVirtualFileSystem, RecordPlace, SQLiteStorage, VirtualFileSystem
+from vfs import AsyncVirtualFileSystem, InMemoryStorage, RecordPlace, SQLiteStorage, VirtualFileSystem
 from vfs import deadline as deadline_module
 from vfs.kernel_store import BEHIND_CAPACITY, FLUSH_ROWS, BehindKind, KernelStore, KernelStoreUnavailable
+from vfs.kernel_store import behind as behind_mod
 from vfs.models.kernel_rows import KERNEL_FORMAT_VERSION
 from vfs.results import ErrorKind
-from vfs.storage.backends.database import seams
+from vfs.storage.backends.database import DatabaseStorage, seams
 
 if TYPE_CHECKING:
     import pathlib
@@ -122,6 +126,7 @@ async def test_a_flush_behind_a_held_mount_writer_keeps_its_rows(
     probe = await _probe(fs._kernel_store)
     store = probe.store
     assert (await fs.write(path="/a.txt", content="first")).success
+    await store.drain()
     without_waiting(store)
     caplog.set_level(logging.INFO, logger="vfs.kernel_store")
     gate = Gate()
@@ -1108,6 +1113,605 @@ async def test_a_deferred_task_runs_once_after_its_rows(probe: Probe) -> None:
     await store.drain()
     assert ([call.kind for call in probe.seen], [len(run.rows) for run in runs]) == (["probe", "task"], [1])
     assert probe.seen[0].transaction is probe.seen[1].transaction
+
+
+# ---------------------------------------------------------------------------
+# Behind accounts and bound-only drop logging
+# ---------------------------------------------------------------------------
+
+
+class _SpyAccount:
+    """In-memory BehindAccount recording every callback in order."""
+
+    def __init__(self, *, initially_owes: bool = False, sticky_owes: bool = False) -> None:
+        self.events: list[tuple[str, Any]] = []
+        self.dropped_calls: list[tuple[list[dict[str, object]], str]] = []
+        self.landed_calls: list[list[dict[str, object]]] = []
+        self.closing_calls = 0
+        self.owed = initially_owes
+        self.sticky_owes = sticky_owes
+
+    def dropped(self, rows: Sequence[Mapping[str, object]], reason: str) -> None:
+        copied = [dict(row) for row in rows]
+        self.dropped_calls.append((copied, reason))
+        self.events.append(("dropped", (len(copied), reason)))
+
+    def landed(self, rows: Sequence[Mapping[str, object]]) -> None:
+        copied = [dict(row) for row in rows]
+        self.landed_calls.append(copied)
+        self.events.append(("landed", len(copied)))
+        if not self.sticky_owes:
+            self.owed = False
+
+    def owes(self) -> bool:
+        return self.owed
+
+    def closing(self) -> None:
+        self.closing_calls += 1
+        self.events.append(("closing", self.closing_calls))
+
+
+@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+async def test_each_road_that_drops_tells_the_account_with_its_reason(
+    place: RecordPlace,
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Every one of the six drop roads notifies the kind's account with the dropped rows and its reason."""
+    # Road 1: bound overflow, Road 2: put after close.
+    store = stores(behind_capacity=3)
+    table = await probe_table(store)
+    account = _SpyAccount()
+    kind = BehindKind(name="acct", write=probe_kind(table).write, account=account)
+    store.register_behind(kind)
+    gate = Gate()
+    with seams.installed("kernel-store:before-flush", gate):
+        store.put_behind(kind, probe_rows(5))
+        gate.open()
+        await store.drain()
+    await store.close()
+    store.put_behind(kind, probe_rows(2, owner="after"))
+    assert [(len(rows), reason) for rows, reason in account.dropped_calls] == [(2, "bound"), (2, "close")]
+    assert [r["name"] for r in account.dropped_calls[0][0]] == ["n00000", "n00001"]
+
+    # Road 3: flush whose kind can never land.
+    store2 = stores()
+    table2 = await probe_table(store2)
+    account2 = _SpyAccount()
+    kind2 = BehindKind(name="bad", write=probe_kind(table2).write, account=account2)
+    store2.register_behind(kind2)
+    store2.put_behind(kind2, _rows_with(None, 2))
+    with pytest.raises(KernelStoreUnavailable):
+        await store2.drain()
+    assert [(len(rows), reason) for rows, reason in account2.dropped_calls] == [(2, "never_lands")]
+
+    # Road 4: flush refused for a store of another format.
+    store3 = stores()
+    await store3.ensure_ready()
+
+    async def bump_format(transaction: Transaction) -> None:
+        await transaction.execute(update(store3.tables.meta).values(format_version=KERNEL_FORMAT_VERSION + 1))
+
+    await store3.commit(bump_format)
+    await store3.close()
+    store4 = stores()
+    account4 = _SpyAccount()
+    kind4 = BehindKind(name="fmt", write=probe_kind(table2).write, account=account4)
+    store4.register_behind(kind4)
+    store4.put_behind(kind4, probe_rows(3))
+    with pytest.raises(KernelStoreUnavailable) as exc:
+        await store4.drain()
+    assert exc.value.error.kind is ErrorKind.schema_mismatch
+    assert [(len(rows), reason) for rows, reason in account4.dropped_calls] == [(3, "refused")]
+    await store4.close()
+
+    # Restore format version for Roads 5 and 6 on the same SQLite file.
+    repair = sqlite_file_of(place)
+    repair_engine = create_async_engine(f"sqlite+aiosqlite:///{repair}")
+    try:
+        async with repair_engine.begin() as conn:
+            await conn.execute(text(f"UPDATE vfs_kernel_meta SET format_version = {KERNEL_FORMAT_VERSION}"))
+    finally:
+        await repair_engine.dispose()
+
+    # Road 5: flush held at close (SQLite writer held by another connection) and Road 6: buffer dropped at close.
+    store5 = stores()
+    table5 = await probe_table(store5)
+    without_waiting(store5)
+    account5 = _SpyAccount()
+    kind5 = BehindKind(name="held_close", write=probe_kind(table5).write, account=account5)
+    store5.register_behind(kind5)
+    holder = HeldWriter(repair)
+    holder.hold()
+    try:
+        store5.put_behind(kind5, probe_rows(FLUSH_ROWS + 4))
+        with pytest.raises(KernelStoreUnavailable):
+            await store5.drain()
+        await store5.close()
+    finally:
+        holder.release()
+    assert [(len(rows), reason) for rows, reason in account5.dropped_calls] == [
+        (FLUSH_ROWS, "close"),
+        (4, "close"),
+    ]
+
+
+@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+async def test_landed_is_told_only_of_a_flush_that_committed_for_the_kind(
+    place: RecordPlace,
+    stores: Callable[..., KernelStore],
+) -> None:
+    """landed fires on committed flushes only, never on held, refused, or lost kinds (while siblings still land)."""
+    store = stores()
+    table = await probe_table(store)
+    without_waiting(store)
+    good_account = _SpyAccount()
+    bad_account = _SpyAccount()
+    good = BehindKind(name="good", write=probe_kind(table, name="good").write, account=good_account)
+    bad = BehindKind(name="bad", write=probe_kind(table, name="bad").write, account=bad_account)
+    store.register_behind(good)
+    store.register_behind(bad)
+
+    # Held flush: neither kind receives landed.
+    holder = HeldWriter(sqlite_file_of(place))
+    holder.hold()
+    try:
+        store.put_behind(good, probe_rows(2, owner="held"))
+        with pytest.raises(KernelStoreUnavailable):
+            await store.drain()
+        assert good_account.landed_calls == []
+    finally:
+        holder.release()
+
+    # Flush succeeds after writer released: good receives landed(2).
+    await store.drain()
+    assert [len(batch) for batch in good_account.landed_calls] == [2]
+
+    # Mixed flush: bad fails with never_lands, good commits under savepoint and receives landed.
+    gate = Gate()
+    with seams.installed("kernel-store:before-flush", gate):
+        store.put_behind(good, probe_rows(3, owner="mix-ok"))
+        store.put_behind(bad, _rows_with(None, 2, owner="mix-bad"))
+        gate.open()
+        with pytest.raises(KernelStoreUnavailable):
+            await store.drain()
+    assert [len(batch) for batch in good_account.landed_calls] == [2, 3]
+    assert bad_account.landed_calls == []
+    assert [(len(rows), reason) for rows, reason in bad_account.dropped_calls] == [(2, "never_lands")]
+
+
+@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+async def test_a_kind_that_owes_is_flushed_with_no_rows_once_each_wake(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """An owing kind with an empty buffer flushes once per wake, never spins, and closes/drains without deadlock."""
+    store = stores()
+    await store.ensure_ready()
+    writes: list[int] = []
+
+    async def write_empty(_owner: KernelStore, _transaction: Transaction, rows: Sequence[Mapping[str, object]]) -> None:
+        writes.append(len(rows))
+
+    account = _SpyAccount(initially_owes=True, sticky_owes=True)
+    kind = BehindKind(name="owing", write=write_empty, account=account)
+    store.register_behind(kind)
+
+    # First wake triggers one empty-row flush and stops even though owes() stays True.
+    store.wake_behind()
+    await asyncio.wait_for(store.drain(), timeout=_DEADLINE)
+    await turns_of_the_loop()
+    assert writes == [0]
+    assert account.landed_calls == [[]]
+
+    # A second wake triggers one more empty-row flush even if drain() enters while the flush is already running.
+    gate_inflight = Gate()
+    with seams.installed("kernel-store:before-flush", gate_inflight):
+        store.wake_behind()
+        await gate_inflight.reached.wait()
+        drain_task = asyncio.create_task(store.drain())
+        await turns_of_the_loop()
+        gate_inflight.open()
+        await asyncio.wait_for(drain_task, timeout=_DEADLINE)
+    await turns_of_the_loop()
+    assert writes == [0, 0]
+
+    # wake_behind() with nothing owing is a no-op; empty groups after before-flush return cleanly.
+    account.owed = False
+    store.wake_behind()
+    gate = Gate()
+    with seams.installed("kernel-store:before-flush", gate):
+        account.owed = True
+        store.wake_behind()
+        await gate.reached.wait()
+        account.owed = False
+        gate.open()
+        await turns_of_the_loop()
+        await asyncio.wait_for(store.drain(), timeout=_DEADLINE)
+    assert writes == [0, 0]
+
+    # Closing twice calls closing() once and runs at most one last empty-row flush; post-close wake/drain never hang.
+    account.owed = True
+    await asyncio.wait_for(store.close(), timeout=_DEADLINE)
+    await asyncio.wait_for(store.close(), timeout=_DEADLINE)
+    store.wake_behind()
+    await asyncio.wait_for(store.drain(), timeout=_DEADLINE)
+    assert account.closing_calls == 1
+    assert writes == [0, 0, 0]
+
+    # cut_short while _flush_at_close is paused at before-flush breaks cleanly on None return.
+    store2 = stores()
+    table2 = await probe_table(store2)
+    kind2 = probe_kind(table2)
+    store2.register_behind(kind2)
+    store2._writer._add(kind2, probe_rows(1)[0], None)
+    close_gate = Gate()
+    with seams.installed("kernel-store:before-flush", close_gate):
+        closing2 = asyncio.ensure_future(store2.close())
+        await close_gate.reached.wait()
+        store2._writer.cut_short()
+        close_gate.open()
+        await asyncio.wait_for(closing2, timeout=_DEADLINE)
+
+
+@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+async def test_the_rows_left_at_close_are_dropped_before_the_last_write(
+    place: RecordPlace,
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Remaining rows drop before Step 3's final write on never_lands, and Step 3 skips when Step 1 is held/refused."""
+    store = stores()
+    table = await probe_table(store)
+    events: list[tuple[Any, ...]] = []
+
+    async def write_or_fail(owner: KernelStore, transaction: Transaction, rows: Sequence[Mapping[str, object]]) -> None:
+        events.append(("write", len(rows), list(account.dropped_calls)))
+        if rows:
+            raise ValueError("bad batch at close")
+        await owner.insert_rows(transaction, table, [])
+
+    class _CloseAccount(_SpyAccount):
+        def dropped(self, rows: Sequence[Mapping[str, object]], reason: str) -> None:
+            super().dropped(rows, reason)
+            self.owed = True
+            events.append(("dropped", len(rows), reason))
+
+        def closing(self) -> None:
+            super().closing()
+            self.owed = True
+
+    account = _CloseAccount()
+    kind = BehindKind(name="close_order", write=write_or_fail, account=account)
+    store.register_behind(kind)
+
+    gate = Gate()
+    with seams.installed("kernel-store:before-flush", gate):
+        store.put_behind(kind, probe_rows(FLUSH_ROWS + 5))
+        closing = asyncio.ensure_future(store.close(within=10))
+        await turns_of_the_loop()
+        gate.open()
+        await asyncio.wait_for(closing, timeout=_DEADLINE)
+
+    # First batch failed (never_lands), remaining 5 dropped (close), then final empty-row write saw both drops.
+    assert [(len(rows), reason) for rows, reason in account.dropped_calls] == [
+        (FLUSH_ROWS, "never_lands"),
+        (5, "close"),
+    ]
+    final_write = [e for e in events if e[0] == "write" and e[1] == 0]
+    assert len(final_write) == 1
+    assert [(len(rows), reason) for rows, reason in final_write[0][2]] == [
+        (FLUSH_ROWS, "never_lands"),
+        (5, "close"),
+    ]
+
+    # When Step 1 is held at close, Step 3 must not issue another flush even though the account owes.
+    store_held = stores()
+    table_held = await probe_table(store_held)
+    without_waiting(store_held)
+    held_account = _CloseAccount()
+    held_kind = BehindKind(name="held_no_step3", write=probe_kind(table_held).write, account=held_account)
+    store_held.register_behind(held_kind)
+    held_flushes = 0
+
+    async def count_held_flushes() -> None:
+        nonlocal held_flushes
+        held_flushes += 1
+
+    holder = HeldWriter(sqlite_file_of(place))
+    holder.hold()
+    try:
+        store_held.put_behind(held_kind, probe_rows(FLUSH_ROWS + 2, owner="hclose"))
+        with pytest.raises(KernelStoreUnavailable):
+            await store_held.drain()
+        with seams.installed("kernel-store:before-flush", count_held_flushes):
+            await asyncio.wait_for(store_held.close(within=10), timeout=_DEADLINE)
+    finally:
+        holder.release()
+    assert held_flushes == 1
+    assert [(len(rows), reason) for rows, reason in held_account.dropped_calls] == [
+        (FLUSH_ROWS, "close"),
+        (2, "close"),
+    ]
+
+    # When Step 1 is refused at close (wrong format), Step 3 must not issue another flush either.
+    bumper = stores()
+    await bumper.ensure_ready()
+
+    async def bump_ver(transaction: Transaction) -> None:
+        await transaction.execute(update(bumper.tables.meta).values(format_version=KERNEL_FORMAT_VERSION + 1))
+
+    await bumper.commit(bump_ver)
+    await bumper.close()
+
+    store_ref = stores()
+    ref_account = _CloseAccount()
+    ref_kind = BehindKind(name="ref_no_step3", write=probe_kind(table_held).write, account=ref_account)
+    store_ref.register_behind(ref_kind)
+    ref_flushes = 0
+
+    async def count_ref_flushes() -> None:
+        nonlocal ref_flushes
+        ref_flushes += 1
+
+    try:
+        for row in probe_rows(FLUSH_ROWS + 2, owner="rclose"):
+            store_ref._writer._add(ref_kind, row, None)
+        with seams.installed("kernel-store:before-flush", count_ref_flushes):
+            await asyncio.wait_for(store_ref.close(within=10), timeout=_DEADLINE)
+    finally:
+        repair_engine = create_async_engine(f"sqlite+aiosqlite:///{sqlite_file_of(place)}")
+        try:
+            async with repair_engine.begin() as conn:
+                await conn.execute(text(f"UPDATE vfs_kernel_meta SET format_version = {KERNEL_FORMAT_VERSION}"))
+        finally:
+            await repair_engine.dispose()
+    assert ref_flushes == 1
+    assert [(len(rows), reason) for rows, reason in ref_account.dropped_calls] == [
+        (FLUSH_ROWS, "refused"),
+        (2, "close"),
+    ]
+
+
+@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+async def test_a_drop_by_the_bound_alone_is_said_once_and_counted_when_the_buffer_empties(
+    place: RecordPlace,
+    stores: Callable[..., KernelStore],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Bound drops with no held flush log one WARNING and one INFO when the buffer empties, once per episode."""
+    store = stores(behind_capacity=4)
+    table = await probe_table(store)
+    kind = probe_kind(table)
+    store.register_behind(kind)
+    caplog.set_level(logging.INFO, logger="vfs.kernel_store")
+
+    # Episode 1: overflow by 6 rows across two puts -> 1 WARNING, then 1 INFO naming 6 when drained.
+    gate = Gate()
+    with seams.installed("kernel-store:before-flush", gate):
+        store.put_behind(kind, probe_rows(7, owner="ep1a"))
+        store.put_behind(kind, probe_rows(3, owner="ep1b"))
+        assert len(records(caplog, "WARNING")) == 1
+        assert len(records(caplog, "INFO")) == 0
+        gate.open()
+        await store.drain()
+    assert len(records(caplog, "WARNING")) == 1
+    infos = records(caplog, "INFO")
+    assert len(infos) == 1 and "6" in infos[0]
+
+    # Episode 2: a fresh overflow logs a second WARNING/INFO pair with its own count.
+    caplog.clear()
+    gate2 = Gate()
+    with seams.installed("kernel-store:before-flush", gate2):
+        store.put_behind(kind, probe_rows(6, owner="ep2"))
+        assert len(records(caplog, "WARNING")) == 1
+        gate2.open()
+        await store.drain()
+    assert len(records(caplog, "WARNING")) == 1
+    infos2 = records(caplog, "INFO")
+    assert len(infos2) == 1 and "2" in infos2[0]
+
+    # Discarding the buffer resets bound-warning state without logging a spurious INFO.
+    caplog.clear()
+    gate3 = Gate()
+    with seams.installed("kernel-store:before-flush", gate3):
+        store.put_behind(kind, probe_rows(6, owner="ep3"), scope="sc")
+        assert store.discard_behind(kind, scope="sc") == 4
+        gate3.open()
+        await store.drain()
+    assert len(records(caplog, "WARNING")) == 1
+    assert len(records(caplog, "INFO")) == 0
+    # Next overflow after discard logs a fresh WARNING.
+    caplog.clear()
+    gate4 = Gate()
+    with seams.installed("kernel-store:before-flush", gate4):
+        store.put_behind(kind, probe_rows(5, owner="ep4"))
+        gate4.open()
+        await store.drain()
+    assert len(records(caplog, "WARNING")) == 1
+    assert len(records(caplog, "INFO")) == 1 and "1" in records(caplog, "INFO")[0]
+
+    # Multi-flush drain: INFO fires only once the buffer is completely empty, not after the first flush.
+    caplog.clear()
+    store_big = stores(behind_capacity=FLUSH_ROWS + 4)
+    table_big = await probe_table(store_big)
+    kind_big = probe_kind(table_big)
+    store_big.register_behind(kind_big)
+    first_gate = Gate()
+    second_gate = Gate()
+    flush_seen = 0
+
+    async def step_flushes() -> None:
+        nonlocal flush_seen
+        flush_seen += 1
+        if flush_seen == 1:
+            await first_gate()
+        elif flush_seen == 2:
+            await second_gate()
+
+    with seams.installed("kernel-store:before-flush", step_flushes):
+        store_big.put_behind(kind_big, probe_rows(FLUSH_ROWS + 10, owner="multi"))
+        assert len(records(caplog, "WARNING")) == 1
+        assert records(caplog, "INFO") == []
+        first_gate.open()
+        await second_gate.reached.wait()
+        assert len(store_big._writer._buffer) == 4
+        assert records(caplog, "INFO") == []
+        second_gate.open()
+        await store_big.drain()
+    infos_multi = records(caplog, "INFO")
+    assert len(infos_multi) == 1 and "6" in infos_multi[0]
+
+    # Bound overflow while a flush is already held emits no bound WARNING or bound-cleared INFO.
+    caplog.clear()
+    store_held = stores(behind_capacity=4)
+    table_held = await probe_table(store_held)
+    without_waiting(store_held)
+    kind_held = probe_kind(table_held)
+    store_held.register_behind(kind_held)
+    holder = HeldWriter(sqlite_file_of(place))
+    holder.hold()
+    try:
+        store_held.put_behind(kind_held, probe_rows(2, owner="hold1"))
+        with pytest.raises(KernelStoreUnavailable):
+            await store_held.drain()
+        assert len(records(caplog, "WARNING")) == 1
+        caplog.clear()
+        store_held.put_behind(kind_held, probe_rows(6, owner="hold_ovf"))
+        assert records(caplog, "WARNING") == []
+    finally:
+        holder.release()
+    await store_held.drain()
+    held_infos = records(caplog, "INFO")
+    assert len(held_infos) == 1 and "is written again" in held_infos[0]
+
+    # A refused flush emptying the buffer resets bound-warning state so the next overflow warns cleanly.
+    caplog.clear()
+    bumper = stores()
+    await bumper.ensure_ready()
+
+    async def bump_ver(transaction: Transaction) -> None:
+        await transaction.execute(update(bumper.tables.meta).values(format_version=KERNEL_FORMAT_VERSION + 1))
+
+    await bumper.commit(bump_ver)
+    await bumper.close()
+
+    store_ref = stores(behind_capacity=4)
+    kind_ref = probe_kind(table)
+    store_ref.register_behind(kind_ref)
+    ref_gate = Gate()
+    try:
+        with seams.installed("kernel-store:before-flush", ref_gate):
+            store_ref.put_behind(kind_ref, probe_rows(6, owner="ref1"))
+            assert len(records(caplog, "WARNING")) == 1
+            ref_gate.open()
+            with pytest.raises(KernelStoreUnavailable) as exc:
+                await store_ref.drain()
+            assert exc.value.error.kind is ErrorKind.schema_mismatch
+        assert records(caplog, "INFO") == []
+    finally:
+        repair_engine = create_async_engine(f"sqlite+aiosqlite:///{sqlite_file_of(place)}")
+        try:
+            async with repair_engine.begin() as conn:
+                await conn.execute(text(f"UPDATE vfs_kernel_meta SET format_version = {KERNEL_FORMAT_VERSION}"))
+        finally:
+            await repair_engine.dispose()
+
+    caplog.clear()
+    ref_gate2 = Gate()
+    with seams.installed("kernel-store:before-flush", ref_gate2):
+        store_ref.put_behind(kind_ref, probe_rows(5, owner="ref2"))
+        assert len(records(caplog, "WARNING")) == 1
+        ref_gate2.open()
+        await store_ref.drain()
+    infos_ref = records(caplog, "INFO")
+    assert len(infos_ref) == 1 and "1" in infos_ref[0]
+
+
+async def test_dropping_an_unclosed_filesystem_reclaims_cleanly_with_resource_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guards an unclosed AsyncVirtualFileSystem whose idle behind task would log Task was destroyed while pending."""
+    loop = asyncio.get_running_loop()
+    loop_errors: list[dict[str, Any]] = []
+    previous_handler = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, context: loop_errors.append(context))
+    try:
+
+        async def _make_and_drop() -> weakref.ref[AsyncVirtualFileSystem]:
+            with monkeypatch.context() as mp:
+                mp.setattr(
+                    DatabaseStorage,
+                    "__init__",
+                    getattr(DatabaseStorage.__init__, "__wrapped__", DatabaseStorage.__init__),
+                )
+                mp.setattr(
+                    KernelStore,
+                    "__init__",
+                    getattr(KernelStore.__init__, "__wrapped__", KernelStore.__init__),
+                )
+                fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+            res = await fs.ls("/")
+            assert res.success
+            await fs._kernel_store.drain()
+            return weakref.ref(fs)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            fs_ref = await _make_and_drop()
+            gc.collect()
+            await turns_of_the_loop()
+            gc.collect()
+            await turns_of_the_loop()
+
+        assert fs_ref() is None
+        resource_msgs = [str(w.message) for w in caught if issubclass(w.category, ResourceWarning)]
+        assert any("unclosed kernel store" in msg for msg in resource_msgs), resource_msgs
+        assert loop_errors == [], loop_errors
+        assert not behind_mod._ABANDONED
+
+        # Edge paths of _abandon_writer / _finish_abandoned: done task (no-op), closed loop (warns only), off-thread.
+        done_task: asyncio.Task[None] = loop.create_task(asyncio.sleep(0))
+        await done_task
+        with warnings.catch_warnings(record=True) as done_caught:
+            warnings.simplefilter("always", ResourceWarning)
+            behind_mod._abandon_writer(done_task, asyncio.Event(), loop, "done")
+            behind_mod._finish_abandoned(done_task, asyncio.Event())
+        assert done_caught == []
+        assert done_task not in behind_mod._ABANDONED
+
+        class _ClosedLoopStub:
+            def is_closed(self) -> bool:
+                return True
+
+        wake_pending = asyncio.Event()
+
+        async def _wait_none() -> None:
+            await wake_pending.wait()
+
+        pending_task: asyncio.Task[None] = loop.create_task(_wait_none())
+        await turns_of_the_loop()
+        try:
+            with warnings.catch_warnings(record=True) as closed_caught:
+                warnings.simplefilter("always", ResourceWarning)
+                behind_mod._abandon_writer(
+                    pending_task,
+                    wake_pending,
+                    cast("asyncio.AbstractEventLoop", _ClosedLoopStub()),
+                    "closed-loop",
+                )
+            assert any("closed-loop" in str(w.message) for w in closed_caught)
+            assert pending_task not in behind_mod._ABANDONED
+
+            with warnings.catch_warnings(record=True) as thread_caught:
+                warnings.simplefilter("always", ResourceWarning)
+                await asyncio.to_thread(behind_mod._abandon_writer, pending_task, wake_pending, loop, "off-thread")
+            await pending_task
+            await turns_of_the_loop()
+            assert any("off-thread" in str(w.message) for w in thread_caught)
+            assert not behind_mod._ABANDONED
+        finally:
+            wake_pending.set()
+            await pending_task
+    finally:
+        loop.set_exception_handler(previous_handler)
 
 
 # ---------------------------------------------------------------------------

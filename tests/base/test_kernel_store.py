@@ -36,7 +36,7 @@ from tests.support.kernel_store import (
     statements_of,
     without_waiting,
 )
-from vfs import AsyncVirtualFileSystem, SQLiteStorage
+from vfs import AsyncVirtualFileSystem, Entry, SQLiteStorage
 from vfs.kernel_store import KernelStore, KernelStoreUnavailable, Transaction
 from vfs.session import AsyncSession
 from vfs.storage.backends.database import seams
@@ -119,15 +119,23 @@ async def test_records_in_memory_beside_a_database_mount_warn_once(
     database = SQLiteStorage(path=str(tmp_path / "data.db"))
     if mounted == "before the first record":
         await fs.add_mount(database, "/data")
-    warned: list[int] = []
-    for owner in ("first", "second"):
+        await store.drain()
+        assert len(records(caplog, "WARNING")) == 1
         caplog.clear()
-        await store.commit(inserting(table, probe_rows(1, owner=owner), store))
-        warned.append(len(records(caplog, "WARNING")))
-        if mounted == "after the first record" and owner == "first":
-            await fs.add_mount(database, "/data")
+        for owner in ("first", "second"):
+            await store.commit(inserting(table, probe_rows(1, owner=owner), store))
+        assert len(records(caplog, "WARNING")) == 0
+    else:
+        await store.commit(inserting(table, probe_rows(1, owner="first"), store))
+        assert len(records(caplog, "WARNING")) == 0
+        await fs.add_mount(database, "/data")
+        await store.drain()
+        await store.commit(inserting(table, probe_rows(1, owner="second"), store))
+        assert len(records(caplog, "WARNING")) == 1
+        caplog.clear()
+        await store.commit(inserting(table, probe_rows(1, owner="third"), store))
+        assert len(records(caplog, "WARNING")) == 0
     await fs.close()
-    assert warned == ([1, 0] if mounted == "before the first record" else [0, 1])
 
 
 # ---------------------------------------------------------------------------
@@ -276,9 +284,11 @@ async def test_a_first_touch_in_hand_at_close_starts_no_further_try(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, close: str
 ) -> None:
     """Guards a first touch that tries again after a close, on a pool nothing disposes, and leaves the side files."""
+    seed = SQLiteStorage(path=str(tmp_path / "knowledge.db"))
+    assert (await seed.write(entries=[Entry(path="/a.txt", content="kept")])).success
+    await seed._host.settle_statistics()
+    await seed.close()
     fs = _file_kernel(tmp_path)
-    assert (await fs.write(path="/a.txt", content="kept")).success
-    await fs.mounts()[0].storage._host.settle_statistics()  # ty: ignore[missing-attribute]
     store = fs._kernel_store
     without_waiting(store)
     connections = Connections(store)
@@ -385,3 +395,47 @@ def test_a_session_cannot_reach_the_kernel_store(face: type) -> None:
         returns = inspect.signature(member.fget if isinstance(member, property) else member).return_annotation
         assert "KernelStore" not in str(returns), name
     assert public
+
+
+async def test_first_call_on_sqlite_file_root_succeeds_when_kernel_store_first_touch_holds_write_lock(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guards SQLite first-touch lock contention when default log=True wakes the kernel store on the first call."""
+    fs = _file_kernel(tmp_path)
+    store = fs._kernel_store
+    mount_storage = fs.mounts()[0].storage
+    assert isinstance(mount_storage, SQLiteStorage)
+    lock_held = asyncio.Event()
+    release_lock = asyncio.Event()
+
+    real_point = store._serialization_point
+
+    async def hold_store_lock(connection: Any) -> None:
+        await real_point(connection)
+        lock_held.set()
+        await release_lock.wait()
+
+    real_settings = mount_storage._host.apply_file_settings
+
+    async def wait_until_store_holds_lock() -> None:
+        await lock_held.wait()
+        await real_settings()
+
+    monkeypatch.setattr(store, "_serialization_point", hold_store_lock)
+    monkeypatch.setattr(mount_storage._host, "apply_file_settings", wait_until_store_holds_lock)
+    try:
+        write_task = asyncio.create_task(fs.write(path="/first.txt", content="hello"))
+        await lock_held.wait()
+        await turns_of_the_loop()
+        assert not write_task.done()
+        release_lock.set()
+        written = await write_task
+        assert written.success is True, written.errors
+        read_back = await fs.read("/first.txt")
+        assert read_back.success is True and read_back.rows[0].content == "hello"
+        await store.drain()
+        assert await count_rows(store, store.tables.calls) >= 1
+    finally:
+        release_lock.set()
+        await fs.close()

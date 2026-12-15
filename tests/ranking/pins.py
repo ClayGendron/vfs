@@ -106,12 +106,15 @@ async def assert_merge_top10_pin(first: DatabaseStorage, second: DatabaseStorage
     for storage, half in zip((first, second), halves(corpus), strict=True):
         await load_corpus(storage, half)
     vfs = AsyncVirtualFileSystem()
-    for storage, mount in zip((first, second), MERGE_MOUNTS, strict=True):
-        await vfs.add_mount(storage, mount, owned=False)
-    actual = {
-        qid: [path for path, _ in await merged_ranking(vfs, query, MERGE_MOUNTS, 10)]
-        for qid, query in corpus.queries.items()
-    }
+    try:
+        for storage, mount in zip((first, second), MERGE_MOUNTS, strict=True):
+            await vfs.add_mount(storage, mount, owned=False)
+        actual = {
+            qid: [path for path, _ in await merged_ranking(vfs, query, MERGE_MOUNTS, 10)]
+            for qid, query in corpus.queries.items()
+        }
+    finally:
+        await vfs.close()
     if rewriting(REPIN_VAR):
         TOP10_MERGE.write_text(json.dumps(actual, indent=1) + "\n", encoding="utf-8")
     assert actual == json.loads(TOP10_MERGE.read_text(encoding="utf-8"))

@@ -177,6 +177,7 @@ The inventory and the check found these. No directory owns them, but for the two
 - `awk`, `rev`, `comm`, `paste`, `column`, `readlink`, `realpath`, `ln`, `du`, `df`, `yes`, `md5sum`, `sha256sum`, `base64`, `man` and `less` answer 127 and no spec covers them. Spec 8 for those ruled builtins, spec 6 for those ruled to come from wasiverse.
 - The study of whether wasiverse hosts QuickJS-NG. Spec 6.
 - The preview of a change has no design beyond the job's own. Spec 3.
+- Added 2026-12-12: a batch write records one version row a file with the caller on each, and no row says which files one call wrote or that a night's batches were one job. [A directory](../2026-12-12-the-files-one-write-call-changed-are-found-by-that-call/spec.md) owns it and is not written out. Spec 2 for the id of the call on a version row, spec 7 if the caller is to be written once a write; it is listed so that the design is revisited before the release.
 - A decision of the sync session twin is recorded on a closed pull request only, about twenty specs' first paragraphs say "not built" of work that is on `dev`, and a tokenizer change can lose search results until the next rebuild. Spec 10 for the first two, spec 9 for the third.
 
 ## What waits until after 0.1.0

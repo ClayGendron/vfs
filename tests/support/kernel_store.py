@@ -1,9 +1,9 @@
 """What the tests of the kernel's store share: a clock a test steps, a table to write rows in, a kind, and counts.
 
-The store's one table, ``vfs_kernel_meta``, holds one row, so a test that
-writes rows writes them in ``vfs_kernel_probe``, a table of the test's own
-that :func:`probe_table` makes in a ``commit`` of the store. It is in no
-build of ``build_kernel_tables``. Its key is three columns, so a bounded
+The store's own tables hold kernel records, so a test that writes
+generic rows writes them in ``vfs_kernel_probe``, a table of the test's
+own that :func:`probe_table` makes in a ``commit`` of the store. It is
+in no build of ``build_kernel_tables``. Its key is three columns, so a
 delete by a row value has one to run on; it has a counter for
 ``next_number`` and ``newest``, and an expiry, which may be null.
 

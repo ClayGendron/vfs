@@ -42,6 +42,7 @@ from vfs import base as base_module
 from vfs import fanout as fanout_module
 from vfs import listing as listing_module
 from vfs.base import AsyncVirtualFileSystem
+from vfs.kernel_store.store import KernelStore
 from vfs.rendering import RenderLimits
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.memory import InMemoryStorage
@@ -123,14 +124,23 @@ async def _dispose_test_local_storages(monkeypatch: pytest.MonkeyPatch) -> Async
     closed loop. Each such stop is awaited here, while the loop is open.
     """
     created: list[DatabaseStorage] = []
+    created_stores: list[KernelStore] = []
     stopped: list[asyncio.Future[Any]] = []
+    test_thread = threading.current_thread()
     original = DatabaseStorage.__init__
+    original_store = KernelStore.__init__
     stop = aiosqlite.Connection.stop
 
     @wraps(original)
     def tracking(self: DatabaseStorage, *args: Any, **kwargs: Any) -> None:
         original(self, *args, **kwargs)
         created.append(self)
+
+    @wraps(original_store)
+    def tracking_store(self: KernelStore, *args: Any, **kwargs: Any) -> None:
+        original_store(self, *args, **kwargs)
+        if threading.current_thread() is test_thread:
+            created_stores.append(self)
 
     def awaited_stop(self: aiosqlite.Connection) -> asyncio.Future[Any] | None:
         # Only a running connection's thread is there to answer; a second stop's future would never resolve.
@@ -141,11 +151,20 @@ async def _dispose_test_local_storages(monkeypatch: pytest.MonkeyPatch) -> Async
         return future
 
     monkeypatch.setattr(DatabaseStorage, "__init__", tracking)
+    monkeypatch.setattr(KernelStore, "__init__", tracking_store)
     monkeypatch.setattr(aiosqlite.Connection, "stop", awaited_stop)
     yield
+    loop = asyncio.get_running_loop()
+    for store in created_stores:
+        if store._closing:
+            continue
+        task = store._writer._task
+        if task is not None and task.get_loop() is not loop:
+            continue
+        if store._core is not None or task is not None:
+            await store.close()
     for storage in created:
         await storage.close()
-    loop = asyncio.get_running_loop()
     await asyncio.gather(*(future for future in stopped if future.get_loop() is loop), return_exceptions=True)
 
 

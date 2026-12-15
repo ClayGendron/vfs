@@ -72,7 +72,7 @@ from sqlalchemy import bindparam, case, delete, false, func, literal, select, tr
 from sqlalchemy.exc import IntegrityError
 from ulid import ULID
 
-from vfs.authority import EVERYONE_NAME
+from vfs.authority import EVERYONE_NAME, Authority
 from vfs.models import Change
 from vfs.models.rows import vid_at
 from vfs.ops import VERB_RUNGS
@@ -134,6 +134,7 @@ from vfs.storage.backends.database.serialized import (
     snapshot_columns,
 )
 from vfs.storage.backends.database.staging import occupant_exists, required_refusal
+from vfs.storage.backends.database.trash_history import record_change
 from vfs.storage.grants import LEVEL_RANK, ancestors_and_self
 from vfs.vid import ABSENT
 
@@ -144,7 +145,6 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import CursorResult, RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from vfs.authority import Authority
     from vfs.models.rows import VFSTables
     from vfs.ops import Rung
     from vfs.storage.backends.database.descent import Admits
@@ -203,18 +203,19 @@ async def delete_rows(
     A target with a key in *if_vids*, covered or not, whose live row has
     another vid, or any vid under the mark ``ABSENT``, is ``conflict``:
     judged after the miss and before ``not_empty``.
-    *authority* is accepted for signature parity; a delete changes no
-    ownership. *gate* runs right after the serialization point, so its
-    checks judge the state the batch will act on; any refusal fails the
-    batch whole.
+    *authority* is recorded in the mount's trash history (defaulting to the
+    system actor when omitted). *gate* runs right after the serialization
+    point, so its checks judge the state the batch will act on; any refusal
+    fails the batch whole.
 
     Nothing is written until every target is judged: a covered target
     that carries a key is held by one guarded set, the claims run as
     one guarded set, the descendant stamps once per chunk of claimed
     directories, a seek then proves nothing live is left beneath them,
-    and each distinct parent is bumped once.
+    each distinct parent is bumped once, and the trash history rows are
+    appended as the transaction's last writes.
     """
-    del authority
+    who = Authority.system() if authority is None else authority
     entry = tables.entry
     required = if_vids or {}
     await serialize(session, tables.lock)
@@ -289,6 +290,7 @@ async def delete_rows(
     deleted_roots = {Path._brand(row["path"]): row["entry_id"] for row in directories} if cascade else {}
     await admit_beneath(session, list(deleted_roots), trash_roots=deleted_roots)
     await bump_many(session, entry, profile, membership_budget, [row["parent_id"] for row in claims])
+    await record_change(session, tables, "delete", who, now, claims)
     return Rows[Change](ops=("delete",), rows=rows)
 
 
@@ -643,6 +645,7 @@ async def destroy_expired_roots(
     gate: Callable[[AsyncSession], Awaitable[list[ResultError]]] | None = None,
     mint: VidMint,
     limit: int,
+    now: datetime | None = None,
 ) -> tuple[Rows[Change], bool]:
     """Destroy at most *limit* oldest expired tombstoned roots (each with its whole set) in one serialized slice.
 
@@ -685,6 +688,8 @@ async def destroy_expired_roots(
     if await _purge(session, tables, profile, membership_budget, scope, still_tombstoned, open_only=open_only):
         return refused("destroy", classified(ErrorKind.permission_denied, path)), False
     ordered = sorted(roots, key=lambda r: (r["path"], r["deleted_at"]))
+    stamped = datetime.now(UTC) if now is None else now
+    await record_change(session, tables, "expire", authority, stamped, ordered)
     rows = [_observe_destroyed(root, mint) for root in ordered]
     return Rows[Change](ops=("destroy",), rows=rows), has_more
 
@@ -718,6 +723,8 @@ async def destroy_rows(
     scope = entry.c.trash_root_id == plan.root_id
     proof = tombstone_side(entry, trashed=True)
     await _purge(session, tables, profile, membership_budget, scope, proof, open_only=open_only, judged=True)
+    root = next(member for member in plan.members if member["entry_id"] == plan.root_id)
+    await record_change(session, tables, "destroy", authority, datetime.now(UTC), [root])
     return Rows[Change](ops=("destroy",), rows=[_observe_destroyed(member, mint) for member in plan.members])
 
 
@@ -955,6 +962,9 @@ async def _apply_restore(
     if isinstance(anchor_parents, ResultError):
         return refused("restore", anchor_parents)
     await _rewire_restored(call, live, judged.claims, plan.moved, anchor_parents)
+    who = Authority.system() if call.authority is None else call.authority
+    to_map = {c.row["entry_id"]: str(c.dest) for c in judged.claims if not c.in_place}
+    await record_change(session, call.tables, "restore", who, now, [c.row for c in judged.claims], to=to_map)
     pending = [
         PendingRow(c.dest, "created", c.row["kind"], c.row["version"] + 1, c.row["size_bytes"], c.row["entry_id"])
         for c in judged.claims

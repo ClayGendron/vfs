@@ -98,6 +98,7 @@ class TestMemoryConformance(
     """
 
     engine_proven_by = "TestSqliteConformance"
+    stores_nul_and_overwide_text = True
 
     @pytest.fixture
     async def storage(self) -> AsyncIterator[InMemoryStorage]:
@@ -137,6 +138,7 @@ class TestSqliteConformance(
     HistoryContract,
 ):
     plan_backend = PlanBackend("sqlite")
+    stores_nul_and_overwide_text = True
 
     @pytest.fixture
     async def storage(self, tmp_path: pathlib.Path, sqlite_template: pathlib.Path) -> AsyncIterator[DatabaseStorage]:

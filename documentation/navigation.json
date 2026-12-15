@@ -81,6 +81,10 @@
             "/reference/planned-api/jobs-and-interrupts"
           ]
         },
+        {
+          "title": "Records Read with SQL",
+          "pages": ["/reference/call-log", "/reference/rights-history", "/reference/trash-history"]
+        },
         { "title": null, "pages": ["/reference/access-levels"] },
         { "title": null, "pages": ["/reference/shell"] },
         { "title": null, "pages": ["/reference/glossary"] }

@@ -21,6 +21,7 @@ from sqlalchemy.engine import URL
 from vfs.deadline import WALL_TIME_BUDGET
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database.embed import EMBED_CONCURRENCY, EMBED_TIMEOUT_SECONDS
+from vfs.storage.backends.database.trash_history import DEFAULT_HISTORY_DAYS as DEFAULT_HISTORY_DAYS
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -66,8 +67,10 @@ class SQLiteStorage(DatabaseStorage):
     It takes ``replay_hours`` and keeps the answers to keyed calls in the
     same file, as ``DatabaseStorage`` says under "Sending a call twice".
     ``trash_days`` seeds the mount's stored trash retention period at first
-    touch; an existing file keeps its stored value until changed with
-    ``set_trash_days()``.
+    touch, and ``history_days`` seeds its trash history lifetime (365 days
+    by default, never shorter than ``trash_days``); an existing file keeps
+    its stored values until changed with ``set_trash_days()`` or
+    ``set_history_days()``.
     """
 
     def __init__(
@@ -79,6 +82,7 @@ class SQLiteStorage(DatabaseStorage):
         name: str = "database",
         description: str | None = None,
         trash_days: int = 90,
+        history_days: int = DEFAULT_HISTORY_DAYS,
         replay_hours: int = 24,
         grep_wall_seconds: float = WALL_TIME_BUDGET,
         search_wall_seconds: float = WALL_TIME_BUDGET,
@@ -106,6 +110,7 @@ class SQLiteStorage(DatabaseStorage):
             name=name,
             description=description,
             trash_days=trash_days,
+            history_days=history_days,
             replay_hours=replay_hours,
             grep_wall_seconds=grep_wall_seconds,
             search_wall_seconds=search_wall_seconds,
