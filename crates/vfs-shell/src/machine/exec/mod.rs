@@ -118,6 +118,8 @@ pub fn run_line(
             }
             status = 1;
         }
+        let end = sh.end_state(super::ENV_BYTES);
+        sh.hub.borrow_mut().set_end(end);
         Ok(status & 0xff)
     })
 }

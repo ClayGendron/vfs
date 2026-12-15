@@ -50,6 +50,18 @@ from vfs import SessionInfo, SessionPage
 
 ::: vfs.SessionInfo
 
+## A Turn
+
+A turn is one request of the conversation: the application gives its id, and vfs gives its number. `session.start_turn(id)` returns a `Turn`, and `session.turns()` returns one page of them, oldest first.
+
+```python
+from vfs import Turn, TurnPage
+```
+
+::: vfs.Turn
+
+::: vfs.TurnPage
+
 ## What a Handle Holds
 
 A handle holds a `SessionRef`: the session's owner id and id, and the people and the actor of the `fs.session` call that made it. `fs.session` builds it. A host reads it and never makes one.

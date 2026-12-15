@@ -673,8 +673,9 @@ async def test_first_touch_on_postgres_takes_a_lock_of_its_own() -> None:
         ),
         (
             POSTGRES_PLACE,
-            "drop these tables in schema tenant_a: vfs_session_stamps, vfs_sessions, vfs_audience_members, "
-            "vfs_audiences, vfs_call_losses, vfs_call_writers, vfs_call_subjects, vfs_calls, vfs_kernel_meta",
+            "drop these tables in schema tenant_a: vfs_session_stamps, vfs_session_turns, vfs_sessions, "
+            "vfs_audience_members, vfs_audiences, vfs_call_losses, vfs_call_writers, vfs_call_subjects, vfs_calls, "
+            "vfs_kernel_meta",
         ),
         (RecordPlace(url="postgresql+asyncpg://app@db/vfs", label="the default schema"), "in the default schema"),
     ],

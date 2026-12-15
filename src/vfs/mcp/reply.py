@@ -296,6 +296,9 @@ def _project_run(
     if not needs_clip:
         run_for_fit = answer if bounded == answer.errors else answer.model_copy(update={"errors": bounded})
         fitted = fit_run(run_for_fit, budget=room, max_errors=None)
+        # A share narrower than its marker draws past the room: the facts then give way to one joined marker.
+        if rendered_errors and output and len(fitted.text) > room:
+            fitted = None
     if fitted is not None:
         pass
     elif output and room > floor_overhead:

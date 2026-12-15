@@ -24,10 +24,11 @@ import functools
 from typing import TYPE_CHECKING, Any, Final, NoReturn, TypeVar
 
 from vfs.authority import Authority
-from vfs.call_ids import session_scope
+from vfs.call_ids import SessionLabel, current_session, session_scope
 from vfs.ops import ALL_OPS, FRONT_METHODS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
 from vfs.session_ids import session_refusal
 from vfs.session_records import ANONYMOUS_OWNER_DETAIL, AsyncSessionAudience, SessionRef
+from vfs.turns import NO_TURN
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
     from vfs.session_guard import SessionGuard
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
+    from vfs.turns import Turn, TurnPage
 
 # What crosses a process boundary in place of a handle.
 _UNPICKLABLE_DETAIL: Final = (
@@ -51,11 +53,13 @@ _SESSION_METHODS: Final[frozenset[str]] = frozenset(ALL_OPS) | FRONT_METHODS
 
 
 def _wrap_session_method(method: Callable[..., Any]) -> Callable[..., Any]:
-    """Bind the session's id in task context around one forwarded handle call."""
+    """Bind the session and the handle's turn, read once as the call begins, around one forwarded handle call."""
 
     @functools.wraps(method)
     async def scoped(self: AsyncSession, *args: Any, **kwargs: Any) -> Any:
-        with session_scope(self._id, kernel=self._fs):
+        turn = self._turn
+        turn_id, number = (None, NO_TURN) if turn is None else (turn.id, turn.number)
+        with session_scope(SessionLabel(self._ref.owner_id, self._id, turn_id, number), kernel=self._fs):
             return await method(self, *args, **kwargs)
 
     return scoped
@@ -90,9 +94,12 @@ class AsyncSession:
     listing, a ``stat``, a glob, a grep and a search are not a read of a file, and an append is
     never held. What is remembered is written a moment after the call returns.
 
-    A handle holds its people as of the call that made it. Nothing on it changes after it is made,
-    so several calls may run through one handle at once, and a change of its audience's members
-    shows on the next handle and not on this one. A handle stores no right. Every call is judged on
+    A handle holds its people as of the call that made it. Its turn is the one value on it that
+    changes: ``start_turn`` sets it, and each call takes it once, as the call begins, so several
+    calls may run through one handle at once and a ``start_turn`` part-way through a call does
+    not move that call. Every record a call leaves names that turn, or no turn when the handle
+    started none. Two handles of one session hold their own turns. A change of the audience's
+    members shows on the next handle and not on this one. A handle stores no right. Every call is judged on
     the handle's authority at the time of the call, so a right taken away binds the next call
     through every handle. A verb through a handle does not renew its session: the session's last
     use is the last ``fs.session`` call, so a process that keeps one handle for longer than
@@ -101,7 +108,7 @@ class AsyncSession:
     the handle's authority.
     """
 
-    __slots__ = ("_authority", "_fs", "_id", "_ref", "_write_guard")
+    __slots__ = ("_authority", "_fs", "_id", "_ref", "_turn", "_write_guard")
 
     def __init__(
         self, fs: AsyncVirtualFileSystem, authority: Authority, ref: SessionRef, *, write_guard: bool = True
@@ -119,6 +126,7 @@ class AsyncSession:
         self._ref = ref
         self._id = ref.id
         self._write_guard = write_guard
+        self._turn: Turn | None = None
 
     @property
     def authority(self) -> Authority:
@@ -156,9 +164,51 @@ class AsyncSession:
         """Whether a change through this handle to a file that changed since the session read it is refused."""
         return self._write_guard
 
+    @property
+    def turn(self) -> Turn | None:
+        """The turn the last ``start_turn`` on this handle returned, or ``None``; reading it does no I/O.
+
+        It is this handle's own: another handle of the same session holds its own turn, and a
+        handle is not told when its turn is removed.
+        """
+        return self._turn
+
     def _guard(self) -> SessionGuard:
-        """The guard of one call: what the session was shown, held against the change."""
-        return self._fs._guarded(self._ref, write_guard=self._write_guard)
+        """The guard of one call: what the session was shown, held against the change, filed under the call's turn."""
+        label = current_session(self._fs)
+        assert label is not None
+        return self._fs._guarded(self._ref, write_guard=self._write_guard, turn_number=label.turn_number)
+
+    # -------------------------------------------------------------------
+    # turns
+    # -------------------------------------------------------------------
+
+    async def start_turn(self, id: str) -> Turn:
+        """Put the handle in the turn ``id``, storing the turn first when the session holds none of that id.
+
+        A turn is one message of the conversation and everything done to answer it. The host
+        names it, by the id of the user's message being answered, and every request that
+        belongs to that message starts it as the first thing done with its handle: any number
+        of starts make one turn. Every call through the handle from then on is filed under the
+        turn. Starting an earlier turn again carries it on, and removes nothing.
+
+        The id is held to the rule of a session id. It raises ``TypeError`` for an id that is no
+        ``str``, ``ValidationError`` for an unlawful one, and the error of ``vfs.not_found`` for a
+        session that is no longer stored. It judges no right, is no use of the session, and
+        leaves no row in the call log.
+        """
+        self._turn = turn = await self._fs._start_turn(self._ref, id)
+        return turn
+
+    async def turns(self, *, after: str | None = None, limit: int | None = None) -> TurnPage:
+        """One page of the session's turns, oldest first; ``next_after`` of a page is the ``after`` of the next.
+
+        A page holds 100 turns unless ``limit`` names another count. A session with no turn, and
+        a session that is no longer stored, give an empty page. An ``after`` no page returned and
+        a ``limit`` that is no ``int`` from 1 to 2147483647 raise ``ValidationError``. It judges
+        no right and leaves no row in the call log.
+        """
+        return await self._fs._turns(self._ref, after=after, limit=limit)
 
     def __reduce__(self) -> NoReturn:
         raise TypeError(_UNPICKLABLE_DETAIL)
@@ -509,9 +559,19 @@ class AsyncSession:
         )
 
     async def cli(
-        self, line: str, *, cwd: str = "/", stdin: bytes = b"", limits: Mapping[str, int] | None = None
+        self, line: str, *, cwd: str | None = None, stdin: bytes = b"", limits: Mapping[str, int] | None = None
     ) -> Run:
         """Run a line of bash as one of the session's calls: what it shows is remembered, what it changes held.
+
+        Each line is a new shell, started in the directory where the session's last line ended
+        and with the variables that line had exported. ``cwd`` starts this one line elsewhere,
+        and moves the session only when the line leaves it by a ``cd``. Nothing else of a shell
+        is kept: no unexported variable, function, option, alias or history. A line that did not
+        parse, or that a budget, the deadline or a cancel ended, keeps nothing. A line in a turn
+        starts from the nearest turn at or below its own that kept a state, and a line outside
+        any turn keeps a shell of its own. More than 32,768 bytes of exported variables are not
+        kept: the directory is, and the result carries one warning of kind
+        ``vfs.budget_exhausted.truncated``.
 
         A ``cat`` leaves the version it showed, and a redirect, an ``mv`` or an ``rm`` in the
         same line or a later one is held to it. A ``sed -i`` reads the file itself, so it is held

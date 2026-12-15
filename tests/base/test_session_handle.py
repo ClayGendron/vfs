@@ -204,7 +204,7 @@ def test_a_session_cannot_reach_the_guard_or_the_store(face: type) -> None:
             assert "KernelStore" not in str(returns) and "SessionGuard" not in str(returns), name
     assert not {"store", "guard", "meter"} & set(dir(face))
     assert set(SessionGuard.__slots__) == {"_fs", "_meter", "_ref", "_store", "_turn", "_write_guard"}
-    assert set(AsyncSession.__slots__) == {"_authority", "_fs", "_id", "_ref", "_write_guard"}
+    assert set(AsyncSession.__slots__) == {"_authority", "_fs", "_id", "_ref", "_turn", "_write_guard"}
 
 
 @pytest.mark.parametrize("op", sorted(ALL_OPS))

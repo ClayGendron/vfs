@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
     from vfs.sync import VirtualFileSystem
+    from vfs.turns import Turn, TurnPage
 
 # ---------------------------------------------------------------------------
 # The audience twin
@@ -85,7 +86,8 @@ class Session:
 
     A ``read`` through the handle is remembered, and a change is held to the version the session
     was shown, as on :class:`~vfs.session.AsyncSession`: a change to a file that changed since is
-    refused as ``vfs.conflict.changed`` unless ``write_guard`` is false.
+    refused as ``vfs.conflict.changed`` unless ``write_guard`` is false. The handle's turn is the
+    one value on it that changes: ``start_turn`` sets it, and each call takes it as the call begins.
     """
 
     __slots__ = ("_facade", "_session")
@@ -129,8 +131,25 @@ class Session:
         """Whether a change through this handle to a file that changed since the session read it is refused."""
         return self._session.write_guard
 
+    @property
+    def turn(self) -> Turn | None:
+        """The turn the last ``start_turn`` on this handle returned, or ``None``; reading it does no I/O."""
+        return self._session.turn
+
     def __reduce__(self) -> NoReturn:
         self._session.__reduce__()
+
+    # -------------------------------------------------------------------
+    # turns
+    # -------------------------------------------------------------------
+
+    def start_turn(self, id: str) -> Turn:
+        """Put the handle in the turn ``id``, storing the turn first when the session holds none of that id."""
+        return self._facade._await("start_turn", self._session.start_turn, id)
+
+    def turns(self, *, after: str | None = None, limit: int | None = None) -> TurnPage:
+        """One page of the session's turns, oldest first; ``next_after`` of a page is the ``after`` of the next."""
+        return self._facade._await("turns", self._session.turns, after=after, limit=limit)
 
     # -------------------------------------------------------------------
     # reads
@@ -529,7 +548,9 @@ class Session:
         asked = {"arguments": arguments, "stdin": stdin, "cwd": cwd, "env": env}
         return self._facade._run(self._session.exec, path, args, **asked)
 
-    def cli(self, line: str, *, cwd: str = "/", stdin: bytes = b"", limits: Mapping[str, int] | None = None) -> Run:
+    def cli(
+        self, line: str, *, cwd: str | None = None, stdin: bytes = b"", limits: Mapping[str, int] | None = None
+    ) -> Run:
         return self._facade._line(self._session.cli, line, cwd=cwd, stdin=stdin, limits=limits)
 
     # -------------------------------------------------------------------

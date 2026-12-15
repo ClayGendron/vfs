@@ -1,4 +1,4 @@
-"""The id of a session: the rule that makes it one lawful folder name, and the id vfs makes when given none.
+"""The id of a session and of a turn: the rule both are held to, and the id vfs makes for a session given none.
 
 A session id names one session across the whole file system, and it names the session's folder,
 ``/tmp/<id>``. So the rule for an id is the path's own rule for one segment, applied without
@@ -7,6 +7,7 @@ changing a character. An id is compared byte for byte, and nothing is trimmed, f
 ```python
 check_session_id("conv_123")  # returns "conv_123"
 check_session_id("a/b")  # raises ValidationError
+check_turn_id("msg_5")  # returns "msg_5": a turn id is held to the same rule
 new_session_id()  # "ses_" and 26 characters from 128 random bits
 new_session_life()  # 26 characters from 128 random bits, the name of one life of a session's name
 ```
@@ -16,11 +17,14 @@ from __future__ import annotations
 
 import base64
 import secrets
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from vfs.exceptions import ValidationError, VFSError, exception_for_kind
 from vfs.paths import AGENTS_ROOT, MAX_SEGMENT_LENGTH, METADATA_ROOT, normalize_path, validate_segment
 from vfs.results import ErrorKind, Outcome, ResultError, classified
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 SESSION_ID_MAX_BYTES: Final = MAX_SEGMENT_LENGTH
 """The longest session id, in UTF-8 bytes, which is the longest segment of a path."""
@@ -55,21 +59,21 @@ def check_session_id(id: object) -> str:
     names the rule the id breaks. The length is checked first, so no later rule reads more than
     :data:`SESSION_ID_MAX_BYTES` bytes, and a refusal that repeats an id is bounded by that length.
     """
-    if not isinstance(id, str):
-        msg = f"a session id is a str, got {type(id).__name__}"
-        raise TypeError(msg)
-    if len(id) > SESSION_ID_MAX_BYTES or len(id.encode("utf-8", "surrogatepass")) > SESSION_ID_MAX_BYTES:
-        raise session_refusal(f"a session id is at most {SESSION_ID_MAX_BYTES} bytes in UTF-8, and this one is longer")
-    try:
-        validate_segment(id, "a session id")
-    except ValueError as exc:
-        raise session_refusal(str(exc)) from None
-    kept = normalize_path("/" + id)[1:]
-    if kept != id:
-        raise session_refusal(f"a session id must be written as a path keeps it: {id!r} becomes {kept!r}")
-    if id in _RESERVED_IDS:
-        raise session_refusal(f"a session id may not be {id!r}, {_RESERVED_IDS[id]}")
-    return id
+    return _checked(id, "a session id", session_refusal)
+
+
+def check_turn_id(id: object, *, op: str = "start_turn") -> str:
+    """Return ``id`` unchanged when it is a lawful turn id, and raise when it is not.
+
+    A turn id is held to the rule of a session id, whole: one segment of a vfs path, written as a
+    path keeps it, of at most :data:`SESSION_ID_MAX_BYTES` bytes in UTF-8. It is kept exactly as
+    given and compared by bytes, and it need only differ from the other turns of its session.
+
+    The call raises ``TypeError`` when ``id`` is not a ``str``, and
+    :class:`~vfs.exceptions.ValidationError` for any other unlawful id, with one error of the kind
+    ``vfs.invalid`` that names the rule broken, in an answer whose one op is ``op``.
+    """
+    return _checked(id, "a turn id", lambda detail: turn_refusal(detail, op=op))
 
 
 def new_session_id() -> str:
@@ -100,9 +104,39 @@ def session_refusal(detail: str) -> ValidationError:
     return ValidationError(error.message, result=Outcome(ops=("session",), errors=[error]))
 
 
+def turn_refusal(detail: str, *, op: str = "start_turn") -> ValidationError:
+    """Return the error a call that names a turn refuses with: one ``vfs.invalid`` error, in an answer of ``op``."""
+    error = classified(ErrorKind.invalid, detail=detail)
+    return ValidationError(error.message, result=Outcome(ops=(op,), errors=[error]))
+
+
 def session_error(error: ResultError, *, op: str = "session") -> VFSError:
     """Return the exception a call about a session raises for ``error``, of the class its kind maps to.
 
     The exception carries an answer whose one error is ``error`` and whose one op is ``op``.
     """
     return exception_for_kind(error.kind)(error.message, result=Outcome(ops=(op,), errors=[error]))
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _checked(id: object, what: str, refusal: Callable[[str], ValidationError]) -> str:
+    """``id`` when it is one lawful path segment kept as written; *what* names it in the words of a refusal."""
+    if not isinstance(id, str):
+        msg = f"{what} is a str, got {type(id).__name__}"
+        raise TypeError(msg)
+    if len(id) > SESSION_ID_MAX_BYTES or len(id.encode("utf-8", "surrogatepass")) > SESSION_ID_MAX_BYTES:
+        raise refusal(f"{what} is at most {SESSION_ID_MAX_BYTES} bytes in UTF-8, and this one is longer")
+    try:
+        validate_segment(id, what)
+    except ValueError as exc:
+        raise refusal(str(exc)) from None
+    kept = normalize_path("/" + id)[1:]
+    if kept != id:
+        raise refusal(f"{what} must be written as a path keeps it: {id!r} becomes {kept!r}")
+    if id in _RESERVED_IDS:
+        raise refusal(f"{what} may not be {id!r}, {_RESERVED_IDS[id]}")
+    return id

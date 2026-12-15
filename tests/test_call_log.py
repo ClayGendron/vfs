@@ -24,11 +24,12 @@ from vfs import (
 )
 from vfs.authority import MAX_SUBJECTS, Authority, Principal, effective_caller, owner_key
 from vfs.call_ids import (
+    SessionLabel,
     call_scope,
     client_scope,
     current_call,
     current_call_id,
-    current_session_id,
+    current_session,
     session_scope,
     ulid_at,
 )
@@ -708,6 +709,118 @@ async def test_a_call_through_a_session_names_the_session(tmp_path: Path, monkey
     assert (cli_row["session_id"], inner_read["session_id"]) == ("conv-42", "conv-42")
 
 
+def _labels(rows: Iterable[dict[str, Any]]) -> list[tuple[Any, ...]]:
+    """What each call row names of its session: the verb, then the four columns of its label."""
+    names = ("verb", "session_owner_id", "session_id", "turn_id", "turn_number")
+    return [tuple(row[name] for name in names) for row in rows]
+
+
+async def test_a_call_in_a_turn_names_its_sessions_owner_its_session_its_turn_and_its_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fs, _, _ = _sqlite_fs(tmp_path, monkeypatch)
+    ses = await fs.session("conv-42", authority=ALICE)
+    await ses.start_turn("msg_1")
+    turn = await ses.start_turn("msg_2")
+    assert (await ses.write(path="/a.txt", content="hi\n")).success
+    assert (await ses.read("/a.txt")).success
+
+    calls = await _fetch_calls(fs._kernel_store)
+    await fs.close()
+
+    assert turn.number == 2
+    owner = "alice@example.com"
+    assert _labels(calls) == [("write", owner, "conv-42", "msg_2", 2), ("read", owner, "conv-42", "msg_2", 2)]
+
+
+async def test_a_call_outside_any_turn_has_no_turn_id_and_number_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards a handle that looks the session's latest turn up: one that started none files under no turn."""
+    fs, _, _ = _sqlite_fs(tmp_path, monkeypatch)
+    in_a_turn = await fs.session("conv-42", authority=ALICE)
+    await in_a_turn.start_turn("msg_1")
+    outside = await fs.session("conv-42", authority=ALICE)
+    assert (await outside.stat("/")).success
+
+    calls = await _fetch_calls(fs._kernel_store)
+    await fs.close()
+
+    assert _labels(calls) == [("stat", "alice@example.com", "conv-42", None, 0)]
+
+
+async def test_a_call_through_no_session_has_none_of_the_four(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, _, _ = _sqlite_fs(tmp_path, monkeypatch)
+    ses = await fs.session("conv-42", authority=ALICE)
+    await ses.start_turn("msg_1")
+    assert (await fs.stat("/", authority=ALICE)).success
+    assert (await fs.cli("true", authority=ALICE)).success
+
+    calls = await _fetch_calls(fs._kernel_store)
+    await fs.close()
+
+    assert _labels(calls) == [("stat", None, None, None, None), ("cli", None, None, None, None)]
+
+
+async def test_a_verb_inside_a_line_carries_its_lines_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Guards a verb a line runs that reads the handle's turn when it runs, and not when its line began."""
+    fs, _, _ = _sqlite_fs(tmp_path, monkeypatch)
+    assert (await fs.write(path="/a.txt", content="hi\n", authority=ALICE)).success
+    ses = await fs.session("conv-42", authority=ALICE)
+    await ses.start_turn("msg_1")
+    assert (await ses.cli("cat /a.txt")).success
+    await ses.start_turn("msg_2")
+    assert (await ses.cli("cat /a.txt")).success
+
+    calls = (await _fetch_calls(fs._kernel_store))[1:]
+    await fs.close()
+
+    owner = "alice@example.com"
+    lines = [row for row in calls if row["verb"] == "cli"]
+    assert _labels(lines) == [("cli", owner, "conv-42", "msg_1", 1), ("cli", owner, "conv-42", "msg_2", 2)]
+    for line in lines:
+        inner = [row for row in calls if row["parent_call_id"] == line["call_id"]]
+        assert inner and {label[1:] for label in _labels(inner)} == {_labels([line])[0][1:]}
+
+
+async def test_two_sessions_of_one_id_under_two_owners_are_told_apart_in_the_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The leak test of the label: one id said by two owners is two sessions, and a row names which."""
+    fs, _, _ = _sqlite_fs(tmp_path, monkeypatch)
+    hers, his = await fs.session("conv-42", authority=ALICE), await fs.session("conv-42", authority=BOB)
+    await hers.start_turn("msg_1")
+    await his.start_turn("msg_1")
+    assert (await hers.stat("/")).success
+    assert (await his.stat("/")).success
+
+    store = fs._kernel_store
+    calls, table = await _fetch_calls(store), store.tables.calls
+    of_hers = select(table.c.call_id).where(
+        table.c.session_owner_id == "alice@example.com", table.c.session_id == "conv-42", table.c.turn_id == "msg_1"
+    )
+    found = [row.call_id for row in await store.query(lambda transaction: transaction.execute(of_hers))]
+    await fs.close()
+
+    assert _labels(calls) == [
+        ("stat", "alice@example.com", "conv-42", "msg_1", 1),
+        ("stat", "bob@example.com", "conv-42", "msg_1", 1),
+    ]
+    assert found == [calls[0]["call_id"]]
+
+
+async def test_start_turn_and_turns_leave_no_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fs, _, _ = _sqlite_fs(tmp_path, monkeypatch)
+    ses = await fs.session("conv-42", authority=ALICE)
+    await ses.start_turn("msg_1")
+    assert len((await ses.turns()).rows) == 1
+
+    calls = await _fetch_calls(fs._kernel_store)
+    await fs.close()
+
+    assert calls == []
+
+
 def test_a_sync_session_names_the_session(tmp_path: Path) -> None:
     """Sync Session forwards through AsyncSession and stamps session_id on the underlying kernel's call log."""
     sync_db = tmp_path / "sync-ses.db"
@@ -807,12 +920,14 @@ async def test_call_log_edge_cases_and_bounds(tmp_path: Path, monkeypatch: pytes
 
     # Cross-kernel session isolation and global session_scope.
     k1, k2 = object(), object()
-    with session_scope("s-k1", kernel=k1):
-        assert current_session_id(k1) == "s-k1"
-        assert current_session_id(k2) is None
-        assert current_session_id() == "s-k1"
-    with session_scope("s-any"):
-        assert current_session_id(k2) == "s-any"
+    one, any_kernel = SessionLabel("ann", "s-k1", "msg_4", 4), SessionLabel("ann", "s-any", None, 0)
+    with session_scope(one, kernel=k1):
+        assert current_session(k1) is one
+        assert current_session(k2) is None
+        assert current_session() is one
+    with session_scope(any_kernel):
+        assert current_session(k2) is any_kernel
+    assert current_session(k1) is None
     assert current_call() is None and current_call_id() is None
 
     # Bad TypeError signature binding, unnamed add_mount fallback, oversized error_kind, and target-only move.

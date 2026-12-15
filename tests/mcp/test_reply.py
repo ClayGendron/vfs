@@ -65,7 +65,7 @@ from vfs.results import (
     refused,
 )
 from vfs.results.cut import RENDER_CHARACTER_BUDGET
-from vfs.results.execution import LINE_HINT
+from vfs.results.execution import LINE_HINT, SavedStream
 from vfs.results.maintenance import EmbeddingReport, RenderingReport
 from vfs.results.render import render_errors, render_placeholder
 
@@ -453,6 +453,19 @@ def test_a_run_whose_facts_leave_room_for_one_marker_and_not_two_stays_within_th
     answer = Run(ops=("cli",), stdout=_numbered(60), stderr=_numbered(60, "err"), errors=warnings)
     whole = len(_text(to_call_tool_result(answer, revision=MODERN)))
     for text in range(120, whole + 2):
+        drawn = _text(to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(text=text)))
+        assert len(drawn) <= text, text
+
+
+def test_a_stream_a_session_already_cut_beside_a_fact_stays_within_the_text_budget() -> None:
+    """Breaks if a share narrower than its marker is drawn past the room, and the facts do not give way."""
+    path = "/tmp/ann/s/output/ff.txt"
+    marker = f"[71883 characters removed, 710 rows remaining; whole output saved at {path}]\n"
+    saved = SavedStream(stream="stdout", path=path, characters_removed=71_883, rows_remaining=710)
+    warning = classified(ErrorKind.not_found, Path("/p"), detail="d" * 7, severity=Severity.warning)
+    answer = Run(ops=("cli",), stdout="xxxx\n" * 4 + marker, errors=[warning], saved=(saved,))
+    whole = len(_text(to_call_tool_result(answer, revision=MODERN)))
+    for text in range(150, whole + 2):
         drawn = _text(to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(text=text)))
         assert len(drawn) <= text, text
 

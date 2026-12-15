@@ -42,7 +42,7 @@ from sqlalchemy import (
 from vfs.models.rows import MAX_PATH_LENGTH, MAX_PRINCIPAL_ID_LENGTH, BytewiseString, ULIDKey
 from vfs.vid import VID_LENGTH
 
-KERNEL_FORMAT_VERSION: Final = 5
+KERNEL_FORMAT_VERSION: Final = 6
 """The shape of the kernel's tables that this build keeps; a store made by another is refused."""
 
 KERNEL_TABLE_PREFIXES: Final = ("vfs_kernel_", "vfs_session", "vfs_job", "vfs_call", "vfs_audience")
@@ -80,11 +80,13 @@ class KernelTables(NamedTuple):
     audience_members: Table
     sessions: Table
     stamps: Table
+    session_turns: Table
 
     def names_to_drop(self) -> tuple[str, ...]:
         """Every table's name in drop order, with child tables first and ``vfs_kernel_meta`` last."""
         return (
             self.stamps.name,
+            self.session_turns.name,
             self.sessions.name,
             self.audience_members.name,
             self.audiences.name,
@@ -142,8 +144,10 @@ def build_kernel_tables(schema: str | None = None) -> KernelTables:
         Column("target", BytewiseString(MAX_PATH_LENGTH), nullable=True),
         Column("path_count", Integer, nullable=False),
         Column("paths", Text, nullable=True),
+        Column("session_owner_id", BytewiseString(MAX_PRINCIPAL_ID_LENGTH), nullable=True),
         Column("session_id", BytewiseString(MAX_LABEL_LENGTH), nullable=True),
         Column("turn_id", BytewiseString(MAX_LABEL_LENGTH), nullable=True),
+        Column("turn_number", BigInteger, nullable=True),
         Column("job_id", BytewiseString(32), nullable=True),
         Column("request_key", BytewiseString(MAX_LABEL_LENGTH), nullable=True),
         Column("client", String(MAX_LABEL_LENGTH), nullable=True),
@@ -159,6 +163,14 @@ def build_kernel_tables(schema: str | None = None) -> KernelTables:
         Column("vid", BytewiseString(20), nullable=True),
         Index("ix_vfs_calls_started_at", "started_at"),
         Index("ix_vfs_calls_actor", "actor", "started_at"),
+        # A call through no session adds no entry; the turn's id is what a host holds, so it is the key.
+        Index(
+            "ix_vfs_calls_session",
+            "session_owner_id",
+            "session_id",
+            "turn_id",
+            **_where("session_id IS NOT NULL"),
+        ),
         schema=schema,
     )
     call_subjects = Table(
@@ -229,6 +241,7 @@ def build_kernel_tables(schema: str | None = None) -> KernelTables:
         Column("last_used_at", DateTime(timezone=True), nullable=False),
         Column("removed_at", DateTime(timezone=True), nullable=True),
         Column("life", String(SESSION_LIFE_LENGTH), nullable=False),
+        Column("turn_counter", BigInteger, nullable=False, server_default="0"),
         UniqueConstraint("owner_id", "id", name="uq_vfs_sessions_owner_id"),
         Index("ix_vfs_sessions_owner", "owner_id", "session_key"),
         Index("ix_vfs_sessions_audience", "audience_key", "id", **_where("audience_key IS NOT NULL")),
@@ -250,6 +263,19 @@ def build_kernel_tables(schema: str | None = None) -> KernelTables:
         schema=schema,
         sqlite_with_rowid=False,
     )
+    # A turn's rows keep together under their session and in the order of their numbers.
+    session_turns = Table(
+        "vfs_session_turns",
+        metadata,
+        Column("session_key", _key_type(), primary_key=True, autoincrement=False),
+        Column("number", BigInteger, primary_key=True, autoincrement=False),
+        Column("turn_id", BytewiseString(MAX_LABEL_LENGTH), nullable=True),
+        Column("shell_state", Text, nullable=True),
+        Column("started_at", DateTime(timezone=True), nullable=False),
+        UniqueConstraint("session_key", "turn_id", name="uq_vfs_session_turns_id"),
+        Index("ix_vfs_session_turns_state", "session_key", "number", **_where("shell_state IS NOT NULL")),
+        schema=schema,
+    )
     return KernelTables(
         metadata=metadata,
         meta=meta,
@@ -261,6 +287,7 @@ def build_kernel_tables(schema: str | None = None) -> KernelTables:
         audience_members=audience_members,
         sessions=sessions,
         stamps=stamps,
+        session_turns=session_turns,
     )
 
 

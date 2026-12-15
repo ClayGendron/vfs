@@ -93,8 +93,9 @@ from vfs.kernel_store.sessions import (
     remove_session,
     sessions_page,
 )
-from vfs.kernel_store.stamps import STAMP_TRIMS, STAMP_TURN, STAMPS, StampMeter
+from vfs.kernel_store.stamps import STAMP_TRIMS, STAMPS, StampMeter
 from vfs.kernel_store.store import KernelStore, KernelStoreUnavailable, store_for_root
+from vfs.kernel_store.turns import keep_line_state, line_state, start_turn, turns_page
 from vfs.listing import SCOPED_REFINE_GUIDANCE, MountListing, PathFilters, gather_settled, skip_record
 from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
 from vfs.mounts import (
@@ -192,7 +193,7 @@ from vfs.session_folders import (
     with_folder_hint,
 )
 from vfs.session_guard import SessionGuard
-from vfs.session_ids import check_session_id, new_session_id, session_error
+from vfs.session_ids import check_session_id, check_turn_id, new_session_id, session_error
 from vfs.session_records import (
     SESSION_LIFETIME,
     AudienceChange,
@@ -208,12 +209,13 @@ from vfs.session_records import (
     system_alone,
     use_window,
 )
-from vfs.shell.host import refused_line, router_lines, run_cli
+from vfs.shell.host import START_STATE, line_refusal, refused_line, router_lines, run_cli, run_session_cli
 from vfs.steps import STEPS, Mutation
 from vfs.storage import StorageBackend, SupportsClose, SupportsInstallExtensions, SupportsSessionFolders
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.dispatch import dispatch_storage
 from vfs.storage.replace import EditOperation
+from vfs.turns import decode_shell_state, encode_shell_state
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Sequence
@@ -224,9 +226,9 @@ if TYPE_CHECKING:
     from vfs.ops import Op
     from vfs.paths import ObjectKind
     from vfs.session_records import SessionScope
-    from vfs.shell.invocation import Router
     from vfs.storage import FolderLeft
     from vfs.storage.grants import GrantLevel, Posture
+    from vfs.turns import Turn, TurnPage
     from vfs.vid import Vid, VidOrAbsent
 
 # How many more kernels the current request may enter. One is spent per
@@ -262,6 +264,9 @@ _KEEPS_NO_BIT: Final = "the storage mounted here keeps no executable bit"
 
 # Refusal detail when a running policy re-enters its own kernel as a non-system authority.
 _CONSULTING_DETAIL: Final = "a policy calls its file system as the system authority; this call named another"
+_SHELL_STATE_DETAIL: Final = (
+    "the shell's stored directory and variables could not be read; vfs wrote them, so report this"
+)
 
 # The detail of the warning a reply gains when its cut streams could not be saved.
 _NOT_SAVED_DETAIL: Final = "the cut output of this call was not saved"
@@ -945,7 +950,9 @@ class AsyncVirtualFileSystem(Kernel):
         the file is read again. A file the session holds no version of is changed as written.
         With ``write_guard`` false nothing is refused so, and the handle still remembers what it
         read and changed. The setting is the handle's and is stored nowhere, so two handles of
-        one session may differ.
+        one session may differ. A change sent with ``request_key`` is sent again through a
+        handle of the same setting: the other fills a different precondition, and the storage
+        refuses a key reused with other arguments as ``vfs.invalid``.
 
         Where the root storage keeps them, the session has a :term:`session folder`, and it stands
         when the call returns: ``session.temp_path``, which is ``/tmp``, the owner's segment and
@@ -1042,11 +1049,26 @@ class AsyncVirtualFileSystem(Kernel):
         finally:
             self._stamp_meter.forget((lawful_owner, lawful_id))
 
-    def _guarded(self, ref: SessionRef, *, write_guard: bool, turn_number: int = STAMP_TURN) -> SessionGuard:
+    def _guarded(self, ref: SessionRef, *, write_guard: bool, turn_number: int) -> SessionGuard:
         """The guard of one call through a handle of *ref*'s session: its reads remembered, its changes held."""
         return SessionGuard(
             self, self._kernel_store, ref, self._stamp_meter, write_guard=write_guard, turn_number=turn_number
         )
+
+    async def _start_turn(self, ref: SessionRef, id: str) -> Turn:
+        """The turn *id* of *ref*'s session, stored before this returns; the one implementation of a handle's start."""
+        lawful = check_turn_id(id)
+        try:
+            return await start_turn(self._kernel_store, ref, lawful)
+        except KernelStoreUnavailable as failure:
+            raise session_error(failure.error, op="start_turn") from failure
+
+    async def _turns(self, ref: SessionRef, *, after: str | None, limit: int | None) -> TurnPage:
+        """One page of the turns of *ref*'s session; the one implementation of a handle's page."""
+        try:
+            return await turns_page(self._kernel_store, ref, after=after, limit=limit)
+        except KernelStoreUnavailable as failure:
+            raise session_error(failure.error, op="turns") from failure
 
     async def _open_session(self, caller: Authority, id: str) -> OpenedSession:
         """Find or make the session *id* of *caller*; a store failure is raised as the answer's error."""
@@ -2843,37 +2865,51 @@ class AsyncVirtualFileSystem(Kernel):
         and a file it changes is held to the version the session was shown. A line run through
         no session remembers nothing and is not held.
         """
-        return await self._line(self, line, cwd=cwd, stdin=stdin, limits=limits, authority=authority)
+        if self in decisions.current_context().consulting:
+            return refused_line(classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL))
+        who = caller_for(authority, self._default_authority, op="cli")
+        run = await run_cli(self, line, who, self._lines, limits=limits, cwd=cwd, stdin=stdin)
+        return await self._with_saved_output(run, who)
 
     @logged_as("cli")
     async def _session_cli(
         self,
-        router: Router,
+        router: SessionGuard,
         line: str,
         *,
-        cwd: str = "/",
+        cwd: str | None = None,
         stdin: bytes = b"",
         limits: Mapping[str, int] | None = None,
         authority: Authority | None = None,
     ) -> Run:
-        """A handle's ``cli``: the line run with the session's guard as its *router*, and logged as a ``cli`` call."""
-        return await self._line(router, line, cwd=cwd, stdin=stdin, limits=limits, authority=authority)
+        """A handle's ``cli``: the line run from its session's shell, the guard its *router*, logged as a ``cli`` call.
 
-    async def _line(
-        self,
-        router: Router,
-        line: str,
-        *,
-        cwd: str,
-        stdin: bytes,
-        limits: Mapping[str, int] | None,
-        authority: Authority | None,
-    ) -> Run:
-        """Run *line* as the caller with *router* answering its verbs, and hand its run back cut to the reply."""
+        One read finds what the session's shell kept at the call's turn, after every refusal that
+        needs no statement. The line runs from it, and when it ran to its end and left another
+        state, that state is stored before the reply is cut and returned. A store that cannot be
+        read refuses the line, and one that cannot be written leaves the result with a warning.
+        """
         if self in decisions.current_context().consulting:
             return refused_line(classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL))
         who = caller_for(authority, self._default_authority, op="cli")
-        run = await run_cli(router, line, who, self._lines, limits=limits, cwd=cwd, stdin=stdin)
+        refusal = line_refusal(who, self._lines, limits)
+        if refusal is not None:
+            return refusal
+        store, ref, number = self._kernel_store, router.ref, router.turn_number
+        try:
+            stored = await line_state(store, ref, number)
+            state = START_STATE if stored is None else decode_shell_state(stored)
+        except KernelStoreUnavailable as failure:
+            return refused_line(failure.error)
+        except ValueError:
+            return refused_line(classified(ErrorKind.internal, None, detail=_SHELL_STATE_DETAIL))
+        run, end = await run_session_cli(
+            router, line, who, self._lines, state=state, cwd=cwd, limits=limits, stdin=stdin
+        )
+        if end is not None and end != state:
+            warning = await keep_line_state(store, ref, number, encode_shell_state(end))
+            if warning is not None:
+                run = run.model_copy(update={"errors": [*run.errors, warning]})
         return await self._with_saved_output(run, who)
 
     async def _with_saved_output(self, run: Run, who: Authority) -> Run:

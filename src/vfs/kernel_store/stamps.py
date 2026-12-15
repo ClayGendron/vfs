@@ -14,7 +14,7 @@ number, so the row of the highest number left is the one stored last.
 A stamp may be lost: a dropped stamp costs the guard on its own path,
 or one refusal that a read clears, and nothing else.
 
-    put_stamps(store, meter, ref, [stamp_row(ref, "/notes/a.md", STAMP_TURN, vid)])
+    put_stamps(store, meter, ref, [stamp_row(ref, "/notes/a.md", NO_TURN, vid)])
     held = await session_stamps(store, ref, ["/notes/a.md"])
 
 A session keeps at most :data:`SESSION_STAMP_BYTES` of stamps. A
@@ -36,19 +36,17 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from vfs.kernel_store.behind import BehindKind
 from vfs.kernel_store.sessions import find, resolve
+from vfs.models.kernel_rows import REQUEST_ID_LENGTH
 from vfs.storage.request_keys import plain
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from sqlalchemy import ColumnElement
+    from sqlalchemy import ColumnElement, ScalarSelect, Table
 
     from vfs.kernel_store.store import KernelStore, Transaction
     from vfs.session_records import SessionRef, SessionScope
     from vfs.vid import Vid
-
-STAMP_TURN: Final = 0
-"""The number a stamp is filed under by a handle in no turn; it is always live."""
 
 STAMP_FORGET_RANGES: Final = 200
 """The most directories one statement of a forgetting names: a fan of ranges both engines take in one expression."""
@@ -70,9 +68,6 @@ STAMP_COUNTED_SESSIONS: Final = 4_096
 
 STAMP_TRIMS_A_FLUSH: Final = 8
 """The most sessions one flush trims; the rest are put behind again and wait their turn."""
-
-# The characters of a request id, which is ASCII: what a keyed stamp is charged for it.
-_REQUEST_ID_BYTES: Final = 64
 
 _KEY: Final = ("session_key", "path", "turn_number")
 _VALUES: Final = ("vid", "request_key", "held")
@@ -220,12 +215,7 @@ async def current_stamps(
     vid is answered with a :class:`Stamp` whose ``vid`` is ``None``.
     """
     stamps = store.tables.stamps
-    later = stamps.alias("later")
-    highest = (
-        select(func.max(later.c.turn_number))
-        .where(later.c.session_key == stamps.c.session_key, later.c.path == stamps.c.path)
-        .scalar_subquery()
-    )
+    highest = _highest_turn(stamps)
     found: dict[str, Stamp] = {}
     for chunk in store.key_chunks(sorted({plain(path) for path in paths})):
         named = and_(stamps.c.session_key == session_key, stamps.c.path.in_(chunk), stamps.c.turn_number == highest)
@@ -281,12 +271,7 @@ async def forget_beneath(
     if key is None:
         return
     stamps = store.tables.stamps
-    later = stamps.alias("later")
-    highest = (
-        select(func.max(later.c.turn_number))
-        .where(later.c.session_key == stamps.c.session_key, later.c.path == stamps.c.path)
-        .scalar_subquery()
-    )
+    highest = _highest_turn(stamps)
     insert = sqlite_insert if store.dialect_name == "sqlite" else postgres_insert
     names = sorted({plain(directory) for directory in directories})
     for start in range(0, len(names), STAMP_FORGET_RANGES):
@@ -356,9 +341,20 @@ STAMP_TRIMS: Final = BehindKind(name="stamp_trims", write=write_trims, key=("own
 # ---------------------------------------------------------------------------
 
 
+def _highest_turn(stamps: Table) -> ScalarSelect[int]:
+    """The highest turn number a row's session holds a stamp of the row's path under."""
+    later = stamps.alias("later")
+    return (
+        select(func.max(later.c.turn_number))
+        .where(later.c.session_key == stamps.c.session_key, later.c.path == stamps.c.path)
+        .scalar_subquery()
+    )
+
+
 def _charge(row: Mapping[str, object]) -> int:
     """What one stamp put behind is charged: its path's bytes, its request id's, and the row's own."""
-    keyed = _REQUEST_ID_BYTES if row["request_key"] is not None else 0
+    # A request id is ASCII, so its characters are its bytes.
+    keyed = REQUEST_ID_LENGTH if row["request_key"] is not None else 0
     return len(str(row["path"]).encode("utf-8", "surrogatepass")) + keyed + STAMP_ROW_BYTES
 
 

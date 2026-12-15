@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 from ulid import ULID
 
@@ -86,8 +86,10 @@ class Call:
     call_id: str
     parent_call_id: str | None
     kernel: object
+    session_owner_id: str | None = None
     session_id: str | None = None
     turn_id: str | None = None
+    turn_number: int | None = None
     job_id: str | None = None
     request_key: str | None = None
     client: str | None = None
@@ -98,8 +100,22 @@ class Call:
         self.mounts.add(mount_path)
 
 
+class SessionLabel(NamedTuple):
+    """What a call through a session names: the session, and the turn its handle was in when the call began.
+
+    ``turn_id`` is ``None`` and ``turn_number`` is 0 for a call made outside any turn.
+    """
+
+    owner_id: str
+    id: str
+    turn_id: str | None
+    turn_number: int
+
+
 _CURRENT_CALL: Final[ContextVar[Call | None]] = ContextVar("vfs_current_call", default=None)
-_CURRENT_SESSION: Final[ContextVar[tuple[object | None, str] | None]] = ContextVar("vfs_current_session", default=None)
+_CURRENT_SESSION: Final[ContextVar[tuple[object | None, SessionLabel] | None]] = ContextVar(
+    "vfs_current_session", default=None
+)
 _CURRENT_CLIENT: Final[ContextVar[str | None]] = ContextVar("vfs_current_client", default=None)
 
 
@@ -149,23 +165,23 @@ def call_scope(call: Call) -> Generator[Call]:
 
 
 @contextmanager
-def session_scope(session_id: str, *, kernel: object | None = None) -> Generator[None]:
-    """Bind *session_id* (optionally scoped to *kernel*) for the duration of the block."""
-    token = _CURRENT_SESSION.set((kernel, session_id))
+def session_scope(label: SessionLabel, *, kernel: object | None = None) -> Generator[None]:
+    """Bind *label* (optionally scoped to *kernel*) for the duration of the block."""
+    token = _CURRENT_SESSION.set((kernel, label))
     try:
         yield
     finally:
         _CURRENT_SESSION.reset(token)
 
 
-def current_session_id(kernel: object | None = None) -> str | None:
-    """Return the active session id matching *kernel*, or ``None`` when none applies."""
+def current_session(kernel: object | None = None) -> SessionLabel | None:
+    """Return the active session's label matching *kernel*, or ``None`` when none applies."""
     bound = _CURRENT_SESSION.get()
     if bound is None:
         return None
-    owner, session_id = bound
+    owner, label = bound
     if owner is None or kernel is None or owner is kernel:
-        return session_id
+        return label
     return None
 
 

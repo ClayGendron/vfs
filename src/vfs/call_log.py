@@ -33,7 +33,7 @@ from vfs.call_ids import (
     call_scope,
     current_call,
     current_client,
-    current_session_id,
+    current_session,
     ulid_at,
 )
 from vfs.deadline import Stopwatch
@@ -576,10 +576,12 @@ class CallLog:
             call_id=ulid_at(started_at),
             parent_call_id=parent_call_id,
             kernel=kernel,
-            session_id=current_session_id(kernel),
             request_key=request_key,
             client=_validated_client(),
         )
+        label = current_session(kernel)
+        if label is not None:
+            call.session_owner_id, call.session_id, call.turn_id, call.turn_number = label
         if self._account.enter_call(call.call_id, started_at):
             self._store.wake_behind()
         return (call, started_at, watch)
@@ -672,8 +674,10 @@ class CallLog:
                 "target": target_val,
                 "path_count": path_count,
                 "paths": paths_json,
+                "session_owner_id": call.session_owner_id,
                 "session_id": call.session_id,
                 "turn_id": call.turn_id,
+                "turn_number": call.turn_number,
                 "job_id": call.job_id,
                 "request_key": call.request_key,
                 "client": call.client,

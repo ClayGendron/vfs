@@ -38,6 +38,7 @@ from vfs.authority import (
 from vfs.results import ErrorKind, ResultError, classified
 from vfs.session_ids import check_session_id, session_error
 from vfs.steps import INT_CEILING
+from vfs.turns import TURNS_PAGE_DEFAULT
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Sequence
@@ -266,17 +267,13 @@ def checked_page(
         lawful_subject = principal_id(subject)
         if lawful_subject is None:
             raise _invalid("subject is not a lawful principal id", op="sessions")
-    past = 0
-    if after is not None:
-        key = audience_key_of(f"{AUDIENCE_NAME_PREFIX}{after}") if isinstance(after, str) else None
-        if key is None or key > _KEY_CEILING:
-            raise _invalid("after is a value a page returned", op="sessions")
-        past = key
-    if limit is None:
-        return lawful_owner, lawful_subject, past, SESSIONS_PAGE_DEFAULT
-    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= INT_CEILING:
-        raise _invalid(f"limit is an int from 1 to {INT_CEILING}", op="sessions")
-    return lawful_owner, lawful_subject, past, limit
+    past, size = _page_cut(after, limit, default=SESSIONS_PAGE_DEFAULT, op="sessions")
+    return lawful_owner, lawful_subject, past, size
+
+
+def checked_turns_page(after: object, limit: object) -> tuple[int, int]:
+    """Return the number to read past and the size of a page of turns, each checked; raise for the first unlawful."""
+    return _page_cut(after, limit, default=TURNS_PAGE_DEFAULT, op="turns")
 
 
 def checked_removal(owner: object, id: object) -> tuple[str, str]:
@@ -420,6 +417,21 @@ def refusal_of(error: ResultError, *, op: str = "session") -> Exception:
 
 def _invalid(detail: str, *, op: str = "session") -> Exception:
     return session_error(classified(ErrorKind.invalid, detail=detail), op=op)
+
+
+def _page_cut(after: object, limit: object, *, default: int, op: str) -> tuple[int, int]:
+    """The position a page reads past, 0 with no ``after``, and its size, ``default`` with no ``limit``."""
+    past = 0
+    if after is not None:
+        key = audience_key_of(f"{AUDIENCE_NAME_PREFIX}{after}") if isinstance(after, str) else None
+        if key is None or key > _KEY_CEILING:
+            raise _invalid("after is a value a page returned", op=op)
+        past = key
+    if limit is None:
+        return past, default
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= INT_CEILING:
+        raise _invalid(f"limit is an int from 1 to {INT_CEILING}", op=op)
+    return past, limit
 
 
 def _member(person: object, argument: str) -> str:

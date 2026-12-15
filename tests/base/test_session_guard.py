@@ -19,6 +19,9 @@ from vfs.base import AsyncVirtualFileSystem
 from vfs.exceptions import WriteConflictError, exception_for_kind
 from vfs.kernel_store.stamps import STAMP_TRIMS, STAMPS, Stamp, session_stamps
 from vfs.kernel_store.store import KernelStoreUnavailable
+from vfs.models import Change
+from vfs.ops import TwoPathOperation
+from vfs.paths import Path
 from vfs.result_errors import KIND_CONTRACTS, classified
 from vfs.results import ErrorKind, Rows, Severity
 from vfs.session_guard import SessionGuard
@@ -26,11 +29,11 @@ from vfs.shell.invocation import Router
 from vfs.storage.backends.database import seams
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.request_keys import request_id_of
+from vfs.turns import NO_TURN
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Generator
 
-    from vfs.models import Change
     from vfs.ops import Op
     from vfs.session import AsyncSession
 
@@ -416,7 +419,8 @@ async def test_a_read_shown_that_nothing_is_there_forgets_the_stamp(
         assert await body(fs, "/d/a.md") == "mine"
 
 
-async def test_a_read_refused_for_rights_leaves_no_stamp(fs: AsyncVirtualFileSystem) -> None:
+async def test_a_read_refused_for_rights_leaves_a_stamp_that_holds_no_vid(fs: AsyncVirtualFileSystem) -> None:
+    """A read masked for rights is answered as a file that is not there, and is remembered as one."""
     await rival(fs, "/d/a.md", "first")
     assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
     session = await fs.session("thread-7", principal="ann")
@@ -424,7 +428,7 @@ async def test_a_read_refused_for_rights_leaves_no_stamp(fs: AsyncVirtualFileSys
     refused = await session.read("/d/a.md")
 
     assert refused.success is False
-    assert [vid for _path, _turn, vid, *_ in await stored(fs)] in ([], [None])
+    assert [vid for _path, _turn, vid, *_ in await stored(fs)] == [None]
     assert (await fs.set_posture("/", "read_write", authority=SYSTEM)).success
     assert (await session.write(path="/d/a.md", content="mine")).success
 
@@ -509,6 +513,107 @@ async def test_a_move_and_a_copy_with_replace_hold_the_destination(
     await shown(session, "/dest.md")
     assert (await getattr(session, verb)("/src.md", "/dest.md", replace=True)).success
     assert await body(fs, "/dest.md") == "mine"
+
+
+BATCH_SHAPES: dict[str, Callable[[tuple[str, str]], Any]] = {
+    "generator": lambda pair: (item for item in [pair]),
+    "iterator": lambda pair: iter([pair]),
+    "list pair": lambda pair: [list(pair)],
+    "named pair": lambda pair: [TwoPathOperation(*pair)],
+    "tuple of pairs": lambda pair: (pair,),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(BATCH_SHAPES))
+@pytest.mark.parametrize("verb", ["move", "copy"])
+async def test_a_batch_in_every_shape_the_file_system_takes_is_held(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: Recording, verb: str, shape: str
+) -> None:
+    """Guards a batch the guard cannot read and the file system can: it would be sent unheld, and land."""
+    await rival(fs, "/src.md", "first")
+    await rival(fs, "/dest.md", "first")
+    first = dict(zip(("/src.md", "/dest.md"), await shown(session, "/src.md", "/dest.md"), strict=True))
+    await rival(fs, "/src.md", "mine")
+    await rival(fs, "/dest.md")
+    batch = BATCH_SHAPES[shape](("/src.md", "/dest.md"))
+
+    refused = await getattr(session, verb)(**{"moves" if verb == "move" else "copies": batch}, replace=True)
+
+    # A pair is refused once, at the first of its two paths that is stale.
+    stale = "/src.md" if verb == "move" else "/dest.md"
+    assert refused.success is False and len(refused.rows) == 0
+    assert [(error.kind, str(error.path)) for error in refused.errors] == [(ErrorKind.changed, stale)]
+    required = {"if_dest_vids": {"/dest.md": first["/dest.md"]}}
+    if verb == "move":
+        required["if_vids"] = {"/src.md": first["/src.md"]}
+    assert storage.required(verb) == [required]
+    assert (await body(fs, "/src.md"), await body(fs, "/dest.md")) == ("mine", "theirs")
+
+
+async def test_a_move_in_a_shape_read_once_forgets_its_source(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    await rival(fs, "/a.md", "first")
+    await shown(session, "/a.md")
+
+    once: Any = (pair for pair in [["/a.md", "/b.md"]])
+
+    moved = await session.move(moves=once)
+
+    assert moved.success
+    stamps = await held(fs, session, "/a.md", "/b.md")
+    assert stamps["/a.md"] == Stamp(None, None, None) and stamps["/b.md"].vid == moved.rows[0].vid
+
+
+@pytest.mark.parametrize("verb", ["move", "copy"])
+async def test_a_destination_is_held_only_where_replace_would_overwrite_it(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: Recording, verb: str
+) -> None:
+    """Guards a destination filled without ``replace``: the file system refuses a vid it was not asked to replace."""
+    await rival(fs, "/src.md", "mine")
+    await rival(fs, "/dest.md", "first")
+    await shown(session, "/src.md", "/dest.md")
+    await rival(fs, "/dest.md")
+
+    refused = await getattr(session, verb)("/src.md", "/dest.md")
+
+    assert [(error.kind, str(error.path)) for error in refused.errors] == [(ErrorKind.exists, "/dest.md")]
+    assert all("if_dest_vids" not in asked for asked in storage.required(verb))
+    assert await body(fs, "/dest.md") == "theirs"
+
+
+async def test_a_conflict_that_may_be_retried_at_a_held_path_is_passed_on_as_it_came(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards a writer that lost a race being told to read a file again that did not change."""
+    await rival(fs, "/a.md", "first")
+    await shown(session, "/a.md")
+    busy = classified(ErrorKind.conflict, Path("/a.md"), detail="another writer holds the file", retryable=True)
+
+    async def write(*_args: Any, **_kwargs: Any) -> Rows[Change]:
+        return Rows[Change](op="write", errors=[busy])
+
+    monkeypatch.setattr(storage, "write", write)
+
+    refused = await session.write(path="/a.md", content="mine")
+
+    assert [(error.kind, error.message, error.retryable) for error in refused.errors] == [
+        (ErrorKind.conflict, busy.message, True)
+    ]
+
+
+async def test_a_restore_leaves_the_vid_it_brought_back(fs: AsyncVirtualFileSystem, session: AsyncSession) -> None:
+    """Guards a restore sent around the guard: the session would hold what it held before the file was deleted."""
+    await rival(fs, "/a.md", "first")
+    await shown(session, "/a.md")
+    await rival(fs, "/a.md")
+    assert (await fs.delete("/a.md", authority=SYSTEM)).success
+
+    restored = await session.restore("/a.md")
+
+    assert restored.success
+    assert (await held(fs, session, "/a.md"))["/a.md"] == Stamp(restored.rows[0].vid, None, None)
+    assert (await session.edit("/a.md", "theirs", "mine")).success
 
 
 @pytest.mark.parametrize("verb", ["move", "copy"])
@@ -1095,7 +1200,7 @@ async def test_every_other_verb_of_a_line_is_the_file_systems_own(op: Op) -> Non
     storage = RecorderStorage()
     fs = AsyncVirtualFileSystem(storage=storage, log=False)
     session = await fs.session("thread-7", principal="ann")
-    guard = fs._guarded(session._ref, write_guard=True)
+    guard = fs._guarded(session._ref, write_guard=True, turn_number=NO_TURN)
 
     direct = await getattr(fs, op)(**CALLS[op], authority=session.authority)
     through = await getattr(guard, op)(**CALLS[op], authority=session.authority)

@@ -36,8 +36,16 @@ def _make_call_record(
     subjects: tuple[str, ...] = ("alice@example.com",),
     verb: str = "read",
     path: str = "/reports/q3.md",
+    session: tuple[str, str] | None = None,
+    turn: tuple[str | None, int] = (None, 0),
 ) -> dict[str, object]:
-    """Build one complete 36-column ``vfs_calls`` record plus its buffered subject list."""
+    """Build one complete 38-column ``vfs_calls`` record plus its buffered subject list.
+
+    *session* is the owner id and the id of the session the call was
+    made through, and *turn* the id and the number of its turn.
+    """
+    session_owner_id, session_id = session or (None, None)
+    turn_id, turn_number = turn if session is not None else (None, None)
     auth = (
         Authority.system()
         if not subjects
@@ -68,8 +76,10 @@ def _make_call_record(
         "target": None,
         "path_count": 1,
         "paths": None,
-        "session_id": None,
-        "turn_id": None,
+        "session_owner_id": session_owner_id,
+        "session_id": session_id,
+        "turn_id": turn_id,
+        "turn_number": turn_number,
         "job_id": None,
         "request_key": None,
         "client": None,
@@ -133,6 +143,38 @@ async def test_a_flush_of_1024_calls_sends_two_statements(stores: Callable[..., 
 
     await store.commit(noop)
     assert [s for s in sent if s.sql.lstrip().upper().startswith("INSERT")] == []
+
+
+@pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
+async def test_a_flush_is_one_statement_of_thirty_eight_binds_at_any_size(stores: Callable[..., KernelStore]) -> None:
+    """Guards a row that grew a bind nobody counted, and a flush whose statement changes with its size."""
+    store = stores()
+    store.register_behind(CALLS)
+    await store.ensure_ready()
+    assert len(store.tables.calls.c) == 38
+    sent = statements_of(store)
+    flushes: list[tuple[str, int]] = []
+
+    for size in (1, 2, 1_024):
+        sent.clear()
+        records = [
+            _make_call_record(
+                START + timedelta(minutes=size, milliseconds=i),
+                actor="system",
+                subjects=(),
+                session=("ann", "thread-7"),
+                turn=("msg_1", 1),
+            )
+            for i in range(size)
+        ]
+        store.put_behind(CALLS, records)
+        await store.drain()
+        [insert] = [s for s in sent if s.sql.lstrip().upper().startswith("INSERT")]
+        assert insert.rows == size and insert.binds == 38 * size
+        flushes.append((insert.sql, insert.binds // insert.rows))
+
+    assert len({sql for sql, _ in flushes[1:]}) == 1
+    assert [binds for _, binds in flushes] == [38, 38, 38]
 
 
 @pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
@@ -295,6 +337,49 @@ async def test_a_days_calls_for_one_subject_read_the_subject_index(stores: Calla
     plan = await store.query(explain)
     assert "ix_vfs_call_subjects_principal" in plan
     assert "Seq Scan" not in plan and "SCAN vfs_call_subjects" not in plan and "USE TEMP B-TREE" not in plan
+
+
+@pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
+async def test_the_calls_of_one_session_and_turn_are_read_through_the_session_index(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Guards "what did this session do in this message" answered by a scan of every caller's day."""
+    store = stores()
+    await store.ensure_ready()
+    # 2,400 calls of 40 sessions under 4 owners, 6 turns each; a fifth of them through no session.
+    records = [
+        _make_call_record(
+            START + timedelta(seconds=i),
+            session=None if i % 5 == 0 else (f"owner-{i % 4}", f"thread-{i % 40:02d}"),
+            turn=(f"msg_{i % 6}", i % 6 + 1),
+        )
+        for i in range(2_400)
+    ]
+    await store.commit(lambda transaction: write_calls(store, transaction, records))
+    is_pg = store.engine.dialect.name == "postgresql"
+
+    async def explain(transaction: Transaction) -> str:
+        if is_pg and store.tables.calls.schema is not None:
+            await transaction.execute(text(f'SET LOCAL search_path TO "{store.tables.calls.schema}"'))
+        await transaction.execute(text("ANALYZE vfs_calls" if is_pg else "ANALYZE"))
+        asked = text(
+            ("EXPLAIN " if is_pg else "EXPLAIN QUERY PLAN ") + "SELECT call_id, verb, status, path, turn_number "
+            "FROM vfs_calls "
+            "WHERE session_owner_id = :owner AND session_id = :id AND turn_id = :turn "
+            "ORDER BY started_at"
+        )
+        rows = (await transaction.execute(asked, {"owner": "owner-1", "id": "thread-01", "turn": "msg_1"})).all()
+        return _explain_lines(list(rows))
+
+    async def found(transaction: Transaction) -> list[int]:
+        calls = store.tables.calls
+        named = (calls.c.session_owner_id == "owner-1", calls.c.session_id == "thread-01", calls.c.turn_id == "msg_1")
+        return list((await transaction.execute(select(calls.c.turn_number).where(*named))).scalars())
+
+    plan = await store.commit(explain)
+    assert "ix_vfs_calls_session" in plan
+    assert "Seq Scan" not in plan and "SCAN vfs_calls" not in plan
+    assert await store.query(found) == [2] * 20
 
 
 @pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)

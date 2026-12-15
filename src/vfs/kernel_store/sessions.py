@@ -28,7 +28,7 @@ from vfs.authority import SYSTEM_NAME
 from vfs.exceptions import VFSError
 from vfs.kernel_store.behind import BehindKind
 from vfs.kernel_store.destroy import DESTROY_CHUNK
-from vfs.kernel_store.session_children import remove_stamps
+from vfs.kernel_store.session_children import remove_stamps, remove_turns
 from vfs.kernel_store.store import KernelStoreUnavailable, StaleSnapshot, as_utc
 from vfs.results import ErrorKind, classified
 from vfs.session_ids import new_session_life, session_error
@@ -46,6 +46,7 @@ from vfs.session_records import (
     not_found,
     unavailable,
 )
+from vfs.turns import NO_TURN
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -63,7 +64,7 @@ AUDIENCE_POINT: Final = "vfs.audience:"
 SessionChild: TypeAlias = "Callable[[KernelStore, Transaction, int, int], Awaitable[int]]"
 """Deletes at most its limit of one session's dependent rows, by the session's key, and says how many."""
 
-SESSION_CHILDREN: tuple[SessionChild, ...] = (remove_stamps,)
+SESSION_CHILDREN: tuple[SessionChild, ...] = (remove_stamps, remove_turns)
 """The reclaim's order: the rows that name other rows of a session first, and the marker after them all."""
 
 _log: Final = logging.getLogger(__name__)
@@ -612,6 +613,7 @@ async def _make(
         "last_used_at": now,
         "removed_at": None,
         "life": new_session_life(),
+        "turn_counter": NO_TURN,
     }
     await store.upsert_rows(transaction, sessions, [row], key=("owner_id", "id"), update=())
     columns = (

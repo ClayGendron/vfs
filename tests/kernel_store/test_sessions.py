@@ -862,6 +862,34 @@ async def test_the_reclaim_deletes_a_markers_children_before_the_marker(
     assert await session_rows(store) == []
 
 
+@on_both_engines
+async def test_the_reclaim_deletes_stamps_then_turns_then_the_marker(stores: Callable[..., KernelStore]) -> None:
+    """Guards a marker deleted before its turns, and turns left behind under a key nothing names."""
+    store, clock = await _aged(stores, ["s1", "s2"])
+    stamps, turns = store.tables.stamps, store.tables.session_turns
+    keys = [row.session_key for row in await session_rows(store)]
+    held = [{"session_key": key, "path": f"/notes/{n}.md", "turn_number": n} for key in keys for n in range(3)]
+    started = [
+        {"session_key": key, "number": n, "turn_id": f"msg_{n}" if n else None, "started_at": START}
+        for key in keys
+        for n in range(4)
+    ]
+    await store.commit(lambda transaction: store.insert_rows(transaction, stamps, held))
+    await store.commit(lambda transaction: store.insert_rows(transaction, turns, started))
+    sent = statements_of(store)
+
+    assert await remove_session(store, "ann", "s2", endings=NO_ENDINGS) is True
+    clock.step(2 * HOUR)
+    await end_sessions(store, lifetime=LIFETIME, endings=NO_ENDINGS)
+
+    deleted = [item.sql.split()[2].rsplit(".", 1)[-1].strip('"') for item in sent if item.sql.startswith("DELETE")]
+    assert deleted == ["vfs_session_stamps", "vfs_session_turns", "vfs_sessions"]
+    assert await names_of(store) == [("ann", "s1")]
+    assert await count_rows(store, stamps) == 3 and await count_rows(store, turns) == 4
+    left = await fetch(store, select(turns.c.session_key).distinct())
+    assert [row.session_key for row in left] == [keys[0]]
+
+
 @on_sqlite
 async def test_each_life_is_ended_once_a_pass_and_before_its_marker_is_deleted(
     stores: Callable[..., KernelStore], caplog: pytest.LogCaptureFixture

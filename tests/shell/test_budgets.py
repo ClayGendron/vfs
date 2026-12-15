@@ -435,12 +435,12 @@ async def test_deadline_ms_host_budget_and_lowering(monkeypatch: pytest.MonkeyPa
         captured_seconds.append(seconds)
         return orig_after(seconds)
 
-    async def stub_run_line(*_args: Any, **kwargs: Any) -> Run:
+    async def stub_run_line(*_args: Any, **kwargs: Any) -> tuple[Run, None]:
         captured_deadlines.append(kwargs.get("deadline"))
-        return host_module.Run(ops=("cli",), stdout="ok\n", stderr="", exit_code=0)
+        return host_module.Run(ops=("cli",), stdout="ok\n", stderr="", exit_code=0), None
 
     monkeypatch.setattr(host_module.Deadline, "after", classmethod(spy_after))
-    monkeypatch.setattr(host_module, "run_line", stub_run_line)
+    monkeypatch.setattr(host_module, "_line_run", stub_run_line)
     ok = await fs.cli("echo ok", limits={"deadline_ms": 4_000}, authority=ADA)
     assert ok.success and ok.stdout == "ok\n"
     assert captured_seconds == [4.0]

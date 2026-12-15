@@ -21,20 +21,22 @@ refused = await guard.write(path="/notes.md", content="mine", authority=who)
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol
+from collections.abc import Iterable, Sequence
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 
-from vfs.kernel_store.stamps import STAMP_TURN, forget_beneath, put_stamps, session_stamps, stamp_row
+from vfs.kernel_store.stamps import forget_beneath, put_stamps, session_stamps, stamp_row
 from vfs.kernel_store.store import KernelStoreUnavailable
 from vfs.models import Change, Entry
+from vfs.pairs import coerce_pairs
 from vfs.paths import normalize_path
 from vfs.result_errors import TARGET_KEY, ErrorKind
 from vfs.results import Rows, changed_since_read, refused
 from vfs.shell.invocation import Router
 from vfs.storage.request_keys import request_id_of, request_key_violation
+from vfs.turns import NO_TURN
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Mapping
+    from collections.abc import Collection, Mapping
 
     from vfs.authority import Authority
     from vfs.kernel_store.stamps import StampMeter
@@ -230,7 +232,7 @@ class SessionGuard:
         meter: StampMeter,
         *,
         write_guard: bool,
-        turn_number: int = STAMP_TURN,
+        turn_number: int = NO_TURN,
     ) -> None:
         self._fs = fs
         self._store = store
@@ -238,6 +240,16 @@ class SessionGuard:
         self._meter = meter
         self._write_guard = write_guard
         self._turn = turn_number
+
+    @property
+    def ref(self) -> SessionRef:
+        """The name of the session whose calls this guard holds."""
+        return self._ref
+
+    @property
+    def turn_number(self) -> int:
+        """The number everything this guard's call leaves is filed under."""
+        return self._turn
 
     # -------------------------------------------------------------------
     # The read
@@ -372,7 +384,7 @@ class SessionGuard:
         authority: Authority | None = None,
     ) -> Rows[Change]:
         """The file system's ``move``: each source held, and each destination that ``replace`` would overwrite."""
-        pairs = _pairs(src, dest, moves)
+        pairs, moves = _pairs("move", src, dest, moves)
         sources = [pair.src for pair in pairs]
         dests = [pair.dest for pair in pairs] if replace else []
         held = await self._held("move", [*sources, *dests], request_key, authority)
@@ -405,7 +417,8 @@ class SessionGuard:
         authority: Authority | None = None,
     ) -> Rows[Change]:
         """The file system's ``copy``: each destination that ``replace`` would overwrite held, and no source."""
-        dests = [pair.dest for pair in _pairs(src, dest, copies)] if replace else []
+        pairs, copies = _pairs("copy", src, dest, copies)
+        dests = [pair.dest for pair in pairs] if replace else []
         held = await self._held("copy", dests, request_key, authority)
         if not isinstance(held, _Held):
             return held
@@ -622,21 +635,22 @@ def _entry_files(entries: Iterable[Entry]) -> list[str]:
     return _names([str(entry.path) for entry in entries if isinstance(entry, Entry) and entry.kind == "file"])
 
 
-def _pairs(src: object, dest: object, batch: object) -> list[_Pair]:
-    """The sources and destinations a ``move`` or a ``copy`` names; whatever is no pair is left to the gate."""
+def _pairs(op: Literal["move", "copy"], src: object, dest: object, batch: object) -> tuple[list[_Pair], Any]:
+    """The pairs a ``move`` or a ``copy`` names, and its batch as one that can be read again.
+
+    A batch is read by the file system's own reading of it, so every
+    shape the gate takes is held, and what it refuses is left to it.
+    """
     if batch is None:
-        raw: Sequence[object] = [(src, dest)]
-    elif isinstance(batch, Sequence) and not isinstance(batch, (str, bytes)):
-        raw = batch
-    else:
-        return []
-    pairs: list[_Pair] = []
-    for item in raw:
-        if isinstance(item, tuple) and len(item) == len(_Pair._fields):
-            start, end = item
-            if isinstance(start, str) and isinstance(end, str):
-                pairs.append(_Pair(normalize_path(start), normalize_path(end)))
-    return pairs
+        named = isinstance(src, str) and isinstance(dest, str)
+        return ([_Pair(normalize_path(src), normalize_path(dest))] if named else []), None
+    if isinstance(batch, (str, bytes)) or not isinstance(batch, Iterable):
+        return [], batch
+    kept = list(batch)
+    read = coerce_pairs(op, None, None, kept)
+    if not isinstance(read, list):
+        return [], kept
+    return [_Pair(normalize_path(pair.src), normalize_path(pair.dest)) for pair in read], kept
 
 
 def _one(vids: Mapping[str, str], path: object) -> str | None:

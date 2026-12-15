@@ -31,7 +31,6 @@ from vfs.kernel_store.stamps import (
     STAMP_TRIM_ROWS,
     STAMP_TRIMS,
     STAMP_TRIMS_A_FLUSH,
-    STAMP_TURN,
     STAMPS,
     Stamp,
     StampMeter,
@@ -43,6 +42,7 @@ from vfs.kernel_store.stamps import (
     stamp_row,
 )
 from vfs.session_records import SessionRef
+from vfs.turns import NO_TURN
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -150,7 +150,7 @@ async def test_a_flush_of_stamps_of_one_turn_is_one_read_of_keys_one_delete_and_
     store = with_kinds(stores())
     ref = await opened(store)
     sent = Statements(store)
-    store.put_behind(STAMPS, [stamp_row(ref, f"/a/{n}.md", STAMP_TURN, vid(n)) for n in range(3)], scope=ref.scope)
+    store.put_behind(STAMPS, [stamp_row(ref, f"/a/{n}.md", NO_TURN, vid(n)) for n in range(3)], scope=ref.scope)
     await store.drain()
     assert sent.words() == ["SELECT", "DELETE", "INSERT"]
     assert await stored(store) == [(f"/a/{n}.md", 0, vid(n), None, None) for n in range(3)]
@@ -195,8 +195,8 @@ async def test_a_stamp_of_a_session_that_is_not_stored_is_dropped_and_writes_no_
     store = with_kinds(stores())
     ref = await opened(store)
     ghost = SessionRef("ann", "never-made", None, ("ann",), "bot")
-    store.put_behind(STAMPS, [stamp_row(ghost, "/a.md", STAMP_TURN, vid(1))], scope=ghost.scope)
-    store.put_behind(STAMPS, [stamp_row(ref, "/b.md", STAMP_TURN, vid(2))], scope=ref.scope)
+    store.put_behind(STAMPS, [stamp_row(ghost, "/a.md", NO_TURN, vid(1))], scope=ghost.scope)
+    store.put_behind(STAMPS, [stamp_row(ref, "/b.md", NO_TURN, vid(2))], scope=ref.scope)
     await store.drain()
     assert await stored(store) == [("/b.md", 0, vid(2), None, None)]
     assert store.dropped == 0

@@ -6,7 +6,7 @@ from typing import cast
 
 from sqlalchemy import BigInteger, Boolean, DateTime, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects import postgresql, sqlite
-from sqlalchemy.schema import CreateTable
+from sqlalchemy.schema import CreateIndex, CreateTable
 
 import vfs.authority
 from vfs.models.kernel_rows import KERNEL_FORMAT_VERSION, KERNEL_TABLE_PREFIXES, build_kernel_tables
@@ -39,6 +39,7 @@ def test_the_family_takes_its_schema_and_names_its_tables_to_drop() -> None:
     ) == ("tenant_a",) * 5
     assert tables.names_to_drop() == (
         "vfs_session_stamps",
+        "vfs_session_turns",
         "vfs_sessions",
         "vfs_audience_members",
         "vfs_audiences",
@@ -49,7 +50,7 @@ def test_the_family_takes_its_schema_and_names_its_tables_to_drop() -> None:
         "vfs_kernel_meta",
     )
     assert build_kernel_tables(schema="tenant_a") is tables
-    assert KERNEL_FORMAT_VERSION == 5
+    assert KERNEL_FORMAT_VERSION == 6
 
 
 def test_the_call_tables_keep_all_columns_types_and_five_indexes() -> None:
@@ -80,8 +81,10 @@ def test_the_call_tables_keep_all_columns_types_and_five_indexes() -> None:
         "target",
         "path_count",
         "paths",
+        "session_owner_id",
         "session_id",
         "turn_id",
+        "turn_number",
         "job_id",
         "request_key",
         "client",
@@ -96,7 +99,7 @@ def test_the_call_tables_keep_all_columns_types_and_five_indexes() -> None:
         "version",
         "vid",
     ]
-    assert len(calls.columns) == 36
+    assert len(calls.columns) == 38
     assert [c.name for c in calls.primary_key.columns] == ["call_id"]
     assert {c.name for c in calls.columns if not c.nullable} == {
         "call_id",
@@ -124,6 +127,7 @@ def test_the_call_tables_keep_all_columns_types_and_five_indexes() -> None:
     assert {str(i.name): [c.name for c in i.columns] for i in calls.indexes} == {
         "ix_vfs_calls_started_at": ["started_at"],
         "ix_vfs_calls_actor": ["actor", "started_at"],
+        "ix_vfs_calls_session": ["session_owner_id", "session_id", "turn_id"],
     }
 
     assert [c.name for c in subjects.columns] == ["call_id", "principal_id", "started_at"]
@@ -207,6 +211,7 @@ def test_the_family_holds_the_audience_and_session_tables_and_their_indexes() ->
         ("last_used_at", False),
         ("removed_at", True),
         ("life", False),
+        ("turn_counter", False),
     ]
     assert [c.name for c in audiences.primary_key] == ["audience_key"]
     assert [c.name for c in members.primary_key] == ["audience_key", "principal_id"]
@@ -266,3 +271,65 @@ def test_the_family_holds_the_stamps_table_keyed_by_session_path_and_turn() -> N
     assert "session_key INTEGER NOT NULL" in on_sqlite and "turn_number INTEGER NOT NULL" in on_sqlite
     assert "session_key BIGINT NOT NULL" in on_postgres and 'path VARCHAR(1024) COLLATE "C" NOT NULL' in on_postgres
     assert "SERIAL" not in on_postgres and "IDENTITY" not in on_postgres and "AUTOINCREMENT" not in on_sqlite
+
+
+def test_a_sessions_row_holds_a_turn_counter_that_starts_at_zero() -> None:
+    """Guards a counter with no default, which a session's insert that names none would leave null."""
+    counter = build_kernel_tables().sessions.c.turn_counter
+    assert isinstance(counter.type, BigInteger) and counter.nullable is False
+    assert counter.server_default is not None
+    assert str(counter.server_default.arg) == "0"  # ty: ignore[missing-attribute]
+    assert "turn_counter BIGINT DEFAULT '0' NOT NULL" in str(
+        CreateTable(build_kernel_tables().sessions).compile(dialect=postgresql.dialect())
+    )
+
+
+def test_the_family_holds_the_turn_table_its_key_its_constraint_and_its_partial_index() -> None:
+    """Guards a turn's five columns, its key by session and number, its unique id and the index a line reads."""
+    turns = build_kernel_tables().session_turns
+
+    assert turns.name == "vfs_session_turns"
+    assert [(c.name, c.nullable) for c in turns.columns] == [
+        ("session_key", False),
+        ("number", False),
+        ("turn_id", True),
+        ("shell_state", True),
+        ("started_at", False),
+    ]
+    assert [c.name for c in turns.primary_key] == ["session_key", "number"]
+    assert isinstance(turns.c.session_key.type, BigInteger) and isinstance(turns.c.number.type, BigInteger)
+    assert isinstance(turns.c.turn_id.type, BytewiseString) and turns.c.turn_id.type.length == 255
+    assert isinstance(turns.c.shell_state.type, Text)
+    assert isinstance(turns.c.started_at.type, DateTime) and turns.c.started_at.type.timezone is True
+    unique = [c for c in turns.constraints if isinstance(c, UniqueConstraint)]
+    assert [(c.name, [column.name for column in c.columns]) for c in unique] == [
+        ("uq_vfs_session_turns_id", ["session_key", "turn_id"])
+    ]
+    assert not turns.foreign_keys
+    [index] = turns.indexes
+    assert (index.name, [c.name for c in index.columns]) == ("ix_vfs_session_turns_state", ["session_key", "number"])
+    for dialect in (sqlite.dialect(), postgresql.dialect()):
+        assert "WHERE shell_state IS NOT NULL" in str(CreateIndex(index).compile(dialect=dialect))
+    on_sqlite = str(CreateTable(turns).compile(dialect=sqlite.dialect()))
+    on_postgres = str(CreateTable(turns).compile(dialect=postgresql.dialect()))
+    assert "session_key INTEGER NOT NULL" in on_sqlite and "number BIGINT NOT NULL" in on_postgres
+    assert 'turn_id VARCHAR(255) COLLATE "C"' in on_postgres
+    assert "SERIAL" not in on_postgres and "IDENTITY" not in on_postgres and "AUTOINCREMENT" not in on_sqlite
+
+
+def test_the_call_table_holds_the_two_columns_and_the_session_index() -> None:
+    """Guards a call's row that cannot name its session's owner or its turn's number, or an index on every call."""
+    calls = build_kernel_tables().calls
+
+    names = [c.name for c in calls.columns]
+    assert len(names) == 38
+    at = names.index("session_id")
+    assert names[at - 1 : at + 3] == ["session_owner_id", "session_id", "turn_id", "turn_number"]
+    owner, number = calls.c.session_owner_id, calls.c.turn_number
+    assert isinstance(owner.type, BytewiseString) and owner.type.length == MAX_PRINCIPAL_ID_LENGTH
+    assert isinstance(number.type, BigInteger)
+    assert owner.nullable is True and number.nullable is True
+    [index] = [index for index in calls.indexes if index.name == "ix_vfs_calls_session"]
+    assert [c.name for c in index.columns] == ["session_owner_id", "session_id", "turn_id"]
+    for dialect in (sqlite.dialect(), postgresql.dialect()):
+        assert "WHERE session_id IS NOT NULL" in str(CreateIndex(index).compile(dialect=dialect))

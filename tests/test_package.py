@@ -202,3 +202,9 @@ def test_the_session_values_are_exported_from_the_package() -> None:
     assert vfs.AudienceChange is vfs.session_records.AudienceChange
     assert vfs.AsyncSessionAudience is vfs.session_records.AsyncSessionAudience
     assert vfs.SessionAudience is vfs.sync_session.SessionAudience
+
+
+def test_a_turn_and_a_page_of_turns_are_exported_from_the_package() -> None:
+    assert {"Turn", "TurnPage"} <= set(vfs.__all__)
+    assert vfs.Turn is vfs.turns.Turn
+    assert vfs.TurnPage is vfs.turns.TurnPage

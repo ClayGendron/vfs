@@ -63,7 +63,7 @@ ADAPTER_IMPORTERS = frozenset(
 # belongs to the unit that is its deepest named prefix, and units that share a rung stay apart.
 LAYERS: Ladder = (
     ("vfs.native",),
-    ("vfs.deadline", "vfs.batching", "vfs.ops", "vfs.paths", "vfs.vid", "vfs.call_ids"),
+    ("vfs.deadline", "vfs.batching", "vfs.ops", "vfs.paths", "vfs.vid", "vfs.call_ids", "vfs.turns"),
     ("vfs.result_errors",),
     ("vfs.authority",),
     ("vfs.models",),
@@ -104,7 +104,7 @@ LAYERS: Ladder = (
 # The package root: the prefix of every module, so a module it alone places has no rung of its own.
 ROOT = "vfs"
 # The modules that import no vfs module of either kind, whatever the ladder places beneath them.
-IMPORTS_NO_VFS_MODULE = ("vfs.deadline", "vfs.batching", "vfs.native", "vfs.vid", "vfs.call_ids")
+IMPORTS_NO_VFS_MODULE = ("vfs.deadline", "vfs.batching", "vfs.native", "vfs.vid", "vfs.call_ids", "vfs.turns")
 
 # The kernel and its faces, which keep every statement about a record in the kernel's store.
 SQLALCHEMY_FREE = ("base.py", "call_log.py", "session.py", "session_guard.py", "sync.py", "sync_session.py")
