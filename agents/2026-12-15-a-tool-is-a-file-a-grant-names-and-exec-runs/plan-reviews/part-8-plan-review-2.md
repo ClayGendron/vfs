@@ -147,7 +147,14 @@ Every test is named by its file and its behaviour. None asserts a clock.
 
 ## Disposition
 
-Awaits the answers.
+Written on 2026-12-15 with the answers. Every finding is accepted.
+
+- **H1: accepted, with the first of the two texts.** The machine prints each of its errors under the name it was started with, which is a change to `crates/vfs-shell/src/machine`; decision 15, "Left as it is", Scope, the docs and two tests say so. The name already reaches one message, of `getopts` (`crates/vfs-shell/src/machine/builtins/control.rs:164`). The second text, which keeps the machine, is the other side of the part's new choice 8.
+- **M1: accepted and fixed**, with both texts and the three cases; the rules of decision 13 are now seven.
+- **M2: accepted, with the first text.** The test is written in this part through a storage double whose `read` awaits `exec`; the cut is not moved to part 9.
+- **L1 to L8: accepted and fixed**, each with the text given.
+
+The part has not been reviewed a third time.
 
 ## Verdict
 
