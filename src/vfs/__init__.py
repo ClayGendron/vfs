@@ -65,6 +65,7 @@ from vfs.results import (
     Versions,
 )
 from vfs.session import AsyncSession
+from vfs.session_records import AsyncSessionAudience, AudienceChange, SessionInfo, SessionPage
 from vfs.steps import (
     AcceptBodyStep,
     AddMemberStep,
@@ -130,6 +131,7 @@ from vfs.storage.backends.sqlite import SQLiteStorage
 from vfs.storage.grants import GrantLevel, Posture
 from vfs.storage.replace import EditOperation
 from vfs.sync import Session, VirtualFileSystem
+from vfs.sync_session import SessionAudience
 from vfs.vid import ABSENT, Vid, VidMint
 
 # The one copy of the number is pyproject.toml; the installed metadata carries it here.
@@ -142,7 +144,9 @@ __all__ = [
     "AddMemberCall",
     "AddMemberStep",
     "AsyncSession",
+    "AsyncSessionAudience",
     "AsyncVirtualFileSystem",
+    "AudienceChange",
     "AuthoredProvenance",
     "Authority",
     "ByteRange",
@@ -246,6 +250,9 @@ __all__ = [
     "SearchRegion",
     "SearchStep",
     "Session",
+    "SessionAudience",
+    "SessionInfo",
+    "SessionPage",
     "SetPostureCall",
     "SetPostureStep",
     "Severity",

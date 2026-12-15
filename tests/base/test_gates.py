@@ -324,7 +324,7 @@ ADA = Authority.of(Principal("ada"))
 
 
 async def _session_write(fs: AsyncVirtualFileSystem) -> Any:
-    return await fs.session(ADA).write(path="/mine/../course/x.md", content="x")
+    return await (await fs.session(authority=ADA)).write(path="/mine/../course/x.md", content="x")
 
 
 @pytest.mark.parametrize(
@@ -945,4 +945,4 @@ def test_accept_body_mount_rebasing_on_sync_face() -> None:
         sfs.add_mount(sync_sub, "/sub")
         assert sfs.write(path="/sub/doc.txt", content="v1").success is True
         assert sfs.accept_body("/sub/doc.txt").one().path == Path("/sub/doc.txt")
-        assert sfs.session(system).accept_body("/sub/doc.txt").one().status == "unchanged"
+        assert sfs.session(authority=system).accept_body("/sub/doc.txt").one().status == "unchanged"

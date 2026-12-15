@@ -307,9 +307,12 @@ MANAGEMENT_METHODS: Final[frozenset[str]] = frozenset(
         "locate",
         "locate_edge",
         "open_mounts",
+        "session",
+        "sessions",
+        "remove_session",
     }
 )
-"""The router's public coroutines that manage the mount tree or a mount's storage rather than route an op."""
+"""The router's public coroutines that manage the mount tree, a mount's storage or the sessions, and route no op."""
 
 FRONT_METHODS: Final[frozenset[str]] = frozenset({"cli"})
 """The router's public coroutines that run other ops on a caller's behalf, each through their

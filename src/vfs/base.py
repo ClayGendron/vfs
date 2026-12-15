@@ -65,6 +65,16 @@ from vfs.deadline import WALL_TIME_BUDGET, Deadline
 from vfs.decisions import Policy, PolicySet
 from vfs.exceptions import MountError, raise_lone_or_group
 from vfs.fanout import planned_scope, scope_argument, scope_skips
+from vfs.kernel_store.sessions import (
+    SESSION_TOUCH,
+    OpenedSession,
+    SessionEndings,
+    change_audience,
+    end_sessions,
+    open_session,
+    remove_session,
+    sessions_page,
+)
 from vfs.kernel_store.store import KernelStore, KernelStoreUnavailable, store_for_root
 from vfs.listing import SCOPED_REFINE_GUIDANCE, MountListing, PathFilters, gather_settled, skip_record
 from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
@@ -151,7 +161,22 @@ from vfs.results import (
 from vfs.results.execution import run_of
 from vfs.results.kinds import Severity
 from vfs.session import AsyncSession
-from vfs.session_ids import new_session_id
+from vfs.session_ids import check_session_id, new_session_id, session_error
+from vfs.session_records import (
+    SESSION_LIFETIME,
+    AudienceChange,
+    EndingByLife,
+    EndingByName,
+    SessionPage,
+    SessionRef,
+    audience_refusal,
+    checked_lifetime,
+    checked_page,
+    checked_removal,
+    session_caller,
+    system_alone,
+    use_window,
+)
 from vfs.shell.host import refused_line, router_lines, run_cli
 from vfs.steps import STEPS, Mutation
 from vfs.storage import StorageBackend, SupportsClose, SupportsInstallExtensions
@@ -163,6 +188,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Sequence
     from datetime import timedelta
 
+    from vfs.kernel_store.behind import BehindKind
     from vfs.mounts import AskStorage
     from vfs.ops import Op
     from vfs.paths import ObjectKind
@@ -321,6 +347,12 @@ class AsyncVirtualFileSystem(Kernel):
     ``log_lifetime`` does not change any mount's ``history_days``. A host that shortens one sets the other with
     ``set_history_days``.
 
+    ``session_lifetime`` is how long a :term:`session` lives after its last use, one year by default, or ``None``
+    for a session that never expires for its age. It is this process's value and is stored nowhere, so of two
+    processes on one database the shorter wins. It is a floor too: only ``destroy`` of the root's trash ends a
+    session past its lifetime, and until one does the session is found and used as any other. Anything but ``None``
+    or a ``timedelta`` above zero raises ``ValueError``.
+
     A ``storage`` that cannot be read or is a kernel, a reranker with no ``rerank`` method, a ``log`` or ``log_text``
     that is not a ``bool``, or a ``log_lifetime`` that is neither a ``timedelta`` nor ``None`` raises ``TypeError``. A
     ``deny_ops`` that masks a read operation, a ``shell_budgets`` that names no budget or no count, or a
@@ -379,7 +411,9 @@ class AsyncVirtualFileSystem(Kernel):
         log: bool = True,
         log_text: bool = True,
         log_lifetime: timedelta | None = LOG_LIFETIME,
+        session_lifetime: timedelta | None = SESSION_LIFETIME,
     ) -> None:
+        self._session_lifetime = checked_lifetime(session_lifetime)
         validated_log, validated_text, validated_lifetime = validate_log_options(
             log=log,
             log_text=log_text,
@@ -425,6 +459,11 @@ class AsyncVirtualFileSystem(Kernel):
             log_text=validated_text,
             log_lifetime=validated_lifetime,
         )
+        # What ends the things a session keeps outside its own row; a later record appends its own.
+        self._endings_by_name: list[EndingByName] = []
+        self._endings_by_life: list[EndingByLife] = []
+        self._session_behind: list[BehindKind] = [SESSION_TOUCH]
+        self._kernel_store.register_behind(SESSION_TOUCH)
         self._class_name = self.__class__.__name__
         warn_if_system_default(default_authority)
 
@@ -801,24 +840,171 @@ class AsyncVirtualFileSystem(Kernel):
             reason = f"the target does not exist: {tgt.path}"
         return EdgeLocation(source=src, target=tgt, same_storage=same, reason=reason)
 
-    def session(self, authority: Authority | None = None, id: str | None = None) -> AsyncSession:
-        """Return a handle to the :term:`session` named ``id``, whose calls are made as ``authority``.
+    async def session(
+        self,
+        id: str | None = None,
+        *,
+        authority: Authority | None = None,
+        principal: str | None = None,
+        audience: Sequence[str] | None = None,
+        actor: str | None = None,
+    ) -> AsyncSession:
+        """Find the :term:`session` named ``id`` for one principal or an :term:`audience`, or make it, and return it.
 
-        Every verb of the handle is the same call on the :term:`kernel` with ``authority`` filled in,
-        so a result through a handle equals the direct one. The call does no I/O and stores nothing,
-        and there is nothing to close. It returns a new :class:`AsyncSession` each time, and the same
-        call names the same session whether or not that session has stored anything.
+        ```python
+        one = await fs.session("thread-7", principal="ann", actor="assistant")
+        room = await fs.session("thread-42", audience=["ann", "bob"], actor="room-bot")
+        ```
 
-        If ``authority`` is ``None``, the kernel's ``default_authority`` is used, else the anonymous
-        caller. If ``id`` is ``None``, vfs makes one that no caller can guess. An id is kept exactly as
-        given. It must be one segment of a path, written as a path keeps it, of at most 255 bytes.
+        It is the same call on a conversation's first message and on every later one. A session is
+        stored under its :term:`owner id` and its id, so two owners that say one id have two sessions.
+        ``principal`` is one principal's id. ``audience`` is a list of 1 to 64 principal ids, and
+        vfs finds the audience of exactly those people or makes it: a call that names other people
+        reaches another session, and is never refused. ``audience=["ann"]`` and ``principal="ann"``
+        name the same session. ``actor`` is the id of the program making the calls. It is no part
+        of the owner, and it may be left out for one principal, who then acts for itself.
+        ``authority`` is an :class:`~vfs.authority.Authority` built elsewhere, given in place of
+        the other three. With none of them the caller is the kernel's ``default_authority``. If
+        ``id`` is ``None``, vfs makes one that no caller can guess. An id is kept exactly as given.
+        It must be one segment of a path, written as a path keeps it, of at most 255 bytes.
+
+        The call reads the kernel's records once, or twice for one principal whose session
+        belongs to an audience that shrank to it, and writes only when it makes the session. It
+        is the session's use: ``last_used_at`` moves at most once an hour, in the background, and
+        no verb through the handle moves it. Every verb of the handle is the same call on the
+        :term:`kernel` with the session's authority filled in.
 
         The call raises ``TypeError`` for an ``authority`` or an ``id`` of the wrong type. It raises
-        :class:`~vfs.exceptions.ValidationError`, carrying one ``vfs.invalid`` error, for the anonymous
-        caller, who owns no session, and for an unlawful id.
+        :class:`~vfs.exceptions.ValidationError`, carrying one ``vfs.invalid`` error, for two of
+        ``principal``, ``audience`` and ``authority`` together, an ``audience`` given as a ``str``,
+        an unlawful id, several people with no ``actor``, an ``actor`` beside an ``authority``,
+        and the anonymous caller, who owns no session. It raises
+        :class:`~vfs.exceptions.VFSError` with one ``vfs.unavailable`` error while the session is
+        being removed, and with the store's own error when the kernel's records cannot be reached.
         """
-        caller = caller_for(authority, self._default_authority, op="session")
-        return AsyncSession(self, caller, new_session_id() if id is None else id)
+        caller = session_caller(
+            authority=authority, principal=principal, audience=audience, actor=actor, default=self._default_authority
+        )
+        name = new_session_id() if id is None else check_session_id(id)
+        opened = await self._open_session(caller, name)
+        return AsyncSession(self, caller, opened.ref)
+
+    async def sessions(
+        self,
+        *,
+        owner: str | None = None,
+        subject: str | None = None,
+        after: str | None = None,
+        limit: int | None = None,
+        authority: Authority | None = None,
+    ) -> SessionPage:
+        """List the stored sessions, a page at a time, for the system authority alone.
+
+        With no filter the page walks every session in the order they were made. ``owner`` keeps
+        one owner's: ``system``, a principal's id, or an audience's id as a listing shows it.
+        ``subject`` keeps one person's: the sessions the person owns alone, and the sessions of
+        every audience the person is a member of now. The two are not given together. ``after`` is
+        the ``next_after`` of an earlier page, and ``limit`` is 100 unless given. Each row is a
+        :class:`~vfs.session_records.SessionInfo`.
+
+        Only the system authority may call it. Any other caller, its own sessions included, is
+        refused before any statement is sent, with the class of ``vfs.permission_denied``. The
+        call raises :class:`~vfs.exceptions.ValidationError` for an unlawful argument.
+        """
+        system_alone(caller_for(authority, self._default_authority, op="sessions"), "sessions")
+        lawful_owner, lawful_subject, past, size = checked_page(owner, subject, after, limit)
+        try:
+            return await sessions_page(
+                self._kernel_store,
+                owner=lawful_owner,
+                subject=lawful_subject,
+                after=past,
+                limit=size,
+                lifetime=self._session_lifetime,
+            )
+        except KernelStoreUnavailable as failure:
+            raise session_error(failure.error, op="sessions") from failure
+
+    async def remove_session(self, owner: str, id: str, *, authority: Authority | None = None) -> bool:
+        """Remove the session ``id`` of ``owner`` for good, for the system authority alone.
+
+        ``owner`` is an owner id as a listing shows it. The call answers ``True`` when it removed
+        a session and ``False`` when no session holds the name. Nothing of the session is left
+        when it returns: its row, its turns, what it was shown and the files of its folder are
+        removed by that call, with no trash and no period in which it can be undone. An audience
+        ends with its last session.
+
+        Only the system authority may call it; any other caller is refused before any statement.
+        A session another call or ``destroy`` is removing raises :class:`~vfs.exceptions.VFSError`
+        with one retryable ``vfs.unavailable`` error. When a step fails after the session is
+        closed, the session is gone, what it kept stands until the next ``destroy``, and the call
+        raises and says so.
+        """
+        system_alone(caller_for(authority, self._default_authority, op="remove_session"), "remove_session")
+        lawful_owner, lawful_id = checked_removal(owner, id)
+        try:
+            return await remove_session(self._kernel_store, lawful_owner, lawful_id, endings=self._session_endings())
+        except KernelStoreUnavailable as failure:
+            raise session_error(failure.error, op="remove_session") from failure
+
+    async def _open_session(self, caller: Authority, id: str) -> OpenedSession:
+        """Find or make the session *id* of *caller*; a store failure is raised as the answer's error."""
+        try:
+            return await open_session(self._kernel_store, caller, id, window=use_window(self._session_lifetime))
+        except KernelStoreUnavailable as failure:
+            raise session_error(failure.error) from failure
+
+    async def _change_audience(
+        self,
+        ref: SessionRef,
+        *,
+        add: Sequence[str] = (),
+        remove: Sequence[str] = (),
+        whole: Sequence[str] | None = None,
+    ) -> AudienceChange:
+        """Change the members of *ref*'s recorded audience; the one implementation a handle's audience calls."""
+        audience_refusal(ref)
+        try:
+            return await change_audience(self._kernel_store, ref, add=add, remove=remove, whole=whole)
+        except KernelStoreUnavailable as failure:
+            raise session_error(failure.error, op="audience") from failure
+
+    def _session_endings(self) -> SessionEndings:
+        return SessionEndings(
+            by_name=tuple(self._endings_by_name),
+            by_life=tuple(self._endings_by_life),
+            behind=tuple(self._session_behind),
+        )
+
+    async def _end_sessions(self) -> ResultError | None:
+        """The kernel's pass over its sessions, before the store's own; ``None``, or the warning a destroy carries.
+
+        It stores what waits behind, closes and frees every session past ``session_lifetime``,
+        reclaims every marker, and ends each audience left with no session. When the rows that
+        wait cannot be stored the expiry is skipped, because a use may be among them.
+        """
+        store = self._kernel_store
+        drained: KernelStoreUnavailable | None = None
+        try:
+            await store.drain()
+        except KernelStoreUnavailable as failure:
+            drained = failure
+        try:
+            report = await end_sessions(
+                store, lifetime=self._session_lifetime, endings=self._session_endings(), expire=drained is None
+            )
+        except KernelStoreUnavailable as failure:
+            why = failure.error.message
+            detail = f"the retention pass ran, and the kernel's sessions were not ended: {why}"
+            return classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail)
+        why = report.first_failure if drained is None else drained.error.message
+        if report.left or drained is not None:
+            detail = (
+                f"the retention pass ran, and {report.left} sessions past their lifetime or removed "
+                f"are not yet ended: {why}"
+            )
+            return classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail)
+        return None
 
     def capabilities(self) -> frozenset[str]:
         """Return the operations this kernel can answer, which is every capability of every :term:`mount`.
@@ -1675,8 +1861,10 @@ class AsyncVirtualFileSystem(Kernel):
 
         A destroy of the root's trash also removes the kernel's own expired records. It removes call-log rows past
         ``log_lifetime``, jobs past ``job_lifetime``, and sessions past ``session_lifetime`` where one is set, once
-        the retention has succeeded, in chunks of their own. A root that masks ``destroy``, a trash path beneath the
-        head, and a refused caller remove none of them.
+        the retention has succeeded, in chunks of their own. A session is ended by this pass and by nothing else:
+        until a destroy ends it, a session past its lifetime is found and used as any other, and a use renews it. The
+        pass also finishes every removal an earlier call left, and ends each audience whose last session is gone. A
+        root that masks ``destroy``, a trash path beneath the head, and a refused caller remove none of them.
 
         The call returns a :class:`Rows` whose rows have status ``destroyed`` at their trash paths. A path that is
         a mount point, or holds one, is refused with ``busy``. When the kernel's records could not be removed, the
@@ -1693,13 +1881,15 @@ class AsyncVirtualFileSystem(Kernel):
             return refused("destroy", wrong)
         result = await self._route_single("destroy", Rows[Change], path, None, call=call, authority=authority)
         if result.success and self._is_the_roots_trash(path):
+            warnings = [] if (left := await self._end_sessions()) is None else [left]
             try:
                 await self._kernel_store.destroy_expired()
             except KernelStoreUnavailable as failure:
                 why = failure.error.message
                 detail = f"the retention pass ran, and the kernel's expired records were not removed: {why}"
-                warning = classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail)
-                result = result.model_copy(update={"errors": [*result.errors, warning]})
+                warnings.append(classified(ErrorKind.unavailable, severity=Severity.warning, detail=detail))
+            if warnings:
+                result = result.model_copy(update={"errors": [*result.errors, *warnings]})
         return result
 
     async def accept_body(self, path: str, *, authority: Authority | None = None) -> Rows[Change]:

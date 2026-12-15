@@ -8,6 +8,7 @@ changing a character. An id is compared byte for byte, and nothing is trimmed, f
 check_session_id("conv_123")  # returns "conv_123"
 check_session_id("a/b")  # raises ValidationError
 new_session_id()  # "ses_" and 26 characters from 128 random bits
+new_session_life()  # 26 characters from 128 random bits, the name of one life of a session's name
 ```
 """
 
@@ -17,9 +18,9 @@ import base64
 import secrets
 from typing import Final
 
-from vfs.exceptions import ValidationError
+from vfs.exceptions import ValidationError, VFSError, exception_for_kind
 from vfs.paths import AGENTS_ROOT, MAX_SEGMENT_LENGTH, METADATA_ROOT, normalize_path, validate_segment
-from vfs.results import ErrorKind, Outcome, classified
+from vfs.results import ErrorKind, Outcome, ResultError, classified
 
 SESSION_ID_MAX_BYTES: Final = MAX_SEGMENT_LENGTH
 """The longest session id, in UTF-8 bytes, which is the longest segment of a path."""
@@ -82,7 +83,26 @@ def new_session_id() -> str:
     return _MADE_ID_PREFIX + encoded.rstrip("=").lower()
 
 
+def new_session_life() -> str:
+    """Return a new life, 26 lower-case characters from 128 random bits, with no prefix.
+
+    A life names one making of a session's name. A name that is removed and made again is another
+    session with another life, so a row filed under a life on a mount passes to no later session.
+    The bits come from the operating system's secure generator, as an id's do.
+    """
+    encoded = base64.b32encode(secrets.token_bytes(_MADE_ID_BYTES)).decode("ascii")
+    return encoded.rstrip("=").lower()
+
+
 def session_refusal(detail: str) -> ValidationError:
     """Return the error a session refuses with, a ``ValidationError`` that carries one ``vfs.invalid`` error."""
     error = classified(ErrorKind.invalid, detail=detail)
     return ValidationError(error.message, result=Outcome(ops=("session",), errors=[error]))
+
+
+def session_error(error: ResultError, *, op: str = "session") -> VFSError:
+    """Return the exception a call about a session raises for ``error``, of the class its kind maps to.
+
+    The exception carries an answer whose one error is ``error`` and whose one op is ``op``.
+    """
+    return exception_for_kind(error.kind)(error.message, result=Outcome(ops=(op,), errors=[error]))

@@ -76,6 +76,9 @@ from vfs.results import ErrorKind, ResultError, Severity, classified
 from vfs.storage.backends.database.attempts import run_to_its_end
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.core import BUSY_TIMEOUT_CAP, EngineCore
+
+# Offered to the store's own modules, which import nothing of the adapter themselves.
+from vfs.storage.backends.database.cutoffs import as_utc as as_utc
 from vfs.storage.backends.database.dialects import (
     StaleSnapshot,
     chunked,
@@ -178,6 +181,8 @@ class KernelStore:
         # Whether the file system holds a mount on a database; set by store_for_root.
         self._holds_durable_mount: Callable[[], bool] | None = None
         self._core: _StoreCore | None = None
+        # The transactions that are a commit's, by identity: a point is taken in a writer alone.
+        self._writers: set[int] = set()
         self._ready = False
         self._closing = False
         self._cut_short = False
@@ -232,6 +237,11 @@ class KernelStore:
     def membership_budget(self) -> int:
         """Elements one ``IN`` list may carry on the place's dialect."""
         return self._engine_core().membership_budget
+
+    @property
+    def dialect_name(self) -> str:
+        """The name of the place's dialect profile: ``sqlite``, ``postgresql``, or the generic floor's own."""
+        return self._engine_core().profile.name
 
     def now(self) -> datetime:
         """The store's clock, read once: the one time every record and every expiry compares with."""
@@ -302,6 +312,22 @@ class KernelStore:
         if number is None:
             raise LookupError(f"no row of {counter.table.name} holds the counter {counter.name} asked for")
         return number
+
+    async def serialize_on(self, transaction: Transaction, name: str) -> None:
+        """Take the serialization point *name* in a ``commit``'s transaction, held until that transaction ends.
+
+        On Postgres it is an advisory lock keyed by *name*, which only
+        another writer of the same name waits for. On SQLite it sends
+        nothing: the ``commit`` already holds the file's one writer. An
+        engine on the generic floor has no point. A transaction that takes
+        several takes them all before its first write, in the order of
+        their names, so two holders never wait on each other in a ring.
+        Outside a ``commit`` it raises ``RuntimeError``.
+        """
+        if id(transaction) not in self._writers:
+            raise RuntimeError("a point is taken in a commit")
+        connection = await transaction.connection()
+        await self._engine_core().serialization_point(connection, advisory_key(name))
 
     async def insert_rows(self, transaction: Transaction, table: Table, rows: Sequence[Mapping[str, object]]) -> None:
         """Insert *rows* into *table*, paged under the live parameter budget.
@@ -637,10 +663,15 @@ class KernelStore:
                 await seam("kernel-store:before-try")
                 async with core.session_factory() as transaction:
                     await transaction.connection(execution_options=options)
-                    answer = await fn(transaction)
-                    if writer:
-                        await seam("kernel-store:before-commit")
-                        await transaction.commit()
+                    if not writer:
+                        return await fn(transaction)
+                    self._writers.add(id(transaction))
+                    try:
+                        answer = await fn(transaction)
+                    finally:
+                        self._writers.discard(id(transaction))
+                    await seam("kernel-store:before-commit")
+                    await transaction.commit()
                     return answer
 
             def attempt() -> Awaitable[T]:

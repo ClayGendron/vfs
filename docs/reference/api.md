@@ -13,7 +13,7 @@ Module `vfs.base`, re-exported from `vfs`. `AsyncVirtualFileSystem` is the kerne
 
 `AsyncVirtualFileSystem(..., default_authority: Authority | None = None)`. The authority used for any call that passes none. When it is `None`, such calls run as `Authority.anonymous()`.
 
-`AsyncVirtualFileSystem.session(authority: Authority | None = None, id: str | None = None) -> AsyncSession`. See [AsyncSession](session.md).
+`await AsyncVirtualFileSystem.session(id: str | None = None, *, authority: Authority | None = None, principal: str | None = None, audience: Sequence[str] | None = None, actor: str | None = None) -> AsyncSession`. See [AsyncSession](session.md).
 
 Every verb takes a keyword-only `authority: Authority | None = None`. An explicit value wins over the default. See [Authority and Principal](authority.md).
 

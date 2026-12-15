@@ -339,7 +339,7 @@ async def test_a_store_of_another_format_is_refused_and_named(
         {"found": KERNEL_FORMAT_VERSION + 6, "expected": KERNEL_FORMAT_VERSION},
     )
     assert all(name in error.message for name in build_kernel_tables().names_to_drop())
-    assert [word for word in ("vfs_session", "vfs_job", "prefix") if word in error.message] == []
+    assert [word for word in ("vfs_job", "prefix") if word in error.message] == []
     assert len(records(caplog, "WARNING")) == 1
     assert (await fs.read("/a.txt")).one().content == "kept"
     await fs.close()
@@ -673,8 +673,8 @@ async def test_first_touch_on_postgres_takes_a_lock_of_its_own() -> None:
         ),
         (
             POSTGRES_PLACE,
-            "drop these tables in schema tenant_a: vfs_call_losses, vfs_call_writers, "
-            "vfs_call_subjects, vfs_calls, vfs_kernel_meta",
+            "drop these tables in schema tenant_a: vfs_sessions, vfs_audience_members, vfs_audiences, "
+            "vfs_call_losses, vfs_call_writers, vfs_call_subjects, vfs_calls, vfs_kernel_meta",
         ),
         (RecordPlace(url="postgresql+asyncpg://app@db/vfs", label="the default schema"), "in the default schema"),
     ],
@@ -1289,3 +1289,61 @@ def _child(path: pathlib.Path, stage: str) -> int:
     """Run the child at *stage* on the file at *path*, and return its exit status."""
     done = subprocess.run([sys.executable, "-c", _CHILD, str(path), stage], cwd=REPO, timeout=120, check=False)
     return done.returncode
+
+
+# ---------------------------------------------------------------------------
+# A serialization point
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
+async def test_a_point_is_taken_in_a_commit_and_refused_in_a_query(stores: Callable[..., KernelStore]) -> None:
+    """Guards a point taken in a read, which holds it for no write and on Postgres for no transaction's length."""
+    store = stores()
+    assert store.dialect_name in {"sqlite", "postgresql"}
+
+    async def take(transaction: Transaction) -> str:
+        for name in ("vfs.probe:a", "vfs.probe:b", "vfs.probe:a"):
+            await store.serialize_on(transaction, name)
+        return "taken"
+
+    assert await store.commit(take) == "taken"
+    with pytest.raises(RuntimeError, match="a point is taken in a commit"):
+        await store.query(take)
+    assert await store.commit(take) == "taken"
+
+
+@pytest.mark.parametrize("place", [ON_POSTGRES, ON_POSTGRES_PSYCOPG], indirect=True)
+async def test_a_second_holder_of_one_point_waits_for_the_first_and_another_point_does_not(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Guards a point that serializes nothing, or one that serializes every writer of the store."""
+    store = stores()
+    order: list[str] = []
+    held, release = asyncio.Event(), asyncio.Event()
+
+    async def first(transaction: Transaction) -> None:
+        await store.serialize_on(transaction, "vfs.probe:one")
+        held.set()
+        await release.wait()
+        order.append("first")
+
+    async def take(transaction: Transaction, name: str) -> None:
+        await store.serialize_on(transaction, name)
+        order.append(name)
+
+    holder = asyncio.create_task(store.commit(first))
+    await held.wait()
+    await store.commit(lambda transaction: take(transaction, "vfs.probe:other"))
+    waiter = asyncio.create_task(store.commit(lambda transaction: take(transaction, "vfs.probe:one")))
+    waiting = text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
+    for _ in range(200):
+        if (await store.query(lambda transaction: transaction.execute(waiting))).scalar_one():
+            break
+        await asyncio.sleep(0.05)
+    else:
+        pytest.fail("the second holder never waited for the point")
+    assert order == ["vfs.probe:other"] and not waiter.done()
+    release.set()
+    await asyncio.gather(holder, waiter)
+    assert order == ["vfs.probe:other", "first", "vfs.probe:one"]

@@ -22,9 +22,51 @@ if TYPE_CHECKING:
     from vfs.ops import AuthoredProvenance, ByteRange, CaseMode, GrepOutputMode, Op, TwoPathOperation
     from vfs.paths import ObjectKind
     from vfs.results import A, Run
+    from vfs.session_records import AsyncSessionAudience, AudienceChange, SessionRef
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
     from vfs.sync import VirtualFileSystem
+
+# ---------------------------------------------------------------------------
+# The audience twin
+# ---------------------------------------------------------------------------
+
+
+class SessionAudience:
+    """The synchronous twin of :class:`~vfs.session_records.AsyncSessionAudience`: its three calls as plain calls.
+
+    ``id`` and ``members`` are the handle's own and do not change. Each call goes through the
+    facade's loop, and raises what the asynchronous call raises.
+    """
+
+    __slots__ = ("_audience", "_facade")
+
+    def __init__(self, fs: VirtualFileSystem, audience: AsyncSessionAudience) -> None:
+        self._facade = fs
+        self._audience = audience
+
+    @property
+    def id(self) -> str:
+        """The audience's id, which is the session's owner id."""
+        return self._audience.id
+
+    @property
+    def members(self) -> tuple[str, ...]:
+        """The people the handle was made for, sorted; empty for the system authority."""
+        return self._audience.members
+
+    def add_member(self, principal: str) -> AudienceChange:
+        """Add ``principal`` to the audience; a member already there changes nothing."""
+        return self._facade._await("add_member", self._audience.add_member, principal)
+
+    def remove_member(self, principal: str) -> AudienceChange:
+        """Remove ``principal`` from the audience; a principal that is no member changes nothing."""
+        return self._facade._await("remove_member", self._audience.remove_member, principal)
+
+    def set_members(self, principals: Sequence[str]) -> AudienceChange:
+        """Make the audience's members exactly ``principals``, writing only the adds and removes that differ."""
+        return self._facade._await("set_members", self._audience.set_members, principals)
+
 
 # ---------------------------------------------------------------------------
 # The session twin
@@ -34,19 +76,19 @@ if TYPE_CHECKING:
 class Session:
     """A handle to one session on the synchronous face, whose verbs are plain calls.
 
-    ``Session(fs, authority, id)`` makes the handle that ``fs.session(authority, id)`` returns, and
-    all three arguments are required. It wraps an :class:`~vfs.session.AsyncSession` over the
-    facade's kernel, so it takes the same arguments and raises the same errors. The twin forwards
-    each verb through the facade's loop, and on a closed facade a verb answers as the facade's own
-    verb does. There is nothing to close. Pickling or copying a handle raises ``TypeError``. A
-    handle's keyed verbs take ``request_key`` and send it with the handle's authority.
+    ``fs.session(...)`` on the synchronous face makes it, from the authority and the
+    :class:`~vfs.session_records.SessionRef` the kernel's own call read, so it is for the same
+    session and raises the same errors. The twin forwards each verb through the facade's loop, and
+    on a closed facade a verb answers as the facade's own verb does. There is nothing to close.
+    Pickling or copying a handle raises ``TypeError``. A handle's keyed verbs take ``request_key``
+    and send it with the handle's authority.
     """
 
     __slots__ = ("_facade", "_session")
 
-    def __init__(self, fs: VirtualFileSystem, authority: Authority, id: str) -> None:
+    def __init__(self, fs: VirtualFileSystem, authority: Authority, ref: SessionRef) -> None:
         self._facade = fs
-        self._session = AsyncSession(fs._fs, authority, id)
+        self._session = AsyncSession(fs._fs, authority, ref)
 
     @property
     def authority(self) -> Authority:
@@ -57,6 +99,16 @@ class Session:
     def id(self) -> str:
         """The session's id, exactly as given, or as vfs made it."""
         return self._session.id
+
+    @property
+    def owner_id(self) -> str:
+        """What the session is stored under: its one principal's id, its audience's id, or ``system``."""
+        return self._session.owner_id
+
+    @property
+    def audience(self) -> SessionAudience:
+        """The people the session acts for, and the calls that add or remove a member."""
+        return SessionAudience(self._facade, self._session.audience)
 
     def __reduce__(self) -> NoReturn:
         self._session.__reduce__()

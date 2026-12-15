@@ -30,10 +30,10 @@ result = await fs.read("/notes/alice.md", authority=alice)
 
 ## Or ask for a session
 
-A session fills in `authority=` for you. Its verbs have the same signatures minus that parameter. Asking for one costs nothing and stores nothing, and there is nothing to close.
+A session fills in `authority=` for you. Its verbs have the same signatures minus that parameter. `await fs.session(...)` finds the stored session or makes it, and there is nothing to close.
 
 ```python
-s = fs.session(alice)
+s = await fs.session(authority=alice)
 await s.write(path="/notes/session.md", content="hi")
 result = await s.read("/notes/session.md")
 assert s.authority == alice

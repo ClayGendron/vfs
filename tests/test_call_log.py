@@ -406,7 +406,7 @@ async def test_a_call_through_another_file_system_has_no_parent(
     await other._kernel_store.drain()
 
     first = AsyncVirtualFileSystem(storage=_ExecCallingOtherFS(other))
-    s = first.session(ALICE, "ses-first")
+    s = await first.session("ses-first", authority=ALICE)
     run = await s.exec("/tool")
     assert run.success and run.stdout == "ok\n"
 
@@ -694,7 +694,7 @@ async def test_a_call_through_a_session_names_the_session(tmp_path: Path, monkey
     """AsyncSession (direct verbs and inner cli verbs) and sync Session stamp session_id; direct calls leave it null."""
     fs, _, _ = _sqlite_fs(tmp_path, monkeypatch)
     assert (await fs.write(path="/a.txt", content="hi\n", authority=ALICE)).success
-    ses = fs.session(ALICE, "conv-42")
+    ses = await fs.session("conv-42", authority=ALICE)
     assert (await ses.read("/a.txt")).success
     assert (await ses.cli("cat /a.txt")).success
 
@@ -712,7 +712,7 @@ def test_a_sync_session_names_the_session(tmp_path: Path) -> None:
     """Sync Session forwards through AsyncSession and stamps session_id on the underlying kernel's call log."""
     sync_db = tmp_path / "sync-ses.db"
     with VirtualFileSystem(storage=SQLiteStorage(path=str(sync_db))) as vfs_sync:
-        s_sync = vfs_sync.session(ALICE, "sync-ses-7")
+        s_sync = vfs_sync.session("sync-ses-7", authority=ALICE)
         assert s_sync.write(path="/s.txt", content="ok").success
         assert s_sync.read("/s.txt").success
 

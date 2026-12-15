@@ -20,7 +20,7 @@ tables and refuses a store of any other format.
 from __future__ import annotations
 
 import functools
-from typing import Final, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from sqlalchemy import (
     BigInteger,
@@ -28,20 +28,23 @@ from sqlalchemy import (
     CheckConstraint,
     Column,
     DateTime,
+    Identity,
     Index,
     Integer,
     MetaData,
     String,
     Table,
     Text,
+    UniqueConstraint,
+    text,
 )
 
 from vfs.models.rows import MAX_PATH_LENGTH, MAX_PRINCIPAL_ID_LENGTH, BytewiseString, ULIDKey
 
-KERNEL_FORMAT_VERSION: Final = 3
+KERNEL_FORMAT_VERSION: Final = 4
 """The shape of the kernel's tables that this build keeps; a store made by another is refused."""
 
-KERNEL_TABLE_PREFIXES: Final = ("vfs_kernel_", "vfs_session", "vfs_job", "vfs_call")
+KERNEL_TABLE_PREFIXES: Final = ("vfs_kernel_", "vfs_session", "vfs_job", "vfs_call", "vfs_audience")
 """How every kernel table's name begins; no table of a mount's begins so."""
 
 # Families cached by schema: a host with many tenants in their own schemas rebuilds the cold ones.
@@ -53,6 +56,12 @@ MAX_ERROR_KIND_LENGTH: Final = 64
 MAX_LABEL_LENGTH: Final = 255
 """Maximum character width of short identifier labels kept on a call or writer row."""
 
+SET_DIGEST_LENGTH: Final = 64
+"""The characters of a set digest: a SHA-256 in hexadecimal."""
+
+SESSION_LIFE_LENGTH: Final = 26
+"""The characters of a session's life."""
+
 
 class KernelTables(NamedTuple):
     """The kernel's schema objects, all bound to the same ``metadata``."""
@@ -63,10 +72,16 @@ class KernelTables(NamedTuple):
     call_subjects: Table
     call_writers: Table
     call_losses: Table
+    audiences: Table
+    audience_members: Table
+    sessions: Table
 
     def names_to_drop(self) -> tuple[str, ...]:
         """Every table's name in drop order, with child tables first and ``vfs_kernel_meta`` last."""
         return (
+            self.sessions.name,
+            self.audience_members.name,
+            self.audiences.name,
             self.call_losses.name,
             self.call_writers.name,
             self.call_subjects.name,
@@ -176,6 +191,46 @@ def build_kernel_tables(schema: str | None = None) -> KernelTables:
         Column("recorded_at", DateTime(timezone=True), nullable=False),
         schema=schema,
     )
+    audiences = Table(
+        "vfs_audiences",
+        metadata,
+        Column("audience_key", _key_type(), Identity(), primary_key=True),
+        Column("member_digest", BytewiseString(SET_DIGEST_LENGTH), nullable=False),
+        Column("created_at", DateTime(timezone=True), nullable=False),
+        Column("check_at", DateTime(timezone=True), nullable=True),
+        Index("ix_vfs_audiences_digest", "member_digest", "audience_key"),
+        Index("ix_vfs_audiences_check_at", "check_at", **_where("check_at IS NOT NULL")),
+        schema=schema,
+        sqlite_autoincrement=True,
+    )
+    audience_members = Table(
+        "vfs_audience_members",
+        metadata,
+        Column("audience_key", _key_type(), primary_key=True, autoincrement=False),
+        Column("principal_id", BytewiseString(MAX_PRINCIPAL_ID_LENGTH), primary_key=True),
+        Index("ix_vfs_audience_members_principal", "principal_id", "audience_key"),
+        schema=schema,
+    )
+    sessions = Table(
+        "vfs_sessions",
+        metadata,
+        Column("session_key", _key_type(), Identity(), primary_key=True),
+        Column("owner_id", BytewiseString(MAX_PRINCIPAL_ID_LENGTH), nullable=False),
+        Column("audience_key", _key_type(), nullable=True),
+        Column("id", BytewiseString(MAX_LABEL_LENGTH), nullable=True),
+        Column("actor", BytewiseString(MAX_PRINCIPAL_ID_LENGTH), nullable=False),
+        Column("created_at", DateTime(timezone=True), nullable=False),
+        Column("last_used_at", DateTime(timezone=True), nullable=False),
+        Column("removed_at", DateTime(timezone=True), nullable=True),
+        Column("life", String(SESSION_LIFE_LENGTH), nullable=False),
+        UniqueConstraint("owner_id", "id", name="uq_vfs_sessions_owner_id"),
+        Index("ix_vfs_sessions_owner", "owner_id", "session_key"),
+        Index("ix_vfs_sessions_audience", "audience_key", "id", **_where("audience_key IS NOT NULL")),
+        Index("ix_vfs_sessions_last_used_at", "last_used_at", "session_key", **_where("removed_at IS NULL")),
+        Index("ix_vfs_sessions_removed_at", "removed_at", "session_key", **_where("removed_at IS NOT NULL")),
+        schema=schema,
+        sqlite_autoincrement=True,
+    )
     return KernelTables(
         metadata=metadata,
         meta=meta,
@@ -183,4 +238,23 @@ def build_kernel_tables(schema: str | None = None) -> KernelTables:
         call_subjects=call_subjects,
         call_writers=call_writers,
         call_losses=call_losses,
+        audiences=audiences,
+        audience_members=audience_members,
+        sessions=sessions,
     )
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _key_type() -> BigInteger:
+    """A key the engine hands out: 64 bits, and SQLite's own row id, which only an ``INTEGER`` column is."""
+    return BigInteger().with_variant(Integer, "sqlite")
+
+
+def _where(predicate: str) -> dict[str, Any]:
+    """The predicate of a partial index, on each engine that takes one; any other engine builds it whole."""
+    clause = text(predicate)
+    return {"sqlite_where": clause, "postgresql_where": clause}

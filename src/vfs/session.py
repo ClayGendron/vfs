@@ -1,16 +1,17 @@
 """AsyncSession, a handle to one session of an ``AsyncVirtualFileSystem``.
 
-A session is vfs's side of one conversation. The handle names it by its id and holds the one
-:class:`~vfs.authority.Authority` every call through it is made as. Every verb delegates into the
-kernel's ordinary funnel with ``authority=`` filled in, so a call through a handle and the direct
-call with the same authority return the same result. There is no second dispatch path.
+A session is vfs's side of one conversation. It is stored under its owner id and its id, and
+``await fs.session(...)`` finds it or makes it. The handle holds the one
+:class:`~vfs.authority.Authority` every call through it is made as, and the people the session is
+for as of that call. Every verb delegates into the kernel's ordinary funnel with ``authority=``
+filled in, so a call through a handle and the direct call with the same authority return the same
+result. There is no second dispatch path.
 
-Asking for a handle does no I/O and stores nothing, and there is nothing to open or close. A host
-asks for one at the top of every request, and two processes that ask for one id each hold a handle
-to the same session.
+A host asks for a handle at the top of every request, and there is nothing to open or close. Two
+processes that ask for one id for the same people each hold a handle to the same session.
 
 ```python
-s = fs.session(Authority.of(Principal("alice")), "conv_123")
+s = await fs.session("conv_123", principal="alice", actor="assistant")
 result = await s.read("/reports/q2.md")  # no identity argument
 ```
 """
@@ -23,7 +24,7 @@ from typing import TYPE_CHECKING, Any, Final, NoReturn, TypeVar
 from vfs.authority import Authority
 from vfs.call_ids import session_scope
 from vfs.ops import ALL_OPS, FRONT_METHODS, TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT
-from vfs.session_ids import check_session_id, session_refusal
+from vfs.session_records import AsyncSessionAudience, SessionRef
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -36,11 +37,9 @@ if TYPE_CHECKING:
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
 
-# Every anonymous caller is one principal, so a session it owned would be every anonymous caller's.
-_ANONYMOUS_OWNER_DETAIL: Final = "an anonymous caller owns no session; pass an authority that names the caller"
 # What crosses a process boundary in place of a handle.
 _UNPICKLABLE_DETAIL: Final = (
-    "a session handle cannot be pickled; pass its authority and its id, and ask for the handle again with fs.session"
+    "a session handle cannot be pickled; pass its people and its id, and ask for the handle again with fs.session"
 )
 
 _Cls = TypeVar("_Cls", bound=type[Any])
@@ -72,32 +71,37 @@ def _scope_session_calls(cls: _Cls) -> _Cls:
 
 @_scope_session_calls
 class AsyncSession:
-    """A handle to one session: its file system, the authority its calls are made as, and its id.
+    """A handle to one session: its file system, the authority its calls are made as, and the session's name.
 
-    ``AsyncSession(fs, authority, id)`` makes the handle that ``fs.session(authority, id)`` returns,
-    and all three arguments are required. It raises ``TypeError`` when ``authority`` is not an
-    :class:`~vfs.authority.Authority` or ``id`` is not a ``str``. It raises
-    :class:`~vfs.exceptions.ValidationError`, carrying one ``vfs.invalid`` error, for the anonymous
-    authority and for an id that :func:`~vfs.session_ids.check_session_id` refuses.
+    A handle is made by ``await fs.session(...)``, which finds the session or makes it, and by
+    nothing else: the constructor takes the :class:`~vfs.session_records.SessionRef` that call read.
+    It raises ``TypeError`` when ``authority`` is not an :class:`~vfs.authority.Authority` or ``ref``
+    is not a ``SessionRef``.
 
-    Nothing on a handle changes after it is made, so several calls may run through one handle at once.
-    A handle stores no right. Every call is judged on the handle's authority at the time of the call,
-    so a right taken away binds the next call through every handle. A handle compares by identity, and
-    pickling or copying one raises ``TypeError``. A handle's keyed verbs take ``request_key`` and send
-    it with the handle's authority.
+    A handle holds its people as of the call that made it. Nothing on it changes after it is made,
+    so several calls may run through one handle at once, and a change of its audience's members
+    shows on the next handle and not on this one. A handle stores no right. Every call is judged on
+    the handle's authority at the time of the call, so a right taken away binds the next call
+    through every handle. A verb through a handle does not renew its session: the session's last
+    use is the last ``fs.session`` call, so a process that keeps one handle for longer than
+    ``session_lifetime`` calls ``fs.session`` again. A handle compares by identity, and pickling or
+    copying one raises ``TypeError``. A handle's keyed verbs take ``request_key`` and send it with
+    the handle's authority.
     """
 
-    __slots__ = ("_authority", "_fs", "_id")
+    __slots__ = ("_authority", "_fs", "_id", "_ref")
 
-    def __init__(self, fs: AsyncVirtualFileSystem, authority: Authority, id: str) -> None:
+    def __init__(self, fs: AsyncVirtualFileSystem, authority: Authority, ref: SessionRef) -> None:
         if not isinstance(authority, Authority):
             msg = f"authority must be an Authority, got {type(authority).__name__}"
             raise TypeError(msg)
-        if authority.is_anonymous:
-            raise session_refusal(_ANONYMOUS_OWNER_DETAIL)
+        if not isinstance(ref, SessionRef):
+            msg = f"ref must be a SessionRef, got {type(ref).__name__}; a handle is made by fs.session"
+            raise TypeError(msg)
         self._fs = fs
         self._authority = authority
-        self._id = check_session_id(id)
+        self._ref = ref
+        self._id = ref.id
 
     @property
     def authority(self) -> Authority:
@@ -108,6 +112,16 @@ class AsyncSession:
     def id(self) -> str:
         """The session's id, exactly as given, or as vfs made it."""
         return self._id
+
+    @property
+    def owner_id(self) -> str:
+        """What the session is stored under: its one principal's id, its audience's id, or ``system``."""
+        return self._ref.owner_id
+
+    @property
+    def audience(self) -> AsyncSessionAudience:
+        """The people the session acts for, and the calls that add or remove a member."""
+        return AsyncSessionAudience(self._fs, self._ref)
 
     def __reduce__(self) -> NoReturn:
         raise TypeError(_UNPICKLABLE_DETAIL)

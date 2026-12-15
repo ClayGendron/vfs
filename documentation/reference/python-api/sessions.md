@@ -1,6 +1,6 @@
 # Sessions
 
-A session is vfs's side of one conversation. `fs.session(authority, id)` returns a handle to it, and the handle has every call the file system has, made as that authority. `AsyncSession` has calls you `await`, and `Session` has the same calls as plain ones. There is nothing to open and nothing to close.
+A session is vfs's side of one conversation. `fs.session(id, principal=...)` finds it or makes it, and returns a handle. The handle has every call the file system has, made as the people the session is for. `AsyncSession` has calls you `await`, and `Session` has the same calls as plain ones. There is nothing to open and nothing to close.
 
 ```python
 from vfs import AsyncSession, Session
@@ -9,3 +9,29 @@ from vfs import AsyncSession, Session
 ::: vfs.AsyncSession
 
 ::: vfs.Session
+
+## The Audience
+
+A session is for one principal, for several, or for the system. `session.audience` holds the people a handle was made for, and the three calls that add or remove a member of a session of several people.
+
+```python
+from vfs import AsyncSessionAudience, AudienceChange, SessionAudience
+```
+
+::: vfs.AsyncSessionAudience
+
+::: vfs.SessionAudience
+
+::: vfs.AudienceChange
+
+## A Listing
+
+Only the system authority lists sessions. `fs.sessions()` returns one page, and each row of it is a `SessionInfo`.
+
+```python
+from vfs import SessionInfo, SessionPage
+```
+
+::: vfs.SessionPage
+
+::: vfs.SessionInfo

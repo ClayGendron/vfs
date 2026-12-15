@@ -11,7 +11,9 @@ from pathlib import Path
 import vfs
 import vfs.models
 import vfs.session
+import vfs.session_records
 import vfs.storage.backends
+import vfs.sync_session
 from vfs import (
     AsyncSession,
     AsyncVirtualFileSystem,
@@ -190,3 +192,13 @@ def test_cli_core_commands_do_not_load_mcp_stack(tmp_path: Path) -> None:
         "print(rc_help, rc_sh, out2.getvalue().strip(), rc_reb, loaded, rc_srv, 'vfs-py[mcp]' in err4.getvalue())\n"
     )
     assert _fresh_interpreter_prints(probe) == "0 0 ok 0 [] 78 True"
+
+
+def test_the_session_values_are_exported_from_the_package() -> None:
+    names = {"AsyncSessionAudience", "AudienceChange", "SessionAudience", "SessionInfo", "SessionPage"}
+    assert names <= set(vfs.__all__)
+    assert vfs.SessionInfo is vfs.session_records.SessionInfo
+    assert vfs.SessionPage is vfs.session_records.SessionPage
+    assert vfs.AudienceChange is vfs.session_records.AudienceChange
+    assert vfs.AsyncSessionAudience is vfs.session_records.AsyncSessionAudience
+    assert vfs.SessionAudience is vfs.sync_session.SessionAudience

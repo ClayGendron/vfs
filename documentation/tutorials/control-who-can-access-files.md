@@ -78,10 +78,8 @@ The file system now refuses a caller it cannot name.
 Ask for a session for each of two people, Ada and Grace.
 
 ```python
-from vfs import Principal
-
-ada = fs.session(Authority.of(Principal("ada")))
-grace = fs.session(Authority.of(Principal("grace")))
+ada = fs.session(principal="ada")
+grace = fs.session(principal="grace")
 ```
 
 This cell prints nothing. A session is the file system as one person sees it. It has the same calls as `fs`, and every call it makes carries that person's name.

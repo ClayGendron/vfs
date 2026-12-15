@@ -81,6 +81,7 @@ from sqlalchemy import and_, column, delete, insert, or_, select, text, update, 
 
 from vfs.authority import (
     ANONYMOUS_NAME,
+    AUDIENCE_NAME_PREFIX,
     EVERYONE_NAME,
     GROUP_NAME_PREFIX,
     SYSTEM_NAME,
@@ -1561,8 +1562,11 @@ def membership_refusal(op: str, group: str, member: str, authority: Authority) -
 
 
 def _lawful_principal(principal: object) -> bool:
-    """Whether *principal* may be named on a row: a lawful name and not reserved."""
-    return isinstance(principal, str) and lawful_name(principal) and str.__str__(principal) not in RESERVED_PRINCIPALS
+    """Whether *principal* may be named on a row: a lawful name, not reserved, and no audience's id."""
+    if not isinstance(principal, str) or not lawful_name(principal):
+        return False
+    text = str.__str__(principal)
+    return text not in RESERVED_PRINCIPALS and not text.startswith(AUDIENCE_NAME_PREFIX)
 
 
 async def _upsert_grant(

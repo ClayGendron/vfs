@@ -7,10 +7,16 @@ from pathlib import PurePosixPath
 
 import pytest
 
-from vfs.exceptions import ValidationError
+from vfs.exceptions import NotFoundError, ValidationError, VFSError
 from vfs.paths import normalize_path
-from vfs.results import ErrorKind
-from vfs.session_ids import SESSION_ID_MAX_BYTES, check_session_id, new_session_id
+from vfs.results import ErrorKind, classified
+from vfs.session_ids import (
+    SESSION_ID_MAX_BYTES,
+    check_session_id,
+    new_session_id,
+    new_session_life,
+    session_error,
+)
 
 LAWFUL = {
     "plain": "conv_123",
@@ -100,3 +106,18 @@ def test_a_made_id_is_thirty_lawful_characters() -> None:
     for value in made:
         assert len(value) == 30 and value.startswith("ses_")
         assert check_session_id(value) == value
+
+
+def test_a_life_is_twenty_six_lower_case_characters_and_a_thousand_made_are_a_thousand_different() -> None:
+    made = {new_session_life() for _ in range(1_000)}
+    assert len(made) == 1_000
+    for value in made:
+        assert len(value) == 26 and value == value.lower() and value.isalnum() and value.isascii()
+
+
+def test_a_session_error_is_of_the_class_its_kind_maps_to_and_names_its_op() -> None:
+    error = session_error(classified(ErrorKind.not_found, detail="gone"), op="audience")
+    assert isinstance(error, NotFoundError)
+    assert error.result is not None and error.result.errors[0].kind is ErrorKind.not_found
+    assert error.result.ops == ("audience",) and "gone" in str(error)
+    assert type(session_error(classified(ErrorKind.unavailable, detail="later"))) is VFSError

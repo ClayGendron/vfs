@@ -1391,7 +1391,7 @@ async def test_every_line_result_names_its_call() -> None:
         await fs.cli("if", authority=ADA),
         await fs.cli("echo hi", authority=SYSTEM),
         await run_line(fs, "echo hi", ADA, limits={"nope": 1}),
-        await fs.session(ADA).cli("if"),
+        await (await fs.session(authority=ADA)).cli("if"),
     ]
     assert [r.ops for r in results] == [("cli",)] * 5
     assert [r.success for r in results] == [True, False, False, False, False]
@@ -1460,20 +1460,20 @@ async def test_a_line_result_under_a_budget_cuts_its_output_by_lines_and_keeps_i
 
 async def test_a_session_runs_a_line_as_its_authority() -> None:
     fs = AsyncVirtualFileSystem()
-    session = fs.session(ADA)
+    session = await fs.session(authority=ADA)
     assert (await session.cli("echo $((6 * 7))")).stdout == "42\n"
 
 
 def test_the_sync_facade_runs_a_line() -> None:
     with VirtualFileSystem() as fs:
         assert fs.cli("printf '%s\\n' a b | wc -l", authority=ADA).stdout == "2\n"
-        session = fs.session(ADA)
+        session = fs.session(authority=ADA)
         assert session.cli("echo hi", stdin=b"").stdout == "hi\n"
 
 
 def test_a_closed_facade_answers_a_line_with_a_classified_refusal() -> None:
     fs = VirtualFileSystem()
-    session = fs.session(ADA)
+    session = fs.session(authority=ADA)
     fs.close()
     closed_facade = fs.cli("echo hi", authority=ADA)
     assert session.cli("echo hi") == closed_facade

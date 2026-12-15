@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import cast
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Integer, String, Text
+from sqlalchemy import BigInteger, Boolean, DateTime, Integer, String, Text, UniqueConstraint
 
 import vfs.authority
 from vfs.models.kernel_rows import KERNEL_FORMAT_VERSION, KERNEL_TABLE_PREFIXES, build_kernel_tables
@@ -35,6 +35,9 @@ def test_the_family_takes_its_schema_and_names_its_tables_to_drop() -> None:
         tables.call_losses.schema,
     ) == ("tenant_a",) * 5
     assert tables.names_to_drop() == (
+        "vfs_sessions",
+        "vfs_audience_members",
+        "vfs_audiences",
         "vfs_call_losses",
         "vfs_call_writers",
         "vfs_call_subjects",
@@ -42,7 +45,7 @@ def test_the_family_takes_its_schema_and_names_its_tables_to_drop() -> None:
         "vfs_kernel_meta",
     )
     assert build_kernel_tables(schema="tenant_a") is tables
-    assert KERNEL_FORMAT_VERSION == 3
+    assert KERNEL_FORMAT_VERSION == 4
 
 
 def test_the_call_tables_keep_all_columns_types_and_five_indexes() -> None:
@@ -176,3 +179,55 @@ def test_the_call_tables_keep_all_columns_types_and_five_indexes() -> None:
         assert isinstance(col_type, DateTime) and col_type.timezone is True
     assert not losses.indexes
     assert not losses.foreign_keys
+
+
+def test_the_family_holds_the_audience_and_session_tables_and_their_indexes() -> None:
+    """Guards the columns, the keys, the one unique constraint and the seven indexes of a stored session."""
+    tables = build_kernel_tables()
+    audiences, members, sessions = tables.audiences, tables.audience_members, tables.sessions
+
+    assert [(c.name, c.nullable) for c in audiences.columns] == [
+        ("audience_key", False),
+        ("member_digest", False),
+        ("created_at", False),
+        ("check_at", True),
+    ]
+    assert [(c.name, c.nullable) for c in members.columns] == [("audience_key", False), ("principal_id", False)]
+    assert [(c.name, c.nullable) for c in sessions.columns] == [
+        ("session_key", False),
+        ("owner_id", False),
+        ("audience_key", True),
+        ("id", True),
+        ("actor", False),
+        ("created_at", False),
+        ("last_used_at", False),
+        ("removed_at", True),
+        ("life", False),
+    ]
+    assert [c.name for c in audiences.primary_key] == ["audience_key"]
+    assert [c.name for c in members.primary_key] == ["audience_key", "principal_id"]
+    assert [c.name for c in sessions.primary_key] == ["session_key"]
+    assert isinstance(sessions.c.session_key.type, BigInteger)
+    assert cast("String", audiences.c.member_digest.type).length == 64
+    assert cast("String", sessions.c.life.type).length == 26
+    assert cast("String", sessions.c.owner_id.type).length == MAX_PRINCIPAL_ID_LENGTH
+    assert cast("String", members.c.principal_id.type).length == MAX_PRINCIPAL_ID_LENGTH
+
+    unique = [c for c in sessions.constraints if isinstance(c, UniqueConstraint)]
+    assert [constraint.name for constraint in unique] == ["uq_vfs_sessions_owner_id"]
+    assert [[column.name for column in constraint.columns] for constraint in unique] == [["owner_id", "id"]]
+    indexes = {
+        index.name: [column.name for column in index.columns]
+        for table in (audiences, members, sessions)
+        for index in table.indexes
+    }
+    assert indexes == {
+        "ix_vfs_audiences_digest": ["member_digest", "audience_key"],
+        "ix_vfs_audiences_check_at": ["check_at"],
+        "ix_vfs_audience_members_principal": ["principal_id", "audience_key"],
+        "ix_vfs_sessions_owner": ["owner_id", "session_key"],
+        "ix_vfs_sessions_audience": ["audience_key", "id"],
+        "ix_vfs_sessions_last_used_at": ["last_used_at", "session_key"],
+        "ix_vfs_sessions_removed_at": ["removed_at", "session_key"],
+    }
+    assert "life" not in {name for columns in indexes.values() for name in columns}

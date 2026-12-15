@@ -81,9 +81,14 @@ EVERYONE_NAME: Final = "*"
 GROUP_NAME_PREFIX: Final = "group:"
 """Group ids carry this prefix; no caller's ``sub`` does, so the two never collide."""
 
+AUDIENCE_NAME_PREFIX: Final = "audience:"
+"""A recorded audience's owner id carries this prefix; no principal, grant or group member does."""
+
 MAX_SUBJECTS: Final = 64
 """The declared bound on a subject set. An oversize set is refused at the
 edge with a classified error; the type's own check is narrowing only."""
+
+_RESERVED_PREFIXES: Final = (GROUP_NAME_PREFIX, AUDIENCE_NAME_PREFIX)
 
 MAX_PRINCIPAL_ID_LENGTH: Final = 255
 """The widest principal id, in characters: what an owner, actor, subject,
@@ -163,12 +168,12 @@ def principal_id(value: object) -> str | None:
     """Return ``value`` when it is a lawful, unreserved principal name, else ``None``.
 
     The name must pass :func:`lawful_name` and may not be ``system``,
-    ``anon``, ``*`` or a ``group:`` name.
+    ``anon``, ``*``, a ``group:`` name or an ``audience:`` name.
     """
     if not isinstance(value, str) or not lawful_name(value):
         return None
     text = str.__str__(value)
-    if text in _RESERVED_NAMES or text == EVERYONE_NAME or text.startswith(GROUP_NAME_PREFIX):
+    if text in _RESERVED_NAMES or text == EVERYONE_NAME or text.startswith(_RESERVED_PREFIXES):
         return None
     return text
 
@@ -210,6 +215,9 @@ class Principal:
         kind = str.__str__(self.kind)
         if sub == EVERYONE_NAME or sub.startswith(GROUP_NAME_PREFIX):
             msg = f"a sub may not be {EVERYONE_NAME!r} or start with {GROUP_NAME_PREFIX!r}: those name grant rows"
+            raise ValueError(msg)
+        if sub.startswith(AUDIENCE_NAME_PREFIX):
+            msg = f"a sub may not start with {AUDIENCE_NAME_PREFIX!r}: that names the audience of a session"
             raise ValueError(msg)
         if _RESERVED_NAMES.get(sub) != kind and (sub in _RESERVED_NAMES or kind in _RESERVED_NAMES.values()):
             msg = f"the names {sorted(_RESERVED_NAMES)} are reserved for their own principal kinds, which take no other"

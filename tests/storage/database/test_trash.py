@@ -3386,7 +3386,7 @@ class TestSelectiveRestore:
         assert (await async_fs.write(path="/a/f1.txt", content="1", parents=True)).success is True
         assert (await async_fs.write(path="/a/f2.txt", content="2", parents=True)).success is True
         assert (await async_fs.delete("/a")).success is True
-        async_sess = async_fs.session(Authority.system())
+        async_sess = await async_fs.session(authority=Authority.system())
         r1 = await async_sess.restore("/a/f1.txt", to="/out/f1.txt", parents=True)
         assert r1.success is True and [str(r.path) for r in r1.rows] == ["/out/f1.txt"]
         r2 = await async_fs.restore("/a/f2.txt", parents=True)
@@ -3400,7 +3400,7 @@ class TestSelectiveRestore:
         assert sync_fs.delete("/b").success is True
         r1 = sync_fs.restore("/b/g1.txt", to="/sync_out/g1.txt", parents=True)
         assert r1.success is True and [str(r.path) for r in r1.rows] == ["/sync_out/g1.txt"]
-        sync_sess = sync_fs.session(Authority.system())
+        sync_sess = sync_fs.session(authority=Authority.system())
         r2 = sync_sess.restore("/b/g2.txt", parents=True)
         assert r2.success is True and [str(r.path) for r in r2.rows] == ["/b/g2.txt"]
         sync_fs.close()

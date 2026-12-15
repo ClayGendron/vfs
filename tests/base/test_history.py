@@ -64,7 +64,7 @@ async def test_versions_routes_across_mounts_and_all_four_faces() -> None:
     assert [(str(r.path), r.version, r.actor) for r in next_page.rows] == [("/docs/sub.md", 1, "alice")]
 
     # AsyncSession carries its bound authority.
-    sess = fs.session(authority=ALICE)
+    sess = await fs.session(authority=ALICE)
     s_ans = await sess.versions("/docs/sub.md")
     assert [(r.version, r.actor) for r in s_ans.rows] == [(2, "bob"), (1, "alice")]
 
@@ -179,7 +179,7 @@ async def test_read_version_routes_and_gates_capabilities_and_traits() -> None:
     assert r1.success is True and r1.one().path == Path("/docs/a.md")
     assert r1.one().version == 1 and r1.one().content == "first\n"
 
-    sess = fs.session(authority=ALICE)
+    sess = await fs.session(authority=ALICE)
     sr1 = await sess.read("/docs/a.md", version=1)
     assert sr1.success is True and sr1.one().content == "first\n"
 

@@ -1086,3 +1086,13 @@ def test_str_subclasses_cannot_bypass_reserved_or_safe_formatting() -> None:
     spoof_group = ReservedSpoof("group:eng")
     assert membership_refusal("add_member", spoof_group, "alice", Authority.system()) is None
     assert membership_refusal("add_member", ReservedSpoof("not-a-group"), "alice", Authority.system()) is not None
+
+
+def test_a_name_that_begins_audience_is_no_principal() -> None:
+    """Mutant: admit the prefix, and a principal named as an audience is the owner of that audience's sessions."""
+    for name in ("audience:1", "audience:", "audience:eng"):
+        assert principal_id(name) is None
+        assert _lawful_principal(name) is False
+    with pytest.raises(ValueError, match="a sub may not start with 'audience:': that names the audience of a session"):
+        Principal("audience:1")
+    assert principal_id("audiences") == "audiences"

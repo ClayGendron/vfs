@@ -135,7 +135,7 @@ async def test_chmod_on_a_read_only_mount_is_refused() -> None:
 async def test_the_async_session_serves_chmod() -> None:
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
     assert (await fs.write(path="/s.sh", content="echo hi\n")).success is True
-    session = fs.session(SYSTEM)
+    session = await fs.session(authority=SYSTEM)
     assert isinstance(session, AsyncSession)
     assert _bits(await session.chmod("/s.sh", executable=True)) == [("updated", True, 2)]
     await fs.close()
@@ -153,7 +153,7 @@ def test_the_sync_facade_and_its_session_serve_chmod() -> None:
     with VirtualFileSystem(storage=InMemoryStorage()) as sync:
         assert sync.write(path="/s.sh", content="echo hi\n", executable=True).success is True
         assert _bits(sync.chmod("/s.sh", executable=False)) == [("updated", False, 2)]
-        blocking = sync.session(SYSTEM)
+        blocking = sync.session(authority=SYSTEM)
         assert isinstance(blocking, Session)
         assert _bits(blocking.chmod("/s.sh", executable=False)) == [("unchanged", False, 2)]
 

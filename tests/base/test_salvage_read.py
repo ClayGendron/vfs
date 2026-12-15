@@ -91,7 +91,7 @@ async def test_router_sends_verify_only_to_read_check_mounts_and_validates_bool(
     assert (salvaged.errors[0].kind, salvaged.errors[0].severity) == (ErrorKind.integrity, Severity.warning)
 
     # AsyncSession forwards verify=False too.
-    sess = fs.session(ALICE)
+    sess = await fs.session(authority=ALICE)
     sess_salvage = await sess.read("/f.txt", verify=False)
     assert sess_salvage.success is True and sess_salvage.one().content == "tampered"
     assert (sess_salvage.errors[0].kind, sess_salvage.errors[0].severity) == (ErrorKind.integrity, Severity.warning)
@@ -135,7 +135,7 @@ def test_sync_faces_propagate_verify_false(tmp_path: FsPath) -> None:
         assert direct.success is True and direct.one().content == "corrupted"
         assert (direct.errors[0].kind, direct.errors[0].severity) == (ErrorKind.integrity, Severity.warning)
 
-        sess = fs.session(ALICE)
+        sess = fs.session(authority=ALICE)
         via_sess = sess.read("/s.txt", verify=False)
         assert via_sess.success is True and via_sess.one().content == "corrupted"
         assert (via_sess.errors[0].kind, via_sess.errors[0].severity) == (ErrorKind.integrity, Severity.warning)
