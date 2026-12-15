@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Final, TypeVar
 from vfs.paths import MAX_SEGMENT_LENGTH, address_of, normalize_path, validate_path
 from vfs.paths import TMP_ROOT as TMP_ROOT
 from vfs.paths import beneath_tmp as beneath_tmp
+from vfs.result_errors import TARGET_KEY
 from vfs.results import ErrorKind, Outcome, ResultError
 from vfs.session_ids import check_session_id
 
@@ -100,12 +101,14 @@ def session_temp_path(owner_id: str, id: str) -> str:
 def with_folder_hint(result: _O, authority: Authority) -> _O:
     """Return ``result`` with each refusal beneath ``/tmp`` outside the caller's folder naming that folder.
 
-    An error is changed when its kind is ``vfs.not_found`` or ``vfs.permission_denied`` and its
-    path addresses ``/tmp`` or a path beneath it, and not the folder of ``authority`` or a path
-    beneath that. Through a session its message gains the folder's path and its ``data`` gains
-    ``temp_path``. Through no session the message says so and ``temp_path`` is ``None``. The kind
-    does not change. The sentence is added from the path alone, whether or not anything stands
-    there, so it tells the caller nothing of another folder.
+    An error is changed when its kind is ``vfs.not_found`` or ``vfs.permission_denied`` and a
+    path it was raised for is ``/tmp`` or beneath it, and not the folder of ``authority`` or a path
+    beneath that. The path it was raised for is its second entry where its own path is the
+    ancestor a walk stopped at, and both where the call named two paths. Through a session its
+    message gains the folder's path and its ``data`` gains ``temp_path``. Through no session the
+    message says so and ``temp_path`` is ``None``. The kind does not change. The sentence is added
+    from the path alone, whether or not anything stands there, so it tells the caller nothing of
+    another folder.
 
     The system authority's results, and a result with no such error, are returned unchanged.
     """
@@ -149,11 +152,22 @@ def _within(path: str, root: str) -> bool:
     return path == root or path.startswith(root + "/")
 
 
+def _addressed(error: ResultError) -> list[str]:
+    """The paths ``error`` was raised for: its second entry alone where its own path is an ancestor of it."""
+    locus = address_of(error.path or "/").stored
+    second = (error.data or {}).get(TARGET_KEY)
+    if second is None:
+        return [locus]
+    target = address_of(second).stored
+    return [target] if _within(target, locus) else [locus, target]
+
+
 def _hinted(error: ResultError, folder: str | None) -> ResultError:
     """``error`` with the sentence and the key, when it is a refusal beneath ``/tmp`` outside ``folder``."""
     if error.kind not in _HINTED_KINDS or error.path is None:
         return error
-    if not beneath_tmp(error.path) or (folder is not None and _within(address_of(error.path).stored, folder)):
+    outside = [path for path in _addressed(error) if folder is None or not _within(path, folder)]
+    if not any(beneath_tmp(path) for path in outside):
         return error
     sentence = _NO_SESSION_HINT if folder is None else f"; the temporary directory of this session is {folder}"
     data = {**(error.data or {}), TEMP_PATH_KEY: folder}

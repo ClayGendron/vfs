@@ -95,7 +95,7 @@ if TYPE_CHECKING:
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Op, Rung
     from vfs.paths import ObjectKind, Path
     from vfs.pattern_matching import ScopeChannel
-    from vfs.results import Grants, Graph, Maintenance, Outcome, Ranking, Rows, Run, Versions
+    from vfs.results import Grants, Graph, Maintenance, Outcome, Ranking, ResultError, Rows, Run, Versions
     from vfs.storage.calls import ChangingCall, KeyedStorageCall
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
@@ -760,6 +760,56 @@ class SupportsOpenPostures(Protocol):
     """
 
     async def open_postures(self) -> Sequence[tuple[Path, Rung]]: ...
+
+
+FolderLeft = Literal["empty", "deleted_rows", "live_folder"]
+"""What a purge slice left at its path: nothing, deleted rows still to remove, or a live row that stops it."""
+
+
+@runtime_checkable
+class SupportsSessionFolders(Protocol):
+    """Optional: a root storage that keeps each session's folder under ``/tmp``.
+
+    The kernel calls these five members and no caller's verb reaches
+    them. ``keep_session_folders`` is called once, when the kernel is
+    built, and from then on the storage keeps every caller out of
+    ``/tmp`` except through the folder its authority names. A folder is
+    the directory ``/tmp/<owner's segment>/<id>``, and its life is the
+    life of the session row it was made for. A classified failure of a
+    read or a make is returned as a :class:`~vfs.results.ResultError`,
+    never raised.
+    """
+
+    def keep_session_folders(self) -> None:
+        """Seal ``/tmp`` from every caller that reaches it through no session; called once, with no I/O."""
+        ...
+
+    async def session_folder_life(self, folder: str) -> str | ResultError | None:
+        """The life of the live folder at *folder*, or ``None`` when no live row stands there."""
+        ...
+
+    async def make_session_folder(self, folder: str, *, life: str) -> str | ResultError | None:
+        """Make the folder for *life* where no row stands at or beneath it, and answer the life that stands.
+
+        A live folder is left as it is and its own life is answered.
+        ``None`` says deleted rows stand at or beneath the path and
+        nothing was made. ``/tmp`` and the owner's directory are made
+        with it when they are missing.
+        """
+        ...
+
+    async def delete_session_folder(self, folder: str, *, life: str) -> Rows[Change]:
+        """Delete the live folder at *folder* and every row beneath it when it carries *life*; else change nothing."""
+        ...
+
+    async def purge_session_folder(self, path: str, *, limit: int) -> tuple[Rows[Change], FolderLeft]:
+        """Remove for good at most *limit* deleted rows at or beneath *path*, deepest first.
+
+        A live row at *path* stops the slice before it removes a row,
+        and the answer says ``live_folder``. Live rows beneath a path
+        with no live row of its own are left.
+        """
+        ...
 
 
 @runtime_checkable

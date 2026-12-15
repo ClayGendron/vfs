@@ -106,6 +106,14 @@ class Session:
         return self._session.owner_id
 
     @property
+    def temp_path(self) -> str | None:
+        """The session's own temporary directory, ``/tmp/<owner's segment>/<id>``; reading it does no I/O.
+
+        It is ``None`` where the root storage keeps no session folders.
+        """
+        return self._session.temp_path
+
+    @property
     def audience(self) -> SessionAudience:
         """The people the session acts for, and the calls that add or remove a member."""
         return SessionAudience(self._facade, self._session.audience)

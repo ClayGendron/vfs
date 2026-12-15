@@ -257,3 +257,30 @@ def test_the_hint_keeps_what_the_error_already_carried_and_every_other_error() -
     assert hinted.errors[1] is second
     assert hinted.errors[0].data == {"vfs.note": 1, "vfs.target": "/docs/b", "temp_path": "/tmp/ann/s2"}
     assert hinted.ops == ("move",)
+
+
+def test_a_refusal_raised_for_a_path_in_the_callers_folder_at_an_ancestor_is_left_as_it_is() -> None:
+    stopped_at_tmp = classified(ErrorKind.not_found, Path("/tmp"), target=Path("/tmp/ann/s2/gone.txt"))
+    plain = Outcome(ops=("read",), errors=[stopped_at_tmp])
+
+    assert with_folder_hint(plain, IN_S2) is plain
+
+
+def test_a_refusal_raised_for_another_folder_at_an_ancestor_names_the_callers_folder() -> None:
+    stopped_at_tmp = classified(ErrorKind.not_found, Path("/tmp"), target=Path("/tmp/bob/s1/out.txt"))
+
+    (error,) = with_folder_hint(Outcome(ops=("read",), errors=[stopped_at_tmp]), IN_S2).errors
+
+    assert error.message.endswith(THROUGH)
+
+
+@pytest.mark.parametrize(
+    ("source", "target"),
+    [("/tmp/ann/s2/a", "/tmp/bob/s1/a"), ("/tmp/bob/s1/a", "/tmp/ann/s2/a"), ("/docs/a", "/tmp/bob/s1/a")],
+)
+def test_a_refusal_that_names_two_paths_is_hinted_when_either_is_outside_the_folder(source: str, target: str) -> None:
+    moved = classified(ErrorKind.permission_denied, Path(source), target=Path(target))
+
+    (error,) = with_folder_hint(Outcome(ops=("move",), errors=[moved]), IN_S2).errors
+
+    assert error.message.endswith(THROUGH)

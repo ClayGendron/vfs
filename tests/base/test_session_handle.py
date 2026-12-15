@@ -127,7 +127,7 @@ def test_a_handle_offers_no_way_to_change_itself(sync_fs: VirtualFileSystem) -> 
         for name in ("authority", "id", "owner_id", "audience"):
             with pytest.raises(AttributeError):
                 setattr(handle, name, ANN)
-    assert [handle.authority for handle in handles] == [ALICE, ALICE]
+    assert [handle.authority for handle in handles] == [ALICE, ALICE.in_session("/tmp/alice/c")]
     assert [handle.owner_id for handle in handles] == ["alice", "alice"]
 
 

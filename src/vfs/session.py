@@ -122,6 +122,16 @@ class AsyncSession:
         return self._ref.owner_id
 
     @property
+    def temp_path(self) -> str | None:
+        """The session's own temporary directory, ``/tmp/<owner's segment>/<id>``; reading it does no I/O.
+
+        Only calls through this session read or write there, and ``fs.session`` made it before
+        it returned the handle. A line of the shell run through the session finds it in
+        ``TMPDIR``. It is ``None`` where the root storage keeps no session folders.
+        """
+        return self._authority.session_folder
+
+    @property
     def audience(self) -> AsyncSessionAudience:
         """The people the session acts for, and the calls that add or remove a member."""
         return AsyncSessionAudience(self._fs._change_audience, self._ref)

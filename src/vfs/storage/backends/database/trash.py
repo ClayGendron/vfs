@@ -109,6 +109,7 @@ from vfs.storage.backends.database.descent import (
     hinted,
     newest_deleted,
     rows_by_path,
+    subtree_filter,
     targets_with_ancestors,
     tombstone_side,
     tombstoned_roots,
@@ -131,6 +132,7 @@ from vfs.storage.backends.database.serialized import (
     fetch_snapshot,
     final_rows,
     observe_final,
+    point_row,
     serialize,
     snapshot_columns,
 )
@@ -152,6 +154,7 @@ if TYPE_CHECKING:
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.backends.database.rights import Rights
     from vfs.storage.grants import PostureRows
+    from vfs.storage.protocol import FolderLeft
     from vfs.vid import VidMint, VidOrAbsent
 
 # A restore target adds its root and what the caller's permit judges it by.
@@ -727,6 +730,81 @@ async def destroy_rows(
     root = next(member for member in plan.members if member["entry_id"] == plan.root_id)
     await record_change(session, tables, "destroy", authority, datetime.now(UTC), [root])
     return Rows[Change](ops=("destroy",), rows=[_observe_destroyed(member, mint) for member in plan.members])
+
+
+async def delete_by_life(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    parameter_budget: int,
+    membership_budget: int,
+    *,
+    folder: str,
+    life: str,
+    mint: VidMint,
+) -> Rows[Change]:
+    """Delete the live directory at *folder*, and every row beneath it, when its row carries *life*.
+
+    The serialization point is taken first and the row read behind it,
+    so the life judged is the life of the folder the cascade stamps.
+    No live row at the path, or a row of another life, changes nothing
+    and answers no row. The delete is the system's, as every ending of
+    a session's folder is.
+    """
+    entry = tables.entry
+    await serialize(session, tables.lock)
+    found = await point_row(session, entry, folder, ("external_id",))
+    if found is None or found["external_id"] != life:
+        return Rows[Change](ops=("delete",), rows=[])
+    return await delete_rows(
+        session,
+        tables,
+        profile,
+        parameter_budget,
+        membership_budget,
+        targets=[Path._brand(folder)],
+        cascade=True,
+        authority=None,
+        mint=mint,
+    )
+
+
+async def purge_slice(
+    session: AsyncSession,
+    tables: VFSTables,
+    profile: DialectProfile,
+    membership_budget: int,
+    *,
+    path: str,
+    limit: int,
+    mint: VidMint,
+) -> tuple[Rows[Change], FolderLeft]:
+    """Remove for good at most *limit* deleted rows at or beneath *path*, deepest first, and say what is left.
+
+    The serialization point is taken first. A live row at *path* stops
+    the slice before it removes a row: the deleted rows beneath a live
+    folder are its session's own trash. The rows are read in descending
+    order of path, so a row goes before its parent and a pass stopped
+    between two slices leaves no row without its ancestors. Each is
+    removed from every family table, proved still deleted. A slice
+    holds the point for its length, so the verbs that take the point
+    wait behind at most *limit* rows.
+    """
+    entry = tables.entry
+    await serialize(session, tables.lock)
+    if await point_row(session, entry, path, ("entry_id",)) is not None:
+        return Rows[Change](ops=("destroy",), rows=[]), "live_folder"
+    gone = tombstone_side(entry, trashed=True)
+    within = subtree_filter(entry, path, profile)
+    columns = snapshot_columns(entry, _TOMBSTONE_COLUMNS)
+    deepest = select(*columns).where(within, gone).order_by(entry.c.path.desc(), entry.c.entry_id.desc()).limit(limit)
+    rows = (await session.execute(deepest)).mappings().all()
+    for chunk in chunked([row["entry_id"] for row in rows], membership_budget):
+        scope = membership(entry.c.entry_id, chunk, profile) & gone
+        await _purge(session, tables, profile, membership_budget, scope, gone)
+    stands = (await session.execute(select(entry.c.entry_id).where(within).limit(1))).first()
+    removed = Rows[Change](ops=("destroy",), rows=[_observe_destroyed(row, mint) for row in rows])
+    return removed, "empty" if stands is None else "deleted_rows"
 
 
 async def tombstone_roots(

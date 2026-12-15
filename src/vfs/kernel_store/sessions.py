@@ -224,6 +224,23 @@ async def life_of(store: KernelStore, transaction: Transaction, scope: SessionSc
     return (await transaction.execute(select(sessions.c.life).where(standing))).scalar_one_or_none()
 
 
+async def live_lives(
+    store: KernelStore, transaction: Transaction, scopes: Sequence[SessionScope]
+) -> dict[SessionScope, str]:
+    """The life of each live session among *scopes*, read with no lock; safe inside a ``query``.
+
+    A closing row and a marker are not answered, so a life answered is
+    the life of a session that stands under the name now.
+    """
+    sessions = store.tables.sessions
+    lives: dict[SessionScope, str] = {}
+    for chunk in store.key_chunks(sorted(set(scopes)), width=2):
+        named = and_(tuple_(sessions.c.owner_id, sessions.c.id).in_(chunk), sessions.c.removed_at.is_(None))
+        read = select(sessions.c.owner_id, sessions.c.id, sessions.c.life).where(named)
+        lives.update({(row.owner_id, row.id): row.life for row in await transaction.execute(read)})
+    return lives
+
+
 # ---------------------------------------------------------------------------
 # A change of an audience's members
 # ---------------------------------------------------------------------------

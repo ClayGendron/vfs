@@ -65,6 +65,7 @@ from vfs.results import (
     Versions,
 )
 from vfs.session import AsyncSession
+from vfs.session_folders import session_temp_path
 from vfs.session_records import AsyncSessionAudience, AudienceChange, SessionInfo, SessionPage, SessionRef
 from vfs.steps import (
     AcceptBodyStep,
@@ -284,4 +285,5 @@ __all__ = [
     "ranking",
     "rendering",
     "rerank",
+    "session_temp_path",
 ]

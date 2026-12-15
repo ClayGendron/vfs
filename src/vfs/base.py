@@ -51,7 +51,7 @@ from collections.abc import Iterable, Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import TYPE_CHECKING, Any, Final, Generic, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, Generic, Literal, NamedTuple, TypeVar
 
 from pydantic import ValidationError
 
@@ -80,6 +80,8 @@ from vfs.kernel_store.sessions import (
     SessionEndings,
     change_audience,
     end_sessions,
+    life_of,
+    live_lives,
     open_session,
     remove_session,
     sessions_page,
@@ -172,6 +174,12 @@ from vfs.results import (
 from vfs.results.execution import run_of
 from vfs.results.kinds import Severity
 from vfs.session import AsyncSession
+from vfs.session_folders import (
+    SESSION_FOLDER_SLICE,
+    beneath_tmp,
+    session_temp_path,
+    with_folder_hint,
+)
 from vfs.session_ids import check_session_id, new_session_id, session_error
 from vfs.session_records import (
     SESSION_LIFETIME,
@@ -190,7 +198,7 @@ from vfs.session_records import (
 )
 from vfs.shell.host import refused_line, router_lines, run_cli
 from vfs.steps import STEPS, Mutation
-from vfs.storage import StorageBackend, SupportsClose, SupportsInstallExtensions
+from vfs.storage import StorageBackend, SupportsClose, SupportsInstallExtensions, SupportsSessionFolders
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.dispatch import dispatch_storage
 from vfs.storage.replace import EditOperation
@@ -203,6 +211,8 @@ if TYPE_CHECKING:
     from vfs.mounts import AskStorage
     from vfs.ops import Op
     from vfs.paths import ObjectKind
+    from vfs.session_records import SessionScope
+    from vfs.storage import FolderLeft
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.vid import Vid, VidOrAbsent
 
@@ -220,6 +230,18 @@ _ADMIN_AUTHORITY: Final = Authority.system()
 
 # The grant verbs that change membership rows: mount-wide, so they carry no path.
 _MEMBERSHIP_OPS: frozenset[Op] = frozenset({"add_member", "remove_member"})
+
+T = TypeVar("T")
+
+# How many times ``fs.session`` and the ending of folders run their steps before they give up.
+_FOLDER_RUNS: Final = 2
+
+# The kinds that say a storage could not be reached, which stop the ending of folders.
+_STORAGE_AWAY: Final = frozenset({ErrorKind.unavailable, ErrorKind.backend_unavailable, ErrorKind.in_doubt})
+
+_REMOVED_WHILE_MAKING: Final = "the session was removed while its folder was being made; call fs.session again"
+_NO_MOUNT_AT_TMP: Final = "no storage is mounted at or beneath /tmp: every session's folder is kept in the root storage"
+_NO_RIGHT_AT_TMP: Final = "no right is stored at or beneath /tmp: a session's folder is reached through its session"
 
 # A write that states the executable bit, to a mount whose storage keeps none, is refused with these words.
 _KEEPS_NO_BIT: Final = "the storage mounted here keeps no executable bit"
@@ -475,6 +497,12 @@ class AsyncVirtualFileSystem(Kernel):
         self._endings_by_life: list[EndingByLife] = []
         self._session_behind: list[BehindKind] = [SESSION_TOUCH]
         self._kernel_store.register_behind(SESSION_TOUCH)
+        # A root that keeps session folders seals ``/tmp`` from now on, and a session's end ends its folder.
+        self._folder_keeper: SupportsSessionFolders | None = None
+        if isinstance(storage, SupportsSessionFolders):
+            storage.keep_session_folders()
+            self._folder_keeper = storage
+            self._endings_by_name.append(self._end_session_folders)
         self._class_name = self.__class__.__name__
         warn_if_system_default(default_authority)
 
@@ -551,6 +579,10 @@ class AsyncVirtualFileSystem(Kernel):
             msg = "add_mount needs a path or a named storage"
             raise ValueError(msg)
         mount_path = normalize_mount_path(mount_name)
+        if beneath_tmp(mount_path):
+            at_tmp = classified(ErrorKind.invalid, mount_path, detail=_NO_MOUNT_AT_TMP)
+            refusal = refused("mkdir", at_tmp, answer=Rows[Change])
+            raise MountError(f"Cannot mount at {mount_path}: {_NO_MOUNT_AT_TMP}", result=refusal)
         # Validated before the mkdir, so a rejected mask or posture leaves no directory behind.
         mask = validate_deny_ops(deny_ops)
         posture = validate_posture(posture)
@@ -897,8 +929,15 @@ class AsyncVirtualFileSystem(Kernel):
             authority=authority, principal=principal, audience=audience, actor=actor, default=self._default_authority
         )
         name = new_session_id() if id is None else check_session_id(id)
-        opened = await self._open_session(caller, name)
-        return AsyncSession(self, caller, opened.ref)
+        if self._folder_keeper is None:
+            opened = await self._open_session(caller, name)
+            return AsyncSession(self, caller, opened.ref)
+        for _run in range(_FOLDER_RUNS):
+            opened = await self._open_session(caller, name)
+            folder = session_temp_path(opened.ref.owner_id, name)
+            if await self._folder_stands(self._folder_keeper, opened, folder):
+                return AsyncSession(self, caller.in_session(folder), opened.ref)
+        raise session_error(classified(ErrorKind.unavailable, detail=_REMOVED_WHILE_MAKING, retryable=True))
 
     async def sessions(
         self,
@@ -964,6 +1003,136 @@ class AsyncVirtualFileSystem(Kernel):
             return await open_session(self._kernel_store, caller, id, window=use_window(self._session_lifetime))
         except KernelStoreUnavailable as failure:
             raise session_error(failure.error) from failure
+
+    async def _folder_stands(self, keeper: SupportsSessionFolders, opened: OpenedSession, folder: str) -> bool:
+        """Make sure *opened*'s folder stands with its life; false when the steps must run again.
+
+        A folder that carries the session's life is found by one read. A folder of another life
+        is ended only after a read of the store finds this session still standing, since a life
+        is never made twice and so that folder is no session's. A folder this call made is kept
+        only when the session still stands after the make; otherwise the call ends it by its life.
+        """
+        life = opened.life
+        stands = _folder_answer(await keeper.session_folder_life(folder))
+        if stands == life:
+            return True
+        if stands is not None:
+            if await self._standing_life(opened.ref) != life:
+                return False
+            _folder_answer(await self._end_path(keeper, folder, stands))
+        made = _folder_answer(await keeper.make_session_folder(folder, life=life))
+        if await self._standing_life(opened.ref) != life:
+            _folder_answer(await self._end_path(keeper, folder, life))
+            return False
+        if made is None:
+            _folder_answer(await self._purge_path(keeper, folder, SESSION_FOLDER_SLICE))
+        return made == life
+
+    async def _standing_life(self, ref: SessionRef) -> str | None:
+        """The life of the session that stands under *ref*'s name now, in one read of the kernel's store."""
+        store = self._kernel_store
+        try:
+            return await store.query(lambda transaction: life_of(store, transaction, ref.scope))
+        except KernelStoreUnavailable as failure:
+            raise session_error(failure.error) from failure
+
+    async def _end_path(
+        self, keeper: SupportsSessionFolders, folder: str, life: str | None
+    ) -> FolderLeft | ResultError:
+        """Delete the folder at *folder* when it carries *life*, then purge its path; what the purge left."""
+        if life is not None:
+            deleted = await keeper.delete_session_folder(folder, life=life)
+            if not deleted.success:
+                return deleted.errors[0]
+        return await self._purge_path(keeper, folder, SESSION_FOLDER_SLICE)
+
+    @staticmethod
+    async def _purge_path(keeper: SupportsSessionFolders, path: str, limit: int) -> FolderLeft | ResultError:
+        """Purge *path* a slice of *limit* rows at a time until no deleted row is left or a live row stands there."""
+        while True:
+            removed, left = await keeper.purge_session_folder(path, limit=limit)
+            if not removed.success:
+                return removed.errors[0]
+            if left != "deleted_rows":
+                return left
+
+    async def _end_session_folders(self, names: Sequence[SessionScope]) -> frozenset[SessionScope]:
+        """End the folder of each of *names* for good, and answer the names whose folder it could not end.
+
+        Each folder's life is read first, then one read of the kernel's store says which of the
+        names a session stands under now. A folder that carries the life that stands is left: it
+        belongs to a session made again under the name. Any other folder is deleted by the life
+        read on it and purged a slice at a time, and its owner's directory is removed when that
+        leaves it empty. A name whose purge met a live folder, one made after its life was read,
+        runs once more. A storage that cannot be reached stops the ending, and every name not yet
+        ended is answered; when no name was ended, its error is raised.
+        """
+        keeper = self._folder_keeper
+        assert keeper is not None, "the ending is registered only where the root keeps session folders"
+        every = list(dict.fromkeys(names))
+        ended: set[SessionScope] = set()
+        pending = every
+        for _run in range(_FOLDER_RUNS):
+            away, pending = await self._end_folders_once(keeper, pending, ended)
+            if away is not None:
+                if not ended:
+                    raise session_error(away, op="remove_session")
+                break
+            if not pending:
+                break
+        return frozenset(every) - ended
+
+    async def _end_folders_once(
+        self, keeper: SupportsSessionFolders, names: Sequence[SessionScope], ended: set[SessionScope]
+    ) -> tuple[ResultError | None, list[SessionScope]]:
+        """One run of the ending: the error that stopped it, and the names to run once more.
+
+        Each name it ended is added to *ended*. A name a step refused for a reason of its own is
+        left out of both, and so is answered as not ended.
+        """
+        store = self._kernel_store
+        lives: dict[SessionScope, str | None] = {}
+        for name in names:
+            found = await keeper.session_folder_life(session_temp_path(*name))
+            if not isinstance(found, ResultError):
+                lives[name] = found
+            elif found.kind in _STORAGE_AWAY:
+                return found, []
+        with_folder = [name for name, life in lives.items() if life is not None]
+        try:
+            standing = await store.query(lambda transaction: live_lives(store, transaction, with_folder))
+        except KernelStoreUnavailable as failure:
+            return failure.error, []
+        again: list[SessionScope] = []
+        for name, life in lives.items():
+            if life is not None and standing.get(name) == life:
+                ended.add(name)
+                continue
+            folder = session_temp_path(*name)
+            left = await self._end_path(keeper, folder, life)
+            if isinstance(left, ResultError):
+                if left.kind in _STORAGE_AWAY:
+                    return left, []
+            elif left == "live_folder":
+                again.append(name)
+            else:
+                ended.add(name)
+                await self._end_owner_directory(keeper, folder.rsplit("/", 1)[0])
+        return None, again
+
+    async def _end_owner_directory(self, keeper: SupportsSessionFolders, directory: str) -> None:
+        """Remove an owner's directory that holds no folder; one that holds another is left as it is.
+
+        It counts for no session: one left standing is tried again when the owner's next folder ends.
+        """
+        root = self._mounts.get(ROOT)
+        if root is None:
+            return
+        emptied = await self._call_storage(
+            root, "delete", Rows[Change], authority=_ADMIN_AUTHORITY, path=Path._brand(directory), cascade=False
+        )
+        if emptied.success:
+            await self._purge_path(keeper, directory, 1)
 
     async def _change_audience(
         self,
@@ -3192,6 +3361,8 @@ class AsyncVirtualFileSystem(Kernel):
         resolved = resolve_path(path)
         if resolved.path is None:
             return refused(op, invalid_path_error(resolved, path))
+        if self._folder_keeper is not None and op not in _MEMBERSHIP_OPS and beneath_tmp(resolved.path):
+            return refused(op, classified(ErrorKind.invalid, resolved.path, detail=_NO_RIGHT_AT_TMP))
         terminal = self._resolve_terminal(resolved.path)
         gated_path = ROOT if op in _MEMBERSHIP_OPS else terminal.rel
         subtree = reaches_beneath(op, terminal.rel, kwargs)
@@ -4184,7 +4355,11 @@ class AsyncVirtualFileSystem(Kernel):
         with stored_path_budget(_mount_path_limit(mount.path)):
             found = await dispatch_storage(mount.storage, op, who, kwargs)
         result = refused(op, found, answer=answer) if isinstance(found, ResultError) else as_answer(found, answer)
-        return result if result.success or self._mounts else refused(op, closed_error(), answer=answer)
+        if not result.success and not self._mounts:
+            return refused(op, closed_error(), answer=answer)
+        if self._folder_keeper is not None and mount.path == ROOT:
+            return with_folder_hint(result, who)
+        return result
 
     # -------------------------------------------------------------------
     # merging
@@ -4218,6 +4393,13 @@ class AsyncVirtualFileSystem(Kernel):
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _folder_answer(answer: T | ResultError) -> T:
+    """*answer* of a keeper's call, or the exception a call about a session raises for its failure."""
+    if isinstance(answer, ResultError):
+        raise session_error(answer)
+    return answer
 
 
 def _mount_path_limit(mount_path: Path) -> int | None:

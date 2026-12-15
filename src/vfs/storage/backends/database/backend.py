@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal, TypeVar, assert_never, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar, assert_never, cast
 
 from sqlalchemy import update
 from sqlalchemy.exc import SQLAlchemyError
@@ -33,7 +33,7 @@ from vfs.deadline import WALL_TIME_BUDGET
 from vfs.models import Change, EdgeChange, EntryRow, GrepHit
 from vfs.offload import offload_pool
 from vfs.ops import TRAVERSE_DEPTH_DEFAULT, TRAVERSE_LIMIT_DEFAULT, VERB_RUNGS
-from vfs.paths import TRASH_ROOT, Path, address_of
+from vfs.paths import TMP_ROOT, TRASH_ROOT, Path, address_of
 from vfs.pattern_matching import PatternError, ScopeChannel, folds
 from vfs.rendering.registry import RendererRegistry
 from vfs.rendering.seam import RenderLimits
@@ -129,8 +129,17 @@ from vfs.storage.backends.database.rights_reads import held, listed_grants, open
 from vfs.storage.backends.database.scoped_gate import ScopedGate, scoped_gate, scoped_refusals
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.search import VectorLeg, search_rows
+from vfs.storage.backends.database.session_folders import claim_folder, folder_life, folder_state
 from vfs.storage.backends.database.topology import transfer_rows
-from vfs.storage.backends.database.trash import DestroyPlan, RestorePlan, delete_rows, destroy_rows, restore_rows
+from vfs.storage.backends.database.trash import (
+    DestroyPlan,
+    RestorePlan,
+    delete_by_life,
+    delete_rows,
+    destroy_rows,
+    purge_slice,
+    restore_rows,
+)
 from vfs.storage.backends.database.trash_history import DEFAULT_HISTORY_DAYS, checked_history_days
 from vfs.storage.backends.database.traverse import GraphRequest, Site, traverse_rows
 from vfs.storage.backends.database.version_reads import VersionReadTarget, read_version_rows
@@ -166,7 +175,7 @@ if TYPE_CHECKING:
     from vfs.ops import ByteRange, CaseMode, GrepOutputMode, Needs, Op, Rung
     from vfs.paths import ObjectKind
     from vfs.results import Maintenance
-    from vfs.storage import RecordPlace, ResolvedPair
+    from vfs.storage import FolderLeft, RecordPlace, ResolvedPair
     from vfs.storage.backends.database.rights import Resolution
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
@@ -178,6 +187,13 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 
 _SYSTEM = Authority.system()
+
+
+class _Unsealed:
+    """The answer of a folder's make that found no posture at ``/tmp`` and wrote nothing."""
+
+
+_UNSEALED: Final = _Unsealed()
 
 QUERY_VECTOR_CACHE = 256
 """Embedded queries remembered per mount — a re-asked question costs no provider call."""
@@ -273,6 +289,8 @@ class DatabaseStorage:
         )
         # Resolved authorities, one per subject set, revalidated by their stamps and the relabels in flight.
         self._rights = RightsCache()
+        # Whether this storage is a kernel's root and keeps each session's folder under ``/tmp``.
+        self._keeps_folders = False
         self._replays = ReplayStore(self._host, hours)
         self._embed_concurrency = embed_concurrency
         self._embed_timeout = embed_timeout_seconds
@@ -1365,6 +1383,88 @@ class DatabaseStorage:
             raise RuntimeError(refusal.message)
         return await self._rows("open_postures", lambda session: open_posture_rows(session, self._host))
 
+    # -------------------------------------------------------------------
+    # Session folders
+    # -------------------------------------------------------------------
+
+    def keep_session_folders(self) -> None:
+        """Seal ``/tmp`` from every caller that reaches it through no session; no I/O.
+
+        Rights resolved before the call are dropped, so none of them reaches ``/tmp`` after it.
+        """
+        self._keeps_folders = True
+        self._rights = RightsCache()
+
+    async def session_folder_life(self, folder: str) -> str | ResultError | None:
+        """The life of the live folder at *folder*, in one read; ``None`` when no live row stands there."""
+        entry = self._host.tables.entry
+
+        async def read(session: AsyncSession) -> str | None:
+            return await folder_life(session, entry, folder)
+
+        if (refusal := await self._host.ensure_ready()) is not None:
+            return refusal
+        try:
+            return await self._rows("session_folder_life", read)
+        except (StaleSnapshot, SQLAlchemyError, OSError) as exc:
+            return self._host.classify_failure(exc, context="session_folder_life")
+
+    async def make_session_folder(self, folder: str, *, life: str) -> str | ResultError | None:
+        """Make the folder for *life* where no row stands at or beneath it, and answer the life that stands.
+
+        One transaction, which takes no serialization point: a live
+        folder answers its own life, any other row at or beneath the
+        path answers ``None``, and otherwise the folder is made with
+        its missing parents, as ``mkdir`` with ``parents`` makes them,
+        and *life* is written on its row. A storage's first make finds
+        no posture at ``/tmp``; it then makes ``/tmp`` and sets
+        everyone's posture there to ``none`` in transactions of their
+        own, and runs the make again.
+        """
+        made = await self._make_folder(folder, life)
+        if isinstance(made, _Unsealed):
+            if (refusal := await self._seal_tmp()) is not None:
+                return refusal
+            made = await self._make_folder(folder, life)
+        if isinstance(made, _Unsealed):
+            return classified(ErrorKind.unavailable, detail="the posture at /tmp was removed while a folder was made")
+        return made
+
+    async def delete_session_folder(self, folder: str, *, life: str) -> Rows[Change]:
+        """Delete the live folder at *folder* and every row beneath it when it carries *life*; else change nothing."""
+        host = self._host
+        return await self._execute_topology(
+            "delete",
+            lambda session: delete_by_life(
+                session,
+                host.tables,
+                host.profile,
+                host.parameter_budget,
+                host.membership_budget,
+                folder=folder,
+                life=life,
+                mint=host.mint,
+            ),
+        )
+
+    async def purge_session_folder(self, path: str, *, limit: int) -> tuple[Rows[Change], FolderLeft]:
+        """Remove for good at most *limit* deleted rows at or beneath *path*, deepest first; one transaction.
+
+        A slice that failed answers its errors and ``deleted_rows``, since it proved nothing gone.
+        """
+        host = self._host
+        left: FolderLeft = "deleted_rows"
+
+        async def run(session: AsyncSession) -> Rows[Change]:
+            nonlocal left
+            removed, left = await purge_slice(
+                session, host.tables, host.profile, host.membership_budget, path=path, limit=limit, mint=host.mint
+            )
+            return removed
+
+        removed = await self._execute_topology("destroy", run)
+        return removed, left if removed.success else "deleted_rows"
+
     async def admits(self, call: ChangingCall, *, authority: Authority | None = None) -> Outcome:
         """Judge whether *authority* would be admitted to run typed changing *call*.
 
@@ -1622,6 +1722,7 @@ class DatabaseStorage:
             host.membership_budget,
             self._named(authority),
             self._rights if cached else None,
+            keeps_folders=self._keeps_folders,
         )
 
     async def _viewed(
@@ -1750,6 +1851,60 @@ class DatabaseStorage:
             await seam("relabel:after-chunk")
         relabel = RelabelReport(rows=done.rows, statements=done.statements, transactions=done.transactions)
         return Grants(ops=("set_posture",), grants=written.grants, errors=list(written.errors), relabel=relabel)
+
+    async def _make_folder(self, folder: str, life: str) -> str | ResultError | _Unsealed | None:
+        """One try of a folder's make: the life that stands, ``None``, a failure, or that ``/tmp`` has no posture."""
+        host = self._host
+        entry = host.tables.entry
+        path = Path._brand(folder)
+        answered: str | _Unsealed | None = None
+
+        async def run(session: AsyncSession) -> Rows[Change]:
+            nonlocal answered
+            unchanged = Rows[Change](ops=("mkdir",), rows=[])
+            state = await folder_state(session, host.tables, host.profile, folder)
+            if state.live or state.occupied:
+                answered = state.life if state.live else None
+                return unchanged
+            if not state.sealed:
+                answered = _UNSEALED
+                return unchanged
+            judged = await judge_mkdir(session, host, self._gate, _SYSTEM, path=path, parents=True)
+            if judged.refusals:
+                return refused("mkdir", *judged.refusals)
+            made = await mkdir_rows(
+                session,
+                host.tables,
+                host.profile,
+                host.parameter_budget,
+                host.membership_budget,
+                path=path,
+                parents=True,
+                exist_ok=False,
+                authority=_SYSTEM,
+                mint=host.mint,
+            )
+            if made.success:
+                await claim_folder(session, entry, folder, life)
+            elif any(error.kind is not ErrorKind.exists for error in made.errors):
+                return made
+            state = await folder_state(session, host.tables, host.profile, folder)
+            if not state.live:
+                raise StaleSnapshot("a folder made beside this make was removed before it was read")
+            answered = state.life
+            return made if made.success else unchanged
+
+        made = await self._mutate("mkdir", fenced(run, host), write_execution_options(host.profile), Rows[Change])
+        return answered if made.success else made.errors[0]
+
+    async def _seal_tmp(self) -> ResultError | None:
+        """Make ``/tmp`` and set everyone's posture there to ``none``, each by the storage's own verb as the system."""
+        tmp = Path._brand(TMP_ROOT)
+        made = await self.mkdir(path=tmp, exist_ok=True, authority=_SYSTEM)
+        if not made.success:
+            return made.errors[0]
+        sealed = await self.set_posture(path=tmp, posture="none", authority=_SYSTEM)
+        return None if sealed.success else sealed.errors[0]
 
     async def _execute_as(self, op: str, fn: Body[A], answer: type[A]) -> A:
         """One op = one session under retry; failures come back classified, as the *answer* of its verb.
