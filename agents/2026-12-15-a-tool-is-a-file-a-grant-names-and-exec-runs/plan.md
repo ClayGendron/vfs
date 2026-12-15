@@ -1,0 +1,234 @@
+# A tool is a file a grant names and `exec` runs: the work in fourteen parts
+
+A plan, written on 2026-12-15 against `dev` at `c279eb26`. It is not a spec, nothing is built, and nothing here is reviewed. It writes out spec 5 of [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md), "A tool is a file", as fourteen parts: this plan and thirteen specs, each a file of this directory written to [the template](../templates/spec.md). [A probe](probes/plan_what_dev_answers_for_exec_the_meta_root_and_a_command_word.py) was run on `dev` for the facts below, and [its output](probes/plan_what_dev_answers_for_exec_the_meta_root_and_a_command_word_output.md) is beside it. The session spec is in flight on the branch `a-session-is-stored-under-its-owner-and-remembers-what-it-read`, read at `840e4a40`; its files are not on `dev`, so they are named here as code and not as links.
+
+The parts are written from eight earlier directories, none of which was written to the rulings of 2026-12-06:
+
+- [`exec` is the one verb that runs the thing at a path](../2026-12-06-exec-is-the-one-verb-that-runs-the-thing-at-a-path/spec.md), the umbrella: fourteen rulings, nine decisions, and nine choices of which eight are ruled.
+- [A registered host tool](../2026-11-25-a-registered-host-tool-has-a-manual-in-vfs-bin-and-runs-by-name-through-run/spec.md): registration, the manual, the binding of words, the context, the return.
+- [The meta root](../2026-11-25-the-meta-root-is-synthesized-and-refuses-every-write-beneath-it/spec.md): three landings, of which the first is on `dev`.
+- [The program and skill views](../2026-11-25-the-router-serves-the-program-and-skill-views-and-resolves-a-name-by-the-index/spec.md): the served heads, the catalogue, and how a line finds a name.
+- [A connected MCP server is a directory](../2026-11-25-a-connected-mcp-server-is-a-directory-of-tools-resources-and-prompts/spec.md).
+- [The per-caller credential](../2026-11-25-a-mounted-server-is-called-with-the-credential-the-host-resolves-for-the-caller/spec.md).
+- [A caller's rung at many catalogue paths](../2026-11-25-a-callers-rung-at-many-catalogue-paths-is-one-chunked-statement-per-budget-slice/spec.md).
+- [The catalogue posture](../2026-11-25-a-catalogue-posture-decides-who-may-see-and-who-may-call-a-tool/spec.md), of which the startup check of a served vfs stands and the rung does not.
+
+Each part reads its own source whole, checks every name, path and count against `dev`, and says which decisions it keeps, changes and drops. This plan fixes the cut, the order, what each part owns, and the choices that go to a ruling.
+
+## The outcome wanted
+
+A host that already runs vfs gives its agents tools without a second permission system.
+
+- A host marks a Python function `@tool` and registers it. The tool's name is listed at `/.vfs/bin/<name>`, `cat` of that path prints its manual and runs nothing, and `exec` of that path runs the function as the caller.
+- A host connects an MCP server under a name. Each tool of the server is a file under `/.vfs/mcp/<server>/tools`, with the server's resources and prompts beside it, and `exec` of a tool's path sends one call to the server.
+- A grant or a posture names a tool's path as it names a file's. `list` shows the name, `read` the manual, and `contribute` admits the call.
+- A script stored in the tree with the executable bit runs as its caller, by `exec` of its path or by `./s.sh` in a line. It lends its caller nothing.
+- In a line an agent types a tool's name and its options, `publish --target staging`, and `type publish` prints where the name was found.
+- Every call of `exec` is one step a policy judges and one row of the call log, whose parent is the line's row when a line made the call.
+- A connected server is called with the credential the host resolves for that caller, and never with another caller's.
+
+## The one idea: a tool is a path
+
+A tool has no API of its own for rights. It is a path, and the three rungs a caller can hold at that path give the three things a caller can do with it.
+
+| What the caller does | The rung held at the tool's path | The verb |
+|---|---|---|
+| Sees the name | `list` | `ls`, `stat`, `tree`, `glob` |
+| Reads the manual | `read` | `read`, and `--help` given to `exec` |
+| Calls it | `contribute` | `exec` |
+
+A name the caller cannot list answers exactly as a name that does not exist. A tool listed or read and held below `contribute` is refused with `vfs.permission_denied`, exit status 126. The rights are rows of the root storage's grants table, written by `grant` and `set_posture` as for any path. The probe ran this on `dev` at a path with no row beneath it: `set_posture /.vfs/bin read` gave three callers `read` at `/.vfs/bin/publish`, and a grant of `contribute` at that path raised one of them to `contribute`.
+
+Whoever serves the path runs the thing, and only a host's registration lends authority.
+
+| The path is | What runs it | Whose authority the body has |
+|---|---|---|
+| `/.vfs/bin/<tool>` | the kernel's tools directory, which binds the words and calls the host's function | the host's, as host code; it reaches vfs only through a context that acts as the caller |
+| `/.vfs/mcp/<server>/tools/<tool>` | the kernel's MCP directory, which binds the words and sends one call | the remote server's own |
+| a path on a storage that declares `exec` | that storage, which judges the caller itself | the storage's own |
+| a stored file on any other storage | the kernel, which reads the file as the caller | the caller's, and nothing more |
+
+This is one judgement and not a second gate. A tool's rung is read by the same function that reads a file's, and no verb tests a path beneath `/.vfs` for itself.
+
+## Rulings in force
+
+Each was made on 2026-12-06 and is recorded in [the rulings write-up](../2026-12-05-the-hard-specs-are-ruled-in-part-and-what-each-group-still-needs/work.md) under its number. A part carries each ruling it owns as a decision with the ruling's reason.
+
+| Ruling | What it says | The part that carries it |
+|---|---|---|
+| 47, 53, 70 | A command word that spells a verb or a text utility is a builtin of the shell at no path. `/.vfs/bin` holds only what `exec` runs. A tool named as a builtin is refused when it is registered. | 4, 9 |
+| 48, 49, 50, 55 | Four kinds of thing are executed, one verb named `exec` runs all four, and a mounted storage may serve `exec` for its own paths. | 5, 8, 12; the verb is on `dev` |
+| 51 | `exec` takes words. A tool's schema is its option grammar, and `arguments={...}` is the same call as `--json '{...}'`. | 5, 6 |
+| 52, 58, 64 | Calling a tool needs `contribute` at its own path. No mark lets `read` admit a call. A tool's rights follow the tree with no default of its own. | 4, 5 |
+| 52, 59 | A script runs as the caller and needs `read` and the executable bit. The bit is asked for only when the file itself is the command: `bash s.sh` needs `read` alone. | 8, 9 |
+| 56 | A call of `exec` sent twice runs twice. `exec` takes no request key in 0.1.0. A call to a connected server keeps its claim. | 5, 12 |
+| 57 | `exec` is listed with the verbs served at `/mcp/verbs`. | 10 |
+| 60 | `/.vfs/run` is retired. Of the run record only the claim before a call to a connected server stays. The blocks a tool call returns are normal files in the session's folder, or are left in the reply where there is no session. | 5, 12 |
+| 61, 62, 65 | A tool's function is handed a context found by its type: `ToolContext` for a plain function, which is run in a thread, and `AsyncToolContext` for an `async` one. A mismatch is refused when the tool is decorated. | 7 |
+| 67, 68 | A tool's manual is its docstring as written, with one row for each argument of the function's definition. No docstring is parsed. Another framework's tool object is not accepted, and no `jsonschema` dependency is added. | 4 |
+| 63, 66, 69 | A waiting call's identity is the tool's name, manual and `version=`. A tool asks a question through its context. | not in this work: the second part of spec 3 |
+| 54, 73 | `jq` is a builtin of the shell. wasiverse takes the place of wasi-python. | not in this work: spec 6, which folds both |
+
+Two rulings of the session spec bind this work. A session's folder is `/tmp/<owner id>/<id>` and is reached only by a call made through that session's handle (its rulings 9 and 14). Output beyond what a reply holds is saved there as a normal file, and its part 4, decision 14, says a tool call's streams are cut and saved by the same rule as a line's and leaves to this work how a block that is no text reaches a `Run`.
+
+## What moved in the tree since the sources were checked
+
+The 2026-11-25 sources were checked at `27f3d24d`, and the `exec` spec at `64179203`. Since then `dev` gained what those sources planned around, and each part reads its source with these in hand.
+
+- **`exec` is a verb on all four faces**, with the signature the umbrella's decision 1 gives (`src/vfs/base.py:2440`). `run`, `RunStep` and `SupportsRun` are renamed: `ExecStep` is at `src/vfs/steps.py:703` and `SupportsExec` at `src/vfs/storage/protocol.py:567`.
+- **A policy judges each step**, and answers allow or deny only (`src/vfs/decisions.py:39`). A policy that asks its caller, and the job that waits for the answer, are not built: they are the second part of spec 3.
+- **Every call is a row.** The call log is on `dev`, with a call's id and its parent's (`src/vfs/call_ids.py:87`, `:123`).
+- **The kernel store is built**, with a commit and a record written after it (`src/vfs/kernel_store/store.py:256`, `:268`). The claim before a call to a connected server has a store to be written to.
+- **A file carries its executable bit**, set by `chmod` and by a write.
+- **The shell of 0.1.0 is built with every command word a builtin.** Its default `PATH` is `/usr/bin:/bin` (`src/vfs/shell/host.py:153`), and no word is searched for on it.
+- **vfs is served over MCP**, and the `mcp` extra holds the SDK (`pyproject.toml:70`). The wire adapter reads an MCP reply into an answer (`src/vfs/mcp/testing.py:81`) as well as writing one (`src/vfs/mcp/reply.py:163`), so a connected server's reply has a reader already.
+- **The meta root's first landing is built**: a write beneath `/.vfs` outside the trash is `vfs.invalid`.
+- **Not built, and planned around**: the job; `holds_all`, which the job spec's decision 18 was to bring; a key list sent as one bound array, which waits until after 0.1.0; and the run record, which ruling 60 retired.
+
+## What the tree holds on `dev`
+
+Run on 2026-12-15 by the probe, on a SQLite file system with one policy that records each `ExecStep`.
+
+- **`/.vfs` is not a directory.** `ls /.vfs` and `stat /.vfs` answer `vfs.not_found` for the system and for a named caller, while `ls /.vfs/trash` succeeds and lists a deleted file. `/.vfs/bin`, `/.vfs/mcp`, `/.vfs/skills` and `/.agents` each answer `vfs.not_found`.
+- **`/.agents` is still reserved in the code and serves nothing.** `AGENTS_ROOT`, `tool_path` and `skill_path` stand (`src/vfs/paths.py:60`, `:673`, `:682`), and a write at `/.agents/tools/word_count/TOOL.md` answered `vfs.not_found`.
+- **`exec` runs nothing on a shipped storage.** A tool's path, a stored script with the bit and a missing path each answered `vfs.unsupported`, exit status 126, and the policy was shown no step. Words and an object together answered `vfs.invalid`, exit status 2.
+- **The kernel asks no permission map for `exec`.** A test storage that serves `exec`, mounted beneath a root posture of `none`, ran it for a caller with no grant and for a caller with no name. That is the protocol as written: a storage that declares `exec` judges the caller itself (`src/vfs/storage/protocol.py:567`). The row `"exec": Needs("read")` of `VERB_RUNGS` (`src/vfs/ops.py:375`) is read by no judgement the probe reached.
+- **A line runs no file.** In a directory holding `s.sh` with the bit set, `./s.sh` and `/work/s.sh` answered 127 "No such file or directory", `bash s.sh` and `sh s.sh` answered 127 "command not found", and a directory added to `PATH` changed nothing. `type grep` printed "grep is a shell builtin", and `hash` printed nothing.
+- **`exec` is listed at `/mcp/verbs` only when the capabilities hold it** (`src/vfs/mcp/schemas.py:236`), and no shipped storage declares it.
+- **None of the names exists.** `tool`, `Tool`, `ToolError`, `ToolContext`, `AsyncToolContext`, `Credential`, `CredentialResolver`, `add_tool`, `remove_tool`, `add_mcp`, `remove_mcp`, `holds_all` and `skill_paths` are absent from `src/`. The root storage has `holds` and `admits`.
+- **A posture and a grant already name a tool's path.** On a default file system three callers each held `read_write` at `/.vfs/bin/publish`. After `set_posture / none` each held `none`; after `set_posture /.vfs/bin read` each held `read`; after a grant of `contribute` at the path its grantee held `contribute` and the others `read`.
+
+## The fourteen parts
+
+| Part | What is true when it is done | Written from |
+|---|---|---|
+| 1 | This plan. | the ten specs |
+| 2 | `/.vfs` is a directory on every storage: `stat` answers it, `ls` lists the trash head, and it stays out of every listing that does not name it. `/.agents` is an ordinary name. A WebAssembly module is sniffed as `application/wasm`. | the meta root, decisions 1 to 6, 12, 15 to 17, 19 and 21 |
+| 3 | A storage answers what one caller holds at many paths in one call, as a mapping from path to rung, in one statement for each budget slice. | the rung at many paths; the job spec's decision 18 for `holds_all` itself |
+| 4 | A function marked `@tool` and registered is a name and a manual at `/.vfs/bin/<name>`. `stat`, `ls`, `tree`, scoped `glob` and `grep`, and `read` answer it by the caller's rung, and a name below `list` leaves no trace. Nothing runs. | the host tool, decisions on registration, names, the schema and the manual; the views, decisions 2 to 4 and 6 |
+| 5 | `exec` of a tool's path runs the function for a caller who holds `contribute`, given an object: `arguments={...}`, or the words `--json '{...}'`. `--help` prints the manual at `read` and runs nothing. The return becomes a `Run`, a `ToolError` an exit status, and a deadline or a spent budget its own status. The call is one policy step and one log row. | the umbrella, decisions 2, 3, 5, 6, 7 and 9; the host tool, the run step, the return and the budgets |
+| 6 | The words of a call are bound to the tool's schema by one table: options, positional words, connected input, and `@path`. A word the grammar refuses is exit status 2 and names the option. | the host tool, the binding table, the input binding and the feeding rule |
+| 7 | A tool's function is handed a context that carries the verbs as the caller, resolved from the directory the tool was run in, and names the caller, the directory, the environment and the session or `None`. | the host tool, the context; rulings 61, 62 and 65 |
+| 8 | `exec` of a stored file runs it as the caller: `read`, then the bit, then its kind from its first bytes. A bash script starts a new shell on its text. An interpreter this process does not hold answers 126 with bash's words, and so does a WebAssembly module until spec 6. | the umbrella, decisions 3 to 5; the executable-bit spec's decision 5 |
+| 9 | In a line, a command word that is no function and no builtin is found on `PATH` and started by one call of `exec`. A word with a slash is run at that path. `type`, `command -v`, `which` and `hash` report what was found. `bash s.sh` and `sh s.sh` need `read` alone. | the umbrella, decision 8; the views, decisions 7 to 10 |
+| 10 | A served vfs lists `exec` at `/mcp/verbs` where something can run, and `serve` refuses to start while a caller with no name could call a tool. | ruling 57; the catalogue posture's startup check |
+| 11 | A connected MCP server is a directory: `/.vfs/mcp/<server>/tools`, `resources` and `prompts`, each tool a manual rendered from the server's own description and schema, listed and read by the caller's rung. No tool is called. | the MCP directory, the three studies and the decisions on connection, snapshots, the catalogue, the manual and resources |
+| 12 | `exec` of a server's tool sends one call, behind a claim written and committed first. The reply becomes a `Run`, each failure has one classified answer, and a block that is no text reaches the caller by one stated rule. | the MCP directory, the send-once rule, the classification table and the blocks; ruling 60 |
+| 13 | A connected server is called with the credential the host's resolver returns for the call's actor and subject. Connections are pooled by that pair, a 401 is one stated answer, and no credential is logged, rendered or handed to a tool. | the per-caller credential, all sixteen decisions |
+| 14 | A host names the directories that hold skills, and each visible skill is listed at `/.vfs/skills/<name>`. | the views, decisions 5 and 6 |
+
+## The order, and what waits on what
+
+Part 2 is first and stands alone. Parts 3 and 8 depend on nothing else in this work and may be built beside it.
+
+- Part 4 follows 2 and 3: the directory it serves must exist, and a listing of many tools is one `holds_all`.
+- Part 5 follows 4, part 6 follows 5, and part 7 follows 5. Parts 6 and 7 do not depend on each other.
+- Part 9 follows 8 for a script and 6 for a tool typed with options.
+- Part 10 follows 5.
+- Part 11 follows 4, for the served head and the rule of visibility, and the three studies its source's decision 1 names are run before it is built.
+- Part 12 follows 11 and 6. Part 13 follows 12.
+- Part 14 follows 2 and 3 and nothing else.
+
+Parts 2 to 10 are the core of spec 5 without a connected server, and a host can ship tools when they land. Parts 11 to 13 are the connected server. Part 14 is the smallest and is the first to move if the release is short of time.
+
+Three things outside this work bind the order.
+
+- **The session spec.** Part 7's `ctx.session`, and the saving of a tool call's cut streams in a session's folder (part 5), need the session's handle and its folder. Whichever of the two lands second wires them: until then `ctx.session` is `None` and cut output is left in the reply. The session spec's part 5 runs `session.cli` through the session's guard and leaves `session.exec` forwarded; a call of `exec` made through a session is this work's to state, in part 5.
+- **The second part of spec 3.** A tool that asks (`ctx.interrupt`), `approval=True`, the identity of a waiting call and an MCP server's elicitation each need the job. They are written there, on the seams parts 5, 7 and 12 leave and name.
+- **Spec 6.** A stored WebAssembly program, `python3 s.py` and every program that comes from wasiverse. Part 8 answers 126 for each until then, and part 2 lands the media type spec 6 reads.
+
+## What each part owns
+
+A name is made by one part and read by the others.
+
+| Part | Names it makes | What it changes that exists |
+|---|---|---|
+| 2 | `media.WASM` | the synthesized rows of `/.vfs`; removes `AGENTS_ROOT`, `tool_path`, `skill_path` and the manifest names from `src/vfs/paths.py`; `Skill.to_entries(at=...)` |
+| 3 | `holds_all`, and the protocol a storage declares it by | the chunked rights read of the database storage |
+| 4 | `tool`, `Tool`, `add_tool`, `remove_tool`, the constructor's `tools=`, the catalogue, the manual's text, `SCHEMA_BYTES`, `TOOL_CATALOGUE_BYTES` | the router's read path for the head `/.vfs/bin` |
+| 5 | `ToolError`, `TOOL_INPUT_BYTES`, `TOOL_OUTPUT_BYTES`, the executor a plain function runs in | the route of `exec` for a path the kernel serves; the row for `exec` in `VERB_RUNGS` (`src/vfs/ops.py:375`) |
+| 6 | the binding table and its refusals | nothing outside the tools directory |
+| 7 | `ToolContext`, `AsyncToolContext` | nothing outside the tools directory |
+| 8 | the kernel's arm for a stored file | the route of `exec` for a storage that does not declare it; the hop budget's use (`src/vfs/base.py:185`) |
+| 9 | the machine's lookup request | the shell's default `PATH`, `type`, `command`, `which`, `hash`, and the command words `bash` and `sh` |
+| 10 | nothing | `verb_tools` (`src/vfs/mcp/schemas.py:236`) and the startup check of `serve` (`src/vfs/mcp/serve.py:236`) |
+| 11 | `add_mcp`, `remove_mcp`, `MCP_SERVER_LIMIT`, `MCP_LIST_FLOOR_MS`, `MANIFEST_DESCRIPTION_BUDGET` | the router's read path for the head `/.vfs/mcp` |
+| 12 | `MCP_IN_FLIGHT`, the claim's kind in the kernel store | nothing outside the MCP directory |
+| 13 | `Credential`, `CredentialResolver`, the constructor's `credentials=`, `MCP_CALLER_CONNECTIONS` | part 11's one connection a server becomes a pool |
+| 14 | the constructor's `skill_paths=` | the router's read path for the head `/.vfs/skills` |
+
+## What each part rules that its source left
+
+- **Part 2** rules whether the head `run` is still reserved beneath `/.vfs`, since ruling 60 retired the path the meta-root spec reserved it for.
+- **Part 3** rules where `holds_all` is made. The source took it from the job spec's decision 18, and the job is not built. The side taken: part 3 makes it, on today's chunked key-list builder, and the array bind replaces the builder later with no change of name.
+- **Part 4** rules what a tool's `ls -l` line and its `stat` row show, with no bytes stored and no owner, and what the source's shipped manuals become now that `/.vfs/bin` holds no builtin.
+- **Part 5** rules what the kernel proves before a thing it serves is run, since the kernel asks no permission map for `exec` today; the size of the executor that runs plain functions; and what a reply says when a tool's output is cut and there is no session's folder, which is the umbrella's one choice not taken.
+- **Part 6** rules what connected input does for a tool with no property that takes it.
+- **Part 8** rules how `env` and the descriptors other than standard input pass from a line to a script through a verb whose arguments are data, which the umbrella lists as not checked.
+- **Part 9** rules the default `PATH`. The views spec set it to `/.vfs/bin` when shipped programs lived there, and `dev` has `/usr/bin:/bin` with nothing searched for.
+- **Part 10** rules what "something can run" means for the list at `/mcp/verbs`: a registered tool, a connected server, or any storage that keeps the executable bit.
+- **Part 12** rules how an image, an audio block or an embedded resource of a server's reply reaches a `Run`, which the session spec's part 4 leaves here.
+- **Part 13** rules what a server configured with no resolver is called with.
+
+## Cost at the reference deployment
+
+The multiplier is the verb call: about 150,000 a day, about 20 a second at peak. No public figure gives the share that are `exec`. Each part states its own cost against these rules, and a part that breaks one is not fit to build.
+
+- **A call of a tool proves one rung at one path.** That is the cost of a `read`'s judgement today: no statement for the system, and one authority resolution and one posture read for a named caller. It is never a scan of the catalogue.
+- **A listing of `/.vfs/bin` or of a server's tools is one `holds_all`** for each budget slice of names, whatever the number of tools, and a listing sends no request to a connected server inside its refresh floor.
+- **A call leaves one row of the call log**, as every verb call does, and one policy step.
+- **No lock and no transaction is held across a tool's body or a server's reply.** A tool call lasts from milliseconds to minutes. The claim before a call to a connected server is written and committed before the call is sent, and the record after it is a second commit. A design that holds a row lock or an open transaction while a function or a remote server runs is rejected here, since every caller shares the one database.
+- **A plain function runs in a thread of a bounded executor**, and a call that finds it full waits within its deadline or is refused; it never blocks the event loop the other 20 calls a second share.
+- **A connected server's connections are bounded**: one supervisor a server without part 13, and a pool bounded by a stated constant with it. The bound is a figure a host may raise and is not a cap on the number of callers.
+- **A stored script adds one read of its body** and one new instance of the shell machine, and the hop budget of 16 bounds a script that runs a script.
+- **Nothing is added to an index pass, a rebuild or a write.** A tool is no row of a storage: its name and its manual are in the process that registered it.
+
+## Earlier decisions this work reverses
+
+Each part repeats its own under the template's heading. The umbrella's section "What this reverses" lists the nine reversals rulings 47 to 60 made; the parts add these.
+
+- **The host tool admits a call at `read`** (its decision 5). Ruling 52 makes it `contribute`, and part 5 carries it.
+- **`/.vfs/bin` holds shipped programs, and `cat /.vfs/bin/grep` reads a manual** (the views, decisions 1 and 3). Ruling 53 leaves only what `exec` runs, and part 4 drops the shipped entries.
+- **Install by ordinary writes into a directory on `PATH`** (the views, decision 11) stands for a script, and is no longer the way a shipped program arrives. Part 9 states it.
+- **Blocks saved at `/.vfs/run/<id>/<i>`** (the MCP directory). Ruling 60 retires the path, and part 12 carries the replacement.
+- **`holds_all` belongs to the job spec.** Part 3 takes it.
+- **`/.agents/tools/<name>/TOOL.md` as a tool's address.** Part 2 removes the namespace and part 4 gives a tool its path.
+
+## What is left out, and where it goes
+
+- `ctx.interrupt`, `approval=True`, the identity of a waiting call by `version=`, and an MCP server's elicitation: the second part of spec 3.
+- A stored WebAssembly program, the language guests and every wasiverse program: spec 6.
+- `jq`: spec 6, which folds it.
+- A manual printed by each builtin, which the umbrella's choice 1 names as work ruling 53 leaves: the shell's, and no part of this work.
+- A request key for `exec`: ruling 56 leaves it out of 0.1.0.
+- A tool that is another framework's object: ruling 68.
+- A bare name on the default `PATH` for a connected server's tool. The MCP directory's choice 1 keeps the full path and lets a caller add the server's `tools` directory to its own `PATH`; part 11 carries it.
+- Ranked search over the tool catalogue. The ten specs list it under spec 5 as found with no spec and with no roadmap story. It is taken here as after 0.1.0, since `ls`, `glob` and `grep` over the manuals find a tool by name and by word, and a later ranked search adds a verb's scope and changes no name. It is put as a choice below.
+
+## Choices to confirm
+
+Each is put once, with the side this plan takes. The first three are the ones [the ten specs](../2026-12-08-ten-specs-stand-between-the-tree-and-0-1-0/work.md) list for spec 5.
+
+1. **Per-principal credentials for a connected server.** The side taken: the host's resolver returns a credential for the pair of actor and subject on each call, vfs stores none, and a server with no resolver is called with the one credential it was configured with. The other side is that vfs stores a credential for each principal, which makes vfs a secret store.
+2. **Whether the run record's status document is kept.** The side taken: it is not. The line's row in the call log holds its text, and each `exec` a line makes leaves a row whose parent is the line's.
+3. **What a tool call's reply says when its blocks are cut and there is no session's folder.** The side taken: the blocks stay in the reply, the wire adapter's budgets decide what is cut, and the marker says that nothing was saved, as a line's does.
+4. **How a block that is no text reaches a `Run`.** The side taken, for part 12 to prove or change: a text block is written to standard output; any other block is saved as a normal file in the session's folder and standard output holds one line naming its path and media type; with no session the line names the block's media type and size and says it was not kept.
+5. **Whether the skills view is in 0.1.0.** The side taken: it is, as part 14, last, and it is the first part to move after the release if time is short.
+6. **Whether ranked search over the tool catalogue is in 0.1.0.** The side taken: it is not.
+7. **`holds_all` is made by part 3 and not by the job.** The side taken: part 3.
+8. **The default `PATH` of a line.** The side taken, for part 9: `/.vfs/bin` first, then `/usr/bin:/bin` as today, so a registered tool is found by its bare name and nothing a script written for Linux expects is removed.
+9. **Whether `/.vfs/bin`, `/.vfs/mcp` and `/.vfs/skills` are listed when they are empty.** The side taken: each is a directory of the root on every file system and is empty when nothing is registered, connected or configured, so `ls /.vfs/bin` never answers an error and a `PATH` never names a directory that is missing. The other side lists a head only while it holds something, and `ls /.vfs` then differs from one file system to the next.
+
+## Not checked
+
+- No part is written, so no decision above is checked against its source line by line. The table of parts names decisions by their subject; each part gives the numbers.
+- The three studies the MCP directory's decision 1 puts before any build were not run: one owner of a connection on real stdio and streamable HTTP, on two Python versions, counting what a cancelled request and a killed server leave; a census of three or four real servers' catalogues against the binding rules; and negotiation with a server of an older protocol version and with one that keeps a session id.
+- The share of verb calls that are `exec` is not known, and nothing here measured the cost of a call in counted statements.
+- Nothing of the design was prototyped. The probe shows what `dev` answers today and nothing about what is planned.
+- The session branch was read at `840e4a40`, where its part 3 is in progress. A change to its part 4, decision 14, or to how a handle carries its folder changes parts 5, 7 and 12.
+- The sizes the ten specs give for spec 5, a core of 8 agent-weeks and 11 in full, were not divided among the parts.
+- No spec review was run on this plan.
+
+## One line
+
+A tool is a path beneath `/.vfs` whose name needs `list`, whose manual needs `read` and whose call needs `contribute`; `exec` runs it, and a stored script, as the caller; and the work is cut into fourteen parts, of which the meta root comes first and the connected server last.
