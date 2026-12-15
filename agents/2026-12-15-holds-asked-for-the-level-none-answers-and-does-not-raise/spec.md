@@ -14,7 +14,7 @@ A storage asked `holds(path, level="none")` answers a successful `Outcome` for e
 
 ## What the code does today
 
-Run on 2026-12-15 on the root storage of the default file system, after one write.
+Run on 2026-12-15 on the root storage of the default file system.
 
 - **`holds` at `none` raises for every caller.** `holds(path=Path("/x"), level="none", authority=...)` raised `KeyError: 'none'` for the system, for a named caller and for a caller with no name.
 - **The raise is in the last step.** The caller is resolved and the posture rows are read, and then `grant_refusal` asks `gate.resolution.at(gate.needs.primary)` (`rights.py:1017`), which indexes a mapping that has no entry for `none` (`rights.py:229`).
