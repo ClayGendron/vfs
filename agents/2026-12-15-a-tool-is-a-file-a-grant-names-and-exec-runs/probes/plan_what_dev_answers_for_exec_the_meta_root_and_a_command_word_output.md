@@ -1,6 +1,6 @@
 # Output of `plan_what_dev_answers_for_exec_the_meta_root_and_a_command_word.py`
 
-Run on 2026-12-15 on the branch `a-tool-is-a-file-a-grant-names-and-exec-runs` at `ebe16525`, whose `src/` and `crates/` equal `dev` at `f1693f56`, with `uv run --no-sync python <the probe>` from the repository root, on the default in-memory file system.
+Run on 2026-12-15 on the branch `a-tool-is-a-file-a-grant-names-and-exec-runs`, with `uv run --no-sync python <the probe>` from the repository root, on the default in-memory file system. It was run twice: at `ebe16525`, whose `src/` and `crates/` equal `dev` at `f1693f56`, and at `5cf5b8c0`, whose `src/` and `crates/` equal `dev` at `c279eb26`. The two outputs are the same in every line.
 
 ```
 ## The set-up: a directory ann may write, a script with the executable bit, and one deleted file
