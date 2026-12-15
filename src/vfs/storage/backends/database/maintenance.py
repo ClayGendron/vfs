@@ -23,6 +23,7 @@ from vfs.offload import call_offloaded, offload_pool
 from vfs.paths import Path
 from vfs.rendering.seam import failure
 from vfs.results import A, ErrorKind, Maintenance, ResultError, RetentionReport, Severity, classified, refused
+from vfs.storage.backends.database.descent import outside_tmp
 from vfs.storage.backends.database.dialects import BLOB_PAGE_BYTES, chunked
 from vfs.storage.backends.database.edges import EdgeRebuildState, collect_edge_drift, repair_edge_drift
 from vfs.storage.backends.database.embed import (
@@ -565,8 +566,9 @@ async def _gram_phases(context: MaintenanceContext, tables: VFSTables, lost: asy
     notes = list(result.errors)
     if lost.is_set():
         return lease_lost_result()
+    bounds = outside_tmp(tables.entry, context.host.profile, keeps_folders=context.host.keeps_folders)
     result = await context.execute_maintenance(
-        "rebuild", lambda session: build_epoch(session, tables, state, offload_pool()), Maintenance
+        "rebuild", lambda session: build_epoch(session, tables, state, offload_pool(), bounds), Maintenance
     )
     if not result.success or state.epoch is None:
         return with_notes(result, notes)
@@ -617,7 +619,8 @@ async def _refresh_phases(
     host = context.host
     state = DeltaState(token=token)
     build = partial(build_delta, tables=tables, state=state, executor=offload_pool(), profile=host.profile)
-    build = partial(build, membership_budget=host.membership_budget)
+    bounds = outside_tmp(tables.entry, host.profile, keeps_folders=host.keeps_folders)
+    build = partial(build, membership_budget=host.membership_budget, index_bounds=bounds)
     result = await context.execute_maintenance("refresh", build, Maintenance)
     if not result.success:
         return with_notes(result, notes)
@@ -669,6 +672,7 @@ async def _chunk_pass(
             carry_embeddings=not host.embedding_stale,
             verb=context.verb,
             seek=not regenerate,
+            keeps_folders=host.keeps_folders,
         )
         sliced = await context.execute_leased(context.verb, lease_fenced(tables, token, work), Maintenance)
         if not sliced.success:

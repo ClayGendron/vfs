@@ -294,9 +294,19 @@ A session belongs to the people it was made for, and is stored under their [owne
 
 A session protects files from stale changes. It refuses to change a file that has changed since the agent last saw it, and it refuses to change a file the agent never saw. The note it keeps for each file is a [stamp](#stamp). A session's work is split into [turns](#turn), and a session can be taken back to an earlier turn or copied from one.
 
-A session gives no access to anything. Every call made through it is checked against what its owner may do at that moment. A session is not a file and has no path.
+A session gives access to one thing, its own [session folder](#session-folder). Every other call made through it is checked against what its owner may do at that moment. A session is not a file and has no path.
 
 The stored session is part of a design that is not yet built. [Sessions and Turns](planned-api/sessions-and-turns.md) has its details.
+
+## Session folder
+
+A session folder is the directory a [session](#session) has for its working files. Its path is `/tmp`, then a name made from the session's [owner id](#owner-id), then the session's id, such as `/tmp/alice/conv_123`. `session.temp_path` gives the path.
+
+A session folder is reached only through its session. A call made through the session may read and change everything in the folder, whatever else its owner may do. Every other caller, the same person through another session included, finds nothing there, and only the system authority reaches every folder. No grant opens a session folder, because no right is stored at or beneath `/tmp`.
+
+A file in a session folder is an ordinary [entry](#entry) with versions, and it goes to the [trash](#trash) when the session deletes it. It is in no index, so no search returns it. The folder ends with its session: when the session is removed or expires, the folder and everything in it, the deleted rows too, are removed for good.
+
+A session has a folder where the root [storage](#storage) keeps session folders. The SQLite, Postgres and in-memory storages do.
 
 ## Stamp
 

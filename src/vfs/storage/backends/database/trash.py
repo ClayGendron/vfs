@@ -84,6 +84,7 @@ from vfs.paths import (
     TRASH_ROOT,
     Path,
     address_of,
+    beneath_tmp,
     byte_length,
     is_trash_path,
     trash_path_of,
@@ -136,6 +137,7 @@ from vfs.storage.backends.database.serialized import (
     serialize,
     snapshot_columns,
 )
+from vfs.storage.backends.database.session_folders import stamp_crossed
 from vfs.storage.backends.database.staging import occupant_exists, required_refusal
 from vfs.storage.backends.database.trash_history import record_change
 from vfs.storage.grants import LEVEL_RANK, ancestors_and_self
@@ -548,12 +550,15 @@ async def restore_rows(
     *,
     judge: Callable[[AsyncSession], Awaitable[tuple[tuple[ResultError, ...], RestorePlan | None]]],
     mint: VidMint,
+    keeps_folders: bool = False,
 ) -> Rows[Change]:
     """Bring back the newest deleted row at each target's path, in place or at *to*, judged in request order.
 
     *judge* runs right after the serialization point and returns the plan's
     refusals or claims (built via :func:`restore_plan` under the caller's
-    rights, ``to``/``parents`` rules, and preconditions).
+    rights, ``to``/``parents`` rules, and preconditions). With
+    *keeps_folders* an entry restored on the other side of ``/tmp``
+    from where it was deleted is stamped for the next chunk pass.
     """
     del profile, parameter_budget, membership_budget, mint
     await serialize(session, tables.lock)
@@ -562,7 +567,7 @@ async def restore_rows(
         return refused("restore", *refusals)
     assert plan is not None and plan.call is not None and plan.live is not None
     assert plan.judged is not None and plan.plan is not None
-    return await _apply_restore(plan.call, plan.live, plan.judged, plan.plan)
+    return await _apply_restore(plan.call, plan.live, plan.judged, plan.plan, keeps_folders=keeps_folders)
 
 
 # ---------------------------------------------------------------------------
@@ -1031,7 +1036,7 @@ async def _plan_moved_restore(
 
 
 async def _apply_restore(
-    call: _Restore, live: Mapping[str, RowMapping], judged: _Judged, plan: _RestorePlan
+    call: _Restore, live: Mapping[str, RowMapping], judged: _Judged, plan: _RestorePlan, *, keeps_folders: bool = False
 ) -> Rows[Change]:
     """Write a planned batch inside its claim window, and answer each restored row as it stands afterwards."""
     session, entry, profile, membership_budget = call.session, call.tables.entry, call.profile, call.membership_budget
@@ -1043,6 +1048,11 @@ async def _apply_restore(
     if isinstance(anchor_parents, ResultError):
         return refused("restore", anchor_parents)
     await _rewire_restored(call, live, judged.claims, plan.moved, anchor_parents)
+    if keeps_folders and (moved := plan.moved) is not None:
+        into_tmp = beneath_tmp(str(moved.dest))
+        if into_tmp != beneath_tmp(moved.row["path"]):
+            landed = [moved.row["entry_id"], *(entry_id for entry_id, _, _ in moved.descendants)]
+            await stamp_crossed(session, call.tables, profile, membership_budget, landed, into_tmp=into_tmp)
     who = Authority.system() if call.authority is None else call.authority
     to_map = {c.row["entry_id"]: str(c.dest) for c in judged.claims if not c.in_place}
     await record_change(session, call.tables, "restore", who, now, [c.row for c in judged.claims], to=to_map)

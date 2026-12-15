@@ -211,6 +211,11 @@ class KernelStore:
         return self._engine_core().engine
 
     @property
+    def opened(self) -> bool:
+        """Whether this store has built its engine core, which its first use does and nothing else."""
+        return self._core is not None
+
+    @property
     def dropped(self) -> int:
         """Rows written behind that were dropped: by the bound, by a flush that can never land, or at close."""
         return self._writer.dropped

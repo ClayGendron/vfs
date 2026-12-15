@@ -41,7 +41,7 @@ from vfs.decisions import Decision
 from vfs.kernel_store import DESTROY_CHUNK, KernelStore, PassCursor
 from vfs.kernel_store import destroy as destroy_mod
 from vfs.kernel_store.calls import _cutoff_and_floor, call_writers_destroyer
-from vfs.results import Severity
+from vfs.results import ResultError, Severity
 from vfs.steps import Step
 from vfs.storage.backends.database import seams
 from vfs.storage.backends.database.failures import StaleSnapshot
@@ -1305,10 +1305,20 @@ async def test_a_failed_pass_keeps_its_chunks_and_warns(place: RecordPlace, capl
         await _seed_calls(fs._kernel_store, expired_rows)
 
         tries = 0
+        sessions_ended = False
+        end_sessions = fs._end_sessions
+
+        async def end_sessions_then_count() -> ResultError | None:
+            nonlocal sessions_ended
+            left = await end_sessions()
+            sessions_ended = True
+            return left
+
+        fs._end_sessions = end_sessions_then_count
 
         async def fail_third_chunk() -> None:
             nonlocal tries
-            tries += 1
+            tries += sessions_ended
             if tries == 3:
                 seams.clear("kernel-store:before-try")
                 raise DatabaseError("DELETE", {}, RuntimeError("injected chunk 3 fault"))

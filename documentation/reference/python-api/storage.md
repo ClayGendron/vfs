@@ -27,9 +27,11 @@ A backend that declares the `replay` trait as `keyed` keeps the answers to keyed
 
 A file system keeps its records, its sessions and jobs among them, in the place its root storage names through `record_place`, a `RecordPlace`. The property is optional and is read once, when the file system is made. A backend that has none, or returns `None`, has its file system keep its records in memory. A backend that returns a place names a SQLite file or a Postgres database, and writes no table and no statement for it: the kernel makes its own tables there, on an engine of its own. A place's `label` names it in a message, and its URL is never printed.
 
+A root storage that has the five members of `SupportsSessionFolders`, in `vfs.storage`, keeps a folder for each session under its `/tmp`. The file system reads the protocol once, when it is made, and from then on makes a session's folder in `fs.session` and ends it with the session. Such a storage seals every caller but the system authority out of `/tmp`, admits a call to the folder its authority carries, and indexes nothing beneath `/tmp`. Its `purge_session_folder` removes one slice of a deleted folder for good and answers what is left as a `FolderLeft`. The SQLite, Postgres and in-memory storages have the protocol; a storage without it gives its file system's sessions no folder, and its own `/tmp` is an ordinary directory.
+
 ```python
 from vfs import ResolvedPair, ScopeChannel, StorageBackend
-from vfs import RecordPlace, VidMint
+from vfs import FolderLeft, RecordPlace, VidMint
 ```
 
 ::: vfs.StorageBackend
@@ -41,6 +43,8 @@ from vfs import RecordPlace, VidMint
 ::: vfs.VidMint
 
 ::: vfs.RecordPlace
+
+::: vfs.FolderLeft
 
 ## Typed Storage Calls
 

@@ -208,6 +208,7 @@ def pushdown_terms(
     *,
     hide_meta: bool,
     trashed: bool = False,
+    index_bounds: Sequence[ColumnElement[bool]] = (),
 ) -> Pushdown:
     """The SQL terms the candidate fetch may carry beside the id chunk.
 
@@ -221,9 +222,10 @@ def pushdown_terms(
     budget so the id chunk always keeps room, and a channel wider than
     *fan_arms* (the caller's channel fan, one OR branch per arm) is
     dropped whole — narrowing is a convenience the statement may
-    decline; ``passes_gates`` stays the authority.
+    decline; ``passes_gates`` stays the authority. A search's
+    *index_bounds* always ride, beside the liveness term.
     """
-    liveness = liveness_filters(entry, profile, include_meta=not hide_meta, trashed=trashed)
+    liveness = [*liveness_filters(entry, profile, include_meta=not hide_meta, trashed=trashed), *index_bounds]
     terms: list[ColumnElement[bool]] = [*liveness]
     binds = static_binds(liveness)
     ceiling = membership_budget // 2
@@ -279,6 +281,7 @@ async def entries_for_scan(
     scope_roots: Sequence[str] = (),
     scope_facts: ScopeFacts = NO_SCOPE_FACTS,
     view: Visibility | None = None,
+    index_bounds: Sequence[ColumnElement[bool]] = (),
 ) -> ScanNominees:
     """Scan-tier candidate entry rows in path order, capped at *limit*.
 
@@ -313,18 +316,20 @@ async def entries_for_scan(
     group's terms, and the deadline, read before each statement, does
     not interrupt one in flight; a predicate over a bound list of the
     caller's spans is the direction that stops that work growing with
-    the caller's grants.
+    the caller's grants. *index_bounds* are a search's own terms, which
+    every statement carries beside the base and which spend their binds
+    with the rights.
     """
     entry = tables.entry
     kinds = kind_membership(entry)
-    base = [kinds.predicate]
+    base = [kinds.predicate, *index_bounds]
     if not everything:
         base.append(rare(profile, ~entry.c.encoded))
     columns = [entry.c.entry_id, *(entry.c[field] for field in sorted((fetched | FETCH_RIDE) - {"content", "vid"}))]
     clauses = None if view is None else view.clauses()
     cap = min(parameter_budget // 2, profile.expression_depth_budget - EXPRESSION_DEPTH_RESERVE)
     groups = [] if clauses is None else _packed(clauses, cap)
-    spend = max((group.binds for group in groups), default=0)
+    spend = max((group.binds for group in groups), default=0) + static_binds(index_bounds)
     rights: list[tuple[ColumnElement[bool], ...]] = [()] if clauses is None else [(g.predicate,) for g in groups]
     # The ext ride fits what the widest group leaves; wider, it drops to the gate.
     room = min(membership_budget, dialects.membership_budget(profile, parameter_budget - spend))

@@ -11,6 +11,7 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 
 - [`AsyncSession`](sessions.md#vfs.AsyncSession): one caller and one file system, with calls you `await`.
 - [`Session`](sessions.md#vfs.Session): the same, with plain calls.
+- [`session_temp_path`](sessions.md#vfs.session_temp_path): the path of a session's folder under `/tmp`, from its owner id and id.
 
 ## Steps
 
@@ -114,6 +115,7 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 - [`ScopeChannel`](storage.md#vfs.ScopeChannel): the scope of a search, as a backend gets it.
 - [`RecordPlace`](storage.md#vfs.RecordPlace): the database a root storage names for the file system's records.
 - [`VidMint`](storage.md#vfs.VidMint): what a storage backend makes its vids with.
+- [`FolderLeft`](storage.md#vfs.FolderLeft): what one slice of a session folder's purge left standing.
 
 ## Search
 

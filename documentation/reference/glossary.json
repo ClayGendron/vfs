@@ -105,6 +105,11 @@
     "types": ["AsyncSession", "Session"]
   },
   {
+    "term": "Session folder",
+    "summary": "The directory under /tmp a session keeps its working files in, reached only through that session and removed with it.",
+    "types": []
+  },
+  {
     "term": "Stamp",
     "summary": "A note a session keeps that the agent has seen one path, and what was there when it did.",
     "types": []

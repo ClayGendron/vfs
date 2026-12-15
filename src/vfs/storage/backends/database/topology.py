@@ -43,7 +43,7 @@ from vfs.models import Change, content_digest, encoded_at_creation
 from vfs.models.rows import vid_at
 from vfs.models.versioning import diff_line_count
 from vfs.ops import VERB_RUNGS
-from vfs.paths import MAX_STORED_PATH_LENGTH, ROOT, Path, byte_length
+from vfs.paths import MAX_STORED_PATH_LENGTH, ROOT, Path, beneath_tmp, byte_length
 from vfs.results import ErrorKind, ResultError, Rows, already_exists, classified, refused, stale_vid
 from vfs.results.kinds import TARGET_KEY
 from vfs.storage.backends.database.authorized import (
@@ -92,6 +92,7 @@ from vfs.storage.backends.database.serialized import (
     serialize,
     snapshot_columns,
 )
+from vfs.storage.backends.database.session_folders import stamp_crossed
 from vfs.storage.backends.database.staging import occupant_exists, occupant_record, required_refusal
 from vfs.storage.backends.database.trash import tombstone_roots
 from vfs.storage.backends.database.trash_history import record_change
@@ -205,6 +206,7 @@ class _Transfer:
     dest_required: Mapping[Path, VidOrAbsent]
     move_srcs: Counter[Path]
     committed_kinds: dict[str, str]
+    keeps_folders: bool = False
 
     @property
     def entry(self) -> Table:
@@ -342,6 +344,7 @@ async def transfer_rows(
     if_vids: Mapping[Path, VidOrAbsent] | None = None,
     if_dest_vids: Mapping[Path, VidOrAbsent] | None = None,
     mint: VidMint,
+    keeps_folders: bool = False,
 ) -> Rows[Change]:
     """Adjudicate and apply a batch of moves or copies, pair by pair.
 
@@ -388,6 +391,7 @@ async def transfer_rows(
         dest_required=if_dest_vids or {},
         move_srcs=move_srcs,
         committed_kinds=committed_kinds,
+        keeps_folders=keeps_folders,
     )
     ledger = _Ledger()
     for pair in operations:
@@ -621,6 +625,10 @@ async def _apply_move(
     moved = await _execute_move(call, src_row, dest, plan.parent_id, postures, own)
     if isinstance(moved, ResultError):
         return _Refusal([moved])
+    into_tmp = beneath_tmp(str(dest))
+    if call.keeps_folders and into_tmp != beneath_tmp(src_row["path"]):
+        landed = [src_row["entry_id"], *moved]
+        await stamp_crossed(call.session, call.tables, call.profile, call.membership_budget, landed, into_tmp=into_tmp)
     change = _pending(dest, "created", src_row, src_row["version"] + 1, src_row["entry_id"])
     return _Landed(change, [src_row["entry_id"], *moved], replaced=occupant)
 

@@ -15,7 +15,11 @@ from vfs import AsyncSession, Session
 A session is for one principal, for several, or for the system. `session.audience` holds the people a handle was made for, and the three calls that add or remove a member of a session of several people.
 
 ```python
-from vfs import AsyncSessionAudience, AudienceChange, SessionAudience
+from vfs import (
+    AsyncSessionAudience,
+    AudienceChange,
+    SessionAudience,
+)
 ```
 
 ::: vfs.AsyncSessionAudience
@@ -23,6 +27,16 @@ from vfs import AsyncSessionAudience, AudienceChange, SessionAudience
 ::: vfs.SessionAudience
 
 ::: vfs.AudienceChange
+
+## The Folder of a Session
+
+Where the root storage keeps session folders, each session has a folder of its own under `/tmp`, reached only through that session. `session.temp_path` is its path. `session_temp_path` gives the same path from a row of a listing, for a host that lists sessions as the system authority.
+
+```python
+from vfs import session_temp_path
+```
+
+::: vfs.session_temp_path
 
 ## A Listing
 

@@ -1163,8 +1163,11 @@ class AsyncVirtualFileSystem(Kernel):
         reclaims every marker, and ends each audience left with no session. When the rows that
         wait cannot be stored the expiry is skipped, because a use may be among them. A place
         that holds no kernel table has no session to end, and the pass makes no table there.
+        A kernel that keeps no call log and has not used its store does not open it for the pass.
         """
         store = self._kernel_store
+        if not self._call_log.enabled and not store.opened:
+            return None
         drained: KernelStoreUnavailable | None = None
         try:
             await store.drain()

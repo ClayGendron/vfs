@@ -58,7 +58,7 @@ from vfs.storage.backends.database.addressing import addressed_by
 from vfs.storage.backends.database.authorized import fenced, opening, remember
 from vfs.storage.backends.database.caller_rights import names_caller_fields, stamped, view_for
 from vfs.storage.backends.database.commits import CommitInDoubt, commit
-from vfs.storage.backends.database.descent import ROOT
+from vfs.storage.backends.database.descent import ROOT, outside_tmp
 from vfs.storage.backends.database.dialects import (
     StaleSnapshot,
     op_execution_options,
@@ -290,7 +290,6 @@ class DatabaseStorage:
         # Resolved authorities, one per subject set, revalidated by their stamps and the relabels in flight.
         self._rights = RightsCache()
         # Whether this storage is a kernel's root and keeps each session's folder under ``/tmp``.
-        self._keeps_folders = False
         self._replays = ReplayStore(self._host, hours)
         self._embed_concurrency = embed_concurrency
         self._embed_timeout = embed_timeout_seconds
@@ -789,6 +788,7 @@ class DatabaseStorage:
                 ranker=self._ranker,
                 records=records,
                 scope=admitted,
+                index_bounds=outside_tmp(host.tables.entry, host.profile, keeps_folders=host.keeps_folders),
                 mint=self._host.mint,
             ),
             Ranking,
@@ -1058,6 +1058,7 @@ class DatabaseStorage:
                 self._host.membership_budget,
                 judge=judge,
                 mint=self._host.mint,
+                keeps_folders=self._host.keeps_folders,
             ),
             keyed,
         )
@@ -1392,7 +1393,7 @@ class DatabaseStorage:
 
         Rights resolved before the call are dropped, so none of them reaches ``/tmp`` after it.
         """
-        self._keeps_folders = True
+        self._host.keeps_folders = True
         self._rights = RightsCache()
 
     async def session_folder_life(self, folder: str) -> str | ResultError | None:
@@ -1722,7 +1723,7 @@ class DatabaseStorage:
             host.membership_budget,
             self._named(authority),
             self._rights if cached else None,
-            keeps_folders=self._keeps_folders,
+            keeps_folders=self._host.keeps_folders,
         )
 
     async def _viewed(
@@ -2042,6 +2043,7 @@ class DatabaseStorage:
                 if_vids=if_vids,
                 if_dest_vids=if_dest_vids,
                 mint=host.mint,
+                keeps_folders=host.keeps_folders,
             ),
             keyed,
         )

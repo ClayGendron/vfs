@@ -143,6 +143,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from concurrent.futures import Executor
 
+    from sqlalchemy import ColumnElement
     from sqlalchemy.engine import RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -259,6 +260,7 @@ async def search_rows(
     records: Sequence[ResultError] = (),
     view: Visibility | None = None,
     scope: AdmittedScope | None = None,
+    index_bounds: Sequence[ColumnElement[bool]] = (),
     mint: VidMint,
 ) -> Ranking:
     """One row per entry, best first: the legs fused, the index side unioned with the overlay.
@@ -280,7 +282,9 @@ async def search_rows(
     can see, so a hidden row never moves a visible score — and the
     lexical leg scores only visible chunks; see :func:`~vfs.storage.backends.database.lexical.visible_lexicon`
     for what that costs. Both legs and the overlay pass every row
-    through the view.
+    through the view. *index_bounds* ride the pushdown of both ranked
+    legs and the overlay's nomination, so a row they leave out is
+    returned by no leg whatever index rows it holds.
     """
     ranker = ranker or Ranker()
     terms = list(dict.fromkeys(tokenize(query)))
@@ -307,6 +311,7 @@ async def search_rows(
         gates.wanted,
         hide_meta=not (gates.admissions or gates.scoped),
         trashed=trashed,
+        index_bounds=index_bounds,
     )
     gated = _Gates(gates, pushdown, trashed)
     fetched = effective_columns(columns, content=False)
@@ -428,6 +433,7 @@ async def search_rows(
             scope_roots=channels.roots,
             scope_facts=scope_facts(entry, profile, parameter_budget, membership_budget, channels.arms),
             view=view,
+            index_bounds=index_bounds,
         )
         verdicts, completed = await gated.judge(executor, nominees.rows, deadline)
         # The scan stops between statements at the wall and writes no record of its own.

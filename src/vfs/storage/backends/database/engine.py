@@ -202,6 +202,7 @@ class EngineHost(EngineCore):
         if embedder is not None and native_embedding is None:
             native_embedding = NativeEmbeddingConfig(dimension=embedder.dimension)
         self.tables: VFSTables = build_vfs_tables(schema=schema, native_embedding=native_embedding)
+        self.keeps_folders = False
         self.embedder = embedder
         self.native_embedding = native_embedding
         # What everyone holds at the root of a freshly provisioned mount;
