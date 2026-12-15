@@ -72,7 +72,7 @@ class SavedStream(BaseModel, frozen=True):
     left out.
     """
 
-    stream: Stream
+    stream: Literal["stdout", "stderr"]
     """Which stream the file holds: ``stdout`` or ``stderr``."""
     path: str
     """The whole path of the file, from ``/``, as a verb takes it and not quoted for a shell."""

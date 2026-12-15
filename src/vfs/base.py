@@ -4685,12 +4685,18 @@ class AsyncVirtualFileSystem(Kernel):
         An error made here names the root of the :term:`mount` as the storage sees it. The step that
         restores paths then turns that into the mount's path. Every call on a storage comes here, so
         once ``close()`` has emptied the mount table every verb is refused here, before the storage.
+        A changing call through a session carries the session's filing; a call a policy makes for
+        itself while it is being asked is not the session's change and carries none.
         A call a close overtook in the storage gets that refusal for any failed answer, rows and all; a success is kept.
         """
         if not self._mounts:
             return refused(op, closed_error(), answer=answer)
         note_current_mount(self, str(mount.path))
-        if op in MUTATING_OPS and (label := current_session(self)) is not None:
+        if (
+            op in MUTATING_OPS
+            and (label := current_session(self)) is not None
+            and self not in decisions.current_context().consulting
+        ):
             filing = await self._filing(mount, label)
             if isinstance(filing, ResultError):
                 return refused(op, filing, answer=answer)

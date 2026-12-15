@@ -5,6 +5,7 @@ A draft, written on 2026-12-13 against `dev` at `63e83d8d`, and reworked the sam
 ## The outcome wanted
 
 - Every change made through a session leaves, on the mount it changed, one row for each entry it changed. The row says which session, by the session's life, which turn, what was done, and what the entry was before.
+- A change a policy makes for itself while it is asked about a session's change is not the session's change. It leaves no row, so the session's rewind neither names it nor undoes it. This was added after the security review of the whole branch, which ran a policy's ledger write into a session's record.
 - The row is written in the transaction that makes the change. A change that commits has its rows, and a change that does not commit has none. No change of a session is missing from its record, whatever fails after it.
 - A change made through no session writes no row and sends no statement for this record.
 - A batch of 10,000 files through a session writes its 10,000 rows in six bounded pages.

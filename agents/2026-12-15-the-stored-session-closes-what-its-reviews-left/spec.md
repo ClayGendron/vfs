@@ -41,7 +41,7 @@ The fork, the turns and the shell state (parts 6 to 8):
 - **F17. Five guards of the fork have no test:** that step 6 passes the making's time, `last_used_at` at the opening, a held name refused before any lock, the `ORDER BY` under the `LIMIT` of `copy_turns`, and the Postgres case of a making cancelled at its commit. `tests/kernel_store/test_forks.py` holds an `assert not writing.done()` after one `asyncio.sleep(0)` that cannot fail.
 - **F18. A stored shell state is not fully checked when it is read back** (`src/vfs/turns.py:89-102`). A relative `cwd`, a `cwd` with a NUL, a 3,000-byte `cwd`, and variables named as the host's own (`TMPDIR`, `PWD`) are accepted. Only a direct write to the database reaches it. Run, at part 6's commit.
 - **F19. `export IFS=x` is carried to the next line and changes its word splitting.** A shell does not take `IFS` from its environment. Run.
-- **F20. The sync `Session` is built the same way in two places** (`src/vfs/sync.py:321`, `src/vfs/sync_session.py:199`).
+- **F20. A handle of a removed session, used after the name is made again, files its next change under its old turn number in the new session's record.** The handle keeps the turn it was in; the record's row then names a turn the new session never opened. Read, by the security review of the whole branch.
 
 The stamps, the saved output, the folder and the session row (parts 2 to 5):
 
@@ -56,6 +56,15 @@ The stamps, the saved output, the folder and the session row (parts 2 to 5):
 The pages:
 
 - **F28. The kernel store's maintainers page** leaves `insert_new_rows` out of its table of statements for many rows, and does not describe `commit(repeatable=True)` or `BehindKind.account`. The `destroy` docstring in `src/vfs/base.py` still names jobs past `job_lifetime`. `documentation/reference/python-api/steps.md` says `Mutation` covers 17 verbs where `policies.md` says 16.
+
+The structure, from the structural review of the whole branch at `604e5945`:
+
+- **F29. The kernel store takes two decisions by the dialect's name.** `stamp_bytes` in `src/vfs/kernel_store/stamps.py` picks `length(cast(path, LargeBinary))` or `octet_length` by `store.dialect_name`, where the profile's `stored_length` holds that fact. `locking` in `src/vfs/kernel_store/sessions.py` returns early unless the name is `postgresql`, under a `# pragma: no cover`; `select(...).with_for_update(read=True, key_share=True)` compiles to a plain `SELECT` on SQLite, so the branch is not needed. Run for the second, read for the first. The third such site, the upsert, is fixed.
+- **F30. The kernel-only storage members take a path as `str`.** `session_folder_life`, `make_session_folder`, `delete_session_folder`, `purge_session_folder` and `find_entries` in `src/vfs/storage/protocol.py` take strings, and the backend brands them itself with `Path._brand` at three sites. The protocol's docstring now names the exception; the paths are still not minted once where they are built. Read.
+- **F31. The folder lifecycle is methods of the kernel class.** About 170 lines of `src/vfs/base.py` make, end and purge a session's folder and end its record (`_folder_stands`, `_standing_life`, `_end_path`, `_purge_path`, `_end_session_folders`, `_end_folders_once`, `_end_owner_directory`, `_end_session_changes`). `src/vfs/rewind.py` shows the other shape: a module beneath the kernel that takes a small dataclass of what it needs. Read.
+- **F32. The session tests each rebuild the same world.** A byte-identical seeded `fs` fixture stands in three files of `tests/base/`, the `session` fixture in six files, a `rival` helper in four and a `record()` helper in three, two of which read `storage._host.tables.session_changes` directly. `tests/base/test_session_rewind_files.py` defines a class `Sent` beside the `Sent` of `tests/support/kernel_store.py`. Run, by a count.
+- **F33. Smaller points of layout.** `_page_cut` in `src/vfs/session_records.py` reads a plain integer key with the audience-name parser. The private functions of `src/vfs/rewind.py` sit under its concern banners, not under one trailing banner. `REWIND_UNDOES` and `rewind_undoes` live in `src/vfs/storage/session_changes.py` and no storage module reads them. `records_changes(s) and isinstance(s, SupportsSessionChanges)` is written in `src/vfs/base.py` and in `src/vfs/rewind.py`. `members_statement` and `subtree_members_statement` end with the same lateral-or-plain-join tail. `raise session_error(failure.error, op=...) from failure` under `except KernelStoreUnavailable` is written eleven times. `keeps_folders: bool` is threaded through seventeen signatures of the database backend. `SESSION_STAMP_BYTES * 3 // 4` in `src/vfs/kernel_store/stamps.py` is unnamed, and two tests that patch `SESSION_STAMP_BYTES` hold it inline. Read.
+- **F34. A rewind refused for a right or by a policy raises `WriteConflictError` from the handle,** the error of a change that met another caller's. Read, by the security review of the whole branch.
 
 ## The problem
 
@@ -74,8 +83,14 @@ None of these loses data on a path the specs promise, and each was judged Low by
 9. **F15: a storage that declares the trait and lacks the member is refused at mount,** not skipped at the ending.
 10. **F18: a state read back is checked as a state written is:** `validate_path` on `cwd`, and the host's own names dropped.
 11. **F19: `IFS` is not carried between lines.**
-12. **F20: the sync handle is built by one function.**
+12. **F20: a handle is tied to the life it was made for.** A handle whose session was removed and made again is refused as removed, by the life it carries, before it files anything. Reason: a record's row must name a turn its session opened.
 13. **F28: the pages are corrected.**
+14. **F29: both decisions are read off the profile.** `stamp_bytes` uses the profile's stored length, the early return in `locking` and its pragma are removed, and `dialect_name` goes when it has no reader.
+15. **F30: a folder's path is minted once, where it is built.** `session_temp_path` and the owner-directory helper answer a `Path`, the five members take a `Path`, and the docstring of `Path._brand` names that one site.
+16. **F31: the folder lifecycle and the record's ending move to one module beside `src/vfs/rewind.py`,** a class that takes the store, the root storage and the door to a storage call. No behaviour changes.
+17. **F32: one `tests/base/conftest.py` holds the seeded `fs` and `session` fixtures, and one helper in `tests/support/` reads the record's rows.** The second `Sent` is renamed.
+18. **F33: each point is fixed where it stands,** except `keeps_folders`, which becomes a field of the host object the functions already take.
+19. **F34: a rewind's refusal for a right or by a policy raises the error of a refused call,** not of a conflict.
 
 ## Left as it is
 
@@ -85,11 +100,11 @@ None of these loses data on a path the specs promise, and each was judged Low by
 
 ## Tests
 
-Each decision names its test in the file of the module it changes, written before the code and seen failing. Decision 2 carries a count: a rewind of 10,000 files sends fewer statements than today's 1,617 on SQLite, and no body is fetched by the size read. Decisions 4, 7, 8 and 9 each run on the Postgres legs.
+Each decision names its test in the file of the module it changes, written before the code and seen failing. Decision 2 carries a count: a rewind of 10,000 files sends fewer statements than today's 1,617 on SQLite, and no body is fetched by the size read. Decisions 4, 7, 8 and 9 each run on the Postgres legs. Decisions 14 to 18 change no behaviour: the tests that stand hold them, and decision 16 is one commit that moves code and changes no test.
 
 ## Scope
 
-In: `src/vfs/rewind.py`, `src/vfs/storage/backends/database/version_reads.py`, `src/vfs/storage/backends/database/edges.py`, `src/vfs/kernel_store/store.py`, `src/vfs/base.py`, `src/vfs/turns.py`, `src/vfs/shell/host.py`, `src/vfs/sync.py`, `src/vfs/sync_session.py`, their tests, and the pages F28 names. Out: any change to what a stamp means, which is the choices below.
+In: `src/vfs/rewind.py`, `src/vfs/storage/backends/database/version_reads.py`, `src/vfs/storage/backends/database/edges.py`, `src/vfs/kernel_store/store.py`, `src/vfs/base.py`, `src/vfs/turns.py`, `src/vfs/shell/host.py`, `src/vfs/sync.py`, `src/vfs/sync_session.py`, `src/vfs/kernel_store/stamps.py`, `src/vfs/kernel_store/sessions.py`, `src/vfs/storage/protocol.py`, `src/vfs/session_folders.py`, `src/vfs/session_records.py`, a new module for the folder lifecycle, their tests, `tests/base/conftest.py`, `tests/support/`, and the pages F28 names. Out: any change to what a stamp means, which is the choices below.
 
 ## Not checked
 

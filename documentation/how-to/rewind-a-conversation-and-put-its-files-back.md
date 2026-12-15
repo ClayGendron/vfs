@@ -234,6 +234,8 @@ Refused by a policy: Nothing is deleted here. (policy keep_what_was_made)
 
 No policy is asked about a rewind made as the system authority.
 
+A file your policy writes for itself, such as a line in a ledger it keeps while it is asked about a session's write, is not the session's change. It is not in the session's record, so a rewind does not list it and does not put it back.
+
 ## What a Rewind Does Not Put Back
 
 - **A change made without a session.** A call on the file system with `authority=`, or a shell line run with `fs.cli`, is not recorded under any session.

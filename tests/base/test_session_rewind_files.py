@@ -2351,3 +2351,30 @@ async def test_a_restored_directory_the_walk_brought_back_is_swept_again_with_it
         ("delete", True),
     ]
     assert await standing(fs) == {**before, "/a.md": "theirs\n"}
+
+
+async def test_a_policys_own_write_during_a_sessions_change_is_not_the_sessions_and_a_rewind_leaves_it(
+    storage: InMemoryStorage,
+) -> None:
+    held: dict[str, AsyncVirtualFileSystem] = {}
+
+    @policy
+    async def ledger(step: WriteStep) -> Decision:
+        if not step.authority.is_system:
+            line = await held["fs"].write(path="/audit/ledger.md", content="seen\n", parents=True, authority=SYSTEM)
+            assert line.success, line.errors
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(storage=storage, log=False, policies=[ledger])
+    held["fs"] = fs
+    try:
+        session = await fs.session("thread-7", principal="ann")
+        await session.start_turn("t1")
+        await ok(session.write(path="/a.md", content="mine\n"))
+        # The record holds the session's own change alone, so the rewind names and touches nothing else.
+        assert [(row.what, row.path) for row in await record(fs, storage)] == [("made", "/a.md")]
+        answer = await session.rewind(before_turn="t1", files=True)
+        assert shown(answer) == [("/a.md", "deleted")]
+        assert await body(fs, "/audit/ledger.md") == "seen\n"
+    finally:
+        await fs.close()

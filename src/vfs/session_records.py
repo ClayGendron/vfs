@@ -358,7 +358,8 @@ class AsyncSessionAudience:
 
     ``id`` is the session's owner id and ``members`` the people the handle was made for, sorted and
     empty for the system authority. Neither changes after the handle is made. After a change, name
-    the new people in the next ``fs.session`` call, which finds the same sessions.
+    the new people in the next ``fs.session`` call, which finds the same sessions. A handle made
+    before a removal still acts for the people it was made for, so drop it.
 
     Only a recorded audience, of several people, takes or loses a member. On a session of one
     principal or of the system authority each call raises
