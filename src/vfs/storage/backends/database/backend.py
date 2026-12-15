@@ -128,6 +128,7 @@ from vfs.storage.backends.database.rights_reads import held, listed_grants, open
 from vfs.storage.backends.database.scoped_gate import ScopedGate, scoped_gate, scoped_refusals
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.search import VectorLeg, search_rows
+from vfs.storage.backends.database.session_changes import end_chunk, page_of, page_statement, recorded
 from vfs.storage.backends.database.session_folders import claim_folder, folder_life, folder_state
 from vfs.storage.backends.database.topology import transfer_rows
 from vfs.storage.backends.database.trash import (
@@ -161,6 +162,7 @@ from vfs.storage.calls import (
 from vfs.storage.protocol import HOLDS, storage_ops, targets_of
 from vfs.storage.ranking import Ranker
 from vfs.storage.request_keys import plain
+from vfs.storage.session_changes import CHANGES_PAGE, CHANGES_PAGE_MAX
 
 if TYPE_CHECKING:
     import asyncio
@@ -179,6 +181,7 @@ if TYPE_CHECKING:
     from vfs.storage.backends.database.rights import Resolution
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
+    from vfs.storage.session_changes import ChangeCursor, ChangePage, Filing
     from vfs.vid import Vid
 
     # One transaction's body: the session in, its verb's answer out.
@@ -241,6 +244,13 @@ class DatabaseStorage:
     expired answers. An answer is kept only when every value in its extras and its errors' ``data`` is a ``dict`` with
     ``str`` keys, a ``list``, a ``str``, an ``int``, a ``float``, a ``bool``, ``None`` or a ``datetime``; a ``str`` or
     ``int`` subclass is kept as its plain value, so a subclass that adds an extra knows what is kept.
+
+    What a session changes is recorded. A changing call handed a ``filing`` writes one row for each entry it changed
+    into ``vfs_session_changes``, in the transaction of the change, so a change and its record commit together or not
+    at all. Before its body the call confirms that the session still stands: a change of a session that is no longer
+    stored is refused ``vfs.not_found`` and changes nothing, and so is one whose session is removed while it runs. A
+    call with no ``filing`` writes no row and sends no statement to that table. The storage declares the record as the
+    trait ``session_changes``, and :meth:`end_session_changes` removes a session's rows when the session ends.
     """
 
     def __init__(
@@ -817,6 +827,7 @@ class DatabaseStorage:
         parents: bool = False,
         request_key: str | None = None,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         host, check = self._host, BodyCheck(offload_pool())
         unkeyed = None if request_key is None else self._replays.refusal("write", request_key, authority, Rows[Change])
@@ -886,8 +897,8 @@ class DatabaseStorage:
             )
 
         if append:
-            return await self._execute_locked_write("write", run, keyed)
-        return await self._execute_file_write("write", run, keyed, Rows[Change])
+            return await self._execute_locked_write("write", run, keyed, filing)
+        return await self._execute_file_write("write", run, keyed, Rows[Change], filing)
 
     async def chmod(
         self,
@@ -896,6 +907,7 @@ class DatabaseStorage:
         path: Path | None = None,
         paths: Sequence[Path] | None = None,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         targets = targets_of(path, paths)
         host = self._host
@@ -918,6 +930,7 @@ class DatabaseStorage:
                 gate=gate,
                 mint=host.mint,
             ),
+            filing=filing,
         )
 
     async def edit(
@@ -929,6 +942,7 @@ class DatabaseStorage:
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         targets = targets_of(path, paths)
         host, check = self._host, BodyCheck(offload_pool())
@@ -961,8 +975,8 @@ class DatabaseStorage:
             )
 
         if len(targets) == 1:
-            return await self._execute_locked_write("edit", run, keyed)
-        return await self._execute_file_write("edit", run, keyed, Rows[Change])
+            return await self._execute_locked_write("edit", run, keyed, filing)
+        return await self._execute_file_write("edit", run, keyed, Rows[Change], filing)
 
     async def delete(
         self,
@@ -973,6 +987,7 @@ class DatabaseStorage:
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         """Soft-delete targets and record caller and claimed roots in trash history (kept for ``history_days``)."""
         targets = targets_of(path, paths)
@@ -1008,6 +1023,7 @@ class DatabaseStorage:
                 mint=self._host.mint,
             ),
             keyed,
+            filing,
         )
 
     async def restore(
@@ -1020,6 +1036,7 @@ class DatabaseStorage:
         if_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         """Restore deleted entries and record the caller and restored rows in trash history for ``history_days``."""
         if prelude_refusals := restore_prelude(path=path, paths=paths, to=to):
@@ -1061,6 +1078,7 @@ class DatabaseStorage:
                 keeps_folders=self._host.keeps_folders,
             ),
             keyed,
+            filing,
         )
 
     async def destroy(
@@ -1068,6 +1086,7 @@ class DatabaseStorage:
         *,
         path: Path,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         """Destroy a trashed root or run retention, recording changes in trash history (kept for ``history_days``)."""
         if prelude_refusals := destroy_prelude(path=path):
@@ -1092,6 +1111,7 @@ class DatabaseStorage:
                         judge=judge,
                         mint=self._host.mint,
                     ),
+                    filing=filing,
                 )
             )._drop_overlong()
         if (refusal := await self._host.ensure_ready()) is not None:
@@ -1121,7 +1141,9 @@ class DatabaseStorage:
         reclaimed = await self._replays.reclaim(result, lambda op, fn: self._mutate(op, fn, options, Rows[Change]))
         return reclaimed._drop_overlong()
 
-    async def accept_body(self, *, path: Path, authority: Authority | None = None) -> Rows[Change]:
+    async def accept_body(
+        self, *, path: Path, authority: Authority | None = None, filing: Filing | None = None
+    ) -> Rows[Change]:
         if refusals := accept_body_prelude(authority, self._host):
             return refused("accept_body", *refusals)
         options = topology_execution_options(self._host.profile)
@@ -1129,7 +1151,12 @@ class DatabaseStorage:
             self._host,
             path,
             run_read=lambda fn: self._rows("accept_body", fn),
-            run_commit=lambda fn: self._mutate("accept_body", fn, options, Rows[Change]),
+            run_commit=lambda fn: self._mutate(
+                "accept_body",
+                recorded(fn, filing, op="accept_body", answer=Rows[Change], host=self._host),
+                options,
+                Rows[Change],
+            ),
         )
 
     async def mkdir(
@@ -1140,6 +1167,7 @@ class DatabaseStorage:
         exist_ok: bool = False,
         request_key: str | None = None,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         host = self._host
         who = self._named(authority)
@@ -1166,7 +1194,7 @@ class DatabaseStorage:
                 mint=host.mint,
             )
 
-        return await self._execute_file_write("mkdir", run, keyed, Rows[Change])
+        return await self._execute_file_write("mkdir", run, keyed, Rows[Change], filing)
 
     async def move(
         self,
@@ -1177,6 +1205,7 @@ class DatabaseStorage:
         if_dest_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         return await self._execute_transfer(
             "move",
@@ -1186,6 +1215,7 @@ class DatabaseStorage:
             if_dest_vids=if_dest_vids,
             request_key=request_key,
             authority=authority,
+            filing=filing,
         )
 
     async def copy(
@@ -1197,6 +1227,7 @@ class DatabaseStorage:
         if_dest_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         return await self._execute_transfer(
             "copy",
@@ -1206,6 +1237,7 @@ class DatabaseStorage:
             if_dest_vids=if_dest_vids,
             request_key=request_key,
             authority=authority,
+            filing=filing,
         )
 
     async def mkedge(
@@ -1215,6 +1247,7 @@ class DatabaseStorage:
         provenance: str = "system",
         request_key: str | None = None,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[EdgeChange]:
         host = self._host
         who = self._named(authority)
@@ -1239,7 +1272,7 @@ class DatabaseStorage:
                 authority=authority,
             )
 
-        return await self._execute_file_write("mkedge", run, keyed, Rows[EdgeChange])
+        return await self._execute_file_write("mkedge", run, keyed, Rows[EdgeChange], filing)
 
     async def rmedge(
         self,
@@ -1247,6 +1280,7 @@ class DatabaseStorage:
         edges: list[Edge],
         request_key: str | None = None,
         authority: Authority | None = None,
+        filing: Filing | None = None,
     ) -> Rows[EdgeChange]:
         host = self._host
         who = self._named(authority)
@@ -1272,7 +1306,7 @@ class DatabaseStorage:
                 unnamed=unnamed,
             )
 
-        return await self._execute_file_write("rmedge", run, keyed, Rows[EdgeChange])
+        return await self._execute_file_write("rmedge", run, keyed, Rows[EdgeChange], filing)
 
     # -------------------------------------------------------------------
     # Grants — the rows that decide who sees and writes what
@@ -1384,6 +1418,76 @@ class DatabaseStorage:
         if (refusal := await self._host.ensure_ready()) is not None:
             raise RuntimeError(refusal.message)
         return await self._rows("open_postures", lambda session: open_posture_rows(session, self._host))
+
+    # -------------------------------------------------------------------
+    # Session changes — the record of what each session changed here
+    # -------------------------------------------------------------------
+
+    async def session_changes(
+        self, *, life: str, from_turn: int, after: ChangeCursor | None = None, limit: int = CHANGES_PAGE
+    ) -> ChangePage | ResultError:
+        """One page of what the session of *life* changed here in turns *from_turn* and later, newest first.
+
+        The page is one statement on the life's index, with no lock: by
+        turn, newest first, and inside a turn by the order the rows were
+        written, newest first. ``cursor`` is where the next page begins,
+        passed back as *after*, and ``None`` at the end. ``ValueError``
+        for a *limit* outside 1 to ``CHANGES_PAGE_MAX`` and for a
+        negative *from_turn*. The kernel is the caller: it reads the
+        life from the kernel store, and the record is never searched by
+        a session's name. A mount that cannot be read answers its fact
+        in place of a page.
+        """
+        if not 1 <= limit <= CHANGES_PAGE_MAX:
+            msg = f"limit is 1 to {CHANGES_PAGE_MAX}, got {limit}"
+            raise ValueError(msg)
+        if from_turn < 0:
+            msg = f"from_turn is 0 or more, got {from_turn}"
+            raise ValueError(msg)
+        host = self._host
+        statement = page_statement(
+            host.tables.session_changes, host.profile, life=life, from_turn=from_turn, after=after, limit=limit
+        )
+        if (refusal := await host.ensure_ready()) is not None:
+            return refusal
+        try:
+            rows = await self._rows("session_changes", lambda session: session.execute(statement))
+        except (StaleSnapshot, SQLAlchemyError, OSError) as exc:
+            return host.classify_failure(exc, context="session_changes")
+        return page_of(rows.all(), limit)
+
+    async def end_session_changes(self, lives: Sequence[str]) -> dict[str, ResultError]:
+        """Remove every row of each of *lives* from this mount; answers each life it could not end, with why.
+
+        Each life is ended in transactions of its own, ``END_CHUNK`` rows
+        at most in each, whether or not it holds a row here: a change
+        that has confirmed and not committed holds rows no read can see,
+        and only the life's point makes the ending wait for them. Every
+        transaction takes the point whole as its first statement and runs
+        under the topology pin, never the op pin: at READ COMMITTED the
+        delete reads what a change committed while the point waited, and
+        a repeatable snapshot taken at the point's own statement would
+        miss it. A life whose transaction failed is answered with that
+        failure's fact, and the lives after it are still tried.
+        """
+        host = self._host
+        options = topology_execution_options(host.profile)
+        failed: dict[str, ResultError] = {}
+        for life in dict.fromkeys(lives):
+            more = True
+            while more:
+                left: list[bool] = []
+
+                async def chunk(session: AsyncSession, life: str = life, left: list[bool] = left) -> Outcome:
+                    left.append(await end_chunk(session, host, life))
+                    return Outcome(ops=("end_session_changes",))
+
+                ended = await self._mutate("end_session_changes", chunk, options, Outcome)
+                if not ended.success:
+                    failed[life] = ended.errors[0]
+                    break
+                more = left[-1]
+        return failed
 
     # -------------------------------------------------------------------
     # Session folders
@@ -1971,10 +2075,16 @@ class DatabaseStorage:
         outcome = await self._mutate(op, body, options, Grants, keyed)
         return self._host.take_advisories(outcome)
 
-    async def _execute_file_write(self, op: str, fn: Body[A], keyed: KeyedCall[A] | None, answer: type[A]) -> A:
-        """:meth:`_execute_write` at the declared write level, where a create waits for a sibling's parent bump."""
+    async def _execute_file_write(
+        self, op: str, fn: Body[A], keyed: KeyedCall[A] | None, answer: type[A], filing: Filing | None = None
+    ) -> A:
+        """:meth:`_execute_write` at the declared write level, where a create waits for a sibling's parent bump.
+
+        A change made through a session carries *filing*, and its body runs innermost in :func:`recorded`.
+        """
         options = write_execution_options(self._host.profile)
-        outcome = await self._mutate(op, fenced(self._replays.kept(fn, keyed), self._host), options, answer, keyed)
+        body = recorded(fn, filing, op=op, answer=answer, host=self._host)
+        outcome = await self._mutate(op, fenced(self._replays.kept(body, keyed), self._host), options, answer, keyed)
         return self._host.take_advisories(outcome)
 
     async def _execute_maintenance(self, op: str, fn: Body[A], answer: type[A]) -> A:
@@ -2001,6 +2111,7 @@ class DatabaseStorage:
         if_dest_vids: Mapping[Path, Vid | Literal["absent"]] | None = None,
         request_key: str | None = None,
         authority: Authority | None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         """Move or copy under the gate: sources modified/read, destinations created or replaced."""
         if prelude_refusals := transfer_prelude(op, replace=replace, if_dest_vids=if_dest_vids):
@@ -2060,10 +2171,15 @@ class DatabaseStorage:
                 keeps_folders=host.keeps_folders,
             ),
             keyed,
+            filing,
         )
 
     async def _execute_locked_write(
-        self, op: str, fn: Body[Rows[Change]], keyed: KeyedCall[Rows[Change]] | None = None
+        self,
+        op: str,
+        fn: Body[Rows[Change]],
+        keyed: KeyedCall[Rows[Change]] | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
         """Row-locked write (``append``, single-target ``edit``, ``chmod``) under READ COMMITTED.
 
@@ -2072,14 +2188,22 @@ class DatabaseStorage:
         snapshot. Delegates to :meth:`_execute_topology`, which opens the same ``topology_execution_options``
         isolation level without taking the mount-wide topology lock.
         """
-        return await self._execute_topology(op, fn, keyed)
+        return await self._execute_topology(op, fn, keyed, filing)
 
     async def _execute_topology(
-        self, op: str, fn: Body[Rows[Change]], keyed: KeyedCall[Rows[Change]] | None = None
+        self,
+        op: str,
+        fn: Body[Rows[Change]],
+        keyed: KeyedCall[Rows[Change]] | None = None,
+        filing: Filing | None = None,
     ) -> Rows[Change]:
-        """One serialized topology batch under topology isolation, taking held advisories on return."""
+        """One serialized topology batch under topology isolation, taking held advisories on return.
+
+        A change made through a session carries *filing*, and its body runs innermost in :func:`recorded`.
+        """
         options = topology_execution_options(self._host.profile)
-        body = fenced(self._replays.kept(fn, keyed), self._host)
+        noted = recorded(fn, filing, op=op, answer=Rows[Change], host=self._host)
+        body = fenced(self._replays.kept(noted, keyed), self._host)
         outcome = await self._mutate(op, body, options, Rows[Change], keyed)
         return self._host.take_advisories(outcome)
 

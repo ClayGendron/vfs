@@ -11,12 +11,12 @@ import pytest
 
 from tests.base.test_authority import ALICE, CALLS
 from tests.support.base_doubles import RecorderStorage
-from tests.support.kernel_store import Gate, statements_of
+from tests.support.kernel_store import Gate, besides_filing, filing_reads, statements_of
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
 from vfs.exceptions import ValidationError
 from vfs.kernel_store.store import KernelStore
-from vfs.ops import ALL_OPS, Op
+from vfs.ops import ALL_OPS, MUTATING_OPS, Op
 from vfs.results import ErrorKind
 from vfs.session import AsyncSession
 from vfs.session_guard import SessionGuard
@@ -166,7 +166,7 @@ async def test_delete_on_a_handle_is_the_file_verb() -> None:
     assert await handle.delete(path=None) == expected
 
 
-async def test_a_verb_through_a_handle_writes_nothing_to_the_store_and_only_a_held_change_reads_it() -> None:
+async def test_a_verb_through_a_handle_writes_nothing_to_the_store_and_only_a_change_reads_it() -> None:
     """Mutant: touch the session from a verb, and every read of every agent writes a row of the store."""
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), log=False)
     handle = await fs.session("c", authority=ALICE)
@@ -174,6 +174,7 @@ async def test_a_verb_through_a_handle_writes_nothing_to_the_store_and_only_a_he
     verbs = [name for name in sorted(ALL_OPS) if inspect.iscoroutinefunction(getattr(AsyncSession, name))]
     assert verbs == sorted(ALL_OPS)
     looked: dict[str, list[str]] = {}
+    filed: dict[str, int] = {}
     gate = Gate()
     # The flush is held, so what a verb leaves behind waits and every statement is the verb's own.
     with seams.installed("kernel-store:before-flush", gate):
@@ -182,12 +183,16 @@ async def test_a_verb_through_a_handle_writes_nothing_to_the_store_and_only_a_he
             if op != "destroy":
                 before = len(sent)
                 await getattr(handle, op)(**CALLS[op])
-                looked[op] = [item.sql.split()[0] for item in sent[before:]]
+                looked[op] = [item.sql.split()[0] for item in besides_filing(sent[before:])]
+                filed[op] = len(filing_reads(sent[before:]))
         assert handle.audience.members == ("alice",)
         gate.open()
     # A change that may be held reads the key and the stamps; the write finds the read's stamp waiting.
-    lookup = ["BEGIN", "SELECT", "SELECT"]
+    lookup = ["SELECT", "SELECT"]
     assert {op: words for op, words in looked.items() if words} == {"delete": lookup, "edit": lookup, "move": lookup}
+    # A change that reaches a storage reads its session's life twice: before the call, and as the confirm.
+    reached = MUTATING_OPS - {"destroy", "accept_body"}
+    assert {op: reads for op, reads in filed.items() if reads} == dict.fromkeys(reached, 2)
     await fs.close()
 
 

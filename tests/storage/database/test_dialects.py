@@ -21,6 +21,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from tests.support.database_helpers import _SqliteError, _url, purge
+from tests.support.floor_dialect import FLOOR_NAME, FLOOR_URL
 from vfs.models import Edge, Entry
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import MAX_PATH_LENGTH, Path
@@ -54,7 +55,10 @@ from vfs.storage.backends.database.dialects import (
 )
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.labels import hold_postures, open_relabel, watch_postures
+from vfs.storage.backends.database.session_changes import page_statement
+from vfs.storage.backends.database.trash import subtree_members_statement
 from vfs.storage.replace import EditOperation
+from vfs.storage.session_changes import ChangeCursor
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -766,6 +770,78 @@ def test_a_claim_waits_one_second_on_postgres() -> None:
     assert POSTGRESQL.claim_lock_wait_ms == 1_000
     assert SQLITE.claim_lock_wait_ms is None
     assert GENERIC.claim_lock_wait_ms is None
+
+
+async def test_a_point_is_one_advisory_statement_on_the_engine_that_has_one(tmp_path) -> None:
+    """Guards the two shared spellings of a life's point: the try answers what the engine says, the wait sends one."""
+
+    class _Asked:
+        def __init__(self, answer: bool) -> None:
+            self.answer = answer
+
+        def scalar_one(self) -> bool:
+            return self.answer
+
+    class _Connection:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        async def execute(self, statement: Any) -> _Asked:
+            self.sent.append(str(statement.compile(dialect=postgresql_dialect.dialect())))
+            return _Asked(len(self.sent) > 1)
+
+    storage = DatabaseStorage(url=_url(tmp_path))
+    host, connection = storage._host, _Connection()
+    try:
+        host._profile = POSTGRESQL
+        answers = [await host.try_shared_point(cast("AsyncConnection", connection), 7) for _ in range(2)]
+        await host.shared_point(cast("AsyncConnection", connection), 7)
+    finally:
+        host._profile = SQLITE
+        await storage.close()
+    assert answers == [False, True]
+    assert [sql.split("(")[0] for sql in connection.sent] == [
+        "SELECT pg_try_advisory_xact_lock_shared",
+        "SELECT pg_try_advisory_xact_lock_shared",
+        "SELECT pg_advisory_xact_lock_shared",
+    ]
+
+
+def test_a_restored_directorys_members_are_read_as_each_profile_seeks() -> None:
+    """Guards the three spellings of the members' read: a join of ranges, a lateral of ranges, a join of patterns."""
+    entry = build_vfs_tables().entry
+    dirs = cast("Any", [{"trash_root_id": "r", "path": "/big/d1"}])
+    joined = " ".join(str(subtree_members_statement(entry, SQLITE, dirs)).split())
+    lateral = " ".join(str(subtree_members_statement(entry, POSTGRESQL, dirs)).split())
+    floor = " ".join(str(subtree_members_statement(entry, GENERIC, dirs)).split())
+    ranged = "vfs_entries.path > restored.low AND vfs_entries.path < restored.high"
+    assert ranged in joined and "LATERAL" not in joined and " LIKE " not in joined
+    assert ranged in lateral and "LATERAL" in lateral and "OFFSET" in lateral
+    assert "vfs_entries.path LIKE restored.pattern" in floor and "restored.low" not in floor
+
+
+async def test_the_generic_floor_spells_the_keyset_out_and_takes_no_point() -> None:
+    """The floor declares no row value and no point, so a page's keyset is two arms and a point is no statement."""
+    after = ChangeCursor(turn_number=3, id=9)
+    table = build_vfs_tables().session_changes
+    spelled = " ".join(str(page_statement(table, GENERIC, life="a", from_turn=0, after=after, limit=5)).split())
+    valued = " ".join(str(page_statement(table, SQLITE, life="a", from_turn=0, after=after, limit=5)).split())
+    assert "(vfs_session_changes.turn_number, vfs_session_changes.id) <" in valued
+    assert "(vfs_session_changes.turn_number, vfs_session_changes.id) <" not in spelled
+    assert "vfs_session_changes.turn_number < :turn_number" in spelled and " OR " in spelled
+
+    storage = DatabaseStorage(url=FLOOR_URL)
+    host = storage._host
+    sent: list[str] = []
+    event.listen(host.engine.sync_engine, "before_cursor_execute", lambda *args: sent.append(args[2]))
+    try:
+        async with host.engine.connect() as connection:
+            assert await host.try_shared_point(connection, 7) is True
+            await host.shared_point(connection, 7)
+            await host.serialization_point(connection, 7)
+        assert host.profile.name == FLOOR_NAME and sent == []
+    finally:
+        await storage.close()
 
 
 class TestUpsertConstructor:

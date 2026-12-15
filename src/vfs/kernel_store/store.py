@@ -66,6 +66,7 @@ from typing import TYPE_CHECKING, Any, Final, TypeVar
 from sqlalchemy import Column, and_, delete, insert, select, tuple_, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.pool import AsyncAdaptedQueuePool, StaticPool
 from sqlalchemy.util import greenlet_spawn
 
 from vfs.deadline import Deadline
@@ -73,7 +74,7 @@ from vfs.kernel_store.behind import BEHIND_CAPACITY, BehindWriter, FlushOutcome
 from vfs.kernel_store.destroy import destroy_pass
 from vfs.models.kernel_rows import KERNEL_FORMAT_VERSION, build_kernel_tables
 from vfs.results import ErrorKind, ResultError, Severity, classified
-from vfs.storage.backends.database.attempts import run_to_its_end
+from vfs.storage.backends.database.attempts import run_out_of_reach, run_to_its_end
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.core import BUSY_TIMEOUT_CAP, EngineCore
 
@@ -130,6 +131,13 @@ _CLOSED: Final = "the filesystem is closed"
 # Kept back from a close's budget for the dispose.
 _DISPOSE_SECONDS: Final = 1.0
 
+CONFIRM_CONNECTIONS: Final = 4
+"""How many one-try reads run at once, each on a connection the store keeps for them alone."""
+
+# The pool arguments of a place, which the one-try reads' own engine replaces with a queue pool of its own.
+_POOL_KEYS: Final = frozenset({"pool", "poolclass", "pool_size", "max_overflow", "pool_timeout", "pool_use_lifo"})
+_LATE: Final = "the kernel store did not answer a one-try read in time"
+
 _IN_MEMORY_WARNING: Final = (
     "this file system keeps its sessions, jobs and call log in memory, because its root storage names no database "
     "for them; they end with this process and no other process sees them. A mount beneath the root is a database: "
@@ -181,6 +189,9 @@ class KernelStore:
         # Whether the file system holds a mount on a database; set by store_for_root.
         self._holds_durable_mount: Callable[[], bool] | None = None
         self._core: _StoreCore | None = None
+        # The one-try reads' own engine and gate, made at the first of them and closed with the store.
+        self._confirm_core: EngineCore | None = None
+        self._confirm_gate: asyncio.Semaphore | None = None
         # The transactions that are a commit's, by identity: a point is taken in a writer alone.
         self._writers: set[int] = set()
         self._ready = False
@@ -267,6 +278,49 @@ class KernelStore:
         raised as it is.
         """
         return await self._transact(fn, writer=False, to_its_end=False)
+
+    async def query_once(self, fn: Callable[[Transaction], Awaitable[T]], *, deadline: Deadline) -> T:
+        """Run *fn* as :meth:`query` does, in one try and within *deadline*, on a connection kept for such reads.
+
+        It is the read a change makes inside its own transaction, to
+        confirm that its session still stands: a retry there would hold
+        the change for the store's whole ladder of waits, so there is
+        none, and the change's caller sends the call again. The store
+        keeps ``CONFIRM_CONNECTIONS`` connections for these reads, on an
+        engine of their own built from the place's URL and arguments with
+        a queue pool in place of the place's pool, and a gate admits as
+        many reads at once. So a read never waits for a connection of
+        the store's pool, which the writers a change holds up may all
+        hold. The wait for the gate ends at *deadline*. The try then
+        runs out of its caller's reach on SQLite, with its wait for the
+        file capped at half of what is left, and under *deadline* on
+        Postgres. A store in memory has one connection, which the read
+        uses, and its wait for its turn there is not cut. A read cut off
+        raises :class:`KernelStoreUnavailable` with a retryable
+        ``unavailable`` error, as does any store failure, with its own.
+        """
+        self._enter()
+        try:
+            await self._first_touch()
+            core = self._engine_core()
+            if isinstance(core.engine.sync_engine.pool, StaticPool):
+                return await self._once(core, fn, None)
+            if self._confirm_core is None:
+                self._confirm_core = self._confirm_engine_core()
+                self._confirm_gate = asyncio.Semaphore(CONFIRM_CONNECTIONS)
+            gate = self._confirm_gate
+            assert gate is not None, "the gate is made with the engine"
+            try:
+                async with asyncio.timeout(deadline.remaining()):
+                    await gate.acquire()
+            except TimeoutError:
+                raise KernelStoreUnavailable(classified(ErrorKind.unavailable, retryable=True, detail=_LATE)) from None
+            try:
+                return await self._once(self._confirm_core, fn, deadline)
+            finally:
+                gate.release()
+        finally:
+            self._leave()
 
     async def commit(self, fn: Callable[[Transaction], Awaitable[T]], *, repeatable: bool = False) -> T:
         """Run *fn* on one writer transaction and commit it when *fn* returns; return what *fn* returns.
@@ -603,6 +657,8 @@ class KernelStore:
         finally:
             self._cut_short = True
             self._writer.cut_short()
+            if self._confirm_core is not None:
+                await self._confirm_core.close()
             if self._core is not None:
                 await self._core.close()
 
@@ -622,6 +678,35 @@ class KernelStore:
                 vector=False,
             )
         return self._core
+
+    def _confirm_engine_core(self) -> EngineCore:
+        """The one-try reads' own engine core: the place's URL and arguments, with a queue pool of its own."""
+        given = self._place.engine_arguments or {}
+        arguments = {name: value for name, value in given.items() if name not in _POOL_KEYS}
+        arguments |= {"poolclass": AsyncAdaptedQueuePool, "pool_size": CONFIRM_CONNECTIONS, "max_overflow": 0}
+        return EngineCore(url=self._url, engine_arguments=arguments, vector=False)
+
+    async def _once(self, core: EngineCore, fn: Callable[[Transaction], Awaitable[T]], deadline: Deadline | None) -> T:
+        """One try of a read on *core*: out of reach where the engine's attempts are, under *deadline* elsewhere."""
+        options = self._options(writer=False, at_close=deadline)
+
+        async def body() -> T:
+            async with core.session_factory() as transaction:
+                await transaction.connection(execution_options=options)
+                return await fn(transaction)
+
+        def attempt() -> Awaitable[T]:
+            return self._try(body, core=core)
+
+        try:
+            if core.profile.attempts_out_of_reach:
+                return await run_out_of_reach(attempt)
+            async with asyncio.timeout(None if deadline is None else deadline.remaining()):
+                return await attempt()
+        except TimeoutError:
+            raise KernelStoreUnavailable(classified(ErrorKind.unavailable, retryable=True, detail=_LATE)) from None
+        except (StaleSnapshot, SQLAlchemyError, OSError) as exc:
+            raise self._unavailable(exc) from exc
 
     def _rearm(self) -> None:
         """A database in memory opened a second connection, a new and empty database: make the tables again."""
@@ -692,15 +777,18 @@ class KernelStore:
             if at_close is None:
                 self._leave()
 
-    async def _try(self, body: Callable[[], Awaitable[T]], *, at_close: bool = False) -> T:
+    async def _try(
+        self, body: Callable[[], Awaitable[T]], *, at_close: bool = False, core: EngineCore | None = None
+    ) -> T:
         """One try of a transaction or of first touch: none starts after a close, and none leaves a connection open.
 
         A try *at_close* is the close's own flush, and is refused only once
-        the close is cut short, so it opens nothing on the new pool.
+        the close is cut short, so it opens nothing on the new pool. *core*
+        is the engine core the try runs on, the store's own when none is given.
         """
         if self._closing and (not at_close or self._cut_short):
             raise KernelStoreUnavailable(classified(ErrorKind.backend_unavailable, detail=_CLOSED))
-        engine = self._engine_core().engine.sync_engine
+        engine = (core or self._engine_core()).engine.sync_engine
         began_on = engine.pool
         try:
             return await body()

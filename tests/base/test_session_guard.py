@@ -12,13 +12,14 @@ import pytest
 
 from tests.base.test_authority import CALLS
 from tests.support.base_doubles import RecorderStorage
-from tests.support.kernel_store import Gate, statements_of
+from tests.support.kernel_store import Gate, besides_filing, filing_reads, statements_of
 from vfs import Entry
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.exceptions import WriteConflictError, exception_for_kind
 from vfs.kernel_store.stamps import STAMP_TRIMS, STAMPS, Stamp, TurnStamps, stamps_in_turn
 from vfs.kernel_store.store import KernelStoreUnavailable
+from vfs.kernel_store.turns import SESSION_NOT_STORED
 from vfs.models import Change
 from vfs.ops import TwoPathOperation
 from vfs.paths import Path
@@ -702,7 +703,7 @@ async def test_a_file_the_session_was_not_shown_is_changed_as_written(
 # ---------------------------------------------------------------------------
 
 
-async def test_a_change_whose_stamps_wait_sends_no_statement(
+async def test_a_change_whose_stamps_wait_sends_no_statement_but_its_filings(
     fs: AsyncVirtualFileSystem, session: AsyncSession, storage: Recording
 ) -> None:
     """Guards ``sed -i``: a read and a write a moment apart, where the write would wait for the read's flush."""
@@ -716,7 +717,8 @@ async def test_a_change_whose_stamps_wait_sends_no_statement(
         written = await _write(session)
         again = await session.edit("/a.md", "mine", "more")
         waiting = store.waiting_behind(STAMPS, scope=session._ref.scope)
-        assert written.success and again.success and sent == []
+        assert written.success and again.success and besides_filing(sent) == []
+        assert len(filing_reads(sent)) == 4
 
     assert [row["vid"] for row in waiting] == [again.rows[0].vid]
     assert storage.required()[-2:] == [{"if_vids": {"/a.md": first}}, {"if_vids": {"/a.md": written.rows[0].vid}}]
@@ -734,8 +736,8 @@ async def test_a_change_of_paths_that_are_stored_sends_one_read_of_the_key_and_o
 
     written = await session.write([Entry(path=path, content="mine") for path in paths])
 
-    assert written.success
-    assert [item.sql.split()[0] for item in sent if not item.sql.startswith("BEGIN")] == ["SELECT", "SELECT"]
+    assert written.success and len(filing_reads(sent)) == 2
+    assert [item.sql.split()[0] for item in besides_filing(sent)] == ["SELECT", "SELECT"]
 
 
 @pytest.mark.slow
@@ -754,8 +756,7 @@ async def test_ten_thousand_files_read_and_then_written_through_a_session(
     refused = await session.write([Entry(path=path, content="mine") for path in paths])
 
     refused_as_changed(refused, paths[7_000])
-    lookups = [item for item in sent if not item.sql.startswith("BEGIN")]
-    assert [item.sql.split()[0] for item in lookups] == ["SELECT", "SELECT"]
+    assert [item.sql.split()[0] for item in besides_filing(sent)] == ["SELECT", "SELECT"]
     assert await body(fs, paths[0]) == "first"
 
 
@@ -784,9 +785,10 @@ async def test_a_change_is_refused_with_the_stores_fact_when_the_lookup_cannot_r
     assert await body(fs, "/a.md") == "first"
 
 
-async def test_a_read_is_served_while_the_store_refuses_every_flush(
-    fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+async def test_a_read_is_served_and_a_change_is_refused_while_the_store_refuses_every_transaction(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: Recording, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A read needs nothing of the store; a change must read its session's life, so it is refused whole."""
     await rival(fs, "/a.md", "first")
     store = fs._kernel_store
     fact = classified(ErrorKind.unavailable, detail="the kernel's records cannot be reached", retryable=True)
@@ -799,7 +801,12 @@ async def test_a_read_is_served_while_the_store_refuses_every_flush(
     for _ in range(3):
         read = await session.read("/a.md")
         assert read.success and read.rows[0].content == "first"
-    assert (await _write(session)).success
+    before = len(storage.sent)
+    refused = await _write(session)
+    assert refused.success is False and len(storage.sent) == before
+    assert [error.model_copy(update={"source": None}) for error in refused.errors] == [fact]
+    monkeypatch.undo()
+    assert await body(fs, "/a.md") == "first"
 
 
 async def test_a_dropped_stamp_costs_the_guard_and_never_a_refusal(
@@ -1069,7 +1076,7 @@ async def test_write_guard_false_fills_nothing_and_still_leaves_stamps(
     landed = await unheld.write(path="/a.md", content="mine")
 
     assert landed.success and storage.required("write")[-1] == {}
-    assert [item.sql.split()[0] for item in sent if item.sql.startswith("SELECT")] == []
+    assert besides_filing(sent) == [] and len(filing_reads(sent)) == 2
     held_handle = await fs.session("thread-7", principal="ann")
     assert (unheld.write_guard, held_handle.write_guard) == (False, True)
     await rival(fs, "/a.md")
@@ -1141,25 +1148,26 @@ async def test_a_session_removed_and_made_again_holds_no_stamp_of_the_old(
     assert landed.success and storage.required("write")[-1] == {}
 
 
-async def test_a_handle_of_a_session_that_is_not_stored_reads_and_changes_and_is_refused_nothing(
+async def test_a_handle_of_a_session_that_is_not_stored_reads_and_its_changes_are_refused_as_not_stored(
     fs: AsyncVirtualFileSystem, session: AsyncSession, storage: Recording
 ) -> None:
+    """A change would be filed under a life no marker keeps, so it is refused before the storage is called."""
     await rival(fs, "/a.md", "first")
     await shown(session, "/a.md")
     assert await fs.remove_session(session.owner_id, session.id, authority=SYSTEM) is True
-    await rival(fs, "/a.md")
+    await rival(fs, "/a.md", "theirs")
+    received = len(storage.sent)
 
     read = await session.read("/a.md")
-    landed = await session.write(path="/a.md", content="mine")
-    assert await stored(fs) == []
-    await rival(fs, "/a.md")
-    again = await session.write(path="/a.md", content="mine")
-    assert await stored(fs) == []
+    written = await session.write(path="/a.md", content="mine")
     gone = await session.delete("/a.md")
 
-    assert (read.success, landed.success, again.success, gone.success) == (True, True, True, True)
-    assert storage.required("write")[-1] == {} and storage.required("delete")[-1] == {}
-    assert await stored(fs) == []
+    assert read.success and read.rows[0].content == "theirs"
+    for refused in (written, gone):
+        assert [error.kind for error in refused.errors] == [ErrorKind.not_found]
+        assert SESSION_NOT_STORED in refused.errors[0].message
+    assert len(storage.sent) == received and await stored(fs) == []
+    assert await body(fs, "/a.md") == "theirs"
 
 
 async def test_a_member_added_to_an_audience_is_held_to_what_the_session_was_shown(

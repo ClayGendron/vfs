@@ -36,7 +36,7 @@ rather than capped; streamed merge passes are the future direction.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from sqlalchemy import bindparam, cast, column, delete, insert, select, update, values
 from sqlalchemy.exc import IntegrityError
@@ -51,6 +51,7 @@ from vfs.storage.backends.database.descent import classify_misses, tombstone_sid
 from vfs.storage.backends.database.dialects import chunked, statement_budget
 from vfs.storage.backends.database.membership import locked_lookup, membership
 from vfs.storage.backends.database.seams import seam
+from vfs.storage.backends.database.session_changes import ChangeNote, notes_of
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -66,6 +67,7 @@ if TYPE_CHECKING:
     from vfs.ops import Op
     from vfs.paths import Path
     from vfs.storage.backends.database.dialects import DialectProfile
+    from vfs.storage.session_changes import ChangeWhat
 
 # One edge's stored identity: resolved endpoint ids plus the type segment.
 _Triple = tuple[str, str, str]
@@ -166,9 +168,9 @@ async def mkedge_rows(
     """
     table = tables.edges
     await seam("mkedge:before-resolve")
-    rows = await _endpoint_rows(session, tables, profile, membership_budget, edges, lock=True)
-    await _admit_endpoints(session, "mkedge", rows, edges)
-    ids = _endpoint_ids(rows)
+    endpoints = await _endpoint_rows(session, tables, profile, membership_budget, edges, lock=True)
+    await _admit_endpoints(session, "mkedge", endpoints, edges)
+    ids = _endpoint_ids(endpoints)
     if missing := _missing_endpoints(edges, ids):
         errors = await classify_misses(session, tables.entry, missing, profile, membership_budget)
         return refused("mkedge", *errors)
@@ -186,10 +188,10 @@ async def mkedge_rows(
             "distance": edge.distance,
             "provenance": provenance,
         }
-        row_id = existing.get(triple)
-        if row_id is not None:
+        standing = existing.get(triple)
+        if standing is not None:
             status[triple] = "updated"
-            touches.append((row_id, values))
+            touches.append((standing.id, values))
         else:
             status[triple] = "created"
             creates.append(values)
@@ -201,9 +203,18 @@ async def mkedge_rows(
         raced = {_triple_of(values): values for values in conflicted}
         status.update(dict.fromkeys(raced, "updated"))
         found = await _existing_triples(session, table, profile, membership_budget, set(raced))
-        touches.extend((row_id, raced[triple]) for triple, row_id in found.items())
+        touches.extend((standing.id, raced[triple]) for triple, standing in found.items())
+        existing |= found
     if touches:
         await _touch_rows(session, table, profile, parameter_budget, membership_budget, touches)
+    if (notes := notes_of(session)) is not None:
+        # One note a triple, in request order; an edge a rival made and removed inside the window landed nowhere.
+        noted: set[_Triple] = set()
+        for edge in edges:
+            triple = (ids[str(edge.source)], ids[str(edge.target)], edge.edge_type)
+            if triple not in noted and (status[triple] == "created" or triple in existing):
+                notes.append(_edge_note(edge, triple, endpoints[str(edge.source)]["kind"], existing.get(triple)))
+            noted.add(triple)
     rows = [
         _edge_change(edge, status=status[(ids[str(edge.source)], ids[str(edge.target)], edge.edge_type)])
         for edge in edges
@@ -240,13 +251,14 @@ async def rmedge_rows(
     await _admit_endpoints(session, "rmedge", rows, edges)
     ids = _endpoint_ids(rows)
     existing = await _existing_triples(session, table, profile, membership_budget, _wanted_triples(edges, ids))
-    rows: list[EdgeChange] = []
+    removed: list[EdgeChange] = []
     warnings: list[ResultError] = []
     doomed: set[int] = set()
+    notes = notes_of(session)
     for edge in edges:
         source_id, target_id = ids.get(str(edge.source)), ids.get(str(edge.target))
-        row_id = existing.get((source_id, target_id, edge.edge_type)) if source_id and target_id else None
-        if row_id is None:
+        standing = existing.get((source_id, target_id, edge.edge_type)) if source_id and target_id else None
+        if standing is None:
             warnings.append(
                 classified(
                     ErrorKind.not_found,
@@ -258,11 +270,14 @@ async def rmedge_rows(
                 )
             )
             continue
-        doomed.add(row_id)
-        rows.append(_edge_change(edge, status="deleted"))
+        if notes is not None and standing.id not in doomed:
+            triple = (standing.source_id, standing.target_id, edge.edge_type)
+            notes.append(_edge_note(edge, triple, rows[str(edge.source)]["kind"], standing, removed=True))
+        doomed.add(standing.id)
+        removed.append(_edge_change(edge, status="deleted"))
     for chunk in chunked(sorted(doomed), membership_budget):
         await session.execute(delete(table).where(membership(table.c.id, chunk, profile)))
-    return Rows[EdgeChange](ops=("rmedge",), rows=rows, errors=warnings)
+    return Rows[EdgeChange](ops=("rmedge",), rows=removed, errors=warnings)
 
 
 # ---------------------------------------------------------------------------
@@ -443,14 +458,48 @@ def _triple_of(values: dict[str, object]) -> _Triple:
     return (str(values["source_id"]), str(values["target_id"]), str(values["edge_type"]))
 
 
+class _Standing(NamedTuple):
+    """An edge row as the probe read it: its id, its triple, and the measures and context it holds."""
+
+    id: int
+    source_id: str
+    target_id: str
+    edge_type: str
+    weight: float | None
+    distance: float | None
+    provenance: str | None
+    context: str | None
+
+    @property
+    def triple(self) -> _Triple:
+        return (self.source_id, self.target_id, self.edge_type)
+
+
+def _edge_note(
+    edge: Edge, triple: _Triple, kind: str, standing: _Standing | None, *, removed: bool = False
+) -> ChangeNote:
+    """The note of one edge a session made, wrote over or removed: its triple, and what its row held before."""
+    source_id, target_id, edge_type = triple
+    what: ChangeWhat = "edge_removed" if removed else "edge_made" if standing is None else "edge_changed"
+    note = ChangeNote(what, kind, source_id, str(edge.source), target_id=target_id, edge_type=edge_type)
+    if standing is None:
+        return note
+    return note._replace(
+        weight_before=standing.weight,
+        distance_before=standing.distance,
+        provenance_before=standing.provenance,
+        context_before=standing.context,
+    )
+
+
 async def _existing_triples(
     session: AsyncSession,
     table: Table,
     profile: DialectProfile,
     membership_budget: int,
     wanted: set[_Triple],
-) -> dict[_Triple, int]:
-    """``triple → row id`` for the wanted identities that already have a row.
+) -> dict[_Triple, _Standing]:
+    """``triple → standing row`` for the wanted identities that already have a row: its id, and what it holds.
 
     Each chunk probes its own sources, targets, and types as three
     membership lists — the portable stand-in for a tuple-IN — so the
@@ -458,26 +507,22 @@ async def _existing_triples(
     never by a hub's whole out-edge set; the client-side filter keeps
     exactly the wanted triples. The ids key every touch and delete, so
     those plan on the primary key whatever the optimizer makes of the
-    triple's indexes.
+    triple's indexes. The measures and the context ride the same read,
+    so the record of a session's change notes an edge's before from it.
     """
-    found: dict[_Triple, int] = {}
+    found: dict[_Triple, _Standing] = {}
     for chunk in chunked(sorted(wanted), max(1, membership_budget // _PROBE_LISTS)):
         sources = sorted({source_id for source_id, _, _ in chunk})
         targets = sorted({target_id for _, target_id, _ in chunk})
         types = sorted({edge_type for _, _, edge_type in chunk})
-        stmt = select(table.c.id, table.c.source_id, table.c.target_id, table.c.edge_type).where(
+        stmt = select(*(table.c[name] for name in _Standing._fields)).where(
             membership(table.c.source_id, sources, profile),
             membership(table.c.target_id, targets, profile),
             membership(table.c.edge_type, types, profile),
         )
         result = await session.execute(stmt)
-        found.update(
-            {
-                (row.source_id, row.target_id, row.edge_type): row.id
-                for row in result
-                if (row.source_id, row.target_id, row.edge_type) in wanted
-            }
-        )
+        standing = (_Standing._make(row) for row in result)
+        found.update({row.triple: row for row in standing if row.triple in wanted})
     return found
 
 

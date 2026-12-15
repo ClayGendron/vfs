@@ -3,7 +3,7 @@
 Topology verbs rewrite the namespace's shape — parent pointers, path
 caches, and the segment postings that mirror the path column inside the
 same transaction. Each is a serialized verb (``serialized.py``): its
-first statement takes the per-mount serialization point, its claims are
+body's first statement takes the per-mount serialization point, its claims are
 guarded on the version it judged, and a guard miss redrives the whole
 verb from a fresh snapshot. The tombstone verbs that hide and reveal
 rows without moving them live in ``trash.py``.
@@ -92,6 +92,7 @@ from vfs.storage.backends.database.serialized import (
     serialize,
     snapshot_columns,
 )
+from vfs.storage.backends.database.session_changes import ChangeNote, notes_of
 from vfs.storage.backends.database.session_folders import stamp_crossed
 from vfs.storage.backends.database.staging import occupant_exists, occupant_record, required_refusal
 from vfs.storage.backends.database.trash import tombstone_roots
@@ -150,6 +151,7 @@ _OCCUPANT_COLUMNS: Final[tuple[str, ...]] = (
     "source",
     "mime_type",
     "lines",
+    "executable",
 )
 
 _MUTATED_SOURCE_VID: Final = "if_vids names a source that an earlier pair in this call already moved or wrote"
@@ -602,6 +604,19 @@ async def _apply_replacing_copy(call: _Transfer, dest: Path, plan: _ReplacingCop
     version = occupant["version"] if status == "unchanged" else occupant["version"] + 1
     carried = occupant if status == "unchanged" else src_full
     change = _pending(dest, status, carried, version, occupant["entry_id"])
+    if status != "unchanged" and (notes := notes_of(call.session)) is not None:
+        notes.append(
+            ChangeNote(
+                "written",
+                occupant["kind"],
+                occupant["entry_id"],
+                str(dest),
+                version_before=occupant["version"],
+                version_after=version,
+                mime_before=occupant["mime_type"],
+                executable_before=bool(occupant["executable"]),
+            )
+        )
     return _Landed(change, [occupant["entry_id"]], mutated=status != "unchanged", warnings=pair_warnings)
 
 
@@ -630,6 +645,9 @@ async def _apply_move(
         landed = [src_row["entry_id"], *moved]
         await stamp_crossed(call.session, call.tables, call.profile, call.membership_budget, landed, into_tmp=into_tmp)
     change = _pending(dest, "created", src_row, src_row["version"] + 1, src_row["entry_id"])
+    if (notes := notes_of(call.session)) is not None:
+        # The file the move replaced is noted first: it left the path before the source took it.
+        notes.extend(_changed(what, row, str(dest)) for what, row in (("deleted", occupant), ("moved", src_row)) if row)
     return _Landed(change, [src_row["entry_id"], *moved], replaced=occupant)
 
 
@@ -648,7 +666,20 @@ async def _apply_copy(
     # The fallback only: a copy's destination is always re-read, so its row reports the hash the copy inserted.
     carried = next(row for row in subtree if row["path"] == str(src))
     change = _pending(dest, "created", carried, 1, id_map[plan.src_row["entry_id"]])
+    if (notes := notes_of(session)) is not None:
+        # By the path each landed at, so the copied directory is noted before every entry beneath it.
+        landed = sorted((plan.new_paths[row["entry_id"]], row) for row in subtree)
+        notes.extend(
+            ChangeNote("made", row["kind"], id_map[row["entry_id"]], path, version_after=1) for path, row in landed
+        )
     return _Landed(change, list(id_map.values()))
+
+
+def _changed(what: Literal["deleted", "moved"], row: RowMapping, dest: str) -> ChangeNote:
+    """The note of a root a move took to *dest*, or of the live file it replaced there, one version on."""
+    path_before = row["path"] if what == "moved" else None
+    versions = {"version_before": row["version"], "version_after": row["version"] + 1}
+    return ChangeNote(what, row["kind"], row["entry_id"], dest, path_before=path_before, **versions)
 
 
 async def _enrich_move_misses(

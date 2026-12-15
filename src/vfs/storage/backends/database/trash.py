@@ -4,7 +4,7 @@ restore, destroy.
 A deleted row stays at its path with a tombstone: ``deleted_at`` and
 ``trash_root_id``, the row a delete named. The three verbs here set it,
 clear it, and destroy what carries it. Each is a serialized verb
-(``serialized.py``): its first statement takes the per-mount
+(``serialized.py``): its body's first statement takes the per-mount
 serialization point, its claims are guarded on the version it judged,
 and a guard miss redrives the whole verb from a fresh snapshot. Nothing
 here rewrites a path, a parent pointer or a posting — that is
@@ -66,9 +66,9 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol, cast
 
-from sqlalchemy import bindparam, case, delete, false, func, literal, select, true, update
+from sqlalchemy import and_, bindparam, case, column, delete, false, func, literal, select, true, update, values
 from sqlalchemy.exc import IntegrityError
 from ulid import ULID
 
@@ -103,11 +103,14 @@ from vfs.storage.backends.database.authorized import (
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.cutoffs import retention_cutoff
 from vfs.storage.backends.database.descent import (
+    LIKE_ESCAPE,
     ancestor_chain,
     bound_descendants,
     classify_miss,
     descendant_binds,
+    descendant_bounds,
     descendant_filter,
+    descendant_pattern,
     hinted,
     newest_deleted,
     outside_tmp,
@@ -139,6 +142,7 @@ from vfs.storage.backends.database.serialized import (
     serialize,
     snapshot_columns,
 )
+from vfs.storage.backends.database.session_changes import ChangeNote, notes_of
 from vfs.storage.backends.database.session_folders import stamp_crossed
 from vfs.storage.backends.database.staging import occupant_exists, required_refusal
 from vfs.storage.backends.database.trash_history import record_change
@@ -149,7 +153,7 @@ from vfs.vid import ABSENT
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 
-    from sqlalchemy import ColumnElement, Table
+    from sqlalchemy import ColumnElement, Select, Table
     from sqlalchemy.engine import CursorResult, RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -300,6 +304,9 @@ async def delete_rows(
     await admit_beneath(session, list(deleted_roots), trash_roots=deleted_roots)
     await bump_many(session, entry, profile, membership_budget, [row["parent_id"] for row in claims])
     await record_change(session, tables, "delete", who, now, claims)
+    if (notes := notes_of(session)) is not None:
+        # The roots alone: what lies beneath a deleted directory keeps its version and follows its root.
+        notes.extend(_stepped("deleted", row, row["path"]) for row in claims)
     return Rows[Change](ops=("delete",), rows=rows)
 
 
@@ -481,6 +488,16 @@ class _Judged(NamedTuple):
     ladder_answers: set[int]
 
 
+class _Brought(NamedTuple):
+    """One entry a restore at another path brings back beneath its root: where it lay, and where it comes back."""
+
+    entry_id: str
+    old_path: str
+    new_path: str
+    kind: str
+    version: int
+
+
 class _MovedRestore(NamedTuple):
     """The one entry a call restores at another path: its row, where it lands, and the rewrite of its delete set."""
 
@@ -488,7 +505,7 @@ class _MovedRestore(NamedTuple):
     dest: Path
     parent_id: str
     postures: PostureRows
-    descendants: list[tuple[str, str, str]]
+    descendants: list[_Brought]
 
 
 class _RestorePlan(NamedTuple):
@@ -746,6 +763,12 @@ async def destroy_rows(
     await _purge(session, tables, profile, membership_budget, scope, proof, open_only=open_only, judged=True)
     root = next(member for member in plan.members if member["entry_id"] == plan.root_id)
     await record_change(session, tables, "destroy", authority, datetime.now(UTC), [root])
+    if (notes := notes_of(session)) is not None:
+        # The members are read in path order, so the root comes before every entry beneath it.
+        notes.extend(
+            ChangeNote("destroyed", m["kind"], m["entry_id"], m["path"], version_before=m["version"])
+            for m in plan.members
+        )
     return Rows[Change](ops=("destroy",), rows=[_observe_destroyed(member, mint) for member in plan.members])
 
 
@@ -1023,11 +1046,11 @@ async def _plan_moved_restore(
     session, tables, profile, authority = call.session, call.tables, call.profile, call.authority
     entry = tables.entry
     postures = await destination_postures(session, tables, profile, call.membership_budget, str(moved.dest))
-    descendants: list[tuple[str, str, str]] = []
+    descendants: list[_Brought] = []
     if moved.row["kind"] == "directory":
         desc_rows = (
             await session.execute(
-                select(entry.c.entry_id, entry.c.path).where(
+                select(entry.c.entry_id, entry.c.path, entry.c.kind, entry.c.version).where(
                     entry.c.trash_root_id == moved.row["trash_root_id"],
                     descendant_filter(entry, moved.row["path"], profile),
                     tombstone_side(entry, trashed=True),
@@ -1035,11 +1058,13 @@ async def _plan_moved_restore(
             )
         ).all()
         prefix_len = len(moved.row["path"])
-        descendants = [(r.entry_id, r.path, str(moved.dest) + r.path[prefix_len:]) for r in desc_rows]
+        descendants = [
+            _Brought(r.entry_id, r.path, str(moved.dest) + r.path[prefix_len:], r.kind, r.version) for r in desc_rows
+        ]
     ambient = current_stored_path_budget()
     ceiling = MAX_STORED_PATH_LENGTH if ambient is None else min(MAX_STORED_PATH_LENGTH, ambient)
     budget = min(ceiling, profile.key_byte_budget)
-    all_new_paths = [str(moved.dest), *(new_p for _, _, new_p in descendants)]
+    all_new_paths = [str(moved.dest), *(brought.new_path for brought in descendants)]
     if any(byte_length(p) > budget for p in all_new_paths):
         detail = "rewritten path exceeds the path length limit"
         return classified(ErrorKind.unaddressable, moved.dest, target=moved.target, detail=detail)
@@ -1069,7 +1094,7 @@ async def _apply_restore(
     if keeps_folders and (moved := plan.moved) is not None:
         into_tmp = beneath_tmp(str(moved.dest))
         if into_tmp != beneath_tmp(moved.row["path"]):
-            landed = [moved.row["entry_id"], *(entry_id for entry_id, _, _ in moved.descendants)]
+            landed = [moved.row["entry_id"], *(brought.entry_id for brought in moved.descendants)]
             await stamp_crossed(session, call.tables, profile, membership_budget, landed, into_tmp=into_tmp)
     who = Authority.system() if call.authority is None else call.authority
     to_map = {c.row["entry_id"]: str(c.dest) for c in judged.claims if not c.in_place}
@@ -1095,15 +1120,28 @@ async def _claim_restores(
     session, tables, profile = call.session, call.tables, call.profile
     anchor_parents: list[str] = []
     in_place = [c.row for c in judged.claims if c.in_place]
+    notes = notes_of(session)
     try:
         async with session.begin_nested():
             if judged.mint_ids:
                 anchor_parents = await _mint_missing_parents(
                     session, tables, live, judged.mint_ids, plan.ancestor_labels, owner=call.owner, now=now
                 )
+                if notes is not None:
+                    # The parents first, shallowest first: each stands before what comes back beneath it.
+                    made = sorted(judged.mint_ids.items(), key=lambda minted: (minted[0].depth, minted[0]))
+                    notes.extend(
+                        ChangeNote("made", "directory", made_id, str(at), version_after=1) for at, made_id in made
+                    )
             refusal = await _restore_in_place(call, in_place)
-            if refusal is None and plan.moved is not None:
-                refusal = await _restore_moved_entry(session, tables.entry, profile, plan.moved, now=now)
+            if refusal is None and (moved := plan.moved) is not None:
+                refusal = await _restore_moved_entry(session, tables.entry, profile, moved, now=now)
+                if refusal is None and notes is not None:
+                    notes.append(_stepped("restored", moved.row, str(moved.dest), path_before=moved.row["path"]))
+                    notes.extend(
+                        _came_back(brought.kind, brought.entry_id, brought.new_path, brought.version)
+                        for brought in sorted(moved.descendants, key=lambda brought: brought.new_path)
+                    )
     except IntegrityError as exc:
         raise StaleSnapshot("a rival write took the name before this restore's claim") from exc
     return anchor_parents if refusal is None else refusal
@@ -1116,12 +1154,20 @@ async def _restore_in_place(call: _Restore, rows: Sequence[RowMapping]) -> Resul
     session, entry, profile, membership_budget = call.session, call.tables.entry, call.profile, call.membership_budget
     refusal = await _restore_roots(session, entry, profile, call.parameter_budget, membership_budget, rows)
     if refusal is None:
+        notes = notes_of(session)
+        if notes is not None:
+            notes.extend(_stepped("restored", row, row["path"]) for row in rows)
         directories = [row for row in rows if row["kind"] == "directory"]
         root_dir_ids = [row["entry_id"] for row in directories if row["trash_root_id"] == row["entry_id"]]
         if root_dir_ids:
+            if notes is not None:
+                # After the roots' claims and before the sets are cleared, so the read finds the members alone.
+                notes.extend(await _set_members(session, entry, profile, membership_budget, root_dir_ids))
             await _restore_sets(session, entry, profile, membership_budget, root_dir_ids)
         member_dirs = [row for row in directories if row["trash_root_id"] != row["entry_id"]]
         if member_dirs:
+            if notes is not None:
+                notes.extend(await _subtree_members(session, entry, profile, call.parameter_budget, member_dirs))
             await _restore_member_subtrees(session, entry, profile, membership_budget, member_dirs)
     return refusal
 
@@ -1137,7 +1183,8 @@ async def _rewire_restored(
     session, tables, profile, membership_budget = call.session, call.tables, call.profile, call.membership_budget
     if moved is not None:
         await rehome_fs_rows(session, tables.edges, profile, [(moved.parent_id, moved.row["entry_id"])])
-        moves = [(moved.row["entry_id"], moved.row["path"], str(moved.dest)), *moved.descendants]
+        beneath = ((brought.entry_id, brought.old_path, brought.new_path) for brought in moved.descendants)
+        moves = [(moved.row["entry_id"], moved.row["path"], str(moved.dest)), *beneath]
         await move_postings(session, tables.segments, profile, membership_budget, moves)
     in_place = [c for c in claims if c.in_place]
     repointed = [(c.row["entry_id"], c.parent_id) for c in in_place if c.row["parent_id"] != c.parent_id]
@@ -1306,6 +1353,66 @@ async def _restore_sets(
         await session.execute(stmt)
 
 
+async def _set_members(
+    session: AsyncSession, entry: Table, profile: DialectProfile, membership_budget: int, root_ids: Sequence[str]
+) -> list[ChangeNote]:
+    """A ``restored_with`` note for each row :func:`_restore_sets` is about to clear, one read a chunk of roots.
+
+    The read is the update's own predicate, a seek on the leading column of the trash-root index.
+    """
+    notes: list[ChangeNote] = []
+    columns = (entry.c.kind, entry.c.entry_id, entry.c.path, entry.c.version)
+    for chunk in chunked(root_ids, membership_budget):
+        members = await session.execute(select(*columns).where(membership(entry.c.trash_root_id, chunk, profile)))
+        notes.extend(_came_back(*member) for member in members)
+    return sorted(notes, key=lambda note: note.path)
+
+
+async def _subtree_members(
+    session: AsyncSession, entry: Table, profile: DialectProfile, parameter_budget: int, dirs: Sequence[RowMapping]
+) -> list[ChangeNote]:
+    """A ``restored_with`` note for each row :func:`_restore_member_subtrees` is about to clear.
+
+    One read for each chunk of member directories, three binds a
+    directory: each directory's set root and the bounds of its
+    descendants, joined to the rows of that set beneath it.
+    """
+    notes: list[ChangeNote] = []
+    for chunk in chunked(dirs, max(1, parameter_budget // 3)):
+        members = await session.execute(subtree_members_statement(entry, profile, chunk))
+        notes.extend(_came_back(*member) for member in members)
+    return sorted(notes, key=lambda note: note.path)
+
+
+def subtree_members_statement(entry: Table, profile: DialectProfile, dirs: Sequence[RowMapping]) -> Select[Any]:
+    """The kind, id, path and version of every deleted row of each directory's set beneath it, in one statement.
+
+    Each value row is a set's root and a path range, so each is one
+    range of the trash-root index. The spelling is the profile's driven
+    seek: a plain join, or on Postgres the values joined ``LATERAL`` to a
+    select fenced by ``OFFSET 0``, which the planner would otherwise
+    flatten into a hash join over a scan of the table. Where keys are not
+    bytewise the range is the descendants' ``LIKE`` pattern.
+    """
+    columns = (entry.c.kind, entry.c.entry_id, entry.c.path, entry.c.version)
+    root, path = entry.c.trash_root_id, entry.c.path
+    if profile.bytewise_keys:
+        shape = (column("root", root.type), column("low", path.type), column("high", path.type))
+        data = [(row["trash_root_id"], *descendant_bounds(row["path"])) for row in dirs]
+        ranges = values(*shape, name="restored").data(data).cte("restored")
+        beneath = and_(path > ranges.c.low, path < ranges.c.high)
+    else:
+        shape = (column("root", root.type), column("pattern", path.type))
+        data = [(row["trash_root_id"], descendant_pattern(row["path"], profile)) for row in dirs]
+        ranges = values(*shape, name="restored").data(data).cte("restored")
+        beneath = path.like(ranges.c.pattern, escape=LIKE_ESCAPE)
+    terms = (root == ranges.c.root, beneath, tombstone_side(entry, trashed=True))
+    if profile.target_seek == "lateral":
+        brought = select(*columns).where(*terms).offset(0).lateral("brought")
+        return select(brought).select_from(ranges).join(brought, true())
+    return select(*columns).select_from(ranges.join(entry, and_(*terms)))
+
+
 async def _mint_missing_parents(
     session: AsyncSession,
     tables: VFSTables,
@@ -1439,10 +1546,23 @@ async def _restore_moved_entry(
         )
         params = [
             {"b_id": entry_id, "b_path": new_path, "b_level": label_of(plan.postures, new_path)}
-            for entry_id, _, new_path in plan.descendants
+            for entry_id, _, new_path, _, _ in plan.descendants
         ]
         await session.execute(desc_stmt, params)
     return None
+
+
+def _stepped(
+    what: Literal["deleted", "restored"], row: RowMapping, path: str, *, path_before: str | None = None
+) -> ChangeNote:
+    """The note of a root a delete or a restore claimed: *row* as it stood, one version on, at *path*."""
+    versions = {"version_before": row["version"], "version_after": row["version"] + 1}
+    return ChangeNote(what, row["kind"], row["entry_id"], path, path_before=path_before, **versions)
+
+
+def _came_back(kind: str, entry_id: str, path: str, version: int) -> ChangeNote:
+    """The note of an entry a restore brought back beneath a directory: its version does not move."""
+    return ChangeNote("restored_with", kind, entry_id, path, version_before=version, version_after=version)
 
 
 def _observe_destroyed(row: Mapping[Any, Any], mint: VidMint) -> Change:

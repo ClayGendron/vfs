@@ -95,10 +95,14 @@ class AsyncSession:
     listing, a ``stat``, a glob, a grep and a search are not a read of a file, and an append is
     never held. What is remembered is written a moment after the call returns.
 
-    A turn changes two of those. A change through a handle whose turn a ``rewind`` removed is
-    refused as ``vfs.not_found``, and a change through a handle in a turn is refused as
-    ``vfs.unavailable`` while the kernel's store cannot be reached, each with ``write_guard``
-    true or false, because nothing can then show that the turn still stands.
+    A change through a handle is recorded on the mount it changed, under the session and the
+    handle's turn, in the transaction of the change, so a change and its record cannot part.
+    For that the session must still stand, so with ``write_guard`` true or false a change is
+    refused as ``vfs.not_found`` once the session is no longer stored, including when it is
+    removed while the change runs, and when a ``rewind`` removed the handle's turn. It is
+    refused as ``vfs.unavailable``, and may be sent again, while the kernel's store cannot be
+    reached or does not answer in time, and as ``vfs.unsupported`` on a mount whose storage
+    keeps no such record. A read is refused for none of these.
 
     A handle holds its people as of the call that made it. Its turn is the one value on it that
     changes: ``start_turn`` sets it, and each call takes it once, as the call begins, so several

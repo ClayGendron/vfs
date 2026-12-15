@@ -11,6 +11,7 @@ directory, log records or an exit status, and none reads a clock.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import os
 import random
@@ -27,6 +28,7 @@ from sqlalchemy.dialects.postgresql.asyncpg import AsyncAdapt_asyncpg_dbapi
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import AsyncAdaptedQueuePool, NullPool
 
 from tests.lint.shapes import REPO
 from tests.support.cancelled_callers import turns_of_the_loop
@@ -43,6 +45,7 @@ from tests.support.database_helpers import (
 from tests.support.kernel_store import (
     BOTH_ENGINES,
     EVERY_PLACE,
+    IN_A_FILE,
     IN_MEMORY,
     ON_POSTGRES,
     ON_POSTGRES_PSYCOPG,
@@ -75,6 +78,7 @@ from tests.support.server_schemas import (
     tables_in,
 )
 from vfs import AsyncVirtualFileSystem, Entry, PostgresStorage, RecordPlace, SQLiteStorage, kernel_store
+from vfs.deadline import Deadline
 from vfs.kernel_store import KernelStore, KernelStoreUnavailable
 from vfs.kernel_store import store as store_module
 from vfs.models.kernel_rows import KERNEL_FORMAT_VERSION, KERNEL_TABLE_PREFIXES, build_kernel_tables
@@ -1348,3 +1352,235 @@ async def test_a_second_holder_of_one_point_waits_for_the_first_and_another_poin
     release.set()
     await asyncio.gather(holder, waiter)
     assert order == ["vfs.probe:other", "first", "vfs.probe:one"]
+
+
+# ---------------------------------------------------------------------------
+# One try of a read, on a connection of its own
+# ---------------------------------------------------------------------------
+
+
+async def _one(transaction: Transaction) -> int:
+    return (await transaction.execute(select(text("1")))).scalar_one()
+
+
+@pytest.mark.parametrize("place", EVERY_PLACE, indirect=True)
+async def test_query_once_makes_one_try_where_a_query_makes_four(stores: Callable[..., KernelStore]) -> None:
+    """Guards a confirm that runs the store's ladder of retries inside a change's transaction."""
+    store = stores(retry_base_delay=0.0)
+    tries: list[str] = []
+
+    async def losing(_transaction: Transaction) -> None:
+        tries.append("try")
+        raise StaleSnapshot("a rival won")
+
+    with pytest.raises(KernelStoreUnavailable):
+        await store.query(losing)
+    assert len(tries) == 4
+    del tries[:]
+    with pytest.raises(KernelStoreUnavailable) as refused:
+        await store.query_once(losing, deadline=Deadline.after(30))
+    assert len(tries) == 1
+    assert (refused.value.error.kind, refused.value.error.retryable) == (ErrorKind.unavailable, True)
+    assert await store.query_once(_one, deadline=Deadline.after(30)) == 1
+
+
+@pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
+async def test_query_once_makes_one_try_and_raises_unavailable_when_its_deadline_passes(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Guards a confirm that outwaits its deadline at the gate, or reports the wait as anything but retryable."""
+    store = stores()
+    entered: list[str] = []
+    all_in, release = asyncio.Event(), asyncio.Event()
+
+    async def held(_transaction: Transaction) -> str:
+        entered.append("held")
+        if len(entered) == store_module.CONFIRM_CONNECTIONS:
+            all_in.set()
+        await release.wait()
+        return "read"
+
+    async def late(_transaction: Transaction) -> None:
+        entered.append("late")
+
+    holders = [
+        asyncio.create_task(store.query_once(held, deadline=Deadline.never()))
+        for _ in range(store_module.CONFIRM_CONNECTIONS)
+    ]
+    try:
+        await asyncio.wait_for(all_in.wait(), timeout=30)
+        with pytest.raises(KernelStoreUnavailable) as refused:
+            await store.query_once(late, deadline=Deadline.after(0.05))
+    finally:
+        release.set()
+    assert await asyncio.gather(*holders) == ["read"] * store_module.CONFIRM_CONNECTIONS
+    assert entered == ["held"] * store_module.CONFIRM_CONNECTIONS
+    assert (refused.value.error.kind, refused.value.error.retryable) == (ErrorKind.unavailable, True)
+    assert "did not answer" in refused.value.error.message
+
+
+@pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
+async def test_four_confirms_run_at_once_and_a_fifth_waits_for_the_gate(stores: Callable[..., KernelStore]) -> None:
+    """Guards a gate wider than the confirms' pool, whose fifth try would wait for a checkout no deadline reaches."""
+    store = stores()
+    order: list[str] = []
+    all_in, release = asyncio.Event(), asyncio.Event()
+
+    async def held(_transaction: Transaction) -> None:
+        order.append("held")
+        if order.count("held") == store_module.CONFIRM_CONNECTIONS:
+            all_in.set()
+        await release.wait()
+
+    async def fifth(_transaction: Transaction) -> None:
+        order.append("fifth")
+
+    assert store_module.CONFIRM_CONNECTIONS == 4
+    holders = [asyncio.create_task(store.query_once(held, deadline=Deadline.never())) for _ in range(4)]
+    waiter = None
+    try:
+        await asyncio.wait_for(all_in.wait(), timeout=30)
+        waiter = asyncio.create_task(store.query_once(fifth, deadline=Deadline.never()))
+        # A hang guard's worth of waiting: a fifth try let through the gate would run inside it.
+        through, _ = await asyncio.wait([waiter], timeout=0.25)
+        assert order == ["held"] * 4 and not through
+    finally:
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*holders, *([waiter] if waiter else [])), timeout=30)
+    assert order == [*["held"] * 4, "fifth"]
+    confirms = store._confirm_core
+    assert confirms is not None
+    pool = confirms.engine.sync_engine.pool
+    assert isinstance(pool, AsyncAdaptedQueuePool) and (pool.size(), pool._max_overflow) == (4, 0)
+
+
+@pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
+async def test_query_once_is_refused_after_a_close_as_query_is(stores: Callable[..., KernelStore]) -> None:
+    """Guards a confirm that opens an engine on a closed store, or answers a close in words of its own."""
+    store = stores()
+    assert await store.query_once(_one, deadline=Deadline.after(30)) == 1
+    await store.close()
+    with pytest.raises(KernelStoreUnavailable) as queried:
+        await store.query(_one)
+    with pytest.raises(KernelStoreUnavailable) as confirmed:
+        await store.query_once(_one, deadline=Deadline.after(30))
+    assert confirmed.value.error == queried.value.error
+    assert confirmed.value.error.message.endswith(CLOSED)
+
+
+@pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
+async def test_query_once_with_every_store_connection_held_answers_within_its_deadline(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Guards a confirm that reads through the store's pool, where it waits behind the writers a change holds."""
+    store = stores()
+    await store.ensure_ready()
+    pool = store.engine.sync_engine.pool
+    assert isinstance(pool, AsyncAdaptedQueuePool)
+    sent = statements_of(store)
+    held = [await store.engine.connect() for _ in range(pool.size() + pool._max_overflow)]
+    try:
+        assert pool.checkedout() == len(held)
+        assert await store.query_once(_one, deadline=Deadline.after(30)) == 1
+    finally:
+        for connection in held:
+            await connection.close()
+    assert [item.sql for item in sent if item.sql.startswith("SELECT 1")] == []
+
+
+@pytest.mark.parametrize("place", [IN_A_FILE], indirect=True)
+async def test_a_try_within_reach_is_cut_at_its_deadline_and_answers_unavailable(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Guards the one try of an engine whose tries are in reach: served under its deadline, cut past it."""
+    store = stores()
+    assert await store.query_once(_one, deadline=Deadline.after(30)) == 1
+    confirms = store._confirm_core
+    assert confirms is not None
+    confirms._profile = dataclasses.replace(confirms.profile, attempts_out_of_reach=False)
+    assert await store.query_once(_one, deadline=Deadline.after(30)) == 1
+
+    async def never(_transaction: Transaction) -> None:
+        await asyncio.Event().wait()
+
+    with pytest.raises(KernelStoreUnavailable) as refused:
+        await store.query_once(never, deadline=Deadline.after(0.05))
+    assert (refused.value.error.kind, refused.value.error.retryable) == (ErrorKind.unavailable, True)
+    assert "did not answer" in refused.value.error.message
+    assert await store.query_once(_one, deadline=Deadline.after(30)) == 1
+
+
+@pytest.mark.parametrize("place", [IN_MEMORY], indirect=True)
+async def test_query_once_on_a_store_in_memory_uses_its_one_connection(stores: Callable[..., KernelStore]) -> None:
+    """Guards a second engine on a store in memory, which would open another, empty database."""
+    store = stores()
+    table = await probe_table(store)
+    await store.commit(inserting(table, probe_rows(3), store))
+    sent = statements_of(store)
+
+    async def count(transaction: Transaction) -> int:
+        return len((await transaction.execute(select(table.c.name))).all())
+
+    assert await store.query_once(count, deadline=Deadline.after(0)) == 3
+    assert store._confirm_core is None
+    assert begins(sent) == ["BEGIN"]
+
+
+async def test_query_once_on_a_place_that_names_nullpool_reads_through_a_queue_pool_of_its_own(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Guards pool keys put over a place's own, which a place that names another pool class refuses at the build."""
+    path = tmp_path / "knowledge.db"
+    arguments = {"poolclass": NullPool, "pool_pre_ping": True}
+    store = KernelStore(RecordPlace(url=f"sqlite+aiosqlite:///{path}", label=str(path), engine_arguments=arguments))
+    try:
+        assert await store.query_once(_one, deadline=Deadline.after(30)) == 1
+        confirms = store._confirm_core
+        assert confirms is not None
+        pool = confirms.engine.sync_engine.pool
+        assert isinstance(store.engine.sync_engine.pool, NullPool)
+        assert isinstance(pool, AsyncAdaptedQueuePool) and (pool.size(), pool._max_overflow) == (4, 0)
+        assert pool._pre_ping is True
+        assert await store.query_once(_one, deadline=Deadline.after(30)) == 1
+        assert pool.checkedin() == 1
+    finally:
+        await store.close()
+    assert pool.checkedin() == 0
+
+
+@pytest.mark.parametrize("place", [ON_POSTGRES], indirect=True)
+async def test_query_once_opens_a_place_only_its_connect_args_can_open(place: RecordPlace) -> None:
+    """Guards a confirms' engine built from the URL alone, which a place opened by its arguments refuses."""
+    url = make_url(place.url)
+    given = dict(place.engine_arguments or {})
+    given["connect_args"] = {**given.get("connect_args", {}), "user": url.username, "password": url.password}
+    nobody = url.set(username="vfs_nobody_at_all", password="wrong").render_as_string(hide_password=False)
+    store = KernelStore(dataclasses.replace(place, url=nobody, engine_arguments=given))
+    try:
+        assert await store.query_once(_one, deadline=Deadline.after(30)) == 1
+    finally:
+        await store.close()
+
+
+@pytest.mark.parametrize("place", [ON_POSTGRES], indirect=True)
+async def test_query_once_opens_a_place_through_its_async_creator(place: RecordPlace) -> None:
+    """Guards a confirms' engine that drops the place's own way of opening a connection."""
+    url = make_url(place.url)
+    opened: list[str] = []
+
+    async def creator() -> Any:
+        opened.append("opened")
+        return await asyncpg.connect(
+            user=url.username, password=url.password, host=url.host, port=url.port, database=url.database
+        )
+
+    given = {**(place.engine_arguments or {}), "async_creator": creator}
+    nobody = url.set(username="vfs_nobody_at_all", password="wrong").render_as_string(hide_password=False)
+    store = KernelStore(dataclasses.replace(place, url=nobody, engine_arguments=given))
+    try:
+        await store.ensure_ready()
+        before = len(opened)
+        assert await store.query_once(_one, deadline=Deadline.after(30)) == 1
+        assert len(opened) == before + 1
+    finally:
+        await store.close()

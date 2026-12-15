@@ -116,6 +116,11 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 - [`RecordPlace`](storage.md#vfs.RecordPlace): the database a root storage names for the file system's records.
 - [`VidMint`](storage.md#vfs.VidMint): what a storage backend makes its vids with.
 - [`FolderLeft`](storage.md#vfs.FolderLeft): what one slice of a session folder's purge left standing.
+- [`Filing`](storage.md#vfs.Filing): where a change through a session is recorded, and the check that the session still stands.
+- [`SessionChange`](storage.md#vfs.SessionChange): one row of what a session changed on a mount, with what the entry was before.
+- [`ChangeWhat`](storage.md#vfs.ChangeWhat): the words a row of a session's changes says what was done in.
+- [`ChangePage`](storage.md#vfs.ChangePage): one page of what a session changed on a mount, newest first.
+- [`ChangeCursor`](storage.md#vfs.ChangeCursor): where the next page of a session's changes begins.
 
 ## Search
 

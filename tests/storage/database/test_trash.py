@@ -31,9 +31,10 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from ulid import ULID
 
+from tests.storage.database.test_session_changes import plan_as_sent, planted_sets
 from tests.support.commit_worlds import ALICE, EVE, attempts, clearing, drop_world, land, paths_under, row_at
 from tests.support.database_helpers import _fresh_url, _ReturningSession, _url, begin_as_writer, writer_engine
-from tests.support.server_schemas import server_storage
+from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import is_statistics_statement, recorded
 from tests.support.tokens import lawful_claims, sign, verifier
 from tests.support.vids import vid_in, vids_in
@@ -4196,3 +4197,32 @@ class TestStoredTrashRetention:
         assert len(seen_narrowed) == 1
 
         await fs.close()
+
+
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *ENGINE_LEGS])
+async def test_a_restore_of_member_directories_seeks_one_range_of_the_trash_root_path_index_each(
+    env_var: str | None, tmp_path: Any
+) -> None:
+    """Guards the update planned on the root alone, which reads a set's every row for each directory restored."""
+    async with AsyncExitStack() as stack:
+        if env_var is None:
+            storage = DatabaseStorage(url=_url(tmp_path))
+            stack.push_async_callback(storage.close)
+        else:
+            storage = await stack.enter_async_context(server_storage(env_var))
+        dirs = await planted_sets(storage)
+        host = storage._host
+
+        async def restore(session: AsyncSession) -> None:
+            if host.profile.name == "sqlite":
+                await begin_as_writer(session)
+            await trash_module._restore_member_subtrees(session, host.tables.entry, host.profile, 100, dirs[:1])
+
+        plan = "\n".join(await plan_as_sent(storage, restore))
+
+    if env_var is None:
+        ranged = "USING INDEX ix_vfs_entries_trash_root_path (trash_root_id=? AND path>? AND path<?)"
+        assert "SEARCH vfs_entries " + ranged in plan, plan
+    else:
+        scan = plan[plan.index("ix_vfs_entries_trash_root_path") :]
+        assert "trash_root_id" in scan and "path" in scan and "Seq Scan" not in plan, plan

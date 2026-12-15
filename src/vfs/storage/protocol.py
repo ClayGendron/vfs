@@ -99,6 +99,7 @@ if TYPE_CHECKING:
     from vfs.storage.calls import ChangingCall, KeyedStorageCall
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
+    from vfs.storage.session_changes import ChangeCursor, ChangePage
     from vfs.vid import VidOrAbsent
 
 
@@ -122,6 +123,7 @@ TraitKey = Literal[
     "atomic_unit",
     "replay",
     "transfer_replace",
+    "session_changes",
 ]
 TRAIT_KEYS: Final[frozenset[str]] = frozenset(get_args(TraitKey))
 
@@ -142,6 +144,7 @@ TRAIT_VALUES: Final[dict[str, frozenset[str]]] = {
     "atomic_unit": frozenset({"call", "mount", "row"}),
     "replay": frozenset({"keyed"}),
     "transfer_replace": frozenset({"undoable"}),
+    "session_changes": frozenset({"recorded"}),
 }
 """Per-key value vocabulary; the traits drift test pins declarations to it."""
 
@@ -815,6 +818,33 @@ class SupportsSessionFolders(Protocol):
         and the answer says ``live_folder``. Live rows beneath a path
         with no live row of its own are left.
         """
+        ...
+
+
+@runtime_checkable
+class SupportsSessionChanges(Protocol):
+    """Optional: a storage that keeps the record of what sessions changed on it.
+
+    A storage that declares the trait ``session_changes`` as
+    ``recorded`` takes the keyword ``filing`` on each changing method
+    and writes one row for each entry the change touched, in the
+    change's own transaction. The kernel calls these two members and no
+    caller's verb reaches them.
+    """
+
+    async def session_changes(
+        self, *, life: str, from_turn: int, after: ChangeCursor | None = None, limit: int
+    ) -> ChangePage | ResultError:
+        """One page of what the session of *life* changed in turns numbered *from_turn* and later, newest first.
+
+        ``ValueError`` is raised for a *limit* outside 1 to
+        ``CHANGES_PAGE_MAX`` and for a negative *from_turn*. A storage
+        that cannot be read answers its fact in place of a page.
+        """
+        ...
+
+    async def end_session_changes(self, lives: Sequence[str]) -> Mapping[str, ResultError]:
+        """Remove every row of each of *lives*, and answer each life that could not be ended with why."""
         ...
 
 

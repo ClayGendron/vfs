@@ -463,7 +463,8 @@ async def test_replace_flag_changes_replay_fingerprint_and_refuses_mismatch(op: 
 
 # The methods whose path and paths are one argument to the fingerprint, and what no fingerprint names.
 _TARGETED = {"edit", "delete", "restore"}
-_NOT_FINGERPRINTED = {"self", "authority", "request_key"}
+# ``filing`` says whose record the change joins, not what the call asks for.
+_NOT_FINGERPRINTED = {"self", "authority", "request_key", "filing"}
 
 _KEYED_CALLS: dict[str, Callable[[DatabaseStorage], Awaitable[KeyedAnswer]]] = {
     "write": lambda s: s.write(entries=[_file("/n.txt", "n")], request_key="w", authority=ALICE),

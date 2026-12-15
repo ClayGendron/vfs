@@ -56,6 +56,7 @@ from vfs.storage.protocol import (
     SupportsRebuild,
     SupportsRecordPlace,
     SupportsReplayLookup,
+    SupportsSessionChanges,
     SupportsSessionFolders,
     SupportsTraits,
     SupportsTraversal,
@@ -64,6 +65,7 @@ from vfs.storage.protocol import (
     storage_ops,
     targets_of,
 )
+from vfs.storage.session_changes import ChangeCursor, ChangePage, ChangeWhat, Filing, SessionChange
 
 __all__ = [
     "ADMITS",
@@ -74,12 +76,16 @@ __all__ = [
     "TRAIT_VALUES",
     "AcceptBodyCall",
     "AddMemberCall",
+    "ChangeCursor",
+    "ChangePage",
+    "ChangeWhat",
     "ChangingCall",
     "ChmodCall",
     "CopyCall",
     "DeleteCall",
     "DestroyCall",
     "EditCall",
+    "Filing",
     "FolderLeft",
     "GrantCall",
     "KeyedStorageCall",
@@ -92,6 +98,7 @@ __all__ = [
     "RestoreCall",
     "RevokeCall",
     "RmedgeCall",
+    "SessionChange",
     "SetPostureCall",
     "StorageBackend",
     "SupportsAcceptBody",
@@ -111,6 +118,7 @@ __all__ = [
     "SupportsRebuild",
     "SupportsRecordPlace",
     "SupportsReplayLookup",
+    "SupportsSessionChanges",
     "SupportsSessionFolders",
     "SupportsTraits",
     "SupportsTraversal",

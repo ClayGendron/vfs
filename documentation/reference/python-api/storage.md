@@ -29,9 +29,13 @@ A file system keeps its records, its sessions and jobs among them, in the place 
 
 A root storage that has the five members of `SupportsSessionFolders`, in `vfs.storage`, keeps a folder for each session under its `/tmp`. The file system reads the protocol once, when it is made, and from then on makes a session's folder in `fs.session` and ends it with the session. Such a storage seals every caller but the system authority out of `/tmp`, admits a call to the folder its authority carries, and indexes nothing beneath `/tmp`. Its `purge_session_folder` removes one slice of a deleted folder for good and answers what is left as a `FolderLeft`. The SQLite, Postgres and in-memory storages have the protocol; a storage without it gives its file system's sessions no folder, and its own `/tmp` is an ordinary directory.
 
+A backend that declares the `session_changes` trait as `recorded` keeps a record of what each session changed on it. It takes a keyword-only `filing`, a `Filing`, on each of the twelve methods that change an entry or an edge: `write`, `chmod`, `edit`, `delete`, `restore`, `destroy`, `accept_body`, `mkdir`, `move`, `copy`, `mkedge` and `rmedge`. A caller never passes it. The file system passes it for a call made through a session, and passes none for any other call. A change that carries a filing writes one row for each entry or edge it touched, in the change's own transaction, so the row and the change land together or not at all. Each row says what was done and what the entry was before: its path, its version, its mode, and for an edge its measures. Before its first statement the change asks the filing whether the session still stands, and a session that was removed is refused with `not_found` and changes nothing. The record has two more members, in `SupportsSessionChanges` in `vfs.storage`, which the file system alone calls: `session_changes` reads one page of a session's rows as a `ChangePage` of `SessionChange`, newest first, and `end_session_changes` removes a session's rows when the session ends. A mount whose storage does not declare the trait refuses a change made through a session with `unsupported`, before the storage is called, and still serves a read. The SQLite, Postgres and in-memory storages declare the trait.
+
 ```python
 from vfs import ResolvedPair, ScopeChannel, StorageBackend
 from vfs import FolderLeft, RecordPlace, VidMint
+from vfs import ChangeCursor, ChangePage, Filing
+from vfs import ChangeWhat, SessionChange
 ```
 
 ::: vfs.StorageBackend
@@ -45,6 +49,16 @@ from vfs import FolderLeft, RecordPlace, VidMint
 ::: vfs.RecordPlace
 
 ::: vfs.FolderLeft
+
+::: vfs.Filing
+
+::: vfs.SessionChange
+
+::: vfs.ChangeWhat
+
+::: vfs.ChangePage
+
+::: vfs.ChangeCursor
 
 ## Typed Storage Calls
 

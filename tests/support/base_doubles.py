@@ -137,23 +137,32 @@ class RecorderStorage:
         self.authorities: list[Authority | None] = []  # one per recorded call, in order
         self.trait_reads = 0
         self.replay_answer: Outcome | None = None
+        # The filing each change through a session carried, kept apart so a call's keywords stay the caller's.
+        self.filings: list[tuple[str, Any]] = []
 
     def capabilities(self) -> frozenset[Op]:
         return self._caps if self._caps is not None else storage_ops(self)
 
     def traits(self) -> dict[str, str]:
-        """The ``vid`` trait unless *vid* was false, plus optional ``replay`` and ``transfer_replace``."""
+        """The ``vid`` trait unless *vid* was false, the record of changes, and optional ``replay`` and the rest."""
         self.trait_reads += 1
         declared = {"vid": "entry_version"} if self._vid else {}
+        declared["session_changes"] = "recorded"
         if self._replay:
             declared["replay"] = "keyed"
         if self._transfer_replace is not None:
             declared["transfer_replace"] = self._transfer_replace
         return declared
 
-    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Any:
+    def _note(self, op: str, kwargs: dict[str, Any], authority: Authority | None) -> None:
+        """Record one call: its keywords, its authority, and apart from them the filing a session's change carried."""
+        if "filing" in kwargs:
+            self.filings.append((op, kwargs.pop("filing")))
         self.calls.append((op, kwargs))
         self.authorities.append(authority)
+
+    def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Any:
+        self._note(op, kwargs, authority)
         return answer_of(op)
 
     async def read(self, *, authority: Authority | None = None, **kwargs: Any) -> Rows[Any]:
@@ -462,8 +471,7 @@ class TransportFailStorage(RecorderStorage):
     """Wire-backend double whose every op raises ``TransportError`` — a dead peer."""
 
     def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Any:
-        self.calls.append((op, kwargs))
-        self.authorities.append(authority)
+        self._note(op, kwargs, authority)
         msg = "peer is gone"
         raise TransportError(msg)
 
@@ -542,8 +550,7 @@ class EchoStorage(RecorderStorage):
         self._echo_path = echo_path
 
     def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Any:
-        self.calls.append((op, kwargs))
-        self.authorities.append(authority)
+        self._note(op, kwargs, authority)
         return answer_of(op, [row_of(op, Path(self._echo_path))])
 
 
@@ -644,8 +651,7 @@ class DeepRowStorage(RecorderStorage):
     DEEP = "/" + "/".join(["a" * 250] * 4)  # 1004 chars — valid locally
 
     def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Any:
-        self.calls.append((op, kwargs))
-        self.authorities.append(authority)
+        self._note(op, kwargs, authority)
         return answer_of(op, [row_of(op, Path(self.DEEP)), row_of(op, Path("/ok.py"))])
 
 
@@ -713,8 +719,7 @@ class CannedStorage(RecorderStorage):
         self.answers = answers or {}
 
     def _answer(self, op: str, kwargs: dict[str, Any], authority: Authority | None = None) -> Any:
-        self.calls.append((op, kwargs))
-        self.authorities.append(authority)
+        self._note(op, kwargs, authority)
         return self.answers[op] if op in self.answers else answer_of(op)
 
 

@@ -238,6 +238,7 @@ class TestBuildVFSTables:
             "vfs_embed_refusals",
             "vfs_replays",
             "vfs_replay_pages",
+            "vfs_session_changes",
         }
         for attr in TABLE_ATTRS:
             assert getattr(tables, attr).metadata is tables.metadata
@@ -257,9 +258,45 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_index_pending"] == ["encoded", "chunked", "indexable", "deleted_at", "id"]
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
 
-    def test_the_schema_format_is_39(self) -> None:
-        # Adds nullable call_id to vfs_versions, vfs_trash_history, and vfs_rights_history.
-        assert SCHEMA_FORMAT_VERSION == 39
+    def test_the_schema_format_is_40(self) -> None:
+        # Adds vfs_session_changes and turns the trash-root index into a partial one on the root and the path.
+        assert SCHEMA_FORMAT_VERSION == 40
+
+    def test_the_family_holds_the_session_changes_table_its_key_and_its_one_index(self, tables: VFSTables) -> None:
+        changes = tables.session_changes
+        assert changes.name == "vfs_session_changes"
+        kinds = {column.name: type(column.type).__name__ for column in changes.columns}
+        assert kinds == {
+            "id": "BigInteger",
+            "life": "BytewiseString",
+            "turn_number": "BigInteger",
+            "call_id": "ULIDKey",
+            "what": "String",
+            "kind": "String",
+            "entry_id": "ULIDKey",
+            "path": "BytewiseString",
+            "path_before": "BytewiseString",
+            "version_before": "BigInteger",
+            "version_after": "BigInteger",
+            "mime_before": "String",
+            "executable_before": "Boolean",
+            "target_id": "ULIDKey",
+            "edge_type": "String",
+            "weight_before": "Float",
+            "distance_before": "Float",
+            "provenance_before": "String",
+            "context_before": "String",
+        }
+        required = {column.name for column in changes.columns if not column.nullable}
+        assert required == {"id", "life", "turn_number", "what", "kind", "entry_id", "path"}
+        assert [column.name for column in changes.primary_key.columns] == ["id"]
+        life, what = changes.c.life.type, changes.c.what.type
+        assert isinstance(life, BytewiseString) and isinstance(what, String)
+        assert (life.length, what.length) == (26, 16)
+        assert changes.dialect_options["sqlite"]["autoincrement"] is True
+        indexes = {str(index.name): [column.name for column in index.columns] for index in changes.indexes}
+        assert indexes == {"ix_vfs_session_changes_life": ["life", "turn_number", "id"]}
+        assert not changes.foreign_keys and not {"owner_id", "session_id", "session_key"} & set(kinds)
 
     def test_versions_table_has_indexed_call_id_before_body_columns(self, tables: VFSTables) -> None:
         versions = tables.versions
@@ -614,14 +651,18 @@ class TestBuildVFSTables:
         assert not any([c.name for c in index.columns] == ["everyone_level"] for index in tables.entry.indexes)
         assert tables.entry.c.everyone_level.nullable is False and tables.entry.c.everyone_level.default is None
 
-    def test_the_tombstone_is_two_nullable_columns_each_indexed_alone(self, tables: VFSTables) -> None:
-        # NULL on every live row, so each index holds the deleted rows alone, the first by its
-        # predicate: the view and the retention pass seek deleted_at, restore and the purge a root's set.
+    def test_the_tombstone_is_two_nullable_columns_each_leading_a_partial_index(self, tables: VFSTables) -> None:
+        # NULL on every live row, and each index holds the deleted rows alone by its predicate: the view and
+        # the retention pass seek deleted_at, restore and the purge a root's set and its rows beneath a path.
         deleted_at, root = tables.entry.c.deleted_at, tables.entry.c.trash_root_id
         assert deleted_at.nullable is True and root.nullable is True and isinstance(root.type, ULIDKey)
         by_name = {str(index.name): index for index in tables.entry.indexes}
         assert [c.name for c in by_name["ix_vfs_entries_deleted_at"].columns] == ["deleted_at"]
-        assert [c.name for c in by_name["ix_vfs_entries_trash_root"].columns] == ["trash_root_id"]
+        rooted = by_name["ix_vfs_entries_trash_root_path"]
+        assert [c.name for c in rooted.columns] == ["trash_root_id", "path"]
+        assert str(rooted.dialect_options["sqlite"]["where"]) == "trash_root_id IS NOT NULL"
+        assert str(rooted.dialect_options["postgresql"]["where"]) == "trash_root_id IS NOT NULL"
+        assert "ix_vfs_entries_trash_root" not in by_name
         assert not any("origin" in name or "restore" in name for name in by_name)
 
     def test_the_listing_indexes_hold_one_side_of_the_tombstone_each(self, tables: VFSTables) -> None:

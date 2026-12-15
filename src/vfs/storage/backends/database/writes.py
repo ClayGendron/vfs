@@ -96,6 +96,7 @@ from vfs.storage.backends.database.membership import locked_lookup, membership
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.segments import insert_postings
 from vfs.storage.backends.database.serialized import observe_settled, observe_staged
+from vfs.storage.backends.database.session_changes import ChangeNote, notes_of
 from vfs.storage.backends.database.staging import (
     RIVAL_COLUMNS,
     StagedEntry,
@@ -553,6 +554,8 @@ async def _finish(
     )
     if late:
         return refused(op, *late)
+    if (notes := notes_of(session)) is not None:
+        notes.extend(_staged_notes(plan))
     rows: list[Change] = []
     for path, status in plan.pending:
         staged = plan.staged.get(path)
@@ -620,6 +623,35 @@ async def _apply(
     await _replace_bodies(session, tables, profile, membership_budget, ordered, now, page, fresh_ids=fresh_ids)
     bump_errors = await _bump_parents(session, tables.entry, profile, parameter_budget, membership_budget, plan)
     return bump_errors, ([] if bump_errors else warnings)
+
+
+def _staged_notes(plan: WritePlan) -> list[ChangeNote]:
+    """A note for each row the applied *plan* made or wrote over, a parent before what was made beneath it.
+
+    An adopted row is another caller's and has no note, and a staged update that left its row as it was is
+    no longer staged.
+    """
+    notes: list[ChangeNote] = []
+    for staged in sorted(plan.staged.values(), key=lambda s: str(s.path)):
+        if staged.persistence == "insert":
+            made = ChangeNote("made", staged.kind, staged.entry_id, str(staged.path), version_after=staged.version)
+            notes.append(made)
+        elif staged.persistence == "update":
+            base = staged.base
+            assert base is not None
+            notes.append(
+                ChangeNote(
+                    "written",
+                    staged.kind,
+                    staged.entry_id,
+                    str(staged.path),
+                    version_before=base.version,
+                    version_after=staged.version,
+                    mime_before=base.mime_type,
+                    executable_before=base.executable,
+                )
+            )
+    return notes
 
 
 async def _insert_creates(

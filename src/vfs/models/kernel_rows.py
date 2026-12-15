@@ -5,7 +5,8 @@ what a session saw. It has no path and no verb reaches it. The kernel's
 store makes these tables in the place its root storage names, which is
 the root's own database: on SQLite the mount's file, on Postgres the
 mount's schema. So every name here begins with one of
-:data:`KERNEL_TABLE_PREFIXES`, which no table of a mount uses.
+:data:`KERNEL_TABLE_PREFIXES`, which no table of a mount uses but
+:data:`MOUNT_SESSION_TABLE`, a name no kernel table takes.
 
 :func:`build_kernel_tables` builds the family on one ``MetaData``, as
 ``build_vfs_tables`` does for a mount, so one ``create_all`` makes them
@@ -46,7 +47,10 @@ KERNEL_FORMAT_VERSION: Final = 7
 """The shape of the kernel's tables that this build keeps; a store made by another is refused."""
 
 KERNEL_TABLE_PREFIXES: Final = ("vfs_kernel_", "vfs_session", "vfs_job", "vfs_call", "vfs_audience")
-"""How every kernel table's name begins; no table of a mount's begins so."""
+"""How every kernel table's name begins; no table of a mount's begins so but :data:`MOUNT_SESSION_TABLE`."""
+
+MOUNT_SESSION_TABLE: Final = "vfs_session_changes"
+"""The one record of a session a mount keeps, written in a change's own transaction; never a kernel table's name."""
 
 # Families cached by schema: a host with many tenants in their own schemas rebuilds the cold ones.
 _FAMILY_CACHE: Final = 64

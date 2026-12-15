@@ -276,7 +276,7 @@ async def test_a_removed_session_leaves_no_row_of_its_folder_and_its_handle_find
     assert kinds(await session.read("/tmp/ann/c/d/f1.txt")) == [ErrorKind.not_found]
     assert kinds(await session.write(path="/tmp/ann/c/new.txt", content="x")) == [ErrorKind.not_found]
     with_parents = await session.write(path="/tmp/ann/c/e/new.txt", content="x", parents=True)
-    assert kinds(with_parents) == [ErrorKind.permission_denied]
+    assert kinds(with_parents) == [ErrorKind.not_found]
     assert "temporary directory" not in (await session.read("/tmp/ann/c/d/f1.txt")).errors[0].message
     assert (await kept.write(path="/tmp/ann/kept/a.txt", content="x")).success
 

@@ -522,6 +522,29 @@ async def test_a_fork_changes_no_file_and_the_other_sides_next_change_is_refused
     assert [error.kind for error in (await branch.write(path="/a.md", content="again\n")).errors] == [ErrorKind.changed]
 
 
+async def test_a_change_through_the_fork_is_filed_under_the_forks_life_and_not_the_parents(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: Recording
+) -> None:
+    """Guards a fork whose changes are filed with its parent's, which a rewind of either would then undo."""
+    branch = await session.fork("thread-8")
+    store = fs._kernel_store
+    parents, forks = [
+        await store.query(lambda transaction, name=(handle.owner_id, handle.id): life_of(store, transaction, name))
+        for handle in (session, branch)
+    ]
+
+    assert (await branch.write(path="/b.md", content="the branch's\n")).success
+    assert (await session.write(path="/c.md", content="the parent's\n")).success
+
+    table = storage._host.tables.session_changes
+    async with storage._host.session_factory() as reader:
+        filed = (
+            await reader.execute(select(table.c.life, table.c.turn_number, table.c.path).order_by(table.c.id))
+        ).all()
+    assert parents != forks
+    assert [tuple(row) for row in filed] == [(forks, 0, "/b.md"), (parents, 3, "/c.md")]
+
+
 async def test_a_keyed_change_sent_again_through_the_fork_is_filled_with_the_stamps_vid_and_is_another_call(
     fs: AsyncVirtualFileSystem, session: AsyncSession, storage: Recording
 ) -> None:

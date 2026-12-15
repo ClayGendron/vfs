@@ -7,6 +7,7 @@ import concurrent.futures
 import gc
 import inspect
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -886,6 +887,21 @@ def test_a_sync_handle_on_a_closed_facade_answers_as_the_facade(op: Op) -> None:
     assert result.success is False
     assert result == getattr(fs, op)(**CALLS[op], authority=ALICE)
     assert storage.calls == []
+
+
+def test_a_change_through_the_synchronous_handle_is_recorded(tmp_path: FsPath) -> None:
+    """Breaks if the sync face sends a handle's change around the kernel's filing."""
+    place = tmp_path / "mount.sqlite"
+    with VirtualFileSystem(storage=SQLiteStorage(path=str(place))) as fs:
+        s = fs.session("c", authority=ALICE)
+        s.start_turn("msg_1")
+        assert s.write(path="/tmp/alice/c/a.md", content="x").success
+    connection = sqlite3.connect(place)
+    try:
+        filed = connection.execute("SELECT turn_number, what, path FROM vfs_session_changes").fetchall()
+    finally:
+        connection.close()
+    assert filed == [(1, "made", "/tmp/alice/c/a.md")]
 
 
 def test_a_sync_session_holds_a_change_to_what_it_read_unless_the_guard_is_off() -> None:

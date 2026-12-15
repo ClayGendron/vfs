@@ -14,14 +14,14 @@ from tests.base.test_authority import CALLS
 from tests.base.test_session_guard import Recording, flushes_held, refused_as_changed
 from tests.base.test_session_turns import calls_of, stamps_of, words
 from tests.support.base_doubles import RecorderStorage
-from tests.support.kernel_store import statements_of
+from tests.support.kernel_store import besides_filing, statements_of
 from vfs.authority import Authority
 from vfs.base import AsyncVirtualFileSystem
 from vfs.exceptions import NotFoundError, ValidationError, VFSError
 from vfs.kernel_store.rewinds import NO_SUCH_TURN
 from vfs.kernel_store.store import KernelStoreUnavailable
 from vfs.kernel_store.turns import SESSION_NOT_STORED, TURN_REMOVED
-from vfs.ops import WRITE_GATED_OPS
+from vfs.ops import MUTATING_OPS, WRITE_GATED_OPS
 from vfs.results import ErrorKind, classified
 from vfs.session import AsyncSession
 from vfs.session_records import Rewind
@@ -290,13 +290,14 @@ async def test_a_change_through_a_handle_under_zero_sends_what_part_five_sends_u
         assert (await session.read("/a.md")).success
         sent = statements_of(store)
         assert (await session.write(path="/a.md", content="mine\n")).success
-        assert sent == []
+        assert besides_filing(sent) == []
 
         assert (await in_a_turn.read("/a.md")).success
         assert (await session.write(path="/a.md", content="more\n")).success
         # One query: the session's key, then which of the waiting rows' turns are live.
-        assert words(sent) == ["SELECT", "SELECT"]
-        assert "vfs_session_turns" in sent[-1].sql
+        looked = besides_filing(sent)
+        assert words(looked) == ["SELECT", "SELECT"]
+        assert "vfs_session_turns" in looked[-1].sql
 
 
 async def test_a_change_in_a_turn_of_a_session_that_is_not_stored_is_not_answered_with_the_rewinds_words(
@@ -311,10 +312,10 @@ async def test_a_change_in_a_turn_of_a_session_that_is_not_stored_is_not_answere
 
 
 @pytest.mark.parametrize("op", ["write", "mkdir", "chmod", "grant"])
-async def test_a_store_that_is_away_refuses_a_change_in_a_turn_and_not_an_unguarded_one_outside_every_turn(
+async def test_a_store_that_is_away_refuses_a_change_in_a_turn_and_outside_one_only_a_change_that_is_filed(
     op: Op, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Guards a change let through in a turn nobody could prove is still there."""
+    """Guards a change let through in a turn nobody could prove is still there, or filed under a life unread."""
     storage = RecorderStorage()
     kernel = AsyncVirtualFileSystem(storage=storage, log=False)
     away = KernelStoreUnavailable(classified(ErrorKind.unavailable, detail="the store is away"))
@@ -333,8 +334,11 @@ async def test_a_store_that_is_away_refuses_a_change_in_a_turn_and_not_an_unguar
         assert [error.kind for error in refused.errors] == [ErrorKind.unavailable]
         assert "the store is away" in refused.errors[0].message and len(storage.calls) == received
 
-        await getattr(outside, op)(**CALLS[op])
-        assert len(storage.calls) > received
+        unguarded = await getattr(outside, op)(**CALLS[op])
+        if op in MUTATING_OPS:
+            assert "the store is away" in unguarded.errors[0].message and len(storage.calls) == received
+        else:
+            assert len(storage.calls) > received
     finally:
         monkeypatch.undo()
         await kernel.close()
@@ -391,7 +395,7 @@ async def test_a_change_in_a_live_turn_whose_own_stamp_waits_sends_the_one_read_
 
         assert (await session.write(path="/a.md", content="mine\n")).success
 
-        assert words(sent) == ["SELECT"]
+        assert words(besides_filing(sent)) == ["SELECT"]
 
 
 async def test_the_handles_turn_is_left_as_it_is_and_a_start_turn_makes_its_changes_pass_again(

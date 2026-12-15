@@ -47,7 +47,7 @@ def test_the_call_tables_cover_the_changing_and_the_keyed_verbs() -> None:
 @pytest.mark.parametrize("op", sorted(CHANGING_CALL_TYPES))
 def test_a_calls_fields_and_defaults_equal_the_storage_verbs(op: Op) -> None:
     verb = getattr(DatabaseStorage, op)
-    expected = _keyword_shape(verb, dropped=frozenset({"self", "request_key", "authority"}))
+    expected = _keyword_shape(verb, dropped=frozenset({"self", "request_key", "authority", "filing"}))
     assert _call_shape(CHANGING_CALL_TYPES[op]) == expected
 
 

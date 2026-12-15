@@ -23,7 +23,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 import vfs.authority
-from vfs.models.kernel_rows import KERNEL_FORMAT_VERSION, KERNEL_TABLE_PREFIXES, build_kernel_tables
+from vfs.models.kernel_rows import (
+    KERNEL_FORMAT_VERSION,
+    KERNEL_TABLE_PREFIXES,
+    MOUNT_SESSION_TABLE,
+    build_kernel_tables,
+)
 from vfs.models.rows import MAX_PATH_LENGTH, MAX_PRINCIPAL_ID_LENGTH, BytewiseString, ULIDKey, build_vfs_tables
 from vfs.vid import VID_LENGTH
 
@@ -33,12 +38,13 @@ def test_every_kernel_table_begins_with_a_kernel_prefix() -> None:
     names = [table.name for table in build_kernel_tables().metadata.sorted_tables]
     assert names
     assert [name for name in names if not name.startswith(KERNEL_TABLE_PREFIXES)] == []
+    assert MOUNT_SESSION_TABLE not in names
 
 
-def test_no_mount_table_begins_with_a_kernel_prefix() -> None:
+def test_no_mount_table_but_the_record_of_changes_begins_with_a_kernel_prefix() -> None:
     """Guards a mount table whose name a kernel table could take, in the one file or schema they share."""
     names = [table.name for table in build_vfs_tables().metadata.sorted_tables]
-    assert [name for name in names if name.startswith(KERNEL_TABLE_PREFIXES)] == []
+    assert [name for name in names if name.startswith(KERNEL_TABLE_PREFIXES)] == [MOUNT_SESSION_TABLE]
 
 
 def test_the_family_takes_its_schema_and_names_its_tables_to_drop() -> None:

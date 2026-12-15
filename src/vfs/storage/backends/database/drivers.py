@@ -410,5 +410,6 @@ def declared_traits(host: EngineHost, *, keeps_replays: bool) -> Mapping[str, st
         "atomic_unit": "call" if host.tuned else None,
         "replay": "keyed" if keeps_replays else None,
         "transfer_replace": "undoable",
+        "session_changes": "recorded",
     }
     return {key: value for key, value in declared.items() if value is not None}

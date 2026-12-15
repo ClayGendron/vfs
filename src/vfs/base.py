@@ -46,6 +46,7 @@ has already been checked.
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 from collections.abc import Iterable, Mapping
 from contextvars import ContextVar, Token
@@ -64,7 +65,7 @@ from vfs.authority import (
     runs_anonymous,
     warn_if_system_default,
 )
-from vfs.call_ids import note_current_mount
+from vfs.call_ids import current_session, note_current_mount
 from vfs.call_log import LOG_LIFETIME, CallLog, logged_as, logs_calls, validate_log_options
 from vfs.caller_rights import shown_rights
 from vfs.cursor import Cursor
@@ -79,7 +80,7 @@ from vfs.deadline import (
     stored_path_budget,
 )
 from vfs.decisions import Policy, PolicySet
-from vfs.exceptions import MountError, raise_lone_or_group
+from vfs.exceptions import MountError, VFSError, raise_lone_or_group
 from vfs.fanout import planned_scope, scope_argument, scope_skips
 from vfs.kernel_store.forks import fork_session
 from vfs.kernel_store.rewinds import rewind_turns
@@ -215,16 +216,25 @@ from vfs.session_records import (
 )
 from vfs.shell.host import START_STATE, line_refusal, refused_line, router_lines, run_cli, run_session_cli
 from vfs.steps import STEPS, Mutation
-from vfs.storage import StorageBackend, SupportsClose, SupportsInstallExtensions, SupportsSessionFolders
+from vfs.storage import (
+    StorageBackend,
+    SupportsClose,
+    SupportsInstallExtensions,
+    SupportsSessionChanges,
+    SupportsSessionFolders,
+)
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.dispatch import dispatch_storage
 from vfs.storage.replace import EditOperation
+from vfs.storage.session_changes import CONFIRM_DEADLINE, Filing, records_changes
 from vfs.turns import decode_shell_state, encode_shell_state
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Sequence
     from datetime import timedelta
 
+    from vfs.call_ids import SessionLabel
+    from vfs.kernel_store import Transaction
     from vfs.kernel_store.behind import BehindKind
     from vfs.mounts import AskStorage
     from vfs.ops import Op
@@ -234,6 +244,8 @@ if TYPE_CHECKING:
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.turns import Turn, TurnPage
     from vfs.vid import Vid, VidOrAbsent
+
+_log: Final = logging.getLogger(__name__)
 
 # How many more kernels the current request may enter. One is spent per
 # kernel entered and never per mount.
@@ -260,6 +272,16 @@ _STORAGE_AWAY: Final = frozenset({ErrorKind.unavailable, ErrorKind.backend_unava
 
 _REMOVED_WHILE_MAKING: Final = "the session was removed while its folder was being made; call fs.session again"
 _FORK_FOLDER_NOT_MADE: Final = "the fork is stored and its folder could not be made; open it with fs.session"
+
+# A change through a session, to a mount whose storage does not declare the record, is refused in these words.
+_KEEPS_NO_RECORD: Final = (
+    "the storage mounted here keeps no record of what a session changes, so a session cannot change anything there"
+)
+_CONFIRM_LATE: Final = "the kernel store did not answer the session's confirm in time; call again"
+_RECORD_NOT_ENDED: Final = (
+    "the record of what sessions changed could not be ended on the mount at %s (%s);"
+    " %d sessions keep their markers until it can"
+)
 _WRITE_GUARD_DETAIL: Final = "write_guard is True or False"
 _NO_MOUNT_AT_TMP: Final = "no storage is mounted at or beneath /tmp: every session's folder is kept in the root storage"
 _NO_RIGHT_AT_TMP: Final = "no right is stored at or beneath /tmp: a session's folder is reached through its session"
@@ -534,6 +556,7 @@ class AsyncVirtualFileSystem(Kernel):
             storage.keep_session_folders()
             self._folder_keeper = storage
             self._endings_by_name.append(self._end_session_folders)
+        self._endings_by_life.append(self._end_session_changes)
         self._class_name = self.__class__.__name__
         warn_if_system_default(default_authority)
 
@@ -1031,9 +1054,9 @@ class AsyncVirtualFileSystem(Kernel):
 
         ``owner`` is an owner id as a listing shows it. The call answers ``True`` when it removed
         a session and ``False`` when no session holds the name. Nothing of the session is left
-        when it returns: its row, its turns, what it was shown and the files of its folder are
-        removed by that call, with no trash and no period in which it can be undone. An audience
-        ends with its last session.
+        when it returns: its row, its turns, what it was shown, the record of what it changed on
+        every mount and the files of its folder are removed by that call, with no trash and no
+        period in which it can be undone. An audience ends with its last session.
 
         Only the system authority may call it; any other caller is refused before any statement.
         A session another call or ``destroy`` is removing raises :class:`~vfs.exceptions.VFSError`
@@ -1225,6 +1248,41 @@ class AsyncVirtualFileSystem(Kernel):
             if not pending:
                 break
         return frozenset(every) - ended
+
+    async def _end_session_changes(self, lives: Sequence[str]) -> frozenset[str]:
+        """End the record of each of *lives* on every mount that keeps one; the lives some mount could not end.
+
+        The mounts are ended one after another, and every life is ended on every one of them,
+        whether or not it holds a row there. A mount whose ending raises answers every life it
+        was handed. Each mount that could not end a life is named in one ``WARNING``, with the
+        fact's code and how many lives it answered, and with no life and no name: a life names a
+        session's record, and a log is read by more people than the store. When every life is
+        answered by some mount, the first failure is raised.
+        """
+        every = list(dict.fromkeys(lives))
+        kept: set[str] = set()
+        first: VFSError | None = None
+        for mount in self.mounts():
+            storage = mount.storage
+            if not (records_changes(storage) and isinstance(storage, SupportsSessionChanges)):
+                continue
+            try:
+                left = await storage.end_session_changes(every)
+            except VFSError as failure:
+                facts = [] if failure.result is None else failure.result.errors
+                code = str(facts[0].kind) if facts else ErrorKind.unavailable.value
+                answered, raised = set(every), failure
+            else:
+                if not left:
+                    continue
+                fact = next(iter(left.values()))
+                code, answered, raised = str(fact.kind), set(left), session_error(fact, op="remove_session")
+            _log.warning(_RECORD_NOT_ENDED, mount.path, code, len(answered))
+            kept |= answered
+            first = first or raised
+        if first is not None and len(kept) == len(every):
+            raise first
+        return frozenset(kept)
 
     async def _end_folders_once(
         self, keeper: SupportsSessionFolders, names: Sequence[SessionScope], ended: set[SessionScope]
@@ -2210,6 +2268,7 @@ class AsyncVirtualFileSystem(Kernel):
         the retention has succeeded, in chunks of their own. A session is ended by this pass and by nothing else:
         until a destroy ends it, a session past its lifetime is found and used as any other, and a use renews it. The
         pass also finishes every removal an earlier call left, and ends each audience whose last session is gone. A
+        session it ends leaves nothing, the record of what it changed on every mount included. A
         root that masks ``destroy``, a trash path beneath the head, and a refused caller remove none of them.
 
         The call returns a :class:`Rows` whose rows have status ``destroyed`` at their trash paths. A path that is
@@ -4600,6 +4659,11 @@ class AsyncVirtualFileSystem(Kernel):
         if not self._mounts:
             return refused(op, closed_error(), answer=answer)
         note_current_mount(self, str(mount.path))
+        if op in MUTATING_OPS and (label := current_session(self)) is not None:
+            filing = await self._filing(mount, label)
+            if isinstance(filing, ResultError):
+                return refused(op, filing, answer=answer)
+            kwargs["filing"] = filing
         who = caller_for(authority, self._default_authority, op=op)
         with stored_path_budget(_mount_path_limit(mount.path)):
             found = await dispatch_storage(mount.storage, op, who, kwargs)
@@ -4609,6 +4673,43 @@ class AsyncVirtualFileSystem(Kernel):
         if self._folder_keeper is not None and mount.path == ROOT:
             return with_folder_hint(result, who)
         return result
+
+    async def _filing(self, mount: Mount, label: SessionLabel) -> Filing | ResultError:
+        """Where a change through the session of *label* is recorded on *mount*, or why it may not be made.
+
+        A storage that keeps no record refuses, since the change could not be put back. The
+        session's life is then read from the kernel's store, once for this storage call and before
+        the storage is called, so its retries hold nothing of the mount; a session that is not
+        stored refuses. The filing's ``stands`` reads the life again, in one try under
+        ``CONFIRM_DEADLINE``, and the storage awaits it inside the change's own transaction: a
+        session removed, or removed and made again, between the two reads is refused there.
+        """
+        if not records_changes(mount.storage):
+            return classified(ErrorKind.unsupported, ROOT, detail=_KEEPS_NO_RECORD)
+        store = self._kernel_store
+        scope = (label.owner_id, label.id)
+
+        async def standing(transaction: Transaction) -> str | None:
+            return await life_of(store, transaction, scope)
+
+        try:
+            life = await store.query(standing)
+        except KernelStoreUnavailable as failure:
+            return failure.error
+        if life is None:
+            return classified(ErrorKind.not_found, detail=SESSION_NOT_STORED)
+
+        async def stands() -> ResultError | None:
+            deadline = Deadline.after(CONFIRM_DEADLINE)
+            try:
+                found = await store.query_once(standing, deadline=deadline)
+            except KernelStoreUnavailable as failure:
+                if deadline.expired():
+                    return classified(ErrorKind.unavailable, retryable=True, detail=_CONFIRM_LATE)
+                return failure.error
+            return None if found == life else classified(ErrorKind.not_found, detail=SESSION_NOT_STORED)
+
+        return Filing(life, label.turn_number, stands)
 
     # -------------------------------------------------------------------
     # merging
