@@ -1,6 +1,6 @@
 # What `dev` gives the pieces a stored script is run from
 
-The output of [the probe](part_8_what_a_new_shell_takes_and_what_read_gives_for_a_script.py), run on 2026-12-15 on `dev` at `c279eb26`, on a SQLite file system in memory.
+The output of [the probe](part_8_what_a_new_shell_takes_and_what_read_gives_for_a_script.py), run on 2026-12-15 on `dev` at `c279eb26`, on a SQLite file system in memory. The last four blocks were added with the answers to [the review](../plan-reviews/part-8-plan-review.md), which ran them first.
 
 ```text
 the machine's budgets, by name:
@@ -81,4 +81,29 @@ exec of the file today:
   exec /work/m.wasm: status 126, ['vfs.unsupported']
   exec /work: status 126, ['vfs.unsupported']
   exec /work/nope.sh: status 126, ['vfs.unsupported']
+
+the read of decision 8, by what the caller holds:
+  a named caller below list, /work/s.sh: ['vfs.not_found']
+  a named caller below list, /work/nope.sh: ['vfs.not_found']
+  a named caller at list, /work/s.sh: ['vfs.permission_denied']
+  a named caller at list, /work/nope.sh: ['vfs.not_found']
+  a caller with no name, /work/s.sh: ['vfs.unauthenticated']
+  a caller with no name, /work/nope.sh: ['vfs.unauthenticated']
+
+the second read, of a body of bytes and of a body of text:
+  /work/b.sh: source=bytes executable=True size=8 data=b'echo hi\n'
+  /work/s.sh: source=text executable=True size=8 data=None
+
+statements the read of decision 8 issues for a named caller, after one read to warm the storage:
+  the first read: 4 (BEGIN SELECT SELECT SELECT)
+  the second read: 4 (BEGIN SELECT SELECT SELECT)
+
+a line on a file system built with hop_budget=1, and a line with no hop left:
+  hop_budget=1, ls /work: status 0, out 'f.txt\n'
+  no hop left, cat /work/f.txt: status 0, out 'text\n', err '', []
+  no hop left, ls /work: status 2, out '', err "ls: cannot access '/work': No such file or directory\n", []
+  no hop left, [ -f /work/f.txt ]; echo $?: status 0, out '1\n', err '', []
+  no hop left, test -d /work; echo $?: status 0, out '1\n', err '', []
+  no hop left, echo x > /work/o.txt: status 1, out '', err 'bash: line 1: /work/o.txt: Invalid argument\n', []
+  no hop left, echo /work/*.txt: status 0, out '/work/*.txt\n', err '', ['vfs.budget_exhausted']
 ```

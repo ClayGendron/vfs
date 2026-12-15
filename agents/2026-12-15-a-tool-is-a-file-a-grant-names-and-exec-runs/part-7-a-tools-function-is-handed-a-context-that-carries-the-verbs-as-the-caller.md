@@ -67,7 +67,7 @@ A tool that only computes needs nothing from vfs. A tool that reads a file, writ
 
 7. **A nested call is a verb call of its own.** It passes the gate, is judged by every policy that matches it, and leaves its own row of the log, whose parent is the row of the `exec` that runs the tool. Admitting the tool admits nothing the tool does. Reason: run, this is what `dev` does for a verb called from inside `exec`; the body is run outside the set that skips the policies, and a test pins it.
 8. **A nested step carries the `via` of the call that ran the tool.** A tool run by a line makes steps whose `via` is that line, and a tool run directly makes steps whose `via` is `None`. No new kind of `via` is added. If a policy is later shown which tool made a step, it is a new optional field of a step and `via` is not widened, so no policy written for 0.1.0 changes. Until then a policy cannot tell a tool's call from its caller's own when the tool was run directly; the log's parent row is written behind the call and is not shown to a policy. Reason: `Step.via` is a `Line` or `None` today, and a third kind is a change to every policy's type; the log's parent row already says which tool made a call. It is choice 2.
-9. **A tool that runs a tool spends the hop budget.** Each `exec` of a tool takes one from the budget the outer call holds, starting from the file system's `hop_budget` where none is set, and a call with none left answers `vfs.budget_exhausted`, status 137. The hop is given back when the call returns, so the budget bounds depth and never the number of tools a body runs one after another. Inside a tool a listing or a search has one hop fewer than its caller had: run by the review, on a file system built with `hop_budget=1` the body's `stat`, `ls`, `tree`, `glob` and `grep` answer `vfs.budget_exhausted` after the tool's hop, and the same holds at any budget for the innermost of that many nested tools. Reason: the source's decision 10; a tool that calls itself must end.
+9. **A tool that runs a tool is bounded by the depth of `exec`, counted apart from the hops.** Each `exec` the catalogue answers adds one to the depth of `exec` for as long as it runs. The depth is a context variable beside the hop budget, and its ceiling is the file system's `hop_budget`, 16 where none is named. A call that would take the depth past it answers `vfs.budget_exhausted`, status 137. The count is given back when the call returns, so it bounds depth and never the number of tools a body runs one after another. No hop is taken, so a body's `stat`, `ls`, `tree`, `glob` and `grep`, and a line it runs with `ctx.cli`, have the hops its caller had. Reason: the source's decision 10; a tool that calls itself must end. The hop budget counts the kernels a call passes through, and a tool enters none. A hop taken from a tool was this decision's first answer, and the review of part 8 ran what it costs: a line with no hop left answers false to a test of a file that exists and names no budget, which a body's `ctx.cli` would have met. Part 8's decision 7 counts a script in the same depth.
 
 ### The two kinds
 
@@ -85,7 +85,7 @@ A tool that only computes needs nothing from vfs. A tool that reads a file, writ
 
 ## Cost
 
-Building a context is one small object for each call of a tool that declares one, and none for a tool that does not. It issues no statement. A nested call costs what the same verb costs its caller: its own rights read, its own policies and its own row. A `ToolContext` verb adds one hand-over to the loop and one wake of the thread. Nothing rides on the corpus or the catalogue. Ending a context is a flag set once, read on the loop by each later verb, and one cancel for each nested call in flight. A plain body that runs a plain tool holds one place of part 5's count for the whole tree of calls beneath it, so the count bounds the plain bodies running at the top and not their depth; the depth is bounded by the hop budget. At 150,000 verb calls a day the nested calls are among the 150,000; the figure in AGENTS.md counts every verb call an agent's action makes.
+Building a context is one small object for each call of a tool that declares one, and none for a tool that does not. It issues no statement. A nested call costs what the same verb costs its caller: its own rights read, its own policies and its own row. A `ToolContext` verb adds one hand-over to the loop and one wake of the thread. Nothing rides on the corpus or the catalogue. Ending a context is a flag set once, read on the loop by each later verb, and one cancel for each nested call in flight. A plain body that runs a plain tool holds one place of part 5's count for the whole tree of calls beneath it, so the count bounds the plain bodies running at the top and not their depth; the depth is bounded by decision 9's count. At 150,000 verb calls a day the nested calls are among the 150,000; the figure in AGENTS.md counts every verb call an agent's action makes.
 
 ## Left as it is
 
@@ -113,7 +113,7 @@ Each is written first and seen failing.
 - `test_the_four_facts_of_a_call`: the authority, the `cwd`, an `env` that raises on assignment, and `ctx.session` as the session's id, a `str`, through a session and `None` without one; a nested call's row holds the session's id; a call that named no authority reads the file system's default.
 - A policy that counts steps is shown the `exec` step and then one step for each nested call; a policy that denies `write` denies the tool's write and lets the tool run. Each nested row's parent is the `exec`'s row.
 - A tool run directly makes nested steps whose `via` is `None`. A tool run by a line makes nested steps whose `via` is the line; that case waits on part 9 and is marked so.
-- `test_the_hop_budget_bounds_depth_and_not_count`: a tool that runs itself ends with status 137 after `hop_budget` calls, with the function entered that many times; a body that runs `hop_budget + 1` tools one after another has every one answered; and the innermost body's `stat`, at a budget it has used up, answers `vfs.budget_exhausted`.
+- `test_the_depth_of_exec_bounds_depth_and_not_count`: a tool that runs itself ends with status 137 after `hop_budget` calls, with the function entered that many times; a body that runs `hop_budget + 1` tools one after another has every one answered; and on a file system built with `hop_budget=1` the body's `stat` and `ls` answer rows and its `ctx.cli` of `[ -f ]` on a file that exists answers true.
 - A plain tool: its verbs return answers; a verb called from the loop's thread is `vfs.invalid` in the context's own words; a plain function that returns an awaitable has each verb of that awaitable refused so; `current_call()` inside the body is the `exec`'s.
 - `test_a_plain_tool_runs_a_plain_tool_under_one_place`: with `TOOL_WORKERS` patched to one, a plain tool that runs a plain tool through its context answers 0, with the nested function entered once.
 - The end: after a return, a verb on a kept context is `vfs.cancelled`, a spy on the root storage counts zero calls, no row is added to the log and no policy is asked, and the four facts still read; a task the body started holds the same ended context; cancelling the call ends the context; ending a context leaves the session's handle and the file system serving.
@@ -128,7 +128,7 @@ The gate is `scripts/ci.sh`, and `scripts/docs.sh check` for the two exported na
 
 ## Scope
 
-In: a new `src/vfs/tool_context.py` (the two classes); `src/vfs/tools.py` (finding and checking the parameter, and leaving it out of the model); `src/vfs/catalogue.py` (building, handing over and ending a context; the copy of the context for a thread; the nested calls in flight; the hop and the place a nested plain call runs under); `src/vfs/base.py` (the hop taken and given back by a tool's `exec`, and the docstrings at `:315`, `:1080` and `:1209` that say what the budget counts); `src/vfs/__init__.py`; the documentation pages named under What the docs must say; and the tests named.
+In: a new `src/vfs/tool_context.py` (the two classes); `src/vfs/tools.py` (finding and checking the parameter, and leaving it out of the model); `src/vfs/catalogue.py` (building, handing over and ending a context; the copy of the context for a thread; the nested calls in flight; the depth of `exec` and the place a nested plain call runs under); `src/vfs/base.py` (the context variable of the depth of `exec`, and the docstring at `:315`, which says the same number bounds it); `src/vfs/__init__.py`; the documentation pages named under What the docs must say; and the tests named.
 
 Out, and where each goes:
 
@@ -162,7 +162,7 @@ Out, and where each goes:
 - **M1, a plain tool that runs a plain tool.** Decision 10 and Cost: the nested call runs under its caller's place. A counted test at one place.
 - **M2, the surface as a class two specs add to.** Decision 3: the set of routed verbs and `cli`, with a second test of the absent names.
 - **M3, the outcome's write.** The example names `path=`.
-- **M4, the hop.** Decision 9: given back at the return, and one hop fewer inside a tool. The docstrings and `base.py` are in Scope, with two tests.
+- **M4, the hop.** Decision 9: given back at the return. Its first answer took a hop from the tool; after the review of part 8 it counts the depth of `exec` on its own, so a body keeps its hops. `base.py` and its docstring are in Scope, with one test.
 - **M5, five promises with no test.** Tests holds each.
 - **L1 to L8.** The guide's lines (docs and Scope); a later field and not a wider `via` (decision 8); the refusal's own words and a plain function that returns an awaitable (decision 10); a context type inside another type (decision 1); the state of what is built on; the same context object (decision 12); the three sentences of the surface (decisions 3, 5 and 12); and the clause that waits on part 6.
 
@@ -172,7 +172,7 @@ Out, and where each goes:
 - The review prototyped the end of a plain function's wait and counted its outcomes; the holding of nested calls in flight and the check of the end on the loop were not built.
 - A nested plain call under its caller's place was not prototyped.
 - The session spec was read by the review at its parts 5 and 6 on its branch and not read again for this text.
-- What a tool's hop costs the body's own verbs was run by the review at `hop_budget=1`; the giving back of the hop was not run, since it is not built.
+- What a spent hop costs a body's own verbs was run by the review at `hop_budget=1`, and what it costs a line by the review of part 8; the depth of `exec` was not run, since it is not built.
 - The text as revised has not been reviewed again.
 
 ## Choices to confirm

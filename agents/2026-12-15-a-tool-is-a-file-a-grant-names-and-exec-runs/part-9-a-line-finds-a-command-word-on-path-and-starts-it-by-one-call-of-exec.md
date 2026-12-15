@@ -104,7 +104,7 @@ The search must not become a second way to learn what a caller may not see. A ba
 
     Each refusal is kept as a warning of the line, as a builtin's is today. A script that does not parse prints its own shell's message.
 20. **`$0` of a script is its full path.** bash gives the word as typed. Reason: `exec` takes a path and no name, and a second name for one file is not added. It is choice 6.
-21. **A script a line starts runs by part 8's decision 20.** It takes no second turn, it runs under the line's ceilings and it ends at the line's deadline. It takes one hop, so a script that runs itself ends with status 137 at the hop budget, and the machines alive for one line are at most that budget.
+21. **A script a line starts runs by part 8's decision 20.** It takes no second turn, it runs under the line's ceilings and it ends at the line's deadline. It adds one to the depth of `exec`, by part 8's decision 7, so a script that runs itself ends with status 137 at a depth of `hop_budget`, and the machines alive in one chain are at most that number.
 22. **The call is awaited inside the line's deadline and is cancelled with the line.** A change the thing had in flight may have landed, as for any verb a line awaits.
 
 ### What `type`, `command`, `which` and `hash` report
@@ -129,7 +129,7 @@ The search must not become a second way to learn what a caller may not see. A ba
 ### `bash` and `sh`
 
 26. **`bash FILE [WORD...]` and `sh FILE [WORD...]` run a file the caller may read.** `bash` and `sh` become builtins the host resolves. The host reads the file by one `read` as the caller and runs its text in a new shell as part 8 starts one: the words become the positional parameters, the environment is the command's, and directly connected input is handed over. `$0` is `FILE` as typed. The bit is not asked for, and the `#!` line is not consulted. Reason: ruling 59, "`bash s.sh` needs `read` alone", as on Linux.
-27. **It is no call of `exec`.** The steps a policy is shown are the `read` of the file and each verb of the script. It takes one hop, as a script does. Reason: nothing is executed by its path; the caller ran text it may read, which it could also paste into a line.
+27. **It is no call of `exec`.** The steps a policy is shown are the `read` of the file and each verb of the script. It adds one to the depth of `exec`, as a script does, so `bash s.sh` inside `s.sh` ends. Reason: nothing is executed by its path; the caller ran text it may read, which it could also paste into a line.
 28. **What part 8 refuses, `bash` refuses in bash's words.** A missing file is 127, "No such file or directory"; a directory is 126; a binary body is 126, "cannot execute binary file"; a text past `source_bytes` is 137.
 29. **Every other form is refused, status 2, in words that name what to type.** `bash -c TEXT` answers "bash: -c: not taken; type the line itself". An option before the file, `bash -s`, and `bash` with no file each answer one line. It is choice 4.
 
@@ -147,7 +147,7 @@ The multiplier is the verb call, about 150,000 a day and about 20 a second at pe
 - **The call of `exec`** costs what part 5 gives for a tool and part 8 for a script.
 - **No directory is listed**, so the cost does not grow with the files beside the one found.
 - **Nothing is remembered**, so a line holds no table of paths, and a revoke costs nothing to honour.
-- **Machines alive at once** are at most the turns of `lines` times the hop budget, 16 by default, each within `memory_bytes`. A script that runs scripts in a loop is bounded in time by its line's deadline.
+- **Machines alive at once** in one chain are at most the depth of `exec` allows, 16 by default, each within `memory_bytes`. A script that runs scripts in a loop is bounded in time by its line's deadline.
 - **No lock and no transaction is held** by a lookup or across a call.
 
 ## Left as it is
@@ -177,7 +177,7 @@ Each is written and seen failing before the code.
 - `tests/shell/test_lookup.py::test_each_refusal_prints_bashs_line`: one case for each row of decision 19's table.
 - `tests/shell/test_lookup.py::test_a_name_the_host_refuses_is_looked_up_first`: `git` with no file prints the table's hint, 127; with an executable `git` on `PATH`, that file runs.
 - `tests/shell/test_lookup.py::test_bash_and_sh_run_a_file_at_read`: a file without the bit runs; a policy is shown a `read` and no `ExecStep`; `$0` is the word typed; each refused form of decision 29 is status 2 with its line; a missing file, a directory and a binary body.
-- `tests/shell/test_lookup.py::test_a_script_that_runs_itself_ends_at_the_hop_budget`, and the two cases part 8 left for this part: a script run from a line takes no second turn and runs under the line's lowered ceilings and its deadline.
+- `tests/shell/test_lookup.py::test_a_script_that_runs_itself_ends_at_the_depth_of_exec`, and the two cases part 8 left for this part: a script run from a line takes no second turn and runs under the line's lowered ceilings and its deadline.
 - `tests/shell/test_lookup.py::test_a_tool_is_found_by_its_bare_name`: `publish --target staging`, `type publish`, a tool held at `read` answering 126 and one below `list` answering 127 as a missing word does. It waits on parts 4 to 6 and is marked so.
 - `tests/shell/test_engines.py::test_install_and_lookup_obey_the_callers_rights`, on SQLite and on Postgres: a write refused below `add`, a file that cannot run until its bit is set, a bit set by its owner, and a revoke between two commands of one line.
 - `tests/base/test_exec.py`: `exec` and the line's answer come from the one function; a storage's text answer reaches a line as its UTF-8 bytes.

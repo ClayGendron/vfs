@@ -15,7 +15,7 @@ import functools
 
 from sqlalchemy import event
 
-from vfs import AsyncVirtualFileSystem, Authority, Principal
+from vfs import AsyncVirtualFileSystem, Authority, Principal, base
 from vfs.native import extension
 from vfs.shell import host
 
@@ -147,6 +147,76 @@ async def main() -> None:
     for path in ("/work/s.sh", "/work/plain.sh", "/work/m.wasm", "/work", "/work/nope.sh"):
         run = await fs.exec(path, authority=ANN)
         print(f"  exec {path}: status {run.exit_code}, {[e.kind.value for e in run.errors]}")
+
+    await what_the_review_asked()
+
+
+async def what_the_review_asked() -> None:
+    """The runs the review of part 8 found missing here, added with the answers to it."""
+    columns = frozenset({"content", "executable", "source", "size_bytes"})
+    second = frozenset({"data", "executable", "source", "size_bytes"})
+    fs = AsyncVirtualFileSystem()
+    await fs.mkdir("/work", authority=SYSTEM)
+    await fs.write(path="/work/s.sh", content="echo hi\n", executable=True, authority=SYSTEM)
+    await fs.write(path="/work/b.sh", data=b"echo hi\n", executable=True, authority=SYSTEM)
+    assert (await fs.set_posture("/", "none", authority=SYSTEM)).success
+    assert (await fs.grant("/work/s.sh", "bob", "list", authority=SYSTEM)).success
+    assert (await fs.grant("/work", "ann", "read", authority=SYSTEM)).success
+
+    print("\nthe read of decision 8, by what the caller holds:")
+    callers = (
+        ("a named caller below list", Authority.of(Principal("carol"))),
+        ("a named caller at list", Authority.of(Principal("bob"))),
+        ("a caller with no name", Authority.anonymous()),
+    )
+    for who, authority in callers:
+        for path in ("/work/s.sh", "/work/nope.sh"):
+            answer = await fs.read(path, columns=columns, range=(0, 1_048_577), authority=authority)
+            print(f"  {who}, {path}: {[e.kind.value for e in answer.errors]}")
+
+    print("\nthe second read, of a body of bytes and of a body of text:")
+    for path in ("/work/b.sh", "/work/s.sh"):
+        row = (await fs.read(path, columns=second, range=(0, 1_048_577), authority=ANN)).rows[0]
+        print(f"  {path}: source={row.source} executable={row.executable} size={row.size_bytes} data={row.data!r}")
+
+    print("\nstatements the read of decision 8 issues for a named caller, after one read to warm the storage:")
+    engine = fs.mounts()[0].storage.engine.sync_engine
+    await fs.read("/work/b.sh", columns=columns, range=(0, 1_048_577), authority=ANN)
+    for name, asked in (("the first read", columns), ("the second read", second)):
+        seen: list[str] = []
+
+        def note(conn, cursor, statement, parameters, context, executemany, seen=seen):  # noqa: ANN001, ANN202
+            seen.append(statement.split()[0])
+
+        event.listen(engine, "before_cursor_execute", note)
+        try:
+            await fs.read("/work/s.sh", columns=asked, range=(0, 1_048_577), authority=ANN)
+        finally:
+            event.remove(engine, "before_cursor_execute", note)
+        print(f"  {name}: {len(seen)} ({' '.join(seen)})")
+
+    print("\na line on a file system built with hop_budget=1, and a line with no hop left:")
+    one = AsyncVirtualFileSystem(hop_budget=1)
+    await one.mkdir("/work", authority=SYSTEM)
+    await one.write(path="/work/f.txt", content="text\n", authority=SYSTEM)
+    run = await one.cli("ls /work", authority=ANN)
+    print(f"  hop_budget=1, ls /work: status {run.exit_code}, out {run.stdout!r}")
+    lines = (
+        "cat /work/f.txt",
+        "ls /work",
+        "[ -f /work/f.txt ]; echo $?",
+        "test -d /work; echo $?",
+        "echo x > /work/o.txt",
+        "echo /work/*.txt",
+    )
+    for line in lines:
+        token = base._hop_budget.set(0)
+        try:
+            run = await one.cli(line, authority=ANN)
+        finally:
+            base._hop_budget.reset(token)
+        kinds = [e.kind.value for e in run.errors]
+        print(f"  no hop left, {line}: status {run.exit_code}, out {run.stdout!r}, err {run.stderr!r}, {kinds}")
 
 
 asyncio.run(main())

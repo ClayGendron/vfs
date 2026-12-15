@@ -140,7 +140,14 @@ Every test is named by its file and its behaviour and not by a node, as in parts
 
 ## Disposition
 
-Awaits the answers.
+Written on 2026-12-15 with the answers. Every finding is accepted, and the part was revised to each.
+
+- **H1: accepted, and the other side taken.** Decision 7 counts the depth of `exec` on its own, with `hop_budget` as its ceiling, and takes no hop, so a script's tests, listings and redirects have the hops its caller had. The truthful sentence the finding offered would have left the innermost script wrong in silence. The `exec` spec's decision 4 is listed under the part's reversals and the choice is the part's choice 7. Part 7's decision 9 and part 9's decisions 21 and 27 were moved to the same count. What a line does with no hop left is in the part's probe and is written up as a spec of its own, `agents/2026-12-15-a-line-reads-a-stat-it-was-refused-as-a-path-that-is-absent/spec.md`.
+- **M1: accepted and fixed.** Decision 12 has the second read ask the bit, the source and the size beside `data` and judges that row alone; a source that has become `text` answers `vfs.conflict`, 126. Decision 26 reads "the text of the last read". The test is named. That the second read may ask those columns with a range was run.
+- **M2: accepted and fixed.** Decision 24 has the arm read the status before `run_of`, with a refused construct at 126; decision 25 says what the streams hold; decision 15 has `run_line` print its own lines under the name it was given. The test is named.
+- **M3: accepted and fixed.** The six tests are under Tests.
+- **M4: accepted and fixed.** Decision 13 holds the six rules, and the two tests of first lines hold a case for each.
+- **L1 to L13: accepted and fixed.** The range's cap; the two rows of decision 9; the order of the checks and a row with no size; one byte-order mark dropped; the lower of each budget and the deadline's start; the docstrings of `capabilities()`, `exec` and `ExecStep`, the docs gate and two reversals; the tests rewritten by the landing; the three runs, added to the probe and its output; the bound on machines and the text held while a turn is awaited; the read's `via` and the order of the refusals; the two cases moved to part 9; the three sentences for the docs; and the storage that wraps a kernel.
 
 ## Verdict
 
