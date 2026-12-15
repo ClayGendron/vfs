@@ -138,7 +138,16 @@ Built as written, the three most likely failures. First: a service a plain tool 
 
 ## Disposition
 
-Awaits the answers.
+Written on 2026-12-15 with the answers. Every finding is accepted, and two are answered with another text than the one given.
+
+- **H1: accepted and fixed.** Decision 17 makes the deadline at the first wait for a place, and decision 6 says what a call answers whose deadline passes while it waits for the check's place or while the check runs. Cost and one test follow, with the text given.
+- **M1: accepted, with another measure.** The walk of `arguments=` that L4 asks for is also the measure: it stops on the loop at `TOOL_CHECK_OFFLOAD_VALUES`, 4,096 values, or `TOOL_CHECK_OFFLOAD_BYTES` characters, and the walk, the writing and the check then run on the admitted thread. The step's object is made where the check ran. A plain function's return is converted on its own thread, and an `async` function's by the same count. The new constant is this answer's and not `MEASURE_OFFLOAD_ITEMS`, which counts bodies.
+- **M2: accepted and fixed.** Decision 22, with the text given, and the line of `tests/test_sync.py`.
+- **M3: accepted, with the count moved.** The count is an object of `src/vfs/offload.py`, bound to no loop, which the fork hook makes whole; a thread gives its place back itself, and a result handed to a closed loop is dropped. Both tests are named. The count as it now stands was run by nothing, which "Not checked" says.
+- **L1 to L5, L7 and L8: accepted and fixed**, each with the text given.
+- **L6: accepted, with one clause changed.** The catalogue makes a `Deadline` and holds no float. The seam of approval is "before the body's place is awaited", and the wait for an approval is not counted against the deadline, since H1's answer makes the deadline earlier than the policies for a large object.
+
+The part has not been reviewed a third time.
 
 ## Verdict
 
