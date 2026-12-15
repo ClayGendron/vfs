@@ -44,7 +44,7 @@ Labels: EXECUTED means a command ran for this review; READ means the cited file 
 
 ## Acceptance criteria, countable as written
 
-1. `tests/mcp/test_jwks.py` (28 tests): countable; each counts fetches, RSA checks, decodes, socket calls or log records, or asserts a state; none names a clock.
+1. `tests/mcp/test_jwks.py` (26 tests): countable; each counts fetches, RSA checks, decodes, socket calls or log records, or asserts a state; none names a clock.
 2. `test_every_check_of_the_static_verifier_holds`: countable but not pinning; `REFUSED_TOKENS` carry no `kid` (M2).
 3. `test_a_new_kid_refreshes_the_set_once_and_is_verified`: countable; it advances the clock past `min_refresh_interval` first, so the window of M1 is not pinned.
 4. `test_a_failed_refresh_keeps_the_set_until_its_maximum_age`: countable; the timeout case needs its mechanism named (L5).
