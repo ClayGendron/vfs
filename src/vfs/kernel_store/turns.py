@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final
 
-from sqlalchemy import and_, delete, exists, or_, select, tuple_, update
+from sqlalchemy import and_, delete, exists, insert, literal, null, or_, select, tuple_, update
 
 from vfs.kernel_store.sessions import find, resolve
 from vfs.kernel_store.store import as_utc
@@ -133,6 +133,37 @@ async def remove_turns_from(store: KernelStore, transaction: Transaction, sessio
     turns = store.tables.session_turns
     gone = delete(turns).where(turns.c.session_key == session_key, turns.c.number >= number)
     return (await transaction.execute(gone)).rowcount  # ty: ignore[missing-attribute]
+
+
+async def copy_turns(
+    store: KernelStore, transaction: Transaction, src: int, new: int, cut: int, whole: bool, limit: int
+) -> int:
+    """Copy at most *limit* more turns of the session *src* numbered below *cut* to the session *new*.
+
+    Two statements: the highest number *new* holds, then one ``INSERT …
+    SELECT`` of the rows above it in the order of their numbers, so no
+    row comes into this process and a try run again copies no row twice.
+    A turn keeps its id, its number and its start. A *whole* copy takes
+    the row outside every turn and each row's shell state; any other
+    copy takes neither. Returns how many rows were copied, which is
+    fewer than *limit* when none is left.
+    """
+    turns = store.tables.session_turns
+    last = select(turns.c.number).where(turns.c.session_key == new).order_by(turns.c.number.desc()).limit(1)
+    after = (await transaction.execute(last)).scalar_one_or_none()
+    if after is None:
+        after = NO_TURN - 1 if whole else NO_TURN
+    state = turns.c.shell_state if whole else null().label("shell_state")
+    rows = (
+        select(literal(new), turns.c.number, turns.c.turn_id, state, turns.c.started_at)
+        .where(turns.c.session_key == src, turns.c.number > after, turns.c.number < cut)
+        .order_by(turns.c.number)
+        .limit(limit)
+    )
+    names = ["session_key", "number", "turn_id", "shell_state", "started_at"]
+    # Not every driver counts the rows of an insert unless it is asked to.
+    copy = insert(turns).from_select(names, rows).execution_options(preserve_rowcount=True)
+    return (await transaction.execute(copy)).rowcount  # ty: ignore[missing-attribute]
 
 
 # ---------------------------------------------------------------------------

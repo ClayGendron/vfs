@@ -17,12 +17,14 @@ from vfs.session_records import (
     SESSION_USE_WINDOW,
     SESSIONS_PAGE_DEFAULT,
     Rewind,
+    SessionParent,
     SessionRef,
     audience_bound_refusal,
     audience_digest,
     audience_id,
     audience_key_of,
     audience_refusal,
+    check_fork,
     checked_lifetime,
     checked_owner,
     checked_page,
@@ -262,3 +264,47 @@ def test_a_rewind_takes_its_fields_by_keyword_only_and_is_frozen() -> None:
         Rewind("msg_3", 2, 5)  # ty: ignore[missing-argument, too-many-positional-arguments]
     with pytest.raises(dataclasses.FrozenInstanceError):
         removed.turns = 3  # ty: ignore[invalid-assignment]
+
+
+# ---------------------------------------------------------------------------
+# A fork
+# ---------------------------------------------------------------------------
+
+
+def test_where_a_fork_came_from_is_frozen_and_compares_by_its_four_fields() -> None:
+    parent = SessionParent(owner_id="audience:1", id="thread-7", before_turn=None, number=5)
+
+    assert parent == SessionParent("audience:1", "thread-7", None, 5)
+    assert [field.name for field in dataclasses.fields(parent)] == ["owner_id", "id", "before_turn", "number"]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        parent.number = 6  # ty: ignore[invalid-assignment]
+    assert SessionRef("ann", "c", None, ("ann",), "bot").parent is None
+
+
+FORKS = {
+    "the same people under another id": (("ann", "bob"), ("ann", "bob"), "d", None),
+    "one of the people": (("ann", "bob"), ("ann",), "c", None),
+    "people who share one": (("ann", "bob"), ("bob", "cy"), "c", None),
+    "the system to the system": ((), (), "d", None),
+    "the system to a person": ((), ("ann",), "d", "only to the system"),
+    "a person to the system": (("ann",), (), "d", "only to the system"),
+    "people who share none": (("ann", "bob"), ("cy",), "d", "share none"),
+    "the same people under the same id": (("ann",), ("ann",), "c", "its own name"),
+    "the system under the same id": ((), (), "c", "its own name"),
+}
+
+
+@pytest.mark.parametrize("case", FORKS)
+def test_a_fork_goes_to_people_who_share_a_person_and_never_onto_its_own_name(case: str) -> None:
+    old, new, id, refused = FORKS[case]
+    parent = SessionRef("owner", "c", None, old, "bot")
+    actor = Principal("bot", kind="service")
+    caller = Authority.on_behalf_of({Principal(name) for name in new}, actor=actor) if new else Authority.system()
+
+    if refused is None:
+        check_fork(parent, caller, id)
+        return
+    with pytest.raises(ValidationError, match=refused) as raised:
+        check_fork(parent, caller, id)
+    assert raised.value.result is not None and raised.value.result.ops == ("fork",)
+    assert [error.kind for error in raised.value.result.errors] == [ErrorKind.invalid]

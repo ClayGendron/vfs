@@ -27,20 +27,23 @@ from tests.kernel_store.test_turns import (
     on_both_engines,
     on_postgres,
     opened,
+    people,
     state_of,
     turn_rows,
     until_a_lock_waits,
 )
-from tests.support.kernel_store import START, SteppedClock, count_rows
+from tests.support.kernel_store import START, Gate, SteppedClock, count_rows
 from tests.support.lock_waits import LOCK_WAITERS
 from vfs.exceptions import NotFoundError
 from vfs.kernel_store import KernelStore
+from vfs.kernel_store.forks import fork_session
 from vfs.kernel_store.rewinds import NO_SUCH_TURN, rewind_turns
 from vfs.kernel_store.sessions import find, remove_session, resolve
 from vfs.kernel_store.stamps import Stamp, stamp_row, write_stamps
 from vfs.kernel_store.turns import find_turn, start_turn, turns_page
 from vfs.results import ErrorKind
 from vfs.session_records import Rewind, SessionRef
+from vfs.storage.backends.database import seams
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -62,11 +65,11 @@ async def rewound(store: KernelStore, ref: SessionRef, before_turn: str) -> Rewi
     return await store.commit(lambda transaction: rewind_turns(store, transaction, ref, before_turn))
 
 
-async def of_four_turns(store: KernelStore, id: str = "c") -> SessionRef:
+async def of_four_turns(store: KernelStore, id: str = "c", *names: str) -> SessionRef:
     """A session of ``msg_1`` to ``msg_4`` holding :data:`SHOWN`, turn 2 at ``/two`` and turn 4 at ``/four``."""
     with contextlib.suppress(ValueError):
         with_kinds(store)
-    ref = await opened(store, id)
+    ref = await opened(store, id, *names)
     for number in range(1, 5):
         assert (await start_turn(store, ref, f"msg_{number}")).number == number
     for number in range(5):
@@ -608,3 +611,27 @@ async def test_a_call_of_another_session_does_not_wait_for_a_rewind(stores: Call
             assert (await start_turn(store, other, "msg_5")).number == 5
             assert await keep_state(store, other, 5, "/five") is None
             assert await rewound(store, other, "msg_4") == Rewind(before_turn="msg_4", turns=2, stamps=2)
+
+
+@on_postgres
+async def test_a_fork_that_resolved_its_source_is_not_cut_by_a_rewind(stores: Callable[..., KernelStore]) -> None:
+    """Guards a rewind that passes a fork's opening, which had compared its copy with turns the rewind then removes."""
+    store = stores(clock=SteppedClock())
+    ref = await of_four_turns(store)
+    before = await turn_rows(store, ref), await stored(store, ref)
+    # A fork's commits: the making, a chunk of turns, a chunk of stamps, and the opening, held here.
+    gate = Gate(skip=3)
+
+    with seams.installed("kernel-store:before-commit", gate):
+        forking = asyncio.create_task(fork_session(store, ref, people("ann"), "d", None))
+        async with asyncio.timeout(NO_WAIT_SECONDS):
+            await gate.reached.wait()
+        rewinding = asyncio.create_task(rewound(store, ref, "msg_3"))
+        await until_a_lock_waits(store, "the rewind never waited for the fork that resolved its source")
+        assert not rewinding.done()
+        gate.open()
+        fork = (await forking).ref
+        assert (await rewinding).turns == 2
+
+    assert (await turn_rows(store, fork), await stored(store, fork)) == before
+    assert [number for number, *_ in await turn_rows(store, ref)] == [1, 2]

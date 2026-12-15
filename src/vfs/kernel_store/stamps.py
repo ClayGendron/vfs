@@ -30,7 +30,7 @@ import itertools
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
-from sqlalchemy import LargeBinary, and_, cast, delete, func, literal, null, or_, select, tuple_
+from sqlalchemy import LargeBinary, and_, cast, delete, func, insert, literal, null, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
@@ -314,6 +314,41 @@ async def remove_stamps_from(store: KernelStore, transaction: Transaction, sessi
     stamps = store.tables.stamps
     gone = delete(stamps).where(stamps.c.session_key == session_key, stamps.c.turn_number >= number)
     return (await transaction.execute(gone)).rowcount  # ty: ignore[missing-attribute]
+
+
+async def copy_stamps(store: KernelStore, transaction: Transaction, src: int, new: int, cut: int, limit: int) -> int:
+    """Copy at most *limit* more stamps of the session *src* filed below the turn *cut* to the session *new*.
+
+    Two statements: the last stamp *new* holds in the order of the
+    table's key, then one ``INSERT … SELECT`` of the rows after it in
+    that order, read through the key. Every column of the table is
+    copied as it stands, with *new* in place of the session's key. No
+    turn is tested for being live, since no stamp of a removed turn is
+    stored. Returns how many rows were copied, which is fewer than
+    *limit* when none is left.
+    """
+    stamps = store.tables.stamps
+    position = tuple_(stamps.c.path, stamps.c.turn_number)
+    last = select(stamps.c.path, stamps.c.turn_number).where(stamps.c.session_key == new)
+    after = (
+        await transaction.execute(last.order_by(stamps.c.path.desc(), stamps.c.turn_number.desc()).limit(1))
+    ).first()
+    after_path, after_turn = ("", NO_TURN - 1) if after is None else (after.path, after.turn_number)
+    carried = [literal(new) if column.name == "session_key" else column for column in stamps.columns]
+    rows = (
+        select(*carried)
+        .where(
+            stamps.c.session_key == src,
+            position > tuple_(literal(after_path), literal(after_turn)),
+            stamps.c.turn_number < cut,
+        )
+        .order_by(stamps.c.path, stamps.c.turn_number)
+        .limit(limit)
+    )
+    names = [column.name for column in stamps.columns]
+    # Not every driver counts the rows of an insert unless it is asked to.
+    copy = insert(stamps).from_select(names, rows).execution_options(preserve_rowcount=True)
+    return (await transaction.execute(copy)).rowcount  # ty: ignore[missing-attribute]
 
 
 async def forget_beneath(

@@ -42,7 +42,7 @@ from sqlalchemy import (
 from vfs.models.rows import MAX_PATH_LENGTH, MAX_PRINCIPAL_ID_LENGTH, BytewiseString, ULIDKey
 from vfs.vid import VID_LENGTH
 
-KERNEL_FORMAT_VERSION: Final = 6
+KERNEL_FORMAT_VERSION: Final = 7
 """The shape of the kernel's tables that this build keeps; a store made by another is refused."""
 
 KERNEL_TABLE_PREFIXES: Final = ("vfs_kernel_", "vfs_session", "vfs_job", "vfs_call", "vfs_audience")
@@ -50,6 +50,12 @@ KERNEL_TABLE_PREFIXES: Final = ("vfs_kernel_", "vfs_session", "vfs_job", "vfs_ca
 
 # Families cached by schema: a host with many tenants in their own schemas rebuilds the cold ones.
 _FAMILY_CACHE: Final = 64
+
+# A row names a whole parent or none, and a turn it was cut before only with a parent.
+_LINEAGE_WHOLE: Final = (
+    "(parent_id IS NULL) = (parent_owner_id IS NULL) AND (parent_id IS NULL) = (fork_number IS NULL)"
+    " AND (fork_before IS NULL OR parent_id IS NOT NULL)"
+)
 
 MAX_ERROR_KIND_LENGTH: Final = 64
 """Maximum character width of ``vfs_calls.error_kind``."""
@@ -242,7 +248,12 @@ def build_kernel_tables(schema: str | None = None) -> KernelTables:
         Column("removed_at", DateTime(timezone=True), nullable=True),
         Column("life", String(SESSION_LIFE_LENGTH), nullable=False),
         Column("turn_counter", BigInteger, nullable=False, server_default="0"),
+        Column("parent_owner_id", BytewiseString(MAX_PRINCIPAL_ID_LENGTH), nullable=True),
+        Column("parent_id", BytewiseString(MAX_LABEL_LENGTH), nullable=True),
+        Column("fork_before", BytewiseString(MAX_LABEL_LENGTH), nullable=True),
+        Column("fork_number", BigInteger, nullable=True),
         UniqueConstraint("owner_id", "id", name="uq_vfs_sessions_owner_id"),
+        CheckConstraint(_LINEAGE_WHOLE, name="ck_vfs_sessions_lineage"),
         Index("ix_vfs_sessions_owner", "owner_id", "session_key"),
         Index("ix_vfs_sessions_audience", "audience_key", "id", **_where("audience_key IS NOT NULL")),
         Index("ix_vfs_sessions_last_used_at", "last_used_at", "session_key", **_where("removed_at IS NULL")),

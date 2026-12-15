@@ -39,6 +39,7 @@ from vfs.session_records import (
     AudienceChange,
     SessionInfo,
     SessionPage,
+    SessionParent,
     SessionRef,
     audience_bound_refusal,
     audience_digest,
@@ -52,7 +53,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
     from datetime import datetime, timedelta
 
-    from sqlalchemy import Select
+    from sqlalchemy import Select, Table
 
     from vfs.authority import Authority
     from vfs.kernel_store.store import KernelStore, Transaction
@@ -84,6 +85,8 @@ _AUDIENCE_GONE: Final = "the audience is not stored: its last session was remove
 _COULD_NOT_FINISH: Final = "an ending could not finish"
 _LEFT_CLOSING: Final = "sessions left closing because an ending could not finish: "
 _MARKERS_KEPT: Final = "%d markers kept because an ending by life could not finish"
+# The four columns that name a fork's parent and its cut, in the order of a ``SessionParent``'s fields.
+_LINEAGE: Final = ("parent_owner_id", "parent_id", "fork_before", "fork_number")
 
 
 class OpenedSession(NamedTuple):
@@ -150,13 +153,13 @@ async def open_session(store: KernelStore, authority: Authority, id: str, *, win
     """
     people = authority.subject_names
     digest = audience_digest(people) if people else None
-    found = await store.query(lambda transaction: _look(store, transaction, people, digest, id))
+    found = await store.query(lambda transaction: look(store, transaction, people, digest, id))
     if found is None:
         found = await store.commit(lambda transaction: _make(store, transaction, authority, people, digest, id))
     if found.removed_at is not None:
-        stuck = as_utc(found.removed_at) <= store.now() - SESSION_CLOSE_GRACE
-        raise unavailable(_STUCK if stuck else _BEING_REMOVED, retryable=not stuck)
-    ref = SessionRef(found.owner_id, id, found.audience_key, people, str.__str__(authority.actor.sub))
+        raise closing_refusal(store, found, _BEING_REMOVED)
+    actor = str.__str__(authority.actor.sub)
+    ref = SessionRef(found.owner_id, id, found.audience_key, people, actor, parent_of(found))
     if as_utc(found.last_used_at) <= store.now() - window:
         store.put_behind(SESSION_TOUCH, [{"session_key": found.session_key, "window": window}], scope=ref.scope)
     return OpenedSession(ref, found.life)
@@ -181,6 +184,120 @@ async def write_touches(store: KernelStore, transaction: Transaction, rows: Sequ
 
 SESSION_TOUCH: Final = BehindKind(name="session_touch", write=write_touches, key=("session_key",))
 """A session's use, written behind at most once a window; a touch that is lost is sent by the next call."""
+
+
+# ---------------------------------------------------------------------------
+# A making, for a find-or-make and for a fork
+# ---------------------------------------------------------------------------
+
+
+def parent_of(row: Any) -> SessionParent | None:
+    """Where the session of *row* was forked from, read from the row's four lineage columns."""
+    if row.parent_id is None:
+        return None
+    return SessionParent(row.parent_owner_id, row.parent_id, row.fork_before, row.fork_number)
+
+
+def closing_refusal(store: KernelStore, row: Any, busy: str, *, op: str = "session") -> Exception:
+    """What a call is raised for the forming or closing *row* its name found: *busy*, or stuck past the grace.
+
+    A row closed for no longer than the grace is being made or removed
+    by another call, and the refusal is retryable. One closed for longer
+    is answered with the words that name the system's removal.
+    """
+    stuck = as_utc(row.removed_at) <= store.now() - SESSION_CLOSE_GRACE
+    return unavailable(_STUCK if stuck else busy, retryable=not stuck, op=op)
+
+
+def locking(store: KernelStore, statement: Select[Any], *, shared: bool = False) -> Select[Any]:
+    """*statement* with its rows locked to the transaction's end on Postgres, and as it is where one writer runs.
+
+    A *shared* lock is ``FOR KEY SHARE``: it waits for no other reader, and a change of the row's key waits for it.
+    """
+    if store.dialect_name != "postgresql":
+        return statement
+    return statement.with_for_update(read=shared, key_share=shared)  # pragma: no cover - the Postgres leg runs it
+
+
+async def take_point(store: KernelStore, transaction: Transaction, digest: str | None) -> None:
+    """Take the point of the set whose digest is *digest*, as a making's first statement; the system has none."""
+    if digest is not None:
+        await store.serialize_on(transaction, AUDIENCE_POINT + digest)
+
+
+async def look(
+    store: KernelStore, transaction: Transaction, people: tuple[str, ...], digest: str | None, id: str
+) -> Any | None:
+    """The row of the session *id* of *people*, live, forming or closing.
+
+    It is read by its one owner, then by the oldest audience of the set
+    that holds the id.
+    """
+    sessions, audiences = store.tables.sessions, store.tables.audiences
+    columns = _row_columns(sessions)
+    if len(people) <= 1:
+        owner = people[0] if people else SYSTEM_NAME
+        own = select(*columns).where(sessions.c.owner_id == owner, sessions.c.id == id)
+        row = await _first(transaction, own)
+        if row is not None or not people:
+            return row
+    held = audiences.join(sessions, and_(sessions.c.audience_key == audiences.c.audience_key, sessions.c.id == id))
+    oldest = select(*columns).select_from(held).where(audiences.c.member_digest == digest)
+    return await _first(transaction, oldest.order_by(audiences.c.audience_key).limit(1))
+
+
+async def place(
+    store: KernelStore,
+    transaction: Transaction,
+    authority: Authority,
+    people: tuple[str, ...],
+    digest: str | None,
+    id: str,
+    *,
+    life: str,
+    forming_at: datetime | None = None,
+    turn_counter: int = NO_TURN,
+    parent: SessionParent | None = None,
+) -> Any:
+    """Write the audience when the set has none, and the session's row; the row that stands under the name after.
+
+    It runs under the set's point, after a read found no row of the
+    name. The insert does nothing where a rival's row stands, so the row
+    read back is this making's only when its life is *life*. A row
+    written with *forming_at* is closed at that time with its name kept,
+    so no call finds it as a session until it is opened.
+    """
+    sessions, audiences, members = store.tables.sessions, store.tables.audiences, store.tables.audience_members
+    now = forming_at or store.now()
+    audience_key: int | None = None
+    if len(people) <= 1:
+        owner = people[0] if people else SYSTEM_NAME
+    else:
+        oldest = select(audiences.c.audience_key).where(audiences.c.member_digest == digest)
+        audience_key = (
+            await transaction.execute(oldest.order_by(audiences.c.audience_key).limit(1))
+        ).scalar_one_or_none()
+        if audience_key is None:
+            made = insert(audiences).values(member_digest=digest, created_at=now).returning(audiences.c.audience_key)
+            audience_key = (await transaction.execute(made)).scalar_one()
+            rows = [{"audience_key": audience_key, "principal_id": person} for person in people]
+            await store.insert_rows(transaction, members, rows)
+        owner = audience_id(audience_key)
+    row = {
+        "owner_id": owner,
+        "audience_key": audience_key,
+        "id": id,
+        "actor": str.__str__(authority.actor.sub),
+        "created_at": now,
+        "last_used_at": now,
+        "removed_at": forming_at,
+        "life": life,
+        "turn_counter": turn_counter,
+        **dict(zip(_LINEAGE, _lineage(parent), strict=True)),
+    }
+    await store.upsert_rows(transaction, sessions, [row], key=("owner_id", "id"), update=())
+    written = select(*_row_columns(sessions)).where(sessions.c.owner_id == owner, sessions.c.id == id)
+    return (await transaction.execute(written)).one()
 
 
 # ---------------------------------------------------------------------------
@@ -341,6 +458,7 @@ async def sessions_page(
         sessions.c.actor,
         sessions.c.created_at,
         sessions.c.last_used_at,
+        *(sessions.c[name] for name in _LINEAGE),
     )
     live = and_(sessions.c.removed_at.is_(None), sessions.c.session_key > after)
 
@@ -485,7 +603,7 @@ async def reclaim_markers(
     for chunk in store.key_chunks(sorted(keys)):
         marker = and_(sessions.c.session_key.in_(chunk), sessions.c.id.is_(None), sessions.c.removed_at.is_not(None))
         read = select(sessions.c.session_key).where(marker).order_by(sessions.c.session_key)
-        markers.extend((await transaction.execute(_held(store, read))).scalars())
+        markers.extend((await transaction.execute(locking(store, read))).scalars())
     missing = sorted(set(keys) - set(markers))
     standing: set[int] = set()
     for chunk in store.key_chunks(missing):
@@ -532,7 +650,7 @@ async def audiences_ended(store: KernelStore, transaction: Transaction, keys: Se
     for name in sorted({AUDIENCE_POINT + digest for digest in first.values()}):
         await store.serialize_on(transaction, name)
     again = select(*columns).where(audiences.c.audience_key.in_(sorted(first))).order_by(audiences.c.audience_key)
-    for row in list(await transaction.execute(_held(store, again))):
+    for row in list(await transaction.execute(locking(store, again))):
         key = row.audience_key
         if row.member_digest != first[key]:
             raise StaleSnapshot("an audience's members changed before its point was taken")
@@ -550,28 +668,24 @@ async def audiences_ended(store: KernelStore, transaction: Transaction, keys: Se
 # ---------------------------------------------------------------------------
 
 
-async def _look(
-    store: KernelStore, transaction: Transaction, people: tuple[str, ...], digest: str | None, id: str
-) -> Any | None:
-    """The row of the session *id* of *people*, live or closing: by its one owner, then by the set's audiences."""
-    sessions, audiences = store.tables.sessions, store.tables.audiences
-    columns = (
+def _lineage(parent: SessionParent | None) -> tuple[object, ...]:
+    """The values of a row's four lineage columns: a parent's fields in the columns' order, or four nulls."""
+    if parent is None:
+        return (None,) * len(_LINEAGE)
+    return (parent.owner_id, parent.id, parent.before_turn, parent.number)
+
+
+def _row_columns(sessions: Table) -> tuple[Any, ...]:
+    """What a find or a making reads of a session's row: its key, its owner, its state, its life and its lineage."""
+    return (
         sessions.c.session_key,
         sessions.c.owner_id,
         sessions.c.audience_key,
         sessions.c.last_used_at,
         sessions.c.removed_at,
         sessions.c.life,
+        *(sessions.c[name] for name in _LINEAGE),
     )
-    if len(people) <= 1:
-        owner = people[0] if people else SYSTEM_NAME
-        own = select(*columns).where(sessions.c.owner_id == owner, sessions.c.id == id)
-        row = await _first(transaction, own)
-        if row is not None or not people:
-            return row
-    held = audiences.join(sessions, and_(sessions.c.audience_key == audiences.c.audience_key, sessions.c.id == id))
-    oldest = select(*columns).select_from(held).where(audiences.c.member_digest == digest)
-    return await _first(transaction, oldest.order_by(audiences.c.audience_key).limit(1))
 
 
 async def _make(
@@ -583,59 +697,11 @@ async def _make(
     id: str,
 ) -> Any:
     """Under the set's point: the read again, then the audience when the set has none, and the session's row."""
-    sessions, audiences, members = store.tables.sessions, store.tables.audiences, store.tables.audience_members
-    if digest is not None:
-        await store.serialize_on(transaction, AUDIENCE_POINT + digest)
-    found = await _look(store, transaction, people, digest, id)
+    await take_point(store, transaction, digest)
+    found = await look(store, transaction, people, digest, id)
     if found is not None:
         return found
-    now = store.now()
-    audience_key: int | None = None
-    if len(people) <= 1:
-        owner = people[0] if people else SYSTEM_NAME
-    else:
-        oldest = select(audiences.c.audience_key).where(audiences.c.member_digest == digest)
-        audience_key = (
-            await transaction.execute(oldest.order_by(audiences.c.audience_key).limit(1))
-        ).scalar_one_or_none()
-        if audience_key is None:
-            made = insert(audiences).values(member_digest=digest, created_at=now).returning(audiences.c.audience_key)
-            audience_key = (await transaction.execute(made)).scalar_one()
-            rows = [{"audience_key": audience_key, "principal_id": person} for person in people]
-            await store.insert_rows(transaction, members, rows)
-        owner = audience_id(audience_key)
-    row = {
-        "owner_id": owner,
-        "audience_key": audience_key,
-        "id": id,
-        "actor": str.__str__(authority.actor.sub),
-        "created_at": now,
-        "last_used_at": now,
-        "removed_at": None,
-        "life": new_session_life(),
-        "turn_counter": NO_TURN,
-    }
-    await store.upsert_rows(transaction, sessions, [row], key=("owner_id", "id"), update=())
-    columns = (
-        sessions.c.session_key,
-        sessions.c.owner_id,
-        sessions.c.audience_key,
-        sessions.c.last_used_at,
-        sessions.c.removed_at,
-        sessions.c.life,
-    )
-    written = select(*columns).where(sessions.c.owner_id == owner, sessions.c.id == id)
-    return (await transaction.execute(written)).one()
-
-
-def _held(store: KernelStore, statement: Select[Any], *, shared: bool = False) -> Select[Any]:
-    """*statement* with its rows locked to the transaction's end on Postgres, and as it is where one writer runs.
-
-    A *shared* lock is ``FOR KEY SHARE``: it waits for no other reader, and a change of the row's key waits for it.
-    """
-    if store.dialect_name != "postgresql":
-        return statement
-    return statement.with_for_update(read=shared, key_share=shared)  # pragma: no cover - the Postgres leg runs it
+    return await place(store, transaction, authority, people, digest, id, life=new_session_life())
 
 
 def _known(transaction: Transaction, *, held: bool) -> dict[SessionScope, int]:
@@ -652,7 +718,7 @@ async def _read_keys(
     for chunk in store.key_chunks(scopes, width=2):
         named = and_(tuple_(sessions.c.owner_id, sessions.c.id).in_(chunk), sessions.c.removed_at.is_(None))
         read = select(sessions.c.session_key, sessions.c.owner_id, sessions.c.id).where(named)
-        for row in await transaction.execute(_held(store, read, shared=True) if lock else read):
+        for row in await transaction.execute(locking(store, read, shared=True) if lock else read):
             known[(row.owner_id, row.id)] = row.session_key
 
 
@@ -703,6 +769,7 @@ def _info(row: Any, people: Mapping[int, list[str]], lifetime: timedelta | None)
         created_at=as_utc(row.created_at),
         last_used_at=last_used_at,
         expires_at=None if lifetime is None else last_used_at + lifetime,
+        parent=parent_of(row),
     )
 
 

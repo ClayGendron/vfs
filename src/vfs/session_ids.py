@@ -43,7 +43,7 @@ _MADE_ID_BYTES: Final = 16
 # ---------------------------------------------------------------------------
 
 
-def check_session_id(id: object) -> str:
+def check_session_id(id: object, *, op: str = "session") -> str:
     """Return ``id`` unchanged when it is a lawful session id, and raise when it is not.
 
     A lawful id is one segment of a vfs path, written as a path keeps it, of at most
@@ -56,10 +56,11 @@ def check_session_id(id: object) -> str:
     The call raises ``TypeError`` when ``id`` is not a ``str``, since coercing ``123`` would make it
     the same session as ``"123"``. It raises :class:`~vfs.exceptions.ValidationError` for any other
     unlawful id. The error carries an answer whose one error is of the kind ``vfs.invalid`` and
-    names the rule the id breaks. The length is checked first, so no later rule reads more than
-    :data:`SESSION_ID_MAX_BYTES` bytes, and a refusal that repeats an id is bounded by that length.
+    names the rule the id breaks, in an answer whose one op is ``op``. The length is checked first,
+    so no later rule reads more than :data:`SESSION_ID_MAX_BYTES` bytes, and a refusal that repeats
+    an id is bounded by that length.
     """
-    return _checked(id, "a session id", session_refusal)
+    return _checked(id, "a session id", lambda detail: session_refusal(detail, op=op))
 
 
 def check_turn_id(id: object, *, op: str = "start_turn") -> str:
@@ -98,10 +99,10 @@ def new_session_life() -> str:
     return encoded.rstrip("=").lower()
 
 
-def session_refusal(detail: str) -> ValidationError:
-    """Return the error a session refuses with, a ``ValidationError`` that carries one ``vfs.invalid`` error."""
+def session_refusal(detail: str, *, op: str = "session") -> ValidationError:
+    """Return the error a session refuses with: one ``vfs.invalid`` error, in an answer of ``op``."""
     error = classified(ErrorKind.invalid, detail=detail)
-    return ValidationError(error.message, result=Outcome(ops=("session",), errors=[error]))
+    return ValidationError(error.message, result=Outcome(ops=(op,), errors=[error]))
 
 
 def turn_refusal(detail: str, *, op: str = "start_turn") -> ValidationError:

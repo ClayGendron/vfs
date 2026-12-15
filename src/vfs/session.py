@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from vfs.paths import ObjectKind
     from vfs.results import Grants, Graph, Ranking, Rows, Run, Versions
     from vfs.session_guard import SessionGuard
-    from vfs.session_records import Rewind
+    from vfs.session_records import Rewind, SessionParent
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
     from vfs.turns import Turn, TurnPage
@@ -156,6 +156,16 @@ class AsyncSession:
         return self._authority.session_folder
 
     @property
+    def parent(self) -> SessionParent | None:
+        """The session this one was forked from and the cut, or ``None`` for a session that is no fork.
+
+        It is read with the session's row when the handle is made, so every handle of a fork has
+        it. The name is the parent's as it was at the fork: a parent removed since may have left
+        it to another session.
+        """
+        return self._ref.parent
+
+    @property
     def audience(self) -> AsyncSessionAudience:
         """The people the session acts for, and the calls that add or remove a member."""
         return AsyncSessionAudience(self._fs._change_audience, self._ref)
@@ -232,6 +242,69 @@ class AsyncSession:
         of the session, and leaves no row in the call log.
         """
         return await self._fs._rewind(self._ref, before_turn)
+
+    async def fork(
+        self,
+        id: str | None = None,
+        *,
+        before_turn: str | None = None,
+        authority: Authority | None = None,
+        principal: str | None = None,
+        audience: Sequence[str] | None = None,
+        actor: str | None = None,
+    ) -> AsyncSession:
+        """Make a new session that holds this one's turns, and return its handle.
+
+        ```python
+        branch = await session.fork("thread-8", before_turn="msg_5")
+        wider = await session.fork(
+            "thread-7", audience=["ann", "bob", "cy"], actor="room-bot"
+        )
+        ```
+
+        A :term:`fork` is a session of its own: this one is left as it is, and a turn started in
+        either is the other's no longer. ``id`` names the fork, and vfs makes one when it is
+        ``None``. ``before_turn`` names a turn of this session: that turn and every later one are
+        left out. With none, every turn is copied. A copied turn keeps its id and its number, and
+        the fork's next turn takes the number after them.
+
+        ``principal``, ``audience``, ``actor`` and ``authority`` name the fork's people as
+        ``fs.session`` takes them. With none of them the fork is for the handle's own people and
+        actor. The new people share at least one person with this session's, and a session of the
+        system is forked only to the system. The fork may keep this session's id when its people
+        differ, and is refused the same id for the same people.
+
+        When every new person was in this session, the fork also remembers what the copied turns
+        were shown and where their shell stood, so its changes are held as this session's would
+        be. When any new person was not, the fork is given the turns alone: it remembers nothing
+        it was not shown itself, and its shell starts as a new session's does.
+
+        Files are shared and none is copied: a change through either session is seen by the other,
+        whose next change to that file is refused until it reads the file again. The fork gets a
+        :term:`session folder` of its own, empty, and reaches nothing in this session's folder.
+        The handle is in no turn, and takes this handle's ``write_guard``.
+
+        It raises ``TypeError`` for a value of the wrong type and
+        :class:`~vfs.exceptions.ValidationError` for an unlawful id or turn id and for people a
+        fork may not go to, each before anything is read. It raises
+        :class:`~vfs.exceptions.NotFoundError` for a session that is no longer stored and for a
+        turn it does not have, and :class:`~vfs.exceptions.WriteConflictError` when the new owner
+        already holds a session of the id, when this session's people changed after the handle was
+        made, and when this session was rewound while it was being forked. A name being made or
+        removed by another call raises :class:`~vfs.exceptions.VFSError` with one retryable
+        ``vfs.unavailable`` error. Whenever it raises, nothing was forked. It judges no right and
+        leaves no row in the call log.
+        """
+        return await self._fs._fork(
+            self,
+            self._ref,
+            id,
+            before_turn=before_turn,
+            authority=authority,
+            principal=principal,
+            audience=audience,
+            actor=actor,
+        )
 
     def __reduce__(self) -> NoReturn:
         raise TypeError(_UNPICKLABLE_DETAIL)

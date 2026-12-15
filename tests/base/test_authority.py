@@ -348,14 +348,15 @@ def test_session_verbs_take_no_identity_argument(op: Op) -> None:
 
 @pytest.mark.parametrize("face", [AsyncSession, Session])
 def test_a_session_cannot_reach_a_mount(face: type) -> None:
-    # A mount carries its storage, and reaching the storage would go around
-    # permissions: a session is the verbs, cli, its turns, its authority, its name and its people, nothing else.
+    # A mount carries its storage, and reaching the storage would go around permissions.
+    # A session is the verbs, cli, its turns, its fork, its authority, its name and its people.
     public = {name for name in dir(face) if not name.startswith("_")}
-    turns = {"rewind", "start_turn", "turn", "turns"}
+    turns = {"fork", "parent", "rewind", "start_turn", "turn", "turns"}
     assert public == ALL_OPS | turns | {"audience", "authority", "cli", "id", "owner_id", "temp_path", "write_guard"}
     facts = {"authority": "Authority", "id": "str", "owner_id": "str", "audience": f"{face.__name__}Audience"}
     facts |= {"temp_path": "str | None", "write_guard": "bool"}
     facts |= {"rewind": "Rewind", "start_turn": "Turn", "turn": "Turn | None", "turns": "TurnPage"}
+    facts |= {"fork": face.__name__, "parent": "SessionParent | None"}
     for name in sorted(public):
         member = inspect.getattr_static(face, name)
         returns = inspect.signature(member.fget if isinstance(member, property) else member).return_annotation

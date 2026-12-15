@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from vfs.ops import AuthoredProvenance, ByteRange, CaseMode, GrepOutputMode, Op, TwoPathOperation
     from vfs.paths import ObjectKind
     from vfs.results import A, Run
-    from vfs.session_records import AsyncSessionAudience, AudienceChange, Rewind, SessionRef
+    from vfs.session_records import AsyncSessionAudience, AudienceChange, Rewind, SessionParent, SessionRef
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
     from vfs.sync import VirtualFileSystem
@@ -122,6 +122,11 @@ class Session:
         return self._session.temp_path
 
     @property
+    def parent(self) -> SessionParent | None:
+        """The session this one was forked from and the cut, or ``None`` for a session that is no fork."""
+        return self._session.parent
+
+    @property
     def audience(self) -> SessionAudience:
         """The people the session acts for, and the calls that add or remove a member."""
         return SessionAudience(self._facade, self._session.audience)
@@ -159,6 +164,34 @@ class Session:
         before, and each change through it is refused until it starts a turn.
         """
         return self._facade._await("rewind", self._session.rewind, before_turn=before_turn)
+
+    def fork(
+        self,
+        id: str | None = None,
+        *,
+        before_turn: str | None = None,
+        authority: Authority | None = None,
+        principal: str | None = None,
+        audience: Sequence[str] | None = None,
+        actor: str | None = None,
+    ) -> Session:
+        """Make a new session that holds this one's turns before ``before_turn``, and return its handle.
+
+        The people are named as ``fs.session`` takes them, and with none the fork is for the
+        handle's own. Files are shared and none is copied; the fork has an empty folder of its
+        own. People who were not all in this session are given the turns alone.
+        """
+        handle = self._facade._await(
+            "fork",
+            self._session.fork,
+            id,
+            before_turn=before_turn,
+            authority=authority,
+            principal=principal,
+            audience=audience,
+            actor=actor,
+        )
+        return Session(self._facade, handle.authority, handle._ref, write_guard=handle.write_guard)
 
     # -------------------------------------------------------------------
     # reads

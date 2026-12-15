@@ -45,6 +45,11 @@
     "types": []
   },
   {
+    "term": "Fork",
+    "summary": "A new session that holds another session's turns before a cut, and shares its files.",
+    "types": ["SessionParent"]
+  },
+  {
     "term": "Hit",
     "summary": "A row of grep or search: one entry the verb found, with the lines it matched or the score and regions that ranked it.",
     "types": ["GrepHit", "SearchHit"]

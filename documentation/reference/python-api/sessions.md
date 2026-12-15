@@ -72,6 +72,16 @@ from vfs import Rewind
 
 ::: vfs.Rewind
 
+## Where a Fork Came From
+
+`session.fork(id)` makes a new session that holds the turns of this one, and `session.fork(id, before_turn=turn_id)` holds only the turns before that one. `session.parent` on every handle of the fork, and `parent` on its row of `fs.sessions()`, is a `SessionParent`: the session it was forked from and the cut. It is `None` for a session that is no fork.
+
+```python
+from vfs import SessionParent
+```
+
+::: vfs.SessionParent
+
 ## What a Handle Holds
 
 A handle holds a `SessionRef`: the session's owner id and id, and the people and the actor of the `fs.session` call that made it. `fs.session` builds it. A host reads it and never makes one.

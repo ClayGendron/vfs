@@ -2,10 +2,24 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import cast
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Integer, String, Text, UniqueConstraint
+import pytest
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    create_engine,
+    insert,
+)
 from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 import vfs.authority
@@ -50,7 +64,7 @@ def test_the_family_takes_its_schema_and_names_its_tables_to_drop() -> None:
         "vfs_kernel_meta",
     )
     assert build_kernel_tables(schema="tenant_a") is tables
-    assert KERNEL_FORMAT_VERSION == 6
+    assert KERNEL_FORMAT_VERSION == 7
 
 
 def test_the_call_tables_keep_all_columns_types_and_five_indexes() -> None:
@@ -212,6 +226,10 @@ def test_the_family_holds_the_audience_and_session_tables_and_their_indexes() ->
         ("removed_at", True),
         ("life", False),
         ("turn_counter", False),
+        ("parent_owner_id", True),
+        ("parent_id", True),
+        ("fork_before", True),
+        ("fork_number", True),
     ]
     assert [c.name for c in audiences.primary_key] == ["audience_key"]
     assert [c.name for c in members.primary_key] == ["audience_key", "principal_id"]
@@ -271,6 +289,61 @@ def test_the_family_holds_the_stamps_table_keyed_by_session_path_and_turn() -> N
     assert "session_key INTEGER NOT NULL" in on_sqlite and "turn_number INTEGER NOT NULL" in on_sqlite
     assert "session_key BIGINT NOT NULL" in on_postgres and 'path VARCHAR(1024) COLLATE "C" NOT NULL' in on_postgres
     assert "SERIAL" not in on_postgres and "IDENTITY" not in on_postgres and "AUTOINCREMENT" not in on_sqlite
+
+
+def test_the_sessions_table_holds_four_lineage_columns_and_their_check() -> None:
+    """Guards the lineage of a fork: three names of the id's width, a number, all null by default, and one check."""
+    sessions = build_kernel_tables().sessions
+
+    for name in ("parent_owner_id", "parent_id", "fork_before"):
+        column = sessions.c[name]
+        assert isinstance(column.type, BytewiseString) and column.nullable is True
+        assert column.default is None and column.server_default is None
+    assert cast("String", sessions.c.parent_owner_id.type).length == MAX_PRINCIPAL_ID_LENGTH
+    assert cast("String", sessions.c.parent_id.type).length == cast("String", sessions.c.id.type).length
+    assert cast("String", sessions.c.fork_before.type).length == cast("String", sessions.c.id.type).length
+    assert isinstance(sessions.c.fork_number.type, BigInteger) and sessions.c.fork_number.nullable is True
+    checks = [c for c in sessions.constraints if isinstance(c, CheckConstraint)]
+    assert [check.name for check in checks] == ["ck_vfs_sessions_lineage"]
+    assert str(checks[0].sqltext) == (
+        "(parent_id IS NULL) = (parent_owner_id IS NULL) AND (parent_id IS NULL) = (fork_number IS NULL)"
+        " AND (fork_before IS NULL OR parent_id IS NOT NULL)"
+    )
+    for dialect in (postgresql.dialect(), sqlite.dialect()):
+        assert "CONSTRAINT ck_vfs_sessions_lineage CHECK" in str(CreateTable(sessions).compile(dialect=dialect))
+
+
+_HALF_LINEAGES = (
+    {"parent_id": "c"},
+    {"parent_owner_id": "ann"},
+    {"fork_number": 3},
+    {"parent_owner_id": "ann", "parent_id": "c"},
+    {"parent_id": "c", "fork_number": 3},
+    {"parent_owner_id": "ann", "fork_number": 3},
+    {"fork_before": "msg_2"},
+    {"fork_before": "msg_2", "fork_number": 3},
+)
+
+
+@pytest.mark.parametrize("lineage", _HALF_LINEAGES, ids=["+".join(sorted(half)) for half in _HALF_LINEAGES])
+def test_the_lineage_check_refuses_a_parent_id_with_no_owner_and_a_cut_with_no_parent(
+    lineage: dict[str, object],
+) -> None:
+    """Guards a row that names half a parent, or a turn it was cut before and no parent, which no reader could tell."""
+    sessions = build_kernel_tables().sessions
+    engine = create_engine("sqlite://")
+    sessions.metadata.create_all(engine, tables=[sessions])
+    now = datetime(2026, 12, 15, tzinfo=UTC)
+    row = {"owner_id": "ann", "actor": "ann", "created_at": now, "last_used_at": now, "life": "0" * 26}
+    whole = {"parent_owner_id": "ann", "parent_id": "c", "fork_number": 3}
+
+    with engine.begin() as connection:
+        connection.execute(insert(sessions).values(id="none", **row))
+        connection.execute(insert(sessions).values(id="whole", **row, **whole))
+        connection.execute(insert(sessions).values(id="cut", **row, **whole, fork_before="msg_2"))
+    with pytest.raises(IntegrityError, match="ck_vfs_sessions_lineage"), engine.begin() as connection:
+        connection.execute(insert(sessions).values(id="half", **row, **lineage))
+    engine.dispose()
 
 
 def test_a_sessions_row_holds_a_turn_counter_that_starts_at_zero() -> None:

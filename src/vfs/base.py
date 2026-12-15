@@ -81,6 +81,7 @@ from vfs.deadline import (
 from vfs.decisions import Policy, PolicySet
 from vfs.exceptions import MountError, raise_lone_or_group
 from vfs.fanout import planned_scope, scope_argument, scope_skips
+from vfs.kernel_store.forks import fork_session
 from vfs.kernel_store.rewinds import rewind_turns
 from vfs.kernel_store.sessions import (
     SESSION_TOUCH,
@@ -96,7 +97,7 @@ from vfs.kernel_store.sessions import (
 )
 from vfs.kernel_store.stamps import STAMP_TRIMS, STAMPS, StampMeter
 from vfs.kernel_store.store import KernelStore, KernelStoreUnavailable, store_for_root
-from vfs.kernel_store.turns import keep_line_state, line_state, start_turn, turns_page
+from vfs.kernel_store.turns import SESSION_NOT_STORED, keep_line_state, line_state, start_turn, turns_page
 from vfs.listing import SCOPED_REFINE_GUIDANCE, MountListing, PathFilters, gather_settled, skip_record
 from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
 from vfs.mounts import (
@@ -203,9 +204,11 @@ from vfs.session_records import (
     SessionPage,
     SessionRef,
     audience_refusal,
+    check_fork,
     checked_lifetime,
     checked_page,
     checked_removal,
+    not_found,
     session_caller,
     system_alone,
     use_window,
@@ -980,14 +983,10 @@ class AsyncVirtualFileSystem(Kernel):
             authority=authority, principal=principal, audience=audience, actor=actor, default=self._default_authority
         )
         name = new_session_id() if id is None else check_session_id(id)
-        if self._folder_keeper is None:
-            opened = await self._open_session(caller, name)
-            return AsyncSession(self, caller, opened.ref, write_guard=write_guard)
         for _run in range(_FOLDER_RUNS):
-            opened = await self._open_session(caller, name)
-            folder = session_temp_path(opened.ref.owner_id, name)
-            if await self._folder_stands(self._folder_keeper, opened, folder):
-                return AsyncSession(self, caller.in_session(folder), opened.ref, write_guard=write_guard)
+            handle = await self._handle_of(caller, await self._open_session(caller, name), write_guard=write_guard)
+            if handle is not None:
+                return handle
         raise session_error(classified(ErrorKind.unavailable, detail=_REMOVED_WHILE_MAKING, retryable=True))
 
     async def sessions(
@@ -1073,6 +1072,45 @@ class AsyncVirtualFileSystem(Kernel):
         except KernelStoreUnavailable as failure:
             raise session_error(failure.error, op="rewind") from failure
 
+    async def _fork(
+        self,
+        parent: AsyncSession,
+        ref: SessionRef,
+        id: str | None,
+        *,
+        before_turn: str | None,
+        authority: Authority | None,
+        principal: str | None,
+        audience: Sequence[str] | None,
+        actor: str | None,
+    ) -> AsyncSession:
+        """Fork *ref*'s session and return the fork's handle; the one implementation of a handle's fork.
+
+        Every argument is checked before any statement. The folder is made as ``session`` makes
+        one, but the find-or-make is never run again: a fork whose name was removed before its
+        folder stood ends the folder it made and raises ``vfs.not_found``, since a session made
+        again under the name would be empty and no fork.
+        """
+        name = new_session_id() if id is None else check_session_id(id, op="fork")
+        cut = None if before_turn is None else check_turn_id(before_turn, op="fork")
+        caller = session_caller(
+            authority=authority,
+            principal=principal,
+            audience=audience,
+            actor=actor,
+            default=parent.authority,
+            op="fork",
+        )
+        check_fork(ref, caller, name)
+        try:
+            opened = await fork_session(self._kernel_store, ref, caller, name, cut)
+        except KernelStoreUnavailable as failure:
+            raise session_error(failure.error, op="fork") from failure
+        handle = await self._handle_of(caller, opened, write_guard=parent.write_guard)
+        if handle is None:
+            raise not_found(SESSION_NOT_STORED, op="fork")
+        return handle
+
     async def _turns(self, ref: SessionRef, *, after: str | None, limit: int | None) -> TurnPage:
         """One page of the turns of *ref*'s session; the one implementation of a handle's page."""
         try:
@@ -1086,6 +1124,19 @@ class AsyncVirtualFileSystem(Kernel):
             return await open_session(self._kernel_store, caller, id, window=use_window(self._session_lifetime))
         except KernelStoreUnavailable as failure:
             raise session_error(failure.error) from failure
+
+    async def _handle_of(self, caller: Authority, opened: OpenedSession, *, write_guard: bool) -> AsyncSession | None:
+        """The handle of *opened* for *caller*, its folder standing where the root keeps them.
+
+        ``None`` when the session was removed while its folder was being made: the folder this
+        call made is ended, and nothing stands under the name that the call could hand out.
+        """
+        if self._folder_keeper is None:
+            return AsyncSession(self, caller, opened.ref, write_guard=write_guard)
+        folder = session_temp_path(opened.ref.owner_id, opened.ref.id)
+        if not await self._folder_stands(self._folder_keeper, opened, folder):
+            return None
+        return AsyncSession(self, caller.in_session(folder), opened.ref, write_guard=write_guard)
 
     async def _folder_stands(self, keeper: SupportsSessionFolders, opened: OpenedSession, folder: str) -> bool:
         """Make sure *opened*'s folder stands with its life; false when the steps must run again.

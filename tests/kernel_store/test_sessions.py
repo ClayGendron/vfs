@@ -49,6 +49,7 @@ from vfs.kernel_store.sessions import (
     find,
     life_of,
     open_session,
+    place,
     reclaim_markers,
     remove_session,
     resolve,
@@ -362,6 +363,44 @@ async def test_a_row_that_is_closing_refuses_the_call_and_past_the_grace_says_wh
         await open_session(store, people("ann"), "c", window=WINDOW)
     assert (one_error(late).kind, one_error(late).retryable) == (ErrorKind.unavailable, False)
     assert await count_rows(store, sessions) == 1
+
+
+@on_both_engines
+async def test_a_forming_row_is_refused_by_session_and_remove_session_as_being_made_or_removed(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Guards a session half made that a find-or-make answers as a session, or a removal ends under its maker."""
+    clock = SteppedClock()
+    store = stores(clock=clock)
+    who = people("ann")
+    made_at = store.now()
+
+    async def form(transaction: Transaction) -> Any:
+        return await place(
+            store, transaction, who, ("ann",), audience_digest(["ann"]), "c", life="l" * 26, forming_at=made_at
+        )
+
+    row = await store.commit(form)
+    assert (row.life, row.removed_at is not None) == ("l" * 26, True)
+
+    with pytest.raises(VFSError, match=r"being made or removed; call fs.session again") as found:
+        await open_session(store, who, "c", window=WINDOW)
+    assert (one_error(found).kind, one_error(found).retryable) == (ErrorKind.unavailable, True)
+    with pytest.raises(
+        VFSError, match=r"being made or removed by another call or by fs.destroy\(\); call again"
+    ) as removed:
+        await remove_session(store, "ann", "c", endings=NO_ENDINGS)
+    assert (one_error(removed).kind, one_error(removed).retryable) == (ErrorKind.unavailable, True)
+    ref = SessionRef("ann", "c", None, ("ann",), "bot")
+    assert await store.query(lambda transaction: find(store, transaction, ref)) is None
+    assert await count_rows(store, store.tables.sessions) == 1
+
+    clock.step(SESSION_CLOSE_GRACE.total_seconds())
+    with pytest.raises(VFSError, match=r"could not finish; the system's fs.remove_session\(owner, id\)") as late:
+        await open_session(store, who, "c", window=WINDOW)
+    assert one_error(late).retryable is False
+    assert await remove_session(store, "ann", "c", endings=NO_ENDINGS) is True
+    assert (await open_session(store, who, "c", window=WINDOW)).life != "l" * 26
 
 
 # ---------------------------------------------------------------------------

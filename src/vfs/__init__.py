@@ -67,7 +67,15 @@ from vfs.results import (
 )
 from vfs.session import AsyncSession
 from vfs.session_folders import session_temp_path
-from vfs.session_records import AsyncSessionAudience, AudienceChange, Rewind, SessionInfo, SessionPage, SessionRef
+from vfs.session_records import (
+    AsyncSessionAudience,
+    AudienceChange,
+    Rewind,
+    SessionInfo,
+    SessionPage,
+    SessionParent,
+    SessionRef,
+)
 from vfs.steps import (
     AcceptBodyStep,
     AddMemberStep,
@@ -260,6 +268,7 @@ __all__ = [
     "SessionAudience",
     "SessionInfo",
     "SessionPage",
+    "SessionParent",
     "SessionRef",
     "SetPostureCall",
     "SetPostureStep",

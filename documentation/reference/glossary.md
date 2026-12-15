@@ -123,6 +123,16 @@ The executable bit is the one mode bit a file stores. Set, the file may be run b
 
 `chmod` sets and clears it, at the level an `edit` needs, and a file's owner may change its own. A new file starts without it unless its write states it. An overwrite, an edit, an append, a move, a delete and a restore keep it, and a copy carries it. A directory carries no bit. A [storage](#storage) that keeps no bit refuses `chmod` and a write that states the bit.
 
+## Fork
+
+A fork is a new [session](#session) made from another: it holds that session's [turns](#turn) before a cut, and the first session is left as it is. `session.fork(id)` makes one of every turn, and `session.fork(id, before_turn=turn_id)` leaves out that turn and every later one. A copied turn keeps its id and its number.
+
+A fork shares every file with the session it came from, and copies none. A change through either one is seen by the other, whose next change to that file is refused until it reads the file again. A fork has a [session folder](#session-folder) of its own, which starts empty, and reaches nothing in the other's.
+
+A fork may go to other people, as long as one of them was in the first session. When every one of them was, the fork also remembers each [stamp](#stamp) the copied turns left and where their shell stood. When any of them was not, the fork holds the turns alone.
+
+`session.parent` on a fork names the session it came from and the cut. For example, a host forks a conversation when a user edits an earlier message and wants to keep the old line, or when a person joins a room.
+
 ## Hit
 
 A hit is a [row](#row) of `grep` or of `search`. It is one [entry](#entry) the verb found, with what the verb found in it. The two verbs find different things, so each has a hit of its own.

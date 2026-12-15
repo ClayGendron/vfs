@@ -74,6 +74,20 @@ AUDIENCE_END_CHUNK: Final = 64
 SESSIONS_PAGE_DEFAULT: Final = 100
 """The rows of a page of ``fs.sessions`` when no limit is given."""
 
+FORK_CHUNK: Final = 5_000
+"""The rows one commit of a fork copies, so no commit of a fork grows with the session it copies."""
+
+FORK_SYSTEM_DETAIL: Final = "a session of the system is forked only to the system, and no other session is forked to it"
+"""What a fork between the system and people is refused with."""
+
+FORK_SHARES_NONE_DETAIL: Final = (
+    "a session is forked only to people who share a person with it, and the people named share none"
+)
+"""What a fork to people who were none of them in the session is refused with."""
+
+FORK_OWN_NAME_DETAIL: Final = "a session is not forked onto its own name: give another id or other people"
+"""What a fork to the same people under the same id is refused with."""
+
 # The greatest key a store keeps: a session key is a signed 64-bit integer.
 _KEY_CEILING: Final = 2**63 - 1
 
@@ -98,6 +112,24 @@ _AUDIENCE_BOUND_DETAIL: Final = f"an audience holds 1 to {MAX_SUBJECTS} members"
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True, slots=True)
+class SessionParent:
+    """Where a fork came from: the session it was forked from, and the cut.
+
+    The name is the parent's as it was when the fork was made. A parent
+    removed since may have left its name to another session.
+    """
+
+    owner_id: str
+    """The owner id of the session the fork was made from."""
+    id: str
+    """The id of that session."""
+    before_turn: str | None
+    """The turn the fork was cut before, or ``None`` for a fork of every turn."""
+    number: int
+    """The cut: every turn copied is numbered below it, and the fork's first new turn takes it."""
+
+
 class SessionRef(NamedTuple):
     """What a handle holds of its session: the name, and the people and the actor of the call that made it."""
 
@@ -107,6 +139,8 @@ class SessionRef(NamedTuple):
     members: tuple[str, ...]
     """The people, sorted; empty for the system authority."""
     actor: str
+    parent: SessionParent | None = None
+    """Where the session was forked from; ``None`` for a session ``fs.session`` made."""
 
     @property
     def scope(self) -> tuple[str, str]:
@@ -200,6 +234,7 @@ def session_caller(
     audience: Sequence[str] | None,
     actor: str | None,
     default: Authority | None,
+    op: str = "session",
 ) -> Authority:
     """Return the authority a session is made or found for, from the arguments of ``fs.session``.
 
@@ -211,34 +246,52 @@ def session_caller(
 
     The call raises ``TypeError`` for an ``authority`` of the wrong type, and
     :class:`~vfs.exceptions.ValidationError`, carrying one ``vfs.invalid`` error, for every other
-    refusal. A refusal names the argument and never its value.
+    refusal, in an answer whose one op is ``op``. A refusal names the argument and never its value.
     """
     if authority is not None and not isinstance(authority, Authority):
         msg = f"authority must be an Authority, got {type(authority).__name__}"
         raise TypeError(msg)
     given = sum(value is not None for value in (authority, principal, audience))
     if given > 1:
-        raise _invalid("give principal, audience or authority, and only one")
+        raise _invalid("give principal, audience or authority, and only one", op=op)
     if authority is not None or given == 0:
         if actor is not None:
             words = "an authority names its own actor" if given else "actor is given with principal or audience"
-            raise _invalid(words)
-        caller = caller_for(authority, default, op="session")
+            raise _invalid(words, op=op)
+        caller = caller_for(authority, default, op=op)
         if caller.is_anonymous:
-            raise _invalid(ANONYMOUS_OWNER_DETAIL)
+            raise _invalid(ANONYMOUS_OWNER_DETAIL, op=op)
         return caller
     if principal is not None:
-        people: tuple[str, ...] = (_member(principal, "principal"),)
+        people: tuple[str, ...] = (_member(principal, "principal", op=op),)
     else:
-        people = people_of(audience, "audience", detail="audience is a list of principal ids")
+        people = people_of(audience, "audience", detail="audience is a list of principal ids", op=op)
         if not 1 <= len(people) <= MAX_SUBJECTS:
-            raise _invalid(f"an audience holds 1 to {MAX_SUBJECTS} principals")
+            raise _invalid(f"an audience holds 1 to {MAX_SUBJECTS} principals", op=op)
     if actor is None:
         if len(people) > 1:
-            raise _invalid("a session for several principals names its actor")
+            raise _invalid("a session for several principals names its actor", op=op)
         return Authority.of(Principal(people[0]))
-    acting = Principal(_member(actor, "actor"), kind="service")
+    acting = Principal(_member(actor, "actor", op=op), kind="service")
     return Authority.on_behalf_of({Principal(person) for person in people}, actor=acting)
+
+
+def check_fork(parent: SessionRef, caller: Authority, id: str) -> None:
+    """Raise unless the session of ``parent`` may be forked to the name ``id`` of ``caller``'s people.
+
+    A fork goes to the same people or to people who share at least one person with the parent's,
+    since a conversation is carried on by someone who was in it. A session of the system is
+    forked only to the system. A fork never takes its parent's own name: the same people under
+    the same id. Each refusal is a :class:`~vfs.exceptions.ValidationError` carrying one
+    ``vfs.invalid`` error, and is decided from the arguments alone.
+    """
+    old, new = set(parent.members), set(caller.subject_names)
+    if bool(old) != bool(new):
+        raise _invalid(FORK_SYSTEM_DETAIL, op="fork")
+    if old and not old & new:
+        raise _invalid(FORK_SHARES_NONE_DETAIL, op="fork")
+    if old == new and id == parent.id:
+        raise _invalid(FORK_OWN_NAME_DETAIL, op="fork")
 
 
 def system_alone(caller: Authority, op: str) -> None:
@@ -354,15 +407,15 @@ def audience_bound_refusal(count: int) -> None:
         raise session_error(classified(ErrorKind.invalid, detail=_AUDIENCE_BOUND_DETAIL), op="audience")
 
 
-def people_of(people: object, argument: str, *, detail: str | None = None) -> tuple[str, ...]:
+def people_of(people: object, argument: str, *, detail: str | None = None, op: str = "session") -> tuple[str, ...]:
     """Return the distinct lawful ids of ``people``, sorted; raise when it is no list of lawful ids.
 
     A ``str`` is refused, so a name is never read letter by letter. A refusal names ``argument``
     and never a value.
     """
     if isinstance(people, str) or not isinstance(people, (list, tuple)):
-        raise _invalid(detail or f"{argument} is a list of principal ids")
-    return tuple(sorted({_member(person, argument) for person in people}))
+        raise _invalid(detail or f"{argument} is a list of principal ids", op=op)
+    return tuple(sorted({_member(person, argument, op=op) for person in people}))
 
 
 # ---------------------------------------------------------------------------
@@ -384,6 +437,8 @@ class SessionInfo:
     last_used_at: datetime
     expires_at: datetime | None
     """``last_used_at`` and the file system's ``session_lifetime``, or ``None`` where no lifetime is set."""
+    parent: SessionParent | None = None
+    """Where the session was forked from; ``None`` for a session ``fs.session`` made."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -450,8 +505,8 @@ def _page_cut(after: object, limit: object, *, default: int, op: str) -> tuple[i
     return past, limit
 
 
-def _member(person: object, argument: str) -> str:
+def _member(person: object, argument: str, *, op: str = "session") -> str:
     lawful = principal_id(person)
     if lawful is None:
-        raise _invalid(f"{argument} is not a lawful principal id")
+        raise _invalid(f"{argument} is not a lawful principal id", op=op)
     return lawful
