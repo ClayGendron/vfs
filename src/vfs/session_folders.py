@@ -38,7 +38,7 @@ _DIGEST_LEAD: Final = "="
 _ASCII_CEILING: Final = 127
 _HINTED_KINDS: Final = frozenset({ErrorKind.not_found, ErrorKind.permission_denied})
 _NO_SESSION_HINT: Final = (
-    "; this call was made through no session, and a temporary directory is reached only through its session"
+    "this call was made through no session, and a temporary directory is reached only through its session"
 )
 
 _O = TypeVar("_O", bound=Outcome)
@@ -96,6 +96,11 @@ def session_temp_path(owner_id: str, id: str) -> str:
 # ---------------------------------------------------------------------------
 # The hint on a refusal
 # ---------------------------------------------------------------------------
+
+
+def folder_hint(folder: str | None) -> str:
+    """The sentence a refusal beneath ``/tmp`` ends with: the caller's folder, or that it has none."""
+    return _NO_SESSION_HINT if folder is None else f"the temporary directory of this session is {folder}"
 
 
 def with_folder_hint(result: _O, authority: Authority) -> _O:
@@ -169,6 +174,5 @@ def _hinted(error: ResultError, folder: str | None) -> ResultError:
     outside = [path for path in _addressed(error) if folder is None or not _within(path, folder)]
     if not any(beneath_tmp(path) for path in outside):
         return error
-    sentence = _NO_SESSION_HINT if folder is None else f"; the temporary directory of this session is {folder}"
     data = {**(error.data or {}), TEMP_PATH_KEY: folder}
-    return error.model_copy(update={"message": error.message + sentence, "data": data})
+    return error.model_copy(update={"message": f"{error.message}; {folder_hint(folder)}", "data": data})

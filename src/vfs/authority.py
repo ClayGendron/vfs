@@ -275,6 +275,12 @@ class Authority:
     and a call without the module's own token raises ``TypeError`` naming
     them. ``door`` is that token and no caller's argument. A class
     statement that subclasses it raises ``TypeError``.
+
+    ``session_folder`` is the :term:`session folder` of the session a
+    call is made through, and ``None`` for a call made through none. No
+    caller sets it: a handle that ``fs.session`` returns carries it. It
+    is part of the value, so the same people through two sessions are
+    two authorities, and each holds its own folder alone.
     """
 
     subjects: frozenset[Principal]

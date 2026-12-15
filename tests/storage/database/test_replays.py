@@ -261,6 +261,16 @@ def test_a_request_id_is_the_digest_of_its_owner_and_key() -> None:
     assert (alice, pair) == (found["alice"], found["alice-and-bob"])
 
 
+def test_a_request_id_through_a_session_differs_from_the_same_call_through_none_and_through_another_session() -> None:
+    """Guards a kept answer handed to another session of the same people: the folder enters the digest."""
+    through_none = request_id_of(ALICE, "k")
+    first = request_id_of(ALICE.in_session("/tmp/alice/s1"), "k")
+    second = request_id_of(ALICE.in_session("/tmp/alice/s2"), "k")
+    assert len({through_none, first, second}) == 3
+    assert through_none == PINNED_REQUEST_IDS["alice"]
+    assert first == request_id_of(ALICE.in_session("/tmp/alice/s1"), "k")
+
+
 async def _measured(*entries: Entry) -> list[Entry]:
     measured, refused = await measured_entries(list(entries), None)  # ty: ignore[invalid-argument-type]
     assert not refused

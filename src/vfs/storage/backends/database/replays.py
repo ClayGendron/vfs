@@ -199,6 +199,8 @@ def request_id_of(authority: Authority, request_key: str) -> str:
         "subjects": sorted(_principal(subject) for subject in authority.subjects),
         "narrowing": authority.narrowing.value,
     }
+    if authority.session_folder is not None:
+        owner["session_folder"] = authority.session_folder
     return _digest([_REPLAY_TAG, owner, plain(request_key)])
 
 

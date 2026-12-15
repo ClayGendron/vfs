@@ -127,7 +127,8 @@ def _sampled() -> list[tuple[str, str, dict[str, Any], bool, bool]]:
     chosen = [case for case in _cases() if case[0] not in known and "# tier: program" not in case[1]]
     # A line's answer is text: a case whose recorded output is not UTF-8 is held on the reference host alone.
     chosen = [case for case in chosen if "stdout_base64" not in case[2] and "stderr_base64" not in case[2]]
-    return chosen[::SAMPLE]
+    # A caller with no session has no /tmp here, so a case that works there is held on the reference host alone.
+    return [case for case in chosen[::SAMPLE] if "/tmp" not in case[1]]
 
 
 @pytest.mark.slow
@@ -1913,3 +1914,28 @@ async def test_shell_mv_and_cp_overwrite_by_default_and_respect_n_and_f() -> Non
     assert mv_nf.exit_code == 0, mv_nf.stderr
     assert (await fs.read("/target.txt", authority=SYSTEM)).rows[0].content == "moved2\n"
     await fs.close()
+
+
+# ---------------------------------------------------------------------------
+# A line run through a session is told its folder
+# ---------------------------------------------------------------------------
+
+
+async def test_a_line_through_a_session_finds_its_folder_in_tmpdir() -> None:
+    fs = AsyncVirtualFileSystem()
+    session = await fs.session("c", principal="ada")
+
+    told = await session.cli('echo "$TMPDIR"; echo kept > "$TMPDIR/out.txt"; cat "$TMPDIR/out.txt"')
+    own = await run_line(fs, 'echo "$TMPDIR"', session.authority, env=[("TMPDIR", "/elsewhere")])
+
+    assert (told.stdout, told.exit_code) == ("/tmp/ada/c\nkept\n", 0), told.stderr
+    assert own.stdout == "/elsewhere\n"
+
+
+async def test_a_line_with_no_session_has_no_tmpdir() -> None:
+    fs = AsyncVirtualFileSystem()
+    await fs.session("c", principal="ada")
+
+    told = await fs.cli('echo "[$TMPDIR]"', authority=ADA)
+
+    assert told.stdout == "[]\n"

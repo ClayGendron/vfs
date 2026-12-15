@@ -917,6 +917,15 @@ class AsyncVirtualFileSystem(Kernel):
         no verb through the handle moves it. Every verb of the handle is the same call on the
         :term:`kernel` with the session's authority filled in.
 
+        Where the root storage keeps them, the session has a :term:`session folder`, and it stands
+        when the call returns: ``session.temp_path``, which is ``/tmp``, the owner's segment and
+        the id. A call through the handle reads and writes there with no grant, and a line run
+        through it finds the path in ``TMPDIR``. No other session, no call made through no session
+        and no grant reaches the folder; only the system authority does. A refusal beneath ``/tmp``
+        outside the caller's folder ends with the caller's own folder, also under ``temp_path`` in
+        the error's ``data``. The folder and everything in it are removed for good when the session
+        is. On a call for a session that is there, the folder costs one read of the root storage.
+
         The call raises ``TypeError`` for an ``authority`` or an ``id`` of the wrong type. It raises
         :class:`~vfs.exceptions.ValidationError`, carrying one ``vfs.invalid`` error, for two of
         ``principal``, ``audience`` and ``authority`` together, an ``audience`` given as a ``str``,

@@ -264,7 +264,7 @@ async def run_line(
     start = partial(
         extension().ShellMachine,
         line,
-        env=[*env, ("PWD", cwd)],
+        env=[*_with_tmpdir(env, authority), ("PWD", cwd)],
         cwd=cwd,
         name=SHELL_NAME,
         args=[],
@@ -407,6 +407,7 @@ async def _driven(
         statuses: list[tuple[int, ...]] = []
         replies: list[tuple[str, str, object]] = []
         ended_info: Mapping[str, Any] | None = None
+        owed: str | None = None
         try:
             while True:
                 stepped = partial(call_offloaded, shell_pool(), partial(machine.step, replies))
@@ -414,7 +415,10 @@ async def _driven(
                 statuses.extend(tuple(pipeline) for pipeline in ended)
                 for stream, chunk in output:
                     (stdout if stream == 1 else stderr).extend(chunk)
+                if owed is not None:
+                    stderr.extend(f"{SHELL_NAME}: {owed}\n".encode())
                 replies = await _answered(host, requests, deadline)
+                owed = host.take_hint()
                 if state != "running":
                     break
         except asyncio.CancelledError:
@@ -448,6 +452,14 @@ async def _driven(
         )
     finally:
         restore_active_capture(reset_capture)
+
+
+def _with_tmpdir(env: Sequence[tuple[str, str]], authority: Authority) -> list[tuple[str, str]]:
+    """``env`` and the folder of the caller's session as ``TMPDIR``, where ``env`` names none of its own."""
+    folder = authority.session_folder
+    if folder is None or any(name == "TMPDIR" for name, _ in env):
+        return list(env)
+    return [*env, ("TMPDIR", folder)]
 
 
 async def _answered(host: _Host, requests: Sequence[Any], deadline: Deadline) -> list[tuple[str, str, object]]:
@@ -576,6 +588,10 @@ class _Host:
     def keep(self, fact: ResultError) -> None:
         """Keep ``fact`` as a warning of the line, once, while fewer than ``LINE_FACTS`` are kept."""
         self._log.keep(fact)
+
+    def take_hint(self) -> str | None:
+        """The folder sentence the last step's refusals owe standard error, once."""
+        return self._log.take_hint()
 
     async def answer(self, op: str, args: dict[str, Any]) -> tuple[str, object]:
         """The reply to one request, as the machine reads it."""
