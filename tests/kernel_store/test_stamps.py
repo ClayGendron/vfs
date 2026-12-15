@@ -210,6 +210,24 @@ async def test_a_flush_sends_one_delete_for_each_turn_number_among_its_rows(
     }
 
 
+@on_both_engines
+async def test_a_flush_names_each_sessions_paths_in_a_list_of_its_own_and_sends_no_list_of_pairs(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Guards a delete by a list of (session, path) pairs, which Postgres refuses past a few thousand pairs."""
+    store = with_kinds(stores())
+    first, second = await opened(store, "c"), await opened(store, "d")
+    sent = Statements(store)
+    for ref, count in ((first, 3), (second, 2)):
+        store.put_behind(STAMPS, [stamp_row(ref, f"/a/{n}.md", NO_TURN, vid(n)) for n in range(count)], scope=ref.scope)
+    await store.drain()
+    deletes = [values for statement, values in sent.sent if statement.startswith("DELETE")]
+    # Each delete binds the turn, one session's key, and that session's paths.
+    assert sorted(len(values) for values in deletes) == [2 + 2, 2 + 3]
+    assert {values[1] for values in deletes} == {await key_of(store, first), await key_of(store, second)}
+    assert len(await stored(store)) == 5
+
+
 @on_sqlite
 async def test_a_stamp_of_a_session_that_is_not_stored_is_dropped_and_writes_no_row(
     stores: Callable[..., KernelStore],

@@ -433,6 +433,31 @@ async def test_a_rewind_of_ten_thousand_turns_and_a_hundred_thousand_stamps_is_o
     assert await count_rows(store, store.tables.stamps) == 50_000
 
 
+@pytest.mark.slow
+@on_both_engines
+async def test_a_rewind_that_put_ten_thousand_files_back_moves_their_stamps_in_one_commit(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Guards a move of stamps the engine refuses at this size, which would leave the rewind refused for good."""
+    store = stores(clock=SteppedClock())
+    ref = await opened(with_kinds(store))
+    key = await key_of(store, ref)
+    for number in (1, 2):
+        assert (await start_turn(store, ref, f"msg_{number}")).number == number
+    await many_stamps(store, key, 10_000, turn=1)
+    put_back = [(f"/bulk/{n:07d}.md", vid(n + 100_000), vid(n)) for n in range(10_000)]
+    statements = Statements(store)
+
+    answer = await store.commit(lambda transaction: rewind_turns(store, transaction, ref, "msg_2", put_back))
+
+    assert answer == Rewind(before_turn="msg_2", turns=1, stamps=0)
+    # The hold, the cut, two removals, the kept turn, the stamps now, the key, the live turn, one delete, the upsert.
+    assert len([word for word in statements.words() if word not in ("COMMIT", "ROLLBACK")]) <= 16
+    moved = await stored(store, ref)
+    assert len(moved) == 10_000
+    assert all(row[1:3] == (1, vid(n + 100_000)) for n, row in enumerate(moved))
+
+
 # ---------------------------------------------------------------------------
 # What waits, on Postgres
 # ---------------------------------------------------------------------------

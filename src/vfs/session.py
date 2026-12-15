@@ -276,6 +276,8 @@ class AsyncSession:
         with the reason ``left``, and stands as the rewind put it. A rewind stopped by a crash or
         a cancel is finished by the same call. Where that call meets a block instead, it changes
         nothing more, and its report names ``left`` each entry the stopped rewind had put back.
+        Of two rewinds of one session at once, one finishes; the other, once a step of it is
+        refused, undoes nothing and raises :class:`~vfs.exceptions.NotFoundError`.
 
         ``preview=True`` with ``files=True`` returns the same report and changes nothing: a row
         for each entry with the status it would end with, and an error for each one that blocks.

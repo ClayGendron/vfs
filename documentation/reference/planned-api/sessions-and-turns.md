@@ -173,10 +173,11 @@ With `files=True`, the files the session changed in the removed turns are put ba
 | Deleted a file or a directory | Restores it |
 | Moved a file or a directory | Moves it back |
 | Restored a file or a directory | Deletes it again, a directory with everything it brought back |
+| Restored one entry out of a directory it had deleted in these turns | Puts it back with that directory, live |
 
 - **A file is put back only if nobody else has changed it since** the session's last change to it.
 - **It is all or nothing.** One entry that cannot be put back is a block. A block on any mount stops every entry and leaves the session's memory as it was. The rewind raises with a report of every block, and has changed nothing.
-- **A race is undone.** If another caller changes an entry after the plan was made, the step on it is refused. The rewind then undoes every step it had sent, newest first, and raises. The files stand as the session left them, each at a later version.
+- **A race is undone.** If another caller changes an entry after the plan was made, the step on it is refused. The rewind then undoes every step it had sent, newest first, and raises. The files stand as the session left them, each at a later version. One case is not undone: when a second rewind of the same session removed the turn meanwhile, that rewind finished the work, and the first raises `vfs.not_found` and undoes nothing.
 - **An entry the undo could not return is named `left`.** That needs another caller to change an entry twice inside one rewind. The entry stands as the rewind put it, and the report says so.
 - **An entry an earlier try put back is named `left` when the next try is blocked.** A rewind stopped by a crash or a cancel has put some entries back already. When the same call is made again and meets a block, it changes nothing more, and its report names each of those entries beside the blocks.
 - Nothing is destroyed. Replaced content is kept as a version, and a removed file goes to the trash.

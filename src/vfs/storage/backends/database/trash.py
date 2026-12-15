@@ -1553,9 +1553,15 @@ async def _restore_moved_entry(
 def _stepped(
     what: Literal["deleted", "restored"], row: RowMapping, path: str, *, path_before: str | None = None
 ) -> ChangeNote:
-    """The note of a root a delete or a restore claimed: *row* as it stood, one version on, at *path*."""
+    """The note of a root a delete or a restore claimed: *row* as it stood, one version on, at *path*.
+
+    A row restored alone out of another row's delete set names that
+    set's root as its ``target_id``, so a rewind can put it back in.
+    """
     versions = {"version_before": row["version"], "version_after": row["version"] + 1}
-    return ChangeNote(what, row["kind"], row["entry_id"], path, path_before=path_before, **versions)
+    left = row["trash_root_id"] if what == "restored" and row["trash_root_id"] != row["entry_id"] else None
+    note = ChangeNote(what, row["kind"], row["entry_id"], path, path_before=path_before, **versions)
+    return note._replace(target_id=left)
 
 
 def _came_back(kind: str, entry_id: str, path: str, version: int) -> ChangeNote:

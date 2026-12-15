@@ -32,13 +32,14 @@ walked one mount at a time, from the record's index by entry.
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from vfs import decisions, judging, steps
 from vfs.call_ids import SessionLabel, session_scope
 from vfs.exceptions import exception_for_kind
-from vfs.kernel_store.rewinds import find_cut, rewind_turns
+from vfs.kernel_store.rewinds import NO_SUCH_TURN, find_cut, rewind_turns, turn_went
 from vfs.kernel_store.store import KernelStoreUnavailable
 from vfs.models import Change, Entry, EntryRow
 from vfs.mounts import admits_refusal
@@ -47,7 +48,7 @@ from vfs.paths import MAX_SEGMENT_LENGTH, Path, byte_length, is_within, parent_o
 from vfs.result_errors import ErrorKind, ResultError
 from vfs.results import Rows, classified
 from vfs.session_ids import session_error
-from vfs.session_records import Rewind
+from vfs.session_records import Rewind, not_found
 from vfs.storage.protocol import ResolvedPair, SupportsSessionChanges
 from vfs.storage.session_changes import (
     CHANGES_PAGE_MAX,
@@ -166,7 +167,10 @@ async def rewind_files(
     block raises, the policies are asked about every batch, the walk
     sends them, and the memory is rewound. A preview changes nothing
     and returns its blocks; a rewind raises the first block's kind with
-    the whole report as the exception's ``result``.
+    the whole report as the exception's ``result``. A walk stopped by
+    a refused step is undone, unless another rewind removed the turn
+    meanwhile: that rewind finished the work, so nothing is undone and
+    the call is ``vfs.not_found``, as the same call would be after it.
     """
     store = kernel.store
     try:
@@ -192,6 +196,10 @@ async def rewind_files(
     for position, walk in enumerate(walks):
         stopped = await walk.run()
         if stopped is not None:
+            # A store that cannot answer is taken as a turn that stands, and the walk is undone.
+            with suppress(KernelStoreUnavailable):
+                if await store.query(lambda transaction: turn_went(store, transaction, ref, before_turn, life)):
+                    raise not_found(NO_SUCH_TURN, op="rewind")
             raise _refusal(await _undone(kernel, who, label, life, walks[: position + 1], stopped))
 
     shown: list[tuple[_Plan, Sequence[tuple[Change, Vid | None]]]] = []
@@ -457,6 +465,7 @@ class _Layout:
         self.came: dict[str, str] = {}
         self.closed: set[str] = set()
         self.behind: set[str] = set()
+        self.rejoining: dict[str, list[SessionChange]] = {}
         self.members = _members(plan.groups)
         self.standing: dict[str, str] | None = None
 
@@ -597,6 +606,22 @@ class _Layout:
             return
         self._step(_Step("restore", entry_id, stand.kind, row.path, mark=row.id))
         self._bring(entry_id)
+        for left in self.rejoining.pop(entry_id, ()):
+            self._rejoin(left)
+
+    def _rejoin(self, row: SessionChange) -> None:
+        """Lay out the return of an entry the session restored alone, now that its set's root is back.
+
+        One it restored in place was deleted there by an earlier step
+        and is brought back; one it restored to another path was left
+        there and is moved in.
+        """
+        entry_id, stand = row.entry_id, self.model.stands[row.entry_id]
+        if row.path_before is not None:
+            self._move_back(row, stand, row.path_before, mark=row.id)
+        elif self._free(entry_id, stand.path):
+            self._step(_Step("restore", entry_id, stand.kind, stand.path, mark=row.id))
+            self._bring(entry_id)
 
     def _bring(self, entry_id: str) -> None:
         for each in self.model.bring(entry_id):
@@ -689,32 +714,60 @@ class _Layout:
             if strangers > 0 or self.model.beneath(path):
                 self._block(entry_id, "not_empty")
                 return
-        if any(row_id < row.id and other != entry_id for row_id, other in self.restoring.get(path, ())):
-            holding = self._holding(path, row.id)
-            if holding is None:
-                self._block(entry_id, "name_too_long")
-                return
-            if not self._move_back(row, stand, holding, mark=None):
-                return
-            path = holding
-        self._step(_Step("delete", entry_id, stand.kind, path, mark=row.id))
+        if not self._aside(row, stand):
+            return
+        self._step(_Step("delete", entry_id, stand.kind, stand.path, mark=row.id))
         self.model.remove(entry_id)
 
+    def _aside(self, row: SessionChange, stand: _Stand) -> bool:
+        """Move an entry about to be deleted to its holding name, where an older row of another is restored there.
+
+        A deleted row left at the path would lie in front of the row
+        that restore brings back. ``False`` is a block.
+        """
+        entry_id, path = row.entry_id, stand.path
+        if not any(row_id < row.id and other != entry_id for row_id, other in self.restoring.get(path, ())):
+            return True
+        holding = self._holding(path, row.id)
+        if holding is None:
+            self._block(entry_id, "name_too_long")
+            return False
+        return self._move_back(row, stand, holding, mark=None)
+
     def _unrestore(self, row: SessionChange, stand: _Stand) -> None:
-        entry_id = row.entry_id
+        """Lay out the undo of a restore: the entry deleted where it lay in the trash, or kept for its set.
+
+        An entry restored alone out of a set whose root's delete the
+        walk also undoes goes back in after that root's restore. One
+        out of a made directory the session deleted needs nothing more.
+        """
+        entry_id, root = row.entry_id, row.target_id
+        rejoins = root is not None and root not in self.settled and self._restored_later(root, row.id)
+        if rejoins:
+            self.rejoining.setdefault(root, []).append(row)
+            if row.path_before is not None:
+                return
         if row.path_before is not None and not self._move_back(row, stand, row.path_before, mark=None):
+            return
+        if not rejoins and not self._aside(row, stand):
             return
         if stand.kind != "directory":
             self._step(_Step("delete", entry_id, stand.kind, stand.path, mark=row.id))
             self.model.remove(entry_id)
-            return
-        expected = self.model.beneath(stand.path)
-        if any(each not in self.members.get(row.id, ()) for each in expected):
-            self._block(entry_id, "not_empty")
-            return
-        self.plan.sweeps[entry_id] = frozenset(expected)
-        self._step(_Step("delete", entry_id, stand.kind, stand.path, mark=row.id, sweep=True))
-        self.model.remove(entry_id, sweep=True)
+        else:
+            expected = self.model.beneath(stand.path)
+            if any(each not in self.members.get(row.id, ()) for each in expected):
+                self._block(entry_id, "not_empty")
+                return
+            self.plan.sweeps[entry_id] = frozenset(expected)
+            self._step(_Step("delete", entry_id, stand.kind, stand.path, mark=row.id, sweep=True))
+            self.model.remove(entry_id, sweep=True)
+        if root in self.settled and entry_id in self.made:
+            self._settle(entry_id)
+
+    def _restored_later(self, entry_id: str, before: int) -> bool:
+        """Whether the walk still undoes a delete of *entry_id* that is older than the row *before*."""
+        return any(row.what == "deleted" and row.id < before for row in self.open.get(entry_id, ()))
 
     def _move_back(self, row: SessionChange, stand: _Stand, dest: str, *, mark: int | None) -> bool:
         entry_id = row.entry_id

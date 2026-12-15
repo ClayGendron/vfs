@@ -1,6 +1,6 @@
 # The stored session closes what its reviews left
 
-A draft, written on 2026-12-15 from the findings the code reviews of the stored session made and its build did not act on. It was checked against the work branch `a-session-is-stored-under-its-owner-and-remembers-what-it-read` at `4263287c`, which is 116 commits ahead of `dev` at `c279eb26`. It is not reviewed, and nothing is built. It rests on [the stored session](../2026-12-12-a-session-is-stored-under-its-owner-and-remembers-what-it-read/plan.md) and its nine part specs.
+A draft, written on 2026-12-15 from the findings the code reviews of the stored session, of each part and of the whole branch, made and its build did not act on. It was checked against the work branch `a-session-is-stored-under-its-owner-and-remembers-what-it-read` at `4263287c`, which is 116 commits ahead of `dev` at `c279eb26`. It is not reviewed, and nothing is built. It rests on [the stored session](../2026-12-12-a-session-is-stored-under-its-owner-and-remembers-what-it-read/plan.md) and its nine part specs.
 
 ## The outcome wanted
 
@@ -66,9 +66,21 @@ The structure, from the structural review of the whole branch at `604e5945`:
 - **F33. Smaller points of layout.** `_page_cut` in `src/vfs/session_records.py` reads a plain integer key with the audience-name parser. The private functions of `src/vfs/rewind.py` sit under its concern banners, not under one trailing banner. `REWIND_UNDOES` and `rewind_undoes` live in `src/vfs/storage/session_changes.py` and no storage module reads them. `records_changes(s) and isinstance(s, SupportsSessionChanges)` is written in `src/vfs/base.py` and in `src/vfs/rewind.py`. `members_statement` and `subtree_members_statement` end with the same lateral-or-plain-join tail. `raise session_error(failure.error, op=...) from failure` under `except KernelStoreUnavailable` is written eleven times. `keeps_folders: bool` is threaded through seventeen signatures of the database backend. `SESSION_STAMP_BYTES * 3 // 4` in `src/vfs/kernel_store/stamps.py` is unnamed, and two tests that patch `SESSION_STAMP_BYTES` hold it inline. Read.
 - **F34. A rewind refused for a right or by a policy raises `WriteConflictError` from the handle,** the error of a change that met another caller's. Read, by the security review of the whole branch.
 
+The correctness review of the whole branch at `4263287c`. Its two High findings and two of its Medium findings were fixed on the branch; these are what it left:
+
+- **F35. A rewind is blocked by a directory the session itself made and deleted.** The walk moves an entry back one hop at a time, and a hop through a directory the session made and deleted in the removed turns needs that directory, which the plan treats as finished. Three scripts of one session alone, each refused `no_parent`: `mkdir /build`, write `/build/out.md`, move it to `/out.md`, delete `/build`; `mkdir /stage`, move `/a.md` to `/stage/a.md`, move it to `/b.md`, delete `/stage`; and the fuzz seeds 19, 153 and 261. Part 10's outcome says a rewind puts back every file where nobody else changed it, and here nobody else did. The code follows part 10's decisions 4 and 6 as written. Run, on both engines.
+- **F36. A second life of a session id is handed the first life's kept answer for a request key.** `request_id_of` in `src/vfs/storage/request_keys.py` adds the session's folder, which names the session and not its life, and `remove_session` removes no kept answer. A session writes `/k.md` with the key `K7`, is removed, another caller writes `/k.md`, the session is made again and writes with `K7` and the same arguments: it is answered `updated`, marked `vfs.replayed`, and nothing was written. Part 3's decision 18 says a keyed resend is answered only inside its session, and part 2's decision 8 that a name made again is a new session. It needs a host that uses a session id again and takes its keys from counters, inside the hours a kept answer lives. Run, on both engines.
+- **F37. The words of `path_taken` are false when the holder is the session's own file.** A restore with `to` in the removed turns, with the session's own new file at the earlier path, blocks `path_taken`, whose words say the path holds something the session did not put there. Part 10's spec gives those words. Run.
+- **F38. `sed -i` through a handle whose turn a rewind removed says the file does not exist.** The refusal is `vfs.not_found`, "the turn this handle is in was removed by a rewind", and the shell prints "couldn't open file /a.md: No such file or directory". Run, on both engines.
+- **F39. An entry restored alone out of a set whose root was deleted before the cut is not put back in that set.** The rewind deletes it as the root of a set of its own, so a later restore of the directory does not bring it. Read, when the fix for the member restored alone was written.
+- **F40. Three reads of the kernel store name pairs in one `IN` list of up to 16,350 pairs:** `src/vfs/kernel_store/sessions.py` at two sites and `src/vfs/kernel_store/turns.py` at one. Postgres refused such a list past about 7,000 pairs, `stack depth limit exceeded` under the default `max_stack_depth`. Their callers pass at most one flush of `FLUSH_ROWS`, 1,024 rows, so none is reached today. Run for the limit, read for the three sites.
+- **F41. One half of a guard of the record has no test.** `if result.success and notes:` in `recorded`, `src/vfs/storage/backends/database/session_changes.py`: with `result.success` removed every test passes, since a refusal rolls its transaction back. Likely an equivalent mutant.
+- **F42. A batch move sends about 11 statements a file,** with or without a session: 1,116 for 100 files and 4,416 for 400. A rewind's moves back inherit it. Each statement is bounded. Not of this branch. Run.
+- **F43. A change through a session is refused `vfs.unavailable` in a burst.** On Postgres, 40 changes at once through 10 sessions: 4 missed the 0.1 second `CONFIRM_DEADLINE` and were refused as retryable; outside a session all were served. Declared by part 9's decision 8, and the how-to page now says to send such a change again. Run.
+
 ## The problem
 
-None of these loses data on a path the specs promise, and each was judged Low by its review, F21 excepted, which its spec accepted. Together they are the distance between what the ten specs say and what the branch does. Left in review records they would be lost, since a review record is not read again. F1 to F4 are questions of behaviour that the build answered by default and no ruling covers.
+None of these loses data on a path the specs promise. Each finding of a part's review was judged Low by its review, F21 excepted, which its spec accepted. F35 and F36 were judged Medium by the review of the whole branch: F35 refuses a rewind that should be served, and F36 reports a write that was not made, to a host that uses a session id again. Together they are the distance between what the ten specs say and what the branch does. Left in review records they would be lost, since a review record is not read again. F1 to F4 are questions of behaviour that the build answered by default and no ruling covers.
 
 ## Decisions
 
@@ -91,12 +103,21 @@ None of these loses data on a path the specs promise, and each was judged Low by
 17. **F32: one `tests/base/conftest.py` holds the seeded `fs` and `session` fixtures, and one helper in `tests/support/` reads the record's rows.** The second `Sent` is renamed.
 18. **F33: each point is fixed where it stands,** except `keeps_folders`, which becomes a field of the host object the functions already take.
 19. **F34: a rewind's refusal for a right or by a policy raises the error of a refused call,** not of a conflict.
+20. **F35: a chain's moves are folded into one step.** An entry made in the removed turns is deleted where it stands. An entry that stood before the cut is moved once, from where it stands to the path of its oldest row. No hop then needs a directory that will not stand after the rewind. Part 10's decisions 4 and 6 are amended. Reason: the part's own outcome.
+21. **F36: a kept answer is of one life.** The owner form of a request id carries the session's life in place of its folder name. Reason: part 2's decision 8, a name made again is a new session.
+22. **F37: the words of `path_taken` say only that the earlier path is held,** and part 10's table of words is amended.
+23. **F38: the shell prints the refusal's own words** where a file's write is refused for a reason that is not of the file.
+24. **F40: each of the three reads names one session's rows in a plain list,** as the write of stamps now does, with a test of 10,000 on the Postgres leg where a caller can reach that size.
 
 ## Left as it is
 
 - F7. The walk's refusal and undo answer it correctly; a plan-time check would cost a listing of every directory the plan moves.
 - F14. Nothing commits on that path, so no row is filed and no point is needed. The spec's sentence is amended to say so.
 - F27. The eighth statement is a path-ranged read that returns no row on a root with no kept-out folder. Part 3's spec is amended to say `grep` sends one more statement there.
+- F39. A verb cannot put a row into another row's delete set, and the entry is in the trash either way, as it was at the cut.
+- F41. The refusal's rollback holds what the missing half would.
+- F42. It is the move's own cost, and the work of another spec.
+- F43. Declared retryable; the deadline is one try by part 9's decision 8.
 
 ## Tests
 
@@ -104,11 +125,12 @@ Each decision names its test in the file of the module it changes, written befor
 
 ## Scope
 
-In: `src/vfs/rewind.py`, `src/vfs/storage/backends/database/version_reads.py`, `src/vfs/storage/backends/database/edges.py`, `src/vfs/kernel_store/store.py`, `src/vfs/base.py`, `src/vfs/turns.py`, `src/vfs/shell/host.py`, `src/vfs/sync.py`, `src/vfs/sync_session.py`, `src/vfs/kernel_store/stamps.py`, `src/vfs/kernel_store/sessions.py`, `src/vfs/storage/protocol.py`, `src/vfs/session_folders.py`, `src/vfs/session_records.py`, a new module for the folder lifecycle, their tests, `tests/base/conftest.py`, `tests/support/`, and the pages F28 names. Out: any change to what a stamp means, which is the choices below.
+In: `src/vfs/rewind.py`, `src/vfs/storage/backends/database/version_reads.py`, `src/vfs/storage/backends/database/edges.py`, `src/vfs/kernel_store/store.py`, `src/vfs/base.py`, `src/vfs/turns.py`, `src/vfs/shell/host.py`, `src/vfs/sync.py`, `src/vfs/sync_session.py`, `src/vfs/kernel_store/stamps.py`, `src/vfs/kernel_store/sessions.py`, `src/vfs/storage/protocol.py`, `src/vfs/session_folders.py`, `src/vfs/session_records.py`, a new module for the folder lifecycle, `src/vfs/storage/request_keys.py`, `src/vfs/kernel_store/turns.py`, their tests, `tests/base/conftest.py`, `tests/support/`, and the pages F28 names. Out: any change to what a stamp means, which is the choices below.
 
 ## Not checked
 
-- No finding was reproduced again at `4263287c`. Each is as its review ran or read it at its part's commit, and lines have moved since.
+- No finding of a part's review was reproduced again at `4263287c`. Each is as its review ran or read it at its part's commit, and lines have moved since. The findings of the three reviews of the whole branch were run at `4263287c` or `604e5945`.
+- Seven schemas named `vfs_t_*`, holding kernel-store tables alone, stand in the test database `vfs_test` of the machine the branch was built on. No probe of the last review made them. Whether a test's teardown leaks a schema when its run is killed was not checked.
 - The review of part 3 left four findings that are not restated here, because its record was not kept: surviving mutants, and three Low findings.
 - No decision was costed against the reference deployment beyond decision 2.
 
@@ -122,6 +144,8 @@ In: `src/vfs/rewind.py`, `src/vfs/storage/backends/database/version_reads.py`, `
 - **F22. Should `chmod` and `restore` leave the stamp as it was?** Taken: no, as part 5's decision 9 has it.
 - **F23. Should a handle with `write_guard=False` look up a keyed change's request id?** Taken: no; part 5's decision 7 is amended to say a resend goes through a handle of the same guard.
 - **F26. Should a read of a saved file through the marker's own command be returned whole?** Taken: no, as built; the spec's first outcome is amended to say the rest is read in pieces.
+- **F35. Should a rewind move an entry back in one step, past a directory the session made and deleted?** Taken: yes, decision 20. The other side is to keep the hop-by-hop walk and say in part 10 that such a rewind is blocked.
+- **F36. Should a session made again under a removed session's name be answered a kept answer of the first?** Taken: no, decision 21. The other side is to drop a session's kept answers when it is removed, which needs the kept answer to name its session.
 
 ## One line
 

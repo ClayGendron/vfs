@@ -71,6 +71,13 @@ async def find_cut(store: KernelStore, transaction: Transaction, ref: SessionRef
     return life, turn.number
 
 
+async def turn_went(store: KernelStore, transaction: Transaction, ref: SessionRef, before_turn: str, life: str) -> bool:
+    """Whether the session of *life* still stands and no longer has the turn *before_turn*: a rewind removed it."""
+    if await life_of(store, transaction, ref.scope) != life:
+        return False
+    return await find_turn(store, transaction, ref, before_turn) is None
+
+
 async def rewind_turns(
     store: KernelStore,
     transaction: Transaction,

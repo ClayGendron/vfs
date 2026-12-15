@@ -138,6 +138,8 @@ class SessionChange(NamedTuple):
     after the change, as the storage holds it, and for a delete or a
     destroy the path it held. An edge is named by ``entry_id``, its
     source, with ``target_id`` and ``edge_type``, and has no version.
+    On a ``restored`` row, ``target_id`` is the root of the delete set
+    the entry left, where that root is another entry.
     """
 
     id: int

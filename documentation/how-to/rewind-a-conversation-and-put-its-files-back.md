@@ -201,6 +201,8 @@ A rewind stopped by a crash or a cancel leaves nothing to clean up. Make the sam
 
 The second call can meet a block of its own, when somebody changed a file after the first call stopped. It then changes nothing more. Its report names the block, and it names with `left` each file the first call had already put back. Those files stand as the first call put them, not as the session left them.
 
+Do not run two rewinds of one session at the same time. If it happens, as when a request times out and is sent again, one of them finishes and removes the turn. The other finds its next change refused, sees that the turn is gone, undoes nothing, and raises `NotFoundError`. The files stand as the rewind that finished put them.
+
 ## Step 5: Let a Policy Review a Rewind
 
 A rewind's changes are ordinary changes to your policies. A rewind that writes a file's earlier content back sends a write, so a [policy](../reference/glossary.md#policy) is asked about a `WriteStep`. It is asked about a `DeleteStep` for a file the rewind removes, a `RestoreStep` for one it brings back, and a `MoveStep` for one it moves back. A policy written for every change sees them all, with no special case for a rewind.

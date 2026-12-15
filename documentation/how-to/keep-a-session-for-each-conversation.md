@@ -337,6 +337,8 @@ The owner of a session is the people it is for: one person, an audience of sever
 
 An agent often makes several calls at once within a turn, and a session allows it. Each call records what it saw for its own files, and two calls that touch different files do not meet. Two calls that change the same file meet at the file, where the second is refused as changed.
 
+Each change through a session first checks that the session still stands, and gives that check a tenth of a second. When dozens of changes arrive at once, a few can miss it. Such a change answers `vfs.unavailable`, marked as one to send again, and nothing was changed. Send it again.
+
 Two whole turns running on one session at the same time is a different matter. It happens when a user sends a message from two devices at once. VFS does not put turns in a queue. Your application should run one turn of a conversation at a time, as chat frameworks advise.
 
 ## Use It With a Chat Framework

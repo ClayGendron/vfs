@@ -136,8 +136,10 @@ async def write_stamps(store: KernelStore, transaction: Transaction, rows: Seque
     before any delete, so a late stamp of a removed turn deletes nothing
     and is never current. A flush whose rows are all outside every turn
     sends no read of the turns. The deletes go one for each turn number
-    among the rows, in ascending order, and the upsert after the last,
-    so the row a flush writes is the current one of its path. The upsert
+    and session among the rows, in ascending order, and the upsert after
+    the last, so the row a flush writes is the current one of its path.
+    Each delete names one session's paths in a plain list: Postgres
+    refuses a list of pairs past a few thousand of them. The upsert
     keeps no ``newest``: the last to arrive wins, since every stamp is a
     version the session was shown or left itself.
     """
@@ -147,17 +149,17 @@ async def write_stamps(store: KernelStore, transaction: Transaction, rows: Seque
     in_turns = {(key, row["turn_number"]) for key, row in named if key is not None and row["turn_number"] > NO_TURN}
     live = await live_numbers(store, transaction, sorted(in_turns)) if in_turns else in_turns
     stored: list[dict[str, object]] = []
-    above: dict[Any, list[tuple[int, object]]] = {}
+    above: dict[tuple[int, int], list[object]] = {}
     for key, row in named:
         if key is None or (row["turn_number"] > NO_TURN and (key, row["turn_number"]) not in live):
             continue
         stored.append({"session_key": key, "path": row["path"], "turn_number": row["turn_number"]})
         stored[-1].update({name: row[name] for name in _VALUES})
-        above.setdefault(row["turn_number"], []).append((key, row["path"]))
-    for number in sorted(above):
-        for chunk in store.key_chunks(above[number], width=2):
-            named = tuple_(stamps.c.session_key, stamps.c.path).in_(chunk)
-            await transaction.execute(delete(stamps).where(stamps.c.turn_number > number, named))
+        above.setdefault((row["turn_number"], key), []).append(row["path"])
+    for number, key in sorted(above):
+        for chunk in store.key_chunks(above[number, key]):
+            named = (stamps.c.session_key == key, stamps.c.path.in_(chunk))
+            await transaction.execute(delete(stamps).where(stamps.c.turn_number > number, *named))
     if stored:
         await store.upsert_rows(transaction, stamps, stored, key=_KEY, update=_VALUES)
 
