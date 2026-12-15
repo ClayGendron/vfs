@@ -11,15 +11,18 @@ import pytest
 
 from tests.base.test_authority import ALICE, CALLS
 from tests.support.base_doubles import RecorderStorage
-from tests.support.kernel_store import statements_of
+from tests.support.kernel_store import Gate, statements_of
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
 from vfs.exceptions import ValidationError
+from vfs.kernel_store.store import KernelStore
 from vfs.ops import ALL_OPS, Op
 from vfs.results import ErrorKind
 from vfs.session import AsyncSession
+from vfs.session_guard import SessionGuard
 from vfs.session_ids import check_session_id
 from vfs.session_records import SessionRef
+from vfs.storage.backends.database import seams
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.sync import Session, VirtualFileSystem
 
@@ -163,20 +166,45 @@ async def test_delete_on_a_handle_is_the_file_verb() -> None:
     assert await handle.delete(path=None) == expected
 
 
-async def test_a_verb_through_a_handle_sends_no_statement_to_the_store() -> None:
+async def test_a_verb_through_a_handle_writes_nothing_to_the_store_and_only_a_held_change_reads_it() -> None:
     """Mutant: touch the session from a verb, and every read of every agent writes a row of the store."""
     fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), log=False)
     handle = await fs.session("c", authority=ALICE)
     sent = statements_of(fs._kernel_store)
     verbs = [name for name in sorted(ALL_OPS) if inspect.iscoroutinefunction(getattr(AsyncSession, name))]
     assert verbs == sorted(ALL_OPS)
-    # A destroy of the root's trash runs the pass over sessions, which is the store's own work.
-    for op in verbs:
-        if op != "destroy":
-            await getattr(handle, op)(**CALLS[op])
-    assert handle.audience.members == ("alice",)
-    assert sent == []
+    looked: dict[str, list[str]] = {}
+    gate = Gate()
+    # The flush is held, so what a verb leaves behind waits and every statement is the verb's own.
+    with seams.installed("kernel-store:before-flush", gate):
+        # A destroy of the root's trash runs the pass over sessions, which is the store's own work.
+        for op in verbs:
+            if op != "destroy":
+                before = len(sent)
+                await getattr(handle, op)(**CALLS[op])
+                looked[op] = [item.sql.split()[0] for item in sent[before:]]
+        assert handle.audience.members == ("alice",)
+        gate.open()
+    # A change that may be held reads the key and the stamps; the write finds the read's stamp waiting.
+    lookup = ["BEGIN", "SELECT", "SELECT"]
+    assert {op: words for op, words in looked.items() if words} == {"delete": lookup, "edit": lookup, "move": lookup}
     await fs.close()
+
+
+@pytest.mark.parametrize("face", [AsyncSession, Session])
+def test_a_session_cannot_reach_the_guard_or_the_store(face: type) -> None:
+    """Guards a public member of a handle, or of its guard, that is or returns the store or the guard itself."""
+    for owner in (face, SessionGuard):
+        public = sorted(name for name in dir(owner) if not name.startswith("_"))
+        assert public, owner
+        for name in public:
+            member = inspect.getattr_static(owner, name)
+            assert not isinstance(member, (KernelStore, SessionGuard)), name
+            returns = inspect.signature(member.fget if isinstance(member, property) else member).return_annotation
+            assert "KernelStore" not in str(returns) and "SessionGuard" not in str(returns), name
+    assert not {"store", "guard", "meter"} & set(dir(face))
+    assert set(SessionGuard.__slots__) == {"_fs", "_meter", "_ref", "_store", "_turn", "_write_guard"}
+    assert set(AsyncSession.__slots__) == {"_authority", "_fs", "_id", "_ref", "_write_guard"}
 
 
 @pytest.mark.parametrize("op", sorted(ALL_OPS))

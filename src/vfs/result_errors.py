@@ -138,6 +138,7 @@ class ErrorKind(StrEnum):
 
     # concurrency / preconditions
     conflict = "vfs.conflict"  # ESTALE: the precondition is stale; read the entry again, then retry
+    changed = "vfs.conflict.changed"  # ESTALE: the file is not the version its session was shown; read it again
     busy = "vfs.busy"  # EBUSY: a live mount point that a verb may not change; remove the mount first
     cross_mount = "vfs.cross_mount"  # EXDEV: the verb's endpoints resolve to different mounts
     budget_exhausted = "vfs.budget_exhausted"  # ELOOP: the hop or TTL budget is spent; not retryable
@@ -307,6 +308,13 @@ KIND_CONTRACTS: dict[ErrorKind, KindContract] = {
         RetryClass.refresh,
         "Read the entry again, then retry.",
         "the entry whose state is not the one the call expected",
+    ),
+    ErrorKind.changed: KindContract(
+        "Changed since it was read",
+        RetryClass.refresh,
+        "This file changed after it was last read in this conversation, so nothing was changed. "
+        "Read it again, then make the change.",
+        "the file that is no longer the version the session holds",
     ),
     ErrorKind.busy: KindContract(
         "Busy",

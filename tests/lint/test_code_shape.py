@@ -89,6 +89,7 @@ LAYERS: Ladder = (
     ("vfs.mounts",),
     ("vfs.listing", "vfs.cursor", "vfs.shell", "vfs.preconditions", "vfs.pairs", "vfs.call_log"),
     ("vfs.caller_rights",),
+    ("vfs.session_guard",),
     ("vfs.base",),
     ("vfs.session", "vfs.skills"),
     ("vfs.sync_session",),
@@ -106,7 +107,7 @@ ROOT = "vfs"
 IMPORTS_NO_VFS_MODULE = ("vfs.deadline", "vfs.batching", "vfs.native", "vfs.vid", "vfs.call_ids")
 
 # The kernel and its faces, which keep every statement about a record in the kernel's store.
-SQLALCHEMY_FREE = ("base.py", "call_log.py", "session.py", "sync.py", "sync_session.py")
+SQLALCHEMY_FREE = ("base.py", "call_log.py", "session.py", "session_guard.py", "sync.py", "sync_session.py")
 
 # The only modules that read the monotonic clock: the deadline's, and the renderers timing their own work.
 CLOCK_READERS = frozenset(

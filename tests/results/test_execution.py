@@ -29,7 +29,7 @@ from vfs.results.execution import (
     stream_hint,
     with_cut,
 )
-from vfs.results.render import render_errors
+from vfs.results.render import printed_line_count, render_errors, whole_lines_within
 
 _MARKER = re.compile(r"\[output truncated: (\d+) characters? removed, (\d+) rows? remaining(?:; [^\]]+)?\]")
 """The marker of a cut text, its two counts captured."""
@@ -71,7 +71,8 @@ def _errors() -> list[ResultError]:
 
 def test_exit_status_reads_the_kind_and_its_parents() -> None:
     members = list(ErrorKind)
-    assert len(members) == 29
+    assert len(members) == 30
+    assert exit_status(ErrorKind.changed) == 126
     assert {kind: exit_status(kind) for kind in members} == {kind: _EXPECTED.get(kind, 126) for kind in members}
     assert exit_status("vfs.invalid.unindexable_pattern") == 2
     assert exit_status("vfs.budget_exhausted.truncated") == 137
@@ -649,3 +650,13 @@ def test_the_lift_drops_an_extra_named_saved() -> None:
     lifted = run_of(answer)
     assert lifted.saved == ()
     assert (lifted.model_extra or {}) == {"note": "kept"}
+
+
+def test_the_whole_lines_within_an_allowance_are_all_of_a_text_that_fits_and_end_at_a_line_break_otherwise() -> None:
+    text = "one\ntwo\nthree"
+    assert whole_lines_within(text, len(text)) == text
+    assert whole_lines_within(text, len(text) + 50) == text
+    assert whole_lines_within(text, len(text) - 1) == "one\ntwo\n"
+    assert whole_lines_within(text, 5) == "one\n"
+    assert whole_lines_within(text, 2) == whole_lines_within(text, 0) == whole_lines_within(text, -3) == ""
+    assert [printed_line_count(part) for part in ("", "one", "one\n", text)] == [0, 1, 1, 3]

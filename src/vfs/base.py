@@ -65,7 +65,7 @@ from vfs.authority import (
     warn_if_system_default,
 )
 from vfs.call_ids import note_current_mount
-from vfs.call_log import LOG_LIFETIME, CallLog, logs_calls, validate_log_options
+from vfs.call_log import LOG_LIFETIME, CallLog, logged_as, logs_calls, validate_log_options
 from vfs.caller_rights import shown_rights
 from vfs.cursor import Cursor
 from vfs.deadline import (
@@ -93,6 +93,7 @@ from vfs.kernel_store.sessions import (
     remove_session,
     sessions_page,
 )
+from vfs.kernel_store.stamps import STAMP_TRIMS, STAMP_TURN, STAMPS, StampMeter
 from vfs.kernel_store.store import KernelStore, KernelStoreUnavailable, store_for_root
 from vfs.listing import SCOPED_REFINE_GUIDANCE, MountListing, PathFilters, gather_settled, skip_record
 from vfs.models import Change, Edge, EdgeChange, Entry, EntryRow, GrepHit
@@ -190,6 +191,7 @@ from vfs.session_folders import (
     session_temp_path,
     with_folder_hint,
 )
+from vfs.session_guard import SessionGuard
 from vfs.session_ids import check_session_id, new_session_id, session_error
 from vfs.session_records import (
     SESSION_LIFETIME,
@@ -222,6 +224,7 @@ if TYPE_CHECKING:
     from vfs.ops import Op
     from vfs.paths import ObjectKind
     from vfs.session_records import SessionScope
+    from vfs.shell.invocation import Router
     from vfs.storage import FolderLeft
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.vid import Vid, VidOrAbsent
@@ -250,6 +253,7 @@ _FOLDER_RUNS: Final = 2
 _STORAGE_AWAY: Final = frozenset({ErrorKind.unavailable, ErrorKind.backend_unavailable, ErrorKind.in_doubt})
 
 _REMOVED_WHILE_MAKING: Final = "the session was removed while its folder was being made; call fs.session again"
+_WRITE_GUARD_DETAIL: Final = "write_guard is True or False"
 _NO_MOUNT_AT_TMP: Final = "no storage is mounted at or beneath /tmp: every session's folder is kept in the root storage"
 _NO_RIGHT_AT_TMP: Final = "no right is stored at or beneath /tmp: a session's folder is reached through its session"
 
@@ -509,8 +513,11 @@ class AsyncVirtualFileSystem(Kernel):
         # What ends the things a session keeps outside its own row; a later record appends its own.
         self._endings_by_name: list[EndingByName] = []
         self._endings_by_life: list[EndingByLife] = []
-        self._session_behind: list[BehindKind] = [SESSION_TOUCH]
-        self._kernel_store.register_behind(SESSION_TOUCH)
+        self._session_behind: list[BehindKind] = [SESSION_TOUCH, STAMPS, STAMP_TRIMS]
+        for kind in self._session_behind:
+            self._kernel_store.register_behind(kind)
+        # What each session's stamps have been charged since its last trim, in this process.
+        self._stamp_meter = StampMeter()
         # A root that keeps session folders seals ``/tmp`` from now on, and a session's end ends its folder.
         self._folder_keeper: SupportsSessionFolders | None = None
         if isinstance(storage, SupportsSessionFolders):
@@ -905,6 +912,7 @@ class AsyncVirtualFileSystem(Kernel):
         principal: str | None = None,
         audience: Sequence[str] | None = None,
         actor: str | None = None,
+        write_guard: bool = True,
     ) -> AsyncSession:
         """Find the :term:`session` named ``id`` for one principal or an :term:`audience`, or make it, and return it.
 
@@ -931,6 +939,14 @@ class AsyncVirtualFileSystem(Kernel):
         no verb through the handle moves it. Every verb of the handle is the same call on the
         :term:`kernel` with the session's authority filled in.
 
+        A session remembers the version of each file a ``read`` through it showed, and of each
+        file it changed. With ``write_guard`` true, a change through the handle to a file that
+        changed since then is refused as ``vfs.conflict.changed``, and nothing is changed until
+        the file is read again. A file the session holds no version of is changed as written.
+        With ``write_guard`` false nothing is refused so, and the handle still remembers what it
+        read and changed. The setting is the handle's and is stored nowhere, so two handles of
+        one session may differ.
+
         Where the root storage keeps them, the session has a :term:`session folder`, and it stands
         when the call returns: ``session.temp_path``, which is ``/tmp``, the owner's segment and
         the id. A call through the handle reads and writes there with no grant, and a line run
@@ -940,7 +956,8 @@ class AsyncVirtualFileSystem(Kernel):
         the error's ``data``. The folder and everything in it are removed for good when the session
         is. On a call for a session that is there, the folder costs one read of the root storage.
 
-        The call raises ``TypeError`` for an ``authority`` or an ``id`` of the wrong type. It raises
+        The call raises ``TypeError`` for an ``authority`` or an ``id`` of the wrong type, and for a
+        ``write_guard`` that is not ``True`` or ``False``. It raises
         :class:`~vfs.exceptions.ValidationError`, carrying one ``vfs.invalid`` error, for two of
         ``principal``, ``audience`` and ``authority`` together, an ``audience`` given as a ``str``,
         an unlawful id, several people with no ``actor``, an ``actor`` beside an ``authority``,
@@ -949,18 +966,20 @@ class AsyncVirtualFileSystem(Kernel):
         being removed, with the store's own error when the kernel's records cannot be reached, and
         with the root storage's own error when the folder cannot be read or made.
         """
+        if not isinstance(write_guard, bool):
+            raise TypeError(_WRITE_GUARD_DETAIL)
         caller = session_caller(
             authority=authority, principal=principal, audience=audience, actor=actor, default=self._default_authority
         )
         name = new_session_id() if id is None else check_session_id(id)
         if self._folder_keeper is None:
             opened = await self._open_session(caller, name)
-            return AsyncSession(self, caller, opened.ref)
+            return AsyncSession(self, caller, opened.ref, write_guard=write_guard)
         for _run in range(_FOLDER_RUNS):
             opened = await self._open_session(caller, name)
             folder = session_temp_path(opened.ref.owner_id, name)
             if await self._folder_stands(self._folder_keeper, opened, folder):
-                return AsyncSession(self, caller.in_session(folder), opened.ref)
+                return AsyncSession(self, caller.in_session(folder), opened.ref, write_guard=write_guard)
         raise session_error(classified(ErrorKind.unavailable, detail=_REMOVED_WHILE_MAKING, retryable=True))
 
     async def sessions(
@@ -1020,6 +1039,14 @@ class AsyncVirtualFileSystem(Kernel):
             return await remove_session(self._kernel_store, lawful_owner, lawful_id, endings=self._session_endings())
         except KernelStoreUnavailable as failure:
             raise session_error(failure.error, op="remove_session") from failure
+        finally:
+            self._stamp_meter.forget((lawful_owner, lawful_id))
+
+    def _guarded(self, ref: SessionRef, *, write_guard: bool, turn_number: int = STAMP_TURN) -> SessionGuard:
+        """The guard of one call through a handle of *ref*'s session: its reads remembered, its changes held."""
+        return SessionGuard(
+            self, self._kernel_store, ref, self._stamp_meter, write_guard=write_guard, turn_number=turn_number
+        )
 
     async def _open_session(self, caller: Authority, id: str) -> OpenedSession:
         """Find or make the session *id* of *caller*; a store failure is raised as the answer's error."""
@@ -1149,11 +1176,13 @@ class AsyncVirtualFileSystem(Kernel):
 
         It counts for no session: one left standing is tried again when the owner's next folder ends.
         """
-        root = self._mounts.get(ROOT)
-        if root is None:
-            return
         emptied = await self._call_storage(
-            root, "delete", Rows[Change], authority=_ADMIN_AUTHORITY, path=Path._brand(directory), cascade=False
+            self._mounts[ROOT],
+            "delete",
+            Rows[Change],
+            authority=_ADMIN_AUTHORITY,
+            path=Path._brand(directory),
+            cascade=False,
         )
         if emptied.success:
             await self._purge_path(keeper, directory, 1)
@@ -2809,11 +2838,42 @@ class AsyncVirtualFileSystem(Kernel):
         stream is saved as a file under ``output/`` in the :term:`session folder` before the call
         returns. The marker names the file, and so does ``saved`` on the result. A line run through
         no session is returned whole and saves nothing.
+
+        A line run through a session is one of the session's calls: a file it shows is remembered,
+        and a file it changes is held to the version the session was shown. A line run through
+        no session remembers nothing and is not held.
         """
+        return await self._line(self, line, cwd=cwd, stdin=stdin, limits=limits, authority=authority)
+
+    @logged_as("cli")
+    async def _session_cli(
+        self,
+        router: Router,
+        line: str,
+        *,
+        cwd: str = "/",
+        stdin: bytes = b"",
+        limits: Mapping[str, int] | None = None,
+        authority: Authority | None = None,
+    ) -> Run:
+        """A handle's ``cli``: the line run with the session's guard as its *router*, and logged as a ``cli`` call."""
+        return await self._line(router, line, cwd=cwd, stdin=stdin, limits=limits, authority=authority)
+
+    async def _line(
+        self,
+        router: Router,
+        line: str,
+        *,
+        cwd: str,
+        stdin: bytes,
+        limits: Mapping[str, int] | None,
+        authority: Authority | None,
+    ) -> Run:
+        """Run *line* as the caller with *router* answering its verbs, and hand its run back cut to the reply."""
         if self in decisions.current_context().consulting:
             return refused_line(classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL))
         who = caller_for(authority, self._default_authority, op="cli")
-        run = await run_cli(self, line, who, self._lines, limits=limits, cwd=cwd, stdin=stdin)
+        run = await run_cli(router, line, who, self._lines, limits=limits, cwd=cwd, stdin=stdin)
         return await self._with_saved_output(run, who)
 
     async def _with_saved_output(self, run: Run, who: Authority) -> Run:

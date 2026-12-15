@@ -654,6 +654,17 @@ def test_a_join_equals_the_union_of_its_spans() -> None:
             assert sealed.with_folder(folder, itself=itself).spans == wanted
 
 
+def test_a_join_over_spans_that_already_hold_the_folder_is_their_union() -> None:
+    """Guards a join that inserts its spans beside ones that overlap them, which leaves the set unsorted."""
+    sealed = _held({"/docs": "read"}, "read").sealed_at(TMP)
+    once = sealed.with_folder(OWN, itself=True)
+
+    assert once.with_folder(OWN, itself=True).spans == once.spans
+    assert once.with_folder(OWN, itself=False).spans == once.spans
+    open_tmp = _held({"/tmp": "read"}, "read")
+    assert open_tmp.with_folder(OWN, itself=True).spans == open_tmp.spans
+
+
 def test_a_join_shares_the_owned_sets_and_computes_its_own_pieces() -> None:
     sealed = _held({"/home/ann": "read"}, "read").sealed_at(TMP)
     before = sealed.ranges()

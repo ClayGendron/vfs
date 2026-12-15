@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from vfs.ops import AuthoredProvenance, ByteRange, CaseMode, GrepOutputMode, TwoPathOperation
     from vfs.paths import ObjectKind
     from vfs.results import Grants, Graph, Ranking, Rows, Run, Versions
+    from vfs.session_guard import SessionGuard
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
 
@@ -81,6 +82,14 @@ class AsyncSession:
     It raises ``TypeError`` when ``authority`` is not an :class:`~vfs.authority.Authority` or ``ref``
     is not a ``SessionRef``.
 
+    A ``read`` through a handle is remembered: the session keeps the version of each file it
+    showed, and of each file a change through the handle left. A change is held to that version.
+    When the file changed since, the change is refused as ``vfs.conflict.changed``, nothing is
+    changed, and one ``read`` of the file clears the refusal. A file the session holds no
+    version of is changed as written, and so is every change while ``write_guard`` is false. A
+    listing, a ``stat``, a glob, a grep and a search are not a read of a file, and an append is
+    never held. What is remembered is written a moment after the call returns.
+
     A handle holds its people as of the call that made it. Nothing on it changes after it is made,
     so several calls may run through one handle at once, and a change of its audience's members
     shows on the next handle and not on this one. A handle stores no right. Every call is judged on
@@ -92,9 +101,11 @@ class AsyncSession:
     the handle's authority.
     """
 
-    __slots__ = ("_authority", "_fs", "_id", "_ref")
+    __slots__ = ("_authority", "_fs", "_id", "_ref", "_write_guard")
 
-    def __init__(self, fs: AsyncVirtualFileSystem, authority: Authority, ref: SessionRef) -> None:
+    def __init__(
+        self, fs: AsyncVirtualFileSystem, authority: Authority, ref: SessionRef, *, write_guard: bool = True
+    ) -> None:
         if not isinstance(authority, Authority):
             msg = f"authority must be an Authority, got {type(authority).__name__}"
             raise TypeError(msg)
@@ -107,6 +118,7 @@ class AsyncSession:
         self._authority = authority
         self._ref = ref
         self._id = ref.id
+        self._write_guard = write_guard
 
     @property
     def authority(self) -> Authority:
@@ -139,6 +151,15 @@ class AsyncSession:
         """The people the session acts for, and the calls that add or remove a member."""
         return AsyncSessionAudience(self._fs._change_audience, self._ref)
 
+    @property
+    def write_guard(self) -> bool:
+        """Whether a change through this handle to a file that changed since the session read it is refused."""
+        return self._write_guard
+
+    def _guard(self) -> SessionGuard:
+        """The guard of one call: what the session was shown, held against the change."""
+        return self._fs._guarded(self._ref, write_guard=self._write_guard)
+
     def __reduce__(self) -> NoReturn:
         raise TypeError(_UNPICKLABLE_DETAIL)
 
@@ -156,7 +177,7 @@ class AsyncSession:
         range: ByteRange | tuple[int, int] | list[int] | None = None,
         version: int | None = None,
     ) -> Rows[EntryRow]:
-        return await self._fs.read(
+        return await self._guard().read(
             path, paths, columns=columns, authority=self._authority, verify=verify, range=range, version=version
         )
 
@@ -220,7 +241,7 @@ class AsyncSession:
         executable: bool | None = None,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        return await self._fs.write(
+        return await self._guard().write(
             entries,
             path=path,
             content=content,
@@ -244,7 +265,7 @@ class AsyncSession:
         *,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        return await self._fs.edit(
+        return await self._guard().edit(
             path, old, new, edits, paths, replace_all, request_key=request_key, authority=self._authority
         )
 
@@ -256,7 +277,8 @@ class AsyncSession:
         cascade: bool = True,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        return await self._fs.delete(path, paths, cascade=cascade, request_key=request_key, authority=self._authority)
+        guard = self._guard()
+        return await guard.delete(path, paths, cascade=cascade, request_key=request_key, authority=self._authority)
 
     async def restore(
         self,
@@ -267,7 +289,7 @@ class AsyncSession:
         parents: bool = False,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        return await self._fs.restore(
+        return await self._guard().restore(
             path, paths, to=to, parents=parents, request_key=request_key, authority=self._authority
         )
 
@@ -275,7 +297,7 @@ class AsyncSession:
         return await self._fs.destroy(path, authority=self._authority)
 
     async def accept_body(self, path: str) -> Rows[Change]:
-        return await self._fs.accept_body(path, authority=self._authority)
+        return await self._guard().accept_body(path, authority=self._authority)
 
     async def mkdir(
         self, path: str, *, parents: bool = False, exist_ok: bool = False, request_key: str | None = None
@@ -331,7 +353,7 @@ class AsyncSession:
         replace: bool = False,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        return await self._fs.move(
+        return await self._guard().move(
             src, dest, moves, replace=replace, request_key=request_key, authority=self._authority
         )
 
@@ -344,7 +366,7 @@ class AsyncSession:
         replace: bool = False,
         request_key: str | None = None,
     ) -> Rows[Change]:
-        return await self._fs.copy(
+        return await self._guard().copy(
             src, dest, copies, replace=replace, request_key=request_key, authority=self._authority
         )
 
@@ -360,7 +382,7 @@ class AsyncSession:
         The same as the router's ``chmod``: the rung of an edit, or the file's owner; one more version when the
         bit changes, ``unchanged`` when it does not; ``unsupported`` where the storage keeps no bit.
         """
-        return await self._fs.chmod(path, paths, executable=executable, authority=self._authority)
+        return await self._guard().chmod(path, paths, executable=executable, authority=self._authority)
 
     # -------------------------------------------------------------------
     # find, execution
@@ -489,7 +511,17 @@ class AsyncSession:
     async def cli(
         self, line: str, *, cwd: str = "/", stdin: bytes = b"", limits: Mapping[str, int] | None = None
     ) -> Run:
-        return await self._fs.cli(line, cwd=cwd, stdin=stdin, limits=limits, authority=self._authority)
+        """Run a line of bash as one of the session's calls: what it shows is remembered, what it changes held.
+
+        A ``cat`` leaves the version it showed, and a redirect, an ``mv`` or an ``rm`` in the
+        same line or a later one is held to it. A ``sed -i`` reads the file itself, so it is held
+        to what that read showed. A ``>>`` is an append and is never held, and an ``ls`` and a
+        ``grep -r`` read no file. A refused change prints the shell's words for it, and the result
+        keeps one warning of kind ``vfs.conflict.changed``.
+        """
+        return await self._fs._session_cli(
+            self._guard(), line, cwd=cwd, stdin=stdin, limits=limits, authority=self._authority
+        )
 
     async def exec(
         self,

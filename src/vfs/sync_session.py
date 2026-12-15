@@ -82,13 +82,19 @@ class Session:
     on a closed facade a verb answers as the facade's own verb does. There is nothing to close.
     Pickling or copying a handle raises ``TypeError``. A handle's keyed verbs take ``request_key``
     and send it with the handle's authority.
+
+    A ``read`` through the handle is remembered, and a change is held to the version the session
+    was shown, as on :class:`~vfs.session.AsyncSession`: a change to a file that changed since is
+    refused as ``vfs.conflict.changed`` unless ``write_guard`` is false.
     """
 
     __slots__ = ("_facade", "_session")
 
-    def __init__(self, fs: VirtualFileSystem, authority: Authority, ref: SessionRef) -> None:
+    def __init__(
+        self, fs: VirtualFileSystem, authority: Authority, ref: SessionRef, *, write_guard: bool = True
+    ) -> None:
         self._facade = fs
-        self._session = AsyncSession(fs._fs, authority, ref)
+        self._session = AsyncSession(fs._fs, authority, ref, write_guard=write_guard)
 
     @property
     def authority(self) -> Authority:
@@ -117,6 +123,11 @@ class Session:
     def audience(self) -> SessionAudience:
         """The people the session acts for, and the calls that add or remove a member."""
         return SessionAudience(self._facade, self._session.audience)
+
+    @property
+    def write_guard(self) -> bool:
+        """Whether a change through this handle to a file that changed since the session read it is refused."""
+        return self._session.write_guard
 
     def __reduce__(self) -> NoReturn:
         self._session.__reduce__()

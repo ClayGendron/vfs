@@ -5,10 +5,13 @@ from __future__ import annotations
 from typing import cast
 
 from sqlalchemy import BigInteger, Boolean, DateTime, Integer, String, Text, UniqueConstraint
+from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.schema import CreateTable
 
 import vfs.authority
 from vfs.models.kernel_rows import KERNEL_FORMAT_VERSION, KERNEL_TABLE_PREFIXES, build_kernel_tables
 from vfs.models.rows import MAX_PATH_LENGTH, MAX_PRINCIPAL_ID_LENGTH, BytewiseString, ULIDKey, build_vfs_tables
+from vfs.vid import VID_LENGTH
 
 
 def test_every_kernel_table_begins_with_a_kernel_prefix() -> None:
@@ -35,6 +38,7 @@ def test_the_family_takes_its_schema_and_names_its_tables_to_drop() -> None:
         tables.call_losses.schema,
     ) == ("tenant_a",) * 5
     assert tables.names_to_drop() == (
+        "vfs_session_stamps",
         "vfs_sessions",
         "vfs_audience_members",
         "vfs_audiences",
@@ -45,7 +49,7 @@ def test_the_family_takes_its_schema_and_names_its_tables_to_drop() -> None:
         "vfs_kernel_meta",
     )
     assert build_kernel_tables(schema="tenant_a") is tables
-    assert KERNEL_FORMAT_VERSION == 4
+    assert KERNEL_FORMAT_VERSION == 5
 
 
 def test_the_call_tables_keep_all_columns_types_and_five_indexes() -> None:
@@ -231,3 +235,34 @@ def test_the_family_holds_the_audience_and_session_tables_and_their_indexes() ->
         "ix_vfs_sessions_removed_at": ["removed_at", "session_key"],
     }
     assert "life" not in {name for columns in indexes.values() for name in columns}
+
+
+def test_the_family_holds_the_stamps_table_keyed_by_session_path_and_turn() -> None:
+    """Guards the six columns of a stamp, its key of three with no other index, and its rowid-less form on SQLite."""
+    stamps = build_kernel_tables().stamps
+
+    assert stamps.name == "vfs_session_stamps"
+    assert [(c.name, c.nullable) for c in stamps.columns] == [
+        ("session_key", False),
+        ("path", False),
+        ("turn_number", False),
+        ("vid", True),
+        ("request_key", True),
+        ("held", True),
+    ]
+    assert [c.name for c in stamps.primary_key] == ["session_key", "path", "turn_number"]
+    assert not stamps.indexes
+    assert not stamps.foreign_keys
+    assert not [c for c in stamps.constraints if isinstance(c, UniqueConstraint)]
+    assert isinstance(stamps.c.session_key.type, BigInteger)
+    assert isinstance(stamps.c.turn_number.type, BigInteger)
+    assert isinstance(stamps.c.path.type, BytewiseString) and stamps.c.path.type.length == MAX_PATH_LENGTH
+    assert cast("String", stamps.c.vid.type).length == VID_LENGTH
+    assert cast("String", stamps.c.held.type).length == VID_LENGTH
+    assert cast("String", stamps.c.request_key.type).length == 64
+    on_sqlite = str(CreateTable(stamps).compile(dialect=sqlite.dialect()))
+    on_postgres = str(CreateTable(stamps).compile(dialect=postgresql.dialect()))
+    assert "WITHOUT ROWID" in on_sqlite
+    assert "session_key INTEGER NOT NULL" in on_sqlite and "turn_number INTEGER NOT NULL" in on_sqlite
+    assert "session_key BIGINT NOT NULL" in on_postgres and 'path VARCHAR(1024) COLLATE "C" NOT NULL' in on_postgres
+    assert "SERIAL" not in on_postgres and "IDENTITY" not in on_postgres and "AUTOINCREMENT" not in on_sqlite

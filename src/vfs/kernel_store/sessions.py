@@ -28,6 +28,7 @@ from vfs.authority import SYSTEM_NAME
 from vfs.exceptions import VFSError
 from vfs.kernel_store.behind import BehindKind
 from vfs.kernel_store.destroy import DESTROY_CHUNK
+from vfs.kernel_store.session_children import remove_stamps
 from vfs.kernel_store.store import KernelStoreUnavailable, StaleSnapshot, as_utc
 from vfs.results import ErrorKind, classified
 from vfs.session_ids import new_session_life, session_error
@@ -62,7 +63,7 @@ AUDIENCE_POINT: Final = "vfs.audience:"
 SessionChild: TypeAlias = "Callable[[KernelStore, Transaction, int, int], Awaitable[int]]"
 """Deletes at most its limit of one session's dependent rows, by the session's key, and says how many."""
 
-SESSION_CHILDREN: tuple[SessionChild, ...] = ()
+SESSION_CHILDREN: tuple[SessionChild, ...] = (remove_stamps,)
 """The reclaim's order: the rows that name other rows of a session first, and the marker after them all."""
 
 _log: Final = logging.getLogger(__name__)

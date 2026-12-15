@@ -40,8 +40,9 @@ from sqlalchemy import (
 )
 
 from vfs.models.rows import MAX_PATH_LENGTH, MAX_PRINCIPAL_ID_LENGTH, BytewiseString, ULIDKey
+from vfs.vid import VID_LENGTH
 
-KERNEL_FORMAT_VERSION: Final = 4
+KERNEL_FORMAT_VERSION: Final = 5
 """The shape of the kernel's tables that this build keeps; a store made by another is refused."""
 
 KERNEL_TABLE_PREFIXES: Final = ("vfs_kernel_", "vfs_session", "vfs_job", "vfs_call", "vfs_audience")
@@ -62,6 +63,9 @@ SET_DIGEST_LENGTH: Final = 64
 SESSION_LIFE_LENGTH: Final = 26
 """The characters of a session's life."""
 
+REQUEST_ID_LENGTH: Final = 64
+"""The characters of a keyed call's request id: a SHA-256 in hexadecimal."""
+
 
 class KernelTables(NamedTuple):
     """The kernel's schema objects, all bound to the same ``metadata``."""
@@ -75,10 +79,12 @@ class KernelTables(NamedTuple):
     audiences: Table
     audience_members: Table
     sessions: Table
+    stamps: Table
 
     def names_to_drop(self) -> tuple[str, ...]:
         """Every table's name in drop order, with child tables first and ``vfs_kernel_meta`` last."""
         return (
+            self.stamps.name,
             self.sessions.name,
             self.audience_members.name,
             self.audiences.name,
@@ -231,6 +237,19 @@ def build_kernel_tables(schema: str | None = None) -> KernelTables:
         schema=schema,
         sqlite_autoincrement=True,
     )
+    # A stamp is its key and three values: SQLite keeps it in the key's own B-tree, with no second copy.
+    stamps = Table(
+        "vfs_session_stamps",
+        metadata,
+        Column("session_key", _key_type(), primary_key=True, autoincrement=False),
+        Column("path", BytewiseString(MAX_PATH_LENGTH), primary_key=True),
+        Column("turn_number", _key_type(), primary_key=True, autoincrement=False),
+        Column("vid", String(VID_LENGTH), nullable=True),
+        Column("request_key", String(REQUEST_ID_LENGTH), nullable=True),
+        Column("held", String(VID_LENGTH), nullable=True),
+        schema=schema,
+        sqlite_with_rowid=False,
+    )
     return KernelTables(
         metadata=metadata,
         meta=meta,
@@ -241,6 +260,7 @@ def build_kernel_tables(schema: str | None = None) -> KernelTables:
         audiences=audiences,
         audience_members=audience_members,
         sessions=sessions,
+        stamps=stamps,
     )
 
 

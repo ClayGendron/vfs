@@ -74,7 +74,6 @@ from vfs.storage.backends.database.embed import (
     vector_leg_for,
 )
 from vfs.storage.backends.database.engine import EngineHost
-from vfs.storage.backends.database.failures import plain
 from vfs.storage.backends.database.grep import grep_rows
 from vfs.storage.backends.database.history import version_rows
 from vfs.storage.backends.database.integrity import BodyCheck
@@ -161,6 +160,7 @@ from vfs.storage.calls import (
 )
 from vfs.storage.protocol import HOLDS, storage_ops, targets_of
 from vfs.storage.ranking import Ranker
+from vfs.storage.request_keys import plain
 
 if TYPE_CHECKING:
     import asyncio

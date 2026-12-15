@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import func, select
@@ -13,8 +13,10 @@ from tests.support.statements import recorded
 from vfs.authority import EVERYONE_NAME, Authority, Principal
 from vfs.models import Entry
 from vfs.paths import Path
-from vfs.results import ResultError
+from vfs.results import Change, ErrorKind, ResultError, Rows, classified, refused
 from vfs.storage import SupportsSessionFolders
+from vfs.storage.backends.database import backend
+from vfs.storage.backends.database.judgements import Judged
 from vfs.storage.backends.database.session_folders import claim_folder
 from vfs.storage.backends.memory import InMemoryStorage
 
@@ -172,6 +174,102 @@ async def test_a_storage_failure_of_a_folder_read_or_make_is_classified_and_retu
         assert "the database is away" in answer.message
     removed, left = await keeper.purge_session_folder(FOLDER, limit=5)
     assert (removed.success, left) == (False, "deleted_rows")
+
+
+async def test_a_folder_read_on_a_storage_that_is_not_ready_answers_its_refusal(
+    keeper: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refusal = classified(ErrorKind.unavailable, detail="the schema is of another format")
+
+    async def not_ready() -> ResultError:
+        return refusal
+
+    monkeypatch.setattr(keeper._host, "ensure_ready", not_ready)
+
+    assert await keeper.session_folder_life(FOLDER) is refusal
+
+
+async def test_a_first_make_that_cannot_seal_tmp_answers_the_seals_refusal_and_makes_no_folder(
+    keeper: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refusal = classified(ErrorKind.unavailable, detail="the database is away")
+
+    async def refuse(**_kwargs: object) -> Rows[Change]:
+        return refused("mkdir", refusal)
+
+    monkeypatch.setattr(keeper, "mkdir", refuse)
+
+    assert await keeper.make_session_folder(FOLDER, life=LIFE) is refusal
+
+    monkeypatch.undo()
+    assert await rows_at(keeper, "/tmp") == []
+
+
+async def test_a_make_that_finds_no_posture_after_the_seal_answers_unavailable(
+    keeper: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards a make that loops, or makes a folder under an open ``/tmp``, when the posture is removed beside it."""
+
+    async def seals_nothing() -> None:
+        return None
+
+    monkeypatch.setattr(keeper, "_seal_tmp", seals_nothing)
+
+    answer = await keeper.make_session_folder(FOLDER, life=LIFE)
+
+    assert isinstance(answer, ResultError)
+    assert (answer.kind, answer.message) == (
+        ErrorKind.unavailable,
+        "Unavailable: the posture at /tmp was removed while a folder was made",
+    )
+    assert await rows_at(keeper, "/tmp") == []
+
+
+async def test_a_make_under_a_file_answers_the_mkdirs_own_refusal(keeper: InMemoryStorage) -> None:
+    await made(keeper)
+    assert (await keeper.write(entries=[Entry(path=Path("/tmp/bob"), content="a file")], authority=SYSTEM)).success
+
+    answer = await keeper.make_session_folder("/tmp/bob/s1", life=OTHER_LIFE)
+
+    assert isinstance(answer, ResultError)
+    assert answer.kind is ErrorKind.wrong_kind, answer
+    assert [row[0] for row in await rows_at(keeper, "/tmp/bob")] == ["/tmp/bob"]
+
+
+async def test_a_make_the_gate_refuses_answers_the_refusal(
+    keeper: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await made(keeper)
+    refusal = classified(ErrorKind.permission_denied, Path("/tmp/ann/s2"))
+
+    async def refuse(*_args: object, **_kwargs: object) -> Judged[None]:
+        return Judged(None, (refusal,))
+
+    monkeypatch.setattr(backend, "judge_mkdir", refuse)
+
+    assert await keeper.make_session_folder("/tmp/ann/s2", life=OTHER_LIFE) is refusal
+
+
+async def test_a_make_that_finds_a_rivals_folder_gone_before_it_reads_it_is_run_again(
+    keeper: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards a make that answers no life, or another's, when a rival's folder is removed between its two reads."""
+    await made(keeper)
+    mkdir_rows = backend.mkdir_rows
+    runs: list[str] = []
+
+    async def exists_once(*args: Any, **kwargs: Any) -> Rows[Change]:
+        runs.append("mkdir")
+        if len(runs) == 1:
+            return refused("mkdir", classified(ErrorKind.exists, Path("/tmp/ann/s2")))
+        return await mkdir_rows(*args, **kwargs)
+
+    monkeypatch.setattr(backend, "mkdir_rows", exists_once)
+
+    assert await keeper.make_session_folder("/tmp/ann/s2", life=OTHER_LIFE) == OTHER_LIFE
+
+    assert len(runs) == 2
+    assert await keeper.session_folder_life("/tmp/ann/s2") == OTHER_LIFE
 
 
 # ---------------------------------------------------------------------------

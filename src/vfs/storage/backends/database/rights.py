@@ -103,7 +103,6 @@ from vfs.storage.backends.database.descent import (
     tombstone_side,
 )
 from vfs.storage.backends.database.dialects import arm_budget, chunked, membership_budget
-from vfs.storage.backends.database.failures import plain
 from vfs.storage.backends.database.labels import (
     inflight_marks,
     inflight_postures,
@@ -135,6 +134,7 @@ from vfs.storage.grants import (
     resolve,
     subtract,
 )
+from vfs.storage.request_keys import plain
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence

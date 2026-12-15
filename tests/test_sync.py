@@ -888,6 +888,30 @@ def test_a_sync_handle_on_a_closed_facade_answers_as_the_facade(op: Op) -> None:
     assert storage.calls == []
 
 
+def test_a_sync_session_holds_a_change_to_what_it_read_unless_the_guard_is_off() -> None:
+    """Breaks if the sync face drops ``write_guard``, or sends a handle's change around the guard."""
+    system = Authority.system()
+    with VirtualFileSystem(storage=InMemoryStorage()) as fs:
+        held, unheld = fs.session("c", authority=ALICE), fs.session("c", authority=ALICE, write_guard=False)
+        assert (held.write_guard, unheld.write_guard) == (True, False)
+        with pytest.raises(AttributeError):
+            held.write_guard = False  # ty: ignore[invalid-assignment]
+        with pytest.raises(TypeError, match=r"^write_guard is True or False$"):
+            fs.session("c", authority=ALICE, write_guard=1)  # ty: ignore[invalid-argument-type]
+        assert fs.write(path="/f.txt", content="first", authority=system).success is True
+        assert held.read("/f.txt").success is True
+        assert fs.write(path="/f.txt", content="theirs", authority=system).success is True
+
+        refused = held.write(path="/f.txt", content="mine")
+
+        assert [(error.kind, str(error.path)) for error in refused.errors] == [(ErrorKind.changed, "/f.txt")]
+        assert fs.read("/f.txt", authority=system).rows[0].content == "theirs"
+        assert unheld.write(path="/f.txt", content="mine").success is True
+        assert held.cli("cat /f.txt").stdout == "mine"
+        assert fs.write(path="/f.txt", content="theirs", authority=system).success is True
+        assert [error.kind for error in held.cli("echo mine > /f.txt").errors] == [ErrorKind.changed]
+
+
 def test_the_sync_faces_forward_a_request_key() -> None:
     """Breaks if a sync twin, or the sync session, drops ``request_key`` on its way to the router."""
     storage = RecorderStorage(replay=True)

@@ -307,17 +307,18 @@ class VirtualFileSystem(Kernel):
         principal: str | None = None,
         audience: Sequence[str] | None = None,
         actor: str | None = None,
+        write_guard: bool = True,
     ) -> Session:
         """Find the session named ``id`` for one principal or an audience, or make it, and return its handle.
 
         It takes the arguments and raises the errors of the kernel's own ``session``, and it reads
         the kernel's records as that call does. Its verbs are the facade's verbs with the identity
-        argument filled in.
+        argument filled in. ``write_guard`` is the kernel's: true refuses a change through the
+        handle to a file that changed since the session read it.
         """
-        handle = self._await(
-            "session", self._fs.session, id, authority=authority, principal=principal, audience=audience, actor=actor
-        )
-        return Session(self, handle.authority, handle._ref)
+        asked = {"authority": authority, "principal": principal, "audience": audience, "actor": actor}
+        handle = self._await("session", self._fs.session, id, write_guard=write_guard, **asked)
+        return Session(self, handle.authority, handle._ref, write_guard=handle.write_guard)
 
     def sessions(
         self,

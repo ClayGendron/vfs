@@ -19,9 +19,9 @@ from sqlalchemy import and_, delete, insert, literal, select, tuple_
 from vfs.call_ids import MonotonicUlid
 from vfs.call_ids import floor_ulid as floor_ulid
 from vfs.storage.backends.database.bulk import bulk_insert
-from vfs.storage.backends.database.failures import plain
 from vfs.storage.backends.database.rights_history import who_columns, who_subject_rows
 from vfs.storage.backends.database.slices import SQL_INT_MAX
+from vfs.storage.request_keys import plain
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence

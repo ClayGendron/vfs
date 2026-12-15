@@ -17,7 +17,8 @@ from vfs import session_temp_path
 from vfs.authority import Authority, Principal
 from vfs.base import AsyncVirtualFileSystem
 from vfs.exceptions import MountError, VFSError
-from vfs.results import ErrorKind
+from vfs.kernel_store.store import KernelStoreUnavailable
+from vfs.results import ErrorKind, classified, refused
 from vfs.session_folders import SESSION_FOLDER_SLICE
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.sync import VirtualFileSystem
@@ -25,7 +26,7 @@ from vfs.sync import VirtualFileSystem
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-    from vfs.results import Outcome
+    from vfs.results import Outcome, ResultError
     from vfs.session import AsyncSession
 
 SYSTEM = Authority.system()
@@ -72,6 +73,13 @@ async def life_of_row(fs: AsyncVirtualFileSystem, id: str) -> str:
         return (await transaction.execute(select(sessions.c.life).where(sessions.c.id == id))).scalar_one()
 
     return await fs._kernel_store.query(read)
+
+
+def one_error(raised: pytest.ExceptionInfo[VFSError]) -> Any:
+    """The one error of the result a raised call carries."""
+    assert raised.value.result is not None
+    [error] = raised.value.result.errors
+    return error
 
 
 async def filled(session: AsyncSession, count: int = 3) -> None:
@@ -161,8 +169,8 @@ async def test_a_folder_is_reached_through_its_session_alone_and_the_refusal_nam
     through_another = await second.read("/tmp/ann/s1/a.txt")
     of_another = await other.read("/tmp/ann/s1/a.txt")
 
-    for refused in (through_none, through_another, of_another):
-        assert kinds(refused) == [ErrorKind.not_found] and not refused.rows
+    for answer in (through_none, through_another, of_another):
+        assert kinds(answer) == [ErrorKind.not_found] and not answer.rows
     assert through_none.errors[0].message.endswith(THROUGH_NONE)
     assert temp_path_of(through_none) is None
     assert through_another.errors[0].message.endswith("the temporary directory of this session is /tmp/ann/s2")
@@ -446,6 +454,143 @@ async def test_an_ending_the_storage_refuses_answers_its_name_and_raises_when_it
     refusing.clear()
     assert await fs._end_session_folders([("ann", "b")]) == frozenset()
     assert await standing(fs) == [("/tmp", False, None)]
+
+
+async def test_a_session_removed_under_every_run_of_its_make_is_answered_unavailable(
+    fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs: list[str] = []
+
+    async def never(_keeper: object, _opened: object, folder: str) -> bool:
+        runs.append(folder)
+        return False
+
+    monkeypatch.setattr(fs, "_folder_stands", never)
+
+    with pytest.raises(VFSError, match="the session was removed while its folder was being made") as raised:
+        await fs.session("c", principal="ann")
+
+    assert runs == ["/tmp/ann/c", "/tmp/ann/c"]
+    error = one_error(raised)
+    assert (error.kind, error.retryable) == (ErrorKind.unavailable, True)
+
+
+async def test_a_storage_that_cannot_read_a_folders_life_fails_the_make_of_its_session_with_its_fact(
+    fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fact = classified(ErrorKind.backend_unavailable, detail="the database is away")
+
+    async def away(_folder: str) -> ResultError:
+        return fact
+
+    monkeypatch.setattr(root_of(fs), "session_folder_life", away)
+
+    with pytest.raises(VFSError) as raised:
+        await fs.session("c", principal="ann")
+
+    assert one_error(raised) == fact
+
+
+def away_store(fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch) -> ResultError:
+    """Make every read of the kernel's store fail with one fact, which is returned."""
+    fact = classified(ErrorKind.backend_unavailable, detail="the root database is away")
+
+    async def down(_run: object) -> None:
+        raise KernelStoreUnavailable(fact)
+
+    monkeypatch.setattr(fs._kernel_store, "query", down)
+    return fact
+
+
+async def test_a_store_that_cannot_say_which_life_stands_raises_its_fact_and_ends_no_folder(
+    fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await fs.session("c", principal="ann")
+    late = await fs._open_session(ANN, "c")
+    other = late._replace(life="e" * 26)  # a call that opened a life other than the folder's
+    before = await standing(fs)
+    fact = away_store(fs, monkeypatch)
+
+    with pytest.raises(VFSError) as raised:
+        await fs._folder_stands(root_of(fs), other, "/tmp/ann/c")
+
+    assert one_error(raised) == fact
+    monkeypatch.undo()
+    assert await standing(fs) == before
+
+
+async def test_an_ending_stops_at_a_store_that_cannot_be_read_and_answers_every_name(
+    fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = root_of(fs)
+    assert await root.make_session_folder("/tmp/ann/c", life="e" * 26) == "e" * 26
+    fact = away_store(fs, monkeypatch)
+
+    with pytest.raises(VFSError) as raised:
+        await fs._end_session_folders([("ann", "c")])
+
+    assert one_error(raised).message == fact.message
+    monkeypatch.undo()
+    assert await standing(fs, "/tmp/ann/c") == [("/tmp/ann/c", False, "e" * 26)]
+
+
+async def test_an_ending_stops_at_a_storage_that_cannot_read_a_folders_life(
+    fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = root_of(fs)
+    assert await root.make_session_folder("/tmp/ann/c", life="e" * 26) == "e" * 26
+    fact = classified(ErrorKind.backend_unavailable, detail="the database is away")
+
+    async def away(_folder: str) -> ResultError:
+        return fact
+
+    monkeypatch.setattr(root, "session_folder_life", away)
+
+    with pytest.raises(VFSError, match="the database is away"):
+        await fs._end_session_folders([("ann", "c")])
+
+    monkeypatch.undo()
+    assert await standing(fs, "/tmp/ann/c") == [("/tmp/ann/c", False, "e" * 26)]
+
+
+async def test_a_purge_the_storage_refuses_ends_the_slices_and_answers_its_error(
+    fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = root_of(fs)
+    fact = classified(ErrorKind.backend_unavailable, detail="the database is away")
+    calls: list[int] = []
+
+    async def refuse(_path: str, *, limit: int) -> Any:
+        calls.append(limit)
+        return refused("delete", fact), "deleted_rows"
+
+    monkeypatch.setattr(root, "purge_session_folder", refuse)
+
+    assert await fs._purge_path(root, "/tmp/ann/c", 5) is fact
+    assert calls == [5]
+
+
+async def test_a_folder_made_under_an_ending_is_read_once_more_and_spared_when_its_life_stands(
+    fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards an ending that answers a name not ended, or ends its folder, when a session is made beside it."""
+    root = root_of(fs)
+    assert await root.make_session_folder("/tmp/ann/c", life="e" * 26) == "e" * 26
+    delete = root.delete_session_folder
+    made: list[AsyncSession] = []
+
+    async def made_again(folder: str, *, life: str) -> Any:
+        deleted = await delete(folder, life=life)
+        if not made:
+            assert (await root.purge_session_folder(folder, limit=SESSION_FOLDER_SLICE))[1] == "empty"
+            made.append(await fs.session("c", principal="ann"))
+        return deleted
+
+    monkeypatch.setattr(root, "delete_session_folder", made_again)
+
+    assert await fs._end_session_folders([("ann", "c")]) == frozenset()
+
+    assert await standing(fs, "/tmp/ann/c") == [("/tmp/ann/c", False, await life_of_row(fs, "c"))]
 
 
 # ---------------------------------------------------------------------------

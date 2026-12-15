@@ -97,13 +97,13 @@ from vfs.storage.backends.database.replays import (
     decode_answer,
     encode_answer,
     fingerprint_of,
-    request_id_of,
 )
 from vfs.storage.backends.database.writes import measured_entries
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.backends.postgres import PostgresStorage
 from vfs.storage.backends.sqlite import SQLiteStorage
 from vfs.storage.replace import EditOperation
+from vfs.storage.request_keys import request_id_of
 
 if TYPE_CHECKING:
     import pathlib
@@ -219,7 +219,8 @@ PINNED_REQUEST_IDS = {
 _DIGESTS_IN_A_FRESH_PROCESS = """
 import json
 from vfs.authority import Authority, Principal
-from vfs.storage.backends.database.replays import request_id_of, fingerprint_of
+from vfs.storage.backends.database.replays import fingerprint_of
+from vfs.storage.request_keys import request_id_of
 from vfs.paths import Path
 alice = Authority.of(Principal("alice"))
 pair = Authority.on_behalf_of({Principal("bob"), Principal("alice")}, actor=Principal("alice"))

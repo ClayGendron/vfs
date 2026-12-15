@@ -513,6 +513,38 @@ async def test_a_change_through_a_handle_whose_audience_is_gone_is_not_found(
 
 
 @on_sqlite
+@pytest.mark.parametrize("rival", ["removes the session", "adds the same member"])
+async def test_a_change_reads_its_audience_again_in_its_commit_and_answers_what_a_rival_left(
+    stores: Callable[..., KernelStore], monkeypatch: pytest.MonkeyPatch, rival: str
+) -> None:
+    """Guards a change worked out from the read made with no lock, over an audience a rival removed or changed."""
+    store = stores(clock=SteppedClock())
+    room = await open_session(store, people("ann", "bob"), "c", window=WINDOW)
+    query = store.query
+    ran: list[str] = []
+
+    async def read_then_rival(run: Any) -> Any:
+        answer = await query(run)
+        if not ran:
+            ran.append(rival)
+            if rival == "removes the session":
+                assert await remove_session(store, room.ref.owner_id, "c", endings=NO_ENDINGS) is True
+            else:
+                await change_audience(store, room.ref, add=("cy",))
+        return answer
+
+    monkeypatch.setattr(store, "query", read_then_rival)
+
+    if rival == "removes the session":
+        with pytest.raises(NotFoundError, match="the audience is not stored"):
+            await change_audience(store, room.ref, add=("cy",))
+    else:
+        change = await change_audience(store, room.ref, add=("cy",))
+        assert (change.members, change.added, change.removed) == (("ann", "bob", "cy"), (), ())
+    assert ran == [rival]
+
+
+@on_sqlite
 async def test_a_change_whose_audience_moved_before_its_points_were_taken_starts_over(
     stores: Callable[..., KernelStore], monkeypatch: pytest.MonkeyPatch
 ) -> None:
