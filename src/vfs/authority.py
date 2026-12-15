@@ -41,6 +41,7 @@ from dataclasses import KW_ONLY, InitVar, dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Final, Literal, cast, get_args
 
+from vfs.paths import TMP_ROOT, normalize_path, validate_path
 from vfs.result_errors import ErrorKind, ResultError, classified
 
 if TYPE_CHECKING:
@@ -246,7 +247,17 @@ _DOORS: Final = (
     "authority_from_token",
     "authority_from_attestation",
 )
-_REBUILD_DOORS: Final[tuple[str, ...]] = ()
+_REBUILD_DOORS: Final[tuple[str, ...]] = ("Authority.in_session",)
+
+_SESSION_FOLDER_SEGMENTS: Final = 2
+
+
+def _is_session_folder(folder: str) -> bool:
+    """Whether *folder* is the folders' root and exactly two segments, written as a path keeps them."""
+    head = TMP_ROOT + "/"
+    if not folder.startswith(head) or not validate_path(folder)[0] or normalize_path(folder) != folder:
+        return False
+    return len(folder[len(head) :].split("/")) == _SESSION_FOLDER_SEGMENTS
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,6 +282,7 @@ class Authority:
     provenance: Provenance
     narrowing: Narrowing = Narrowing.NONE
     source_identity: str | None = None
+    session_folder: str | None = None
     _: KW_ONLY
     door: InitVar[object] = None
 
@@ -344,6 +356,28 @@ class Authority:
         """Nobody in particular, by name: holds only what a mount gives everyone."""
         nobody = Principal(ANONYMOUS_NAME, kind="anonymous")
         return cls(subjects=frozenset({nobody}), actor=nobody, provenance="constructed", door=_DOOR)
+
+    def in_session(self, folder: str) -> Authority:
+        """Return this authority carrying *folder*, the folder of the session a call is made through.
+
+        The kernel's ``session`` calls it once for each handle, and no other code does. A call
+        that carries a folder holds everything beneath it in the root storage, and holds nothing
+        else beneath ``/tmp``. Two authorities of the same people through two sessions are not
+        equal. It raises ``ValueError`` for a path that is not ``/tmp`` and exactly two segments
+        written as a path keeps them.
+        """
+        if not isinstance(folder, str) or not _is_session_folder(folder):
+            msg = f"a session's folder is /tmp, its owner's segment and its id, got {describe_name(folder)}"
+            raise ValueError(msg)
+        return Authority(
+            subjects=self.subjects,
+            actor=self.actor,
+            provenance=self.provenance,
+            narrowing=self.narrowing,
+            source_identity=self.source_identity,
+            session_folder=folder,
+            door=_DOOR,
+        )
 
     @property
     def is_system(self) -> bool:

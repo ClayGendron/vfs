@@ -539,3 +539,129 @@ def _assert_well_formed(found: Pieces, prefixes: set[str]) -> None:
     assert all(bound in allowed for bound in bounds), bounds
     assert not any("\x00" in bound for bound in bounds)
     assert not any(bound[-1] < " " for bound in bounds)
+
+
+# ---------------------------------------------------------------------------
+# A sealed region, and the join of one folder
+# ---------------------------------------------------------------------------
+
+TMP = "/tmp"
+OWN = "/tmp/ann/s2"
+OTHER = "/tmp/ann/s1/out.txt"
+
+
+def _held(levels: dict[str, GrantLevel], level: GrantLevel) -> Rights:
+    rows = [GrantRow("ann", prefix, held) for prefix, held in levels.items()]
+    return resolve({"ann": frozenset()}, rows, level)
+
+
+def test_a_sealed_region_admits_by_no_label_and_no_owner_floor() -> None:
+    floor = _held({"/home/ann": "read"}, "read")
+    assert floor.admits(OTHER, "ann", 0), "the owner floor reaches a row ann owns before the seal"
+    assert floor.admits(OTHER, None, LEVEL_RANK["read"]), "and a label everyone holds admits"
+
+    sealed = floor.sealed_at(TMP)
+
+    assert sealed.sealed == cover(TMP)
+    assert not sealed.holes, "a hole is still empty at rest"
+    for path in (TMP, "/tmp/ann", OWN, OTHER):
+        assert not sealed.admits(path, "ann", 0)
+        assert not sealed.admits(path, None, LEVEL_RANK["read_write"])
+        assert not sealed.reaches(path, LEVEL_RANK["read_write"])
+    for path in ("/tmp-x/f", "/tmp0", "/tmpx"):
+        assert sealed.admits(path, "ann", 0), "the edges of the region are exact"
+        assert sealed.reaches(path, LEVEL_RANK["read"])
+    assert sealed.admits("/home/ann/a", None, 0)
+    assert not sealed.empty and not sealed.whole
+
+
+def test_sealing_cuts_a_grant_at_the_root_and_keeps_the_paths_beside_tmp() -> None:
+    whole = _held({"/": "read"}, "read")
+    assert whole.whole
+
+    sealed = whole.sealed_at(TMP)
+
+    assert not sealed.whole
+    assert sealed.spans == subtract(FULL, cover(TMP))
+    assert sealed.roots == (ROOT,)
+    assert not sealed.covers(TMP) and not sealed.covers(OTHER)
+    assert sealed.covers("/tmp-x/f") and sealed.covers("/tmp0") and sealed.covers("/docs/a.md")
+    assert not sealed.covers_subtree(ROOT)
+    assert sealed.at_level("list").sealed == cover(TMP)
+    assert not sealed.at_level("list").admits(OTHER, "ann", LEVEL_RANK["read"])
+
+
+def test_sealing_drops_a_root_beneath_the_region_and_a_grant_at_it() -> None:
+    held = _held({"/tmp": "read", "/tmp/ann": "read", "/docs": "read"}, "read").sealed_at(TMP)
+
+    assert held.roots == ("/docs",)
+    assert held.spans == cover("/docs")
+
+
+def test_nothing_sealed_is_not_empty_so_the_label_alone_never_decides() -> None:
+    sealed = Rights.nothing("read").sealed_at(TMP)
+
+    assert not sealed.empty
+    assert not sealed.admits(OTHER, None, LEVEL_RANK["read"])
+    assert sealed.admits("/docs/a.md", None, LEVEL_RANK["read"])
+
+
+def test_the_pieces_of_sealed_rights_carry_the_region_as_holes() -> None:
+    sealed = _held({"/home/ann": "read"}, "read").sealed_at(TMP)
+
+    found = sealed.ranges()
+
+    assert found.holes == pieces(cover(TMP))
+    assert found.holed_arms == Pieces((), ())
+    assert found.holed_owners == ()
+    assert all(not contains(cover(TMP), point) for _owner, held in found.owners for point in held.points)
+    assert sealed.unlabelled == cover(TMP)
+
+
+@pytest.mark.parametrize("level", list(GRANTABLE_LEVELS))
+def test_a_joined_folder_is_held_beneath_at_every_rung_and_itself_at_read(level: GrantLevel) -> None:
+    itself = LEVEL_RANK[level] <= LEVEL_RANK["read"]
+    sealed = _held({"/": "read_write"}, level).sealed_at(TMP)
+
+    joined = sealed.with_folder(OWN, itself=itself)
+
+    assert joined.admits(OWN + "/x.txt", None, 0)
+    assert joined.admits(OWN + "/deep/er/x.txt", "zed", 0)
+    assert joined.covers_subtree(OWN + "/deep")
+    assert joined.admits(OWN, None, 0) is itself
+    for path in (TMP, "/tmp/ann", OTHER, "/tmp/ann/s2-old/x", "/tmp/ann/s20", "/tmp/ann/s2.bak"):
+        assert not joined.admits(path, "ann", LEVEL_RANK["read_write"]), path
+    assert OWN in joined.roots and ROOT in joined.roots
+    assert joined.sealed == cover(TMP)
+    assert joined.admits("/docs/a.md", None, 0)
+    found = joined.ranges()
+    assert found.holed_arms == pieces(intersect(joined.spans, cover(TMP)))
+    assert (OWN + "/", OWN + "0") in found.holed_arms.opens
+    assert (OWN in found.holed_arms.points) is itself
+
+
+def test_a_join_equals_the_union_of_its_spans() -> None:
+    rng = random.Random(11)
+    folders = [f"/tmp/{owner}/{name}" for owner in ("ann", "a%2Fb", "zed") for name in ("s1", "s1.2", "s10", "t")]
+    for _ in range(200):
+        prefixes = rng.sample(["/a", "/a/b", "/docs", "/tmp-x", "/tmq", "/z", "/tm", "/tmp0"], k=rng.randint(0, 5))
+        sealed = Rights("read", cover_all(prefixes), roots=tuple(prefixes)).sealed_at(TMP)
+        folder = rng.choice(folders)
+        for itself in (True, False):
+            point = [(folder, folder + "\x00")] if itself else []
+            wanted = union(sealed.spans, normalise([*point, (folder + "/", folder + "0")]))
+
+            assert sealed.with_folder(folder, itself=itself).spans == wanted
+
+
+def test_a_join_shares_the_owned_sets_and_computes_its_own_pieces() -> None:
+    sealed = _held({"/home/ann": "read"}, "read").sealed_at(TMP)
+    before = sealed.ranges()
+
+    joined = sealed.with_folder(OWN, itself=True)
+
+    assert joined._owned is sealed._owned
+    assert joined.owner_arms is sealed.owner_arms
+    assert joined.ranges() is not before
+    assert sealed.ranges() is before
+    assert joined.ranges().owners == before.owners

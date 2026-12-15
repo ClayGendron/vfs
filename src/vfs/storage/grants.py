@@ -417,7 +417,16 @@ class Rights:
     this level while a posture row is being relabelled beneath them
     (:func:`inflight_regions`): a row inside one passes by the spans or
     the owner floor alone. The regions a relabel widens to this level
-    are already in ``spans``. Both are empty except during a relabel.
+    are already in ``spans``. Both are empty except during a relabel,
+    so ``holes`` is empty at rest.
+
+    ``sealed`` is a region no stored right reaches, for good: no label
+    admits a row inside it and no owner floor does, and
+    :meth:`sealed_at` has cut it out of the spans. The one thing that
+    admits inside it is a span added after the seal, which is how a
+    call made through a session holds its own folder
+    (:meth:`with_folder`). It is empty unless the storage keeps session
+    folders.
     """
 
     level: GrantLevel
@@ -425,12 +434,14 @@ class Rights:
     owner_arms: tuple[OwnerArm, ...] = ()
     roots: tuple[str, ...] = ()
     holes: RangeSet = NO_SPANS
+    sealed: RangeSet = NO_SPANS
     _owned: dict[str, RangeSet] = field(init=False, repr=False, compare=False, hash=False)
     _ranges: Ranges | None = field(init=False, default=None, repr=False, compare=False, hash=False)
 
     def __post_init__(self) -> None:
-        # Each owner arm less the spans: the owner branch never names a row the range branch does.
-        owned = {arm.owner: subtract(cover_all(arm.prefixes), self.spans) for arm in self.owner_arms}
+        # Each owner arm less the spans and the sealed region: the owner branch names no row of either.
+        taken = union(self.spans, self.sealed) if self.sealed else self.spans
+        owned = {arm.owner: subtract(cover_all(arm.prefixes), taken) for arm in self.owner_arms}
         object.__setattr__(self, "_owned", owned)
 
     @classmethod
@@ -452,10 +463,55 @@ class Rights:
         and the pieces are the same objects — only the rank a row's label
         is compared with moves.
         """
-        twin = Rights(level, self.spans, self.owner_arms, self.roots, self.holes)
+        twin = Rights(level, self.spans, self.owner_arms, self.roots, self.holes, self.sealed)
         object.__setattr__(twin, "_owned", self._owned)
         object.__setattr__(twin, "_ranges", self.ranges())
         return twin
+
+    def restates(self, other: Rights) -> bool:
+        """Whether these rights are *other* at another level: the same spans, arms, roots, holes and seal."""
+        return (
+            self.spans is other.spans
+            and self.owner_arms is other.owner_arms
+            and self.holes is other.holes
+            and self.sealed is other.sealed
+            and self.roots == other.roots
+        )
+
+    def sealed_at(self, prefix: str) -> Rights:
+        """These rights with *prefix* and everything beneath it sealed: out of the spans, the roots and every floor.
+
+        A grant at the root or at *prefix* then covers nothing at or
+        beneath *prefix*, and the paths beside it, ``/tmp-x`` and
+        ``/tmp0`` beside ``/tmp``, are held as before.
+        """
+        region = cover(prefix)
+        roots = tuple(root for root in self.roots if not covers(prefix, root))
+        return Rights(
+            self.level, subtract(self.spans, region), self.owner_arms, roots, self.holes, union(self.sealed, region)
+        )
+
+    def with_folder(self, folder: str, *, itself: bool) -> Rights:
+        """These rights joined with one folder: everything beneath *folder*, and the folder too when *itself*.
+
+        The one or two spans are inserted at their place in the sorted
+        spans and *folder* joins the roots, so the names on the road to
+        it are shown and nothing else of them is. The owned sets are
+        shared: a folder lies inside the sealed region, which no owner
+        floor reaches.
+        """
+        own = ((folder, folder + _NEXT), (folder + "/", folder + "0")) if itself else ((folder + "/", folder + "0"),)
+        at = bisect_left(self.spans, own[0])
+        after = at == 0 or self.spans[at - 1][1] < own[0][0]
+        before = at == len(self.spans) or own[-1][1] < self.spans[at][0]
+        if after and before:
+            spans = RangeSet((*self.spans[:at], *own, *self.spans[at:]))
+        else:
+            spans = union(self.spans, RangeSet(own))
+        roots = tuple(sorted({*self.roots, folder}, key=tree_key))
+        joined = Rights(self.level, spans, self.owner_arms, roots, self.holes, self.sealed)
+        object.__setattr__(joined, "_owned", self._owned)
+        return joined
 
     @property
     def need(self) -> Rank:
@@ -468,15 +524,24 @@ class Rights:
 
     @property
     def empty(self) -> bool:
-        return not self.spans and not self.owner_arms
+        """Whether the everyone level alone decides every row: no span, no owner arm and no sealed region."""
+        return not self.spans and not self.owner_arms and not self.sealed
+
+    @property
+    def unlabelled(self) -> RangeSet:
+        """Where a stored label admits nothing: the holes of a relabel in flight and the sealed region."""
+        return union(self.holes, self.sealed) if self.sealed else self.holes
 
     def covers(self, path: str) -> bool:
         """Whether the spans cover *path*."""
         return contains(self.spans, path)
 
     def reaches(self, path: str, everyone_level: int) -> bool:
-        """Whether *path* passes by the everyone level there or by the spans — what a creation is judged by."""
-        return everyone_level >= self.need or self.covers(path)
+        """Whether *path* passes by the everyone level there or by the spans — what a creation is judged by.
+
+        The level does not count for a path in the sealed region.
+        """
+        return (everyone_level >= self.need and not contains(self.sealed, path)) or self.covers(path)
 
     def covers_subtree(self, path: str) -> bool:
         """Whether the spans cover *path* and everything beneath it, no gap inside."""
@@ -486,9 +551,10 @@ class Rights:
         """Whether the row at *path*, owned by *owner_id* and labelled *everyone_level*, passes — the one authority.
 
         *everyone_level* is the row's stored label: it decides unless the
-        path lies in a hole, where only the spans and the owner floor do.
+        path lies in a hole, where only the spans and the owner floor do,
+        or in the sealed region, where only the spans do.
         """
-        if everyone_level >= self.need and not contains(self.holes, path):
+        if everyone_level >= self.need and not contains(self.unlabelled, path):
             return True
         if self.covers(path):
             return True
@@ -503,18 +569,20 @@ class Rights:
         Inside a hole the label is ignored, so the parts of the spans and
         of each owner arm that lie in one are carried separately: they
         admit a row whose label would otherwise have placed it in the
-        everyone leg.
+        everyone leg. The sealed region is handed over with the holes,
+        so a statement reads the two as one.
         """
         if self._ranges is None:
+            holes = self.unlabelled
             owners = tuple((arm.owner, pieces(self._owned[arm.owner])) for arm in self.owner_arms)
             holed_owners = tuple(
-                (arm.owner, pieces(intersect(self._owned[arm.owner], self.holes))) for arm in self.owner_arms
+                (arm.owner, pieces(intersect(self._owned[arm.owner], holes))) for arm in self.owner_arms
             )
             found = Ranges(
                 pieces(self.spans),
                 owners,
-                pieces(self.holes),
-                pieces(intersect(self.spans, self.holes)),
+                pieces(holes),
+                pieces(intersect(self.spans, holes)),
                 tuple((owner, held) for owner, held in holed_owners if held.points or held.opens),
             )
             object.__setattr__(self, "_ranges", found)

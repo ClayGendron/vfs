@@ -456,7 +456,8 @@ def _door_function(entry: str) -> Callable[..., object]:
 def test_each_door_passes_the_token_at_exactly_one_site() -> None:
     """A door that drops the token, passes it twice or through a local name, or a token used outside a door fails.
 
-    So does a door that takes a provenance on its own, and a rebuild door that is public or exported.
+    So does a door that takes a provenance on its own, and a rebuild door that is public or exported:
+    the one public rebuild door is ``in_session``, which only the kernel calls and a lint holds to that.
     """
     doors = (*vfs.authority._DOORS, *vfs.authority._REBUILD_DOORS)
     for entry in doors:
@@ -465,7 +466,8 @@ def test_each_door_passes_the_token_at_exactly_one_site() -> None:
     source = pathlib.Path(vfs.authority.__file__).read_text()
     assert len(re.findall(r"\b_DOOR\b", source)) == len(doors) + 2
     for entry in vfs.authority._REBUILD_DOORS:
-        assert entry.startswith("_") and inspect.isfunction(getattr(vfs.authority, entry)), entry
+        private = entry.startswith("_") and inspect.isfunction(getattr(vfs.authority, entry))
+        assert private or entry == "Authority.in_session", entry
         assert entry not in vfs.authority._DOORS and entry not in vfs.__all__, entry
 
 

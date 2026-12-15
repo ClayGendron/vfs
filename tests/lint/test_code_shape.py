@@ -84,7 +84,7 @@ LAYERS: Ladder = (
         "vfs.chain",
     ),
     ("vfs.session_ids",),
-    ("vfs.session_records",),
+    ("vfs.session_records", "vfs.session_folders"),
     ("vfs.kernel_store",),
     ("vfs.mounts",),
     ("vfs.listing", "vfs.cursor", "vfs.shell", "vfs.preconditions", "vfs.pairs", "vfs.call_log"),
@@ -694,6 +694,17 @@ def test_the_kernel_store_holds_no_name_with_sweep() -> None:
     sources = {str(path.relative_to(SRC / "kernel_store")): path.read_text() for path in files}
     hits = _line_hits(sources, r"(?i)sweep", "src/vfs/kernel_store", "holds the word sweep")
     assert (named, hits) == ([], [])
+
+
+def test_only_the_kernel_calls_in_session() -> None:
+    """A call's folder is set by the kernel's ``session`` alone: no other module of ``src/vfs`` calls the door."""
+    callers = sorted(
+        str(path.relative_to(SRC))
+        for path in SRC.rglob("*.py")
+        for node in ast.walk(ast.parse(path.read_text()))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "in_session"
+    )
+    assert callers == ["base.py"]
 
 
 def test_the_kernel_and_its_faces_import_no_sqlalchemy() -> None:
