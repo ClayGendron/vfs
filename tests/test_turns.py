@@ -102,3 +102,9 @@ def test_a_stored_state_is_at_most_its_ceiling_in_bytes(state: ShellState) -> No
     assert len(stored) <= CEILING == 231_443
     assert len(stored) <= 7 * counted + 2 * len(state.cwd.encode()) + 19
     assert json.loads(stored) == {"cwd": state.cwd, "env": dict(state.env)}
+
+
+def test_a_stored_text_nested_past_what_the_parser_takes_is_no_state() -> None:
+    """Guards a ``RecursionError`` raised out of a line for a text only a direct write to the store could hold."""
+    with pytest.raises(ValueError, match="no stored shell state"):
+        decode_shell_state("[" * 100_000)

@@ -262,7 +262,7 @@ async def stamps_in_turn(store: KernelStore, ref: SessionRef, paths: Sequence[st
     A store that cannot be reached raises
     :class:`~vfs.kernel_store.store.KernelStoreUnavailable`.
     """
-    names = [plain(path) for path in paths]
+    names = [name for name in map(plain, paths) if _storable(name)]
     waiting: dict[str, Mapping[str, Any]] = {}
     # The rows come in the order they were put, so the last row of a path is its latest.
     keys = [(ref.owner_id, ref.id, path) for path in names]
@@ -403,6 +403,15 @@ STAMP_TRIMS: Final = BehindKind(name="stamp_trims", write=write_trims, key=("own
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _storable(path: str) -> bool:
+    """Whether *path* is text a store keeps; one with a lone surrogate is no path, and holds no stamp."""
+    try:
+        path.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _waiting_stamp(row: Mapping[str, Any]) -> Stamp:

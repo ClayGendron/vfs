@@ -12,7 +12,7 @@ The guard is a line's router too, so a ``cat`` and a later ``sed -i``
 through one session are a read and a held write.
 
 ```python
-guard = fs._guarded(ref, write_guard=True)
+guard = fs._guarded(ref, write_guard=True, turn_number=0)
 shown = await guard.read("/notes.md", authority=who)
 refused = await guard.write(path="/notes.md", content="mine", authority=who)
 ```

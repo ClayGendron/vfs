@@ -316,6 +316,44 @@ async def test_a_given_cwd_that_no_cd_reached_is_never_stored(
 
 
 @pytest.mark.usefixtures("notes")
+@pytest.mark.parametrize("given", ["/notes/", "//notes", "/notes/."])
+async def test_a_given_cwd_written_another_way_and_never_left_is_not_stored(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, given: str
+) -> None:
+    """Mutant: compare the directory a line ended in with the given cwd as it was typed."""
+    assert await printed(session, "export K=v", cwd=given) == ""
+
+    assert decode_shell_state((await states(fs))[NO_TURN]).cwd == "/"
+
+
+@pytest.mark.usefixtures("notes")
+async def test_another_owners_session_of_the_same_id_starts_its_own_shell(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    await session.cli("cd /notes; export SECRET=hers")
+    his = await fs.session("thread-7", principal="bob")
+
+    assert await printed(his, 'pwd; echo "[${SECRET-}]"') == "/\n[]\n"
+    assert await printed(session, "pwd; echo $SECRET") == "/notes\nhers\n"
+
+
+@pytest.mark.parametrize("through", ["fs", "session"])
+async def test_a_line_or_a_cwd_that_is_not_unicode_is_refused_as_invalid_and_never_raised(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, through: str
+) -> None:
+    """Guards a lone surrogate that the shell's machine cannot take, raised out of ``cli`` as a ``ValueError``."""
+    for options in ({"cwd": "/\ud800"}, {}):
+        line = "pwd" if options else "echo \ud800"
+        if through == "fs":
+            ran = await fs.cli(line, authority=ANN, **options)
+        else:
+            ran = await session.cli(line, **options)
+
+        assert (ran.exit_code, ran.stdout) == (2, "")
+        assert [error.kind for error in ran.errors] == [ErrorKind.invalid]
+
+
+@pytest.mark.usefixtures("notes")
 @pytest.mark.parametrize("padding", [" " * 1_000_000, "\t" * 3_000, "\x1c\x1c"], ids=["spaces", "tabs", "fs"])
 async def test_a_cd_to_a_padded_path_stores_its_normalized_form(
     fs: AsyncVirtualFileSystem, session: AsyncSession, padding: str

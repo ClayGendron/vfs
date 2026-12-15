@@ -365,6 +365,7 @@ async def run_session_cli(
 # What the machine reports of a line that ran to its end: its directory, the bytes counted, the variables kept.
 _End = tuple[str, int, list[tuple[str, str]] | None]
 
+_NOT_UNICODE: Final = "the line and its directory are Unicode text, and one holds a lone surrogate"
 _SYSTEM_ACTOR_DETAIL: Final = "a line never runs as the system actor; name the caller's authority"
 
 
@@ -510,6 +511,10 @@ async def _driven(
             machine = await _within(deadline, partial(call_offloaded, shell_pool(), partial(_started, start, deadline)))
         except _DeadlinePassedError:
             return _timed_out(), None
+        except UnicodeError:
+            fact = classified(ErrorKind.invalid, detail=_NOT_UNICODE)
+            printed = f"{SHELL_NAME}: {_NOT_UNICODE}\n"
+            return Run(ops=LINE_OPS, errors=[fact], stdout="", stderr=printed, exit_code=2), None
         except ValueError as error:
             kind, message, fields = error.args
             if kind == "timeout":

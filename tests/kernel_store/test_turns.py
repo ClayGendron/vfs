@@ -23,6 +23,7 @@ from tests.support.kernel_store import (
     ON_POSTGRES_PSYCOPG,
     SQLITE_PLACES,
     START,
+    Gate,
     Sent,
     SteppedClock,
     count_rows,
@@ -46,6 +47,7 @@ from vfs.kernel_store.turns import (
 )
 from vfs.results import ErrorKind
 from vfs.session_records import SessionRef
+from vfs.storage.backends.database import seams
 from vfs.turns import NO_TURN, TURNS_PAGE_DEFAULT, Turn
 
 if TYPE_CHECKING:
@@ -435,6 +437,20 @@ async def test_a_state_is_read_from_the_nearest_turn_at_or_below(stores: Callabl
 
 
 @on_both_engines
+async def test_a_state_is_one_owners_and_another_owner_of_the_same_id_reads_none(
+    stores: Callable[..., KernelStore],
+) -> None:
+    """Mutant: find the session of a state by its id alone, and one owner's shell is shown to another."""
+    store = stores(clock=SteppedClock())
+    hers, his = await opened(store, "c", "ann"), await opened(store, "c", "bob")
+
+    assert await keep_state(store, hers, NO_TURN, "hers") is None
+
+    assert await state_of(store, his, NO_TURN) is None
+    assert await state_of(store, hers, NO_TURN) == "hers"
+
+
+@on_both_engines
 async def test_a_state_of_number_zero_makes_the_ground_row_once_and_replaces_it_after(
     stores: Callable[..., KernelStore],
 ) -> None:
@@ -608,6 +624,33 @@ async def test_the_free_waits_for_a_start_that_resolved_the_session_and_then_rec
     await starting
     assert await removal is True
     assert await count_rows(store, turns) == 0
+
+
+@on_postgres
+@pytest.mark.parametrize("writer", ["start", "state"])
+async def test_the_free_waits_for_a_start_turn_and_for_a_state_store_held_before_its_commit(
+    stores: Callable[..., KernelStore], writer: str
+) -> None:
+    """Mutant: read the session with no lock in a start or a state store, and the free passes it."""
+    store = stores(clock=SteppedClock())
+    ref = await opened(store)
+    if writer == "state":
+        await start_turn(store, ref, "msg_1")
+    gate = Gate()
+
+    with seams.installed("kernel-store:before-commit", gate):
+        held = asyncio.create_task(
+            start_turn(store, ref, "msg_1") if writer == "start" else keep_state(store, ref, 1, "one")
+        )
+        await gate.reached.wait()
+        removal = asyncio.create_task(remove_session(store, ref.owner_id, "c", endings=NO_ENDINGS))
+        await until_a_lock_waits(store, "the free never waited for the writer that resolved the session")
+
+        assert not removal.done()
+        gate.open()
+        await held
+        assert await removal is True
+    assert await count_rows(store, store.tables.session_turns) == 0
 
 
 @on_postgres

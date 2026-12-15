@@ -90,7 +90,7 @@ def decode_shell_state(text: str) -> ShellState:
     """The state *text* holds, its variables sorted by name; ``ValueError`` when it is no stored state."""
     try:
         document = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise ValueError(_NO_STATE) from None
     if not isinstance(document, dict) or document.keys() != {"cwd", "env"}:
         raise ValueError(_NO_STATE)

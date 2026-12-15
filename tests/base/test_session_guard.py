@@ -1265,3 +1265,21 @@ async def test_entries_read_from_an_iterator_are_held_like_a_list(
     refused_as_changed(refused, "/a.md")
     assert storage.required("write")[-1] == {"if_vids": {"/a.md": first}}
     assert await body(fs, "/b.md") is None
+
+
+@pytest.mark.parametrize("op", ["write", "edit", "delete", "move"])
+async def test_a_path_that_is_not_unicode_is_answered_as_the_file_system_answers_it(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, op: str
+) -> None:
+    """Guards a lone surrogate sent to the store as a stamp's path, raised out of a verb as an encoding error."""
+    bad = "/\ud800"
+    calls: dict[str, Any] = {
+        "write": lambda: session.write(path=bad, content="mine"),
+        "edit": lambda: session.edit(path=bad, old="a", new="b"),
+        "delete": lambda: session.delete(bad),
+        "move": lambda: session.move(bad, "/there.md"),
+    }
+
+    refused = await calls[op]()
+
+    assert [error.kind for error in refused.errors] == [ErrorKind.invalid]
