@@ -10,15 +10,22 @@ class SQLAlchemy's asyncpg adapter raises for each code.
 from __future__ import annotations
 
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError, ProgrammingError
+from ulid import ULID
 
-from tests.support.database_helpers import UnwrappedDriverError, asyncpg_error, engine_code
+from tests.support.database_helpers import UnwrappedDriverError, asyncpg_error, begin_as_writer, engine_code
+from vfs.authority import Authority, Principal
+from vfs.models import Entry
+from vfs.paths import Path
 from vfs.results import ErrorKind
+from vfs.storage.backends.database import DatabaseStorage
+from vfs.storage.backends.database import trash_history as trash_history_module
 from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL, SQLITE
 from vfs.storage.backends.database.schemas import (
     ensure_schema,
@@ -31,6 +38,7 @@ from vfs.storage.backends.database.schemas import (
 )
 
 if TYPE_CHECKING:
+    import pathlib
     from collections.abc import Callable, Iterator
 
     from sqlalchemy import Connection
@@ -282,3 +290,126 @@ def test_the_schema_named_is_the_argument_else_the_dialects_default() -> None:
     assert named_schema("vfs", _pg_dialect("public")) == "vfs"
     assert named_schema(None, _pg_dialect("public")) == "public"
     assert named_schema(None, _pg_dialect(None)) is None
+
+
+async def test_each_history_lookup_reads_its_index(tmp_path: pathlib.Path) -> None:
+    """Every trash-history lookup and every remove_expired statement uses its index with no scans or temp sorts."""
+    db_file = tmp_path / "trash_history_plans.db"
+    storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{db_file}")
+    assert (await storage.first_touch()).success is True
+    tables = storage._host.tables
+    base = datetime(2025, 1, 1, tzinfo=UTC)
+    sample_entry_id: str | None = None
+    sample_path = "/reports/doc_00.md"
+
+    # Seed 30 changes across distinct actors, subjects, paths, and entries so SQLite's planner uses statistics.
+    async with storage._host.session_factory() as session:
+        await begin_as_writer(session)
+        for i in range(30):
+            who = Authority.on_behalf_of(
+                {Principal(f"user{i % 6}@example.com"), Principal("shared@example.com")},
+                actor=Principal(f"actor{i % 5}@example.com", kind="service"),
+            )
+            ts = base + timedelta(seconds=i)
+            change = trash_history_module.change_row("delete", who, ts)
+            cid = str(change["change_id"])
+            eid = str(ULID())
+            path = f"/reports/doc_{i:02d}.md"
+            if i == 0:
+                sample_entry_id = eid
+            await trash_history_module.record(
+                session,
+                tables,
+                change,
+                trash_history_module.subject_rows(cid, who),
+                trash_history_module.file_rows(cid, [{"entry_id": eid, "kind": "file", "path": path}]),
+            )
+        await session.commit()
+    assert sample_entry_id is not None
+
+    # Also exercise a real delete to confirm the live write path lands rows with the same schema.
+    assert (await storage.write(entries=[Entry(path=Path("/live/a.txt"), content="a")], parents=True)).success is True
+    assert (await storage.delete(path=Path("/live/a.txt"))).success is True
+
+    storage._host.request_analysis()
+    await storage._host.settle_statistics()
+
+    h, s, e = tables.trash_history, tables.trash_history_subjects, tables.trash_history_entries
+    lookups: list[tuple[str, Any, str]] = [
+        (
+            "actor",
+            select(h.c.change_id, h.c.verb).where(h.c.actor == "actor0@example.com").order_by(h.c.change_id),
+            "ix_vfs_trash_history_actor",
+        ),
+        (
+            "subject",
+            select(s.c.change_id).where(s.c.principal_id == "user0@example.com").order_by(s.c.change_id),
+            "ix_vfs_trash_history_subjects_principal",
+        ),
+        (
+            "entry_id",
+            select(e.c.change_id, e.c.path).where(e.c.entry_id == sample_entry_id).order_by(e.c.change_id),
+            "ix_vfs_trash_history_entries_entry",
+        ),
+        (
+            "path_eq",
+            select(e.c.change_id, e.c.entry_id).where(e.c.path == sample_path).order_by(e.c.change_id),
+            "ix_vfs_trash_history_entries_path",
+        ),
+        (
+            "path_prefix",
+            select(e.c.change_id, e.c.path)
+            .where(e.c.path >= "/reports/", e.c.path < "/reports0")
+            .order_by(e.c.path, e.c.change_id),
+            "ix_vfs_trash_history_entries_path",
+        ),
+    ]
+
+    captured: list[tuple[str, Any]] = []
+
+    def spy(_conn: Any, _cur: Any, sql: str, params: Any, *_rest: Any) -> None:
+        if "vfs_trash_history" in sql:
+            captured.append((sql, params))
+
+    event.listen(storage._host.engine.sync_engine, "before_cursor_execute", spy)
+    try:
+        # Run each trash-history lookup so SQLAlchemy binds real ULIDKey bytes, then run two remove_expired slices
+        # (len(peek) == 2 and len(peek) < 2) inside a rolled-back transaction so table stats hold.
+        async with storage._host.session_factory() as session:
+            for _label, stmt, _idx in lookups:
+                await session.execute(stmt)
+        lookup_captured = list(captured)
+        captured.clear()
+
+        cutoff = base + timedelta(seconds=12)
+        async with storage._host.session_factory() as session:
+            await begin_as_writer(session)
+            first = await trash_history_module.remove_expired(session, tables, cutoff, limit=5)
+            assert first[:2] == (5, True) and first.resume is not None
+            second = await trash_history_module.remove_expired(session, tables, cutoff, limit=10, resume=first.resume)
+            assert second == trash_history_module.ExpiredHistory(7, False)
+            await session.rollback()
+        expiry_captured = list(captured)
+    finally:
+        event.remove(storage._host.engine.sync_engine, "before_cursor_execute", spy)
+
+    assert len(lookup_captured) == len(lookups)
+    # 5 statements (probe, peek, 3 deletes) per slice x 2 slices, and the resumed last slice's probe from the start.
+    assert len(expiry_captured) == 11
+
+    raw = sqlite3.connect(db_file)
+    try:
+        for (label, _stmt, expected_index), (sql, params) in zip(lookups, lookup_captured, strict=True):
+            details = [row[3] for row in raw.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()]
+            assert not any("USE TEMP B-TREE" in d for d in details), (label, sql, details)
+            assert not any(d.startswith("SCAN ") for d in details), (label, sql, details)
+            assert any(expected_index in d for d in details), (label, expected_index, sql, details)
+
+        for sql, params in expiry_captured:
+            details = [row[3] for row in raw.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()]
+            assert not any("USE TEMP B-TREE" in d for d in details), (sql, details)
+            assert not any(d.startswith("SCAN ") for d in details), (sql, details)
+            assert any("SEARCH " in d and ("INDEX" in d or "PRIMARY KEY" in d) for d in details), (sql, details)
+    finally:
+        raw.close()
+    await storage.close()

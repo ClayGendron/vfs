@@ -13,7 +13,9 @@ from typing import TYPE_CHECKING, Any, TypeVar
 import pytest
 
 from vfs import AsyncVirtualFileSystem, InMemoryStorage
+from vfs import cursor as cursor_module
 from vfs.authority import Authority, Principal
+from vfs.deadline import Deadline
 from vfs.models import Entry, EntryRow
 from vfs.offload import wall_truncation
 from vfs.paths import MAX_PATH_LENGTH, Path
@@ -563,6 +565,14 @@ async def test_mixed_live_and_trash_paged_glob_keeps_parent_trash_rows_under_sub
     await fs.close()
 
 
+class _ExpiredSkipDeadline:
+    """Stands in for ``Deadline`` in the cursor module: every skip deadline it builds has already passed."""
+
+    @staticmethod
+    def after(_seconds: float) -> Deadline:
+        return Deadline(at=-1.0)
+
+
 async def test_shadowed_cursor_skip_guards_failures_wall_cuts_deadlines_and_stuck_keys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -629,8 +639,8 @@ async def test_shadowed_cursor_skip_guards_failures_wall_cuts_deadlines_and_stuc
     # Expired skip deadline halts with a wall-truncation warning and never leaks the covered key.
     fs_dl = AsyncVirtualFileSystem(storage=_StuckTree())
     await fs_dl.add_mount(InMemoryStorage(), "/sub", parents=True, authority=SYSTEM)
-    ticks = iter([0.0, 999.0])
-    monkeypatch.setattr("vfs.deadline.monotonic", lambda: next(ticks, 999.0))
+    # The skip's own deadline has already passed; the clock stays real for every other reader.
+    monkeypatch.setattr(cursor_module, "Deadline", _ExpiredSkipDeadline)
     halted = ok(await fs_dl.tree("/", after="/sub", limit=1, authority=SYSTEM))
     assert halted.next_after is None
     assert any(e.kind == ErrorKind.truncated for e in halted.errors)

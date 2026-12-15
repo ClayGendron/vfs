@@ -128,8 +128,8 @@ _CLOSED: Final = "the filesystem is closed"
 _DISPOSE_SECONDS: Final = 1.0
 
 _IN_MEMORY_WARNING: Final = (
-    "this file system keeps its sessions and jobs in memory, because its root storage names no database for "
-    "them; they end with this process and no other process sees them. A mount beneath the root is a database: "
+    "this file system keeps its sessions, jobs and call log in memory, because its root storage names no database "
+    "for them; they end with this process and no other process sees them. A mount beneath the root is a database: "
     "make the root storage a database to keep them there."
 )
 
@@ -210,6 +210,19 @@ class KernelStore:
         """Rows written behind that were dropped: by the bound, by a flush that can never land, or at close."""
         return self._writer.dropped
 
+    def count_dropped(self, count: int = 1) -> None:
+        """Record *count* rows dropped before reaching the behind buffer."""
+        self._writer.dropped += count
+
+    @property
+    def is_closing(self) -> bool:
+        """Whether :meth:`close` has begun on this store."""
+        return self._closing
+
+    def wake_behind(self) -> None:
+        """Start and wake the behind task when any registered kind's account owes a flush."""
+        self._writer.wake()
+
     @property
     def parameter_budget(self) -> int:
         """Bind parameters one statement may carry on the place's dialect."""
@@ -240,15 +253,17 @@ class KernelStore:
         """
         return await self._transact(fn, writer=False, to_its_end=False)
 
-    async def commit(self, fn: Callable[[Transaction], Awaitable[T]]) -> T:
+    async def commit(self, fn: Callable[[Transaction], Awaitable[T]], *, repeatable: bool = False) -> T:
         """Run *fn* on one writer transaction and commit it when *fn* returns; return what *fn* returns.
 
-        An exception from *fn* rolls back and is raised as it is. A store
-        failure, retries that run out among them, raises
+        With *repeatable*, the transaction runs at the engine's snapshot
+        isolation (``REPEATABLE READ`` on Postgres) so multiple statements in
+        *fn* see one snapshot. An exception from *fn* rolls back and is raised
+        as it is. A store failure, retries that run out among them, raises
         :class:`KernelStoreUnavailable`.
         """
         self._warn_of_memory()
-        return await self._transact(fn, writer=True, to_its_end=False)
+        return await self._transact(fn, writer=True, to_its_end=False, repeatable=repeatable)
 
     async def record_after(self, fn: Callable[[Transaction], Awaitable[object]]) -> ResultError | None:
         """Commit the record of a change that has landed; ``None``, or the warning the change's result carries.
@@ -294,6 +309,26 @@ class KernelStore:
         ``COPY`` on Postgres over asyncpg, Core's executemany on any other driver.
         """
         await bulk_insert(transaction, table, rows)
+
+    async def insert_new_rows(
+        self,
+        transaction: Transaction,
+        table: Table,
+        rows: Sequence[Mapping[str, object]],
+        *,
+        key: Sequence[str],
+    ) -> None:
+        """Insert *rows* via one single-row ``ON CONFLICT DO NOTHING`` statement run by driver ``executemany``.
+
+        Empty *rows* sends no statement. Conflicts on *key* leave the existing row untouched so a retried
+        flush adds nothing. Bind count stays fixed at the table's column width at any flush size.
+        """
+        if not rows:
+            return
+        statement = upsert_constructor(self._engine_core().profile)(table).on_conflict_do_nothing(
+            index_elements=list(key)
+        )
+        await transaction.execute(statement, list(rows))
 
     async def upsert_rows(
         self,
@@ -588,6 +623,7 @@ class KernelStore:
         writer: bool,
         to_its_end: bool,
         at_close: Deadline | None = None,
+        repeatable: bool = False,
     ) -> T:
         # A flush at close is the close's own work: it is not refused, not counted in flight, and makes one try.
         if at_close is None:
@@ -595,7 +631,7 @@ class KernelStore:
         try:
             await self._first_touch(at_close)
             core = self._engine_core()
-            options = self._options(writer=writer, at_close=at_close)
+            options = self._options(writer=writer, at_close=at_close, repeatable=repeatable)
 
             async def body() -> T:
                 await seam("kernel-store:before-try")
@@ -638,10 +674,18 @@ class KernelStore:
                 for pool in (began_on, engine.pool):
                     await greenlet_spawn(pool.dispose)
 
-    def _options(self, *, writer: bool, at_close: Deadline | None = None) -> dict[str, str | bool | int]:
+    def _options(
+        self,
+        *,
+        writer: bool,
+        at_close: Deadline | None = None,
+        repeatable: bool = False,
+    ) -> dict[str, str | bool | int]:
         options: dict[str, str | bool | int] = {"vfs_writer": True} if writer else {}
-        # As a topology verb's: a counter and a claim read what a rival committed while they waited for its lock.
-        if (isolation := self._engine_core().profile.topology_isolation) is not None:
+        profile = self._engine_core().profile
+        # Snapshot isolation keeps multi-statement chunks on one view; otherwise topology isolation reads rivals.
+        isolation = profile.op_isolation if repeatable else profile.topology_isolation
+        if isolation is not None:
             options["isolation_level"] = isolation
         if at_close is not None and (left := at_close.remaining()) is not None:
             # Half of what is left, in milliseconds, for SQLite's wait for its writer; busy_timeout bounds it too.
@@ -819,7 +863,7 @@ class KernelStore:
             remedy = f"drop these tables in {self._where()}: {names}"
         detail = (
             f"the kernel store at {self._place.label} has format {found} and this build keeps format "
-            f"{KERNEL_FORMAT_VERSION}; no session or job is kept until it is made again: {remedy}"
+            f"{KERNEL_FORMAT_VERSION}; no session, job or call is kept until it is made again: {remedy}"
         )
         return classified(
             ErrorKind.schema_mismatch, detail=detail, data={"found": found, "expected": KERNEL_FORMAT_VERSION}

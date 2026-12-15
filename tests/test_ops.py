@@ -421,3 +421,29 @@ def test_every_write_gated_op_has_a_replay_row_and_non_idempotent_ops_are_keyed(
         assert len(forms) == len(set(forms)), (op, forms)
         assert row.shape in ("idempotent", "recognisable", "applies_twice"), op
         assert (row.shape == "applies_twice") == any(ans.applies_twice for ans in row.answers), op
+
+
+# ---------------------------------------------------------------------------
+# Logged-text vs body-text parameter declarations
+# ---------------------------------------------------------------------------
+
+
+def test_every_str_parameter_is_declared_kept_or_a_body() -> None:
+    """Every kind=='str' parameter in PARAMS belongs to exactly one of LOGGED_TEXT or SIZED_TEXT."""
+    for op, specs in PARAMS.items():
+        kept = ops.LOGGED_TEXT.get(op, frozenset())
+        sized = ops.SIZED_TEXT.get(op, frozenset())
+        assert kept.isdisjoint(sized), (op, kept & sized)
+        declared = kept | sized
+        str_params = {spec.name for spec in specs if spec.kind == "str"}
+        assert str_params <= declared, (op, str_params - declared)
+
+
+def test_no_declared_name_is_missing_from_its_op() -> None:
+    """Every (op, name) in LOGGED_TEXT and SIZED_TEXT names a kind=='str' parameter on PARAMS[op]."""
+    for table_name, table in (("LOGGED_TEXT", ops.LOGGED_TEXT), ("SIZED_TEXT", ops.SIZED_TEXT)):
+        for op, names in table.items():
+            assert op in PARAMS, (table_name, op)
+            str_params = {spec.name for spec in PARAMS[op] if spec.kind == "str"}
+            assert names <= str_params, (table_name, op, names - str_params)
+            assert names, (table_name, op)

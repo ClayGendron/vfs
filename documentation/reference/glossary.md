@@ -55,6 +55,12 @@ An arm is one of two kinds.
 
 One pattern may expand to at most 64 arms, the value of [`MAX_PATTERN_ARMS`](https://github.com/ClayGendron/vfs/blob/main/src/vfs/pattern_matching/glob.py). A pattern that expands past it is refused with the error "expands past the arm cap". That error is the one place a caller meets the word.
 
+## Call log
+
+The call log is the record a [kernel](#kernel) keeps of every verb call, `cli` shell line, and mount-table change. Each call writes a record behind the call after it returns so no caller waits on logging, while every version, [rights history](#rights-history) change, and [trash history](#trash-history) change stamps the same `call_id` inside its own transaction.
+
+The call log lives in four SQL tables (`vfs_calls`, `vfs_call_subjects`, `vfs_call_writers`, and `vfs_call_losses`) inside the root [storage](#storage)'s database, or in memory when the root is in memory. Records stay for at least `log_lifetime` (365 days by default) and are removed only when [`destroy`](#destroy) runs on the root's [trash](#trash). Pass `log_text=False` to omit arguments and printed streams, or `log=False` to write no call-log records while still minting a `call_id` for every call. See [Call Log](call-log.md).
+
 ## Deleted row
 
 A deleted row is a file or a directory that was deleted and is kept, so that it can be brought back. A delete in VFS can be undone. The [entry](#entry) is not removed. It is marked as deleted and stays in its [storage](#storage).
@@ -227,6 +233,12 @@ When a [storage](#storage) declaring the `replay` trait commits a keyed call, it
 
 A request key is scoped per caller and per [mount](#mount): an anonymous caller cannot send one, another caller reusing the same key learns nothing of the first caller's receipt, and a batch spanning two mounts replays only the mount that committed.
 
+## Rights history
+
+The rights history is the append-only record a [mount](#mount) keeps of every committed change to its grants and group memberships. Each `grant`, `revoke`, `set_posture`, `add_member`, `remove_member`, and initial root posture writes its record in the same transaction as the change itself, together with one subject record for each principal the caller acted for.
+
+The rights history lives in two SQL tables (`vfs_rights_history` and `vfs_rights_history_subjects`) in the mount's [storage](#storage) and is kept for the life of the mount: neither [`destroy`](#destroy) nor maintenance removes it, so rights can be replayed at any past revision. Each record also carries the `call_id` linking it to the [call log](#call-log). See [Rights History](rights-history.md).
+
 ## Row
 
 A row is one thing an [answer](#answer) names, at a path. An answer of rows holds its rows in order, as `rows`. For example, `fs.ls("/notes")` over the files `a.md` and `b.md` returns two rows, with the paths `/notes/a.md` and `/notes/b.md`.
@@ -318,6 +330,12 @@ The trash shows the newest deleted row at each path. Each row reports its trash 
 `restore` takes the trash path, or the row's own path, and brings the row back to its own path. The two can differ. Where another caller's deleted file is the newest at a path, the trash path names that newer file, and a restore of it is refused. A caller still restores its own file by the file's own path.
 
 Nothing else is written through the trash. A write, an edit, a move or a delete at a trash path is refused. `destroy` of `/.vfs/trash` removes for good every row deleted longer ago than the mount's `trash_days`, and `destroy` of a trash path removes the deleted row there for good. See [destroy](#destroy).
+
+## Trash history
+
+The trash history is the append-only record a [mount](#mount) keeps of every committed change to its [trash](#trash). Each delete, replacing move, restore, [`destroy`](#destroy), and retention expiry writes its header, its authority subjects, and one short record for each acted-on file or deleted root in the same transaction as the change itself.
+
+The trash history lives in three SQL tables (`vfs_trash_history`, `vfs_trash_history_subjects`, and `vfs_trash_history_entries`) in the mount's [storage](#storage), keeping the paths of [deleted rows](#deleted-row) even after they are removed for good. Records stay for the mount's `history_days` (365 days by default, never below `trash_days`) and are aged out by the retention pass. Each record also carries the `call_id` linking it to the [call log](#call-log). See [Trash History](trash-history.md).
 
 ## Turn
 

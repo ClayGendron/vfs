@@ -10,10 +10,11 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, datetime
+from math import ceil
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from sqlalchemy import Column, Integer, MetaData, String, Table, insert, select
+from sqlalchemy import Column, Integer, MetaData, String, Table, event, insert, select
 from sqlalchemy.dialects import postgresql as postgresql_dialect
 from sqlalchemy.dialects import sqlite as sqlite_dialect
 from sqlalchemy.dialects.postgresql.asyncpg import PGDialect_asyncpg
@@ -23,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from tests.support.database_helpers import _url, begin_as_writer
 from tests.support.statements import is_statistics_statement
+from vfs.authority import Authority, Principal
 from vfs.models import Entry
 from vfs.models.rows import build_vfs_tables
 from vfs.paths import Path
@@ -503,3 +505,43 @@ class TestBulkStatementCache:
         assert sizes[0] == sizes[1]
         for key in bulk._BULK_STATEMENTS:
             assert all(isinstance(part, str | tuple | type(None)) for part in key), key
+
+
+@pytest.mark.slow
+async def test_a_ten_thousand_file_delete_adds_a_counted_number_of_statements(tmp_path: pathlib.Path) -> None:
+    """Deleting 10,000 individual files writes 1 change insert, 1 subject insert, and paged file-row inserts."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    alice = Authority.of(Principal("alice@example.com"))
+    count = 10_000
+    paths = [Path(f"/bulk/f{i:05d}.txt") for i in range(count)]
+    written = await storage.write(entries=[Entry(path=p, content="x") for p in paths], parents=True, authority=alice)
+    assert written.success is True, written.errors
+    await storage._host.settle_statistics()
+
+    statements: list[str] = []
+
+    def capture(_conn: Any, _cursor: Any, sql: str, *_rest: Any) -> None:
+        if not is_statistics_statement(sql):
+            statements.append(sql)
+
+    event.listen(storage._host.engine.sync_engine, "before_cursor_execute", capture)
+    try:
+        deleted = await storage.delete(paths=paths, authority=alice)
+    finally:
+        event.remove(storage._host.engine.sync_engine, "before_cursor_execute", capture)
+    assert deleted.success is True and len(deleted.rows) == count
+
+    history_inserts = [s for s in statements if "INSERT INTO vfs_trash_history " in s]
+    subject_inserts = [s for s in statements if "INSERT INTO vfs_trash_history_subjects " in s]
+    entry_inserts = [s for s in statements if "INSERT INTO vfs_trash_history_entries " in s]
+    expected_entry_pages = ceil(count / (storage._host.parameter_budget // 5))
+    assert len(history_inserts) == 1
+    assert len(subject_inserts) == 1
+    assert len(entry_inserts) == expected_entry_pages == 2
+
+    tables = storage._host.tables
+    async with storage._host.engine.connect() as conn:
+        assert len((await conn.execute(select(tables.trash_history))).all()) == 1
+        assert len((await conn.execute(select(tables.trash_history_subjects))).all()) == 1
+        assert len((await conn.execute(select(tables.trash_history_entries))).all()) == count
+    await storage.close()

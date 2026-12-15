@@ -13,6 +13,7 @@ import asyncio
 import itertools
 import logging
 import sqlite3
+from contextvars import ContextVar
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, cast
 
@@ -36,17 +37,18 @@ from tests.support.kernel_store import (
     probe_rows,
     probe_table,
     probe_table_shape,
-    records,
     sqlite_file_of,
     statements_of,
     without_waiting,
 )
-from vfs import AsyncVirtualFileSystem, RecordPlace, SQLiteStorage
+from vfs import AsyncVirtualFileSystem, Entry, RecordPlace, SQLiteStorage
 from vfs.authority import Authority, Principal
-from vfs.kernel_store import DESTROY_CHUNK, KernelStore, KernelStoreUnavailable, expiry_destroyer
+from vfs.kernel_store import DESTROY_CHUNK, KernelStore, KernelStoreUnavailable, PassCursor, expiry_destroyer
+from vfs.kernel_store.destroy import destroy_pass
 from vfs.paths import ROOT
 from vfs.results import ErrorKind, Severity
 from vfs.storage.backends.database import seams
+from vfs.storage.backends.database.failures import StaleSnapshot
 from vfs.storage.grants import LEVEL_RANK, GrantLevel
 
 if TYPE_CHECKING:
@@ -60,6 +62,9 @@ if TYPE_CHECKING:
 EXPIRED = START
 LATER = START + timedelta(days=1)
 
+# The pass a destroyer is running in, set by the test that runs two at once.
+_PASS_NAME: ContextVar[str] = ContextVar("test_destroy_pass_name")
+
 
 class Spy:
     """A destroyer that wraps another, and keeps what each call removed."""
@@ -68,8 +73,10 @@ class Spy:
         self.removed: list[int] = []
         self._destroyer = destroyer
 
-    async def __call__(self, store: KernelStore, transaction: Transaction, now: datetime, limit: int) -> int:
-        removed = await self._destroyer(store, transaction, now, limit)
+    async def __call__(
+        self, store: KernelStore, transaction: Transaction, now: datetime, limit: int, cursor: PassCursor
+    ) -> int:
+        removed = await self._destroyer(store, transaction, now, limit, cursor)
         self.removed.append(removed)
         return removed
 
@@ -197,6 +204,97 @@ async def test_two_passes_at_once_remove_each_row_once(stores: Callable[..., Ker
 
 
 @pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
+async def test_two_passes_at_once_keep_a_cursor_each(stores: Callable[..., KernelStore]) -> None:
+    """Guards a per-pass cursor kept where two passes at once share it, so one resumes from the other's place.
+
+    Each pass runs the same destroyer, which stages its own pass's name
+    and step; a shared cursor would hand one pass the other's staged value.
+    """
+    store = _later_store(stores)
+    seen: dict[str, list[str | None]] = {"a": [], "b": []}
+
+    async def stepping(
+        _owner: KernelStore, _transaction: Transaction, _now: datetime, _limit: int, cursor: PassCursor
+    ) -> int:
+        name = _PASS_NAME.get()
+        seen[name].append(cursor.after)
+        step = 0 if cursor.after is None else int(cursor.after.rsplit("-", 1)[1]) + 1
+        if step == 3:
+            return 0
+        cursor.stage(f"{name}-{step}")
+        return 1
+
+    async def always() -> bool:
+        return True
+
+    async def let_the_other_go() -> None:
+        await asyncio.sleep(0)
+
+    async def named_pass(name: str) -> int:
+        _PASS_NAME.set(name)
+        return await destroy_pass(store, [stepping], label="probe", keeps_records=always, between=let_the_other_go)
+
+    assert await asyncio.gather(named_pass("a"), named_pass("b")) == [3, 3]
+    assert seen == {name: [None, f"{name}-0", f"{name}-1", f"{name}-2"] for name in ("a", "b")}
+
+
+@pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
+async def test_two_destroyers_of_one_pass_keep_a_cursor_each(stores: Callable[..., KernelStore]) -> None:
+    """Guards one cursor shared by every destroyer of a pass, so the second starts from the first one's place."""
+    store = _later_store(stores)
+    seen: dict[str, list[str | None]] = {"a": [], "b": []}
+
+    def stepping(name: str) -> Destroyer:
+        async def destroy(
+            _owner: KernelStore, _transaction: Transaction, _now: datetime, _limit: int, cursor: PassCursor
+        ) -> int:
+            seen[name].append(cursor.after)
+            step = 0 if cursor.after is None else int(cursor.after.rsplit("-", 1)[1]) + 1
+            if step == 3:
+                return 0
+            cursor.stage(f"{name}-{step}")
+            return 1
+
+        return destroy
+
+    await probe_table(store)  # a place with a kernel table, which a pass sweeps
+    store.register_destroyer("a", stepping("a"))
+    store.register_destroyer("b", stepping("b"))
+    assert await store.destroy_expired() == 6
+    assert seen == {name: [None, f"{name}-0", f"{name}-1", f"{name}-2"] for name in ("a", "b")}
+
+
+@pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
+async def test_a_place_staged_by_a_failed_try_is_never_kept(stores: Callable[..., KernelStore]) -> None:
+    """Guards a retried chunk that keeps the place its failed try staged, so a later chunk resumes from it.
+
+    The second chunk stages a place and fails with a retryable conflict;
+    its retry reads the first chunk's place and stages nothing, and the
+    third chunk still reads the first chunk's place.
+    """
+    store = _later_store(stores)
+    seen: list[str | None] = []
+
+    async def failing_once(
+        _owner: KernelStore, _transaction: Transaction, _now: datetime, _limit: int, cursor: PassCursor
+    ) -> int:
+        seen.append(cursor.after)
+        try_number = len(seen)
+        if try_number == 1:
+            cursor.stage("first")
+            return 1
+        if try_number == 2:
+            cursor.stage("failed")
+            raise StaleSnapshot("fail the second chunk's first try")
+        return 1 if try_number == 3 else 0
+
+    await probe_table(store)  # a place with a kernel table, which a pass sweeps
+    store.register_destroyer("probe", failing_once)
+    assert await store.destroy_expired() == 2
+    assert seen == [None, "first", "first", "first"]
+
+
+@pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
 @pytest.mark.parametrize("flush", ["lands", "fails"])
 async def test_a_flush_runs_between_two_chunks(stores: Callable[..., KernelStore], flush: str) -> None:
     """Guards a pass that keeps the store's own flush waiting behind every chunk of a pass."""
@@ -283,7 +381,9 @@ async def test_a_destroyer_with_small_batches_is_called_until_it_finds_nothing(
     store = _later_store(stores)
     table = await _expiring(store, expired=300)
 
-    async def by_hundreds(owner: KernelStore, transaction: Transaction, now: datetime, _limit: int) -> int:
+    async def by_hundreds(
+        owner: KernelStore, transaction: Transaction, now: datetime, _limit: int, _cursor: PassCursor
+    ) -> int:
         return await owner.delete_expired(
             transaction, table, key=table.c.name, expires=table.c.expires_at, now=now, limit=100
         )
@@ -364,7 +464,7 @@ async def test_an_expiry_destroyer_removes_dependents_before_parents(stores: Cal
     )
     calls: list[tuple[int, int, int]] = []
     for _ in range(4):
-        removed = await store.commit(lambda transaction: destroyer(store, transaction, store.now(), 5))
+        removed = await store.commit(lambda transaction: destroyer(store, transaction, store.now(), 5, PassCursor()))
         calls.append((removed, await count_rows(store, parents), await count_rows(store, dependents)))
     assert calls == [(5, 4, 9), (5, 4, 4), (5, 1, 2), (0, 1, 2)]
 
@@ -381,7 +481,7 @@ async def test_an_expiry_destroyer_binds_the_same_values_at_any_size(stores: Cal
     for expired in (3, 2_000):
         await _families(store, parents, dependents, expired=expired, each=2)
         sent = statements_of(store)
-        await store.commit(lambda transaction: destroyer(store, transaction, store.now(), DESTROY_CHUNK))
+        await store.commit(lambda transaction: destroyer(store, transaction, store.now(), DESTROY_CHUNK, PassCursor()))
         shapes.append({(item.sql, item.binds) for item in _deletes(sent)})
         await store.commit(lambda transaction: transaction.execute(dependents.delete()))
         await store.commit(lambda transaction: transaction.execute(parents.delete()))
@@ -403,7 +503,7 @@ async def test_an_expiry_destroyer_that_spends_its_limit_on_dependents_stops(
         dependents=(dependents.c.parent_id, dependents.c.number),
     )
     sent = statements_of(store)
-    removed = await store.commit(lambda transaction: destroyer(store, transaction, store.now(), 4))
+    removed = await store.commit(lambda transaction: destroyer(store, transaction, store.now(), 4, PassCursor()))
     assert (removed, len(_deletes(sent))) == (4, 1)
 
 
@@ -501,18 +601,20 @@ async def test_only_the_system_actor_runs_the_retention_pass_below_read_write(tm
 
 
 async def test_a_public_destroy_makes_no_kernel_table(tmp_path: pathlib.Path) -> None:
-    """Guards a public destroy that makes the kernel's tables in a file that kept no record."""
+    """Guards a destroy pass that makes the kernel's tables in a file that kept no record."""
     path = tmp_path / "knowledge.db"
-    fs = AsyncVirtualFileSystem(storage=SQLiteStorage(path=str(path)))
-    assert (await fs.write(path="/a.txt", content="kept")).success
+    storage = SQLiteStorage(path=str(path))
+    assert (await storage.write(entries=[Entry(path="/a.txt", content="kept")])).success
     before = _tables(path)
-    store = fs._kernel_store
+    assert storage.record_place is not None
+    store = KernelStore(storage.record_place)
     store.register_destroyer("probe", _probe_destroyer(probe_table_shape(store)))
-    destroyed = await fs.destroy()
+    removed = await store.destroy_expired()
     after = _tables(path)
-    await fs.close()
+    await store.close()
+    await storage.close()
     kernel = [[name for name in tables if name.startswith("vfs_kernel")] for tables in (before, after)]
-    assert (destroyed.success, kernel) == (True, [[], []])
+    assert (removed, kernel) == (0, [[], []])
 
 
 async def test_a_failed_pass_is_a_warning_on_the_destroy(
@@ -524,6 +626,8 @@ async def test_a_failed_pass_is_a_warning_on_the_destroy(
     fs = AsyncVirtualFileSystem(storage=storage)
     store = fs._kernel_store
     store.clock = SteppedClock(LATER)
+    assert (await fs.ls("/")).success
+    await store.drain()
     table = await _expiring(store, expired=3)
     store.register_destroyer("probe", _probe_destroyer(table))
     without_waiting(store)
@@ -536,7 +640,7 @@ async def test_a_failed_pass_is_a_warning_on_the_destroy(
         holder.hold()
         seams.clear("kernel-store:before-try")
 
-    caplog.set_level(logging.WARNING, logger="vfs.kernel_store")
+    caplog.set_level(logging.WARNING, logger="vfs.kernel_store.destroy")
     try:
         with seams.installed("kernel-store:before-try", hold):
             destroyed = await fs.destroy()
@@ -547,7 +651,10 @@ async def test_a_failed_pass_is_a_warning_on_the_destroy(
     assert destroyed.errors[0].message.startswith(
         "Unavailable: the retention pass ran, and the kernel's expired records were not removed: "
     )
-    assert (len(records(caplog, "WARNING")), file_rows(path, PROBE_TABLE)) == (1, 3)
+    destroy_warnings = [
+        rec for rec in caplog.records if rec.levelno == logging.WARNING and rec.name == "vfs.kernel_store.destroy"
+    ]
+    assert (len(destroy_warnings), file_rows(path, PROBE_TABLE)) == (1, 3)
 
 
 async def test_a_destroy_pass_of_a_place_that_is_not_a_database_fails(tmp_path: pathlib.Path) -> None:

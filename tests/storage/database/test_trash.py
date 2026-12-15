@@ -40,7 +40,7 @@ from tests.support.vids import vid_in, vids_in
 from vfs import AsyncVirtualFileSystem, Decision, PostgresStorage, SQLiteStorage, Step, VirtualFileSystem, policy
 from vfs.authority import ATTEST_MEMBERS_SCOPE, Authority, Principal, authority_from_attestation, authority_from_token
 from vfs.models import Change, Edge, Entry
-from vfs.models.rows import build_vfs_tables
+from vfs.models.rows import SCHEMA_FORMAT_VERSION, build_vfs_tables
 from vfs.paths import MAX_PATH_LENGTH, TRASH_ROOT, Path
 from vfs.pattern_matching import compile_gates
 from vfs.results import ErrorKind, ResultError, RetentionReport, Rows, Severity, classified
@@ -52,6 +52,7 @@ from vfs.storage.backends.database import backend as backend_module
 from vfs.storage.backends.database import maintenance as maintenance_module
 from vfs.storage.backends.database import retention as retention_module
 from vfs.storage.backends.database import trash as trash_module
+from vfs.storage.backends.database import trash_history as trash_history_module
 from vfs.storage.backends.database import versions as versions_module
 from vfs.storage.backends.database.commits import CommitInDoubt
 from vfs.storage.backends.database.descent import subtree_filter
@@ -1277,7 +1278,8 @@ class TestScale:
         assert (await fs.write(files, authority=ANN)).success is True
         moved = await counted(lambda: fs.move("/m0", "/m0-moved", authority=system))
         # A directory's move ends with one seek for a live row beneath its old path; a file restore skips set updates.
-        assert (fresh, first_delete, again, second_delete, restore, made, moved) == (17, 10, 17, 10, 10, 14, 19)
+        # Each named delete/restore adds 3 inserts (vfs_trash_history, subjects, entries); non-replacing move adds 0.
+        assert (fresh, first_delete, again, second_delete, restore, made, moved) == (17, 13, 17, 13, 13, 14, 19)
         await fs.close()
 
     async def test_a_batch_of_targets_deletes_and_restores_in_a_flat_number_of_statements(self, tmp_path) -> None:
@@ -1325,8 +1327,9 @@ class TestScale:
             return len(seen)
 
         arms = arm_budget(storage._host.profile, storage._host.parameter_budget, authorized_module._PROBE_ARM_BINDS)
+        entry_pages = ceil(10_000 / (storage._host.parameter_budget // 5))
         few, many = await statements_for(10), await statements_for(10_000)
-        assert many - few == ceil(10_000 / arms) - 1, (few, many, arms)
+        assert many - few == (ceil(10_000 / arms) - 1) + (entry_pages - 1), (few, many, arms, entry_pages)
         await storage.close()
 
     async def test_a_retention_pass_issues_a_flat_number_of_statements_in_roots(self, tmp_path) -> None:
@@ -1822,8 +1825,9 @@ class TestRequiredVid:
 
     @pytest.mark.parametrize(
         ("shape", "count"),
-        # A cascade's count holds the seek for a live row left beneath its stamp.
-        [("file", 4), ("cascade", 6), ("empty-without-cascade", 6)],
+        # A cascade's count holds the seek for a live row left beneath its stamp;
+        # each system delete adds 2 trash-history inserts (change + entries; 0 subjects).
+        [("file", 6), ("cascade", 8), ("empty-without-cascade", 8)],
     )
     async def test_a_required_vid_adds_no_statement(self, shape: str, count: int, tmp_path) -> None:
         """Mutation guarded: a key that reads the row again, or binds itself into the claim."""
@@ -1907,8 +1911,9 @@ class TestRequiredVid:
         keyed = {Path("/k.txt"): tombstone}
         assert (await storage.restore(path=Path("/k.txt"), if_vids=keyed)).success is True
         assert statements.verbs() == without
-        # The live side and the deleted side are read apart; a file restore skips the descendant set update.
-        assert len(without) == 6
+        # The live side and the deleted side are read apart; a file restore skips the descendant set update
+        # and adds 2 trash-history inserts (change + entries; 0 subjects under system).
+        assert len(without) == 8
         assert (await storage.delete(path=Path("/k.txt"))).success
         statements.clear()
         refused = await storage.restore(path=Path("/k.txt"), if_vids=keyed)
@@ -1989,7 +1994,7 @@ class TestDestroyAndRestoreJudgements:
         # Because /new.txt is after the shared cutoff, the head's retention purge skips it and removes only /old.txt.
         result = await storage.destroy(path=Path(TRASH_ROOT), authority=ANN)
         assert result.success is True, result.errors
-        assert calls == [30]
+        assert calls == [30, 365]
         assert [str(r.path) for r in result.rows] == ["/.vfs/trash/old.txt"]
         assert await row_at(storage, "/old.txt") is None
         assert await row_at(storage, "/new.txt") is not None
@@ -2209,9 +2214,9 @@ class TestRetentionSlices:
             result = await storage.destroy(path=Path("/.vfs/trash"))
         assert result.success is True and len(result.rows) == 300
         slices, replays = _split_retention_txs(log.committed)
-        # 3 roots slices (100 + 100 + 100) + 3 empty orphan phases (content, blobs, versions).
-        assert len(slices) == 6
-        assert [len(tx) for tx in slices[3:]] == [2, 2, 2]
+        # 3 roots slices (100 + 100 + 100) + 3 empty orphan phases (content, blobs, versions) + 1 empty history phase.
+        assert len(slices) == 7
+        assert [len(tx) for tx in slices[3:]] == [2, 2, 2, 3]
         assert len(replays) == 2
         await storage.close()
 
@@ -2247,13 +2252,16 @@ class TestRetentionSlices:
             result = await storage.destroy(path=Path("/.vfs/trash"))
         assert result.success is True and len(result.rows) == 300
         slices, _ = _split_retention_txs(log.committed)
-        assert len(slices) >= 9
+        assert len(slices) >= 10
         for tx in slices:
             for sql, params in tx:
                 if "LIMIT ?" in sql:
-                    # Look-ahead limit is at most budget + 1.
+                    # Look-ahead limit is budget + 1 on roots/orphans, or 1/2 on history peek/guard.
                     assert isinstance(params, (list, tuple))
-                    assert any(v == budget + 1 for v in params if isinstance(v, int))
+                    if "vfs_trash_history" in sql:
+                        assert any(v in (1, 2) for v in params if isinstance(v, int))
+                    else:
+                        assert any(v == budget + 1 for v in params if isinstance(v, int))
                 if " IN (" in sql:
                     # Every IN (...) membership list stays within budget keys.
                     in_part = sql.split(" IN (", 1)[1].split(")", 1)[0]
@@ -2291,8 +2299,8 @@ class TestRetentionSlices:
         assert result.success is True
         assert [str(r.path) for r in result.rows] == ["/.vfs/trash/big"]
         slices, _ = _split_retention_txs(log.committed)
-        # 1 roots slice for the whole 251-row delete set + 3 empty orphan slices.
-        assert len(slices) == 4
+        # 1 roots slice for the whole 251-row delete set + 3 empty orphan slices + 1 empty history slice.
+        assert len(slices) == 5
         entry_deletes = [sql for sql, _ in slices[0] if sql.startswith("DELETE FROM vfs_entries")]
         assert len(entry_deletes) == 3
         for table_name in ("content", "blobs", "versions", "chunks", "edges"):
@@ -2377,7 +2385,7 @@ class TestRetentionSlices:
 
     async def test_no_statement_the_pass_adds_scans_a_table_on_sqlite(self, tmp_path, monkeypatch) -> None:
         db_file = tmp_path / "plan.db"
-        storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{db_file}", trash_days=0)
+        storage = DatabaseStorage(url=f"sqlite+aiosqlite:///{db_file}", trash_days=0, history_days=0)
         await _seed_expired_files(storage, 5)
         # Seed live files + edges so SQLite's planner sees populated tables for every table touched.
         live_entries = [Entry(path=Path(f"/keep_{i}.txt"), content=f"live-{i}") for i in range(10)]
@@ -2392,7 +2400,7 @@ class TestRetentionSlices:
         aged = datetime.now(UTC) - timedelta(hours=25)
         async with host.session_factory() as session:
             conn = await begin_as_writer(session)
-            for _ in range(5):
+            for idx in range(5):
                 cid, bid, vid = str(ULID()), str(ULID()), str(ULID())
                 await conn.execute(insert(tables.content).values(entry_id=cid, created_at=aged, content="c"))
                 await conn.execute(insert(tables.blobs).values(entry_id=bid, created_at=aged, data=b"b"))
@@ -2413,35 +2421,52 @@ class TestRetentionSlices:
                 await conn.execute(
                     insert(tables.version_subjects).values(entry_id=vid, version_number=1, principal_id="alice")
                 )
+                change = trash_history_module.change_row("delete", ANN, aged + timedelta(seconds=idx))
+                chid = str(change["change_id"])
+                await trash_history_module.record(
+                    session,
+                    tables,
+                    change,
+                    trash_history_module.subject_rows(chid, ANN),
+                    trash_history_module.file_rows(
+                        chid, [{"entry_id": str(ULID()), "kind": "file", "path": f"/aged_{idx}.txt"}]
+                    ),
+                )
             await session.commit()
         # The plans below are judged on statistics of the seeded tables: one analysis lands here, and none
         # starts inside the pass, where it would record a table of one or two rows, which SQLite scans.
         host.request_analysis()
         await host.settle_statistics()
         monkeypatch.setattr(host, "request_analysis", lambda: None)
+        monkeypatch.setattr(retention_module, "HISTORY_SLICE_LIMIT", 2)
         _pin_budget(monkeypatch, 2)
         async with _TxLog(storage) as log:
             result = await storage.destroy(path=Path("/.vfs/trash"))
         assert result.success is True and len(result.rows) == 5
         slices, _ = _split_retention_txs(log.committed)
-        assert len(slices) >= 10
+        assert len(slices) >= 12
         conn = sqlite3.connect(db_file)
         try:
             checked = 0
             keyed_searches = 0
+            history_deletes = 0
             for tx in slices:
                 for sql, params in tx:
-                    # Inspect the roots selector and all orphan-phase statements added by sliced retention.
+                    # Inspect the roots selector, all orphan-phase statements, and history-phase selects/deletes.
+                    is_history_delete = "vfs_trash_history" in sql and sql.startswith("DELETE")
                     is_added = (
                         sql.startswith("SELECT")
                         or "vfs_content" in sql
                         or "vfs_blobs" in sql
                         or "vfs_versions" in sql
                         or "vfs_version_subjects" in sql
+                        or is_history_delete
                     )
                     if not is_added:
                         continue
                     checked += 1
+                    if is_history_delete:
+                        history_deletes += 1
                     plan_rows = conn.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()
                     details = [row[3] for row in plan_rows]
                     assert not any("USE TEMP B-TREE" in d for d in details), (sql, details)
@@ -2454,7 +2479,7 @@ class TestRetentionSlices:
                             details,
                         )
                         keyed_searches += 1
-            assert checked >= 20 and keyed_searches >= 15
+            assert checked >= 25 and keyed_searches >= 20 and history_deletes >= 6
         finally:
             conn.close()
         await storage.close()
@@ -3732,6 +3757,7 @@ class TestStoredTrashRetention:
 
             answers = {
                 "set_trash_days": await storage.set_trash_days(15),
+                "set_history_days": await storage.set_history_days(15),
                 "destroy": await storage.destroy(path=Path("/.vfs/trash")),
                 "rebuild": await storage.rebuild(),
             }
@@ -3814,7 +3840,7 @@ class TestStoredTrashRetention:
         refused = await legacy_storage.first_touch()
         assert refused.success is False
         assert refused.errors[0].kind == ErrorKind.schema_mismatch
-        assert refused.errors[0].data == {"found": 35, "expected": 36}
+        assert refused.errors[0].data == {"found": 35, "expected": SCHEMA_FORMAT_VERSION}
         await legacy_storage.close()
 
     async def test_stored_path_ceiling_keeps_trash_addressable_at_root_and_submount(self, tmp_path) -> None:

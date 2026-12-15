@@ -79,9 +79,15 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
 from sqlalchemy import and_, column, delete, insert, or_, select, text, update, values
 
-from vfs.authority import ANONYMOUS_NAME, EVERYONE_NAME, GROUP_NAME_PREFIX, SYSTEM_NAME
+from vfs.authority import (
+    ANONYMOUS_NAME,
+    EVERYONE_NAME,
+    GROUP_NAME_PREFIX,
+    SYSTEM_NAME,
+    describe_name,
+    lawful_name,
+)
 from vfs.deadline import Deadline
-from vfs.models.rows import MAX_PRINCIPAL_ID_LENGTH
 from vfs.ops import VERB_RUNGS, Needs
 from vfs.paths import ROOT, Path
 from vfs.results import ErrorKind, Grant, Grants, Membership, ResultError, Severity, classified, refused
@@ -113,6 +119,7 @@ from vfs.storage.backends.database.revision import (
     read_revision,
     stamp_principals,
 )
+from vfs.storage.backends.database.rights_history import RightsChange, prior_grant, record_change
 from vfs.storage.grants import (
     FULL,
     GRANTABLE_LEVELS,
@@ -997,7 +1004,8 @@ async def grant_refusal(
     *path* alone.
     """
     if principal is not None and not _lawful_principal(principal):
-        return classified(ErrorKind.invalid, detail=f"{op}: {principal!r} is not a grantable principal id")
+        detail = f"{op}: {describe_name(principal)} is not a grantable principal id"
+        return classified(ErrorKind.invalid, detail=detail)
     if level not in GRANTABLE_LEVELS and principal is not None:
         lawful = ", ".join(repr(rung) for rung in GRANTABLE_LEVELS)
         return classified(ErrorKind.invalid, detail=f"{op}: level must be one of {lawful}")
@@ -1093,7 +1101,7 @@ async def grant_rows(
     if refusal is not None:
         return refused("grant", refusal)
     await stamp_principals(session, tables, [principal], revision)
-    written = await _upsert_grant(session, tables, path, principal, level, authority, revision)
+    written = await _upsert_grant(session, tables, path, principal, level, authority, revision, verb="grant")
     return Grants(ops=("grant",), grants=(written,))
 
 
@@ -1112,23 +1120,17 @@ async def revoke_rows(
     """Remove *principal*'s row on *path*, under the same gate as ``grant``; a missing row is a warning.
 
     A removed row stamps *principal* with *revision*, retiring every
-    cached compile it reaches. *authority* is accepted for signature
-    parity: the gate already judged it.
+    cached compile it reaches, and appends a history row naming
+    *authority* and the level and revision it took away.
     """
-    del authority
     refusal = await grant_refusal_for_revoke(
         session, tables, profile, membership_budget, gate, path=path, principal=principal
     )
     if refusal is not None:
         return refused("revoke", refusal)
-    grants = tables.grants
-    removed = cast(
-        "CursorResult[Any]",
-        await session.execute(
-            delete(grants).where(grants.c.principal_id == principal, grants.c.path_prefix == str(path))
-        ),
-    )
-    if removed.rowcount == 0:
+    prefix = str(path)
+    prior = await prior_grant(session, tables, principal, prefix)
+    if prior is None:
         fact = classified(
             ErrorKind.not_found,
             path,
@@ -1137,8 +1139,20 @@ async def revoke_rows(
             data={"principal_id": principal},
         )
         return Grants(ops=("revoke",), errors=[fact])
+    grants = tables.grants
+    await session.execute(delete(grants).where(grants.c.principal_id == principal, grants.c.path_prefix == prefix))
     await stamp_principals(session, tables, [principal], revision)
-    return Grants(ops=("revoke",), grants=(Grant(principal_id=principal, path_prefix=str(path), level=None),))
+    change = RightsChange(
+        verb="revoke",
+        path_prefix=prefix,
+        principal_id=principal,
+        group_id=None,
+        level=None,
+        previous_level=prior.level,
+        previous_revision=prior.revision,
+    )
+    await record_change(session, tables, change, authority, revision, datetime.now(UTC))
+    return Grants(ops=("revoke",), grants=(Grant(principal_id=principal, path_prefix=prefix, level=None),))
 
 
 async def list_grants(
@@ -1206,7 +1220,9 @@ async def set_posture(
     if refusal is not None:
         return refused("set_posture", refusal)
     await open_relabel(session, tables, profile, str(path), revision)
-    written = await _upsert_grant(session, tables, path, EVERYONE_NAME, posture, authority, revision)
+    written = await _upsert_grant(
+        session, tables, path, EVERYONE_NAME, posture, authority, revision, verb="set_posture"
+    )
     return Grants(ops=("set_posture",), grants=(written,))
 
 
@@ -1244,15 +1260,26 @@ async def add_member_rows(
     exists = await session.execute(
         select(memberships.c.group_id).where(memberships.c.principal_id == member, memberships.c.group_id == group)
     )
+    now = datetime.now(UTC)
     row = {
         "principal_id": member,
         "group_id": group,
-        "granted_by": authority.actor.sub,
-        "granted_at": datetime.now(UTC),
+        "granted_by": plain(authority.actor.sub),
+        "granted_at": now,
     }
     if exists.first() is None:
         await stamp_principals(session, tables, [member], revision)
         await session.execute(insert(memberships).values(**row))
+        change = RightsChange(
+            verb="add_member",
+            path_prefix=None,
+            principal_id=member,
+            group_id=group,
+            level=None,
+            previous_level=None,
+            previous_revision=None,
+        )
+        await record_change(session, tables, change, authority, revision, now)
     return Grants(ops=("add_member",), members=(Membership.model_validate(row),))
 
 
@@ -1282,6 +1309,16 @@ async def remove_member_rows(
         )
         return Grants(ops=("remove_member",), errors=[fact])
     await stamp_principals(session, tables, [member], revision)
+    change = RightsChange(
+        verb="remove_member",
+        path_prefix=None,
+        principal_id=member,
+        group_id=group,
+        level=None,
+        previous_level=None,
+        previous_revision=None,
+    )
+    await record_change(session, tables, change, authority, revision, datetime.now(UTC))
     return Grants(ops=("remove_member",), members=(Membership(principal_id=member, group_id=group),))
 
 
@@ -1515,18 +1552,17 @@ async def _hole_beneath(session: AsyncSession, tables: VFSTables, rights: Rights
 def membership_refusal(op: str, group: str, member: str, authority: Authority) -> ResultError | None:
     if not authority.is_system:
         return classified(ErrorKind.permission_denied, detail=f"{op} is reserved to the system actor")
+    group, member = plain(group), plain(member)
     if not group.startswith(GROUP_NAME_PREFIX) or len(group) == len(GROUP_NAME_PREFIX) or not _lawful_principal(group):
         return classified(ErrorKind.invalid, detail=f"{op}: a group id starts with {GROUP_NAME_PREFIX!r}")
     if not _lawful_principal(member):
-        return classified(ErrorKind.invalid, detail=f"{op}: {member!r} cannot be a member")
+        return classified(ErrorKind.invalid, detail=f"{op}: {describe_name(member)} cannot be a member")
     return None
 
 
-def _lawful_principal(principal: str) -> bool:
-    """Whether *principal* may be named on a row: not reserved, not blank, within the column."""
-    return (
-        principal not in RESERVED_PRINCIPALS and bool(principal.strip()) and len(principal) <= MAX_PRINCIPAL_ID_LENGTH
-    )
+def _lawful_principal(principal: object) -> bool:
+    """Whether *principal* may be named on a row: a lawful name and not reserved."""
+    return isinstance(principal, str) and lawful_name(principal) and str.__str__(principal) not in RESERVED_PRINCIPALS
 
 
 async def _upsert_grant(
@@ -1537,21 +1573,38 @@ async def _upsert_grant(
     level: GrantLevel,
     authority: Authority,
     revision: int,
+    *,
+    verb: Literal["grant", "set_posture"],
 ) -> Grant:
-    """Replace the one row for *(principal, path)*; the admin writes are serialized, so no race arbitrates."""
+    """Replace the one row for *(principal, path)* and record its history; admin writes serialize on the revision."""
     grants = tables.grants
+    prefix = str(path)
+    clean_level = plain(level)
+    prior = await prior_grant(session, tables, principal, prefix)
+    now = datetime.now(UTC)
     row: dict[str, object] = {
         "principal_id": principal,
-        "path_prefix": str(path),
-        "level": level,
+        "path_prefix": prefix,
+        "level": clean_level,
         "granted_by": plain(authority.actor.sub),  # the answer echoes it, never a caller's own object
-        "granted_at": datetime.now(UTC),
+        "granted_at": now,
         "revision": revision,
     }
-    key = and_(grants.c.principal_id == principal, grants.c.path_prefix == str(path))
-    updated = cast("CursorResult[Any]", await session.execute(update(grants).where(key).values(**row)))
-    if updated.rowcount == 0:
+    if prior is None:
         await session.execute(insert(grants).values(**row))
+    else:
+        key = and_(grants.c.principal_id == principal, grants.c.path_prefix == prefix)
+        await session.execute(update(grants).where(key).values(**row))
+    change = RightsChange(
+        verb=verb,
+        path_prefix=prefix,
+        principal_id=principal,
+        group_id=None,
+        level=clean_level,
+        previous_level=None if prior is None else prior.level,
+        previous_revision=None if prior is None else prior.revision,
+    )
+    await record_change(session, tables, change, authority, revision, now)
     return Grant.model_validate(row)
 
 

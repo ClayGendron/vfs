@@ -57,6 +57,8 @@ from pydantic import ValidationError
 
 from vfs import decisions, judging, steps
 from vfs.authority import Authority, caller_for, owner_refusal, runs_anonymous, warn_if_system_default
+from vfs.call_ids import note_current_mount
+from vfs.call_log import LOG_LIFETIME, CallLog, logs_calls, validate_log_options
 from vfs.caller_rights import shown_rights
 from vfs.cursor import Cursor
 from vfs.deadline import (
@@ -170,6 +172,7 @@ from vfs.storage.replace import EditOperation
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Sequence
+    from datetime import timedelta
 
     from vfs.mounts import AskStorage
     from vfs.ops import Op
@@ -299,6 +302,7 @@ class _Admitted(Generic[A]):
     extra_refusals: tuple[tuple[int, A], ...] = ()
 
 
+@logs_calls
 class AsyncVirtualFileSystem(Kernel):
     """The :term:`kernel` of VFS, with calls you ``await``.
 
@@ -316,11 +320,23 @@ class AsyncVirtualFileSystem(Kernel):
     on ``vfs.authority``. ``policies`` are the ordered host policies (each marked with :func:`~vfs.policy`) asked
     before each matching verb runs. ``shell_budgets`` sets by name, above or below its default, each budget of every
     line ``cli`` runs here, and ``lines``, how many run at once (``vfs.shell.host.HOST_BUDGETS``); a ``cli`` call may
-    only lower a budget.
+    only lower a budget. ``log`` turns the call log on or off. With ``log=False`` no call row is written and no kernel
+    store is opened on the log's account, while every call still receives a ``call_id`` stamped on versions, trash
+    history, and rights history. ``log_text`` keeps bounded arguments, shell lines, stream outputs, and error messages
+    in the call log when true, and leaves all five text columns null when false. When ``log=False``, ``log_text`` is
+    ignored. ``log_lifetime`` is the minimum time a call-log row is kept before ``destroy`` of the root's trash removes
+    it, one year by default, or ``None`` to keep every row until removed by hand. Only ``destroy`` of the root's trash
+    removes expired call-log rows, so ``log_lifetime`` is a floor and a host that never calls ``destroy`` keeps every
+    row. A root in memory keeps its call log in memory, where it grows until ``destroy`` is called. To bound it, use a
+    root on a database, pass ``log=False``, or set a short ``log_lifetime`` and call ``destroy`` on a schedule.
+    ``log_lifetime`` does not change any mount's ``history_days``. A host that shortens one sets the other with
+    ``set_history_days``.
 
-    A ``storage`` that cannot be read or is a kernel, or a reranker with no ``rerank`` method, raises ``TypeError``. A
-    ``deny_ops`` that masks a read operation, or a ``shell_budgets`` that names no budget or no count, raises
-    ``ValueError``. A router serves one event loop: from a second, a line that waits its turn raises ``RuntimeError``.
+    A ``storage`` that cannot be read or is a kernel, a reranker with no ``rerank`` method, a ``log`` or ``log_text``
+    that is not a ``bool``, or a ``log_lifetime`` that is neither a ``timedelta`` nor ``None`` raises ``TypeError``. A
+    ``deny_ops`` that masks a read operation, a ``shell_budgets`` that names no budget or no count, or a
+    ``log_lifetime`` not above zero raises ``ValueError``. A router serves one event loop: from a second, a line that
+    waits its turn raises ``RuntimeError``.
 
     Every verb takes ``authority``, which names the caller. With none, the caller is
     ``default_authority``, or else the anonymous caller. Every verb returns an :class:`Outcome` of its
@@ -371,7 +387,15 @@ class AsyncVirtualFileSystem(Kernel):
         default_authority: Authority | None = None,
         policies: Iterable[Policy] = (),
         shell_budgets: Mapping[str, int] | None = None,
+        log: bool = True,
+        log_text: bool = True,
+        log_lifetime: timedelta | None = LOG_LIFETIME,
     ) -> None:
+        validated_log, validated_text, validated_lifetime = validate_log_options(
+            log=log,
+            log_text=log_text,
+            log_lifetime=log_lifetime,
+        )
         self._lines = router_lines(shell_budgets)
         if storage is None:
             storage = InMemoryStorage()
@@ -406,6 +430,12 @@ class AsyncVirtualFileSystem(Kernel):
         self._rebuild_sorted_mounts()
         # The kernel's own records, in the place the root storage names; built with no I/O.
         self._kernel_store = store_for_root(storage, mounted=lambda: [mount.storage for mount in self._mounts.values()])
+        self._call_log = CallLog(
+            self._kernel_store,
+            log=validated_log,
+            log_text=validated_text,
+            log_lifetime=validated_lifetime,
+        )
         self._class_name = self.__class__.__name__
         warn_if_system_default(default_authority)
 
@@ -1289,8 +1319,9 @@ class AsyncVirtualFileSystem(Kernel):
 
         The call returns a :class:`Rows`. Every entry passes the gate before any storage is called,
         so a path that is not valid, or a mount that is read-only there, refuses the whole call. So does
-        an ``owner_id`` that names no one: ``*``, ``anon``, ``system``, a ``group:`` name or a blank. Each
-        mount then writes its own entries, so one mount can succeed where another fails. An exception
+        an ``owner_id`` that is not a lawful principal name or names a reserved principal (``*``, ``anon``,
+        ``system`` or a ``group:`` name). Each mount then writes its own entries, so one mount can succeed
+        where another fails. An exception
         that the ``entries`` iterable raises while it is read reaches the caller unchanged, and nothing
         has been written at that point.
 
@@ -1462,6 +1493,9 @@ class AsyncVirtualFileSystem(Kernel):
         only ``if_vid`` and ``if_vids`` require anything.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
+
+        Every committed delete records who made it and each claimed root in the mount's trash history, kept for the
+        mount's ``history_days`` (365 by default, and never shorter than ``trash_days``).
         """
         call: dict[str, object] = {
             "path": path,
@@ -1528,6 +1562,10 @@ class AsyncVirtualFileSystem(Kernel):
         a required one with ``unsupported``.
 
         ``request_key`` makes the call safe to send again where the storage keeps answers, as the class says.
+
+        Every committed restore records who made it and each restored row (including its destination path when moved)
+        in the mount's trash history, kept for the mount's ``history_days`` (365 by default, and never shorter than
+        ``trash_days``).
         """
         call: dict[str, object] = {
             "path": path,
@@ -1663,13 +1701,20 @@ class AsyncVirtualFileSystem(Kernel):
         row is answered as at a path that holds nothing. At a trash view's head any other caller is refused
         wherever a posture of the mount is below ``read_write``, so schedule the retention pass as the system actor.
 
-        A destroy of the root's trash also removes the kernel's own expired records: jobs past ``job_lifetime``, and
-        sessions past ``session_lifetime`` where one is set, once the retention has succeeded, in chunks of their
-        own. A root that masks ``destroy``, a trash path beneath the head and a refused caller remove none of them.
+        A destroy of the root's trash also removes the kernel's own expired records. It removes call-log rows past
+        ``log_lifetime``, jobs past ``job_lifetime``, and sessions past ``session_lifetime`` where one is set, once
+        the retention has succeeded, in chunks of their own. A root that masks ``destroy``, a trash path beneath the
+        head, and a refused caller remove none of them.
 
         The call returns a :class:`Rows` whose rows have status ``destroyed`` at their trash paths. A path that is
         a mount point, or holds one, is refused with ``busy``. When the kernel's records could not be removed, the
         result carries one error of severity ``warning`` and the trash's own outcome is kept.
+
+        Every committed destroy and every expired-root retention slice records its caller and destroyed roots in the
+        mount's trash history, kept for the mount's ``history_days`` (365 by default, and never shorter than
+        ``trash_days``). The retention pass removes older trash-history rows in bounded slices as its final phase.
+        Text printed by a shell line or program and kept in ``vfs_calls`` (up to 8,192 characters per stream) is
+        not removed when the file is destroyed. Pass ``log_text=False`` to keep no printed text.
         """
         call: dict[str, object] = {"path": path, "authority": authority}
         if (wrong := self._gate_params("destroy", **call)) is not None:
@@ -2653,6 +2698,7 @@ class AsyncVirtualFileSystem(Kernel):
             sentinel = Outcome(ops=(op,))
 
             async def _lookup(slot: _PlanSlot) -> Outcome:
+                note_current_mount(self, str(slot.mount.path))
                 found = await replay_lookup(slot.mount, op, who, request_key, slot.arguments)
                 return sentinel if found is None else found
 
@@ -2672,6 +2718,7 @@ class AsyncVirtualFileSystem(Kernel):
         if issubclass(STEPS[op], Mutation):
 
             async def _probe(slot: _PlanSlot) -> Outcome:
+                note_current_mount(self, str(slot.mount.path))
                 with stored_path_budget(_mount_path_limit(slot.mount.path)):
                     refusal = await admits_refusal(slot.mount, op, who, slot.arguments)
                 return Outcome(ops=(op,)) if refusal is None else refusal
@@ -3429,6 +3476,7 @@ class AsyncVirtualFileSystem(Kernel):
                 src_vids=src_keyed.get(group.src_mount.path, {}),
                 dest_vids=dest_keyed.get(group.dest_mount.path, {}),
                 authority=authority,
+                note_mount=partial(note_current_mount, self),
             )
             for group in cross_groups
         }
@@ -3938,6 +3986,7 @@ class AsyncVirtualFileSystem(Kernel):
         """
         if not self._mounts:
             return refused(op, closed_error(), answer=answer)
+        note_current_mount(self, str(mount.path))
         who = caller_for(authority, self._default_authority, op=op)
         with stored_path_budget(_mount_path_limit(mount.path)):
             found = await dispatch_storage(mount.storage, op, who, kwargs)

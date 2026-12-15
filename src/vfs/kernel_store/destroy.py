@@ -31,11 +31,14 @@ if TYPE_CHECKING:
 
     from vfs.kernel_store.store import KernelStore, Transaction
 
-Destroyer: TypeAlias = "Callable[[KernelStore, Transaction, datetime, int], Awaitable[int]]"
+Destroyer: TypeAlias = "Callable[[KernelStore, Transaction, datetime, int, PassCursor], Awaitable[int]]"
 """A function that removes at most its limit of expired rows in the transaction it is handed, and says how many.
 
 It is handed the store, a transaction, the pass's one reading of the
-clock and a limit, and removes a parent only when its dependents are gone.
+clock, a limit, and its own :class:`PassCursor` for this pass, and removes
+a parent only when its dependents are gone. A destroyer keeps no state of
+its own between calls: what it needs from one chunk to the next it stages
+on the cursor, which belongs to one pass and one destroyer alone.
 """
 
 DESTROY_CHUNK: Final = 5_000
@@ -46,6 +49,43 @@ _log: Final = logging.getLogger(__name__)
 _FAILED: Final = (
     "a destroy pass of the kernel store at %s failed after %d records were removed (%s); the next pass starts over"
 )
+
+
+class PassCursor:
+    """One destroyer's place in one pass: a chunk stages it, and it holds only once that chunk commits.
+
+    :func:`destroy_pass` makes one for each destroyer it runs, so two
+    passes at once, or two destroyers of one pass, never share a place. A
+    chunk that is retried or fails stages nothing the next chunk reads.
+    """
+
+    __slots__ = ("_after", "_has_staged", "_staged")
+
+    def __init__(self) -> None:
+        self._after: str | None = None
+        self._staged: str | None = None
+        self._has_staged = False
+
+    @property
+    def after(self) -> str | None:
+        """The place the last committed chunk staged, or ``None`` before any did or after one staged ``None``."""
+        return self._after
+
+    def stage(self, value: str | None) -> None:
+        """Stage *value* as the place to resume from, kept only if this chunk commits."""
+        self._staged = value
+        self._has_staged = True
+
+    def discard(self) -> None:
+        """Drop what the chunk staged: the pass calls it before each try of a chunk."""
+        self._staged = None
+        self._has_staged = False
+
+    def promote(self) -> None:
+        """Keep what the chunk staged: the pass calls it once that chunk has committed."""
+        if self._has_staged:
+            self._after = self._staged
+        self.discard()
 
 
 # ---------------------------------------------------------------------------
@@ -71,7 +111,9 @@ def expiry_destroyer(
     statement binds the same few values at any size.
     """
 
-    async def destroy(store: KernelStore, transaction: Transaction, now: datetime, limit: int) -> int:
+    async def destroy(
+        store: KernelStore, transaction: Transaction, now: datetime, limit: int, _cursor: PassCursor
+    ) -> int:
         removed = 0
         expired = select(key).where(expires <= now)
         for column in dependents:
@@ -111,7 +153,10 @@ async def destroy_pass(
     *keeps_records* says whether the place holds the kernel's tables at
     all; a place that holds none is swept of nothing and given no table.
     *between* runs between two chunks, and lets the store's own flush go
-    first. A pass that fails logs one ``WARNING`` and raises.
+    first. Each chunk commits at snapshot isolation so dependent and parent
+    deletes see one view. A concurrent change to a row in a chunk's range
+    makes the chunk retry; four lost tries fail the pass with its warning,
+    and the next pass resumes. A pass that fails logs one ``WARNING`` and raises.
     """
     removed = 0
     try:
@@ -119,8 +164,10 @@ async def destroy_pass(
             return 0
         now = store.now()
         for destroyer in destroyers:
+            cursor = PassCursor()
             while True:
-                found = await store.commit(_chunk(store, destroyer, now))
+                found = await store.commit(_chunk(store, destroyer, now, cursor), repeatable=True)
+                cursor.promote()
                 removed += found
                 if not found:
                     break
@@ -136,10 +183,13 @@ async def destroy_pass(
 # ---------------------------------------------------------------------------
 
 
-def _chunk(store: KernelStore, destroyer: Destroyer, now: datetime) -> Callable[[Transaction], Awaitable[int]]:
-    """The ``fn`` of one chunk's commit: one call of *destroyer*, with the pass's clock and the chunk's limit."""
+def _chunk(
+    store: KernelStore, destroyer: Destroyer, now: datetime, cursor: PassCursor
+) -> Callable[[Transaction], Awaitable[int]]:
+    """The ``fn`` of one chunk's commit: one call of *destroyer*, discarding what a failed try staged."""
 
     async def chunk(transaction: Transaction) -> int:
-        return await destroyer(store, transaction, now, DESTROY_CHUNK)
+        cursor.discard()
+        return await destroyer(store, transaction, now, DESTROY_CHUNK, cursor)
 
     return chunk

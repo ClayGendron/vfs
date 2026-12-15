@@ -370,6 +370,9 @@
       "SELECT",
       "UPDATE",
       "UPDATE",
+      "INSERT",
+      "INSERT",
+      "INSERT",
       "SELECT"
     ]
   },
@@ -420,6 +423,9 @@
       "SELECT",
       "UPDATE",
       "UPDATE",
+      "INSERT",
+      "INSERT",
+      "INSERT",
       "SELECT"
     ]
   },
@@ -472,6 +478,9 @@
       "WITH",
       "UPDATE",
       "UPDATE",
+      "INSERT",
+      "INSERT",
+      "INSERT",
       "SELECT",
       "SELECT"
     ]
@@ -522,6 +531,9 @@
       "WITH",
       "UPDATE",
       "UPDATE",
+      "INSERT",
+      "INSERT",
+      "INSERT",
       "SELECT",
       "SELECT"
     ]
@@ -642,6 +654,9 @@
       "DELETE",
       "DELETE",
       "SELECT",
+      "INSERT",
+      "INSERT",
+      "INSERT",
       "SELECT",
       "SELECT"
     ]
@@ -1308,7 +1323,9 @@
       "SELECT",
       "UPDATE",
       "INSERT",
-      "UPDATE",
+      "SELECT",
+      "INSERT",
+      "INSERT",
       "INSERT"
     ]
   },
@@ -1355,7 +1372,9 @@
       "SELECT",
       "UPDATE",
       "INSERT",
-      "UPDATE",
+      "SELECT",
+      "INSERT",
+      "INSERT",
       "INSERT"
     ]
   },
@@ -1401,8 +1420,11 @@
       "SELECT",
       "SELECT",
       "SELECT",
+      "SELECT",
       "DELETE",
-      "UPDATE"
+      "UPDATE",
+      "INSERT",
+      "INSERT"
     ]
   },
   "revoke_anon_closed": {
@@ -1458,7 +1480,7 @@
       "SELECT",
       "SELECT",
       "SELECT",
-      "DELETE"
+      "SELECT"
     ]
   },
   "set_posture_named_denied": {
@@ -1506,7 +1528,9 @@
       "UPDATE",
       "UPDATE",
       "INSERT",
-      "UPDATE",
+      "SELECT",
+      "INSERT",
+      "INSERT",
       "INSERT",
       "UPDATE",
       "SELECT",
@@ -1567,7 +1591,9 @@
       "UPDATE",
       "UPDATE",
       "INSERT",
-      "UPDATE",
+      "SELECT",
+      "INSERT",
+      "INSERT",
       "INSERT",
       "UPDATE",
       "SELECT",
@@ -1652,6 +1678,7 @@
       "SELECT",
       "SELECT",
       "UPDATE",
+      "INSERT",
       "INSERT"
     ]
   },
@@ -2170,6 +2197,19 @@
       "DELETE",
       "DELETE",
       "DELETE",
+      "SELECT",
+      "INSERT",
+      "INSERT",
+      "INSERT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
+      "SELECT",
       "SELECT",
       "SELECT",
       "SELECT",

@@ -28,9 +28,11 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+import warnings
+import weakref
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final, NamedTuple
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Hashable, Iterable, Mapping, Sequence
@@ -40,6 +42,9 @@ if TYPE_CHECKING:
 
     Groups = Sequence[tuple["BehindKind", Sequence[Mapping[str, object]]]]
     Flush = Callable[[Groups, Deadline | None], Awaitable["FlushOutcome"]]
+
+DropReason = Literal["bound", "never_lands", "refused", "close"]
+"""Why a buffered row was dropped by :class:`BehindWriter`."""
 
 FLUSH_ROWS: Final = 1_024
 """The most rows one flush takes from the head of the buffer."""
@@ -51,6 +56,7 @@ TASK_NAME: Final = "vfs-kernel-store"
 """The name of the store's one background task."""
 
 _log: Final = logging.getLogger(__name__)
+_ABANDONED: Final[set[asyncio.Task[None]]] = set()
 
 _HELD: Final = (
     "the kernel store at %s could not be written (%s); records written behind are held in memory, "
@@ -59,6 +65,27 @@ _HELD: Final = (
 _WRITTEN_AGAIN: Final = "the kernel store at %s is written again after %d failed flushes; %d records were dropped"
 _NEVER: Final = "a flush of %d %s records to the kernel store at %s can never land (%s); they are dropped"
 _CLOSED_WITH: Final = "the kernel store at %s was closed with %d records written behind that it could not write"
+_BOUND_DROPPED: Final = (
+    "the kernel store at %s is written more slowly than records arrive; "
+    "the oldest records written behind are dropped past %d"
+)
+_BOUND_CLEARED: Final = "the buffer for the kernel store at %s emptied after dropping %d records at the bound"
+
+
+class BehindAccount(Protocol):
+    """Synchronous loop-thread observer tracking what became of one kind's behind records."""
+
+    def dropped(self, rows: Sequence[Mapping[str, object]], reason: DropReason) -> None:
+        """Note that *rows* were dropped for *reason*."""
+
+    def landed(self, rows: Sequence[Mapping[str, object]]) -> None:
+        """Note that a flush carrying *rows* committed for this kind."""
+
+    def owes(self) -> bool:
+        """Return whether this kind has accounting state to flush even when none of its rows waits."""
+
+    def closing(self) -> None:
+        """Note once that the writer has begun closing."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,12 +96,15 @@ class BehindKind:
     rows, and writes them with the store's chunked statements. ``key`` is
     the fields that make two rows one: a row put behind replaces a waiting
     row of the same kind whose key fields are equal, in that row's place.
-    It is the conflict key of the kind's statement, or coarser.
+    It is the conflict key of the kind's statement, or coarser. ``account``
+    is notified when rows land or drop, when the writer closes, and whether
+    the kind owes a flush with no waiting rows.
     """
 
     name: str
     write: Callable[[KernelStore, Transaction, Sequence[Mapping[str, object]]], Awaitable[None]]
     key: tuple[str, ...] | None = None
+    account: BehindAccount | None = None
 
 
 class FlushOutcome(NamedTuple):
@@ -150,14 +180,19 @@ class BehindWriter:
         self._flush_waiters: list[asyncio.Future[None]] = []
         self._task: asyncio.Task[None] | None = None
         self._wake: asyncio.Event | None = None
+        self._finalizer: weakref.finalize | None = None
         self._generation = 0
         # The close's budget, handed to the task, which takes it into a local at its next turn.
         self._told: Deadline | None = None
         self._closed = False
         self._stopped = False
+        self._flushing = False
+        self._sleeping = False
         self._failures = 0
         self._dropped_at_failure = 0
         self._lost_at_close = 0
+        self._bound_warned = False
+        self._bound_dropped = 0
 
     # -------------------------------------------------------------------
     # Kinds and rows
@@ -169,13 +204,24 @@ class BehindWriter:
             raise ValueError(f"a kind named {kind.name!r} is already registered")
         self._kinds[kind.name] = kind
 
+    def wake(self) -> None:
+        """Start and wake the task when open and any registered kind's account owes a flush."""
+        if self._closed or self._stopped or not self._any_owes():
+            return
+        self._start()
+        self._wake_task()
+
     def put(self, kind: BehindKind, rows: Iterable[Mapping[str, object]], *, scope: Hashable | None = None) -> None:
         """Add *rows* to the buffer and wake the task; past the bound the oldest rows are dropped and counted."""
         self._require(kind)
         if self._closed:
-            self.dropped += sum(1 for _ in rows)
+            dropped_rows = list(rows)
+            self.dropped += len(dropped_rows)
+            if dropped_rows and kind.account is not None:
+                kind.account.dropped(dropped_rows, "close")
             return
         overflow = 0
+        evicted: dict[str, tuple[BehindKind, list[Mapping[str, object]]]] = {}
         for row in rows:
             self._add(kind, row, scope)
             # Trimmed row by row, so one put never holds more than the bound and the row it adds.
@@ -183,8 +229,18 @@ class BehindWriter:
                 _number, entry = self._buffer.popitem(last=False)
                 self._forget(entry, self._keyed)
                 overflow += 1
+                if entry.kind.account is not None:
+                    evicted.setdefault(entry.kind.name, (entry.kind, []))[1].append(entry.row)
         if overflow:
             self.dropped += overflow
+            if self._failures == 0:
+                if not self._bound_warned:
+                    self._bound_warned = True
+                    _log.warning(_BOUND_DROPPED, self._label, self._capacity)
+                self._bound_dropped += overflow
+            for evicted_kind, evicted_rows in evicted.values():
+                assert evicted_kind.account is not None
+                evicted_kind.account.dropped(evicted_rows, "bound")
             self._settle_drains()
         self._start()
         self._wake_task()
@@ -204,6 +260,9 @@ class BehindWriter:
             del self._buffer[entry.number]
             self._forget(entry, self._keyed)
         if found:
+            if self._bound_warned and not self._buffer:
+                self._bound_warned = False
+                self._bound_dropped = 0
             self._settle_drains()
         return len(found)
 
@@ -222,10 +281,12 @@ class BehindWriter:
         mark = self._next_number
         if not self._pending(scope, mark):
             return
-        self._start()
+        if not self._closed and not self._stopped:
+            self._start()
         waiter = _Drain(scope, mark, asyncio.get_running_loop().create_future())
         self._drains.append(waiter)
-        self._wake_task()
+        if self._sleeping:
+            self._wake_task()
         try:
             await waiter.done
         finally:
@@ -233,8 +294,8 @@ class BehindWriter:
                 self._drains.remove(waiter)
 
     async def let_one_flush(self) -> None:
-        """Wake the task when rows wait, and wait for the end of one flush, whether it landed or failed."""
-        if self._closed or not (self._buffer or self._flight):
+        """Wake the task when rows wait or an account owes, and wait for the end of one flush."""
+        if self._closed or self._stopped or not (self._buffer or self._flight or self._flushing or self._any_owes()):
             return
         self._start()
         waiter = asyncio.get_running_loop().create_future()
@@ -249,15 +310,18 @@ class BehindWriter:
     def close(self, budget: Deadline) -> Awaitable[None]:
         """Take no more rows and tell the task to close, at once; return the wait for the task, within *budget*.
 
-        The task flushes what is left, one try a flush. It is awaited and
-        never interrupted, and ends when the buffer is empty, when a flush
-        fails, or when the budget is spent before a flush; :meth:`cut_short`
-        then drops and counts what is left. It is told before the caller
-        awaits anything, so no flush of its own starts after the close.
+        The task flushes what is left, one try a flush, drops any remaining
+        rows before the last write, and lets any owing account make one final
+        empty-row flush when budget remains and no close flush was blocked.
         """
-        if self._buffer:
-            self._start()
-        self._closed = True
+        if not self._closed:
+            for kind in self._kinds.values():
+                if kind.account is not None:
+                    kind.account.closing()
+            if not self._stopped and (self._buffer or self._any_owes()):
+                self._start()
+            self._closed = True
+        self._detach_finalizer()
         task = self._task
         if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
             return _ended(None, None)
@@ -273,6 +337,7 @@ class BehindWriter:
         """
         self._closed = True
         self._stopped = True
+        self._detach_finalizer()
         self._drop_buffer()
         if not self._flight:
             self._report_close()
@@ -287,6 +352,12 @@ class BehindWriter:
     def _require(self, kind: BehindKind) -> None:
         if self._kinds.get(kind.name) is not kind:
             raise ValueError(f"the kind {kind.name!r} is not registered on this store")
+
+    def _any_owes(self) -> bool:
+        return any(kind.account is not None and kind.account.owes() for kind in self._kinds.values())
+
+    def _closed_and_done(self) -> bool:
+        return self._closed and (self._task is None or self._task.done())
 
     def _add(self, kind: BehindKind, row: Mapping[str, object], scope: Hashable | None) -> None:
         key = None if kind.key is None else tuple(row[name] for name in kind.key)
@@ -348,16 +419,21 @@ class BehindWriter:
         return [entry for entry in entries if entry.kind is kind and (wanted is None or entry.key in wanted)]
 
     def _pending(self, scope: Hashable | None, mark: int) -> bool:
-        """Whether a row of *scope*, of any scope when ``None``, put before *mark* still waits."""
-        if scope is None:
-            return any(number < mark for place in (self._buffer, self._flight) for number in place)
-        return any(number < mark for number in self._scopes.get(scope, ()))
+        """Whether a row of *scope*, or any row or owed flush when ``None``, put before *mark* still waits."""
+        if scope is not None:
+            return any(number < mark for number in self._scopes.get(scope, ()))
+        if any(number < mark for place in (self._buffer, self._flight) for number in place):
+            return True
+        if self._flushing:
+            return True
+        return not self._stopped and not self._closed_and_done() and self._any_owes()
 
     def _settle_drains(
         self,
         failed: Sequence[tuple[_Waiting, KernelStoreUnavailable]] = (),
         *,
         held: KernelStoreUnavailable | None = None,
+        empty_failure: KernelStoreUnavailable | None = None,
     ) -> None:
         """Answer each drain whose rows are all written or dropped, or raise to it a failure of one of its rows.
 
@@ -375,6 +451,8 @@ class BehindWriter:
                 ),
                 None,
             )
+            if failure is None and waiter.scope is None:
+                failure = empty_failure
             pending = self._pending(waiter.scope, waiter.mark)
             if failure is None and pending:
                 failure = held
@@ -386,11 +464,23 @@ class BehindWriter:
                 waiting.append(waiter)
         self._drains = waiting
 
+    def _settle_idle_drains(self) -> None:
+        """Resolve any remaining drains when buffer and flight are empty and the task goes to sleep."""
+        for waiter in self._drains:
+            if not waiter.done.done():
+                waiter.done.set_result(None)
+        self._drains.clear()
+
     def _release_flush_waiters(self) -> None:
         # A waiter whose pass was cancelled is done already, and is let go with the others.
         for waiter in (waiter for waiter in self._flush_waiters if not waiter.done()):
             waiter.set_result(None)
         self._flush_waiters.clear()
+
+    def _detach_finalizer(self) -> None:
+        if self._finalizer is not None:
+            self._finalizer.detach()
+            self._finalizer = None
 
     def _start(self) -> None:
         """Start the task on the running loop, unless it runs there; a task on another loop is retired."""
@@ -403,8 +493,16 @@ class BehindWriter:
         if elsewhere:
             # The task belongs to the loop of the last put: the old one sees a newer generation and ends.
             self._wake_task()
-        self._wake = asyncio.Event()
-        self._task = loop.create_task(self._run(self._generation), name=TASK_NAME, context=contextvars.Context())
+        self._detach_finalizer()
+        wake = asyncio.Event()
+        self._wake = wake
+        new_task = loop.create_task(
+            _drive_writer(weakref.ref(self), self._generation, wake),
+            name=TASK_NAME,
+            context=contextvars.Context(),
+        )
+        self._task = new_task
+        self._finalizer = weakref.finalize(self, _abandon_writer, new_task, wake, loop, self._label)
 
     def _wake_task(self) -> None:
         task, wake = self._task, self._wake
@@ -416,39 +514,34 @@ class BehindWriter:
         elif not loop.is_closed():
             loop.call_soon_threadsafe(wake.set)
 
-    async def _run(self, generation: int) -> None:
-        """The task: flush while rows wait, then wait to be woken; at close, flush what is left and end."""
-        wake = self._wake
-        assert wake is not None
-        told: Deadline | None = None
-        while generation == self._generation and not self._stopped:
-            if self._told is not None:
-                told, self._told = self._told, None
-            if told is not None:
-                await self._flush_at_close(told)
-                break
-            wake.clear()
-            if self._buffer and await self._flush_once(None):
-                continue
-            self._release_flush_waiters()
-            await wake.wait()
-        if generation == self._generation:
-            self._finish()
-
     async def _flush_at_close(self, deadline: Deadline) -> None:
-        """Flush what is left, one try a flush, and start no flush once the budget is spent or a flush failed."""
+        """Flush what waits, drop what remains before the last write, then run one final empty-row flush if owed."""
+        blocked = False
         while self._buffer and not self._stopped:
             left = deadline.remaining()
             if left is not None and left <= 0:
-                return
-            if not await self._flush_once(deadline):
-                return
+                break
+            ran = await self._flush_once(deadline)
+            if ran is None:
+                break
+            _may_continue, outcome = ran
+            if outcome.held is not None or outcome.refused is not None:
+                blocked = True
+                break
+            if outcome.lost:
+                break
+        if self._buffer:
+            self._drop_buffer()
+        if not self._stopped and not blocked and self._any_owes():
+            left = deadline.remaining()
+            if left is None or left > 0:
+                await self._flush_once(deadline)
 
-    async def _flush_once(self, at_close: Deadline | None) -> bool:
-        """Take one batch from the head of the buffer and flush it; whether the task may flush again at once."""
+    async def _flush_once(self, at_close: Deadline | None) -> tuple[bool, FlushOutcome] | None:
+        """Take one batch from the head of the buffer (or owed accounts) and flush it."""
         await self._before_flush()
-        if self._stopped or not self._buffer:
-            return not self._stopped
+        if self._stopped:
+            return None
         batch: list[_Waiting] = []
         while self._buffer and len(batch) < FLUSH_ROWS:
             _number, entry = self._buffer.popitem(last=False)
@@ -458,28 +551,42 @@ class BehindWriter:
                 self._flight_keyed[identity] = entry.number
             self._flight[entry.number] = entry
             batch.append(entry)
+        groups = self._groups(batch)
+        if not groups:
+            return None
+        self._flushing = True
         try:
-            outcome = await self._flush(self._groups(batch), at_close)
+            outcome = await self._flush(groups, at_close)
         except BaseException:
             self._return(batch)
             raise
-        return self._settle(batch, outcome, at_close=at_close is not None)
+        finally:
+            self._flushing = False
+        return (self._settle(batch, groups, outcome, at_close=at_close is not None), outcome)
 
     def _groups(self, batch: Sequence[_Waiting]) -> list[tuple[BehindKind, list[Mapping[str, object]]]]:
-        """The batch's rows by kind, in the order the kinds were registered; the store sorts a keyed kind's."""
+        """The batch's rows by kind in registration order, plus empty groups for kinds whose account owes."""
         by_kind: dict[str, list[_Waiting]] = {}
         for entry in batch:
             by_kind.setdefault(entry.kind.name, []).append(entry)
         groups: list[tuple[BehindKind, list[Mapping[str, object]]]] = []
         for name, kind in self._kinds.items():
             entries = by_kind.get(name)
-            if not entries:
-                continue
-            groups.append((kind, [entry.row for entry in entries]))
+            if entries:
+                groups.append((kind, [entry.row for entry in entries]))
+            elif kind.account is not None and kind.account.owes():
+                groups.append((kind, []))
         return groups
 
-    def _settle(self, batch: list[_Waiting], outcome: FlushOutcome, *, at_close: bool) -> bool:
-        """Apply what became of a flush to its rows; whether the task may flush again at once."""
+    def _settle(
+        self,
+        batch: list[_Waiting],
+        groups: Sequence[tuple[BehindKind, list[Mapping[str, object]]]],
+        outcome: FlushOutcome,
+        *,
+        at_close: bool,
+    ) -> bool:
+        """Apply what became of a flush to its rows and accounts; whether the task may flush again at once."""
         if outcome.held is not None and not at_close:
             self._return(batch)
             if self._failures == 0 and not self._closed:
@@ -498,6 +605,13 @@ class BehindWriter:
             if self._failures:
                 _log.info(_WRITTEN_AGAIN, self._label, self._failures, self.dropped - self._dropped_at_failure)
                 self._failures = 0
+            if self._bound_warned and not self._buffer:
+                _log.info(_BOUND_CLEARED, self._label, self._bound_dropped)
+                self._bound_warned = False
+                self._bound_dropped = 0
+        elif self._bound_warned and not self._buffer:
+            self._bound_warned = False
+            self._bound_dropped = 0
         failed = [(entry, whole or lost[entry.kind.name]) for entry in batch if whole or entry.kind.name in lost]
         for entry in batch:
             del self._flight[entry.number]
@@ -505,9 +619,27 @@ class BehindWriter:
         self.dropped += len(failed)
         if at_close:
             self._lost_at_close += len(failed)
-        self._settle_drains(failed)
+        if whole is not None:
+            reason: DropReason = "close" if outcome.held is not None else "refused"
+            for kind, rows in groups:
+                if kind.account is not None and rows:
+                    kind.account.dropped(rows, reason)
+        else:
+            for kind, rows in groups:
+                if kind.account is None:
+                    continue
+                if kind.name in lost:
+                    if rows:
+                        kind.account.dropped(rows, "never_lands")
+                else:
+                    kind.account.landed(rows)
+        empty_failure = whole or next(
+            (cause for kind, rows in groups if not rows and (cause := lost.get(kind.name)) is not None),
+            None,
+        )
+        self._settle_drains(failed, empty_failure=empty_failure)
         self._release_flush_waiters()
-        return outcome.held is None and (outcome.refused is None or not at_close)
+        return outcome.held is None and (outcome.refused is None or not at_close) and (not lost or not at_close)
 
     def _return(self, batch: list[_Waiting]) -> None:
         """Put a flush's rows back at the head of the buffer, in order; a row put again since keeps the later row."""
@@ -527,13 +659,21 @@ class BehindWriter:
             self._buffer.move_to_end(entry.number, last=False)
 
     def _drop_buffer(self) -> None:
-        """Drop and count every buffered row, at close."""
+        """Drop and count every buffered row, at close, and notify each kind's account."""
         lost = len(self._buffer)
+        by_kind: dict[str, tuple[BehindKind, list[Mapping[str, object]]]] = {}
         for entry in self._buffer.values():
             self._forget(entry, self._keyed)
+            if entry.kind.account is not None:
+                by_kind.setdefault(entry.kind.name, (entry.kind, []))[1].append(entry.row)
         self._buffer.clear()
+        self._bound_warned = False
+        self._bound_dropped = 0
         self.dropped += lost
         self._lost_at_close += lost
+        for dropped_kind, dropped_rows in by_kind.values():
+            assert dropped_kind.account is not None
+            dropped_kind.account.dropped(dropped_rows, "close")
 
     def _report_close(self) -> None:
         if self._lost_at_close:
@@ -542,10 +682,95 @@ class BehindWriter:
 
     def _finish(self) -> None:
         """The task ends: what is left is dropped and counted, and the close's one warning is said."""
+        self._detach_finalizer()
+        if self._closed:
+            self._stopped = True
         self._drop_buffer()
         self._report_close()
         self._settle_drains()
         self._release_flush_waiters()
+
+
+async def _drive_writer(
+    writer_ref: weakref.ref[BehindWriter],
+    generation: int,
+    wake: asyncio.Event,
+) -> None:
+    """Drive one writer task holding only a weakref across idle waits so GC can reclaim an unclosed writer."""
+    told: Deadline | None = None
+    empty_flushed = False
+    while True:
+        writer = writer_ref()
+        if writer is None or generation != writer._generation or writer._stopped:
+            break
+        if writer._told is not None:
+            told, writer._told = writer._told, None
+        if told is not None:
+            await writer._flush_at_close(told)
+            break
+        wake.clear()
+        if writer._buffer:
+            ran = await writer._flush_once(None)
+            if ran is not None:
+                may_continue, outcome = ran
+                if outcome.refused is not None and not writer._buffer:
+                    empty_flushed = True
+                elif may_continue:
+                    empty_flushed = False
+                if may_continue:
+                    continue
+        elif writer._any_owes() and not empty_flushed:
+            empty_flushed = True
+            ran = await writer._flush_once(None)
+            if ran is not None and ran[0] and writer._buffer:
+                empty_flushed = False
+                continue
+        writer._release_flush_waiters()
+        if not writer._buffer and not writer._flight and not wake.is_set():
+            writer._settle_idle_drains()
+        writer._sleeping = True
+        del writer
+        try:
+            await wake.wait()
+        finally:
+            woken = writer_ref()
+            if woken is not None:
+                woken._sleeping = False
+            del woken
+        empty_flushed = False
+    if (final := writer_ref()) is not None and generation == final._generation:
+        final._finish()
+
+
+def _finish_abandoned(task: asyncio.Task[None], wake: asyncio.Event) -> None:
+    """Keep *task* alive on its own loop until *wake* lets it finish cleanly."""
+    if task.done():
+        return
+    _ABANDONED.add(task)
+    task.add_done_callback(_ABANDONED.discard)
+    wake.set()
+
+
+def _abandon_writer(
+    task: asyncio.Task[None],
+    wake: asyncio.Event,
+    loop: asyncio.AbstractEventLoop,
+    label: str,
+) -> None:
+    """Wake and cleanly finish an unclosed writer task when its owner is garbage-collected."""
+    if task.done():
+        return
+    warnings.warn(f"unclosed kernel store at {label}; call await fs.close()", ResourceWarning, stacklevel=2)
+    if loop.is_closed():
+        return
+    try:
+        running = asyncio.get_running_loop()
+    except RuntimeError:
+        running = None
+    if running is loop:
+        _finish_abandoned(task, wake)
+    else:
+        loop.call_soon_threadsafe(_finish_abandoned, task, wake)
 
 
 async def _ended(task: asyncio.Task[None] | None, timeout: float | None) -> None:

@@ -63,7 +63,7 @@ ADAPTER_IMPORTERS = frozenset(
 # belongs to the unit that is its deepest named prefix, and units that share a rung stay apart.
 LAYERS: Ladder = (
     ("vfs.native",),
-    ("vfs.deadline", "vfs.batching", "vfs.ops", "vfs.paths", "vfs.vid"),
+    ("vfs.deadline", "vfs.batching", "vfs.ops", "vfs.paths", "vfs.vid", "vfs.call_ids"),
     ("vfs.result_errors",),
     ("vfs.authority",),
     ("vfs.models",),
@@ -86,7 +86,7 @@ LAYERS: Ladder = (
     ("vfs.session_ids",),
     ("vfs.kernel_store",),
     ("vfs.mounts",),
-    ("vfs.listing", "vfs.cursor", "vfs.shell", "vfs.preconditions", "vfs.pairs"),
+    ("vfs.listing", "vfs.cursor", "vfs.shell", "vfs.preconditions", "vfs.pairs", "vfs.call_log"),
     ("vfs.caller_rights",),
     ("vfs.base",),
     ("vfs.session", "vfs.skills"),
@@ -102,10 +102,10 @@ LAYERS: Ladder = (
 # The package root: the prefix of every module, so a module it alone places has no rung of its own.
 ROOT = "vfs"
 # The modules that import no vfs module of either kind, whatever the ladder places beneath them.
-IMPORTS_NO_VFS_MODULE = ("vfs.deadline", "vfs.batching", "vfs.native", "vfs.vid")
+IMPORTS_NO_VFS_MODULE = ("vfs.deadline", "vfs.batching", "vfs.native", "vfs.vid", "vfs.call_ids")
 
 # The kernel and its faces, which keep every statement about a record in the kernel's store.
-SQLALCHEMY_FREE = ("base.py", "session.py", "sync.py", "sync_session.py")
+SQLALCHEMY_FREE = ("base.py", "call_log.py", "session.py", "sync.py", "sync_session.py")
 
 # The only modules that read the monotonic clock: the deadline's, and the renderers timing their own work.
 CLOCK_READERS = frozenset(

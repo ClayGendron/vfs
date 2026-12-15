@@ -20,6 +20,7 @@ from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import MCPError
 from mcp.shared.message import SessionMessage
+from sqlalchemy import select
 
 from tests.mcp.conftest import SYSTEM, CallbackVerifier, free_port, mcp_http_client
 from tests.support.tokens import lawful_claims, sign, verifier
@@ -2437,3 +2438,140 @@ async def test_a_content_length_that_is_no_number_leaves_the_body_bounded_as_it_
         await app(cast("Any", scope), cast("Any", receive), cast("Any", send))
     assert sent[0]["status"] == 413
     assert reads == 2
+
+
+async def _init_with_client_info(
+    client: Any,
+    endpoint: str,
+    client_info: dict[str, str],
+    *,
+    headers: dict[str, str] | None = None,
+) -> str:
+    resp = await _post_rpc(
+        client,
+        endpoint,
+        "initialize",
+        {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": client_info,
+        },
+        headers=headers,
+        req_id=0,
+    )
+    assert resp.status_code == 200, resp.text
+    sid = resp.headers["mcp-session-id"]
+    notif_hdrs = {
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+        "MCP-Protocol-Version": "2025-11-25",
+        "Mcp-Session-Id": sid,
+        **(headers or {}),
+    }
+    notif = await client.post(
+        endpoint,
+        json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+        headers=notif_hdrs,
+    )
+    assert notif.status_code in {200, 202}, notif.text
+    return sid
+
+
+async def _served_call_clients(fs: AsyncVirtualFileSystem) -> list[tuple[str, str | None]]:
+    await fs._kernel_store.drain()
+    calls = fs._kernel_store.tables.calls
+
+    async def read(transaction: Any) -> list[tuple[str, str | None]]:
+        rows = (await transaction.execute(select(calls.c.verb, calls.c.client).order_by(calls.c.call_id))).all()
+        return [(str(r[0]), None if r[1] is None else str(r[1])) for r in rows]
+
+    return await fs._kernel_store.query(read)
+
+
+async def test_a_served_call_names_the_client() -> None:
+    """MCP verb and cli tool calls record clientInfo as name/version (or name when version is empty)."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    assert (await fs.write(path="/note.txt", content="hello\n", authority=SYSTEM)).success
+    await fs._kernel_store.drain()
+
+    app = await http_app(fs, HttpTransport(token_verifier=verifier(), allow_anonymous=True, allow_open=True))
+    async with app.lifespan(), mcp_http_client(app) as client:
+        # Standard name/version on /mcp/verbs and /mcp (cli + inner verb).
+        verb_sid = await _init_with_client_info(client, "/mcp/verbs", {"name": "claude-code", "version": "1.2.3"})
+        resp = await _post_rpc(
+            client,
+            "/mcp/verbs",
+            "tools/call",
+            {"name": "read", "arguments": {"path": "/note.txt"}},
+            headers={"Mcp-Session-Id": verb_sid},
+            req_id=1,
+        )
+        assert resp.status_code == 200 and not _extract_jsonrpc(resp)["result"]["isError"]
+
+        cli_sid = await _init_with_client_info(client, "/mcp", {"name": "claude-code", "version": "1.2.3"})
+        cli_resp = await _post_rpc(
+            client,
+            "/mcp",
+            "tools/call",
+            {"name": "cli", "arguments": {"line": "cat /note.txt"}},
+            headers={"Mcp-Session-Id": cli_sid},
+            req_id=2,
+        )
+        assert cli_resp.status_code == 200 and not _extract_jsonrpc(cli_resp)["result"]["isError"]
+
+        # Empty version falls back to bare name.
+        bare_sid = await _init_with_client_info(client, "/mcp/verbs", {"name": "minimal-client", "version": ""})
+        bare_resp = await _post_rpc(
+            client,
+            "/mcp/verbs",
+            "tools/call",
+            {"name": "stat", "arguments": {"path": "/note.txt"}},
+            headers={"Mcp-Session-Id": bare_sid},
+            req_id=3,
+        )
+        assert bare_resp.status_code == 200 and not _extract_jsonrpc(bare_resp)["result"]["isError"]
+
+    recorded = await _served_call_clients(fs)
+    await fs.close()
+
+    # First row is the direct Python setup write (no MCP client).
+    assert recorded[0] == ("write", None)
+    served = recorded[1:]
+    assert ("read", "claude-code/1.2.3") in served
+    assert ("cli", "claude-code/1.2.3") in served
+    assert ("stat", "minimal-client") in served
+    # Every inner verb run by cli inherited claude-code/1.2.3.
+    assert sum(1 for verb, label in served if verb == "read" and label == "claude-code/1.2.3") >= 2
+
+
+async def test_a_client_name_that_is_not_lawful_is_left_null() -> None:
+    """An unlawful MCP clientInfo name or version is stored as NULL without failing the served call."""
+    fs = AsyncVirtualFileSystem(storage=InMemoryStorage())
+    assert (await fs.write(path="/note.txt", content="ok", authority=SYSTEM)).success
+    await fs._kernel_store.drain()
+
+    app = await http_app(fs, HttpTransport(token_verifier=verifier(), allow_anonymous=True, allow_open=True))
+    async with app.lifespan(), mcp_http_client(app) as client:
+        for idx, info in enumerate(
+            [
+                {"name": "bad\nclient", "version": "1.0"},
+                {"name": "x" * 260, "version": "1"},
+                {"name": "", "version": "1.0"},
+            ],
+            start=1,
+        ):
+            sid = await _init_with_client_info(client, "/mcp/verbs", info)
+            resp = await _post_rpc(
+                client,
+                "/mcp/verbs",
+                "tools/call",
+                {"name": "read", "arguments": {"path": "/note.txt"}},
+                headers={"Mcp-Session-Id": sid},
+                req_id=idx,
+            )
+            assert resp.status_code == 200 and not _extract_jsonrpc(resp)["result"]["isError"]
+
+    recorded = await _served_call_clients(fs)
+    await fs.close()
+
+    assert recorded[1:] == [("read", None), ("read", None), ("read", None)]

@@ -15,6 +15,7 @@ from sqlalchemy import (
     DateTime,
     Double,
     Engine,
+    Integer,
     LargeBinary,
     MetaData,
     String,
@@ -81,6 +82,11 @@ TABLE_ATTRS = (
     "lex_postings",
     "lex_df",
     "lex_stats",
+    "rights_history",
+    "rights_history_subjects",
+    "trash_history",
+    "trash_history_subjects",
+    "trash_history_entries",
 )
 
 # Postgres truncates identifiers past 63 bytes; the tightest cap among the engines.
@@ -222,6 +228,11 @@ class TestBuildVFSTables:
             "vfs_signal_epochs",
             "vfs_grants",
             "vfs_memberships",
+            "vfs_rights_history",
+            "vfs_rights_history_subjects",
+            "vfs_trash_history",
+            "vfs_trash_history_subjects",
+            "vfs_trash_history_entries",
             "vfs_relabels",
             "vfs_principal_revisions",
             "vfs_embed_refusals",
@@ -246,9 +257,133 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_index_pending"] == ["encoded", "chunked", "indexable", "deleted_at", "id"]
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
 
-    def test_the_schema_format_is_36(self) -> None:
-        # Stored vfs_meta.trash_days beside body_version and explicit payload_kind: refuses an older database.
-        assert SCHEMA_FORMAT_VERSION == 36
+    def test_the_schema_format_is_39(self) -> None:
+        # Adds nullable call_id to vfs_versions, vfs_trash_history, and vfs_rights_history.
+        assert SCHEMA_FORMAT_VERSION == 39
+
+    def test_versions_table_has_indexed_call_id_before_body_columns(self, tables: VFSTables) -> None:
+        versions = tables.versions
+        assert "call_id" in versions.c
+        assert versions.c.call_id.nullable is True
+        assert isinstance(versions.c.call_id.type, ULIDKey)
+        assert list(versions.c.keys())[-3:] == ["content", "version_diff", "data"]
+        assert {str(i.name): [c.name for c in i.columns] for i in versions.indexes} == {
+            "ix_vfs_versions_call": ["call_id"]
+        }
+
+    def test_the_trash_history_tables_key_their_changes_and_index_all_five_lookups(self, tables: VFSTables) -> None:
+        """Breaks if a trash-history column drifts in order, type, nullability, key, or lookup index."""
+        history = tables.trash_history
+        subjects = tables.trash_history_subjects
+        entries = tables.trash_history_entries
+
+        assert [c.name for c in history.columns] == [
+            "change_id",
+            "changed_at",
+            "verb",
+            "actor",
+            "actor_kind",
+            "provenance",
+            "source_identity",
+            "call_id",
+        ]
+        assert [c.name for c in history.primary_key.columns] == ["change_id"]
+        assert {c.name for c in history.columns if c.nullable} == {"source_identity", "call_id"}
+        assert isinstance(history.c.change_id.type, ULIDKey)
+        assert isinstance(history.c.call_id.type, ULIDKey)
+        assert isinstance(history.c.changed_at.type, DateTime) and history.c.changed_at.type.timezone is True
+        assert [cast("String", history.c[n].type).length for n in ("verb", "actor_kind", "provenance")] == [16] * 3
+        assert {str(i.name): [c.name for c in i.columns] for i in history.indexes} == {
+            "ix_vfs_trash_history_actor": ["actor", "change_id"],
+            "ix_vfs_trash_history_call": ["call_id"],
+        }
+
+        assert [c.name for c in subjects.columns] == ["change_id", "principal_id"]
+        assert [c.name for c in subjects.primary_key.columns] == ["change_id", "principal_id"]
+        assert not [c.name for c in subjects.columns if c.nullable]
+        assert isinstance(subjects.c.change_id.type, ULIDKey)
+        assert {str(i.name): [c.name for c in i.columns] for i in subjects.indexes} == {
+            "ix_vfs_trash_history_subjects_principal": ["principal_id", "change_id"]
+        }
+
+        assert [c.name for c in entries.columns] == ["change_id", "entry_id", "kind", "path", "to_path"]
+        assert [c.name for c in entries.primary_key.columns] == ["change_id", "entry_id"]
+        assert {c.name for c in entries.columns if c.nullable} == {"to_path"}
+        assert isinstance(entries.c.change_id.type, ULIDKey) and isinstance(entries.c.entry_id.type, ULIDKey)
+        assert cast("String", entries.c.kind.type).length == 32
+        assert isinstance(entries.c.path.type, BytewiseString) and entries.c.path.type.length == MAX_PATH_LENGTH
+        assert isinstance(entries.c.to_path.type, BytewiseString) and entries.c.to_path.type.length == MAX_PATH_LENGTH
+        assert {str(i.name): [c.name for c in i.columns] for i in entries.indexes} == {
+            "ix_vfs_trash_history_entries_entry": ["entry_id", "change_id"],
+            "ix_vfs_trash_history_entries_path": ["path", "change_id"],
+        }
+
+        for table in (history, subjects, entries):
+            assert not table.foreign_keys
+            for dialect in (postgresql.dialect(), sqlite.dialect()):
+                assert table.name in str(CreateTable(table).compile(dialect=dialect))
+                for index in table.indexes:
+                    assert str(index.name) in str(CreateIndex(index).compile(dialect=dialect))
+
+    def test_the_rights_history_tables_key_their_changes_and_index_their_subjects(self, tables: VFSTables) -> None:
+        """Breaks if a history column drifts in order, type, nullability, key, or subject index."""
+        history, subjects = tables.rights_history, tables.rights_history_subjects
+        assert [c.name for c in history.columns] == [
+            "revision",
+            "ordinal",
+            "changed_at",
+            "verb",
+            "path_prefix",
+            "principal_id",
+            "group_id",
+            "level",
+            "previous_level",
+            "previous_revision",
+            "actor",
+            "actor_kind",
+            "provenance",
+            "source_identity",
+            "call_id",
+        ]
+        assert [c.name for c in history.primary_key.columns] == ["revision", "ordinal"]
+        assert not history.indexes
+        assert not history.foreign_keys
+        nullable = {c.name for c in history.columns if c.nullable}
+        assert nullable == {
+            "path_prefix",
+            "group_id",
+            "level",
+            "previous_level",
+            "previous_revision",
+            "source_identity",
+            "call_id",
+        }
+        assert isinstance(history.c.call_id.type, ULIDKey)
+        assert isinstance(history.c.revision.type, BigInteger)
+        assert isinstance(history.c.ordinal.type, Integer)
+        assert isinstance(history.c.changed_at.type, DateTime) and history.c.changed_at.type.timezone is True
+        assert isinstance(history.c.path_prefix.type, BytewiseString)
+        assert history.c.path_prefix.type.length == MAX_PATH_LENGTH
+        assert isinstance(history.c.previous_revision.type, BigInteger)
+        assert [
+            cast("String", history.c[n].type).length
+            for n in ("verb", "level", "previous_level", "actor_kind", "provenance")
+        ] == [16] * 5
+        assert [c.name for c in subjects.columns] == ["revision", "ordinal", "principal_id"]
+        assert [c.name for c in subjects.primary_key.columns] == ["revision", "ordinal", "principal_id"]
+        assert isinstance(subjects.c.revision.type, BigInteger) and isinstance(subjects.c.ordinal.type, Integer)
+        assert all(
+            c.autoincrement is False for c in (*history.primary_key.columns, subjects.c.revision, subjects.c.ordinal)
+        )
+        assert not [c.name for c in subjects.columns if c.nullable]
+        assert not subjects.foreign_keys
+        indexes = {str(index.name): [c.name for c in index.columns] for index in subjects.indexes}
+        assert indexes == {"ix_vfs_rights_history_subjects_principal": ["principal_id"]}
+        for table in (history, subjects):
+            for dialect in (postgresql.dialect(), sqlite.dialect()):
+                assert table.name in str(CreateTable(table).compile(dialect=dialect))
+                for index in table.indexes:
+                    assert "principal_id" in str(CreateIndex(index).compile(dialect=dialect))
 
     def test_the_replay_tables_key_their_answers_and_index_their_expiry(self, tables: VFSTables) -> None:
         """Breaks if a head can name two answers, a page lacks its key, or a reclaim must scan for expiry."""
@@ -746,6 +881,7 @@ class TestDDL:
         with engine.begin() as conn:
             conn.execute(insert(tables.meta), [row])
             assert conn.execute(select(tables.meta.c.trash_days)).scalar_one() == 90
+            assert conn.execute(select(tables.meta.c.history_days)).scalar_one() == 365
         with pytest.raises(IntegrityError), engine.begin() as conn:
             conn.execute(insert(tables.meta), [{**row, "id": 2}])
 
@@ -756,6 +892,17 @@ class TestDDL:
             "schema_format_version": SCHEMA_FORMAT_VERSION,
             "mount_identity": "0" * ULID_LENGTH,
             "trash_days": -1,
+        }
+        with pytest.raises(IntegrityError), engine.begin() as conn:
+            conn.execute(insert(tables.meta), [row])
+
+    def test_meta_table_rejects_negative_history_days(self, tables: VFSTables, engine: Engine) -> None:
+        tables.metadata.create_all(engine)
+        row = {
+            "id": 1,
+            "schema_format_version": SCHEMA_FORMAT_VERSION,
+            "mount_identity": "0" * ULID_LENGTH,
+            "history_days": -1,
         }
         with pytest.raises(IntegrityError), engine.begin() as conn:
             conn.execute(insert(tables.meta), [row])
@@ -803,6 +950,14 @@ def test_every_identity_column_takes_the_one_principal_id_length(tables: VFSTabl
         tables.grants.c.principal_id,
         tables.memberships.c.principal_id,
         tables.memberships.c.group_id,
+        tables.rights_history.c.principal_id,
+        tables.rights_history.c.group_id,
+        tables.rights_history.c.actor,
+        tables.rights_history.c.source_identity,
+        tables.rights_history_subjects.c.principal_id,
+        tables.trash_history.c.actor,
+        tables.trash_history.c.source_identity,
+        tables.trash_history_subjects.c.principal_id,
     )
     widths = [getattr(column.type, "length", None) for column in columns]
     assert widths == [vfs.authority.MAX_PRINCIPAL_ID_LENGTH] * len(columns)

@@ -678,7 +678,7 @@ class TestPlannerStatistics:
             await dispose(self, close)
 
         monkeypatch.setattr(AsyncEngine, "dispose", counted)
-        fs = AsyncVirtualFileSystem(storage=storage, close_timeout=math.inf)
+        fs = AsyncVirtualFileSystem(storage=storage, close_timeout=math.inf, log=False)
         traced = _trace(engine)
         first = asyncio.Event()
         _first_analyze(engine, first)
@@ -738,7 +738,7 @@ class TestPlannerStatistics:
         traced = _trace(engine)
         first = threading.Event()
         _first_analyze(engine, first)
-        facade = VirtualFileSystem(storage=storage, close_timeout=math.inf)
+        facade = VirtualFileSystem(storage=storage, close_timeout=math.inf, log=False)
         assert facade.write(entries=[Entry(path=Path("/one.txt"), content="x")]).success is True
         first.wait()
         facade.close()
@@ -1018,7 +1018,7 @@ class TestPlannerStatistics:
                 rival.execute("BEGIN IMMEDIATE")
                 held.set()
 
-        fs = AsyncVirtualFileSystem(storage=storage, close_timeout=0.01)
+        fs = AsyncVirtualFileSystem(storage=storage, close_timeout=0.01, log=False)
         disposed_pool = engine.sync_engine.pool
         traced = _trace(engine)
         assert (await fs.write(entries=[Entry(path=Path("/one.txt"), content="x")])).success is True

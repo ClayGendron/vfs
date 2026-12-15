@@ -1462,8 +1462,8 @@ class TestOrphanWindows:
         assert result.success is True
         warnings = [e for e in result.errors if e.severity == Severity.warning]
         assert [w.data["entry_id"] for w in warnings if w.data] == [*content_ids, *blob_ids, *version_ids]
-        # 1 empty roots slice + 3 content + 3 blobs + 3 versions slices = 10 slices (9 inter-slice seams).
-        assert seams_hit == 9
+        # 1 empty roots slice + 3 content + 3 blobs + 3 versions + 1 empty history slice = 11 slices (10 seams).
+        assert seams_hit == 10
         async with host.session_factory() as session:
             for table in (tables.content, tables.blobs, tables.versions):
                 assert (await session.execute(select(table.c.entry_id))).all() == []
