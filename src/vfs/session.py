@@ -230,7 +230,7 @@ class AsyncSession:
         """
         return await self._fs._turns(self._ref, after=after, limit=limit)
 
-    async def rewind(self, *, before_turn: str) -> Rewind:
+    async def rewind(self, *, before_turn: str, files: bool = False, preview: bool = False) -> Rewind:
         """Remove the turn ``before_turn`` and every later one, with what those turns were shown.
 
         The session then remembers what it remembered before that turn. A file read in a kept
@@ -249,12 +249,42 @@ class AsyncSession:
         through such a handle still reach a storage: an ``exec``, and a ``cli`` line whose long
         output is saved under the session's folder.
 
+        With ``files=True`` the rewind first puts back every entry the session wrote, made,
+        moved, deleted, restored or changed the mode of in those turns, and then removes the
+        turns. It is all or nothing. An entry is put back only where nobody else changed it since
+        the session's last change, where its earlier path is free and the directory above it
+        stands, and where the handle's authority may change it. When any one entry cannot be put
+        back, nothing is, no turn is removed, and the rewind raises the first reason's exception,
+        whose ``result`` is a report with one error for each such entry. The reason is at
+        ``data["vfs.rewind"]["reason"]``: ``changed``, ``not_there``, ``gone``, ``path_taken``,
+        ``no_parent``, ``name_too_long`` or ``not_empty``; a missing right is the storage's own
+        refusal. ``Rewind.files`` then holds a row for each entry put back, and ``Rewind.edges``
+        counts the edge changes of those turns, which are left as they are, as are rights and
+        changes made without a session. Each body put back is a new version of its file, and
+        what the rewind takes away goes to the trash.
+
+        Every step is an ordinary ``write``, ``delete``, ``restore`` or ``move`` as the handle's
+        authority, held to the version the entry was left at. A policy is shown each batch of
+        steps as that verb's step, every batch before the first change, and one denial stops the
+        rewind with nothing changed; the system authority is asked nothing. When another caller
+        changes an entry between the plan and its step, the step is refused, the rewind undoes
+        what it sent and raises, and the files stand as the session left them. An entry another
+        caller changed again while it was being returned is named in the report with the reason
+        ``left``, and stands as the rewind put it. A rewind stopped by a crash or a cancel is
+        finished by the same call.
+
+        ``preview=True`` with ``files=True`` returns the same report and changes nothing: a row
+        for each entry with the status it would end with, and an error for each one that blocks.
+        It asks no policy, answers ``turns`` and ``stamps`` as 0, and raises only for a session
+        or a turn that is not stored. ``preview=True`` alone raises ``ValidationError``.
+
         It raises ``TypeError`` for an id that is no ``str``, ``ValidationError`` for an unlawful
         one, and ``NotFoundError`` for a session that is no longer stored and for a turn the
-        session does not have, in which case nothing is removed. It judges no right, is no use
-        of the session, and leaves no row in the call log.
+        session does not have, in which case nothing is removed. Without ``files`` it judges no
+        right, and either way it is no use of the session and leaves no row of its own in the
+        call log; the steps of a rewind with files are logged as the calls they are.
         """
-        return await self._fs._rewind(self._ref, before_turn)
+        return await self._fs._rewind(self._ref, before_turn, authority=self._authority, files=files, preview=preview)
 
     async def fork(
         self,

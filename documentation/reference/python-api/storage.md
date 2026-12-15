@@ -36,6 +36,8 @@ from vfs import ResolvedPair, ScopeChannel, StorageBackend
 from vfs import FolderLeft, RecordPlace, VidMint
 from vfs import ChangeCursor, ChangePage, Filing
 from vfs import ChangeWhat, SessionChange
+from vfs import Beneath, EntryNow, PathNow
+from vfs import VersionReadTarget
 ```
 
 ::: vfs.StorageBackend
@@ -59,6 +61,16 @@ from vfs import ChangeWhat, SessionChange
 ::: vfs.ChangePage
 
 ::: vfs.ChangeCursor
+
+A rewind that puts files back plans from that record, and reads the mount through three more members of `SupportsSessionChanges`. `find_entries` answers where each entry of the record stands now, live or deleted, as an `EntryNow`, and the live entry at each path the plan needs free, as a `PathNow`. `entries_beneath` answers, a page at a time, every entry that goes with a directory when it is deleted, each as a `Beneath` with its vid. `read_versions` answers the body an entry held at an earlier version, named by a `VersionReadTarget`. All three judge the caller's right to list or read, send no lock and change nothing. A row a rewind's own step writes carries `undoes`, the id of the oldest row of the entry that the step undid, so a later rewind passes over what is already undone.
+
+::: vfs.EntryNow
+
+::: vfs.PathNow
+
+::: vfs.Beneath
+
+::: vfs.VersionReadTarget
 
 ## Typed Storage Calls
 

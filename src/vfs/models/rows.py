@@ -147,7 +147,7 @@ MODEL_COLUMN_RENAMES: Final[dict[str, dict[str, str]]] = {
 
 # First-touch writes this into the meta row; every later first touch compares
 # and refuses loudly on mismatch — never PRAGMA/catalog sniffing.
-SCHEMA_FORMAT_VERSION: Final = 40
+SCHEMA_FORMAT_VERSION: Final = 41
 
 # The partial indexes over the live rows alone that a listing page seeks: a directory's children, and a subtree.
 LIVE_CHILDREN_INDEX: Final = "ix_vfs_entries_live_children"
@@ -720,6 +720,8 @@ def build_vfs_tables(
         Column("distance_before", Float),
         Column("provenance_before", String(16)),
         Column("context_before", String(MAX_LINK_CONTEXT_LENGTH)),
+        # The id of the oldest row of the entry that a rewind's step undid; null on every other row.
+        Column("undoes", BigInteger().with_variant(Integer, "sqlite")),
         # The one read, newest first from a turn on, and the ending of a life are each a range of this.
         Index("ix_vfs_session_changes_life", "life", "turn_number", "id"),
         schema=schema,

@@ -99,7 +99,14 @@ if TYPE_CHECKING:
     from vfs.storage.calls import ChangingCall, KeyedStorageCall
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
-    from vfs.storage.session_changes import ChangeCursor, ChangePage
+    from vfs.storage.session_changes import (
+        Beneath,
+        ChangeCursor,
+        ChangePage,
+        EntryNow,
+        PathNow,
+        VersionReadTarget,
+    )
     from vfs.vid import VidOrAbsent
 
 
@@ -828,8 +835,9 @@ class SupportsSessionChanges(Protocol):
     A storage that declares the trait ``session_changes`` as
     ``recorded`` takes the keyword ``filing`` on each changing method
     and writes one row for each entry the change touched, in the
-    change's own transaction. The kernel calls these two members and no
-    caller's verb reaches them.
+    change's own transaction. The kernel calls these members and no
+    caller's verb reaches them: the first two keep and end the record,
+    and the other three are what a rewind that puts files back reads.
     """
 
     async def session_changes(
@@ -845,6 +853,32 @@ class SupportsSessionChanges(Protocol):
 
     async def end_session_changes(self, lives: Sequence[str]) -> Mapping[str, ResultError]:
         """Remove every row of each of *lives*, and answer each life that could not be ended with why."""
+        ...
+
+    async def find_entries(
+        self, *, entries: Sequence[tuple[str, int]], paths: Sequence[str], authority: Authority | None = None
+    ) -> tuple[Mapping[str, EntryNow], Mapping[str, PathNow]] | ResultError:
+        """Where each of *entries*, an entry id and a version, stands, and the live entry at each of *paths*.
+
+        An entry or a path *authority* may not list is answered as
+        absent. A storage that cannot be read answers its fact.
+        """
+        ...
+
+    async def read_versions(
+        self, *, targets: Sequence[VersionReadTarget], authority: Authority | None = None
+    ) -> Rows[EntryRow]:
+        """Each target's entry as it was at the version named, judged as ``read`` judges *authority* at its path."""
+        ...
+
+    async def entries_beneath(
+        self, *, entry_id: str, after: str | None = None, limit: int
+    ) -> tuple[Sequence[Beneath], str | None] | ResultError:
+        """One page, by path, of the entries that go with the directory *entry_id* when it is deleted.
+
+        The second value is where the next page begins, or ``None`` at
+        the end. Every entry is answered, whoever may list it.
+        """
         ...
 
 

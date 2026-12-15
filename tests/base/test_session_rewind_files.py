@@ -1,0 +1,1599 @@
+"""A rewind that puts files back: what it changes, what blocks it, and what it reports.
+
+Every count is of calls a storage received, of rows of the record, of questions a policy was asked or of
+refusals, and none reads a clock.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from sqlalchemy import event
+
+from tests.support.server_schemas import ENGINE_LEGS, server_storage
+from vfs import rewind as rewind_module
+from vfs.authority import Authority
+from vfs.base import AsyncVirtualFileSystem
+from vfs.decisions import Decision, policy
+from vfs.exceptions import NotFoundError, ValidationError, VFSError, WriteConflictError
+from vfs.kernel_store.sessions import life_of
+from vfs.kernel_store.store import KernelStoreUnavailable
+from vfs.models import Entry
+from vfs.paths import Path
+from vfs.results import ErrorKind, ResultError, Rows, classified
+from vfs.rewind import REWIND_BATCH, REWIND_MOVE_BATCH
+from vfs.steps import DeleteStep, MoveStep, Mutation, WriteStep
+from vfs.storage.backends.database import seams
+from vfs.storage.backends.memory import InMemoryStorage
+from vfs.storage.session_changes import CHANGES_PAGE_MAX, ChangePage
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Coroutine
+
+    from vfs.session import AsyncSession
+    from vfs.session_records import Rewind
+    from vfs.storage.session_changes import SessionChange
+
+SYSTEM = Authority.system()
+TRASH = "/.vfs/trash"
+ENGINES = [pytest.param(None, id="sqlite"), *ENGINE_LEGS]
+HANG_GUARD = 60
+
+
+@pytest.fixture
+def storage() -> InMemoryStorage:
+    return InMemoryStorage()
+
+
+@pytest.fixture
+async def fs(storage: InMemoryStorage) -> AsyncIterator[AsyncVirtualFileSystem]:
+    kernel = AsyncVirtualFileSystem(storage=storage, log=False)
+    assert (await kernel.write(path="/a.md", content="first\n", authority=SYSTEM)).success
+    yield kernel
+    await kernel.close()
+
+
+@pytest.fixture
+async def session(fs: AsyncVirtualFileSystem) -> AsyncSession:
+    return await fs.session("thread-7", principal="ann")
+
+
+async def body(fs: AsyncVirtualFileSystem, path: str) -> str | None:
+    """The text at *path*, or ``None`` when nothing live is there."""
+    read = await fs.read(path=path, authority=SYSTEM)
+    return read.rows[0].content if read.success else None
+
+
+async def live(fs: AsyncVirtualFileSystem, *paths: str) -> list[bool]:
+    """Whether something live stands at each of *paths*."""
+    return [(await fs.stat(path=path, authority=SYSTEM)).success for path in paths]
+
+
+async def trashed(fs: AsyncVirtualFileSystem, *paths: str) -> list[bool]:
+    """Whether a deleted row stands at each of *paths*, read at its trash path."""
+    return [(await fs.stat(path=TRASH + path, authority=SYSTEM)).success for path in paths]
+
+
+async def record(fs: AsyncVirtualFileSystem, storage: InMemoryStorage, owner: str = "ann") -> list[SessionChange]:
+    """Every row the session ``thread-7`` of *owner* holds on *storage*, oldest first."""
+    store = fs._kernel_store
+    life = await store.query(lambda transaction: life_of(store, transaction, (owner, "thread-7")))
+    assert life is not None
+    page = await storage.session_changes(life=life, from_turn=0, limit=CHANGES_PAGE_MAX)
+    assert isinstance(page, ChangePage) and page.cursor is None
+    return sorted(page.rows, key=lambda row: row.id)
+
+
+def shown(answer: Rewind) -> list[tuple[str, str | None]]:
+    """Each row of a rewind's report: the path and the status."""
+    assert answer.files is not None
+    return [(str(row.path), row.status) for row in answer.files.rows]
+
+
+def blocks(result: Any) -> list[tuple[str | None, ErrorKind, str]]:
+    """Each error of a refused rewind's report: its path, its kind and its reason."""
+    return [(error.path, error.kind, error.data["vfs.rewind"]["reason"]) for error in result.errors]
+
+
+def errors_of(refused: VFSError) -> list[ResultError]:
+    """The errors of a refused rewind's report."""
+    assert refused.result is not None
+    return list(refused.result.errors)
+
+
+async def turn_ids(session: AsyncSession) -> list[str]:
+    """The ids of the session's turns, oldest first."""
+    return [turn.id for turn in (await session.turns()).rows]
+
+
+async def ok(result: Any) -> Any:
+    answered = await result
+    assert answered.success, answered.errors
+    return answered
+
+
+class StopError(Exception):
+    """What a stopped call raises in place of being sent."""
+
+
+class Sent:
+    """The calls a rewind's walk sends through the kernel's four verbs, with a hook or a stop before one of them.
+
+    A hook runs in a context of its own, so what it changes is another
+    caller's and is filed under no session.
+    """
+
+    def __init__(self, fs: AsyncVirtualFileSystem, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.real: dict[str, Any] = {}
+        self.hooks: dict[int, Callable[[], Coroutine[Any, Any, object]]] = {}
+        self.stops: dict[int, type[BaseException]] = {}
+        self.count = 0
+        for verb in ("write", "delete", "restore", "move"):
+            self.real[verb] = getattr(fs, verb)
+            monkeypatch.setattr(fs, verb, self._wrapped(verb))
+
+    def before(self, number: int, hook: Callable[[], Coroutine[Any, Any, object]]) -> None:
+        """Run *hook* just before the call *number* from now, counted from 1."""
+        self.hooks[self.count + number] = hook
+
+    def stop_at(self, number: int, raising: type[BaseException] = StopError) -> None:
+        """Raise *raising* in place of sending the call *number* from now, counted from 1."""
+        self.stops[self.count + number] = raising
+
+    def _wrapped(self, verb: str) -> Callable[..., Awaitable[Any]]:
+        async def sent(*args: Any, **call: Any) -> Any:
+            self.count += 1
+            number = self.count
+            hook = self.hooks.pop(number, None)
+            if hook is not None:
+                await asyncio.get_running_loop().create_task(hook(), context=contextvars.Context())
+            if number in self.stops:
+                raise self.stops.pop(number)
+            self.calls.append((verb, {key: value for key, value in call.items() if key != "authority"}))
+            return await self.real[verb](*args, **call)
+
+        return sent
+
+
+# ---------------------------------------------------------------------------
+# What is put back
+# ---------------------------------------------------------------------------
+
+
+async def test_preview_without_files_is_refused_invalid(session: AsyncSession) -> None:
+    await session.start_turn("t1")
+    with pytest.raises(ValidationError, match="preview=True shows what files=True would put back; pass both"):
+        await session.rewind(before_turn="t1", preview=True)
+    assert await turn_ids(session) == ["t1"]
+
+
+async def test_a_write_an_edit_and_an_append_are_put_back_by_one_write_of_the_body_before(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: InMemoryStorage
+) -> None:
+    await session.start_turn("t0")
+    await ok(session.read(path="/a.md"))
+    await session.start_turn("t1")
+    await ok(session.write(path="/a.md", content="second\n"))
+    await ok(session.edit(path="/a.md", old="second", new="third"))
+    await ok(session.write(path="/a.md", content="more\n", append=True))
+    before = await record(fs, storage)
+    assert [row.what for row in before] == ["written", "written", "written"]
+
+    answer = await session.rewind(before_turn="t1", files=True)
+    assert await body(fs, "/a.md") == "first\n"
+    assert (answer.before_turn, answer.turns, answer.edges) == ("t1", 1, 0)
+    assert shown(answer) == [("/a.md", "updated")]
+    stat = (await fs.stat(path="/a.md", authority=SYSTEM)).rows[0]
+    assert answer.files is not None and answer.files.ops == ("rewind",)
+    assert (answer.files.rows[0].version, answer.files.rows[0].vid) == (5, stat.vid)
+    after = await record(fs, storage)
+    assert [(row.what, row.undoes) for row in after[3:]] == [("written", before[0].id)]
+    assert await turn_ids(session) == ["t0"]
+
+
+async def test_a_made_file_and_a_made_directory_go_to_the_trash(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    await session.start_turn("t1")
+    await ok(session.mkdir(path="/d"))
+    await ok(session.write(path="/d/new.md", content="new\n"))
+    await ok(session.write(path="/top.md", content="top\n"))
+    answer = await session.rewind(before_turn="t1", files=True)
+    assert await live(fs, "/d", "/d/new.md", "/top.md", "/a.md") == [False, False, False, True]
+    assert await trashed(fs, "/d", "/top.md") == [True, True]
+    assert shown(answer) == [("/top.md", "deleted"), ("/d/new.md", "deleted"), ("/d", "deleted")]
+
+
+async def test_a_write_with_parents_and_a_copy_of_a_tree_are_put_back_with_each_directory_after_what_is_beneath_it(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    assert (await fs.write(path="/src/x/one.md", content="1\n", parents=True, authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.write(path="/p/q/r.md", content="r\n", parents=True))
+    await ok(session.copy(src="/src", dest="/dst"))
+    await session.rewind(before_turn="t1", files=True)
+    assert await live(fs, "/p", "/p/q", "/p/q/r.md", "/dst", "/dst/x", "/dst/x/one.md") == [False] * 6
+    assert await live(fs, "/src/x/one.md") == [True]
+
+
+async def test_a_deleted_file_is_restored_and_a_moved_file_is_moved_back(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    assert (await fs.write(path="/b.md", content="b\n", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.delete(path="/a.md"))
+    await ok(session.move(src="/b.md", dest="/c.md"))
+    answer = await session.rewind(before_turn="t1", files=True)
+    assert await live(fs, "/a.md", "/b.md", "/c.md") == [True, True, False]
+    assert (await body(fs, "/a.md"), await body(fs, "/b.md")) == ("first\n", "b\n")
+    assert shown(answer) == [("/b.md", "created"), ("/a.md", "created")]
+
+
+async def test_a_move_over_a_file_is_put_back_with_the_replaced_file_restored(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    assert (await fs.write(path="/b.md", content="b\n", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.move(src="/b.md", dest="/a.md", replace=True))
+    await session.rewind(before_turn="t1", files=True)
+    assert (await body(fs, "/a.md"), await body(fs, "/b.md")) == ("first\n", "b\n")
+
+
+async def test_a_file_moved_away_and_replaced_by_a_new_file_comes_back_to_its_path(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    await session.start_turn("t1")
+    await ok(session.move(src="/a.md", dest="/old.md"))
+    await ok(session.write(path="/a.md", content="new\n"))
+    await session.rewind(before_turn="t1", files=True)
+    assert (await body(fs, "/a.md"), await live(fs, "/old.md")) == ("first\n", [False])
+    assert await trashed(fs, "/a.md") == [True]
+
+
+async def test_a_chmod_is_put_back_by_a_write_with_the_bit_before(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    await session.start_turn("t1")
+    await ok(session.chmod(path="/a.md", executable=True))
+    assert (await fs.stat(path="/a.md", authority=SYSTEM)).rows[0].executable is True
+    answer = await session.rewind(before_turn="t1", files=True)
+    assert (await fs.stat(path="/a.md", authority=SYSTEM)).rows[0].executable is False
+    assert await body(fs, "/a.md") == "first\n"
+    assert shown(answer) == [("/a.md", "updated")]
+
+
+async def test_a_swap_of_two_files_through_a_third_path_is_undone(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    assert (await fs.write(path="/b.md", content="b\n", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.move(src="/a.md", dest="/tmp.md"))
+    await ok(session.move(src="/b.md", dest="/a.md"))
+    await ok(session.move(src="/tmp.md", dest="/b.md"))
+    assert (await body(fs, "/a.md"), await body(fs, "/b.md")) == ("b\n", "first\n")
+    await session.rewind(before_turn="t1", files=True)
+    assert (await body(fs, "/a.md"), await body(fs, "/b.md")) == ("first\n", "b\n")
+    assert await live(fs, "/tmp.md") == [False]
+
+
+async def test_a_directory_moved_after_its_files_were_edited_is_moved_back_with_them(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    assert (await fs.write(path="/d/f.md", content="f\n", parents=True, authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.write(path="/d/f.md", content="edited\n"))
+    await ok(session.move(src="/d", dest="/e"))
+    await ok(session.write(path="/e/g.md", content="g\n"))
+    answer = await session.rewind(before_turn="t1", files=True)
+    assert await body(fs, "/d/f.md") == "f\n"
+    assert await live(fs, "/e", "/d/g.md") == [False, False]
+    assert await trashed(fs, "/e/g.md") == [True]
+    assert shown(answer) == [("/e/g.md", "deleted"), ("/d", "created"), ("/d/f.md", "created")]
+
+
+# ---------------------------------------------------------------------------
+# What blocks a rewind
+# ---------------------------------------------------------------------------
+
+
+async def test_a_file_changed_by_another_caller_blocks_and_nothing_is_put_back(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    await session.start_turn("t1")
+    await ok(session.write(path="/a.md", content="second\n"))
+    await ok(session.write(path="/new.md", content="new\n"))
+    assert (await fs.write(path="/a.md", content="theirs\n", authority=SYSTEM)).success
+    with pytest.raises(WriteConflictError) as refused:
+        await session.rewind(before_turn="t1", files=True)
+    assert blocks(refused.value.result) == [("/a.md", ErrorKind.conflict, "changed")]
+    error = errors_of(refused.value)[0]
+    assert error.data is not None and error.data["vfs.rewind"]["whats"] == ["written"]
+    assert error.retryable is False
+    assert "so nothing was put back" in error.message
+    assert (await body(fs, "/a.md"), await body(fs, "/new.md")) == ("theirs\n", "new\n")
+    assert await turn_ids(session) == ["t1"]
+
+
+async def test_a_path_taken_by_another_caller_blocks_as_path_taken(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    await session.start_turn("t1")
+    await ok(session.move(src="/a.md", dest="/b.md"))
+    assert (await fs.write(path="/a.md", content="theirs\n", authority=SYSTEM)).success
+    with pytest.raises(WriteConflictError) as refused:
+        await session.rewind(before_turn="t1", files=True)
+    assert blocks(refused.value.result) == [("/b.md", ErrorKind.exists, "path_taken")]
+    assert (await body(fs, "/a.md"), await body(fs, "/b.md")) == ("theirs\n", "first\n")
+
+
+async def test_a_destroyed_entry_blocks_as_gone(fs: AsyncVirtualFileSystem, session: AsyncSession) -> None:
+    await session.start_turn("t1")
+    await ok(session.delete(path="/a.md"))
+    assert (await fs.destroy(TRASH + "/a.md", authority=SYSTEM)).success
+    with pytest.raises(NotFoundError) as refused:
+        await session.rewind(before_turn="t1", files=True)
+    assert blocks(refused.value.result) == [("/a.md", ErrorKind.not_found, "gone")]
+
+
+async def test_a_file_made_and_deleted_or_destroyed_in_the_removed_turns_needs_nothing_and_is_unchanged(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: InMemoryStorage
+) -> None:
+    await session.start_turn("t1")
+    await ok(session.write(path="/scratch.md", content="s\n"))
+    await ok(session.delete(path="/scratch.md"))
+    await ok(session.write(path="/gone.md", content="g\n"))
+    await ok(session.delete(path="/gone.md"))
+    assert (await fs.destroy(TRASH + "/gone.md", authority=SYSTEM)).success
+    rows = len(await record(fs, storage))
+    answer = await session.rewind(before_turn="t1", files=True)
+    assert shown(answer) == [("/gone.md", "unchanged"), ("/scratch.md", "unchanged")]
+    assert answer.files is not None and answer.files.rows[0].vid is None
+    assert len(await record(fs, storage)) == rows
+    assert await trashed(fs, "/scratch.md") == [True]
+
+
+# ---------------------------------------------------------------------------
+# A preview
+# ---------------------------------------------------------------------------
+
+
+async def test_a_preview_returns_the_report_and_sends_no_insert_update_or_delete(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: InMemoryStorage
+) -> None:
+    await session.start_turn("t1")
+    await ok(session.write(path="/a.md", content="second\n"))
+    await ok(session.write(path="/new.md", content="new\n"))
+    await fs._kernel_store.drain()
+    sent: list[str] = []
+    listeners = [
+        (engine, lambda *args: sent.append(args[2]))
+        for engine in (storage._host.engine.sync_engine, fs._kernel_store._engine_core().engine.sync_engine)
+    ]
+    for engine, listener in listeners:
+        event.listen(engine, "before_cursor_execute", listener)
+    answer = await session.rewind(before_turn="t1", files=True, preview=True)
+    for engine, listener in listeners:
+        event.remove(engine, "before_cursor_execute", listener)
+    assert shown(answer) == [("/new.md", "deleted"), ("/a.md", "updated")]
+    assert sent and [sql for sql in sent if sql.split(None, 1)[0] in {"INSERT", "UPDATE", "DELETE"}] == []
+    assert (await body(fs, "/a.md"), await body(fs, "/new.md")) == ("second\n", "new\n")
+
+
+async def test_a_preview_answers_turns_and_stamps_as_zero(session: AsyncSession) -> None:
+    await session.start_turn("t1")
+    await ok(session.write(path="/a.md", content="second\n"))
+    answer = await session.rewind(before_turn="t1", files=True, preview=True)
+    assert (answer.before_turn, answer.turns, answer.stamps, answer.edges) == ("t1", 0, 0, 0)
+    assert await turn_ids(session) == ["t1"]
+
+
+async def test_a_preview_returns_its_blocks_and_does_not_raise(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    await session.start_turn("t1")
+    await ok(session.write(path="/a.md", content="second\n"))
+    assert (await fs.write(path="/a.md", content="theirs\n", authority=SYSTEM)).success
+    answer = await session.rewind(before_turn="t1", files=True, preview=True)
+    assert answer.files is not None and answer.files.rows == ()
+    assert blocks(answer.files) == [("/a.md", ErrorKind.conflict, "changed")]
+    with pytest.raises(NotFoundError):
+        await session.rewind(before_turn="never", files=True, preview=True)
+
+
+# ---------------------------------------------------------------------------
+# The memory after the files
+# ---------------------------------------------------------------------------
+
+
+async def test_a_put_back_files_kept_stamp_moves_to_its_new_vid_and_its_next_edit_goes_through(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    await session.start_turn("t0")
+    await ok(session.read(path="/a.md"))
+    await session.start_turn("t1")
+    await ok(session.write(path="/a.md", content="second\n"))
+    await session.rewind(before_turn="t1", files=True)
+    await session.start_turn("t2")
+    await ok(session.edit(path="/a.md", old="first", new="again"))
+    assert await body(fs, "/a.md") == "again\n"
+
+
+async def test_a_stamp_of_another_state_is_kept_and_the_next_edit_is_refused(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    await session.start_turn("t0")
+    await ok(session.read(path="/a.md"))
+    assert (await fs.write(path="/a.md", content="theirs\n", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    assert (await session.write(path="/b.md", content="b\n")).success
+    assert (await fs.write(path="/a.md", content="mine\n", authority=session.authority)).success
+    await session.rewind(before_turn="t1", files=True)
+    await session.start_turn("t2")
+    refused = await session.edit(path="/a.md", old="mine", new="again")
+    assert not refused.success and [error.kind for error in refused.errors] == [ErrorKind.changed]
+
+
+async def test_edges_are_not_put_back_and_are_counted(fs: AsyncVirtualFileSystem, session: AsyncSession) -> None:
+    assert (await fs.write(path="/b.md", content="b\n", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.mkedge(source="/a.md", target="/b.md", edge_type="cites"))
+    answer = await session.rewind(before_turn="t1", files=True)
+    assert (answer.edges, shown(answer)) == (1, [])
+    kept = await fs.rmedge(source="/a.md", target="/b.md", edge_type="cites", authority=SYSTEM)
+    assert kept.success and len(kept.rows) == 1
+
+
+async def test_a_rewind_without_files_then_one_with_files_puts_back_the_removed_turns_too(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    await session.start_turn("t1")
+    await session.start_turn("t2")
+    await ok(session.write(path="/a.md", content="second\n"))
+    await session.rewind(before_turn="t2")
+    assert await body(fs, "/a.md") == "second\n"
+    answer = await session.rewind(before_turn="t1", files=True)
+    assert (await body(fs, "/a.md"), shown(answer)) == ("first\n", [("/a.md", "updated")])
+
+
+async def test_a_later_rewind_to_an_earlier_turn_folds_what_an_earlier_rewind_put_back(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: InMemoryStorage
+) -> None:
+    await session.start_turn("t1")
+    await ok(session.write(path="/one.md", content="1\n"))
+    await session.start_turn("t2")
+    await ok(session.write(path="/a.md", content="second\n"))
+    await session.rewind(before_turn="t2", files=True)
+    rows = len(await record(fs, storage))
+    answer = await session.rewind(before_turn="t1", files=True)
+    assert shown(answer) == [("/a.md", "unchanged"), ("/one.md", "deleted")]
+    assert len(await record(fs, storage)) == rows + 1
+    assert (await body(fs, "/a.md"), await live(fs, "/one.md")) == ("first\n", [False])
+
+
+# ---------------------------------------------------------------------------
+# The policies
+# ---------------------------------------------------------------------------
+
+
+async def test_a_policy_typed_delete_step_is_asked_of_a_rewind_deleting_beneath_its_path_and_its_denial_changes_nothing(
+    storage: InMemoryStorage,
+) -> None:
+    asked: list[Any] = []
+
+    @policy
+    async def keep_contracts(step: DeleteStep | MoveStep) -> Decision:
+        asked.append(step)
+        return Decision.deny("contracts are kept") if step.touches("/contracts") else Decision.allow()
+
+    fs = AsyncVirtualFileSystem(storage=storage, log=False, policies=[keep_contracts])
+    try:
+        assert (await fs.mkdir(path="/contracts", authority=SYSTEM)).success
+        session = await fs.session("thread-7", principal="ann")
+        await session.start_turn("t1")
+        await ok(session.write(path="/contracts/new.md", content="new\n"))
+        await ok(session.write(path="/free.md", content="free\n"))
+        asked.clear()
+        with pytest.raises(WriteConflictError) as refused:
+            await session.rewind(before_turn="t1", files=True)
+        assert [error.kind for error in errors_of(refused.value)] == [ErrorKind.policy_denied]
+        assert [type(step).__name__ for step in asked] == ["DeleteStep"]
+        assert await live(fs, "/contracts/new.md", "/free.md") == [True, True]
+        assert await turn_ids(session) == ["t1"]
+    finally:
+        await fs.close()
+
+
+async def test_the_system_authority_is_asked_no_policy(storage: InMemoryStorage) -> None:
+    asked: list[Any] = []
+
+    @policy
+    async def watch(step: Mutation) -> Decision:
+        asked.append(step)
+        return Decision.deny("no")
+
+    fs = AsyncVirtualFileSystem(storage=storage, log=False, policies=[watch])
+    try:
+        session = await fs.session("thread-7", authority=SYSTEM)
+        await session.start_turn("t1")
+        await ok(session.write(path="/new.md", content="new\n"))
+        await session.rewind(before_turn="t1", files=True)
+        assert asked == [] and await live(fs, "/new.md") == [False]
+    finally:
+        await fs.close()
+
+
+async def test_a_write_step_question_carries_the_bodies_put_back_and_none_are_read_when_no_policy_is_typed_for_write(
+    storage: InMemoryStorage,
+) -> None:
+    asked: list[WriteStep] = []
+
+    @policy
+    async def watch(step: WriteStep) -> Decision:
+        asked.append(step)
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(storage=storage, log=False, policies=[watch])
+    try:
+        assert (await fs.write(path="/a.md", content="first\n", authority=SYSTEM)).success
+        session = await fs.session("thread-7", principal="ann")
+        await session.start_turn("t1")
+        await ok(session.write(path="/a.md", content="second\n"))
+        asked.clear()
+        await session.rewind(before_turn="t1", files=True)
+        assert [[entry.content for entry in step.entries or ()] for step in asked] == [["first\n"]]
+        assert await body(fs, "/a.md") == "first\n"
+    finally:
+        await fs.close()
+
+
+async def test_a_block_raises_with_every_block_and_leaves_the_memory_and_the_files(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    assert (await fs.write(path="/b.md", content="b\n", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.write(path="/a.md", content="second\n"))
+    await ok(session.write(path="/b.md", content="second\n"))
+    await ok(session.write(path="/new.md", content="new\n"))
+    for path in ("/a.md", "/b.md"):
+        assert (await fs.write(path=path, content="theirs\n", authority=SYSTEM)).success
+    with pytest.raises(VFSError) as refused:
+        await session.rewind(before_turn="t1", files=True)
+    result = refused.value.result
+    assert isinstance(result, Rows) and result.rows == ()
+    assert sorted(blocks(result)) == [
+        ("/a.md", ErrorKind.conflict, "changed"),
+        ("/b.md", ErrorKind.conflict, "changed"),
+    ]
+    assert await live(fs, "/new.md") == [True]
+    assert await turn_ids(session) == ["t1"]
+
+
+# ---------------------------------------------------------------------------
+# Holding names
+# ---------------------------------------------------------------------------
+
+
+async def test_a_made_file_where_the_session_deleted_another_is_deleted_under_a_holding_name(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: InMemoryStorage
+) -> None:
+    await session.start_turn("t1")
+    await ok(session.delete(path="/a.md"))
+    await ok(session.write(path="/a.md", content="new\n"))
+    made = (await record(fs, storage))[1]
+    assert made.what == "made"
+    answer = await session.rewind(before_turn="t1", files=True)
+    holding = f"/a.md.vfs-rewound-{made.id}"
+    assert await body(fs, "/a.md") == "first\n"
+    assert await trashed(fs, holding) == [True]
+    assert await live(fs, holding) == [False]
+    assert shown(answer) == [(holding, "deleted"), ("/a.md", "created")]
+    rows = (await record(fs, storage))[2:]
+    assert [(row.what, row.undoes) for row in rows] == [
+        ("moved", None),
+        ("deleted", made.id),
+        ("restored", made.id - 1),
+    ]
+
+
+async def test_a_made_entry_left_at_its_holding_path_is_moved_back_and_its_steps_start_over(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await session.start_turn("t1")
+    await ok(session.delete(path="/a.md"))
+    await ok(session.write(path="/a.md", content="new\n"))
+    made = (await record(fs, storage))[1]
+    holding = f"/a.md.vfs-rewound-{made.id}"
+    sent = Sent(fs, monkeypatch)
+    sent.stop_at(2)
+    with pytest.raises(StopError):
+        await session.rewind(before_turn="t1", files=True)
+    assert await live(fs, holding, "/a.md") == [True, False]
+    assert await turn_ids(session) == ["t1"]
+
+    sent.calls.clear()
+    await session.rewind(before_turn="t1", files=True)
+    assert [verb for verb, _ in sent.calls] == ["move", "move", "delete", "restore"]
+    assert await body(fs, "/a.md") == "first\n"
+    assert await live(fs, holding) == [False]
+    assert await trashed(fs, holding) == [True]
+    assert await turn_ids(session) == []
+
+
+async def test_a_holding_name_that_would_be_too_long_blocks_as_name_too_long(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    long = "/" + "n" * 250 + ".md"
+    assert (await fs.write(path=long, content="old\n", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.delete(path=long))
+    await ok(session.write(path=long, content="new\n"))
+    answer = await session.rewind(before_turn="t1", files=True, preview=True)
+    assert answer.files is not None
+    assert blocks(answer.files) == [(long, ErrorKind.invalid, "name_too_long")]
+    assert await body(fs, long) == "new\n"
+
+
+async def test_a_made_and_deleted_file_in_front_of_an_older_deleted_file_is_restored_and_deleted_under_a_holding_name(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: InMemoryStorage
+) -> None:
+    await session.start_turn("t1")
+    await ok(session.delete(path="/a.md"))
+    await ok(session.write(path="/a.md", content="new\n"))
+    await ok(session.delete(path="/a.md"))
+    made = (await record(fs, storage))[1]
+    await session.rewind(before_turn="t1", files=True)
+    assert await body(fs, "/a.md") == "first\n"
+    assert await trashed(fs, f"/a.md.vfs-rewound-{made.id}") == [True]
+    rows = (await record(fs, storage))[3:]
+    assert [row.what for row in rows] == ["restored", "moved", "deleted", "restored"]
+
+
+# ---------------------------------------------------------------------------
+# A directory the session restored
+# ---------------------------------------------------------------------------
+
+
+async def tree(fs: AsyncVirtualFileSystem) -> None:
+    """A directory ``/d`` holding a file and a file two levels down, deleted whole by another caller."""
+    for path in ("/d/f.md", "/d/s/g.md"):
+        assert (await fs.write(path=path, content=path + "\n", parents=True, authority=SYSTEM)).success
+    assert (await fs.delete(path="/d", authority=SYSTEM)).success
+
+
+async def test_a_restored_directory_goes_back_to_the_trash_with_its_members_as_one_set(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await tree(fs)
+    await session.start_turn("t1")
+    await ok(session.restore(path="/d"))
+    assert await live(fs, "/d", "/d/f.md", "/d/s", "/d/s/g.md") == [True] * 4
+    sent = Sent(fs, monkeypatch)
+    answer = await session.rewind(before_turn="t1", files=True)
+    assert await live(fs, "/d", "/d/f.md", "/d/s", "/d/s/g.md") == [False] * 4
+    assert shown(answer) == [("/d", "deleted")]
+    [(verb, call)] = sent.calls
+    assert (verb, call["cascade"]) == ("delete", True)
+    assert sorted(call["paths"]) == ["/d", "/d/f.md", "/d/s", "/d/s/g.md"]
+    assert sorted(call["if_vids"]) == ["/d", "/d/f.md", "/d/s", "/d/s/g.md"]
+    assert (await fs.restore(path="/d", authority=SYSTEM)).success
+    assert await live(fs, "/d", "/d/f.md", "/d/s", "/d/s/g.md") == [True] * 4
+
+
+async def test_a_restored_directory_with_another_callers_file_at_any_depth_blocks_as_not_empty(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    await tree(fs)
+    await session.start_turn("t1")
+    await ok(session.restore(path="/d"))
+    assert (await fs.write(path="/d/s/t/new.md", content="theirs\n", parents=True, authority=SYSTEM)).success
+    with pytest.raises(VFSError) as refused:
+        await session.rewind(before_turn="t1", files=True)
+    assert blocks(refused.value.result) == [("/d", ErrorKind.not_empty, "not_empty")]
+    assert await live(fs, "/d", "/d/s/t/new.md") == [True, True]
+
+
+async def test_a_restored_directory_whose_member_another_caller_wrote_blocks_as_not_empty(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    await tree(fs)
+    await session.start_turn("t1")
+    await ok(session.restore(path="/d"))
+    assert (await fs.write(path="/d/s/g.md", content="theirs\n", authority=SYSTEM)).success
+    with pytest.raises(VFSError) as refused:
+        await session.rewind(before_turn="t1", files=True)
+    assert blocks(refused.value.result) == [("/d", ErrorKind.not_empty, "not_empty")]
+    assert await body(fs, "/d/s/g.md") == "theirs\n"
+
+
+async def test_a_directory_restored_with_to_is_moved_back_to_where_it_was_deleted_and_deleted_there_with_every_member(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await tree(fs)
+    await session.start_turn("t1")
+    await ok(session.restore(path="/d", to="/e"))
+    assert await live(fs, "/e/f.md", "/e/s/g.md", "/d") == [True, True, False]
+    sent = Sent(fs, monkeypatch)
+    answer = await session.rewind(before_turn="t1", files=True)
+    assert [verb for verb, _ in sent.calls] == ["move", "delete"]
+    assert sorted(sent.calls[1][1]["paths"]) == ["/d", "/d/f.md", "/d/s", "/d/s/g.md"]
+    assert await live(fs, "/e", "/d") == [False, False]
+    assert shown(answer) == [("/d", "deleted")]
+    assert (await fs.restore(path="/d", authority=SYSTEM)).success
+    assert await live(fs, "/d/f.md", "/d/s/g.md") == [True, True]
+
+
+async def test_a_file_restored_with_to_is_moved_back_and_deleted_at_the_path_it_was_deleted_at(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    assert (await fs.delete(path="/a.md", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.restore(path="/a.md", to="/b.md"))
+    answer = await session.rewind(before_turn="t1", files=True)
+    assert await live(fs, "/a.md", "/b.md") == [False, False]
+    assert await trashed(fs, "/a.md", "/b.md") == [True, False]
+    assert shown(answer) == [("/a.md", "deleted")]
+    assert (await fs.restore(path="/a.md", authority=SYSTEM)).success
+    assert await body(fs, "/a.md") == "first\n"
+
+
+async def test_a_restore_with_to_whose_earlier_path_another_caller_took_blocks_as_path_taken(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    assert (await fs.delete(path="/a.md", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.restore(path="/a.md", to="/b.md"))
+    assert (await fs.write(path="/a.md", content="theirs\n", authority=SYSTEM)).success
+    with pytest.raises(VFSError) as refused:
+        await session.rewind(before_turn="t1", files=True)
+    assert blocks(refused.value.result) == [("/b.md", ErrorKind.exists, "path_taken")]
+    assert (await body(fs, "/a.md"), await body(fs, "/b.md")) == ("theirs\n", "first\n")
+
+
+async def test_a_member_directory_the_session_restored_goes_back_to_the_trash_as_its_own_set_with_what_it_brought_back(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    await tree(fs)
+    assert (await fs.mkdir(path="/d", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.restore(path="/d/s"))
+    assert await live(fs, "/d/s", "/d/s/g.md", "/d/f.md") == [True, True, False]
+    answer = await session.rewind(before_turn="t1", files=True)
+    assert await live(fs, "/d", "/d/s", "/d/s/g.md") == [True, False, False]
+    assert shown(answer) == [("/d/s", "deleted")]
+    assert (await fs.restore(path="/d/s", authority=SYSTEM)).success
+    assert await live(fs, "/d/s", "/d/s/g.md") == [True, True]
+
+
+async def test_a_file_made_in_a_directory_the_session_then_deleted_is_deleted_again_after_the_directorys_restore(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    assert (await fs.write(path="/d/f.md", content="f\n", parents=True, authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.write(path="/d/new.md", content="new\n"))
+    await ok(session.delete(path="/d"))
+    answer = await session.rewind(before_turn="t1", files=True)
+    assert await live(fs, "/d", "/d/f.md", "/d/new.md") == [True, True, False]
+    assert await trashed(fs, "/d/new.md") == [True]
+    assert shown(answer) == [("/d", "created"), ("/d/new.md", "deleted")]
+
+
+# ---------------------------------------------------------------------------
+# More that blocks
+# ---------------------------------------------------------------------------
+
+
+async def test_a_made_directory_is_deleted_held_to_its_vid_and_another_callers_directory_at_its_path_blocks(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await session.start_turn("t1")
+    await ok(session.mkdir(path="/made"))
+    await session.start_turn("t2")
+    await ok(session.mkdir(path="/kept"))
+    vid = (await fs.stat(path="/kept", authority=SYSTEM)).rows[0].vid
+    sent = Sent(fs, monkeypatch)
+    await session.rewind(before_turn="t2", files=True)
+    [(verb, call)] = sent.calls
+    assert (verb, call["cascade"], call["if_vids"]) == ("delete", False, {"/kept": vid})
+
+    assert (await sent.real["move"](src="/made", dest="/theirs", authority=SYSTEM)).success
+    assert (await fs.mkdir(path="/made", authority=SYSTEM)).success
+    with pytest.raises(NotFoundError) as refused:
+        await session.rewind(before_turn="t1", files=True)
+    assert blocks(refused.value.result) == [("/theirs", ErrorKind.not_found, "not_there")]
+    assert await live(fs, "/made", "/theirs") == [True, True]
+
+
+async def test_a_change_of_another_caller_between_two_of_the_sessions_blocks_as_changed(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    await session.start_turn("t1")
+    await ok(session.write(path="/a.md", content="second\n"))
+    assert (await fs.write(path="/a.md", content="theirs\n", authority=SYSTEM)).success
+    await ok(session.read(path="/a.md"))
+    await ok(session.write(path="/a.md", content="third\n"))
+    with pytest.raises(WriteConflictError) as refused:
+        await session.rewind(before_turn="t1", files=True)
+    assert blocks(refused.value.result) == [("/a.md", ErrorKind.conflict, "changed")]
+    assert (errors_of(refused.value)[0].data or {})["vfs.rewind"]["whats"] == ["written", "written"]
+    assert await body(fs, "/a.md") == "third\n"
+
+
+async def test_a_restore_or_a_move_back_into_a_directory_another_caller_deleted_blocks_as_no_parent(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    for path in ("/p/gone.md", "/q/moved.md"):
+        assert (await fs.write(path=path, content="x\n", parents=True, authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.delete(path="/p/gone.md"))
+    await ok(session.move(src="/q/moved.md", dest="/moved.md"))
+    for path in ("/p", "/q"):
+        assert (await fs.delete(path=path, authority=SYSTEM)).success
+    with pytest.raises(NotFoundError) as refused:
+        await session.rewind(before_turn="t1", files=True)
+    assert sorted(blocks(refused.value.result)) == [
+        ("/moved.md", ErrorKind.not_found, "no_parent"),
+        ("/p/gone.md", ErrorKind.not_found, "no_parent"),
+    ]
+    assert await live(fs, "/moved.md") == [True]
+
+
+async def test_a_made_directory_holding_another_callers_file_blocks_as_not_empty(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    await session.start_turn("t1")
+    await ok(session.mkdir(path="/d"))
+    await ok(session.write(path="/d/mine.md", content="mine\n"))
+    assert (await fs.write(path="/d/theirs.md", content="theirs\n", authority=SYSTEM)).success
+    with pytest.raises(VFSError) as refused:
+        await session.rewind(before_turn="t1", files=True)
+    assert blocks(refused.value.result) == [("/d", ErrorKind.not_empty, "not_empty")]
+    assert await live(fs, "/d", "/d/mine.md", "/d/theirs.md") == [True, True, True]
+
+
+# ---------------------------------------------------------------------------
+# Rights, mounts and the order of the questions
+# ---------------------------------------------------------------------------
+
+
+async def test_a_missing_right_found_by_admits_blocks_before_any_step(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await session.start_turn("t1")
+    await ok(session.write(path="/a.md", content="second\n"))
+    await ok(session.write(path="/new.md", content="new\n"))
+    assert (await fs.set_posture("/", "read", authority=SYSTEM)).success
+    sent = Sent(fs, monkeypatch)
+    with pytest.raises(VFSError) as refused:
+        await session.rewind(before_turn="t1", files=True)
+    kinds = {error.kind for error in errors_of(refused.value)}
+    assert kinds == {ErrorKind.permission_denied}
+    assert sent.calls == []
+    assert (await body(fs, "/a.md"), await live(fs, "/new.md")) == ("second\n", [True])
+    assert await turn_ids(session) == ["t1"]
+    preview = await session.rewind(before_turn="t1", files=True, preview=True)
+    assert preview.files is not None and preview.files.rows == ()
+    assert {error.kind for error in preview.files.errors} == {ErrorKind.permission_denied}
+
+
+async def test_a_block_on_one_mount_stops_every_mount(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await fs.add_mount(InMemoryStorage(), "/data")
+    assert (await fs.write(path="/data/x.md", content="x\n", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.write(path="/a.md", content="second\n"))
+    await ok(session.write(path="/data/x.md", content="second\n"))
+    assert (await fs.write(path="/data/x.md", content="theirs\n", authority=SYSTEM)).success
+    sent = Sent(fs, monkeypatch)
+    with pytest.raises(WriteConflictError) as refused:
+        await session.rewind(before_turn="t1", files=True)
+    assert blocks(refused.value.result) == [("/data/x.md", ErrorKind.conflict, "changed")]
+    assert sent.calls == []
+    assert await body(fs, "/a.md") == "second\n"
+
+    assert (await sent.real["write"](path="/data/y.md", content="y\n", authority=SYSTEM)).success
+    await session.start_turn("t2")
+    await ok(session.write(path="/a.md", content="third\n"))
+    await ok(session.write(path="/data/y.md", content="second\n"))
+    answer = await session.rewind(before_turn="t2", files=True)
+    assert shown(answer) == [("/a.md", "updated"), ("/data/y.md", "updated")]
+    assert (await body(fs, "/a.md"), await body(fs, "/data/y.md")) == ("second\n", "y\n")
+
+
+async def test_every_batch_is_asked_before_the_first_step_and_no_step_is_shown_again(
+    storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[tuple[str, int]] = []
+    sent: list[Sent] = []
+
+    @policy
+    async def watch(step: Mutation) -> Decision:
+        asked.append((type(step).__name__, len(sent[0].calls) if sent else -1))
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(storage=storage, log=False, policies=[watch])
+    try:
+        for path in ("/a.md", "/b.md"):
+            assert (await fs.write(path=path, content="first\n", authority=SYSTEM)).success
+        session = await fs.session("thread-7", principal="ann")
+        await session.start_turn("t1")
+        await ok(session.write(path="/a.md", content="second\n"))
+        await ok(session.write(path="/new.md", content="new\n"))
+        await ok(session.delete(path="/b.md"))
+        asked.clear()
+        sent.append(Sent(fs, monkeypatch))
+        await session.rewind(before_turn="t1", files=True)
+        assert asked == [("RestoreStep", 0), ("DeleteStep", 0), ("WriteStep", 0)]
+        assert [verb for verb, _ in sent[0].calls] == ["restore", "delete", "write"]
+    finally:
+        await fs.close()
+
+
+# ---------------------------------------------------------------------------
+# A walk stopped by a race, and its undo
+# ---------------------------------------------------------------------------
+
+
+async def raced(fs: AsyncVirtualFileSystem, session: AsyncSession) -> None:
+    """Three files, and a turn that wrote ``/z.md``, made ``/new.md`` and deleted ``/b.md``, in that order."""
+    for path in ("/b.md", "/z.md"):
+        assert (await fs.write(path=path, content="first\n", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.write(path="/z.md", content="mine\n"))
+    await ok(session.write(path="/new.md", content="new\n"))
+    await ok(session.delete(path="/b.md"))
+
+
+def theirs(sent: Sent, *paths: str) -> Callable[[], Coroutine[Any, Any, object]]:
+    """A hook in which another caller writes each of *paths*."""
+
+    async def hook() -> None:
+        for path in paths:
+            assert (await sent.real["write"](path=path, content="theirs\n", authority=SYSTEM)).success
+
+    return hook
+
+
+async def test_a_step_refused_by_a_race_undoes_every_batch_sent_and_leaves_the_files_as_the_session_left_them(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await raced(fs, session)
+    sent = Sent(fs, monkeypatch)
+    sent.before(3, theirs(sent, "/z.md"))
+    with pytest.raises(WriteConflictError) as refused:
+        await session.rewind(before_turn="t1", files=True)
+    report = refused.value.result
+    assert isinstance(report, Rows) and report.rows == ()
+    assert [(error.path, error.kind) for error in report.errors] == [("/z.md", ErrorKind.conflict)]
+    assert [verb for verb, _ in sent.calls] == ["restore", "delete", "write", "restore", "delete"]
+    assert await live(fs, "/b.md", "/new.md") == [False, True]
+    assert (await body(fs, "/new.md"), await body(fs, "/z.md")) == ("new\n", "theirs\n")
+    assert await trashed(fs, "/b.md") == [True]
+    assert await turn_ids(session) == ["t1"]
+    rows = (await record(fs, storage))[3:]
+    assert [row.what for row in rows] == ["restored", "deleted", "restored", "deleted"]
+    assert [row.undoes for row in rows[2:]] == [rows[1].id, rows[0].id]
+
+
+async def test_an_undo_step_refused_by_a_further_race_is_sent_one_a_call_and_its_entry_is_named_left(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for path in ("/b.md", "/x1.md", "/x2.md", "/x3.md"):
+        assert (await fs.write(path=path, content="first\n", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.delete(path="/b.md"))
+    for path in ("/x1.md", "/x2.md", "/x3.md"):
+        await ok(session.write(path=path, content="mine\n"))
+    sent = Sent(fs, monkeypatch)
+    sent.before(2, theirs(sent, "/b.md"))
+    sent.before(3, theirs(sent, "/x2.md"))
+    with pytest.raises(VFSError) as refused:
+        await session.rewind(before_turn="t1", files=True)
+    report = refused.value.result
+    assert isinstance(report, Rows)
+    assert (report.errors[0].path, report.errors[0].kind) == ("/b.md", ErrorKind.exists)
+    assert blocks(Rows(ops=("rewind",), errors=report.errors[1:])) == [("/x2.md", ErrorKind.conflict, "left")]
+    assert [(str(row.path), row.status) for row in report.rows] == [("/x2.md", "updated")]
+    assert [(verb, len(call.get("entries", ()))) for verb, call in sent.calls] == [
+        ("write", 3),
+        ("restore", 0),
+        ("write", 3),
+        ("write", 1),
+        ("write", 1),
+        ("write", 1),
+    ]
+    assert [await body(fs, path) for path in ("/x1.md", "/x2.md", "/x3.md")] == ["mine\n", "theirs\n", "mine\n"]
+    assert await turn_ids(session) == ["t1"]
+
+
+async def test_an_undo_step_blocked_by_an_entry_left_before_it_is_named_left_too(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert (await fs.write(path="/z.md", content="first\n", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.write(path="/z.md", content="mine\n"))
+    await ok(session.move(src="/a.md", dest="/old.md"))
+    await ok(session.write(path="/a.md", content="new\n"))
+    sent = Sent(fs, monkeypatch)
+    sent.before(3, theirs(sent, "/z.md", "/a.md"))
+    with pytest.raises(WriteConflictError) as refused:
+        await session.rewind(before_turn="t1", files=True)
+    report = refused.value.result
+    assert isinstance(report, Rows)
+    assert (report.errors[0].path, report.errors[0].kind) == ("/z.md", ErrorKind.conflict)
+    left = blocks(Rows(ops=("rewind",), errors=report.errors[1:]))
+    assert sorted(left) == [("/a.md", ErrorKind.conflict, "left"), ("/a.md", ErrorKind.conflict, "left")]
+    assert sorted((str(row.path), row.status) for row in report.rows) == [("/a.md", "deleted"), ("/a.md", "updated")]
+    assert (await body(fs, "/a.md"), await live(fs, "/old.md")) == ("theirs\n", [False])
+
+
+async def holding_name(fs: AsyncVirtualFileSystem, session: AsyncSession) -> None:
+    await ok(session.delete(path="/a.md"))
+    await ok(session.write(path="/a.md", content="new\n"))
+
+
+async def restored_with_to(fs: AsyncVirtualFileSystem, session: AsyncSession) -> None:
+    await ok(session.restore(path="/d", to="/e"))
+
+
+async def moved_then_written(fs: AsyncVirtualFileSystem, session: AsyncSession) -> None:
+    await ok(session.move(src="/a.md", dest="/m.md"))
+    await ok(session.write(path="/m.md", content="mine\n"))
+
+
+@pytest.mark.parametrize(
+    ("changes", "steps", "stands"),
+    [
+        (holding_name, 3, {"/a.md": "new\n"}),
+        (restored_with_to, 2, {"/e/f.md": "/d/f.md\n", "/e/s/g.md": "/d/s/g.md\n", "/d/f.md": None}),
+        (moved_then_written, 2, {"/m.md": "mine\n", "/a.md": None}),
+    ],
+    ids=["a made file under a holding name", "a directory restored with to", "a file moved and then written"],
+)
+async def test_an_undo_of_an_entry_the_walk_stepped_twice_returns_it(
+    fs: AsyncVirtualFileSystem,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    changes: Callable[[AsyncVirtualFileSystem, AsyncSession], Awaitable[None]],
+    steps: int,
+    stands: dict[str, str | None],
+) -> None:
+    await tree(fs)
+    assert (await fs.write(path="/z.md", content="first\n", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.write(path="/z.md", content="mine\n"))
+    await changes(fs, session)
+    sent = Sent(fs, monkeypatch)
+    sent.before(steps + 1, theirs(sent, "/z.md"))
+    with pytest.raises(WriteConflictError) as refused:
+        await session.rewind(before_turn="t1", files=True)
+    report = refused.value.result
+    assert isinstance(report, Rows) and report.rows == ()
+    assert [(error.path, error.kind) for error in report.errors] == [("/z.md", ErrorKind.conflict)]
+    assert len(sent.calls) == 2 * steps + 1
+    assert {path: await body(fs, path) for path in stands} == stands
+
+
+async def test_an_undone_walk_moves_no_stamp_and_the_next_edit_of_an_entry_it_changed_is_refused(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for path in ("/b.md", "/z.md"):
+        assert (await fs.write(path=path, content="first\n", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.write(path="/z.md", content="mine\n"))
+    await ok(session.write(path="/new.md", content="new\n"))
+    await ok(session.write(path="/b.md", content="mine\n"))
+    sent = Sent(fs, monkeypatch)
+    sent.before(3, theirs(sent, "/z.md"))
+    with pytest.raises(WriteConflictError):
+        await session.rewind(before_turn="t1", files=True)
+    assert await body(fs, "/b.md") == "mine\n"
+    refused = await session.edit(path="/b.md", old="mine", new="again")
+    assert not refused.success and [error.kind for error in refused.errors] == [ErrorKind.changed]
+
+
+async def test_a_second_call_after_an_undone_walk_blocks_as_changed_and_changes_nothing(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await raced(fs, session)
+    sent = Sent(fs, monkeypatch)
+    sent.before(3, theirs(sent, "/z.md"))
+    with pytest.raises(WriteConflictError):
+        await session.rewind(before_turn="t1", files=True)
+    sent.calls.clear()
+    with pytest.raises(WriteConflictError) as refused:
+        await session.rewind(before_turn="t1", files=True)
+    assert blocks(refused.value.result) == [("/z.md", ErrorKind.conflict, "changed")]
+    assert sent.calls == []
+    assert await live(fs, "/b.md", "/new.md") == [False, True]
+
+
+async def test_an_undone_walk_folds_so_that_a_later_rewind_plans_the_sessions_rows_again(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for path in ("/b.md", "/z.md"):
+        assert (await fs.write(path=path, content="first\n", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.delete(path="/b.md"))
+    await ok(session.write(path="/z.md", content="mine\n"))
+    await ok(session.write(path="/new.md", content="new\n"))
+    sent = Sent(fs, monkeypatch)
+    sent.before(3, theirs(sent, "/b.md"))
+    with pytest.raises(VFSError) as refused:
+        await session.rewind(before_turn="t1", files=True)
+    assert [(error.path, error.kind) for error in errors_of(refused.value)] == [("/b.md", ErrorKind.exists)]
+    assert (await body(fs, "/z.md"), await body(fs, "/new.md")) == ("mine\n", "new\n")
+    assert (await sent.real["move"](src="/b.md", dest="/c.md", authority=SYSTEM)).success
+
+    sent.calls.clear()
+    answer = await session.rewind(before_turn="t1", files=True)
+    assert [verb for verb, _ in sent.calls] == ["delete", "write", "restore"]
+    assert shown(answer) == [("/new.md", "deleted"), ("/z.md", "updated"), ("/b.md", "created")]
+    assert [await body(fs, path) for path in ("/z.md", "/b.md", "/new.md")] == ["first\n", "first\n", None]
+    undone = [row.undoes for row in await record(fs, storage)]
+    assert undone.count(None) == 3 and len(undone) == 10
+    assert await turn_ids(session) == []
+
+
+# ---------------------------------------------------------------------------
+# A rewind stopped part way
+# ---------------------------------------------------------------------------
+
+
+async def test_a_rewind_stopped_by_a_cancel_inside_a_batch_is_finished_by_the_same_call(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await raced(fs, session)
+    sent = Sent(fs, monkeypatch)
+    sent.stop_at(2, asyncio.CancelledError)
+    with pytest.raises(asyncio.CancelledError):
+        await session.rewind(before_turn="t1", files=True)
+    assert await live(fs, "/b.md", "/new.md") == [True, True]
+    assert [verb for verb, _ in sent.calls] == ["restore"]
+    assert await turn_ids(session) == ["t1"]
+
+    sent.calls.clear()
+    answer = await session.rewind(before_turn="t1", files=True)
+    assert [verb for verb, _ in sent.calls] == ["delete", "write"]
+    assert shown(answer) == [("/b.md", "unchanged"), ("/new.md", "deleted"), ("/z.md", "updated")]
+    assert (await body(fs, "/z.md"), await live(fs, "/b.md", "/new.md")) == ("first\n", [True, False])
+    assert await turn_ids(session) == []
+
+
+async def test_a_rewind_stopped_between_the_files_and_the_memory_is_finished_by_the_same_call_with_no_step(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await session.start_turn("t0")
+    await ok(session.read(path="/a.md"))
+    await session.start_turn("t1")
+    await ok(session.write(path="/a.md", content="second\n"))
+    await ok(session.write(path="/new.md", content="new\n"))
+
+    def falls(*_args: Any, **_kwargs: Any) -> Any:
+        raise StopError
+
+    with monkeypatch.context() as patched:
+        patched.setattr(rewind_module, "rewind_turns", falls)
+        with pytest.raises(StopError):
+            await session.rewind(before_turn="t1", files=True)
+    assert (await body(fs, "/a.md"), await live(fs, "/new.md")) == ("first\n", [False])
+    assert await turn_ids(session) == ["t0", "t1"]
+
+    sent = Sent(fs, monkeypatch)
+    answer = await session.rewind(before_turn="t1", files=True)
+    assert sent.calls == []
+    assert shown(answer) == [("/a.md", "unchanged"), ("/new.md", "unchanged")]
+    assert await turn_ids(session) == ["t0"]
+    await session.start_turn("t2")
+    await ok(session.edit(path="/a.md", old="first", new="again"))
+
+
+# ---------------------------------------------------------------------------
+# On every engine: batch sizes, the hold of a restored directory, and who waits
+# ---------------------------------------------------------------------------
+
+
+@asynccontextmanager
+async def kernel_on(url_var: str | None) -> AsyncGenerator[tuple[AsyncVirtualFileSystem, AsyncSession]]:
+    """A kernel on SQLite, or on the server *url_var* names, with ann's session ``thread-7``."""
+    if url_var is None:
+        fs = AsyncVirtualFileSystem(storage=InMemoryStorage(), log=False)
+        try:
+            yield fs, await fs.session("thread-7", principal="ann")
+        finally:
+            await fs.close()
+        return
+    async with server_storage(url_var) as storage:
+        fs = AsyncVirtualFileSystem(storage=storage, log=False)
+        try:
+            assert (await fs.grant("/", "ann", "read_write", authority=SYSTEM)).success
+            yield fs, await fs.session("thread-7", principal="ann")
+        finally:
+            await fs.close()
+
+
+@pytest.mark.parametrize("url_var", ENGINES)
+async def test_a_walk_sends_its_batches_at_the_declared_sizes(
+    url_var: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with kernel_on(url_var) as (fs, session):
+        moved = [f"/m{n:02}.md" for n in range(REWIND_MOVE_BATCH + 1)]
+        made = [f"/n{n:03}.md" for n in range(REWIND_BATCH + 1)]
+        entries = [Entry(path=Path(path), content="x\n") for path in moved]
+        assert (await fs.write(entries=entries, authority=SYSTEM)).success
+        await session.start_turn("t1")
+        await ok(session.write(entries=[Entry(path=Path(path), content="x\n") for path in made]))
+        await ok(session.move(moves=[(path, path + ".moved") for path in moved]))
+        sent = Sent(fs, monkeypatch)
+        await session.rewind(before_turn="t1", files=True)
+        sizes = [(verb, len(call.get("moves") or call.get("paths") or ())) for verb, call in sent.calls]
+        assert sizes == [("move", REWIND_MOVE_BATCH), ("move", 1), ("delete", REWIND_BATCH), ("delete", 1)]
+        assert await live(fs, moved[0], moved[-1], made[0], made[-1]) == [True, True, False, False]
+
+
+@pytest.mark.parametrize("url_var", ENGINES)
+async def test_a_restored_directorys_delete_is_refused_when_another_caller_writes_beneath_it_after_the_read(
+    url_var: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with kernel_on(url_var) as (fs, session):
+        await tree(fs)
+        await session.start_turn("t1")
+        await ok(session.restore(path="/d"))
+        paths = ["/d", "/d/f.md", "/d/s", "/d/s/g.md"]
+        read = {path: (await fs.stat(path=path, authority=SYSTEM)).rows[0].vid for path in paths}
+        sent = Sent(fs, monkeypatch)
+
+        async def writes_beneath() -> None:
+            wrote = await sent.real["write"](path="/d/s/t/new.md", content="theirs\n", parents=True, authority=SYSTEM)
+            assert wrote.success
+
+        sent.before(1, writes_beneath)
+        with pytest.raises(WriteConflictError) as refused:
+            await session.rewind(before_turn="t1", files=True)
+        [(verb, call)] = sent.calls
+        assert (verb, call["cascade"], call["if_vids"]) == ("delete", True, read)
+        assert [(error.path, error.kind) for error in errors_of(refused.value)] == [("/d/s", ErrorKind.conflict)]
+        assert await live(fs, *paths, "/d/s/t/new.md") == [True] * 5
+        assert await turn_ids(session) == ["t1"]
+
+
+@pytest.mark.parametrize("url_var", ENGINE_LEGS)
+async def test_a_read_and_a_write_of_another_file_answer_while_a_batch_holds_the_mount_lock_row(url_var: str) -> None:
+    async with kernel_on(url_var) as (fs, session):
+        for path in ("/a.md", "/other.md"):
+            assert (await fs.write(path=path, content="first\n", authority=SYSTEM)).success
+        await session.start_turn("t1")
+        await ok(session.delete(path="/a.md"))
+        answered: list[str] = []
+
+        async def others() -> None:
+            read = await asyncio.wait_for(fs.read(path="/other.md", authority=SYSTEM), HANG_GUARD)
+            answered.extend(["read"] if read.success else [])
+            wrote = fs.write(path="/other.md", content="theirs\n", authority=SYSTEM)
+            answered.extend(["write"] if (await asyncio.wait_for(wrote, HANG_GUARD)).success else [])
+
+        async def held() -> None:
+            seams.clear("mutate:before-commit")
+            await asyncio.get_running_loop().create_task(others(), context=contextvars.Context())
+
+        with seams.installed("mutate:before-commit", held):
+            await session.rewind(before_turn="t1", files=True)
+        assert answered == ["read", "write"]
+        assert (await body(fs, "/a.md"), await body(fs, "/other.md")) == ("first\n", "theirs\n")
+
+
+# ---------------------------------------------------------------------------
+# Scale
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.slow
+async def test_a_rewind_of_10000_written_files_sends_a_bounded_number_of_statements(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = [f"/w/f{n:05}.md" for n in range(10_000)]
+    first = [Entry(path=Path(path), content="first\n") for path in paths]
+    assert (await fs.write(entries=first, parents=True, authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.write(entries=[Entry(path=Path(path), content="second\n") for path in paths]))
+    sent = Sent(fs, monkeypatch)
+    statements: list[str] = []
+    engine = storage._host.engine.sync_engine
+
+    def listener(*args: Any) -> None:
+        statements.append(args[2])
+
+    event.listen(engine, "before_cursor_execute", listener)
+    try:
+        answer = await session.rewind(before_turn="t1", files=True)
+    finally:
+        event.remove(engine, "before_cursor_execute", listener)
+    assert [(verb, len(call["entries"])) for verb, call in sent.calls] == [("write", REWIND_BATCH)] * 40
+    assert answer.files is not None and len(answer.files.rows) == 10_000
+    assert (await body(fs, paths[0]), await body(fs, paths[-1])) == ("first\n", "first\n")
+    # About forty statements a batch, and the plan's reads; a round trip a file would add 10,000.
+    assert len(statements) < 10_000 // 5
+
+
+# ---------------------------------------------------------------------------
+# Corners of the plan
+# ---------------------------------------------------------------------------
+
+
+async def test_a_file_deleted_in_a_directory_then_moved_aside_for_another_is_restored_where_it_was(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    for path in ("/e/x.md", "/d/y.md"):
+        assert (await fs.write(path=path, content=path + "\n", parents=True, authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.delete(path="/e/x.md"))
+    await ok(session.move(src="/e", dest="/old"))
+    await ok(session.move(src="/d", dest="/e"))
+    await session.rewind(before_turn="t1", files=True)
+    assert (await body(fs, "/e/x.md"), await body(fs, "/d/y.md")) == ("/e/x.md\n", "/d/y.md\n")
+    assert await live(fs, "/old", "/e/y.md") == [False, False]
+
+
+async def test_an_entry_blocked_at_two_of_its_paths_is_named_once(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    await session.start_turn("t1")
+    await ok(session.move(src="/a.md", dest="/b.md"))
+    await ok(session.move(src="/b.md", dest="/c.md"))
+    for path in ("/a.md", "/b.md"):
+        assert (await fs.write(path=path, content="theirs\n", authority=SYSTEM)).success
+    answer = await session.rewind(before_turn="t1", files=True, preview=True)
+    assert answer.files is not None
+    assert blocks(answer.files) == [("/c.md", ErrorKind.exists, "path_taken")]
+
+
+async def test_a_made_file_in_a_directory_another_caller_deleted_needs_nothing(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert (await fs.write(path="/d/f.md", content="f\n", parents=True, authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.write(path="/d/new.md", content="new\n"))
+    assert (await fs.delete(path="/d", authority=SYSTEM)).success
+    sent = Sent(fs, monkeypatch)
+    answer = await session.rewind(before_turn="t1", files=True)
+    assert sent.calls == [] and shown(answer) == [("/d/new.md", "unchanged")]
+    assert await turn_ids(session) == []
+
+
+async def test_a_directory_the_session_deleted_that_another_caller_brought_back_blocks_as_not_there(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    assert (await fs.mkdir(path="/d", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.delete(path="/d"))
+    assert (await fs.restore(path="/d", authority=SYSTEM)).success
+    answer = await session.rewind(before_turn="t1", files=True, preview=True)
+    assert answer.files is not None
+    assert blocks(answer.files) == [("/d", ErrorKind.not_found, "not_there")]
+
+
+async def test_a_deleted_file_behind_another_callers_deleted_file_blocks_as_path_taken(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    await session.start_turn("t1")
+    await ok(session.delete(path="/a.md"))
+    assert (await fs.write(path="/a.md", content="theirs\n", authority=SYSTEM)).success
+    assert (await fs.delete(path="/a.md", authority=SYSTEM)).success
+    answer = await session.rewind(before_turn="t1", files=True, preview=True)
+    assert answer.files is not None
+    assert blocks(answer.files) == [("/a.md", ErrorKind.exists, "path_taken")]
+
+
+async def test_a_holding_path_that_holds_a_file_blocks_the_made_entry_alone_as_path_taken(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, storage: InMemoryStorage
+) -> None:
+    await session.start_turn("t1")
+    await ok(session.delete(path="/a.md"))
+    await ok(session.write(path="/a.md.vfs-rewound-3", content="in the way\n"))
+    await ok(session.write(path="/a.md", content="new\n"))
+    assert [(row.id, row.what) for row in await record(fs, storage)] == [(1, "deleted"), (2, "made"), (3, "made")]
+    answer = await session.rewind(before_turn="t1", files=True, preview=True)
+    assert answer.files is not None
+    assert blocks(answer.files) == [("/a.md", ErrorKind.exists, "path_taken")]
+
+
+async def test_a_restore_with_to_whose_earlier_path_holds_the_sessions_own_new_file_blocks_as_path_taken(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    assert (await fs.delete(path="/a.md", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.write(path="/a.md", content="new\n"))
+    await ok(session.restore(path="/a.md", to="/b.md"))
+    answer = await session.rewind(before_turn="t1", files=True, preview=True)
+    assert answer.files is not None
+    assert blocks(answer.files) == [("/b.md", ErrorKind.exists, "path_taken")]
+
+
+async def test_a_restored_directory_holding_a_blocked_file_the_session_moved_in_blocks_as_not_empty(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    await tree(fs)
+    assert (await fs.write(path="/x.md", content="x\n", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.restore(path="/d"))
+    await ok(session.move(src="/x.md", dest="/d/x.md"))
+    assert (await fs.write(path="/d/x.md", content="theirs\n", authority=SYSTEM)).success
+    answer = await session.rewind(before_turn="t1", files=True, preview=True)
+    assert answer.files is not None
+    assert sorted(blocks(answer.files)) == [
+        ("/d", ErrorKind.not_empty, "not_empty"),
+        ("/d/x.md", ErrorKind.conflict, "changed"),
+    ]
+
+
+async def test_a_file_going_back_beneath_a_blocked_file_of_the_session_blocks_as_no_parent(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    assert (await fs.write(path="/p/x.md", content="x\n", parents=True, authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.delete(path="/p/x.md"))
+    await ok(session.delete(path="/p"))
+    await ok(session.write(path="/p", content="mine\n"))
+    assert (await fs.write(path="/p", content="theirs\n", authority=SYSTEM)).success
+    answer = await session.rewind(before_turn="t1", files=True, preview=True)
+    assert answer.files is not None
+    assert sorted(blocks(answer.files)) == [
+        ("/p", ErrorKind.conflict, "changed"),
+        ("/p/x.md", ErrorKind.not_found, "no_parent"),
+    ]
+
+
+async def test_a_type_and_a_body_of_bytes_are_put_back(fs: AsyncVirtualFileSystem, session: AsyncSession) -> None:
+    typed = Entry(path=Path("/t.md"), content="first\n", mime_type="text/x-test")
+    raw = Entry(path=Path("/r.bin"), data=b"\x00\x01first")
+    assert (await fs.write(entries=[typed, raw], authority=SYSTEM)).success
+    first = (await fs.stat(path="/r.bin", authority=SYSTEM)).rows[0]
+    await session.start_turn("t1")
+    await ok(session.write(path="/t.md", content="second\n"))
+    await ok(session.write(path="/r.bin", content="second\n"))
+    assert (await fs.stat(path="/t.md", authority=SYSTEM)).rows[0].mime_type is None
+    await session.rewind(before_turn="t1", files=True)
+    assert (await fs.stat(path="/t.md", authority=SYSTEM)).rows[0].mime_type == "text/x-test"
+    after = (await fs.stat(path="/r.bin", authority=SYSTEM)).rows[0]
+    assert (after.content_hash, after.mime_type, after.size_bytes) == (first.content_hash, first.mime_type, 7)
+    assert await body(fs, "/t.md") == "first\n"
+
+
+# ---------------------------------------------------------------------------
+# Corners of the walk
+# ---------------------------------------------------------------------------
+
+
+async def test_a_made_directory_another_caller_moved_during_the_walk_stops_it_as_a_race(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await session.start_turn("t1")
+    await ok(session.mkdir(path="/made"))
+    await ok(session.write(path="/a.md", content="second\n"))
+    sent = Sent(fs, monkeypatch)
+
+    async def moves_it() -> None:
+        assert (await sent.real["move"](src="/made", dest="/theirs", authority=SYSTEM)).success
+
+    sent.before(1, moves_it)
+    with pytest.raises(WriteConflictError, match="it changed after this rewind was planned") as refused:
+        await session.rewind(before_turn="t1", files=True)
+    assert [(error.path, error.kind) for error in errors_of(refused.value)] == [("/made", ErrorKind.conflict)]
+    assert [verb for verb, _ in sent.calls] == ["write", "write"]
+    assert (await body(fs, "/a.md"), await live(fs, "/theirs")) == ("second\n", [True])
+
+
+async def test_a_file_written_into_a_restored_directory_during_the_walk_stops_it_as_a_race(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await tree(fs)
+    await session.start_turn("t1")
+    await ok(session.restore(path="/d"))
+    await ok(session.write(path="/a.md", content="second\n"))
+    sent = Sent(fs, monkeypatch)
+    sent.before(1, theirs(sent, "/d/new.md"))
+    with pytest.raises(WriteConflictError) as refused:
+        await session.rewind(before_turn="t1", files=True)
+    assert [(error.path, error.kind) for error in errors_of(refused.value)] == [("/d", ErrorKind.conflict)]
+    assert [verb for verb, _ in sent.calls] == ["write", "write"]
+    assert (await body(fs, "/a.md"), await body(fs, "/d/new.md")) == ("second\n", "theirs\n")
+
+
+@pytest.mark.parametrize("answers", ["an error", "no row"])
+async def test_a_body_that_cannot_be_read_is_asked_about_with_no_body_and_stops_the_walk_before_any_write(
+    storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch, answers: str
+) -> None:
+    asked: list[WriteStep] = []
+
+    @policy
+    async def watch(step: WriteStep) -> Decision:
+        asked.append(step)
+        return Decision.allow()
+
+    fs = AsyncVirtualFileSystem(storage=storage, log=False, policies=[watch])
+    try:
+        assert (await fs.write(path="/a.md", content="first\n", authority=SYSTEM)).success
+        session = await fs.session("thread-7", principal="ann")
+        await session.start_turn("t1")
+        await ok(session.write(path="/a.md", content="second\n"))
+        asked.clear()
+        away = classified(ErrorKind.unavailable, detail="the mount is away")
+
+        async def unread(**_call: Any) -> Rows[Any]:
+            return Rows(ops=("read",), errors=[away] if answers == "an error" else [])
+
+        monkeypatch.setattr(storage, "read_versions", unread)
+        sent = Sent(fs, monkeypatch)
+        with pytest.raises(VFSError) as refused:
+            await session.rewind(before_turn="t1", files=True)
+        kind = ErrorKind.unavailable if answers == "an error" else ErrorKind.not_found
+        assert [error.kind for error in errors_of(refused.value)] == [kind]
+        assert [[entry.content for entry in step.entries or ()] for step in asked] == [[""]]
+        assert sent.calls == [] and await body(fs, "/a.md") == "second\n"
+    finally:
+        await fs.close()
+
+
+@pytest.mark.parametrize("member", ["session_changes", "find_entries", "find_entries of paths", "entries_beneath"])
+async def test_a_mount_that_cannot_be_read_raises_its_fact_from_the_plan(
+    fs: AsyncVirtualFileSystem,
+    session: AsyncSession,
+    storage: InMemoryStorage,
+    monkeypatch: pytest.MonkeyPatch,
+    member: str,
+) -> None:
+    await tree(fs)
+    await session.start_turn("t1")
+    await ok(session.restore(path="/d"))
+    await ok(session.move(src="/a.md", dest="/b.md"))
+    away = classified(ErrorKind.unavailable, detail="the mount is away")
+    name = member.split()[0]
+    real = getattr(storage, name)
+
+    async def unread(**call: Any) -> Any:
+        return away if not member.endswith("paths") or call["paths"] else await real(**call)
+
+    monkeypatch.setattr(storage, name, unread)
+    with pytest.raises(VFSError, match="the mount is away") as refused:
+        await session.rewind(before_turn="t1", files=True)
+    assert refused.value.result is not None and refused.value.result.ops == ("rewind",)
+    assert await live(fs, "/d", "/b.md") == [True, True]
+
+
+async def test_a_store_that_is_away_raises_its_fact_before_the_plan_and_at_the_memory(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await session.start_turn("t1")
+    await ok(session.write(path="/a.md", content="second\n"))
+    away = KernelStoreUnavailable(classified(ErrorKind.unavailable, detail="the store is away"))
+
+    async def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise away
+
+    with monkeypatch.context() as patched:
+        patched.setattr(fs._kernel_store, "query", refuse)
+        with pytest.raises(VFSError, match="the store is away"):
+            await session.rewind(before_turn="t1", files=True)
+    assert await body(fs, "/a.md") == "second\n"
+    with monkeypatch.context() as patched:
+        patched.setattr(fs._kernel_store, "commit", refuse)
+        with pytest.raises(VFSError, match="the store is away"):
+            await session.rewind(before_turn="t1", files=True)
+    assert await body(fs, "/a.md") == "first\n"
+    assert await turn_ids(session) == ["t1"]
+    await session.rewind(before_turn="t1", files=True)
+    assert await turn_ids(session) == []
+
+
+async def test_a_rewind_with_files_of_a_session_that_is_not_stored_is_not_found(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    await session.start_turn("t1")
+    assert await fs.remove_session(session.owner_id, "thread-7", authority=SYSTEM) is True
+    with pytest.raises(NotFoundError):
+        await session.rewind(before_turn="t1", files=True)

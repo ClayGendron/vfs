@@ -10,24 +10,38 @@ declares the trait ``session_changes`` as ``recorded``::
     filing = Filing(life, turn_number, stands)
     await storage.write(entries=entries, filing=filing)
     page = await storage.session_changes(life=life, from_turn=3)
+    entries, paths = await storage.find_entries(
+        entries=[(entry_id, 2)], paths=["/a.md"]
+    )
 
 The record names a session by its life alone, 26 characters that are
 never given to another session, so a row that outlives its session is
 read by nothing. ``stands`` is the confirm: the storage awaits it inside
 the change's transaction, before the change's body, and a change whose
 session is no longer stored is refused there with nothing changed.
+
+A rewind that puts files back reads the record, then reads where each
+entry stands (:class:`EntryNow`, :class:`PathNow`, :class:`Beneath`),
+and its own changes are recorded like any other, each row carrying in
+``undoes`` the row it closed. The kernel sets :data:`REWIND_UNDOES`
+around each of a rewind's calls, with :func:`rewind_undoes`.
 """
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
 from vfs.storage.protocol import SupportsTraits
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Generator, Mapping
 
+    from vfs.paths import Path
     from vfs.result_errors import ResultError
+    from vfs.vid import Vid
 
 LIFE_POINT: Final = "vfs.session_life:"
 """What a life's advisory key is made from, before the life: a change asks it shared and an ending takes it whole."""
@@ -59,6 +73,12 @@ ChangeWhat = Literal[
 ]
 """What a recorded change did to its entry, or to an edge from it."""
 
+NO_UNDOES: Final[Mapping[str, int]] = MappingProxyType({})
+"""The marks of a change that undoes nothing: every change but a step of a rewind."""
+
+REWIND_UNDOES: ContextVar[Mapping[str, int]] = ContextVar("vfs_rewind_undoes", default=NO_UNDOES)
+"""For one call of a rewind, the row each entry's change closes, by entry id; empty everywhere else."""
+
 # ---------------------------------------------------------------------------
 # What a storage is told
 # ---------------------------------------------------------------------------
@@ -70,12 +90,34 @@ class Filing(NamedTuple):
     ``stands`` answers ``None`` while the session of this life is
     stored, and otherwise the refusal the change is answered with. The
     kernel builds it; a storage awaits it and reads nothing else of the
-    session.
+    session. ``undoes`` is empty but for a step of a rewind: there it
+    names, by entry id, the row of the record the step closes, written
+    into the row the step makes for that entry.
     """
 
     life: str
     turn_number: int
     stands: Callable[[], Awaitable[ResultError | None]]
+    undoes: Mapping[str, int] = NO_UNDOES
+
+
+@contextmanager
+def rewind_undoes(marks: Mapping[str, int]) -> Generator[None]:
+    """Set :data:`REWIND_UNDOES` to *marks* for one call of a rewind, and put it back however the call ends."""
+    token = REWIND_UNDOES.set(marks)
+    try:
+        yield
+    finally:
+        REWIND_UNDOES.reset(token)
+
+
+class VersionReadTarget(NamedTuple):
+    """One body a storage is asked for: the entry at *path* as it was at *version*."""
+
+    path: Path
+    version: int
+    columns: frozenset[str] | None = None
+    verify: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -110,6 +152,7 @@ class SessionChange(NamedTuple):
     distance_before: float | None
     provenance_before: str | None
     context_before: str | None
+    undoes: int | None = None
 
 
 class ChangeCursor(NamedTuple):
@@ -124,6 +167,47 @@ class ChangePage(NamedTuple):
 
     rows: tuple[SessionChange, ...]
     cursor: ChangeCursor | None
+
+
+class EntryNow(NamedTuple):
+    """Where one entry stands, live or deleted, as a rewind's plan reads it.
+
+    ``path`` is the path the row stands at, as the storage holds it.
+    ``before_vid`` is the vid of this entry at the version asked.
+    ``newest_at_path`` and ``set_root`` are of a deleted row: whether no
+    later deleted row stands at its path, whoever may list it, and the
+    entry id of the root of its trash set. ``live_children`` is of a
+    live directory: the live entries directly beneath it.
+    """
+
+    entry_id: str
+    path: str
+    kind: str
+    version: int
+    vid: Vid
+    before_vid: Vid
+    deleted: bool
+    newest_at_path: bool
+    set_root: str | None
+    live_children: int
+
+
+class PathNow(NamedTuple):
+    """The live entry at one path, with its vid, or ``None`` twice where the caller may list none there."""
+
+    path: str
+    entry_id: str | None
+    vid: Vid | None
+
+
+class Beneath(NamedTuple):
+    """One entry that goes with a directory when it is deleted: beneath it live, or a member of its trash set."""
+
+    entry_id: str
+    path: str
+    kind: str
+    version: int
+    vid: Vid
 
 
 # ---------------------------------------------------------------------------

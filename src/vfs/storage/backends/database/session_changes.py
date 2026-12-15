@@ -23,30 +23,48 @@ still in flight and then removes the rows they committed. The point and
 the confirm come before the body's first statement, so a change the
 confirm refuses has sent nothing of its body and holds no lock another
 caller needs on Postgres. On SQLite the mount's one writer is the point.
+
+A rewind that puts files back reads where each entry of the record
+stands with :func:`find_rows`, and what goes with a directory with
+:func:`beneath_page`; neither takes a lock.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
-from sqlalchemy import and_, delete, literal, or_, select, tuple_
+from sqlalchemy import and_, delete, func, literal, or_, select, tuple_
 
 from vfs.call_ids import current_call_id
+from vfs.models.rows import vid_at
 from vfs.results import refused
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.core import advisory_key
-from vfs.storage.session_changes import END_CHUNK, LIFE_POINT, ChangeCursor, ChangePage, SessionChange
+from vfs.storage.backends.database.descent import descendant_bounds, newest_deleted, tombstone_side
+from vfs.storage.backends.database.dialects import chunked
+from vfs.storage.backends.database.membership import membership
+from vfs.storage.session_changes import (
+    END_CHUNK,
+    LIFE_POINT,
+    Beneath,
+    ChangeCursor,
+    ChangePage,
+    EntryNow,
+    PathNow,
+    SessionChange,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from sqlalchemy import Delete, Select, Table
-    from sqlalchemy.engine import CursorResult, Row
+    from sqlalchemy.engine import CursorResult, Row, RowMapping
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.results import A
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.backends.database.engine import EngineHost
+    from vfs.storage.backends.database.rights import Visibility
     from vfs.storage.session_changes import ChangeWhat, Filing
 
     # One transaction's body: the session in, its verb's answer out.
@@ -57,7 +75,14 @@ NOTES_KEY: Final = "vfs_session_changes"
 
 
 class ChangeNote(NamedTuple):
-    """One entry a builder changed in one attempt, with what it was before; a row's columns from ``what`` on."""
+    """One entry a builder changed in one attempt, with what it was before; a row's columns from ``what`` on.
+
+    An attempt holds every note until its insert, about 200 bytes an
+    entry, so a restore or a destroy of a directory of a million
+    entries holds about 200 MB of them. That is the profile of this
+    shape and no limit; the direction is one ``INSERT ... SELECT`` of
+    the members into the record, which holds none in memory.
+    """
 
     what: ChangeWhat
     kind: str
@@ -101,7 +126,7 @@ def recorded(fn: Body[A], filing: Filing | None, *, op: str, answer: type[A], ho
     """
     if filing is None:
         return fn
-    key = advisory_key(LIFE_POINT + filing.life)
+    key, undoes = advisory_key(LIFE_POINT + filing.life), filing.undoes
 
     async def run(session: AsyncSession) -> A:
         connection = await session.connection()
@@ -117,7 +142,8 @@ def recorded(fn: Body[A], filing: Filing | None, *, op: str, answer: type[A], ho
         result = await fn(session)
         if result.success and notes:
             filed = {"life": filing.life, "turn_number": filing.turn_number, "call_id": current_call_id()}
-            await bulk_insert(session, host.tables.session_changes, [filed | note._asdict() for note in notes])
+            rows = [filed | note._asdict() | {"undoes": undoes.get(note.entry_id)} for note in notes]
+            await bulk_insert(session, host.tables.session_changes, rows)
         return result
 
     return run
@@ -157,6 +183,90 @@ def page_of(rows: Sequence[Row[tuple[object, ...]]], limit: int) -> ChangePage:
 
 
 # ---------------------------------------------------------------------------
+# What a rewind reads: where each entry stands, and what goes with a directory
+# ---------------------------------------------------------------------------
+
+
+async def find_rows(
+    session: AsyncSession,
+    host: EngineHost,
+    view: Visibility | None,
+    entries: Sequence[tuple[str, int]],
+    paths: Sequence[str],
+) -> tuple[dict[str, EntryNow], dict[str, PathNow]]:
+    """Each entry of *entries* as it stands, and the live entry at each of *paths*, as *view* may list them.
+
+    Four statements for each membership chunk, each on an index the
+    table has: the entries by their id; the newest deleted row at each
+    deleted one's path, whoever may list it; the live entry at each
+    path; and one grouped count of the live children of each live
+    directory. An entry or a path *view* may not list is answered as
+    absent. No body is read.
+    """
+    entry, profile, budget, mint = host.tables.entry, host.profile, host.membership_budget, host.mint
+    asked = dict(entries)
+    wanted = [entry.c.entry_id, entry.c.kind, entry.c.version, entry.c.deleted_at, entry.c.trash_root_id]
+    stands: dict[str, RowMapping] = {}
+    for chunk in chunked(sorted(asked), budget):
+        by_id = select(*wanted, *_judged(entry)).where(membership(entry.c.entry_id, chunk, profile))
+        stands.update({row["entry_id"]: row for row in (await session.execute(by_id)).mappings() if _shown(view, row)})
+    trashed = {row["path"] for row in stands.values() if row["deleted_at"] is not None}
+    newest = await newest_deleted(session, entry, trashed, [entry.c.path, entry.c.entry_id], profile, budget)
+    live = await _live_at(session, host, view, paths)
+    directories = sorted(key for key, row in stands.items() if row["kind"] == "directory" and row["deleted_at"] is None)
+    children = await _live_children(session, host, directories)
+    found = {
+        key: EntryNow(
+            entry_id=key,
+            path=row["path"],
+            kind=row["kind"],
+            version=row["version"],
+            vid=vid_at(mint, key, row["version"]),
+            before_vid=vid_at(mint, key, asked[key]),
+            deleted=row["deleted_at"] is not None,
+            newest_at_path=row["deleted_at"] is not None and newest[row["path"]]["entry_id"] == key,
+            set_root=row["trash_root_id"],
+            live_children=children.get(key, 0),
+        )
+        for key, row in stands.items()
+    }
+    at_paths = {path: _path_now(path, live.get(path), host) for path in paths}
+    return found, at_paths
+
+
+async def beneath_page(
+    session: AsyncSession, host: EngineHost, entry_id: str, after: str | None, limit: int
+) -> tuple[tuple[Beneath, ...], str | None]:
+    """One page of what goes with the directory *entry_id* when it is deleted, by path, and where the next begins.
+
+    Two statements: the directory's own row by its id, then one range.
+    A live directory answers the live entries beneath it at any depth,
+    a range of the live path index; a deleted one the rows of its trash
+    set beneath its path, a range of the set's index. Every entry is
+    answered, whoever may list it. An id the mount does not hold
+    answers an empty page.
+    """
+    entry, mint = host.tables.entry, host.mint
+    own = select(entry.c.path, entry.c.deleted_at, entry.c.trash_root_id).where(entry.c.entry_id == entry_id)
+    directory = (await session.execute(own)).mappings().one_or_none()
+    if directory is None:
+        return (), None
+    low, high = descendant_bounds(directory["path"])
+    wanted = (entry.c.entry_id, entry.c.path, entry.c.kind, entry.c.version)
+    page = select(*wanted).where(entry.c.path > (low if after is None else after), entry.c.path < high)
+    if directory["deleted_at"] is None:
+        page = page.where(tombstone_side(entry, trashed=False))
+    else:
+        page = page.where(entry.c.trash_root_id == directory["trash_root_id"], tombstone_side(entry, trashed=True))
+    rows = (await session.execute(page.order_by(entry.c.path).limit(limit + 1))).all()
+    kept = tuple(
+        Beneath(row.entry_id, row.path, row.kind, row.version, vid_at(mint, row.entry_id, row.version))
+        for row in rows[:limit]
+    )
+    return kept, (kept[-1].path if len(rows) > limit else None)
+
+
+# ---------------------------------------------------------------------------
 # The ending: one chunk of one life's rows
 # ---------------------------------------------------------------------------
 
@@ -188,3 +298,53 @@ def ending_statement(table: Table, life: str, chunk: int) -> Delete:
 def remaining_statement(table: Table, life: str) -> Select[tuple[int]]:
     """Whether *life* holds a row: the probe an ending sends where a delete's rowcount cannot be read."""
     return select(table.c.id).where(table.c.life == life).limit(1)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _shown(view: Visibility | None, row: Mapping[Any, Any]) -> bool:
+    """Whether *view* may list *row*; a view of the whole mount is ``None`` and lists every row."""
+    return view is None or view.shows(row)
+
+
+def _path_now(path: str, row: RowMapping | None, host: EngineHost) -> PathNow:
+    """What stands live at *path*: *row*'s entry and its vid, or nothing."""
+    if row is None:
+        return PathNow(path, None, None)
+    return PathNow(path, row["entry_id"], vid_at(host.mint, row["entry_id"], row["version"]))
+
+
+def _judged(entry: Table) -> list[Any]:
+    """The columns a view reads to say whether a row may be listed."""
+    return [entry.c.path, entry.c.owner_id, entry.c.everyone_level]
+
+
+async def _live_at(
+    session: AsyncSession, host: EngineHost, view: Visibility | None, paths: Sequence[str]
+) -> dict[str, RowMapping]:
+    """The live row at each of *paths* that *view* may list, one statement a membership chunk."""
+    entry = host.tables.entry
+    live: dict[str, RowMapping] = {}
+    for chunk in chunked(sorted(set(paths)), host.membership_budget):
+        at_path = select(entry.c.entry_id, entry.c.version, *_judged(entry)).where(
+            membership(entry.c.path, chunk, host.profile), tombstone_side(entry, trashed=False)
+        )
+        live.update({row["path"]: row for row in (await session.execute(at_path)).mappings() if _shown(view, row)})
+    return live
+
+
+async def _live_children(session: AsyncSession, host: EngineHost, directories: Sequence[str]) -> dict[str, int]:
+    """How many live entries stand directly beneath each of *directories*, one grouped count a membership chunk."""
+    entry = host.tables.entry
+    children: dict[str, int] = {}
+    for chunk in chunked(directories, host.membership_budget):
+        counted = (
+            select(entry.c.parent_id, func.count())
+            .where(membership(entry.c.parent_id, chunk, host.profile), tombstone_side(entry, trashed=False))
+            .group_by(entry.c.parent_id)
+        )
+        children.update((parent, count) for parent, count in await session.execute(counted))
+    return children

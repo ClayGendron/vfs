@@ -65,7 +65,17 @@ from vfs.storage.protocol import (
     storage_ops,
     targets_of,
 )
-from vfs.storage.session_changes import ChangeCursor, ChangePage, ChangeWhat, Filing, SessionChange
+from vfs.storage.session_changes import (
+    Beneath,
+    ChangeCursor,
+    ChangePage,
+    ChangeWhat,
+    EntryNow,
+    Filing,
+    PathNow,
+    SessionChange,
+    VersionReadTarget,
+)
 
 __all__ = [
     "ADMITS",
@@ -76,6 +86,7 @@ __all__ = [
     "TRAIT_VALUES",
     "AcceptBodyCall",
     "AddMemberCall",
+    "Beneath",
     "ChangeCursor",
     "ChangePage",
     "ChangeWhat",
@@ -85,6 +96,7 @@ __all__ = [
     "DeleteCall",
     "DestroyCall",
     "EditCall",
+    "EntryNow",
     "Filing",
     "FolderLeft",
     "GrantCall",
@@ -92,6 +104,7 @@ __all__ = [
     "MkdirCall",
     "MkedgeCall",
     "MoveCall",
+    "PathNow",
     "RecordPlace",
     "RemoveMemberCall",
     "ResolvedPair",
@@ -124,6 +137,7 @@ __all__ = [
     "SupportsTraversal",
     "TraitKey",
     "TransportError",
+    "VersionReadTarget",
     "WriteCall",
     "changing_call",
     "keyed_call",

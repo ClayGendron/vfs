@@ -121,6 +121,10 @@ Every name that `import vfs` makes public, grouped by what it is for. Each one l
 - [`ChangeWhat`](storage.md#vfs.ChangeWhat): the words a row of a session's changes says what was done in.
 - [`ChangePage`](storage.md#vfs.ChangePage): one page of what a session changed on a mount, newest first.
 - [`ChangeCursor`](storage.md#vfs.ChangeCursor): where the next page of a session's changes begins.
+- [`EntryNow`](storage.md#vfs.EntryNow): where one entry a session changed stands now, as a rewind's plan reads it.
+- [`PathNow`](storage.md#vfs.PathNow): the live entry at one path, as a rewind's plan reads it.
+- [`Beneath`](storage.md#vfs.Beneath): one entry that goes with a directory when it is deleted.
+- [`VersionReadTarget`](storage.md#vfs.VersionReadTarget): one body a storage is asked for, by its path and an earlier version.
 
 ## Search
 

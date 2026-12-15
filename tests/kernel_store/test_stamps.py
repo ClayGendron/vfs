@@ -324,20 +324,25 @@ async def test_a_lookup_reads_what_waits_and_sends_a_statement_only_for_the_rest
     store = with_kinds(stores())
     ref = await opened(store)
     await leave(store, ref, ("/stored.md", 0, vid(1)), ("/both.md", 0, vid(2)))
-    store.put_behind(STAMPS, [stamp_row(ref, "/both.md", 0, vid(3))], scope=ref.scope)
-    store.put_behind(STAMPS, [stamp_row(ref, "/waits.md", 0, None, request_key=REQUEST, held=vid(4))], scope=ref.scope)
-    sent = Statements(store)
-    assert await session_stamps(store, ref, ["/both.md", "/waits.md"]) == {
-        "/both.md": Stamp(vid(3), None, None),
-        "/waits.md": Stamp(None, REQUEST, vid(4)),
-    }
-    assert sent.words() == []
-    found = await session_stamps(store, ref, ["/both.md", "/stored.md", "/never.md"])
-    assert found == {"/both.md": Stamp(vid(3), None, None), "/stored.md": Stamp(vid(1), None, None)}
-    assert len([word for word in sent.words() if word == "SELECT"]) == 2
-    ghost = SessionRef("ann", "never-made", None, ("ann",), "bot")
-    assert await session_stamps(store, ghost, ["/stored.md"]) == {}
-    await store.drain()
+    # The flush is held, so every statement counted below is the lookup's own.
+    flush = Gate()
+    with seams.installed("kernel-store:before-flush", flush):
+        store.put_behind(STAMPS, [stamp_row(ref, "/both.md", 0, vid(3))], scope=ref.scope)
+        waits = stamp_row(ref, "/waits.md", 0, None, request_key=REQUEST, held=vid(4))
+        store.put_behind(STAMPS, [waits], scope=ref.scope)
+        sent = Statements(store)
+        assert await session_stamps(store, ref, ["/both.md", "/waits.md"]) == {
+            "/both.md": Stamp(vid(3), None, None),
+            "/waits.md": Stamp(None, REQUEST, vid(4)),
+        }
+        assert sent.words() == []
+        found = await session_stamps(store, ref, ["/both.md", "/stored.md", "/never.md"])
+        assert found == {"/both.md": Stamp(vid(3), None, None), "/stored.md": Stamp(vid(1), None, None)}
+        assert sent.words() == ["SELECT", "SELECT"]
+        ghost = SessionRef("ann", "never-made", None, ("ann",), "bot")
+        assert await session_stamps(store, ghost, ["/stored.md"]) == {}
+        flush.open()
+        await store.drain()
 
 
 @on_a_file_and_postgres

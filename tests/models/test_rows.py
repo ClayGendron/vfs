@@ -258,9 +258,9 @@ class TestBuildVFSTables:
         assert keys["ix_vfs_entries_index_pending"] == ["encoded", "chunked", "indexable", "deleted_at", "id"]
         assert keys["ix_vfs_entries_render_status"] == ["render_status", "deleted_at", "id"]
 
-    def test_the_schema_format_is_40(self) -> None:
-        # Adds vfs_session_changes and turns the trash-root index into a partial one on the root and the path.
-        assert SCHEMA_FORMAT_VERSION == 40
+    def test_the_schema_format_is_41(self) -> None:
+        # Adds the column undoes to vfs_session_changes: the row a rewind's step closed.
+        assert SCHEMA_FORMAT_VERSION == 41
 
     def test_the_family_holds_the_session_changes_table_its_key_and_its_one_index(self, tables: VFSTables) -> None:
         changes = tables.session_changes
@@ -286,6 +286,7 @@ class TestBuildVFSTables:
             "distance_before": "Float",
             "provenance_before": "String",
             "context_before": "String",
+            "undoes": "BigInteger",
         }
         required = {column.name for column in changes.columns if not column.nullable}
         assert required == {"id", "life", "turn_number", "what", "kind", "entry_id", "path"}

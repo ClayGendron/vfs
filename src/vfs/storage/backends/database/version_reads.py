@@ -1,4 +1,4 @@
-"""Verified version-body reads for ``DatabaseStorage`` — ``read(version=N)`` and ``_read_versions``.
+"""Verified version-body reads for ``DatabaseStorage`` — ``read(version=N)`` and ``read_versions``.
 
 Serves floor-seek reads (newest stored body at or below ``N``, carrying that stored row's
 own ``version`` and ``vid``) through one verification pipeline backed by
@@ -31,23 +31,14 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from vfs.models.rows import VFSTables
-    from vfs.paths import Path
     from vfs.storage.backends.database.dialects import DialectProfile
     from vfs.storage.backends.database.rights import Visibility
+    from vfs.storage.session_changes import VersionReadTarget
     from vfs.vid import Vid, VidMint
 
 _HISTORICAL_META_FIELDS: Final[frozenset[str]] = frozenset(
     {"path", "kind", "version", "vid", "content_hash", "size_bytes", "source", "created_at"}
 )
-
-
-class VersionReadTarget(NamedTuple):
-    """Internal version-read target for ``DatabaseStorage._read_versions``."""
-
-    path: Path
-    version: int
-    columns: frozenset[str] | None = None
-    verify: bool = True
 
 
 class _Admitted(NamedTuple):

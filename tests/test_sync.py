@@ -875,6 +875,26 @@ def test_a_sync_session_verb_is_the_facade_call_with_the_authority_filled_in(op:
     assert all(authority == ALICE for _op, authority in seen(session_storage))
 
 
+def test_the_synchronous_handle_rewinds_with_files_and_previews() -> None:
+    system = Authority.system()
+    with VirtualFileSystem(storage=InMemoryStorage()) as fs:
+        assert fs.write(path="/a.md", content="first\n", authority=system).success
+        handle = fs.session("thread-7", principal="ann")
+        handle.start_turn("t1")
+        assert handle.write(path="/a.md", content="second\n").success
+
+        preview = handle.rewind(before_turn="t1", files=True, preview=True)
+        assert preview.files is not None and (preview.turns, preview.edges) == (0, 0)
+        assert [(str(row.path), row.status) for row in preview.files.rows] == [("/a.md", "updated")]
+        assert fs.read(path="/a.md", authority=system).rows[0].content == "second\n"
+
+        answer = handle.rewind(before_turn="t1", files=True)
+        assert answer.files is not None and answer.turns == 1
+        assert fs.read(path="/a.md", authority=system).rows[0].content == "first\n"
+        with pytest.raises(ValidationError, match="pass both"):
+            handle.rewind(before_turn="t1", preview=True)
+
+
 @pytest.mark.parametrize("op", sorted(ALL_OPS))
 def test_a_sync_handle_on_a_closed_facade_answers_as_the_facade(op: Op) -> None:
     """One closed fact, the facade's: a handle has none of its own."""

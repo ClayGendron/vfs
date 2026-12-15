@@ -43,6 +43,9 @@ from vfs.turns import TURNS_PAGE_DEFAULT
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Sequence
 
+    from vfs.models import Change
+    from vfs.results import Rows
+
 
 SessionScope: TypeAlias = tuple[str, str]
 """A session's name: its owner id and its id."""
@@ -455,7 +458,13 @@ class Rewind:
     """What a rewind removed: the turn it cut before, and the rows that went.
 
     Its fields are given by keyword, so a later field never moves an
-    earlier one.
+    earlier one. A preview answers ``turns`` and ``stamps`` as 0, since
+    it removes nothing. ``files`` is read as a batch write's answer is:
+    each row is one entry with its ``status`` (``deleted`` for one that
+    ends in the trash, ``created`` for one live at a path it was not
+    live at, ``updated`` for one live where it was with its earlier
+    body, and ``unchanged``), and each error is one entry that could not
+    be put back, its reason at ``data["vfs.rewind"]["reason"]``.
     """
 
     before_turn: str
@@ -464,6 +473,10 @@ class Rewind:
     """How many turns were removed; at least one, the turn named."""
     stamps: int
     """How many of the session's remembered file versions went with those turns."""
+    files: Rows[Change] | None = None
+    """What a rewind with files put back, a row for each entry; ``None`` for a rewind that changed no file."""
+    edges: int = 0
+    """How many edge changes the removed turns hold; a rewind with files counts them and puts none back."""
 
 
 def unavailable(detail: str, *, retryable: bool, op: str = "session") -> Exception:

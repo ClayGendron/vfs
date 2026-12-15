@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pytest
@@ -25,7 +26,8 @@ from tests.support.integrity_contract import plant_rewrite
 from tests.support.kernel_store import Gate
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
 from tests.support.statements import recorded as statements_of
-from vfs.authority import Authority
+from vfs.authority import Authority, Principal
+from vfs.call_ids import Call, call_scope
 from vfs.models import Edge, Entry
 from vfs.paths import Path
 from vfs.results import ErrorKind, ResultError, classified
@@ -44,9 +46,14 @@ from vfs.storage.replace import EditOperation
 from vfs.storage.session_changes import (
     CHANGES_PAGE_MAX,
     LIFE_POINT,
+    REWIND_UNDOES,
+    Beneath,
     ChangeCursor,
     ChangePage,
+    EntryNow,
     Filing,
+    PathNow,
+    rewind_undoes,
 )
 
 if TYPE_CHECKING:
@@ -58,6 +65,7 @@ if TYPE_CHECKING:
 
 # Lives of this process alone: a life's point is one advisory key for the whole server, which the legs share.
 LIFE, OTHER, THIRD = (str(ULID()).lower() for _ in range(3))
+MIME = "text/x-test"
 TRASH = "/.vfs/trash"
 
 SQLITE_ONLY = pytest.param(None, id="sqlite")
@@ -184,8 +192,9 @@ async def test_a_write_at_a_path_a_delete_left_is_made_and_not_written(storage: 
 async def test_a_write_over_an_edit_and_an_append_are_each_written_with_the_version_type_and_bit_before(
     storage: DatabaseStorage,
 ) -> None:
-    assert (await storage.write(entries=[file("/a.sh", "echo one\n", executable=True)])).success
+    assert (await storage.write(entries=[file("/a.sh", "echo one\n", executable=True, mime_type=MIME)])).success
     before = await entry_at(storage, "/a.sh")
+    assert before["mime_type"] == MIME
     assert (await storage.write(entries=[file("/a.sh", "echo two\n")], filing=filed(1))).success
     edit = EditOperation(old="two", new="three")
     assert (await storage.edit(edits=[edit], path=Path("/a.sh"), filing=filed(2))).success
@@ -197,7 +206,9 @@ async def test_a_write_over_an_edit_and_an_append_are_each_written_with_the_vers
         ("written", "file", "/a.sh", 3, 4),
     ]
     assert [row["turn_number"] for row in rows] == [1, 2, 3]
-    assert {(row["mime_before"], row["executable_before"]) for row in rows} == {(before["mime_type"], True)}
+    # A write that names no type leaves none, so only the first row had one before it.
+    assert [row["mime_before"] for row in rows] == [MIME, None, None]
+    assert {row["executable_before"] for row in rows} == {True}
     assert {row["entry_id"] for row in rows} == {before["entry_id"]}
 
 
@@ -260,9 +271,21 @@ async def test_every_row_names_the_life_and_the_turn_of_its_filing(storage: Data
     assert {column for column in rows[0] if "owner" in column or "session" in column} == set()
 
 
+async def test_a_row_written_inside_a_kernel_call_names_that_call(storage: DatabaseStorage) -> None:
+    call = Call(call_id=str(ULID()), parent_call_id=None, kernel=object())
+    with call_scope(call):
+        assert (await storage.write(entries=[file("/a.md")], filing=filed())).success
+    assert (await storage.write(entries=[file("/b.md")], filing=filed())).success
+    assert [(row["path"], row["call_id"]) for row in await record(storage)] == [
+        ("/a.md", call.call_id),
+        ("/b.md", None),
+    ]
+
+
 async def test_accept_body_records_the_body_it_replaced_as_written(storage: DatabaseStorage) -> None:
-    assert (await storage.write(entries=[file("/note.sh", "v1\n", executable=True)])).success
+    assert (await storage.write(entries=[file("/note.sh", "v1\n", executable=True, mime_type=MIME)])).success
     before = await entry_at(storage, "/note.sh")
+    assert before["mime_type"] == MIME
     await plant_rewrite(storage, "/note.sh", "accepted-body\n")
     confirm = Confirm()
     accepted = await storage.accept_body(
@@ -312,8 +335,10 @@ async def test_a_copy_records_every_entry_it_made(storage: DatabaseStorage) -> N
 
 
 async def test_a_copy_over_a_file_records_it_as_written(storage: DatabaseStorage) -> None:
-    assert (await storage.write(entries=[file("/a.md", "a\n"), file("/b.sh", "b\n", executable=True)])).success
+    theirs = file("/b.sh", "b\n", executable=True, mime_type=MIME)
+    assert (await storage.write(entries=[file("/a.md", "a\n"), theirs])).success
     over = await entry_at(storage, "/b.sh")
+    assert over["mime_type"] == MIME
     same = Confirm()
     assert (await storage.copy(operations=pair("/a.md", "/b.sh"), replace=True, filing=filed())).success
     assert (await storage.copy(operations=pair("/a.md", "/b.sh"), replace=True, filing=filed(confirm=same))).success
@@ -506,6 +531,14 @@ async def test_an_edge_made_changed_and_removed_each_record_the_triple_and_the_m
     before = [(r["weight_before"], r["distance_before"], r["provenance_before"], r["context_before"]) for r in rows]
     assert before == [(None, None, None, None), (1.0, 2.0, "system", None), (3.0, 4.0, "agent", None)]
     assert (await entry_at(storage, "/a.md"))["version"] == 1
+
+
+async def test_an_rmedge_naming_one_edge_twice_records_one_row(storage: DatabaseStorage) -> None:
+    assert (await storage.write(entries=[file("/a.md"), file("/b.md")])).success
+    edge = Edge(source=Path("/a.md"), target=Path("/b.md"), edge_type="ref")
+    assert (await storage.mkedge(edges=[edge], provenance="system")).success
+    assert (await storage.rmedge(edges=[edge, edge], filing=filed())).success
+    assert [row["what"] for row in await record(storage)] == ["edge_removed"]
 
 
 async def test_an_rmedge_of_an_extracted_edge_records_its_context_and_provenance_before(
@@ -797,13 +830,13 @@ async def test_ten_thousand_files_are_recorded_in_the_pages_the_budget_cuts_with
     points = [sql for sql in sent if "advisory_xact_lock_shared" in sql]
     assert len(points) == (1 if storage._host.profile.name == "postgresql" else 0)
     dialect = storage._host.engine.dialect
-    per_page = rows_per_statement(dialect.insertmanyvalues_max_parameters, [dict.fromkeys(map(str, range(18)))])
-    assert per_page == 1_816
+    per_page = rows_per_statement(dialect.insertmanyvalues_max_parameters, [dict.fromkeys(map(str, range(19)))])
+    assert per_page == 1_721
     inserts = [sql for sql in touching(sent) if sql.startswith("INSERT")]
     if dialect.name == "sqlite":
-        # One 18-bind statement, handed to the driver's executemany a page at a time.
+        # One 19-bind statement, handed to the driver's executemany a page at a time.
         assert len(inserts) == 6
-        assert {sql.count("?") for sql in inserts} == {18}
+        assert {sql.count("?") for sql in inserts} == {19}
     else:
         # The rows go by binary COPY on asyncpg, which sends no INSERT.
         assert inserts == []
@@ -969,6 +1002,21 @@ async def test_an_ending_answers_the_lives_whose_transaction_failed(
     left = await storage.end_session_changes([OTHER, LIFE])
     assert {life: error.kind for life, error in left.items()} == {OTHER: ErrorKind.unavailable}
     assert [row["life"] for row in await record(storage)] == [OTHER]
+
+
+async def test_an_ending_on_a_mount_that_is_not_ready_answers_every_life_after_one_first_touch(
+    storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fact = classified(ErrorKind.schema_mismatch, detail="the mount is of another format")
+    touches: list[int] = []
+
+    async def unready() -> ResultError:
+        touches.append(1)
+        return fact
+
+    monkeypatch.setattr(storage._host, "ensure_ready", unready)
+    assert await storage.end_session_changes([LIFE, OTHER, THIRD, LIFE]) == dict.fromkeys([LIFE, OTHER, THIRD], fact)
+    assert len(touches) == 1
 
 
 async def test_a_mount_that_cannot_be_read_answers_its_fact_in_place_of_a_page(
@@ -1326,3 +1374,222 @@ async def test_a_member_directorys_read_is_an_index_scan_of_the_trash_root_path_
         assert "Nested Loop" in plan and "trash_root_id" in scan and "path" in scan, plan
         assert "Seq Scan" not in plan and "BitmapAnd" not in plan, plan
         assert len(members) == 30
+
+
+# ---------------------------------------------------------------------------
+# What a rewind marks and reads
+# ---------------------------------------------------------------------------
+
+
+async def found(
+    storage: DatabaseStorage, entries: list[tuple[str, int]], paths: list[str], authority: Authority | None = None
+) -> tuple[dict[str, EntryNow], dict[str, PathNow]]:
+    """What ``find_entries`` answers on a mount that can be read."""
+    answer = await storage.find_entries(entries=entries, paths=paths, authority=authority)
+    assert isinstance(answer, tuple), answer
+    return answer
+
+
+async def id_at(storage: DatabaseStorage, path: str) -> str:
+    return (await entry_at(storage, path))["entry_id"]
+
+
+async def live_id_at(storage: DatabaseStorage, path: str) -> str:
+    """The id of the live entry at *path*, where deleted rows may stand at it too."""
+    entry = storage._host.tables.entry
+    live = select(entry.c.entry_id).where(entry.c.path == path, entry.c.deleted_at.is_(None))
+    async with storage._host.session_factory() as session:
+        return (await session.execute(live)).scalar_one()
+
+
+async def beneath(storage: DatabaseStorage, entry_id: str, **asked: Any) -> tuple[tuple[Beneath, ...], str | None]:
+    """One page of ``entries_beneath`` on a mount that can be read."""
+    answer = await storage.entries_beneath(entry_id=entry_id, **asked)
+    assert isinstance(answer, tuple), answer
+    return answer
+
+
+async def closed_to_all_but(storage: DatabaseStorage, *grants: tuple[str, str]) -> None:
+    """Close the mount to everyone, then grant each named principal ``read_write`` at its path."""
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=None)).success
+    for path in sorted({path for path, _ in grants}):
+        assert (await storage.mkdir(path=Path(path))).success
+    for path, principal in grants:
+        assert (await storage.grant(path=Path(path), principal=principal, level="read_write", authority=None)).success
+
+
+async def test_a_row_written_under_rewind_undoes_carries_its_mark_and_others_carry_null(
+    storage: DatabaseStorage,
+) -> None:
+    assert (await storage.write(entries=[file("/a.md"), file("/b.md")], filing=filed())).success
+    marks = MappingProxyType({await id_at(storage, "/a.md"): 1})
+    again = [file("/a.md", "two\n"), file("/b.md", "two\n")]
+    assert (await storage.write(entries=again, filing=Filing(LIFE, 3, Confirm(), marks))).success
+    assert [(row["path"], row["what"], row["undoes"]) for row in await record(storage)] == [
+        ("/a.md", "made", None),
+        ("/b.md", "made", None),
+        ("/a.md", "written", 1),
+        ("/b.md", "written", None),
+    ]
+    page = await read_page(storage, life=LIFE, from_turn=0)
+    assert [(row.path, row.undoes) for row in page.rows] == [
+        ("/b.md", None),
+        ("/a.md", 1),
+        ("/b.md", None),
+        ("/a.md", None),
+    ]
+    assert filed().undoes == {}
+
+
+def test_rewind_undoes_is_reset_after_a_batch_call_that_raises() -> None:
+    """Guards a mark that outlives its batch: a later change of the same entry would close a row it did not undo."""
+    assert REWIND_UNDOES.get() == {}
+    with pytest.raises(RuntimeError), rewind_undoes({"e": 7}):
+        assert REWIND_UNDOES.get() == {"e": 7}
+        raise RuntimeError
+    assert REWIND_UNDOES.get() == {}
+    with rewind_undoes({"e": 7}):
+        pass
+    assert REWIND_UNDOES.get() == {}
+
+
+async def test_find_entries_answers_a_live_and_a_deleted_entry_with_its_vid_now_and_its_vid_at_the_version_asked(
+    storage: DatabaseStorage,
+) -> None:
+    first = await storage.write(entries=[file("/a.md"), file("/b.md")])
+    second = await storage.write(entries=[file("/a.md", "two\n")])
+    a, b = await id_at(storage, "/a.md"), await id_at(storage, "/b.md")
+    assert (await storage.delete(paths=[Path("/b.md")])).success
+    in_trash = (await storage.stat(path=Path(f"{TRASH}/b.md"))).rows[0]
+    entries, paths = await found(storage, [(a, 1), (b, 1), ("0" * 26, 1)], [])
+    assert set(entries) == {a, b} and paths == {}
+    live, deleted = entries[a], entries[b]
+    assert (live.entry_id, live.path, live.kind, live.version, live.deleted) == (a, "/a.md", "file", 2, False)
+    assert (live.vid, live.before_vid) == (second.rows[0].vid, first.rows[0].vid)
+    assert (live.newest_at_path, live.set_root, live.live_children) == (False, None, 0)
+    assert (deleted.path, deleted.kind, deleted.version, deleted.deleted) == ("/b.md", "file", 2, True)
+    assert (deleted.vid, deleted.before_vid) == (in_trash.vid, first.rows[1].vid)
+
+
+async def test_find_entries_says_whether_a_deleted_row_is_the_newest_at_its_path_counting_rows_the_caller_may_not_list(
+    storage: DatabaseStorage,
+) -> None:
+    ann, bob = Authority.of(Principal("ann")), Authority.of(Principal("bob"))
+    await closed_to_all_but(storage, ("/x", "ann"), ("/x", "bob"))
+    assert (await storage.write(entries=[file("/x/a.md")], authority=ann)).success
+    older = await id_at(storage, "/x/a.md")
+    assert (await storage.delete(paths=[Path("/x/a.md")], authority=ann)).success
+    entries, _ = await found(storage, [(older, 1)], [], ann)
+    assert entries[older].newest_at_path is True
+
+    assert (await storage.write(entries=[file("/x/a.md")], authority=bob)).success
+    newer = await live_id_at(storage, "/x/a.md")
+    assert (await storage.delete(paths=[Path("/x/a.md")], authority=bob)).success
+    assert (await storage.revoke(path=Path("/x"), principal="ann", authority=None)).success
+    entries, _ = await found(storage, [(older, 1), (newer, 1)], [], ann)
+    assert set(entries) == {older}
+    assert entries[older].newest_at_path is False
+    entries, _ = await found(storage, [(older, 1), (newer, 1)], [])
+    assert (entries[older].newest_at_path, entries[newer].newest_at_path) == (False, True)
+
+
+async def test_find_entries_answers_a_deleted_rows_set_root(storage: DatabaseStorage) -> None:
+    assert (await storage.write(entries=[file("/d/e/a.md"), file("/lone.md")], parents=True)).success
+    d, e, a, lone = [await id_at(storage, path) for path in ("/d", "/d/e", "/d/e/a.md", "/lone.md")]
+    assert (await storage.delete(paths=[Path("/d"), Path("/lone.md")], cascade=True)).success
+    entries, _ = await found(storage, [(d, 1), (e, 1), (a, 1), (lone, 1)], [])
+    assert [entries[key].set_root for key in (d, e, a, lone)] == [d, d, d, lone]
+    assert all(entries[key].deleted for key in (d, e, a, lone))
+
+
+async def test_find_entries_counts_a_directorys_live_children_and_answers_a_path_with_its_live_entry(
+    storage: DatabaseStorage,
+) -> None:
+    made = await storage.write(entries=[file("/d/a.md"), file("/d/b.md"), file("/d/e/c.md")], parents=True)
+    assert made.success
+    d, e, a = [await id_at(storage, path) for path in ("/d", "/d/e", "/d/a.md")]
+    assert (await storage.delete(paths=[Path("/d/b.md")])).success
+    entries, paths = await found(storage, [(d, 1), (e, 1), (a, 1)], ["/d/a.md", "/d/b.md", "/d", "/none"])
+    assert [entries[key].live_children for key in (d, e, a)] == [2, 1, 0]
+    assert set(paths) == {"/d/a.md", "/d/b.md", "/d", "/none"}
+    assert (paths["/d/a.md"].entry_id, paths["/d/a.md"].vid) == (a, entries[a].vid)
+    assert (paths["/d"].entry_id, paths["/d"].vid) == (d, entries[d].vid)
+    assert paths["/d/b.md"] == PathNow("/d/b.md", None, None) and paths["/none"] == PathNow("/none", None, None)
+
+
+@pytest.mark.slow
+async def test_find_entries_sends_four_statements_for_10000_entries(storage: DatabaseStorage) -> None:
+    files = [file(f"/big/d{n % 100:02d}/f{n:05d}.md") for n in range(10_000)]
+    assert (await storage.write(entries=files, parents=True)).success
+    gone = [Path(f"/big/d{n % 100:02d}/f{n:05d}.md") for n in range(0, 10_000, 2)]
+    assert (await storage.delete(paths=gone)).success
+    entry = storage._host.tables.entry
+    async with storage._host.session_factory() as session:
+        rows = (await session.execute(select(entry.c.entry_id, entry.c.path).where(entry.c.path.like("/big/%")))).all()
+    asked = [(row.entry_id, 1) for row in rows]
+    assert len(asked) == 10_100
+    sent = statements_of(storage)
+    entries, paths = await found(storage, asked, [str(path) for path in gone])
+    assert len(entries) == 10_100 and len(paths) == 5_000
+    assert len([sql for sql in sent if "vfs_entries" in sql]) == 4
+    assert sum(entries[row.entry_id].live_children for row in rows) == 5_000
+
+
+async def test_find_entries_answers_an_entry_the_caller_may_not_list_as_absent(storage: DatabaseStorage) -> None:
+    ann, bob = Authority.of(Principal("ann")), Authority.of(Principal("bob"))
+    await closed_to_all_but(storage, ("/ann", "ann"), ("/bob", "bob"))
+    assert (await storage.write(entries=[file("/ann/a.md")], authority=ann)).success
+    assert (await storage.write(entries=[file("/bob/b.md"), file("/bob/gone.md")], authority=bob)).success
+    mine, theirs, gone = [await id_at(storage, path) for path in ("/ann/a.md", "/bob/b.md", "/bob/gone.md")]
+    assert (await storage.delete(paths=[Path("/bob/gone.md")], authority=bob)).success
+    entries, paths = await found(storage, [(mine, 1), (theirs, 1), (gone, 1)], ["/ann/a.md", "/bob/b.md"], ann)
+    assert set(entries) == {mine}
+    assert (paths["/ann/a.md"].entry_id, paths["/bob/b.md"].entry_id) == (mine, None)
+    entries, paths = await found(storage, [(mine, 1), (theirs, 1), (gone, 1)], ["/bob/b.md"], bob)
+    assert set(entries) == {theirs, gone} and paths["/bob/b.md"].entry_id == theirs
+
+
+async def test_find_entries_answers_the_fact_of_rights_that_cannot_be_resolved(
+    storage: DatabaseStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fact = classified(ErrorKind.unavailable, detail="the rights could not be read")
+
+    async def unresolved(*_args: Any, **_kwargs: Any) -> ResultError:
+        return fact
+
+    monkeypatch.setattr(storage, "_resolution", unresolved)
+    ann = Authority.of(Principal("ann"))
+    assert await storage.find_entries(entries=[("0" * 26, 1)], paths=(), authority=ann) == fact
+
+
+async def test_entries_beneath_answers_a_live_directorys_subtree_and_a_deleted_ones_set_one_statement_a_page(
+    storage: DatabaseStorage,
+) -> None:
+    bob = Authority.of(Principal("bob"))
+    await closed_to_all_but(storage, ("/d", "bob"))
+    inside = [file("/d/a.md"), file("/d/e/b.md"), file("/d/e/f/c.md"), file("/d0.md"), file("/dz/x.md")]
+    assert (await storage.write(entries=inside, parents=True, authority=None)).success
+    assert (await storage.write(entries=[file("/d/a.md", "two\n")], authority=bob)).success
+    d = await id_at(storage, "/d")
+    expected = ["/d/a.md", "/d/e", "/d/e/b.md", "/d/e/f", "/d/e/f/c.md"]
+    stats = {str(row.path): row.vid for row in (await storage.stat(paths=[Path(path) for path in expected])).rows}
+
+    sent = statements_of(storage)
+    first, cursor = await beneath(storage, d, limit=2)
+    assert len([sql for sql in sent if "vfs_entries" in sql]) == 2
+    second, cursor_two = await beneath(storage, d, after=cursor, limit=2)
+    third, end = await beneath(storage, d, after=cursor_two, limit=2)
+    assert (cursor, cursor_two, end) == ("/d/e", "/d/e/f", None)
+    listed = [*first, *second, *third]
+    assert [row.path for row in listed] == expected
+    assert [row.kind for row in listed] == ["file", "directory", "file", "directory", "file"]
+    assert listed[0].version == 2
+    assert {row.path: row.vid for row in listed} == stats
+    assert [row.entry_id for row in listed] == [await id_at(storage, path) for path in expected]
+
+    assert (await storage.delete(paths=[Path("/d")], cascade=True)).success
+    assert (await storage.write(entries=[file("/d/a.md", "other\n")], parents=True)).success
+    in_set, end = await beneath(storage, d)
+    assert [row.path for row in in_set] == expected and end is None
+    assert [row.entry_id for row in in_set] == [row.entry_id for row in listed]
+    assert await beneath(storage, "0" * 26) == ((), None)

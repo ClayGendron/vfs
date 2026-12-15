@@ -545,6 +545,24 @@ async def test_a_change_through_the_fork_is_filed_under_the_forks_life_and_not_t
     assert [tuple(row) for row in filed] == [(forks, 0, "/b.md"), (parents, 3, "/c.md")]
 
 
+async def test_a_rewind_of_the_fork_puts_back_only_what_the_fork_changed(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    assert (await fs.write(path="/b.md", content="first\n", authority=SYSTEM)).success
+    assert (await session.write(path="/a.md", content="the parent's\n")).success
+    branch = await session.fork("thread-8")
+    await branch.start_turn("msg_4")
+    assert (await branch.write(path="/b.md", content="the branch's\n")).success
+
+    answer = await branch.rewind(before_turn="msg_4", files=True)
+
+    assert answer.files is not None
+    assert [(str(row.path), row.status) for row in answer.files.rows] == [("/b.md", "updated")]
+    bodies = [(await fs.read(path=path, authority=SYSTEM)).rows[0].content for path in ("/a.md", "/b.md")]
+    assert bodies == ["the parent's\n", "first\n"]
+    assert [turn.id for turn in (await session.turns()).rows] == ["msg_1", "msg_2", "msg_3"]
+
+
 async def test_a_keyed_change_sent_again_through_the_fork_is_filled_with_the_stamps_vid_and_is_another_call(
     fs: AsyncVirtualFileSystem, session: AsyncSession, storage: Recording
 ) -> None:

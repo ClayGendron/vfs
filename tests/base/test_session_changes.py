@@ -487,6 +487,22 @@ async def test_an_ending_that_fails_on_every_mount_raises(fs: AsyncVirtualFileSy
     assert await fs._end_session_changes([standing]) == frozenset()
 
 
+async def test_an_ending_that_fails_for_one_life_of_two_answers_that_life_and_does_not_raise(
+    fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    partial = Unending()
+    await fs.add_mount(partial, "/docs")
+    standing = await life(fs, session)
+    other = "0" * 26
+    fact = classified(ErrorKind.unavailable, detail="the connection fell")
+
+    async def one_fails(lives: Sequence[str]) -> dict[str, ResultError]:
+        return {standing: fact} if standing in lives else {}
+
+    monkeypatch.setattr(partial, "end_session_changes", one_fails)
+    assert await fs._end_session_changes([standing, other]) == frozenset({standing})
+
+
 async def test_a_mount_that_raises_from_its_ending_answers_every_life_and_a_mount_with_no_record_is_passed(
     fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:

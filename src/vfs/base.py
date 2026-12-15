@@ -186,6 +186,8 @@ from vfs.results import (
 )
 from vfs.results.execution import REPLY_CHARACTERS, SavedStream, Stream, reply_cut, run_of, stream_hint, with_cut
 from vfs.results.kinds import Severity
+from vfs.rewind import PREVIEW_ALONE, rewind_files
+from vfs.rewind import Kernel as RewindKernel
 from vfs.session import AsyncSession
 from vfs.session_folders import (
     SESSION_FOLDER_SLICE,
@@ -226,7 +228,7 @@ from vfs.storage import (
 from vfs.storage.backends.memory import InMemoryStorage
 from vfs.storage.dispatch import dispatch_storage
 from vfs.storage.replace import EditOperation
-from vfs.storage.session_changes import CONFIRM_DEADLINE, Filing, records_changes
+from vfs.storage.session_changes import CONFIRM_DEADLINE, REWIND_UNDOES, Filing, records_changes
 from vfs.turns import decode_shell_state, encode_shell_state
 
 if TYPE_CHECKING:
@@ -1087,14 +1089,36 @@ class AsyncVirtualFileSystem(Kernel):
         except KernelStoreUnavailable as failure:
             raise session_error(failure.error, op="start_turn") from failure
 
-    async def _rewind(self, ref: SessionRef, before_turn: str) -> Rewind:
-        """Remove the turn *before_turn* of *ref*'s session and every later one; the one implementation of a rewind."""
+    async def _rewind(
+        self, ref: SessionRef, before_turn: str, *, authority: Authority, files: bool = False, preview: bool = False
+    ) -> Rewind:
+        """Remove the turn *before_turn* of *ref*'s session and every later one; the one implementation of a rewind.
+
+        With *files*, every entry the session changed in those turns is put back first, as
+        *authority*, by :func:`~vfs.rewind.rewind_files`; a *preview* of that changes nothing.
+        """
         lawful = check_turn_id(before_turn, op="rewind")
+        if preview and not files:
+            raise session_error(classified(ErrorKind.invalid, detail=PREVIEW_ALONE), op="rewind")
         store = self._kernel_store
+        if files:
+            return await rewind_files(self._rewind_kernel(), ref, authority, lawful, preview=preview)
         try:
             return await store.commit(lambda transaction: rewind_turns(store, transaction, ref, lawful))
         except KernelStoreUnavailable as failure:
             raise session_error(failure.error, op="rewind") from failure
+
+    def _rewind_kernel(self) -> RewindKernel:
+        """The file system as a rewind that puts files back holds it."""
+        return RewindKernel(
+            fs=self,
+            store=self._kernel_store,
+            mounts=self.mounts(),
+            policies=self._policies,
+            mount_of=self._mount_path_of,
+            gate=lambda mount, op, rels: self._gate_entry(mount, op, write_rels=rels, subtree=op != "write"),
+            verbs={"write": self.write, "delete": self.delete, "restore": self.restore, "move": self.move},
+        )
 
     async def _fork(
         self,
@@ -4682,7 +4706,8 @@ class AsyncVirtualFileSystem(Kernel):
         the storage is called, so its retries hold nothing of the mount; a session that is not
         stored refuses. The filing's ``stands`` reads the life again, in one try under
         ``CONFIRM_DEADLINE``, and the storage awaits it inside the change's own transaction: a
-        session removed, or removed and made again, between the two reads is refused there.
+        session removed, or removed and made again, between the two reads is refused there. A
+        step of a rewind carries the rows it closes, read from ``REWIND_UNDOES``.
         """
         if not records_changes(mount.storage):
             return classified(ErrorKind.unsupported, ROOT, detail=_KEEPS_NO_RECORD)
@@ -4709,7 +4734,7 @@ class AsyncVirtualFileSystem(Kernel):
                 return failure.error
             return None if found == life else classified(ErrorKind.not_found, detail=SESSION_NOT_STORED)
 
-        return Filing(life, label.turn_number, stands)
+        return Filing(life, label.turn_number, stands, REWIND_UNDOES.get())
 
     # -------------------------------------------------------------------
     # merging

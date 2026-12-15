@@ -24,8 +24,8 @@ from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import versions as versions_module
 from vfs.storage.backends.database.dialects import GENERIC, POSTGRESQL
-from vfs.storage.backends.database.version_reads import VersionReadTarget
 from vfs.storage.replace import EditOperation
+from vfs.storage.session_changes import VersionReadTarget
 
 if TYPE_CHECKING:
     from pathlib import Path as FsPath
@@ -300,7 +300,7 @@ async def test_edit_pages_in_hand_pre_images_and_text_completions(
 
 async def test_schema_refuses_v35_mount(tmp_path: FsPath) -> None:
     """Opening a format-35 database fails on first touch with vfs.unavailable.schema."""
-    assert SCHEMA_FORMAT_VERSION == 40
+    assert SCHEMA_FORMAT_VERSION == 41
     storage = DatabaseStorage(url=_url(tmp_path))
     await storage.first_touch()
     meta = storage._host.tables.meta
@@ -378,7 +378,7 @@ async def test_appends_keep_their_tails(tmp_path: FsPath) -> None:
             expected_stored = sum(r["size_bytes"] for r in snapshots) + len(tails) * 10
         assert stored_bytes == expected_stored
 
-    # Read back sampled & boundary versions through read(version=N) and batched _read_versions.
+    # Read back sampled & boundary versions through read(version=N) and batched read_versions.
     sample_versions = [1, 2, 5, 10, 11, 12, 20, 21, 100, 191, 200, 201]
     for vnum in sample_versions:
         t_res = await storage.read(path=text_path, version=vnum)
@@ -391,8 +391,8 @@ async def test_appends_keep_their_tails(tmp_path: FsPath) -> None:
         assert b_res.success is True, (vnum, b_res.errors)
         assert b_res.one().data == bin_expected[vnum]
 
-    # Batched multi-target _read_versions over tail rows.
-    batched = await storage._read_versions(
+    # Batched multi-target read_versions over tail rows.
+    batched = await storage.read_versions(
         targets=[
             VersionReadTarget(path=text_path, version=2),
             VersionReadTarget(path=text_path, version=9),

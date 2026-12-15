@@ -128,7 +128,14 @@ from vfs.storage.backends.database.rights_reads import held, listed_grants, open
 from vfs.storage.backends.database.scoped_gate import ScopedGate, scoped_gate, scoped_refusals
 from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.search import VectorLeg, search_rows
-from vfs.storage.backends.database.session_changes import end_chunk, page_of, page_statement, recorded
+from vfs.storage.backends.database.session_changes import (
+    beneath_page,
+    end_chunk,
+    find_rows,
+    page_of,
+    page_statement,
+    recorded,
+)
 from vfs.storage.backends.database.session_folders import claim_folder, folder_life, folder_state
 from vfs.storage.backends.database.topology import transfer_rows
 from vfs.storage.backends.database.trash import (
@@ -142,7 +149,7 @@ from vfs.storage.backends.database.trash import (
 )
 from vfs.storage.backends.database.trash_history import DEFAULT_HISTORY_DAYS, checked_history_days
 from vfs.storage.backends.database.traverse import GraphRequest, Site, traverse_rows
-from vfs.storage.backends.database.version_reads import VersionReadTarget, read_version_rows
+from vfs.storage.backends.database.version_reads import read_version_rows
 from vfs.storage.backends.database.writes import append_rows, edit_rows, measured_entries, mkdir_rows, write_rows
 from vfs.storage.calls import (
     ChangingCall,
@@ -162,7 +169,7 @@ from vfs.storage.calls import (
 from vfs.storage.protocol import HOLDS, storage_ops, targets_of
 from vfs.storage.ranking import Ranker
 from vfs.storage.request_keys import plain
-from vfs.storage.session_changes import CHANGES_PAGE, CHANGES_PAGE_MAX
+from vfs.storage.session_changes import CHANGES_PAGE, CHANGES_PAGE_MAX, VersionReadTarget
 
 if TYPE_CHECKING:
     import asyncio
@@ -181,7 +188,7 @@ if TYPE_CHECKING:
     from vfs.storage.backends.database.rights import Resolution
     from vfs.storage.grants import GrantLevel, Posture
     from vfs.storage.replace import EditOperation
-    from vfs.storage.session_changes import ChangeCursor, ChangePage, Filing
+    from vfs.storage.session_changes import Beneath, ChangeCursor, ChangePage, EntryNow, Filing, PathNow
     from vfs.vid import Vid
 
     # One transaction's body: the session in, its verb's answer out.
@@ -406,7 +413,7 @@ class DatabaseStorage:
             if paths is not None or range is not None or path is None:
                 return refused("read", classified(ErrorKind.invalid, detail="read version takes one path and no range"))
             target = VersionReadTarget(path, version, columns, verify=verify)
-            return await self._read_versions(targets=[target], authority=authority)
+            return await self.read_versions(targets=[target], authority=authority)
         targets, host, check = targets_of(path, paths), self._host, BodyCheck(offload_pool(), salvage=not verify)
         return await self._viewed(
             "read",
@@ -427,12 +434,17 @@ class DatabaseStorage:
             Rows[EntryRow],
         )
 
-    async def _read_versions(
+    async def read_versions(
         self,
         *,
         targets: Sequence[VersionReadTarget],
         authority: Authority | None = None,
     ) -> Rows[EntryRow]:
+        """Each target's entry as it was at the version named, read as *authority*; a rewind reads bodies by it.
+
+        Every target is judged as ``read`` judges its path, and a
+        version the mount no longer holds is that target's error.
+        """
         host, check = self._host, BodyCheck(offload_pool())
         return await self._viewed(
             "read",
@@ -1448,13 +1460,55 @@ class DatabaseStorage:
         statement = page_statement(
             host.tables.session_changes, host.profile, life=life, from_turn=from_turn, after=after, limit=limit
         )
-        if (refusal := await host.ensure_ready()) is not None:
-            return refusal
-        try:
-            rows = await self._rows("session_changes", lambda session: session.execute(statement))
-        except (StaleSnapshot, SQLAlchemyError, OSError) as exc:
-            return host.classify_failure(exc, context="session_changes")
-        return page_of(rows.all(), limit)
+        rows = await self._record_read("session_changes", lambda session: session.execute(statement))
+        return rows if isinstance(rows, ResultError) else page_of(rows.all(), limit)
+
+    async def find_entries(
+        self, *, entries: Sequence[tuple[str, int]], paths: Sequence[str], authority: Authority | None = None
+    ) -> tuple[dict[str, EntryNow], dict[str, PathNow]] | ResultError:
+        """Where each of *entries* stands, and the live entry at each of *paths*, as *authority* may list them.
+
+        Each entry is named by its id and a version, and is answered,
+        live or deleted, with the vid it has now and the vid it had at
+        that version. Four statements for each membership chunk, with no
+        lock and no body read. An entry or a path the caller may not
+        list is answered as absent, as ``stat`` answers it. A mount that
+        cannot be read answers its fact in place of the two maps.
+        """
+        host, who = self._host, self._named(authority)
+
+        async def read(session: AsyncSession) -> tuple[dict[str, EntryNow], dict[str, PathNow]] | ResultError:
+            resolution = await self._resolution(session, who)
+            if isinstance(resolution, ResultError):
+                return resolution
+            if resolution.at("list").whole:
+                return await find_rows(session, host, None, entries, paths)
+            view = view_for(resolution, "list", host, who, stamps=False)
+            await view.prepare(session)
+            return await find_rows(session, host, view, entries, paths)
+
+        return await self._record_read("find_entries", read)
+
+    async def entries_beneath(
+        self, *, entry_id: str, after: str | None = None, limit: int = CHANGES_PAGE_MAX
+    ) -> tuple[tuple[Beneath, ...], str | None] | ResultError:
+        """One page of the entries that go with the directory *entry_id* when it is deleted, by path.
+
+        A live directory answers every live entry beneath it at any
+        depth; a deleted one the members of its trash set beneath its
+        path. Every entry is answered, whoever may list it, since the
+        delete that follows takes every one. The second value is where
+        the next page begins, passed back as *after*, and ``None`` at
+        the end. ``ValueError`` for a *limit* outside 1 to
+        ``CHANGES_PAGE_MAX``.
+        """
+        if not 1 <= limit <= CHANGES_PAGE_MAX:
+            msg = f"limit is 1 to {CHANGES_PAGE_MAX}, got {limit}"
+            raise ValueError(msg)
+        host = self._host
+        return await self._record_read(
+            "entries_beneath", lambda session: beneath_page(session, host, entry_id, after, limit)
+        )
 
     async def end_session_changes(self, lives: Sequence[str]) -> dict[str, ResultError]:
         """Remove every row of each of *lives* from this mount; answers each life it could not end, with why.
@@ -1468,11 +1522,15 @@ class DatabaseStorage:
         delete reads what a change committed while the point waited, and
         a repeatable snapshot taken at the point's own statement would
         miss it. A life whose transaction failed is answered with that
-        failure's fact, and the lives after it are still tried.
+        failure's fact, and the lives after it are still tried. A mount
+        that is not ready answers every life with that one fact, after
+        one first touch.
         """
         host = self._host
         options = topology_execution_options(host.profile)
         failed: dict[str, ResultError] = {}
+        if (refusal := await host.ensure_ready()) is not None:
+            return dict.fromkeys(lives, refusal)
         for life in dict.fromkeys(lives):
             more = True
             while more:
@@ -2053,6 +2111,16 @@ class DatabaseStorage:
                 return await fn(session)
 
         return await self._host.with_retry(attempt)
+
+    async def _record_read(self, op: str, fn: Callable[[AsyncSession], Awaitable[T]]) -> T | ResultError:
+        """One read a rewind or the kernel makes of the record or the entries: *fn*'s answer, or the mount's fact."""
+        host = self._host
+        if (refusal := await host.ensure_ready()) is not None:
+            return refusal
+        try:
+            return await self._rows(op, fn)
+        except (StaleSnapshot, SQLAlchemyError, OSError) as exc:
+            return host.classify_failure(exc, context=op)
 
     async def _prepare_keyed(
         self, call: KeyedStorageCall, request_key: str | None, authority: Authority | None, answer: type[A]

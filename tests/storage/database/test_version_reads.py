@@ -1,4 +1,4 @@
-"""Tests for ``DatabaseStorage._read_versions`` and floor-seek ``read(path, version=N)`` edge cases."""
+"""Tests for ``DatabaseStorage.read_versions`` and floor-seek ``read(path, version=N)`` edge cases."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage
 from vfs.storage.backends.database import version_reads as version_reads_module
 from vfs.storage.backends.database.dialects import profile_for
-from vfs.storage.backends.database.version_reads import VersionReadTarget
+from vfs.storage.session_changes import VersionReadTarget
 from vfs.storage.slicing import ByteRange
 
 if TYPE_CHECKING:
@@ -41,7 +41,7 @@ async def test_floor_seek_across_gaps_damaged_floor_accepted_rows_and_paging(
     await storage.first_touch()
 
     # Empty batch is a clean no-op.
-    empty = await storage._read_versions(targets=[], authority=ALICE)
+    empty = await storage.read_versions(targets=[], authority=ALICE)
     assert empty.success is True and empty.rows == () and empty.errors == []
 
     # Write v1 -> move v2 -> chmod v3 -> delete v4 -> restore v5 -> metadata-only overwrite v6.
@@ -97,7 +97,7 @@ async def test_floor_seek_across_gaps_damaged_floor_accepted_rows_and_paging(
     assert strict_gap.errors[0].data["vid"] == str(vid_at(storage._host.mint, dmg_eid, 2))
 
     # Mixed batch with distinct gap versions (N=2 and N=3) resolving to the same damaged floor row (V=2).
-    mixed_gap = await storage._read_versions(
+    mixed_gap = await storage.read_versions(
         targets=[
             VersionReadTarget(Path("/dmg.txt"), 2, verify=True),
             VersionReadTarget(Path("/dmg.txt"), 3, verify=False),
@@ -153,7 +153,7 @@ async def test_floor_seek_across_gaps_damaged_floor_accepted_rows_and_paging(
         )
     ).success
     monkeypatch.setattr(version_reads_module, "BLOB_PAGE_BYTES", 15)
-    paged = await storage._read_versions(
+    paged = await storage.read_versions(
         targets=[VersionReadTarget(p, 1) for p in paths],
         authority=ALICE,
     )
@@ -227,7 +227,7 @@ async def test_read_version_handles_diff_row_live_disagreement_and_null_body_ver
 
     # Metadata projection keeps path/kind/version/vid and intersects requested historical fields.
     assert (await storage.write(entries=[Entry(path=Path("/proj.txt"), content="hello")], authority=ALICE)).success
-    proj = await storage._read_versions(
+    proj = await storage.read_versions(
         targets=[VersionReadTarget(Path("/proj.txt"), 1, frozenset({"size_bytes"}))],
         authority=ALICE,
     )
@@ -252,7 +252,7 @@ async def test_read_versions_covers_direct_validation_road_and_non_tuple_in(
     assert (await storage.write(entries=[Entry(path=Path("/road/sub/f.txt"), content="v3")], authority=SYSTEM)).success
     assert (await storage.grant(path=Path("/road/sub"), principal="bob", level="read", authority=SYSTEM)).success
 
-    bad = await storage._read_versions(
+    bad = await storage.read_versions(
         targets=[VersionReadTarget(Path("/road/sub/f.txt"), 0), VersionReadTarget(Path("/road"), 1)],
         authority=BOB,
     )
@@ -268,7 +268,7 @@ async def test_read_versions_covers_direct_validation_road_and_non_tuple_in(
 
     # Non-tuple_in fallback in pair_select_statements via historical snapshot fetch.
     monkeypatch.setattr(storage._host, "_profile", replace(storage._host.profile, tuple_in=False))
-    both = await storage._read_versions(
+    both = await storage.read_versions(
         targets=[
             VersionReadTarget(Path("/road/sub/f.txt"), 1),
             VersionReadTarget(Path("/road/sub/f.txt"), 2),
@@ -392,7 +392,7 @@ async def test_read_versions_duplicate_path_faults_and_multi_page_confirmation(
             .values(payload_kind="diff", content=None, version_diff="diff")
         )
 
-    mixed = await storage._read_versions(
+    mixed = await storage.read_versions(
         targets=[VersionReadTarget(Path("/dup.txt"), 1), VersionReadTarget(Path("/dup.txt"), 3)],
         authority=ALICE,
     )
@@ -400,7 +400,7 @@ async def test_read_versions_duplicate_path_faults_and_multi_page_confirmation(
     assert len(mixed.errors) == 1 and mixed.errors[0].data is not None
     assert mixed.errors[0].data["reason"] == "chain" and mixed.errors[0].data["version"] == 1
 
-    two_chains = await storage._read_versions(
+    two_chains = await storage.read_versions(
         targets=[VersionReadTarget(Path("/dup.txt"), 1), VersionReadTarget(Path("/dup.txt"), 2)],
         authority=ALICE,
     )
@@ -411,7 +411,7 @@ async def test_read_versions_duplicate_path_faults_and_multi_page_confirmation(
         await conn.execute(
             update(tables.content).where(tables.content.c.entry_id == dup_eid).values(content="tampered")
         )
-    both_faults = await storage._read_versions(
+    both_faults = await storage.read_versions(
         targets=[VersionReadTarget(Path("/dup.txt"), 1), VersionReadTarget(Path("/dup.txt"), 3)],
         authority=ALICE,
     )
@@ -432,7 +432,7 @@ async def test_read_versions_duplicate_path_faults_and_multi_page_confirmation(
             .where(tables.versions.c.entry_id == many_eid, tables.versions.c.version_number <= 7)
             .values(content="corrupted")
         )
-    many_res = await storage._read_versions(
+    many_res = await storage.read_versions(
         targets=[VersionReadTarget(Path("/many.txt"), i) for i in range(1, 9)],
         authority=ALICE,
     )
@@ -457,7 +457,7 @@ async def test_read_versions_duplicate_path_faults_and_multi_page_confirmation(
             update(tables.content).where(tables.content.c.entry_id.in_(bad_eids)).values(content="corrupted")
         )
     monkeypatch.setattr(version_reads_module, "BLOB_PAGE_BYTES", 1)
-    paged_res = await storage._read_versions(
+    paged_res = await storage.read_versions(
         targets=[VersionReadTarget(Path(f"/pg{i}.txt"), 1) for i in range(8)],
         authority=ALICE,
     )
@@ -520,7 +520,7 @@ async def test_fetch_version_meta_batches_queries_and_uses_indexed_plans(tmp_pat
             captured.append((statement, parameters))
 
     event.listen(storage._host.engine.sync_engine, "before_cursor_execute", spy)
-    res = await storage._read_versions(targets=targets, authority=ALICE)
+    res = await storage.read_versions(targets=targets, authority=ALICE)
     event.remove(storage._host.engine.sync_engine, "before_cursor_execute", spy)
     assert res.success is True and len(res.rows) == 60
 
@@ -654,7 +654,7 @@ async def test_read_version_salvage_serves_damaged_snapshot_and_live_head_with_w
     assert dis_miss.errors[0].data is not None and dis_miss.errors[0].data["reason"] == "missing"
 
     # Mixed _read_versions batch deduplicating to ONE pair (same path + version, strict vs salvage).
-    mixed_batch = await storage._read_versions(
+    mixed_batch = await storage.read_versions(
         targets=[
             VersionReadTarget(Path("/s.txt"), 1, verify=True),
             VersionReadTarget(Path("/s.txt"), 1, verify=False),
@@ -748,7 +748,7 @@ async def test_tail_chain_statements_and_reconstruct_edges(tmp_path: FsPath) -> 
     assert (await storage.write(entries=[Entry(path=p, content="a")], authority=ALICE)).success
     assert (await storage.write(entries=[Entry(path=p, content="b")], append=True, authority=ALICE)).success
     assert (await storage.write(entries=[Entry(path=p, content="c")], append=True, authority=ALICE)).success
-    dup = await storage._read_versions(
+    dup = await storage.read_versions(
         targets=[VersionReadTarget(p, 2), VersionReadTarget(p, 2)],
         authority=ALICE,
     )

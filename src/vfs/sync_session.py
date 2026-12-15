@@ -156,14 +156,19 @@ class Session:
         """One page of the session's turns, oldest first; ``next_after`` of a page is the ``after`` of the next."""
         return self._facade._await("turns", self._session.turns, after=after, limit=limit)
 
-    def rewind(self, *, before_turn: str) -> Rewind:
+    def rewind(self, *, before_turn: str, files: bool = False, preview: bool = False) -> Rewind:
         """Remove the turn ``before_turn`` and every later one, with what those turns were shown.
 
-        No file is changed, what was done outside every turn is kept, and it cannot be undone:
-        fork the session first to keep the old line. A handle still in a removed turn reads as
-        before, and each change through it is refused until it starts a turn.
+        Without ``files`` no file is changed. What was done outside every turn is kept, and it
+        cannot be undone: fork the session first to keep the old line. A handle still in a
+        removed turn reads as before, and each change through it is refused until it starts a
+        turn. With ``files=True`` every entry the session changed in those turns is put back
+        first, all or nothing, and ``preview=True`` beside it reports what would be put back and
+        changes nothing, as :meth:`AsyncSession.rewind <vfs.AsyncSession.rewind>` says in full.
         """
-        return self._facade._await("rewind", self._session.rewind, before_turn=before_turn)
+        return self._facade._await(
+            "rewind", self._session.rewind, before_turn=before_turn, files=files, preview=preview
+        )
 
     def fork(
         self,
