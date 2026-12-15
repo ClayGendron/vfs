@@ -1,6 +1,6 @@
 # Output of `plan_what_dev_answers_for_exec_the_meta_root_and_a_command_word.py`
 
-Run on 2026-12-15 on the branch `a-tool-is-a-file-a-grant-names-and-exec-runs`, with `uv run --no-sync python <the probe>` from the repository root, on the default in-memory file system. It was run twice: at `ebe16525`, whose `src/` and `crates/` equal `dev` at `f1693f56`, and at `5cf5b8c0`, whose `src/` and `crates/` equal `dev` at `c279eb26`. The two outputs are the same in every line.
+Run on 2026-12-15 on the branch `a-tool-is-a-file-a-grant-names-and-exec-runs` at `a609be6d`, whose `src/` and `crates/` equal `dev` at `c279eb26`, with `uv run --no-sync python <the probe>` from the repository root, on the default in-memory file system. Every section but the last was also run at `ebe16525`, whose `src/` and `crates/` equal `dev` at `f1693f56`, and gave the same output in every line.
 
 ```
 ## The set-up: a directory ann may write, a script with the executable bit, and one deleted file
@@ -88,4 +88,11 @@ Run on 2026-12-15 on the branch `a-tool-is-a-file-a-grant-names-and-exec-runs`, 
 - methods the router has: []
 - methods the router lacks: ['add_tool', 'remove_tool', 'add_mcp', 'remove_mcp']
 - the root storage has holds: True, admits: True, holds_all: False
+
+## What a caller holds at `/.vfs/bin/publish`, a path with no row, on a file system of its own
+
+- on a default file system: ann=read_write, bob=read_write, no name=read_write
+- after set_posture / none (success=True): ann=none, bob=none, no name=none
+- after set_posture /.vfs/bin read (success=True): ann=read, bob=read, no name=read
+- after grant ann contribute at the tool's path (success=True): ann=contribute, bob=read, no name=read
 ```

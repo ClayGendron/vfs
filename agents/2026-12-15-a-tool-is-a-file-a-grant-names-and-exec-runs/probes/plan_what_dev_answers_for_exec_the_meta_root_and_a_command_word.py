@@ -8,8 +8,8 @@ It drives the public API of ``dev`` as it is, on the default in-memory file syst
 section a question. Nothing is asserted: the output is the finding. The questions are the ones the
 plan's section "What the tree holds on dev" answers: what is listed at ``/.vfs``, what a write there
 is told, what ``exec`` answers for a tool's path and for a stored script, who a storage that serves
-``exec`` admits, what a policy is shown, what a line does with a command word that is no builtin, and
-which names the tool work is to add are absent.
+``exec`` admits, what a policy is shown, what a line does with a command word that is no builtin, which
+names the tool work is to add are absent, and what a posture and a grant at a tool's path give.
 """
 
 from __future__ import annotations
@@ -188,6 +188,39 @@ async def main() -> None:
             f"- the root storage has holds: {hasattr(root, 'holds')}, admits: {hasattr(root, 'admits')}, "
             f"holds_all: {hasattr(root, 'holds_all')}"
         )
+        print()
+
+        await rungs_at_a_tools_path()
+    finally:
+        await fs.close()
+
+
+async def rungs_at_a_tools_path() -> None:
+    """What three callers hold at a tool's path, which has no row, as a posture and a grant are set."""
+    print("## What a caller holds at `/.vfs/bin/publish`, a path with no row, on a file system of its own\n")
+    fs = AsyncVirtualFileSystem()
+    try:
+        root = fs.mounts()[0].storage
+        tool = Path("/.vfs/bin/publish")
+
+        async def held() -> str:
+            shown = []
+            for who, label in ((ANN, "ann"), (BOB, "bob"), (ANONYMOUS, "no name")):
+                rungs = [
+                    level
+                    for level in ("list", "read", "contribute", "read_write")
+                    if (await root.holds(path=tool, level=level, authority=who)).success
+                ]
+                shown.append(f"{label}={rungs[-1] if rungs else 'none'}")
+            return ", ".join(shown)
+
+        print(f"- on a default file system: {await held()}")
+        closed = await fs.set_posture("/", "none", authority=SYSTEM)
+        print(f"- after set_posture / none ({answer(closed)}): {await held()}")
+        opened = await fs.set_posture("/.vfs/bin", "read", authority=SYSTEM)
+        print(f"- after set_posture /.vfs/bin read ({answer(opened)}): {await held()}")
+        granted = await fs.grant("/.vfs/bin/publish", "ann", "contribute", authority=SYSTEM)
+        print(f"- after grant ann contribute at the tool's path ({answer(granted)}): {await held()}")
     finally:
         await fs.close()
 
