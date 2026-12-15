@@ -124,7 +124,16 @@ The part was built as written and failed. The three most likely ways, each INFER
 
 ## Disposition
 
-Awaits the answers.
+Written on 2026-12-15 with the answers. Every finding is accepted, and two are answered with another text than the one given.
+
+- **H1: accepted and fixed**, with the texts given for decisions 3 and 8, the four cases and the count of the hop.
+- **H2: accepted, with the bound moved into the definition.** Decision 9 reads to `SKILL_FRONTMATTER_BYTES` as given. Decision 3 also says a frontmatter closes within that many bytes, so `manifest_head` answers the same for a text whoever reads it, and what a skill is does not depend on the listing. It is the part's new choice 6. Decision 10 holds the sentence on a `read` that was cut, and a test of it.
+- **M1 and M2: accepted and fixed**, each with the text given.
+- **M3: accepted, with another text.** `skills` takes its roots one after another, in the order given, and hands `glob` one root a call. Every page is then the one-arm page that was run with and without statistics, no merge is written, and the lines are in path order beneath each root, as `find` prints. A counted test holds that no call of `glob` carries two roots. The plan of a `glob` a caller hands two roots is named in decision 15 and left as it is.
+- **M4 to M7: accepted and fixed**, each with the text given.
+- **L1 to L6: accepted and fixed**, each with the text given.
+
+The part has not been reviewed again.
 
 ## Verdict
 
