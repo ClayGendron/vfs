@@ -173,7 +173,28 @@ The part was built as written and failed. The four most likely ways, each INFERR
 
 ## Disposition
 
-Awaits the answers.
+Written on 2026-12-15 with the answers. Every finding is accepted. One is answered with the second of the two texts given, one is taken as a choice, and one is answered by marking a claim as read.
+
+- **H1: accepted and fixed.** Decision 17 makes the comparison the first act after any answer of the resolver, before room and before an open. Decisions 26 and 40 place it there, and decision 9 says what a static server cannot compare.
+- **H2: accepted and fixed.** Decision 26 runs a read that may wait for an open under the bound part 11's decision 36 gives a read of a body, answered `vfs.timeout`, status 124. Decision 14 and the Cost's line on waiting follow.
+- **M1: accepted and fixed.** Decision 6 holds the whole signature of `add_mcp` as parts 11 and 12 leave it; decision 11 raises `TypeError`; decision 18 names the two counts of places; decisions 16, 17, 22 and 23 answer status 126 where nothing was sent; decision 34 names the causes of a broken connection beside part 11's decision 38 and its sixth phrase.
+- **M2: accepted and fixed.** Decision 30 sets one context variable in the task that sends each request, and decisions 31 and 34 answer the operation whose own request it was.
+- **M3: accepted and fixed.** Decision 36 has one rule for what is kept and what is searched, bounded by `MCP_LIVE_CREDENTIALS`, 64, with a wait at the sixty-fifth.
+- **M4: accepted and fixed.** Decision 38 attaches the filter to each of five loggers named by module, and a test fails on a logger that is not named.
+- **M5: accepted and fixed.** Decision 37 keeps and chains no exception of the HTTP library or of the SDK, and never shows a message the SDK made.
+- **M6: accepted and fixed.** Decision 30: the owner builds the HTTP client with the SDK's timeouts and with redirects off, and enters and closes it.
+- **M7: accepted and fixed.** Decision 18 defines a live connection and the five states of an entry. Decision 40 is written again, in nine steps.
+- **M8: accepted and fixed.** Decisions 19, 21 and 23: a count of use on the entry, no open in progress closed for room, the digest compared before a manual is built, and `MCP_POOL_SNAPSHOTS`, 16, in place of a bound in bytes.
+- **M9: accepted, with the second text.** The roads stay as written. Decision 27 says what that costs, the how-to page says it, and choice 12 names the other side. Decision 25 says what a line's `glob`, `grep` and `find` exit with on a cut answer.
+- **M10: accepted and fixed.** Decision 22: the server's instant for the server's failures and the caller's own for a 401.
+- **M11: accepted and fixed.** Decision 42, new, says what is sent for each way a connection ends and bounds a close. Decision 24 joins every owner within one `close_timeout`, and decision 19 closes a connection unused for `MCP_CALLER_IDLE_MS`.
+- **M12: accepted, as a choice.** Decision 16 answers a named caller `vfs.permission_denied`, status 126; choice 11 names the other side. Decision 12's third row and decision 35 have the words given.
+- **M13: accepted and fixed.** "Earlier decisions this reverses" gains each departure named, and says which of the source's rules are kept.
+- **M14: accepted and fixed.** About twenty tests are added or widened, one for each promise listed, and the Scope names `src/vfs/sync.py`, `tests/test_sync.py` and `tests/test_package.py`.
+- **L1 to L9, L11 and L12: accepted and fixed**, each where the part's section "Answers to the review of 2026-12-15" names.
+- **L10: accepted by marking.** "The system has no subject" is marked as read at `src/vfs/authority.py:284` and not run. The probe is left as it was.
+
+The plan's row for part 13 names the constants as they now stand. The revised part has not been reviewed again.
 
 ## Verdict
 
