@@ -81,6 +81,7 @@ from vfs.paths import (
     DESTROY_ADDRESS,
     MAX_STORED_PATH_LENGTH,
     ROOT,
+    TMP_ROOT,
     TRASH_ROOT,
     Path,
     address_of,
@@ -109,6 +110,7 @@ from vfs.storage.backends.database.descent import (
     descendant_filter,
     hinted,
     newest_deleted,
+    outside_tmp,
     rows_by_path,
     subtree_filter,
     targets_with_ancestors,
@@ -595,6 +597,7 @@ async def destroy_plan(
     authority: Authority,
     shows: Admits | None,
     trash_days: int,
+    keeps_folders: bool = False,
 ) -> DestroyPlan:
     """Judge a ``destroy`` at *path* without mutating: trash-path set or head posture and expiry check.
 
@@ -602,6 +605,8 @@ async def destroy_plan(
     runs the sliced retention pass instead, which judges each slice under the same cutoff rule; this
     branch answers the same refusals in one bounded read, writing nothing and taking no lock, as a
     pre-flight must. It stays beside the trash-path branch so ``judge_destroy`` has one plan to ask.
+    With *keeps_folders* a named caller's plan reads no posture row at ``/tmp`` and no expired root
+    beneath it, as its slices destroy none.
     """
     entry = tables.entry
     open_only = not authority.is_system
@@ -626,7 +631,7 @@ async def destroy_plan(
     days = trash_days if stored_days is None else int(stored_days)
     if not open_only:
         return DestroyPlan(cutoff=retention_cutoff(datetime.now(UTC), days))
-    if await posture_below_open(session, tables):
+    if await posture_below_open(session, tables, keeps_folders=keeps_folders):
         return DestroyPlan(refusals=(classified(ErrorKind.permission_denied, path),))
     cutoff = retention_cutoff(datetime.now(UTC), days)
     # One bounded read checks whether any expired tombstoned set holds a row below read_write.
@@ -635,6 +640,7 @@ async def destroy_plan(
         select(entry.c.entry_id)
         .select_from(entry.join(root, entry.c.trash_root_id == root.c.entry_id))
         .where(root.c.deleted_at < cutoff, tombstoned_roots(root), entry.c.everyone_level != _OPEN)
+        .where(*outside_tmp(root, profile, keeps_folders=keeps_folders))
         .limit(1)
     )
     if (await session.execute(below_open)).first() is not None:
@@ -655,6 +661,7 @@ async def destroy_expired_roots(
     mint: VidMint,
     limit: int,
     now: datetime | None = None,
+    keeps_folders: bool = False,
 ) -> tuple[Rows[Change], bool]:
     """Destroy at most *limit* oldest expired tombstoned roots (each with its whole set) in one serialized slice.
 
@@ -662,7 +669,10 @@ async def destroy_expired_roots(
     ``deleted_at``) and whether another slice of expired roots remains.
     When *cutoff* is a callable, it is awaited inside the serialized
     transaction after authorization and posture checks pass, and a
-    refusal it answers in place of a cutoff refuses the slice.
+    refusal it answers in place of a cutoff refuses the slice. With
+    *keeps_folders* a named caller's slice reads no posture row at
+    ``/tmp`` and takes no root beneath it; what a session deleted stays
+    until the system authority's pass or the end of its folder.
     """
     if limit < 1:
         raise ValueError(f"limit must be at least 1, got {limit}")
@@ -674,14 +684,15 @@ async def destroy_expired_roots(
         return refused("destroy", *refusals), False
     if open_only:
         await watch_postures(session, tables)
-        if await posture_below_open(session, tables):
+        if await posture_below_open(session, tables, keeps_folders=keeps_folders):
             return refused("destroy", classified(ErrorKind.permission_denied, path)), False
     cutoff_at = cutoff if isinstance(cutoff, datetime) else await cutoff(session)
     if isinstance(cutoff_at, ResultError):
         return refused("destroy", cutoff_at), False
+    reached = outside_tmp(entry, profile, keeps_folders=keeps_folders and open_only)
     expired = (
         select(*snapshot_columns(entry))
-        .where(entry.c.deleted_at < cutoff_at, tombstoned_roots(entry))
+        .where(entry.c.deleted_at < cutoff_at, tombstoned_roots(entry), *reached)
         .order_by(entry.c.deleted_at)
         .limit(slice_limit + 1)
     )
@@ -852,15 +863,20 @@ async def tombstone_roots(
     )
 
 
-async def posture_below_open(session: AsyncSession, tables: VFSTables) -> bool:
+async def posture_below_open(session: AsyncSession, tables: VFSTables, *, keeps_folders: bool = False) -> bool:
     """Whether a posture row of the mount holds a level other than ``read_write``.
 
     One read of the everyone range of the grants key, which stops at the
     first such row. The posture rows are judged and not the labels on the
     entries, which lag a posture change by the length of its relabel.
+    With *keeps_folders* the posture row at ``/tmp`` is left out: the
+    storage wrote it itself, and a named caller's pass reaches nothing
+    beneath ``/tmp`` whatever that row says.
     """
     grants = tables.grants
     below = (grants.c.principal_id == EVERYONE_NAME) & (grants.c.level != "read_write")
+    if keeps_folders:
+        below &= grants.c.path_prefix != TMP_ROOT
     return (await session.execute(select(grants.c.path_prefix).where(below).limit(1))).first() is not None
 
 

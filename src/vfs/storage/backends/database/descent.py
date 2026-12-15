@@ -342,13 +342,13 @@ def subtree_filter(entry: Table, root: str, profile: DialectProfile) -> ColumnEl
     return or_(entry.c.path == root, descendant_filter(entry, root, profile))
 
 
-def outside_tmp(entry: Table, profile: DialectProfile, *, keeps_folders: bool) -> list[ColumnElement[bool]]:
+def outside_tmp(entry: FromClause, profile: DialectProfile, *, keeps_folders: bool) -> list[ColumnElement[bool]]:
     """The terms that leave out every row beneath ``/tmp``: one where the storage keeps session folders, else none.
 
     Every reader of the index carries them, so no body beneath ``/tmp`` is posted, ranked or returned
     by a search whatever flags its row holds. The term compares a path each statement already reads.
     """
-    return [not_(descendant_filter(entry, TMP_ROOT, profile))] if keeps_folders else []
+    return [not_(descendants(entry.c.path, TMP_ROOT, profile))] if keeps_folders else []
 
 
 def descendant_filter(entry: Table, root: str, profile: DialectProfile) -> ColumnElement[bool]:

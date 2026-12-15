@@ -378,3 +378,53 @@ async def test_an_ending_the_storage_refuses_answers_its_name_and_raises_when_it
     refusing.clear()
     assert await fs._end_session_folders([("ann", "b")]) == frozenset()
     assert await standing(fs) == [("/tmp", False, None)]
+
+
+# ---------------------------------------------------------------------------
+# A named caller's retention pass
+# ---------------------------------------------------------------------------
+
+
+async def deleted_file(fs: AsyncVirtualFileSystem, path: str) -> None:
+    assert (await fs.write(path=path, content="x", parents=True, authority=SYSTEM)).success
+    assert (await fs.delete(path, authority=SYSTEM)).success
+
+
+async def test_a_named_callers_retention_on_an_open_root_runs_after_the_first_session() -> None:
+    """Guards the posture row at /tmp read as a root that is not open, which refuses every named caller's pass."""
+    kernel = AsyncVirtualFileSystem(storage=InMemoryStorage(trash_days=0))
+    try:
+        assert (await kernel.set_posture("/", "read_write", authority=SYSTEM)).success
+        await deleted_file(kernel, "/docs/a.txt")
+        before = await kernel.destroy(authority=ANN)
+        assert before.success and len(before.rows) == 1
+
+        await kernel.session("c", principal="ann")
+        await deleted_file(kernel, "/docs/b.txt")
+        after = await kernel.destroy(authority=ANN)
+
+        assert after.success, after.errors
+        assert [str(row.path) for row in after.rows] == ["/.vfs/trash/docs/b.txt"]
+    finally:
+        await kernel.close()
+
+
+async def test_a_named_callers_retention_leaves_a_sessions_expired_trash_and_the_systems_takes_it() -> None:
+    kernel = AsyncVirtualFileSystem(storage=InMemoryStorage(trash_days=0))
+    try:
+        assert (await kernel.set_posture("/", "read_write", authority=SYSTEM)).success
+        session = await kernel.session("c", principal="ann")
+        assert (await session.write(path="/tmp/ann/c/t.txt", content="x")).success
+        assert (await session.delete("/tmp/ann/c/t.txt")).success
+        await deleted_file(kernel, "/docs/a.txt")
+
+        named = await kernel.destroy(authority=ANN)
+
+        assert named.success, named.errors
+        assert [str(row.path) for row in named.rows] == ["/.vfs/trash/docs/a.txt"]
+        assert [row[0] for row in await standing(kernel, "/tmp/ann/c") if row[1]] == ["/tmp/ann/c/t.txt"]
+        system = await kernel.destroy(authority=SYSTEM)
+        assert [str(row.path) for row in system.rows] == ["/.vfs/trash/tmp/ann/c/t.txt"]
+        assert not [row for row in await standing(kernel, "/tmp/ann/c") if row[1]]
+    finally:
+        await kernel.close()
