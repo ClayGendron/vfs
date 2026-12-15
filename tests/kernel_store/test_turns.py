@@ -10,6 +10,7 @@ a clock.
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -67,6 +68,11 @@ on_sqlite = pytest.mark.parametrize("place", SQLITE_PLACES, indirect=True)
 on_both_engines = pytest.mark.parametrize("place", BOTH_ENGINES, indirect=True)
 on_a_file_and_postgres = pytest.mark.parametrize("place", [IN_A_FILE, ON_POSTGRES], indirect=True)
 on_postgres = pytest.mark.parametrize("place", [ON_POSTGRES, ON_POSTGRES_PSYCOPG], indirect=True)
+
+
+def _actual_rows(plan: str, count: int) -> bool:
+    """Whether some node of a Postgres plan read back *count* rows; Postgres 18 on prints the count as ``N.00``."""
+    return re.search(rf"\(actual [^)]*rows={count}(\.00)? loops=1\)", plan) is not None
 
 
 def people(*names: str) -> Authority:
@@ -407,7 +413,7 @@ async def test_a_page_in_a_session_of_ten_thousand_turns_reads_its_limit_and_one
     )
     plan = "\n".join(str(row[-1]) for row in await store.query(lambda t: t.execute(walked, binds)))
     if store.dialect_name == "postgresql":
-        assert "rows=101 " in plan and "Sort" not in plan and "Seq Scan" not in plan, plan
+        assert _actual_rows(plan, 101) and "Sort" not in plan and "Seq Scan" not in plan, plan
     else:
         # The table's key is the first index SQLite made for it.
         assert "SQLITE_AUTOINDEX_VFS_SESSION_TURNS_1" in plan.upper() and "TEMP B-TREE" not in plan.upper(), plan
@@ -798,4 +804,4 @@ async def test_the_read_of_a_lines_state_visits_one_row_in_a_session_of_many_sta
     )
     plan = "\n".join(str(row[0]) for row in await store.query(lambda t: t.execute(explained, binds)))
     assert "ix_vfs_session_turns_state" in plan and "Sort" not in plan, plan
-    assert "rows=1 loops=1" in plan, plan
+    assert _actual_rows(plan, 1), plan
