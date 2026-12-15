@@ -2555,3 +2555,18 @@ async def test_a_walk_stopped_because_its_session_was_removed_names_what_it_put_
     reasons = [error.data.get("vfs.rewind", {}).get("reason") for error in errors_of(refused.value) if error.data]
     assert reasons == ["left"]
     assert await live(fs, "/old.md", "/n.md") == [True, True]
+
+
+async def test_a_file_deleted_and_brought_back_in_the_removed_turns_is_not_set_aside_from_its_own_earlier_steps(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    assert (await fs.write(path="/d/a.md", content="under\n", parents=True, authority=SYSTEM)).success
+    assert (await fs.write(path="/b.md", content="moved\n", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.move(src="/b.md", dest="/d/a.md", replace=True))
+    await ok(session.delete(path="/d/a.md"))
+    await ok(session.restore(path="/d/a.md"))
+    preview = await session.rewind(before_turn="t1", files=True, preview=True)
+    assert preview.files is not None and not preview.files.errors
+    await session.rewind(before_turn="t1", files=True)
+    assert (await body(fs, "/b.md"), await body(fs, "/d/a.md")) == ("moved\n", "under\n")

@@ -740,6 +740,8 @@ class _Layout:
         An entry restored alone out of a set whose root's delete the
         walk also undoes goes back in after that root's restore. One
         out of a made directory the session deleted needs nothing more.
+        Only an entry the walk leaves deleted is set aside; one an
+        older step of its own brings back is deleted where it stands.
         """
         entry_id, root = row.entry_id, row.target_id
         rejoins = root is not None and root not in self.settled and self._restored_later(root, row.id)
@@ -749,7 +751,8 @@ class _Layout:
                 return
         if row.path_before is not None and not self._move_back(row, stand, row.path_before, mark=None):
             return
-        if not rejoins and not self._aside(row, stand):
+        stays = not rejoins and not self._restored_later(entry_id, row.id)
+        if stays and not self._aside(row, stand):
             return
         if stand.kind != "directory":
             self._step(_Step("delete", entry_id, stand.kind, stand.path, mark=row.id))
