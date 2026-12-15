@@ -131,6 +131,7 @@ from vfs.storage.backends.database.seams import seam
 from vfs.storage.backends.database.search import VectorLeg, search_rows
 from vfs.storage.backends.database.topology import transfer_rows
 from vfs.storage.backends.database.trash import DestroyPlan, RestorePlan, delete_rows, destroy_rows, restore_rows
+from vfs.storage.backends.database.trash_history import DEFAULT_HISTORY_DAYS, checked_history_days
 from vfs.storage.backends.database.traverse import GraphRequest, Site, traverse_rows
 from vfs.storage.backends.database.version_reads import VersionReadTarget, read_version_rows
 from vfs.storage.backends.database.writes import append_rows, edit_rows, measured_entries, mkdir_rows, write_rows
@@ -192,10 +193,13 @@ class DatabaseStorage:
     ``private``. It is planted once, at first touch: a mount that already exists keeps its stored posture,
     and only the ``set_posture`` verb changes it.
 
-    *trash_days* is the trash retention window in days (90 by default) seeded at first touch. An existing mount
-    keeps its stored value across every process; a constructor passing a different value logs one ``WARNING`` on
-    the ``vfs.storage.backends.database.engine`` logger and obeys the stored period. Call :meth:`set_trash_days`
-    to change the stored retention window afterward.
+    *trash_days* is the trash retention window in days (90 by default) seeded at first touch. *history_days* is the
+    trash history lifetime in days (365 by default, and never shorter than *trash_days*) seeded at first touch. Every
+    committed delete, replacing move, restore, destroy, and retention expiry writes its caller once and one row per
+    acted-on file into ``vfs_trash_history`` and its two child tables, removed in bounded slices after that lifetime.
+    An existing mount keeps its stored values across every process. A constructor passing a different value logs one
+    ``WARNING`` on the ``vfs.storage.backends.database.engine`` logger and obeys the stored period. Call
+    :meth:`set_trash_days` or :meth:`set_history_days` to change the stored periods afterward.
 
     *engine_arguments* go to SQLAlchemy's ``create_async_engine`` beside the URL: the pool's class and size,
     ``pool_pre_ping``, ``connect_args``. A ``ValueError`` refuses, before any connection, autocommit, ``creator``, a
@@ -232,6 +236,7 @@ class DatabaseStorage:
         name: str = "database",
         description: str | None = None,
         trash_days: int = 90,
+        history_days: int = DEFAULT_HISTORY_DAYS,
         replay_hours: int = 24,
         grep_wall_seconds: float = WALL_TIME_BUDGET,
         search_wall_seconds: float = WALL_TIME_BUDGET,
@@ -246,6 +251,7 @@ class DatabaseStorage:
         posture: Posture = "read_write",
     ) -> None:
         days = checked_trash_days(trash_days)
+        history = checked_history_days(history_days)
         hours = checked_replay_hours(replay_hours)
         walls = {"grep": grep_wall_seconds, "search": search_wall_seconds, "glob": glob_wall_seconds}
         for verb, seconds in walls.items():
@@ -263,6 +269,7 @@ class DatabaseStorage:
             native_embedding=native_embedding,
             posture=posture,
             trash_days=days,
+            history_days=history,
         )
         # Resolved authorities, one per subject set, revalidated by their stamps and the relabels in flight.
         self._rights = RightsCache()
@@ -949,6 +956,7 @@ class DatabaseStorage:
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
+        """Soft-delete targets and record caller and claimed roots in trash history (kept for ``history_days``)."""
         targets = targets_of(path, paths)
         who = self._named(authority)
         keyed = await self._prepare_keyed(
@@ -976,7 +984,7 @@ class DatabaseStorage:
                 self._host.membership_budget,
                 targets=targets,
                 cascade=cascade,
-                authority=authority,
+                authority=who,
                 gate=gate,
                 if_vids=if_vids,
                 mint=self._host.mint,
@@ -995,6 +1003,7 @@ class DatabaseStorage:
         request_key: str | None = None,
         authority: Authority | None = None,
     ) -> Rows[Change]:
+        """Restore deleted entries and record the caller and restored rows in trash history for ``history_days``."""
         if prelude_refusals := restore_prelude(path=path, paths=paths, to=to):
             return refused("restore", *prelude_refusals)
         who = self._named(authority)
@@ -1041,6 +1050,7 @@ class DatabaseStorage:
         path: Path,
         authority: Authority | None = None,
     ) -> Rows[Change]:
+        """Destroy a trashed root or run retention, recording changes in trash history (kept for ``history_days``)."""
         if prelude_refusals := destroy_prelude(path=path):
             return refused("destroy", *prelude_refusals)
         who = self._named(authority)
@@ -1415,6 +1425,7 @@ class DatabaseStorage:
 
     async def add_member(self, *, group: str, member: str, authority: Authority | None = None) -> Grants:
         """Make *member* a direct member of *group* — the system actor only."""
+        group, member = plain(group), plain(member)
         host = self._host
         who = self._named(authority)
         return await self._execute_write(
@@ -1426,6 +1437,7 @@ class DatabaseStorage:
 
     async def remove_member(self, *, group: str, member: str, authority: Authority | None = None) -> Grants:
         """Remove *member*'s direct membership of *group* — the system actor only."""
+        group, member = plain(group), plain(member)
         who = self._named(authority)
         return await self._execute_write(
             "remove_member",
@@ -1484,6 +1496,33 @@ class DatabaseStorage:
         outcome = await self._mutate("set_trash_days", run, write_execution_options(self._host.profile), Outcome)
         if outcome.success:
             self._host.trash_days = validated
+        return outcome
+
+    async def set_history_days(self, days: int) -> Outcome:
+        """Update this mount's stored trash history lifetime, in days.
+
+        A developer-plane admin method: the value is stored on the mount's
+        ``vfs_meta`` row and governs every process sweeping trash history on
+        this database, taking effect on the next retention slice. History is
+        never removed before the mount's ``trash_days`` window ends. Raises
+        ``ValueError`` when *days* is not an integer between ``0`` and
+        ``2_147_483_647``.
+        """
+        validated = checked_history_days(days)
+        meta = self._host.tables.meta
+
+        async def run(session: AsyncSession) -> Outcome:
+            updated = cast(
+                "CursorResult[Any]",
+                await session.execute(update(meta).where(meta.c.id == 1).values(history_days=validated)),
+            )
+            if updated.rowcount == 0:
+                return Outcome(ops=("set_history_days",), errors=[meta_row_missing()])
+            return Outcome(ops=("set_history_days",))
+
+        outcome = await self._mutate("set_history_days", run, write_execution_options(self._host.profile), Outcome)
+        if outcome.success:
+            self._host.history_days = validated
         return outcome
 
     async def rebuild(self) -> Maintenance:
@@ -1549,7 +1588,10 @@ class DatabaseStorage:
             op="rebuild",
         )
         report = RetentionReport(
-            destroyed=len(reclaimed.rows), orphans_reclaimed=outcome.orphans_reclaimed, ran_at=instant
+            destroyed=len(reclaimed.rows),
+            orphans_reclaimed=outcome.orphans_reclaimed,
+            history_removed=outcome.history_removed,
+            ran_at=instant,
         )
         return report, list(reclaimed.errors)
 
@@ -1837,7 +1879,7 @@ class DatabaseStorage:
                 op=op,
                 operations=operations,
                 replace=replace,
-                authority=authority,
+                authority=who,
                 gate=gate,
                 if_vids=if_vids,
                 if_dest_vids=if_dest_vids,

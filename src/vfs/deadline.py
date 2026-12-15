@@ -108,3 +108,19 @@ class Deadline:
             if not chunk:
                 return
             yield chunk
+
+
+@dataclass(frozen=True, slots=True)
+class Stopwatch:
+    """Elapsed time from one instant in whole nanoseconds, read from this module's clock."""
+
+    started: float
+
+    @classmethod
+    def start(cls) -> Stopwatch:
+        """Start timing now by reading the module's monotonic clock once."""
+        return cls(started=monotonic())
+
+    def elapsed_ns(self) -> int:
+        """Whole nanoseconds elapsed since :meth:`start`, never negative."""
+        return max(0, round((monotonic() - self.started) * 1_000_000_000))

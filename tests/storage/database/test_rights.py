@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
+import asyncpg
 import pytest
 import pytest_asyncio
 from sqlalchemy import and_, delete, event, insert, select, update
@@ -28,13 +29,13 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.support.commit_worlds import land
-from tests.support.database_helpers import _url, begin_as_writer
+from tests.support.database_helpers import _fresh_url, _url, begin_as_writer
 from tests.support.grant_worlds import DIRECTORIES, LAYOUTS, PATHS, SUBJECT_SETS, Layout, random_world
 from tests.support.oracles import derived
 from tests.support.oracles.grants import GrantWorld, everyone_rank, set_rank
-from tests.support.server_schemas import server_storage
+from tests.support.server_schemas import DRIVER_LEGS, server_storage
 from tests.support.shared_builds import build_once, shared_directory
-from tests.support.statements import is_statistics_statement
+from tests.support.statements import is_statistics_statement, recorded
 from tests.support.tokens import lawful_claims, sign, verifier
 from vfs import deadline as deadline_module
 from vfs.authority import ANONYMOUS_NAME, EVERYONE_NAME, Authority, Principal, authority_from_token
@@ -51,8 +52,10 @@ from vfs.storage.backends.database import addressing as addressing_module
 from vfs.storage.backends.database import backend as backend_module
 from vfs.storage.backends.database import reads as reads_module
 from vfs.storage.backends.database import rights as rights_module
+from vfs.storage.backends.database import rights_history as rights_history_module
 from vfs.storage.backends.database import scoped_gate as scoped_gate_module
 from vfs.storage.backends.database.addressing import addressed_by
+from vfs.storage.backends.database.cutoffs import as_utc
 from vfs.storage.backends.database.dialects import SQLITE
 from vfs.storage.backends.database.engine import EngineHost
 from vfs.storage.backends.database.labels import Mark, Relabeller, mark_relabel
@@ -93,6 +96,7 @@ if TYPE_CHECKING:
 
     from vfs.paths import Address
     from vfs.results import Grant, Grants
+    from vfs.storage.backends.database.rights_history import RightsChange
 
 WORLDS = 30
 TREE_WORLD_SEED = 2
@@ -1577,3 +1581,385 @@ async def test_refused_beneath_paginates_colliding_paths_losslessly(monkeypatch:
         assert [error.kind for error in refusals] == [ErrorKind.permission_denied]
     finally:
         await storage.close()
+
+
+# ---------------------------------------------------------------------------
+# Rights history — index plan, statement counts, retention, transaction cohesion
+# ---------------------------------------------------------------------------
+
+
+async def test_a_lookup_by_subject_reads_the_index(tmp_path: pathlib.Path) -> None:
+    """SQLite query plan for a subject lookup names ix_vfs_rights_history_subjects_principal."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        assert (await storage.grant(path=Path("/eng"), principal="bob", level="read", authority=_ANN)).success is True
+        async with storage._host.engine.connect() as conn:
+            plan = [
+                str(row[-1])
+                for row in (
+                    await conn.exec_driver_sql(
+                        "EXPLAIN QUERY PLAN SELECT revision, ordinal "
+                        "FROM vfs_rights_history_subjects WHERE principal_id = ?",
+                        ("ann",),
+                    )
+                ).all()
+            ]
+        assert any("ix_vfs_rights_history_subjects_principal" in line for line in plan), plan
+    finally:
+        await storage.close()
+
+
+async def test_a_rights_change_adds_a_counted_number_of_statements(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every Cost-table row issues its exact counted statements on SQLite."""
+    monkeypatch.setattr(EngineHost, "statistics_enabled", property(lambda _host: False))
+    storage = DatabaseStorage(url=_fresh_url(tmp_path))
+    pair = Authority.on_behalf_of({Principal("ann"), Principal("bob")}, actor=Principal("bot", kind="service"))
+    try:
+        # Row 6 of Cost table: first_touch writes 1 history row and 0 subject rows.
+        sent = recorded(storage)
+        assert (await storage.first_touch()).success is True
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history (") == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history_subjects") == 0
+
+        # Grant over no row (system): 1 prior-grant key read, 1 grant insert, 0 grant updates, 1 history, 0 subjects.
+        sent.clear()
+        assert (await storage.grant(path=Path("/a"), principal="carol", level="read", authority=SYSTEM)).success
+        assert _prior_grant_reads(sent) == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_grants") == 1
+        assert _count_matching(sent, "UPDATE", "vfs_grants") == 0
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history (") == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history_subjects") == 0
+
+        # Grant over existing row (system): 1 prior-grant read, 1 grant update, 0 grant inserts, 1 history, 0 subjects.
+        sent.clear()
+        assert (await storage.grant(path=Path("/a"), principal="carol", level="contribute", authority=SYSTEM)).success
+        assert _prior_grant_reads(sent) == 1
+        assert _count_matching(sent, "UPDATE", "vfs_grants") == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_grants") == 0
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history (") == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history_subjects") == 0
+
+        # Grant over no row (multi-subject named): 1 prior read, 1 grant insert, 1 history, 1 subjects batch insert.
+        sent.clear()
+        assert (await storage.grant(path=Path("/b"), principal="carol", level="read", authority=pair)).success
+        assert _prior_grant_reads(sent) == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_grants") == 1
+        assert _count_matching(sent, "UPDATE", "vfs_grants") == 0
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history (") == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history_subjects") == 1
+
+        # Grant over existing row (multi-subject named): 1 prior read, 1 grant update, 1 history, 1 subjects insert.
+        sent.clear()
+        assert (await storage.grant(path=Path("/b"), principal="carol", level="contribute", authority=pair)).success
+        assert _prior_grant_reads(sent) == 1
+        assert _count_matching(sent, "UPDATE", "vfs_grants") == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_grants") == 0
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history (") == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history_subjects") == 1
+
+        # Revoke (system): 1 prior read, 1 grant delete, 1 history, 0 subjects.
+        sent.clear()
+        assert (await storage.revoke(path=Path("/a"), principal="carol", authority=SYSTEM)).success
+        assert _prior_grant_reads(sent) == 1
+        assert _count_matching(sent, "DELETE FROM", "vfs_grants") == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history (") == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history_subjects") == 0
+
+        # Revoke (named multi-subject): 1 prior read, 1 grant delete, 1 history, 1 subjects insert.
+        sent.clear()
+        assert (await storage.revoke(path=Path("/b"), principal="carol", authority=pair)).success
+        assert _prior_grant_reads(sent) == 1
+        assert _count_matching(sent, "DELETE FROM", "vfs_grants") == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history (") == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history_subjects") == 1
+
+        # set_posture over absent row (named multi-subject): 1 prior read, 1 grant insert, 1 history, 1 subjects.
+        sent.clear()
+        assert (await storage.set_posture(path=Path("/p"), posture="read_write", authority=pair)).success
+        assert _prior_grant_reads(sent) == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_grants") == 1
+        assert _count_matching(sent, "UPDATE", "vfs_grants") == 0
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history (") == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history_subjects") == 1
+
+        # set_posture over existing row (system): 1 prior read, 1 grant update, 1 history, 0 subjects.
+        sent.clear()
+        assert (await storage.set_posture(path=Path("/p"), posture="read_write", authority=SYSTEM)).success
+        assert _prior_grant_reads(sent) == 1
+        assert _count_matching(sent, "UPDATE", "vfs_grants") == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_grants") == 0
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history (") == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history_subjects") == 0
+
+        # add_member and remove_member (system-only): 1 membership write, 1 history insert, 0 subjects.
+        sent.clear()
+        assert (await storage.add_member(group="group:eng", member="carol", authority=SYSTEM)).success
+        assert _count_matching(sent, "INSERT INTO", "vfs_memberships") == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history (") == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history_subjects") == 0
+
+        sent.clear()
+        assert (await storage.remove_member(group="group:eng", member="carol", authority=SYSTEM)).success
+        assert _count_matching(sent, "DELETE FROM", "vfs_memberships") == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history (") == 1
+        assert _count_matching(sent, "INSERT INTO", "vfs_rights_history_subjects") == 0
+    finally:
+        await storage.close()
+
+
+async def test_each_rights_verb_records_its_change_through_one_record_change(
+    storage: InMemoryStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards a rights verb that builds its history row and subject rows by hand beside the shared recorder.
+
+    Each verb calls ``record_change`` once, and the rows it leaves are the
+    ones ``history_row`` and ``subject_rows`` build from what it was handed.
+    """
+    pair = Authority.on_behalf_of({Principal("ann"), Principal("bob")}, actor=Principal("bot", kind="service"))
+    handed: list[tuple[RightsChange, Authority, int, datetime]] = []
+    real = rights_history_module.record_change
+
+    async def spy(
+        session: AsyncSession, tables: Any, change: RightsChange, authority: Authority, revision: int, now: datetime
+    ) -> None:
+        handed.append((change, authority, revision, now))
+        await real(session, tables, change, authority, revision, now)
+
+    monkeypatch.setattr(rights_module, "record_change", spy)
+    calls = (
+        storage.grant(path=Path("/a"), principal="carol", level="read", authority=pair),
+        storage.revoke(path=Path("/a"), principal="carol", authority=pair),
+        storage.set_posture(path=Path("/p"), posture="read_write", authority=pair),
+        storage.add_member(group="group:eng", member="carol", authority=SYSTEM),
+        storage.remove_member(group="group:eng", member="carol", authority=SYSTEM),
+    )
+    for call in calls:
+        assert (await call).success is True
+    assert [change.verb for change, *_ in handed] == ["grant", "revoke", "set_posture", "add_member", "remove_member"]
+    tables = storage._host.tables
+    h, s = tables.rights_history, tables.rights_history_subjects
+    async with storage._host.session_factory() as session:
+        for change, authority, revision, now in handed:
+            row = (await session.execute(select(h).where(h.c.revision == revision))).mappings().one()
+            subjects = (await session.execute(select(s).where(s.c.revision == revision))).mappings().all()
+            expected = rights_history_module.history_row(change, authority, revision, now)
+            assert {key: row[key] for key in expected} == {**expected, "changed_at": row["changed_at"]}
+            assert as_utc(row["changed_at"]) == as_utc(now)
+            built = rights_history_module.subject_rows(revision, 0, authority)
+            assert sorted(map(dict, subjects), key=str) == sorted(built, key=str)
+
+
+async def test_no_statement_of_vfs_removes_a_history_row(tmp_path: pathlib.Path) -> None:
+    """Destroying a granted path, running the retention pass, and rebuilding leave every history row intact."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        assert (await storage.set_trash_days(0)).success is True
+        assert (await storage.grant(path=Path("/gone"), principal="bob", level="read", authority=_ANN)).success
+        assert (
+            await storage.write(
+                entries=[
+                    Entry(path=Path("/gone/a.txt"), content="hello"),
+                    Entry(path=Path("/gone/b.txt"), content="world"),
+                ],
+                parents=True,
+                authority=SYSTEM,
+            )
+        ).success
+        tables = storage._host.tables
+        h, s = tables.rights_history, tables.rights_history_subjects
+        async with storage._host.session_factory() as session:
+            before_h = (await session.execute(select(h).order_by(h.c.revision, h.c.ordinal))).all()
+            before_s = (await session.execute(select(s).order_by(s.c.revision, s.c.ordinal, s.c.principal_id))).all()
+        assert len(before_h) >= 2 and len(before_s) >= 1
+
+        assert (await storage.delete(path=Path("/gone/a.txt"), authority=SYSTEM)).success is True
+        assert (await storage.destroy(path=Path("/.vfs/trash/gone/a.txt"), authority=SYSTEM)).success is True
+        assert (await storage.delete(path=Path("/gone/b.txt"), authority=SYSTEM)).success is True
+        purged = await storage.destroy(path=Path("/.vfs/trash"), authority=SYSTEM)
+        assert purged.success is True and len(purged.rows) >= 1
+        assert (await storage.rebuild()).success is True
+
+        async with storage._host.session_factory() as session:
+            after_h = (await session.execute(select(h).order_by(h.c.revision, h.c.ordinal))).all()
+            after_s = (await session.execute(select(s).order_by(s.c.revision, s.c.ordinal, s.c.principal_id))).all()
+        assert after_h == before_h
+        assert after_s == before_s
+    finally:
+        await storage.close()
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *DRIVER_LEGS])
+async def test_each_change_records_its_row_inside_its_own_transaction(
+    env_var: str | None, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every verb and first_touch write history and subjects inside the exact transaction of the rights write."""
+    monkeypatch.setattr(EngineHost, "statistics_enabled", property(lambda _host: False))
+    pair = Authority.on_behalf_of({Principal("ann"), Principal("bob")}, actor=Principal("bot", kind="service"))
+    events: list[tuple[str, str]] = []
+
+    original_copy = asyncpg.Connection.copy_records_to_table
+
+    async def trace_copy(self: Any, table_name: str, *, records: Any, columns: Any, **options: Any) -> Any:
+        events.append(("copy", table_name))
+        return await original_copy(self, table_name, records=records, columns=columns, **options)
+
+    monkeypatch.setattr(asyncpg.Connection, "copy_records_to_table", trace_copy)
+
+    @asynccontextmanager
+    async def _opened() -> AsyncGenerator[DatabaseStorage]:
+        if env_var is not None:
+            async with server_storage(env_var) as served:
+                yield served
+            return
+        local = DatabaseStorage(url=_fresh_url(tmp_path))
+        try:
+            yield local
+        finally:
+            await local.close()
+
+    def attach(storage: DatabaseStorage) -> Callable[[], None]:
+        eng = storage._host.engine.sync_engine
+
+        def on_begin(_conn: Any) -> None:
+            events.append(("begin", ""))
+
+        def on_commit(_conn: Any) -> None:
+            events.append(("commit", ""))
+
+        def on_exec(_conn: Any, _cursor: Any, stmt: str, *_rest: Any) -> None:
+            if not is_statistics_statement(stmt):
+                events.append(("sql", stmt))
+
+        event.listen(eng, "begin", on_begin)
+        event.listen(eng, "commit", on_commit)
+        event.listen(eng, "before_cursor_execute", on_exec)
+
+        def detach() -> None:
+            event.remove(eng, "begin", on_begin)
+            event.remove(eng, "commit", on_commit)
+            event.remove(eng, "before_cursor_execute", on_exec)
+
+        return detach
+
+    async with _opened() as storage:
+        detach = attach(storage)
+        try:
+            # First touch: history insert sits inside the provisioning savepoint beside vfs_meta and vfs_grants.
+            events.clear()
+            assert (await storage.first_touch()).success is True
+            _assert_first_touch_window(events)
+
+            # Seed files beneath /p so set_posture runs relabel chunks in later transactions.
+            files = [Entry(path=Path(f"/p/f{n}.txt"), content="x") for n in range(3)]
+            assert (await storage.write(entries=files, parents=True, authority=SYSTEM)).success is True
+
+            cases: list[tuple[str, Callable[[], Awaitable[Grants]], str, bool]] = [
+                (
+                    "grant",
+                    lambda: storage.grant(path=Path("/p"), principal="carol", level="read", authority=pair),
+                    "vfs_grants",
+                    True,
+                ),
+                (
+                    "revoke",
+                    lambda: storage.revoke(path=Path("/p"), principal="carol", authority=pair),
+                    "vfs_grants",
+                    True,
+                ),
+                (
+                    "set_posture",
+                    lambda: storage.set_posture(path=Path("/p"), posture="read", authority=pair),
+                    "vfs_grants",
+                    True,
+                ),
+                (
+                    "add_member",
+                    lambda: storage.add_member(group="group:eng", member="carol", authority=SYSTEM),
+                    "vfs_memberships",
+                    False,
+                ),
+                (
+                    "remove_member",
+                    lambda: storage.remove_member(group="group:eng", member="carol", authority=SYSTEM),
+                    "vfs_memberships",
+                    False,
+                ),
+            ]
+            for name, call, target_table, expects_subjects in cases:
+                events.clear()
+                result = await call()
+                assert result.success is True, (name, result.errors)
+                _assert_verb_window(events, name, target_table, expects_subjects=expects_subjects)
+        finally:
+            detach()
+
+
+def _count_matching(statements: Sequence[str], prefix: str, fragment: str) -> int:
+    """Count statements starting with *prefix* (case-insensitive) that mention *fragment*."""
+    head = prefix.upper()
+    return sum(1 for sql in statements if sql.lstrip().upper().startswith(head) and fragment in sql)
+
+
+def _prior_grant_reads(statements: Sequence[str]) -> int:
+    """Count prior-grant key reads selecting both level and revision from vfs_grants."""
+    return sum(
+        1
+        for sql in statements
+        if sql.lstrip().upper().startswith("SELECT")
+        and "vfs_grants" in sql
+        and "vfs_grants.level" in sql
+        and "vfs_grants.revision" in sql
+    )
+
+
+def _is_history_insert(kind: str, payload: str) -> bool:
+    return kind == "sql" and payload.lstrip().upper().startswith("INSERT INTO") and "vfs_rights_history (" in payload
+
+
+def _is_subjects_write(kind: str, payload: str) -> bool:
+    if kind == "copy":
+        return payload == "vfs_rights_history_subjects"
+    return (
+        kind == "sql"
+        and payload.lstrip().upper().startswith("INSERT INTO")
+        and "vfs_rights_history_subjects" in payload
+    )
+
+
+def _assert_first_touch_window(events: Sequence[tuple[str, str]]) -> None:
+    hits = [i for i, (k, p) in enumerate(events) if _is_history_insert(k, p)]
+    assert len(hits) == 1, events
+    idx = hits[0]
+    start = max(i for i in range(idx) if events[i][0] == "begin")
+    end = min(i for i in range(idx + 1, len(events)) if events[i][0] == "commit")
+    window = events[start : end + 1]
+    assert any(k == "sql" and "SAVEPOINT" in p.upper() and "RELEASE" not in p.upper() for k, p in window[: idx - start])
+    assert any(k == "sql" and "RELEASE SAVEPOINT" in p.upper() for k, p in window[idx - start + 1 :])
+    assert any(k == "sql" and p.lstrip().upper().startswith("INSERT INTO") and "vfs_meta" in p for k, p in window)
+    assert any(k == "sql" and p.lstrip().upper().startswith("INSERT INTO") and "vfs_grants" in p for k, p in window)
+
+
+def _assert_verb_window(
+    events: Sequence[tuple[str, str]], verb: str, target_table: str, *, expects_subjects: bool
+) -> None:
+    hits = [i for i, (k, p) in enumerate(events) if _is_history_insert(k, p)]
+    assert len(hits) == 1, (verb, events)
+    idx = hits[0]
+    start = max(i for i in range(idx) if events[i][0] == "begin")
+    end = min(i for i in range(idx + 1, len(events)) if events[i][0] == "commit")
+    window = events[start : end + 1]
+    assert not any(k == "begin" for k, _ in window[1:]), (verb, window)
+    assert any(k == "sql" and p.lstrip().upper().startswith("UPDATE") and "vfs_meta" in p for k, p in window), verb
+    assert any(
+        k == "sql" and p.lstrip().upper().startswith(("INSERT INTO", "UPDATE", "DELETE FROM")) and target_table in p
+        for k, p in window
+    ), (verb, window)
+    subject_writes = [e for e in window if _is_subjects_write(*e)]
+    assert bool(subject_writes) is expects_subjects, (verb, window)
+    if verb == "set_posture":
+        assert any(k == "sql" and "vfs_relabels" in p for k, p in window), window
+        after = events[end + 1 :]
+        assert not any(_is_history_insert(k, p) or _is_subjects_write(k, p) for k, p in after), after

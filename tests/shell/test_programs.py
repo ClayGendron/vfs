@@ -845,6 +845,22 @@ async def test_grants_of_a_path_the_caller_cannot_see_reads_as_its_unix_error() 
     assert (result.stdout, result.stderr) == ("1\n", "grants: /g/a.md: No such file or directory\n")
 
 
+async def test_grants_prints_one_line_for_each_grant() -> None:
+    """Lawful names holding inner spaces, pipes, and non-Latin scripts each print on one line."""
+    fs = AsyncVirtualFileSystem()
+    names = ("alice smith", "a|b", "\u5c71\u7530\u592a\u90ce", "\u0645\u0631\u064a\u0645")
+    for name in names:
+        ok(await fs.grant("/w", name, "read", authority=SYSTEM))
+    result = await fs.cli("grants /w", authority=ADA)
+    listed = ok(await fs.grants("/w", authority=SYSTEM))
+    await fs.close()
+    assert result.exit_code == 0 and result.stderr == ""
+    lines = result.stdout.splitlines()
+    assert len(lines) == len(listed.grants or ()) == len(names) + 1
+    assert all(len(line.split("\t")) == 3 for line in lines)
+    assert {line.split("\t")[1] for line in lines} == {"*", *names}
+
+
 @pytest.mark.parametrize(
     ("pattern", "names"),
     [

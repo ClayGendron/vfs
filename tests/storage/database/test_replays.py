@@ -899,7 +899,12 @@ _ROWLESS_RULES = {
         "unembedded": "integer",
         "refused": "integer",
     },
-    "RetentionReport": {"destroyed": "integer", "orphans_reclaimed": "integer", "ran_at": "datetime"},
+    "RetentionReport": {
+        "destroyed": "integer",
+        "orphans_reclaimed": "integer",
+        "history_removed": "integer",
+        "ran_at": "datetime",
+    },
 }
 
 # Every field an answer can carry, by model and name, with the rule the codec carries it by.

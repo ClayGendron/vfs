@@ -428,3 +428,29 @@ direction ``mkedge`` was given), ``inbound`` follows it from ``target``
 back to ``source``, ``neighborhood`` follows both, and ``meet`` returns the
 subgraph that joins the seeds.
 """
+
+
+LOGGED_TEXT: Final[dict[Op, frozenset[str]]] = {
+    "add_member": frozenset({"group", "member"}),
+    "glob": frozenset({"pattern", "case_mode", "kind"}),
+    "grant": frozenset({"principal", "level"}),
+    "grep": frozenset({"pattern", "case_mode", "output_mode"}),
+    "mkedge": frozenset({"edge_type", "provenance"}),
+    "remove_member": frozenset({"group", "member"}),
+    "revoke": frozenset({"principal"}),
+    "rmedge": frozenset({"edge_type"}),
+    "search": frozenset({"query"}),
+    "set_posture": frozenset({"posture"}),
+    "traverse": frozenset({"method"}),
+}
+"""Per-op ``str`` parameters whose values the call log records as bounded text.
+
+Every ``str`` parameter not listed here defaults to being recorded by its
+character length alone so an undeclared parameter can never copy a body.
+"""
+
+SIZED_TEXT: Final[dict[Op, frozenset[str]]] = {
+    "edit": frozenset({"old", "new"}),
+    "write": frozenset({"content"}),
+}
+"""Per-op ``str`` parameters that carry file bodies and are recorded by character length alone."""

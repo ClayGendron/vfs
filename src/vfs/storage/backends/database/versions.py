@@ -41,6 +41,7 @@ from sqlalchemy import cast as sql_cast
 
 from vfs.authority import Authority
 from vfs.batching import byte_chunked
+from vfs.call_ids import current_call_id
 from vfs.models.entry import CONTENT_KINDS
 from vfs.models.rows import vid_at
 from vfs.models.version import MEASURE_OFFLOAD_BYTES, BodyField, PayloadKind, body_field, content_digest, line_count
@@ -172,6 +173,7 @@ def live_version_row(
     now: datetime,
     lines_added: int | None,
     lines_removed: int | None,
+    call_id: str | None = None,
 ) -> dict[str, object]:
     """One live-body row: attribution, metrics and diff stats, zero duplicated body bytes."""
     return _version_row(
@@ -187,6 +189,7 @@ def live_version_row(
         now=now,
         lines_added=lines_added,
         lines_removed=lines_removed,
+        call_id=call_id,
     )
 
 
@@ -239,16 +242,26 @@ async def mint_versions(
     if not files:
         return frozenset(), []
     who = Authority.system() if authority is None else authority
+    call_id = current_call_id()
     revision = await _grant_revision(session, tables)
     created = [s for s in files if s.entry_id in fresh_ids]
     replaced = [s for s in files if s.entry_id not in fresh_ids]
     minted_ids: set[str] = set()
-    await _mint_created(session, tables, created, who=who, revision=revision, now=now)
+    await _mint_created(session, tables, created, who=who, revision=revision, now=now, call_id=call_id)
     minted_ids.update(s.entry_id for s in created)
     warnings: list[ResultError] = []
     if replaced:
         replaced_ids, warnings = await _mint_replaced(
-            session, tables, profile, membership_budget, replaced, who=who, revision=revision, now=now, mint=mint
+            session,
+            tables,
+            profile,
+            membership_budget,
+            replaced,
+            who=who,
+            revision=revision,
+            now=now,
+            mint=mint,
+            call_id=call_id,
         )
         minted_ids.update(replaced_ids)
     return frozenset(minted_ids), warnings
@@ -270,6 +283,7 @@ async def mint_copied_versions(
     if not bearing:
         return 0
     who = Authority.system() if authority is None else authority
+    call_id = current_call_id()
     revision = await _grant_revision(session, tables)
     rows: list[dict[str, object]] = []
     subjects: list[dict[str, object]] = []
@@ -292,6 +306,7 @@ async def mint_copied_versions(
                 now=now,
                 lines_added=added,
                 lines_removed=removed,
+                call_id=call_id,
             )
         )
         subjects.extend(_subject_rows(dest_id, 1, who))
@@ -324,6 +339,7 @@ async def mint_replaced_copy_version(
 ) -> tuple[bool, list[ResultError]]:
     """Archive *occupant*'s displaced body and open a live-body version row for a replacing copy."""
     who = Authority.system() if authority is None else authority
+    call_id = current_call_id()
     revision = await _grant_revision(session, tables)
     occ_id: str = occupant["entry_id"]
     old_version: int = occupant["version"]
@@ -424,6 +440,7 @@ async def mint_replaced_copy_version(
         now=now,
         lines_added=added,
         lines_removed=removed,
+        call_id=call_id,
     )
     await queue.apply(session, tables, profile, membership_budget, who=who, revision=revision, now=now)
     await bulk_insert(session, tables.versions, [live_row])
@@ -444,6 +461,7 @@ async def _mint_created(
     who: Authority,
     revision: int,
     now: datetime,
+    call_id: str | None = None,
 ) -> int:
     """Insert v1 live-body rows for newly created files; zero body bytes stored."""
     if not created:
@@ -467,6 +485,7 @@ async def _mint_created(
                 now=now,
                 lines_added=added,
                 lines_removed=removed,
+                call_id=call_id,
             )
         )
         subjects.extend(_subject_rows(staged.entry_id, staged.version, who))
@@ -486,6 +505,7 @@ async def _mint_replaced(
     revision: int,
     now: datetime,
     mint: VidMint,
+    call_id: str | None = None,
 ) -> tuple[set[str], list[ResultError]]:
     """Complete prior live-body rows in place and open new live-body rows for *replaced*."""
     by_id = {staged.entry_id: staged for staged in replaced}
@@ -509,6 +529,7 @@ async def _mint_replaced(
                 revision=revision,
                 now=now,
                 mint=mint,
+                call_id=call_id,
             )
             minted_ids.update(added_ids)
             warnings.extend(page_warnings)
@@ -527,6 +548,7 @@ async def _mint_replaced(
                 revision=revision,
                 now=now,
                 mint=mint,
+                call_id=call_id,
             )
             minted_ids.update(added_ids)
             warnings.extend(page_warnings)
@@ -562,6 +584,7 @@ async def _mint_replaced_page(
     revision: int,
     now: datetime,
     mint: VidMint,
+    call_id: str | None = None,
 ) -> tuple[list[str], list[ResultError]]:
     """Complete replaced live-body rows and insert new live-body rows for one page of *bodies*."""
     queue = _ArchiveQueue()
@@ -695,6 +718,7 @@ async def _mint_replaced_page(
                 now=now,
                 lines_added=added,
                 lines_removed=removed,
+                call_id=call_id,
             )
         )
         subjects.extend(_subject_rows(staged.entry_id, staged.version, who))
@@ -1150,6 +1174,7 @@ def _version_row(
     now: datetime,
     lines_added: int | None = None,
     lines_removed: int | None = None,
+    call_id: str | None = None,
     content: str | bytes | None = None,
     data: bytes | None = None,
 ) -> dict[str, object]:
@@ -1170,6 +1195,7 @@ def _version_row(
         "lines_added": lines_added,
         "lines_removed": lines_removed,
         "accepted_as_version": None,
+        "call_id": call_id,
         "content": content,
         "version_diff": None,
         "data": data,

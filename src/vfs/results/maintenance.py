@@ -77,14 +77,17 @@ class RetentionReport(BaseModel):
 
     ``destroyed`` counts expired deleted roots removed with their sets,
     ``orphans_reclaimed`` counts orphaned body and version entry keys
-    reclaimed past the age fence, and ``ran_at`` is the UTC instant the
-    pass read once for its cutoff and fence.
+    reclaimed past the age fence, ``history_removed`` counts expired
+    trash-history file rows removed past the history lifetime, and
+    ``ran_at`` is the UTC instant the pass read once for its cutoffs and
+    fence.
     """
 
     model_config = ConfigDict(frozen=True)
 
     destroyed: int = 0
     orphans_reclaimed: int = 0
+    history_removed: int = 0
     ran_at: datetime
 
 

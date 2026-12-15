@@ -323,9 +323,12 @@ class TestArms:
         """The verb over two mounts: the union reranked under the order law, within
         reach of the single-index arm and above both floors."""
         vfs = AsyncVirtualFileSystem()
-        for loaded, mount in zip(mounts, MERGE_MOUNTS, strict=True):
-            await vfs.add_mount(loaded.storage, mount, owned=False)
-        numbers = evaluate(golden.qrels, await merged_search_run(vfs, golden, MERGE_MOUNTS))
+        try:
+            for loaded, mount in zip(mounts, MERGE_MOUNTS, strict=True):
+                await vfs.add_mount(loaded.storage, mount, owned=False)
+            numbers = evaluate(golden.qrels, await merged_search_run(vfs, golden, MERGE_MOUNTS))
+        finally:
+            await vfs.close()
         gate("vfs_native", "merge/rerank", numbers)
         floors = recorded()["vfs_native"]
         assert numbers["ndcg@10"] > max(

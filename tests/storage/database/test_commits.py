@@ -20,25 +20,38 @@ from __future__ import annotations
 import asyncio
 import os
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import insert, select, text, update
 from sqlalchemy.exc import DBAPIError, InvalidRequestError
 from sqlalchemy.ext.asyncio import create_async_engine
+from ulid import ULID
 
 from tests.support.commit_worlds import attempts, row_at, version_count
-from tests.support.database_helpers import _SqliteError, _url, backend_pid, end_backend, end_connection
+from tests.support.database_helpers import (
+    _fresh_url,
+    _SqliteError,
+    _url,
+    _waits_out_every_lock,
+    backend_pid,
+    begin_as_writer,
+    end_backend,
+    end_connection,
+)
 from tests.support.replay_contract import answer_rows, counted
-from tests.support.server_schemas import DRIVER_LEGS, ENGINE_LEGS, server_storage
+from tests.support.server_schemas import DRIVER_LEGS, ENGINE_LEGS, server_storage, sibling
 from tests.support.statements import recorded
 from tests.support.statistics_store import CROSSING_ROOTS, fail_analyze, plan_shaped_entries
-from vfs.authority import Authority, Principal
+from vfs.authority import EVERYONE_NAME, Authority, Principal
 from vfs.models import Entry
-from vfs.paths import Path
+from vfs.models.rows import build_vfs_tables
+from vfs.paths import TRASH_ROOT, Path
 from vfs.results import ErrorKind, RetryClass, Severity
 from vfs.storage import ResolvedPair
 from vfs.storage.backends.database import DatabaseStorage, seams
+from vfs.storage.grants import LEVEL_RANK
 
 if TYPE_CHECKING:
     import pathlib
@@ -403,9 +416,246 @@ async def test_a_backend_ended_inside_a_statement_is_backend_unavailable(
         assert (await storage.write(entries=[Entry(path=Path("/g.txt"), content="y")])).success is True
 
 
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *DRIVER_LEGS])
+async def test_a_rights_change_and_its_history_row_commit_together(
+    env_var: str | None, guard: CommitSeams, tmp_path: pathlib.Path
+) -> None:
+    """Before-commit failure leaves neither rights nor history/subjects; after-commit leaves all three."""
+    system = Authority.system()
+    pair = Authority.on_behalf_of({Principal("ann"), Principal("bob")}, actor=Principal("bot", kind="service"))
+
+    # 1. All five verbs: before-commit rolls back rights + history + subjects (including asyncpg raw COPY);
+    # after-commit keeps all three; relabel chunk failure keeps posture + history + subjects.
+    async with _storage_on(env_var, tmp_path / "verbs") as storage:
+        files = [Entry(path=Path(f"/p/f{n}.txt"), content="x") for n in range(3)]
+        assert (await storage.write(entries=files, parents=True, authority=system)).success is True
+        assert (await storage.grant(path=Path("/seed"), principal="carol", level="read", authority=system)).success
+        assert (await storage.grant(path=Path("/p"), principal="ann", level="read_write", authority=system)).success
+        assert (await storage.grant(path=Path("/p"), principal="bob", level="read_write", authority=system)).success
+        assert (await storage.add_member(group="group:seed", member="carol", authority=system)).success
+
+        verbs: list[tuple[str, Callable[[], Awaitable[Any]], int]] = [
+            ("grant", lambda: storage.grant(path=Path("/g"), principal="dave", level="read", authority=pair), 2),
+            ("revoke", lambda: storage.revoke(path=Path("/seed"), principal="carol", authority=pair), 2),
+            ("set_posture", lambda: storage.set_posture(path=Path("/p"), posture="read", authority=pair), 2),
+            ("add_member", lambda: storage.add_member(group="group:new", member="dave", authority=system), 0),
+            ("remove_member", lambda: storage.remove_member(group="group:seed", member="carol", authority=system), 0),
+        ]
+        for label, call, expected_subs in verbs:
+            before_state = await _rights_state(storage)
+            guard.stage(BEFORE, raising(lost()))
+            failed = await call()
+            assert [e.kind for e in failed.errors] == [ErrorKind.in_doubt], label
+            assert await _rights_state(storage) == before_state, label
+
+            guard.stage(AFTER, raising(lost()))
+            landed = await call()
+            assert [e.kind for e in landed.errors] == [ErrorKind.in_doubt], label
+            after_state = await _rights_state(storage)
+            assert after_state[0:2] != before_state[0:2], label
+            assert len(after_state[2]) == len(before_state[2]) + 1, label
+            assert len(after_state[3]) == len(before_state[3]) + expected_subs, label
+
+        # Relabel chunk failure after posture commit leaves posture row, history row, and 2 subject rows intact.
+        before_posture = await _rights_state(storage)
+        guard.stage(BEFORE, None, raising(lost()))
+        partial = await storage.set_posture(path=Path("/p"), posture="list", authority=pair)
+        assert partial.success is False and [e.kind for e in partial.errors] == [ErrorKind.in_doubt]
+        after_posture = await _rights_state(storage)
+        assert len(after_posture[2]) == len(before_posture[2]) + 1
+        assert len(after_posture[3]) == len(before_posture[3]) + 2
+        assert any(r[0] == EVERYONE_NAME and r[1] == "/p" and r[2] == "list" for r in after_posture[0])
+
+    # 2. First touch: half-provisioned conflict rolls back savepoint leaving 0 grants and 0 history rows.
+    async with _storage_on(env_var, tmp_path / "half", fresh=True) as half:
+        schema = half._host.tables.entry.schema
+        tables = build_vfs_tables(schema=schema)
+        now = datetime.now(UTC)
+        async with half._host.engine.begin() as conn:
+            await conn.run_sync(tables.metadata.create_all)
+            await conn.execute(
+                insert(tables.entry).values(
+                    entry_id=str(ULID()),
+                    parent_id=None,
+                    path="/",
+                    name="/",
+                    kind="directory",
+                    version=0,
+                    everyone_level=LEVEL_RANK["read_write"],
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        refused = await half.first_touch()
+        assert refused.success is False and refused.errors[0].kind == ErrorKind.unavailable
+        async with half._host.engine.connect() as conn:
+            grants_n = len((await conn.execute(select(tables.grants))).all())
+            history_n = len((await conn.execute(select(tables.rights_history))).all())
+        assert (grants_n, history_n) == (0, 0)
+
+    # 3. Two concurrent first touches leave exactly one history row at revision 0.
+    async with _storage_on(env_var, tmp_path / "race", fresh=True) as first:
+        if env_var is None:
+            rival = DatabaseStorage(url=_fresh_url(tmp_path / "race"))
+            _waits_out_every_lock(first)
+            _waits_out_every_lock(rival)
+        else:
+            rival = sibling(env_var, first)
+        try:
+            a, b = await asyncio.gather(first.first_touch(), rival.first_touch())
+            assert a.success is True and b.success is True
+            h = first._host.tables.rights_history
+            async with first._host.engine.connect() as conn:
+                rows = (await conn.execute(select(h.c.revision, h.c.ordinal, h.c.verb))).all()
+            assert rows == [(0, 0, "first_touch")]
+        finally:
+            await rival.close()
+
+
+@pytest.mark.parametrize("env_var", [pytest.param(None, id="sqlite"), *DRIVER_LEGS])
+async def test_a_trash_change_and_its_history_commit_together(
+    env_var: str | None, guard: CommitSeams, tmp_path: pathlib.Path
+) -> None:
+    """Before-commit failure leaves neither trash change nor history/subjects/entries; after-commit leaves all four."""
+    system = Authority.system()
+    pair = Authority.on_behalf_of({Principal("ann"), Principal("bob")}, actor=Principal("bot", kind="service"))
+
+    async with _storage_on(env_var, tmp_path / "trash_verbs") as storage:
+        seed = [
+            Entry(path=Path(p), content=p)
+            for p in ("/del.txt", "/src.txt", "/occ.txt", "/res.txt", "/pur.txt", "/exp.txt")
+        ]
+        assert (await storage.write(entries=seed, authority=system)).success is True
+        for p in ("/res.txt", "/pur.txt", "/exp.txt"):
+            assert (await storage.delete(path=Path(p), authority=system)).success is True
+        # Age only /exp.txt beyond default trash_days (90) so expire acts on /exp.txt alone.
+        tables = storage._host.tables
+        aged = datetime.now(UTC) - timedelta(days=100)
+        async with storage._host.session_factory() as session:
+            conn = await begin_as_writer(session)
+            await conn.execute(update(tables.entry).where(tables.entry.c.path == "/exp.txt").values(deleted_at=aged))
+            await session.commit()
+
+        verbs: list[tuple[str, Callable[[], Awaitable[Any]]]] = [
+            ("delete", lambda: storage.delete(path=Path("/del.txt"), authority=pair)),
+            (
+                "move",
+                lambda: storage.move(
+                    operations=[ResolvedPair(Path("/src.txt"), Path("/occ.txt"))], replace=True, authority=pair
+                ),
+            ),
+            ("restore", lambda: storage.restore(path=Path("/res.txt"), authority=pair)),
+            ("destroy", lambda: storage.destroy(path=Path("/.vfs/trash/pur.txt"), authority=pair)),
+            ("expire", lambda: storage.destroy(path=Path(TRASH_ROOT), authority=pair)),
+        ]
+        for expected_verb, call in verbs:
+            before = await _trash_state(storage)
+            guard.stage(BEFORE, raising(lost()))
+            failed = await call()
+            assert [e.kind for e in failed.errors] == [ErrorKind.in_doubt], expected_verb
+            assert await _trash_state(storage) == before, expected_verb
+
+            guard.stage(AFTER, raising(lost()))
+            landed = await call()
+            assert [e.kind for e in landed.errors] == [ErrorKind.in_doubt], expected_verb
+            after = await _trash_state(storage)
+            assert after[0] != before[0], expected_verb
+            assert len(after[1]) == len(before[1]) + 1, expected_verb
+            assert after[1][-1][1:] == (expected_verb, "bot"), expected_verb
+            assert len(after[2]) == len(before[2]) + 2, expected_verb
+            assert len(after[3]) == len(before[3]) + 1, expected_verb
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+async def _trash_state(
+    storage: DatabaseStorage,
+) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]], list[tuple[Any, ...]], list[tuple[Any, ...]]]:
+    """Snapshot of entries and all three trash-history tables in deterministic key order."""
+    tables = storage._host.tables
+    e, h, s, f = tables.entry, tables.trash_history, tables.trash_history_subjects, tables.trash_history_entries
+    async with storage._host.engine.connect() as conn:
+        entries = [
+            (r.entry_id, r.path, r.deleted_at is not None)
+            for r in (await conn.execute(select(e.c.entry_id, e.c.path, e.c.deleted_at).order_by(e.c.entry_id))).all()
+        ]
+        changes = [
+            tuple(r) for r in (await conn.execute(select(h.c.change_id, h.c.verb, h.c.actor).order_by(h.c.change_id)))
+        ]
+        subjects = [
+            tuple(r)
+            for r in (
+                await conn.execute(select(s.c.change_id, s.c.principal_id).order_by(s.c.change_id, s.c.principal_id))
+            )
+        ]
+        files = [
+            tuple(r)
+            for r in (
+                await conn.execute(
+                    select(f.c.change_id, f.c.entry_id, f.c.path, f.c.to_path).order_by(f.c.change_id, f.c.entry_id)
+                )
+            )
+        ]
+    return entries, changes, subjects, files
+
+
+async def _rights_state(
+    storage: DatabaseStorage,
+) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]], list[tuple[Any, ...]], list[tuple[Any, ...]]]:
+    """Snapshot grants, memberships, rights history, and history subjects."""
+    t = storage._host.tables
+    async with storage._host.session_factory() as session:
+        grants = [
+            tuple(r)
+            for r in (
+                await session.execute(
+                    select(
+                        t.grants.c.principal_id, t.grants.c.path_prefix, t.grants.c.level, t.grants.c.revision
+                    ).order_by(t.grants.c.principal_id, t.grants.c.path_prefix)
+                )
+            ).all()
+        ]
+        members = [
+            tuple(r)
+            for r in (
+                await session.execute(
+                    select(t.memberships.c.principal_id, t.memberships.c.group_id).order_by(
+                        t.memberships.c.principal_id, t.memberships.c.group_id
+                    )
+                )
+            ).all()
+        ]
+        history = [
+            tuple(r)
+            for r in (
+                await session.execute(
+                    select(t.rights_history.c.revision, t.rights_history.c.ordinal, t.rights_history.c.verb).order_by(
+                        t.rights_history.c.revision, t.rights_history.c.ordinal
+                    )
+                )
+            ).all()
+        ]
+        subjects = [
+            tuple(r)
+            for r in (
+                await session.execute(
+                    select(
+                        t.rights_history_subjects.c.revision,
+                        t.rights_history_subjects.c.ordinal,
+                        t.rights_history_subjects.c.principal_id,
+                    ).order_by(
+                        t.rights_history_subjects.c.revision,
+                        t.rights_history_subjects.c.ordinal,
+                        t.rights_history_subjects.c.principal_id,
+                    )
+                )
+            ).all()
+        ]
+    return grants, members, history, subjects
 
 
 async def _until_blocked(holder: AsyncConnection, pid: int, holder_pid: int) -> None:
@@ -416,13 +666,16 @@ async def _until_blocked(holder: AsyncConnection, pid: int, holder_pid: int) -> 
 
 
 @asynccontextmanager
-async def _storage_on(env_var: str | None, tmp_path: pathlib.Path) -> AsyncGenerator[DatabaseStorage]:
+async def _storage_on(
+    env_var: str | None, tmp_path: pathlib.Path, *, fresh: bool = False
+) -> AsyncGenerator[DatabaseStorage]:
     """A storage on a SQLite file when *env_var* is ``None``, else on the leg's server in a schema of its own."""
     if env_var is not None:
         async with server_storage(env_var) as served:
             yield served
         return
-    storage = DatabaseStorage(url=_url(tmp_path))
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    storage = DatabaseStorage(url=_fresh_url(tmp_path) if fresh else _url(tmp_path))
     try:
         yield storage
     finally:
