@@ -36,8 +36,10 @@ A session fills in `authority=` for you. Its verbs have the same signatures minu
 s = await fs.session(authority=alice)
 await s.write(path="/notes/session.md", content="hi")
 result = await s.read("/notes/session.md")
-assert s.authority == alice
+assert s.authority.subjects == alice.subjects
 ```
+
+The session's authority names the same people as the one you passed, and it also carries the session's own folder. So it is not equal to `alice`, and two sessions for the same people have two authorities.
 
 ## Or set a filesystem default
 
