@@ -19,6 +19,7 @@ from sqlalchemy import event
 
 from vfs import AsyncVirtualFileSystem, Authority, Principal
 from vfs.models import Entry
+from vfs.paths import resolve_path
 from vfs.skills import Skill
 from vfs.storage.backends.database import DatabaseStorage
 
@@ -154,6 +155,11 @@ async def the_names_absent() -> None:
     print(f"  grants at {VIEW}/pdf: {[(g.principal_id, g.path_prefix, g.level) for g in listed.grants or ()]}")
     wrote = await fs.write(path=f"{VIEW}/pdf/{MANIFEST}", content="x", parents=True, authority=SYSTEM)
     print(f"  write beneath {VIEW}: {[(e.kind.value, e.message) for e in wrote.errors]}")
+    copied = await fs.copy(f"{VIEW}/pdf/{MANIFEST}", "/copy.md", authority=SYSTEM)
+    print(f"  copy from beneath {VIEW}: {[(e.kind.value, e.message) for e in copied.errors]}")
+    print(f"  locate {VIEW}/pdf, exists asked: {await fs.locate(f'{VIEW}/pdf', exists=True, authority=SYSTEM)}")
+    for text in ("", "skills", "/skills/", "/a/.vfs/b"):
+        print(f"  resolve_path({text!r}): {resolve_path(text).path}")
     await fs.close()
 
 

@@ -2,7 +2,6 @@
 
 Run on 2026-12-15 on the work branch, built on `dev` at `c279eb26`, Python 3.13.18, two SQLite databases in memory, by `uv run --no-sync python` on [the probe](part_14_what_two_skill_containers_answer_and_what_a_page_of_their_names_costs.py). The run ended with status 0 and wrote nothing to standard error but the warning of `uv` about `UV_NATIVE_TLS`. No Postgres leg was run.
 
-```text
 the names this part adds, on dev:
   skill_paths in the constructor: False
   Skill.to_entries parameters: ['self']
@@ -12,6 +11,12 @@ the names this part adds, on dev:
   grant at /.vfs/skills/pdf: success True, errors []
   grants at /.vfs/skills/pdf: [('*', '/', 'read_write'), ('bob', '/.vfs/skills/pdf', 'read')]
   write beneath /.vfs/skills: [('vfs.invalid', "Invalid: Cannot mutate beneath the reserved tree '/.vfs'")]
+  copy from beneath /.vfs/skills: [('vfs.invalid', "Invalid: Cannot mutate beneath the reserved tree '/.vfs'")]
+  locate /.vfs/skills/pdf, exists asked: Location(path='/.vfs/skills/pdf', mount='/', storage_name='memory', storage_type='InMemoryStorage', storage_path='/.vfs/skills/pdf', exists=False, kind=None, note=None)
+  resolve_path(''): /
+  resolve_path('skills'): /skills
+  resolve_path('/skills/'): /skills
+  resolve_path('/a/.vfs/b'): /a/.vfs/b
 
 the source rows, as a named caller who holds read at / and /team, none at /skills/hidden, list at /skills/listonly:
   ls /skills: rows ['/skills/a(directory,r)', '/skills/a-z(directory,r)', '/skills/a.(directory,r)', '/skills/dirshaped(directory,r)', '/skills/listonly(directory,r)', '/skills/loose.md(file,r)', '/skills/notaskill(directory,r)', '/skills/pdf(directory,r)'] errors [] next_after None
