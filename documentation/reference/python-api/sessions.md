@@ -52,7 +52,7 @@ from vfs import SessionInfo, SessionPage
 
 ## A Turn
 
-A turn is one request of the conversation: the application gives its id, and vfs gives its number. `session.start_turn(id)` returns a `Turn`, and `session.turns()` returns one page of them, oldest first.
+A turn is one message of the conversation and the work done in answer to it, over one request or several: the application gives its id, and vfs gives its number. `session.start_turn(id)` returns a `Turn`, and `session.turns()` returns one page of them, oldest first.
 
 ```python
 from vfs import Turn, TurnPage

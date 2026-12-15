@@ -177,6 +177,20 @@ Your application has three ways on, and which one is right is its own choice.
 - **Clear the block and rewind again.** Show the person the paths. A block such as `path_taken` is something in the way: once it is moved away, the same call goes through. A `changed` block cannot be cleared, because the other person's change is now part of the file.
 - **Leave the conversation as it is,** and tell the user the files could not be put back.
 
+The first is one call, followed by the start of the message's new turn.
+
+```python
+done = scout.rewind(before_turn="msg_2")
+scout.start_turn("msg_2")
+done.turns, done.files
+```
+
+```text
+(1, None)
+```
+
+The turn is gone, and the files are as Scout and Ada left them. Scout last read the plan in `msg_1`, and the plan has changed since, so Scout's next change to it is refused until it reads the plan again.
+
 ### When Somebody Changes a File During the Rewind
 
 A rewind makes its plan first and then sends its changes. If another caller changes one of the files in between, the change on that file is refused. The rewind then undoes every change it had already sent, newest first, and raises. The files stand as the session left them, each at a later version, and the session still has its turns. The same call can be made again.
