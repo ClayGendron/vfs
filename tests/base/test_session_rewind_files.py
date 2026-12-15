@@ -2537,6 +2537,24 @@ async def test_a_file_the_session_brought_back_whose_holding_name_would_be_too_l
     assert await body(fs, long) == "new\n"
 
 
+async def test_a_file_restored_in_front_of_an_older_delete_whose_holding_name_would_be_too_long_blocks(
+    fs: AsyncVirtualFileSystem, session: AsyncSession
+) -> None:
+    long = "/" + "n" * 250 + ".md"
+    assert (await fs.write(path=long, content="x\n", authority=SYSTEM)).success
+    assert (await fs.delete(path=long, authority=SYSTEM)).success
+    assert (await fs.write(path=long, content="y\n", authority=SYSTEM)).success
+    await session.start_turn("t1")
+    await ok(session.delete(path=long))
+    await ok(session.restore(path=long, to="/other.md"))
+    await ok(session.restore(path=long))
+    answer = await session.rewind(before_turn="t1", files=True, preview=True)
+    assert answer.files is not None
+    assert (long, ErrorKind.invalid, "name_too_long") in blocks(answer.files)
+    assert await body(fs, long) == "x\n"
+    assert await body(fs, "/other.md") == "y\n"
+
+
 async def test_a_walk_stopped_because_its_session_was_removed_names_what_it_put_back_as_left(
     fs: AsyncVirtualFileSystem, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
