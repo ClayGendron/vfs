@@ -415,10 +415,14 @@ async def _driven(
                 statuses.extend(tuple(pipeline) for pipeline in ended)
                 for stream, chunk in output:
                     (stdout if stream == 1 else stderr).extend(chunk)
-                if owed is not None:
+                # The sentence follows the words of the program that met the refusal, and a silent one owes none.
+                if owed is not None and any(chunk for stream, chunk in output if stream != 1):
                     stderr.extend(f"{SHELL_NAME}: {owed}\n".encode())
+                    owed = None
+                elif ended:
+                    owed = None
                 replies = await _answered(host, requests, deadline)
-                owed = host.take_hint()
+                owed = host.take_hint() or owed
                 if state != "running":
                     break
         except asyncio.CancelledError:

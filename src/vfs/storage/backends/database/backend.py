@@ -289,7 +289,6 @@ class DatabaseStorage:
         )
         # Resolved authorities, one per subject set, revalidated by their stamps and the relabels in flight.
         self._rights = RightsCache()
-        # Whether this storage is a kernel's root and keeps each session's folder under ``/tmp``.
         self._replays = ReplayStore(self._host, hours)
         self._embed_concurrency = embed_concurrency
         self._embed_timeout = embed_timeout_seconds
@@ -713,6 +712,7 @@ class DatabaseStorage:
                 host.membership_budget,
                 offload_pool(),
                 view=view,
+                kept_out=self._kept_out(authority),
                 pattern=pattern,
                 ext=ext,
                 ext_not=ext_not,
@@ -1421,16 +1421,20 @@ class DatabaseStorage:
         and *life* is written on its row. A storage's first make finds
         no posture at ``/tmp``; it then makes ``/tmp`` and sets
         everyone's posture there to ``none`` in transactions of their
-        own, and runs the make again.
+        own, and runs the make again. A make that lost that race to
+        a rival's first make finds the posture the rival wrote, and
+        goes on.
         """
         made = await self._make_folder(folder, life)
-        if isinstance(made, _Unsealed):
-            if (refusal := await self._seal_tmp()) is not None:
-                return refusal
-            made = await self._make_folder(folder, life)
-        if isinstance(made, _Unsealed):
-            return classified(ErrorKind.unavailable, detail="the posture at /tmp was removed while a folder was made")
-        return made
+        if not isinstance(made, _Unsealed):
+            return made
+        refusal = await self._seal_tmp()
+        made = await self._make_folder(folder, life)
+        if not isinstance(made, _Unsealed):
+            return made
+        if refusal is not None:
+            return refusal
+        return classified(ErrorKind.unavailable, detail="the posture at /tmp was removed while a folder was made")
 
     async def delete_session_folder(self, folder: str, *, life: str) -> Rows[Change]:
         """Delete the live folder at *folder* and every row beneath it when it carries *life*; else change nothing."""
@@ -1853,6 +1857,15 @@ class DatabaseStorage:
             await seam("relabel:after-chunk")
         relabel = RelabelReport(rows=done.rows, statements=done.statements, transactions=done.transactions)
         return Grants(ops=("set_posture",), grants=written.grants, errors=list(written.errors), relabel=relabel)
+
+    def _kept_out(self, authority: Authority | None) -> tuple[str, ...]:
+        """The directories beneath ``/tmp`` that *authority* reaches and no index takes: all, its folder, or none."""
+        if not self._host.keeps_folders:
+            return ()
+        caller = self._named(authority)
+        if caller.is_system:
+            return (TMP_ROOT,)
+        return () if caller.session_folder is None else (caller.session_folder,)
 
     async def _make_folder(self, folder: str, life: str) -> str | ResultError | _Unsealed | None:
         """One try of a folder's make: the life that stands, ``None``, a failure, or that ``/tmp`` has no posture."""

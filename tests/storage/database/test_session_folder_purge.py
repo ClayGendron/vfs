@@ -15,6 +15,7 @@ from vfs.models import Entry
 from vfs.paths import Path
 from vfs.results import ResultError
 from vfs.storage import SupportsSessionFolders
+from vfs.storage.backends.database.session_folders import claim_folder
 from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
@@ -119,6 +120,17 @@ async def test_a_make_over_a_live_folder_writes_nothing_and_answers_its_life(kee
     assert await keeper.make_session_folder(FOLDER, life=OTHER_LIFE) == LIFE
 
     assert await rows_at(keeper, "/tmp") == before
+
+
+async def test_a_claim_never_writes_over_the_life_a_folder_carries(keeper: InMemoryStorage) -> None:
+    """Mutant: claim a folder whatever it carries, and the loser of a race writes its life over the winner's."""
+    await made(keeper)
+    entry = keeper._host.tables.entry
+
+    async with keeper._host.session_factory() as session, session.begin():
+        await claim_folder(session, entry, FOLDER, OTHER_LIFE)
+
+    assert await keeper.session_folder_life(FOLDER) == LIFE
 
 
 async def test_a_folder_is_made_only_where_no_row_stands_at_or_beneath_its_path(keeper: InMemoryStorage) -> None:
@@ -353,3 +365,22 @@ async def test_makes_of_one_folder_at_once_all_answer_the_life_that_won(url_var:
         assert stands in lives
         assert answers == [stands] * len(lives)
         assert len(await rows_at(storage, FOLDER)) == 1
+
+
+@pytest.mark.parametrize("url_var", ENGINE_LEGS)
+@pytest.mark.parametrize("same", [True, False], ids=["one-folder", "eight-folders"])
+async def test_eight_first_makes_at_once_on_a_fresh_root_all_answer_and_seal_tmp_once(url_var: str, same: bool) -> None:
+    """Guards a first make that loses the race to seal ``/tmp`` and answers the conflict it lost."""
+    for trial in range(3):
+        async with server_storage(url_var) as storage:
+            storage.keep_session_folders()
+            folders = [FOLDER if same else f"/tmp/ann/s{n}" for n in range(8)]
+            lives = [chr(ord("c") + n) * 26 for n in range(8)]
+            pairs = zip(folders, lives, strict=True)
+
+            answers = await asyncio.gather(*(storage.make_session_folder(folder, life=life) for folder, life in pairs))
+
+            expected = [await storage.session_folder_life(FOLDER)] * 8 if same else lives
+            assert answers == expected, trial
+            assert await postures_at_tmp(storage) == [("*", "none")]
+            assert [row[0] for row in await rows_at(storage, "/tmp")].count("/tmp") == 1

@@ -346,6 +346,26 @@ async def test_a_destroy_on_a_place_that_holds_no_kernel_table_makes_none(tmp_pa
     await fs.close()
 
 
+async def test_a_destroy_in_a_process_that_never_used_its_store_ends_the_sessions_of_another(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Mutant: skip the pass until the kernel has used its store, and a retention job of its own process ends none."""
+    path = str(tmp_path / "knowledge.db")
+    first = AsyncVirtualFileSystem(storage=SQLiteStorage(path=path), log=False, session_lifetime=timedelta(days=10))
+    clock = SteppedClock()
+    first._kernel_store.clock = clock
+    await first.session("old", principal="ann")
+    await first.close()
+    second = AsyncVirtualFileSystem(storage=SQLiteStorage(path=path), log=False, session_lifetime=timedelta(days=10))
+    clock.step(30 * DAY)
+    second._kernel_store.clock = clock
+
+    assert [error.message for error in (await _destroy(second)).errors] == []
+
+    assert await _names(second) == []
+    await second.close()
+
+
 async def test_an_exception_that_is_not_a_vfs_error_is_raised_from_destroy() -> None:
     """Mutant: catch every exception of an ending, and a bug reads as a mount that is away, for ever."""
     fs, clock = await _kernel(session_lifetime=timedelta(days=10))

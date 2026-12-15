@@ -301,8 +301,10 @@ async def chunk_dirty(
     (:func:`~vfs.storage.backends.database.links.publish_links`), and the
     stamps flip with ``chunked``; the counts add to the cursor's. With
     *keeps_folders* a row beneath ``/tmp`` is a body the index does not
-    take: it is stamped ``chunked`` and ``NOT indexable``, and gets no
-    chunk row and no extracted link.
+    take: it is stamped ``chunked``, ``NOT indexable`` and ``encoded``,
+    since it awaits nothing, and gets no chunk row and no extracted
+    link. A grep reaches such a row by its path and never by the rows
+    awaiting the index.
 
     The CPU runs on the offload pool (:func:`~vfs.offload.call_offloaded`),
     inline only across a shutdown of the captured pool. Residency,
@@ -352,7 +354,7 @@ async def chunk_dirty(
     kept_out = [row for row in rows if beneath_tmp(row.path)] if keeps_folders else []
     taken = [row for row in rows if not beneath_tmp(row.path)] if kept_out else rows
     work = await call_offloaded(executor, partial(_assess_and_split, taken, generation, links_generation))
-    ineligible = [*work.ineligible, *((row.entry_id, row.version) for row in kept_out)]
+    left_out = [(row.entry_id, row.version) for row in kept_out]
     await seam(f"{verb}:before-chunk-flip")
     provenance = {
         "chunk_source_hash": entry.c.content_hash,
@@ -363,7 +365,10 @@ async def chunk_dirty(
     stamp = {"chunked": True, "indexable": True, **provenance}
     await _flip_flags(session, entry, profile, parameter_budget, membership_budget, work.eligible, assignments=stamp)
     stamp = {"chunked": True, "indexable": False, **provenance}
-    await _flip_flags(session, entry, profile, parameter_budget, membership_budget, ineligible, assignments=stamp)
+    await _flip_flags(session, entry, profile, parameter_budget, membership_budget, work.ineligible, assignments=stamp)
+    # A row the index never takes awaits nothing, so it leaves the side every grep scans.
+    stamp = {**stamp, "encoded": True}
+    await _flip_flags(session, entry, profile, parameter_budget, membership_budget, left_out, assignments=stamp)
     # A re-split entry's stamp goes before its rows do, keyed by the primary key the flips hold:
     # a seek of the entry_id index here would wait on a relabel that holds it and waits on us.
     surrogate, unstamped = {row.entry_id: row.id for row in rows}, update(entry).values(indexed_epoch=None)

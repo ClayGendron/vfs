@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import func, select, update
 
 from tests.support.server_schemas import ENGINE_LEGS, server_storage
+from tests.support.statements import recorded
 from vfs.authority import Authority, Principal
 from vfs.embedding import HashEmbeddingProvider
 from vfs.models import Entry
@@ -16,6 +17,7 @@ from vfs.models.edge import EXTRACTED_PROVENANCE
 from vfs.models.links import LINK_EDGE_TYPE
 from vfs.paths import Path
 from vfs.storage import ResolvedPair
+from vfs.storage.backends.database.indexing import pointer_with_overlay
 from vfs.storage.backends.memory import InMemoryStorage
 
 if TYPE_CHECKING:
@@ -229,6 +231,50 @@ async def test_a_row_landed_beneath_tmp_with_its_index_rows_is_returned_by_no_se
 
         assert await found(storage) == []
         assert await found(storage, IN_S1) == []
+
+
+@pytest.mark.parametrize("url_var", ENGINES)
+async def test_a_file_beneath_tmp_awaits_no_index_after_a_pass_and_its_session_still_greps_it(
+    url_var: str | None,
+) -> None:
+    """Mutant: leave a passed file awaiting the index, and every caller's grep visits every file of every folder."""
+    async with keeper_on(url_var) as storage:
+        for number in range(8):
+            await written(storage, f"{FOLDER}/report-{number}.md", REPORT)
+        await written(storage, "/tmp/ann/s2/report.md", REPORT)
+        await passed(storage)
+
+        host = storage._host
+        async with host.session_factory() as session:
+            snapshot = await pointer_with_overlay(session, host.tables)
+        assert snapshot.overlay_empty and (await facts(storage, f"{FOLDER}/report-0.md")).encoded
+        own = await storage.grep(pattern=SECRET, authority=IN_S1)
+        assert [str(row.path) for row in own.rows] == [f"{FOLDER}/report-{number}.md" for number in range(8)]
+        other = await storage.grep(pattern=SECRET, authority=IN_S2)
+        assert [str(row.path) for row in other.rows] == ["/tmp/ann/s2/report.md"]
+        assert [str(row.path) for row in (await storage.grep(pattern=SECRET, authority=ANN)).rows] == []
+        every = await storage.grep(pattern=SECRET, authority=SYSTEM)
+        assert len(every.rows) == 9
+        # A file written after the pass awaits it, and is found beside the passed ones.
+        await written(storage, f"{FOLDER}/late.md", REPORT)
+        again = await storage.grep(pattern=SECRET, authority=IN_S1)
+        assert len(again.rows) == 9 and str(again.rows[0].path) == f"{FOLDER}/late.md"
+
+
+async def test_a_grep_through_no_session_visits_no_passed_file_beneath_tmp() -> None:
+    """Counted: the statements of a grep by a caller with no folder are the same at any number of passed files."""
+    counts = []
+    for files in (0, 40):
+        async with keeper_on(None) as storage:
+            for number in range(files):
+                await written(storage, f"{FOLDER}/report-{number}.md", REPORT)
+            await passed(storage)
+            granted = await storage.grant(path=Path("/docs"), principal="ann", level="read", authority=SYSTEM)
+            assert granted.success
+            log = recorded(storage)
+            assert (await storage.grep(pattern=SECRET, authority=ANN)).success
+            counts.append(len(log.verbs()))
+    assert counts[0] == counts[1]
 
 
 async def test_grep_finds_a_sessions_own_text() -> None:

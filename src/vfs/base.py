@@ -939,7 +939,8 @@ class AsyncVirtualFileSystem(Kernel):
         an unlawful id, several people with no ``actor``, an ``actor`` beside an ``authority``,
         and the anonymous caller, who owns no session. It raises
         :class:`~vfs.exceptions.VFSError` with one ``vfs.unavailable`` error while the session is
-        being removed, and with the store's own error when the kernel's records cannot be reached.
+        being removed, with the store's own error when the kernel's records cannot be reached, and
+        with the root storage's own error when the folder cannot be read or made.
         """
         caller = session_caller(
             authority=authority, principal=principal, audience=audience, actor=actor, default=self._default_authority
@@ -1179,11 +1180,8 @@ class AsyncVirtualFileSystem(Kernel):
         reclaims every marker, and ends each audience left with no session. When the rows that
         wait cannot be stored the expiry is skipped, because a use may be among them. A place
         that holds no kernel table has no session to end, and the pass makes no table there.
-        A kernel that keeps no call log and has not used its store does not open it for the pass.
         """
         store = self._kernel_store
-        if not self._call_log.enabled and not store.opened:
-            return None
         drained: KernelStoreUnavailable | None = None
         try:
             await store.drain()

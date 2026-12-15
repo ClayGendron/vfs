@@ -143,6 +143,7 @@ from vfs.storage.backends.database.session_folders import stamp_crossed
 from vfs.storage.backends.database.staging import occupant_exists, required_refusal
 from vfs.storage.backends.database.trash_history import record_change
 from vfs.storage.grants import LEVEL_RANK, ancestors_and_self
+from vfs.storage.protocol import NO_LIFE
 from vfs.vid import ABSENT
 
 if TYPE_CHECKING:
@@ -764,13 +765,14 @@ async def delete_by_life(
     The serialization point is taken first and the row read behind it,
     so the life judged is the life of the folder the cascade stamps.
     No live row at the path, or a row of another life, changes nothing
-    and answers no row. The delete is the system's, as every ending of
-    a session's folder is.
+    and answers no row; ``NO_LIFE`` is the life of a row that carries
+    none. The delete is the system's, as every ending of a session's
+    folder is.
     """
     entry = tables.entry
     await serialize(session, tables.lock)
     found = await point_row(session, entry, folder, ("external_id",))
-    if found is None or found["external_id"] != life:
+    if found is None or (found["external_id"] or NO_LIFE) != life:
         return Rows[Change](ops=("delete",), rows=[])
     return await delete_rows(
         session,

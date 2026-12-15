@@ -27,6 +27,7 @@ from vfs.storage.backends.database.descent import subtree_filter, tombstone_side
 from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.serialized import point_row
+from vfs.storage.protocol import NO_LIFE
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -48,7 +49,7 @@ class FolderState(NamedTuple):
     live: bool
     """Whether a live row stands at the folder's path."""
     life: str | None
-    """The life that live row carries."""
+    """The life that live row carries, ``NO_LIFE`` when it carries none."""
     occupied: bool
     """Whether any row, live or deleted, stands at or beneath the path."""
     sealed: bool
@@ -61,20 +62,29 @@ class FolderState(NamedTuple):
 
 
 async def folder_life(session: AsyncSession, entry: Table, folder: str) -> str | None:
-    """The life of the live row at *folder*, in one read; ``None`` when no live row stands there or it carries none."""
+    """The life of the live row at *folder*, in one read: ``None`` for no live row, ``NO_LIFE`` for a row with none."""
     found = await point_row(session, entry, folder, LIFE_COLUMN)
-    return None if found is None else found["external_id"]
+    return None if found is None else found["external_id"] or NO_LIFE
 
 
 async def folder_state(session: AsyncSession, tables: VFSTables, profile: DialectProfile, folder: str) -> FolderState:
-    """Read what stands at *folder*: at most three bounded reads, each of one row."""
+    """Read what stands at *folder*: at most three bounded reads, each of one row.
+
+    A row found beneath the path after no live folder was found may be
+    a folder a rival's make committed between the two reads, so the
+    folder's own row is read once more before the path is called
+    occupied by deleted rows.
+    """
     entry, grants = tables.entry, tables.grants
     found = await point_row(session, entry, folder, LIFE_COLUMN)
+    if found is None:
+        within = select(entry.c.entry_id).where(subtree_filter(entry, folder, profile)).limit(1)
+        if (await session.execute(within)).first() is not None:
+            found = await point_row(session, entry, folder, LIFE_COLUMN)
+            if found is None:
+                return FolderState(live=False, life=None, occupied=True, sealed=True)
     if found is not None:
-        return FolderState(live=True, life=found["external_id"], occupied=True, sealed=True)
-    within = select(entry.c.entry_id).where(subtree_filter(entry, folder, profile)).limit(1)
-    if (await session.execute(within)).first() is not None:
-        return FolderState(live=False, life=None, occupied=True, sealed=True)
+        return FolderState(live=True, life=found["external_id"] or NO_LIFE, occupied=True, sealed=True)
     posture = select(grants.c.level).where(grants.c.path_prefix == TMP_ROOT, grants.c.principal_id == EVERYONE_NAME)
     sealed = (await session.execute(posture)).first() is not None
     return FolderState(live=False, life=None, occupied=False, sealed=sealed)

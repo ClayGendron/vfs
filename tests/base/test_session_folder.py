@@ -242,6 +242,17 @@ async def test_no_storage_is_mounted_at_or_beneath_tmp(fs: AsyncVirtualFileSyste
 # ---------------------------------------------------------------------------
 
 
+async def test_a_mounts_own_tmp_is_an_ordinary_directory(fs: AsyncVirtualFileSystem) -> None:
+    """Guards a seal that follows the name ``tmp`` into a mount, where no session's folder is kept."""
+    await fs.add_mount(InMemoryStorage(), "/m", authority=SYSTEM)
+    assert (await fs.grant("/m", "ann", "read_write", authority=SYSTEM)).success
+
+    written = await fs.write(path="/m/tmp/notes.txt", content="plain", parents=True, authority=ANN)
+
+    assert written.success
+    assert (await fs.read("/m/tmp/notes.txt", authority=ANN)).rows[0].content == "plain"
+
+
 async def test_a_removed_session_leaves_no_row_of_its_folder_and_its_handle_finds_none(
     fs: AsyncVirtualFileSystem,
 ) -> None:
@@ -283,6 +294,63 @@ async def test_a_name_made_again_is_given_an_empty_folder_of_its_own_life(fs: As
     assert await standing(fs, "/tmp/ann/c") == [("/tmp/ann/c", False, new_life)]
     assert kinds(await again.read("/tmp/ann/c/d/f1.txt")) == [ErrorKind.not_found]
     assert (await first.write(path="/tmp/ann/c/a.txt", content="through the old handle")).success
+
+
+async def test_a_directory_of_no_life_at_a_sessions_path_is_ended_and_the_session_is_given_its_own(
+    fs: AsyncVirtualFileSystem,
+) -> None:
+    """Guards a name no session can be made under once the system authority made a directory at its folder's path."""
+    assert (await fs.write(path="/tmp/ann/c/old.txt", content="old", parents=True, authority=SYSTEM)).success
+    assert await standing(fs, "/tmp/ann/c") == [("/tmp/ann/c", False, None), ("/tmp/ann/c/old.txt", False, None)]
+
+    session = await fs.session("c", principal="ann")
+
+    assert await standing(fs, "/tmp/ann/c") == [("/tmp/ann/c", False, await life_of_row(fs, "c"))]
+    assert (await session.write(path="/tmp/ann/c/new.txt", content="x")).success
+
+
+async def test_a_removal_ends_a_directory_of_no_life_that_stands_at_its_sessions_path(
+    fs: AsyncVirtualFileSystem,
+) -> None:
+    """Guards a removed name left closing for good by a folder the system authority deleted and made again."""
+    await fs.session("c", principal="ann")
+    assert (await fs.delete("/tmp/ann/c", authority=SYSTEM)).success
+    assert (await fs.mkdir("/tmp/ann/c", authority=SYSTEM)).success
+
+    assert await fs.remove_session("ann", "c", authority=SYSTEM) is True
+
+    assert await standing(fs) == [("/tmp", False, None)]
+    again = await fs.session("c", principal="ann")
+    assert await standing(fs, "/tmp/ann/c") == [("/tmp/ann/c", False, await life_of_row(fs, "c"))]
+    assert again.temp_path == "/tmp/ann/c"
+
+
+async def test_a_call_that_opened_a_life_since_ended_never_ends_the_folder_of_the_name_made_again(
+    fs: AsyncVirtualFileSystem,
+) -> None:
+    """Mutant: end a folder of another life with no read of the store, and a late call deletes a live folder."""
+    await fs.session("c", principal="ann")
+    late = await fs._open_session(ANN, "c")
+    assert await fs.remove_session("ann", "c", authority=SYSTEM) is True
+    again = await fs.session("c", principal="ann")
+    await filled(again)
+    before = await standing(fs, "/tmp/ann/c")
+
+    assert await fs._folder_stands(root_of(fs), late, "/tmp/ann/c") is False
+
+    assert await standing(fs, "/tmp/ann/c") == before and len(before) == 5
+
+
+async def test_a_folder_made_for_a_session_removed_meanwhile_is_ended_by_the_call_that_made_it(
+    fs: AsyncVirtualFileSystem,
+) -> None:
+    """Mutant: keep the folder with no read of the store after the make, and a removed session leaves a folder."""
+    late = await fs._open_session(ANN, "c")
+    assert await fs.remove_session("ann", "c", authority=SYSTEM) is True
+
+    assert await fs._folder_stands(root_of(fs), late, "/tmp/ann/c") is False
+
+    assert await standing(fs, "/tmp/ann/c") == []
 
 
 async def test_a_folder_of_an_ended_life_is_ended_before_the_sessions_own_is_made(fs: AsyncVirtualFileSystem) -> None:

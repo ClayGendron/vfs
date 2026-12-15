@@ -351,8 +351,9 @@ def test_a_session_cannot_reach_a_mount(face: type) -> None:
     # A mount carries its storage, and reaching the storage would go around
     # permissions: a session is the verbs, cli, its authority, its name and its people, nothing else.
     public = {name for name in dir(face) if not name.startswith("_")}
-    assert public == ALL_OPS | {"audience", "authority", "cli", "id", "owner_id"}
+    assert public == ALL_OPS | {"audience", "authority", "cli", "id", "owner_id", "temp_path"}
     facts = {"authority": "Authority", "id": "str", "owner_id": "str", "audience": f"{face.__name__}Audience"}
+    facts["temp_path"] = "str | None"
     for name in sorted(public):
         member = inspect.getattr_static(face, name)
         returns = inspect.signature(member.fget if isinstance(member, property) else member).return_annotation
@@ -391,6 +392,8 @@ async def test_accept_body_discloses_nothing_to_other_actors(monkeypatch: pytest
 
         monkeypatch.setattr(offload_module, "call_offloaded", trap_hop)
 
+        # A session is made before the count: making it makes its folder, which is the storage's work.
+        bound = await fs.session(authority=ALICE)
         stmts = recorded(storage)
         refusals = [
             await fs.accept_body("/f.txt", authority=ALICE),  # owner
@@ -399,7 +402,7 @@ async def test_accept_body_discloses_nothing_to_other_actors(monkeypatch: pytest
             await fs.accept_body("/f.txt", authority=ANON),  # explicit anonymous
             await fs.accept_body("/f.txt"),  # omitted authority (no system default)
             await fs.accept_body("/does-not-exist.txt", authority=ALICE),  # nonexistent path -> identical refusal
-            await (await fs.session(authority=ALICE)).accept_body("/f.txt"),  # bound non-system session
+            await bound.accept_body("/f.txt"),  # bound non-system session
             await storage.accept_body(path=Path("/f.txt"), authority=None),  # direct storage authority=None
             await storage.accept_body(path=Path("/f.txt"), authority=ALICE),  # direct storage non-system
         ]

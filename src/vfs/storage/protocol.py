@@ -765,6 +765,9 @@ class SupportsOpenPostures(Protocol):
 FolderLeft = Literal["empty", "deleted_rows", "live_folder"]
 """What a purge slice left at its path: nothing, deleted rows still to remove, or a live row that stops it."""
 
+NO_LIFE: Final = ""
+"""The life answered for a live directory at a folder's path that no session's make wrote a life on."""
+
 
 @runtime_checkable
 class SupportsSessionFolders(Protocol):
@@ -775,9 +778,12 @@ class SupportsSessionFolders(Protocol):
     built, and from then on the storage keeps every caller out of
     ``/tmp`` except through the folder its authority names. A folder is
     the directory ``/tmp/<owner's segment>/<id>``, and its life is the
-    life of the session row it was made for. A classified failure of a
-    read or a make is returned as a :class:`~vfs.results.ResultError`,
-    never raised.
+    life of the session row it was made for. A live directory at a
+    folder's path that carries no life, which only the system authority
+    can make, is answered as :data:`NO_LIFE` and is deleted by it: it
+    is no session's, and it is ended like a folder of an ended life. A
+    classified failure of a read or a make is returned as a
+    :class:`~vfs.results.ResultError`, never raised.
     """
 
     def keep_session_folders(self) -> None:
@@ -785,7 +791,7 @@ class SupportsSessionFolders(Protocol):
         ...
 
     async def session_folder_life(self, folder: str) -> str | ResultError | None:
-        """The life of the live folder at *folder*, or ``None`` when no live row stands there."""
+        """The life of the live folder at *folder*: ``None`` for no live row, ``NO_LIFE`` for a row with no life."""
         ...
 
     async def make_session_folder(self, folder: str, *, life: str) -> str | ResultError | None:

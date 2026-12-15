@@ -129,7 +129,8 @@ class AsyncSession:
 
         Only calls through this session read or write there, and ``fs.session`` made it before
         it returned the handle. A line of the shell run through the session finds it in
-        ``TMPDIR``. It is ``None`` where the root storage keeps no session folders.
+        ``TMPDIR``. Nothing in it is returned by a search, and it is removed for good with the
+        session. It is ``None`` where the root storage keeps no session folders.
         """
         return self._authority.session_folder
 
