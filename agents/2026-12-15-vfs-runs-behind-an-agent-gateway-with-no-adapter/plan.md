@@ -131,9 +131,16 @@ Each finding of [the plan review](reviews/2026-12-15-plan-review.md) and how it 
 - M9: part 4 is split; the end-to-end page is part 6, built last.
 - L1 to L9: the broken link is fixed; the middleware citation reaches `:667`; the outcome's fourth bullet is narrowed; part 4 has a cost line; the client-input rule is narrowed to what these parts add; the spans entry left the choices table; the transitive-dependency rule is added; `jti` is a part 5 choice; the page's two candidate homes are part 6's choice.
 
+## The parts as written
+
+Parts 2 to 6 were each written to this page, reviewed by a reader that did not write them, and revised the same day; each review is in [reviews/](reviews/), and each part lists how its findings were applied. Every review ended "Not yet" before its revision. None of the parts was reviewed a second time after its revision. Two facts from the parts bear on this page.
+
+- **kagent's actor tokens are refused.** Part 4 found that kagent signs its Actor JWT with ES256, and part 3 admits RS256 only, keeping ES256 under its choices to confirm. Until that choice is ruled the other way, the outcome holds for gateways that sign with RS256, and a kagent actor-only token is answered 401.
+- **The resource URL stands in for the audience.** Part 2 makes `--resource-url` the token audience when it is given, so the one value this page names in its order section is one setting.
+
 ## Not checked
 
-- The parts were written alongside this revision. Their decisions may move a line of this page; a moved line is changed here and noted.
+- No part was reviewed a second time after its revision.
 - No code was run for this page beyond the searches named.
 
 ## One line
