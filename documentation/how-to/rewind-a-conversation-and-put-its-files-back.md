@@ -163,7 +163,7 @@ Each file that stands in the way is a *block*, and the error carries one entry f
 | `no_parent` | The directory it goes back into is gone |
 | `not_empty` | A directory the session made or brought back holds entries the session did not put there |
 | `name_too_long` | Its name is too long for the rewind to set it aside while it works |
-| `left` | An earlier rewind stopped part way and could not return this file |
+| `left` | This rewind, or an earlier try of it, stopped part way, and the file stands as that try put it |
 
 A file is also a block when Scout no longer has the right to change it, or when its mount is read-only. The entry then carries the usual refusal for that.
 
@@ -195,9 +195,11 @@ The turn is gone, and the files are as Scout and Ada left them. Scout last read 
 
 A rewind makes its plan first and then sends its changes. If another caller changes one of the files in between, the change on that file is refused. The rewind then undoes every change it had already sent, newest first, and raises. The files stand as the session left them, each at a later version, and the session still has its turns. The same call can be made again.
 
-A block with the reason `left` is the one case where the files are not as the session left them. It needs another caller to change a file twice inside one rewind: once to stop the rewind, and once more to stop the undo. The entry names the file, and it stands as the rewind put it. Look at that file by hand before rewinding again.
+A block with the reason `left` says a file is not as the session left it. Inside one rewind it needs another caller to change a file twice inside one rewind: once to stop the rewind, and once more to stop the undo. The entry names the file, and it stands as the rewind put it. Look at that file by hand before rewinding again.
 
 A rewind stopped by a crash or a cancel leaves nothing to clean up. Make the same call again, and it finishes.
+
+The second call can meet a block of its own, when somebody changed a file after the first call stopped. It then changes nothing more. Its report names the block, and it names with `left` each file the first call had already put back. Those files stand as the first call put them, not as the session left them.
 
 ## Step 5: Let a Policy Review a Rewind
 

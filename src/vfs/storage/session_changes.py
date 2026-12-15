@@ -10,7 +10,7 @@ declares the trait ``session_changes`` as ``recorded``::
     filing = Filing(life, turn_number, stands)
     await storage.write(entries=entries, filing=filing)
     page = await storage.session_changes(life=life, from_turn=3)
-    entries, paths = await storage.find_entries(
+    entries, paths, members = await storage.find_entries(
         entries=[(entry_id, 2)], paths=["/a.md"]
     )
 
@@ -112,12 +112,18 @@ def rewind_undoes(marks: Mapping[str, int]) -> Generator[None]:
 
 
 class VersionReadTarget(NamedTuple):
-    """One body a storage is asked for: the entry at *path* as it was at *version*."""
+    """One body a storage is asked for: the entry at *path* as it was at *version*.
+
+    A target that carries *entry_id* names that entry itself, live or
+    deleted, and *path* is then only the path its answer is reported
+    at. It is judged as a read of the entry's own row.
+    """
 
     path: Path
     version: int
     columns: frozenset[str] | None = None
     verify: bool = True
+    entry_id: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -174,10 +180,11 @@ class EntryNow(NamedTuple):
 
     ``path`` is the path the row stands at, as the storage holds it.
     ``before_vid`` is the vid of this entry at the version asked.
-    ``newest_at_path`` and ``set_root`` are of a deleted row: whether no
-    later deleted row stands at its path, whoever may list it, and the
-    entry id of the root of its trash set. ``live_children`` is of a
-    live directory: the live entries directly beneath it.
+    ``buried_by`` and ``set_root`` are of a deleted row: the entry id of
+    the deleted row next in front of it at its path, whoever may list
+    that row, or ``None`` when it is the newest there; and the entry id
+    of the root of its trash set. ``live_children`` is of a live
+    directory: the live entries directly beneath it.
     """
 
     entry_id: str
@@ -187,7 +194,7 @@ class EntryNow(NamedTuple):
     vid: Vid
     before_vid: Vid
     deleted: bool
-    newest_at_path: bool
+    buried_by: str | None
     set_root: str | None
     live_children: int
 

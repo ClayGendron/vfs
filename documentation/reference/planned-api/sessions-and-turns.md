@@ -178,8 +178,9 @@ With `files=True`, the files the session changed in the removed turns are put ba
 - **It is all or nothing.** One entry that cannot be put back is a block. A block on any mount stops every entry and leaves the session's memory as it was. The rewind raises with a report of every block, and has changed nothing.
 - **A race is undone.** If another caller changes an entry after the plan was made, the step on it is refused. The rewind then undoes every step it had sent, newest first, and raises. The files stand as the session left them, each at a later version.
 - **An entry the undo could not return is named `left`.** That needs another caller to change an entry twice inside one rewind. The entry stands as the rewind put it, and the report says so.
+- **An entry an earlier try put back is named `left` when the next try is blocked.** A rewind stopped by a crash or a cancel has put some entries back already. When the same call is made again and meets a block, it changes nothing more, and its report names each of those entries beside the blocks.
 - Nothing is destroyed. Replaced content is kept as a version, and a removed file goes to the trash.
-- The policies are asked before anything changes. Each batch the rewind will send is shown to them as the [step](../glossary.md#step) of its own verb: a `WriteStep`, a `DeleteStep`, a `RestoreStep` or a `MoveStep`. One denial changes nothing. The steps are not shown again as they are sent.
+- The policies are asked before anything changes. Each batch the rewind will send is shown to them as the [step](../glossary.md#step) of its own verb: a `WriteStep`, a `DeleteStep`, a `RestoreStep` or a `MoveStep`. One denial changes nothing. The steps are not shown again as they are sent. A write is shown with the content it puts back, and content that cannot be read stops the rewind before any policy is asked.
 - A rewind stopped by a crash or a cancel is finished by the same call made again. No job holds a rewind.
 - A put-back file's stamp of a kept turn is moved to its new version, so the session's next change to it goes through.
 
@@ -198,12 +199,12 @@ Its `errors` hold one entry for each block, and `data["vfs.rewind"]["reason"]` s
 |---|---|---|
 | `changed` | `vfs.conflict` | Another caller changed it after the session's last change, or an earlier rewind did not finish |
 | `not_there` | `vfs.not_found` | Nothing is where the session left it |
-| `gone` | `vfs.not_found` | It was destroyed for good |
+| `gone` | `vfs.not_found` | It was destroyed for good, or the caller may no longer list it |
 | `path_taken` | `vfs.exists` | Its earlier path holds something the session did not put there |
 | `no_parent` | `vfs.not_found` | The directory it goes back into is gone |
 | `name_too_long` | `vfs.invalid` | The name it would be set aside under is too long |
 | `not_empty` | `vfs.not_empty` | A directory the session made or brought back holds entries of others |
-| `left` | `vfs.conflict` | The rewind stopped part way and could not return this entry |
+| `left` | `vfs.conflict` | The rewind, or an earlier try of it, stopped part way and this entry stands as it put it |
 | A missing right | As the verb gives it | The caller may not make the change the rewind needs |
 
 With `preview=True` the same report is returned and nothing is changed: its rows say what would be put back, its errors are the blocks, and `turns` and `stamps` are 0. A preview with blocks has no rows, and does not raise.

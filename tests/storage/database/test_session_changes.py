@@ -1376,6 +1376,62 @@ async def test_a_member_directorys_read_is_an_index_scan_of_the_trash_root_path_
         assert len(members) == 30
 
 
+async def asked_of_a_planted_set(storage: DatabaseStorage) -> tuple[list[tuple[str, int]], list[tuple[str, str]]]:
+    """Three deleted files of the big planted set, and three of its members named by the set and a path."""
+    dirs = await planted_sets(storage)
+    entry = storage._host.tables.entry
+    files = select(entry.c.entry_id).where(entry.c.path.like("/big/d000/%"), entry.c.kind == "file").limit(3)
+    async with storage._host.session_factory() as session:
+        ids = list((await session.execute(files)).scalars())
+    return [(each, 1) for each in ids], [(row["trash_root_id"], row["path"]) for row in dirs[:3]]
+
+
+async def test_the_row_in_front_is_a_seek_of_the_trashed_path_index_and_a_member_one_of_the_set_index(
+    tmp_path: pathlib.Path,
+) -> None:
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        entries, members = await asked_of_a_planted_set(storage)
+        host = storage._host
+        plan = await plan_as_sent(storage, lambda session: changes_module.find_rows(session, host, None, entries, []))
+        front = "USING INDEX ix_vfs_entries_trashed_path (path=? AND deleted_at>?)"
+        assert [step for step in plan if "front" in step] == ["SEARCH front " + front], plan
+        assert not [step for step in plan if step.startswith("SCAN") and "vfs_entries" in step], plan
+        plan = await plan_as_sent(storage, lambda session: changes_module.set_members(session, host, None, members))
+        keyed = "USING INDEX ix_vfs_entries_trash_root_path (trash_root_id=? AND path=?)"
+        assert [step for step in plan if "vfs_entries" in step] == ["SEARCH vfs_entries " + keyed], plan
+    finally:
+        await storage.close()
+
+
+async def test_a_member_read_is_a_fenced_lateral_seek_a_pair_where_the_profile_asks_one(
+    tmp_path: pathlib.Path,
+) -> None:
+    storage = DatabaseStorage(url=_url(tmp_path))
+    try:
+        entry = storage._host.tables.entry
+        pairs = [("root", "/d/a.md"), ("root", "/d/b.md")]
+        fenced = str(changes_module.members_statement(entry, POSTGRESQL, pairs).compile(dialect=postgresql.dialect()))
+        assert "JOIN LATERAL" in fenced and "OFFSET" in fenced, fenced
+        plain = str(changes_module.members_statement(entry, SQLITE, pairs).compile(dialect=postgresql.dialect()))
+        assert "LATERAL" not in plain and "OFFSET" not in plain, plain
+    finally:
+        await storage.close()
+
+
+@pytest.mark.parametrize("env_var", ENGINE_LEGS)
+async def test_the_row_in_front_and_a_member_are_index_scans_on_a_server(env_var: str) -> None:
+    async with server_storage(env_var) as storage:
+        entries, members = await asked_of_a_planted_set(storage)
+        host = storage._host
+        found = await plan_as_sent(storage, lambda session: changes_module.find_rows(session, host, None, entries, []))
+        plan = "\n".join(found)
+        assert "ix_vfs_entries_trashed_path" in plan and "Seq Scan" not in plan, plan
+        found = await plan_as_sent(storage, lambda session: changes_module.set_members(session, host, None, members))
+        plan = "\n".join(found)
+        assert "ix_vfs_entries_trash_root_path" in plan and "Seq Scan" not in plan, plan
+
+
 # ---------------------------------------------------------------------------
 # What a rewind marks and reads
 # ---------------------------------------------------------------------------
@@ -1387,7 +1443,16 @@ async def found(
     """What ``find_entries`` answers on a mount that can be read."""
     answer = await storage.find_entries(entries=entries, paths=paths, authority=authority)
     assert isinstance(answer, tuple), answer
-    return answer
+    return answer[0], answer[1]
+
+
+async def members_of(
+    storage: DatabaseStorage, members: list[tuple[str, str]], authority: Authority | None = None
+) -> dict[tuple[str, str], str]:
+    """The member ``find_entries`` answers for each trash set and path asked."""
+    answer = await storage.find_entries(entries=[], paths=[], members=members, authority=authority)
+    assert isinstance(answer, tuple), answer
+    return dict(answer[2])
 
 
 async def id_at(storage: DatabaseStorage, path: str) -> str:
@@ -1466,12 +1531,12 @@ async def test_find_entries_answers_a_live_and_a_deleted_entry_with_its_vid_now_
     live, deleted = entries[a], entries[b]
     assert (live.entry_id, live.path, live.kind, live.version, live.deleted) == (a, "/a.md", "file", 2, False)
     assert (live.vid, live.before_vid) == (second.rows[0].vid, first.rows[0].vid)
-    assert (live.newest_at_path, live.set_root, live.live_children) == (False, None, 0)
+    assert (live.buried_by, live.set_root, live.live_children) == (None, None, 0)
     assert (deleted.path, deleted.kind, deleted.version, deleted.deleted) == ("/b.md", "file", 2, True)
     assert (deleted.vid, deleted.before_vid) == (in_trash.vid, first.rows[1].vid)
 
 
-async def test_find_entries_says_whether_a_deleted_row_is_the_newest_at_its_path_counting_rows_the_caller_may_not_list(
+async def test_find_entries_names_the_deleted_row_in_front_of_one_at_its_path_counting_rows_the_caller_may_not_list(
     storage: DatabaseStorage,
 ) -> None:
     ann, bob = Authority.of(Principal("ann")), Authority.of(Principal("bob"))
@@ -1480,7 +1545,7 @@ async def test_find_entries_says_whether_a_deleted_row_is_the_newest_at_its_path
     older = await id_at(storage, "/x/a.md")
     assert (await storage.delete(paths=[Path("/x/a.md")], authority=ann)).success
     entries, _ = await found(storage, [(older, 1)], [], ann)
-    assert entries[older].newest_at_path is True
+    assert entries[older].buried_by is None
 
     assert (await storage.write(entries=[file("/x/a.md")], authority=bob)).success
     newer = await live_id_at(storage, "/x/a.md")
@@ -1488,9 +1553,46 @@ async def test_find_entries_says_whether_a_deleted_row_is_the_newest_at_its_path
     assert (await storage.revoke(path=Path("/x"), principal="ann", authority=None)).success
     entries, _ = await found(storage, [(older, 1), (newer, 1)], [], ann)
     assert set(entries) == {older}
-    assert entries[older].newest_at_path is False
+    assert entries[older].buried_by == newer
     entries, _ = await found(storage, [(older, 1), (newer, 1)], [])
-    assert (entries[older].newest_at_path, entries[newer].newest_at_path) == (False, True)
+    assert (entries[older].buried_by, entries[newer].buried_by) == (newer, None)
+
+
+async def test_find_entries_names_the_next_deleted_row_in_front_and_not_the_newest(storage: DatabaseStorage) -> None:
+    ids: list[str] = []
+    for body in ("one\n", "two\n", "three\n"):
+        assert (await storage.write(entries=[file("/a.md", body)])).success
+        ids.append(await live_id_at(storage, "/a.md"))
+        assert (await storage.delete(paths=[Path("/a.md")])).success
+    assert (await storage.write(entries=[file("/a.md", "live\n")])).success
+    live = await live_id_at(storage, "/a.md")
+    entries, _ = await found(storage, [(each, 1) for each in (*ids, live)], [])
+    assert [entries[each].buried_by for each in (*ids, live)] == [ids[1], ids[2], None, None]
+
+
+async def test_find_entries_answers_the_member_of_a_trash_set_at_a_path(storage: DatabaseStorage) -> None:
+    ann = Authority.of(Principal("ann"))
+    assert (await storage.write(entries=[file("/d/s/c.md"), file("/d/f.md"), file("/e/f.md")], parents=True)).success
+    d, s, c, e = [await id_at(storage, path) for path in ("/d", "/d/s", "/d/s/c.md", "/e")]
+    assert (await storage.delete(paths=[Path("/d/s/c.md")])).success
+    assert (await storage.delete(paths=[Path("/d"), Path("/e")], cascade=True)).success
+    assert (await storage.write(entries=[file("/d/s/live.md")], parents=True)).success
+    asked = [(d, "/d/s"), (d, "/d/s/c.md"), (d, "/d/s/live.md"), (d, "/e/f.md"), (c, "/d/s/c.md"), ("0" * 26, "/d")]
+    assert await members_of(storage, asked) == {(d, "/d/s"): s, (c, "/d/s/c.md"): c}
+    assert await members_of(storage, []) == {}
+    # A member the caller may not list is answered as absent.
+    await closed_to_all_but(storage, ("/e", "ann"))
+    assert await members_of(storage, [(d, "/d/s"), (e, "/e/f.md")], ann) == {
+        (e, "/e/f.md"): await id_in(storage, e, "/e/f.md")
+    }
+
+
+async def id_in(storage: DatabaseStorage, root: str, path: str) -> str:
+    """The id of the row of the trash set *root* at *path*."""
+    entry = storage._host.tables.entry
+    member = select(entry.c.entry_id).where(entry.c.trash_root_id == root, entry.c.path == path)
+    async with storage._host.session_factory() as session:
+        return (await session.execute(member)).scalar_one()
 
 
 async def test_find_entries_answers_a_deleted_rows_set_root(storage: DatabaseStorage) -> None:
@@ -1518,7 +1620,9 @@ async def test_find_entries_counts_a_directorys_live_children_and_answers_a_path
 
 
 @pytest.mark.slow
-async def test_find_entries_sends_four_statements_for_10000_entries(storage: DatabaseStorage) -> None:
+async def test_find_entries_sends_four_statements_for_10000_entries_and_as_many_members(
+    storage: DatabaseStorage,
+) -> None:
     files = [file(f"/big/d{n % 100:02d}/f{n:05d}.md") for n in range(10_000)]
     assert (await storage.write(entries=files, parents=True)).success
     gone = [Path(f"/big/d{n % 100:02d}/f{n:05d}.md") for n in range(0, 10_000, 2)]
@@ -1531,7 +1635,12 @@ async def test_find_entries_sends_four_statements_for_10000_entries(storage: Dat
     sent = statements_of(storage)
     entries, paths = await found(storage, asked, [str(path) for path in gone])
     assert len(entries) == 10_100 and len(paths) == 5_000
-    assert len([sql for sql in sent if "vfs_entries" in sql]) == 4
+    assert len([sql for sql in sent if "vfs_entries" in sql]) == 3
+    sent.clear()
+    by_path = {row.path: row.entry_id for row in rows}
+    members = await members_of(storage, [(by_path[str(path)], str(path)) for path in gone])
+    assert len(members) == 5_000
+    assert len([sql for sql in sent if "vfs_entries" in sql]) == 1
     assert sum(entries[row.entry_id].live_children for row in rows) == 5_000
 
 

@@ -856,12 +856,20 @@ class SupportsSessionChanges(Protocol):
         ...
 
     async def find_entries(
-        self, *, entries: Sequence[tuple[str, int]], paths: Sequence[str], authority: Authority | None = None
-    ) -> tuple[Mapping[str, EntryNow], Mapping[str, PathNow]] | ResultError:
+        self,
+        *,
+        entries: Sequence[tuple[str, int]],
+        paths: Sequence[str],
+        members: Sequence[tuple[str, str]] = (),
+        authority: Authority | None = None,
+    ) -> tuple[Mapping[str, EntryNow], Mapping[str, PathNow], Mapping[tuple[str, str], str]] | ResultError:
         """Where each of *entries*, an entry id and a version, stands, and the live entry at each of *paths*.
 
-        An entry or a path *authority* may not list is answered as
-        absent. A storage that cannot be read answers its fact.
+        Each of *members* is the root of a trash set and a path, and is
+        answered with the id of the set's row at that path, where it
+        holds one. An entry, a path or a member *authority* may not
+        list is answered as absent. A storage that cannot be read
+        answers its fact.
         """
         ...
 

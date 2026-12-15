@@ -754,3 +754,63 @@ async def test_tail_chain_statements_and_reconstruct_edges(tmp_path: FsPath) -> 
     )
     assert dup.success is True and [r.content for r in dup.rows] == ["ab", "ab"]
     await storage.close()
+
+
+async def test_a_target_naming_its_entry_reads_a_deleted_file_at_the_version_asked(tmp_path: FsPath) -> None:
+    """A target that carries an entry id reads that entry, live or deleted, and is judged as a read of its row."""
+    storage = DatabaseStorage(url=_url(tmp_path))
+    await storage.first_touch()
+    tables = storage._host.tables
+    assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+    for body in ("one", "two"):
+        assert (await storage.write(entries=[Entry(path=Path("/a.md"), content=body)], authority=SYSTEM)).success
+    async with writer_engine(storage._host.engine).begin() as conn:
+        first = (await conn.execute(select(tables.entry.c.entry_id).where(tables.entry.c.path == "/a.md"))).scalar_one()
+    assert (await storage.delete(path=Path("/a.md"), authority=SYSTEM)).success
+    # A second entry at the path, deleted after the first, is the one the trash address shows.
+    assert (await storage.write(entries=[Entry(path=Path("/a.md"), content="later")], authority=SYSTEM)).success
+    assert (await storage.delete(path=Path("/a.md"), authority=SYSTEM)).success
+    assert (await storage.write(entries=[Entry(path=Path("/live.md"), content="live")], authority=SYSTEM)).success
+    assert (await storage.mkdir(path=Path("/d"), authority=SYSTEM)).success
+    async with writer_engine(storage._host.engine).begin() as conn:
+        standing = select(tables.entry.c.path, tables.entry.c.entry_id).where(tables.entry.c.deleted_at.is_(None))
+        ids = {row.path: row.entry_id for row in await conn.execute(standing)}
+
+    at = Path("/a.md")
+    read = await storage.read_versions(
+        targets=[
+            VersionReadTarget(at, 2, entry_id=first),
+            VersionReadTarget(at, 1),
+            VersionReadTarget(at, 1, entry_id=first),
+            VersionReadTarget(Path("/live.md"), 1, entry_id=ids["/live.md"]),
+        ],
+        authority=SYSTEM,
+    )
+    assert [(str(row.path), row.version, row.content) for row in read.rows] == [
+        ("/a.md", 2, "two"),
+        ("/a.md", 1, "one"),
+        ("/live.md", 1, "live"),
+    ]
+    assert [(error.kind, error.path) for error in read.errors] == [(ErrorKind.not_found, "/a.md")]
+
+    refused = await storage.read_versions(
+        targets=[
+            VersionReadTarget(at, 9, entry_id=first),
+            VersionReadTarget(at, 1, entry_id="0" * 26),
+            VersionReadTarget(Path("/d"), 1, entry_id=ids["/d"]),
+        ],
+        authority=SYSTEM,
+    )
+    assert refused.rows == ()
+    assert [error.kind for error in refused.errors] == [ErrorKind.not_found, ErrorKind.not_found, ErrorKind.wrong_kind]
+
+    # A caller who may not read the row is refused it, and one who may not list it is told it is absent.
+    hidden = await storage.read_versions(targets=[VersionReadTarget(at, 1, entry_id=first)], authority=BOB)
+    assert hidden.rows == () and [error.kind for error in hidden.errors] == [ErrorKind.not_found]
+    assert (await storage.grant(path=Path("/"), principal="bob", level="list", authority=SYSTEM)).success
+    listed = await storage.read_versions(targets=[VersionReadTarget(at, 1, entry_id=first)], authority=BOB)
+    assert listed.rows == () and [error.kind for error in listed.errors] == [ErrorKind.permission_denied]
+    assert (await storage.grant(path=Path("/"), principal="bob", level="read", authority=SYSTEM)).success
+    allowed = await storage.read_versions(targets=[VersionReadTarget(at, 1, entry_id=first)], authority=BOB)
+    assert [row.content for row in allowed.rows] == ["one"]
+    await storage.close()

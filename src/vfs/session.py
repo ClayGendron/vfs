@@ -266,12 +266,16 @@ class AsyncSession:
         Every step is an ordinary ``write``, ``delete``, ``restore`` or ``move`` as the handle's
         authority, held to the version the entry was left at. A policy is shown each batch of
         steps as that verb's step, every batch before the first change, and one denial stops the
-        rewind with nothing changed; the system authority is asked nothing. When another caller
-        changes an entry between the plan and its step, the step is refused, the rewind undoes
-        what it sent and raises, and the files stand as the session left them. An entry another
-        caller changed again while it was being returned is named in the report with the reason
-        ``left``, and stands as the rewind put it. A rewind stopped by a crash or a cancel is
-        finished by the same call.
+        rewind with nothing changed; the system authority is asked nothing. A write is shown with
+        the content it puts back, and content that cannot be read stops the rewind before any
+        policy is asked.
+
+        When another caller changes an entry between the plan and its step, the step is refused,
+        the rewind undoes what it sent and raises, and the files stand as the session left them.
+        An entry another caller changed again while it was being returned is named in the report
+        with the reason ``left``, and stands as the rewind put it. A rewind stopped by a crash or
+        a cancel is finished by the same call. Where that call meets a block instead, it changes
+        nothing more, and its report names ``left`` each entry the stopped rewind had put back.
 
         ``preview=True`` with ``files=True`` returns the same report and changes nothing: a row
         for each entry with the status it would end with, and an error for each one that blocks.

@@ -135,6 +135,7 @@ from vfs.storage.backends.database.session_changes import (
     page_of,
     page_statement,
     recorded,
+    set_members,
 )
 from vfs.storage.backends.database.session_folders import claim_folder, folder_life, folder_state
 from vfs.storage.backends.database.topology import transfer_rows
@@ -1464,28 +1465,39 @@ class DatabaseStorage:
         return rows if isinstance(rows, ResultError) else page_of(rows.all(), limit)
 
     async def find_entries(
-        self, *, entries: Sequence[tuple[str, int]], paths: Sequence[str], authority: Authority | None = None
-    ) -> tuple[dict[str, EntryNow], dict[str, PathNow]] | ResultError:
-        """Where each of *entries* stands, and the live entry at each of *paths*, as *authority* may list them.
+        self,
+        *,
+        entries: Sequence[tuple[str, int]],
+        paths: Sequence[str],
+        members: Sequence[tuple[str, str]] = (),
+        authority: Authority | None = None,
+    ) -> tuple[dict[str, EntryNow], dict[str, PathNow], dict[tuple[str, str], str]] | ResultError:
+        """Where each of *entries* stands, the live entry at each of *paths*, and each of *members*.
 
         Each entry is named by its id and a version, and is answered,
         live or deleted, with the vid it has now and the vid it had at
-        that version. Four statements for each membership chunk, with no
-        lock and no body read. An entry or a path the caller may not
-        list is answered as absent, as ``stat`` answers it. A mount that
-        cannot be read answers its fact in place of the two maps.
+        that version. A member is the root of a trash set and a path,
+        answered with the id of the set's row at that path. Three
+        statements for each membership chunk of entries and paths and
+        one for each chunk of members, with no lock and no body read.
+        An entry, a path or a member the caller may not list is
+        answered as absent, as ``stat`` answers it. A mount that cannot
+        be read answers its fact in place of the three maps.
         """
         host, who = self._host, self._named(authority)
 
-        async def read(session: AsyncSession) -> tuple[dict[str, EntryNow], dict[str, PathNow]] | ResultError:
+        async def read(
+            session: AsyncSession,
+        ) -> tuple[dict[str, EntryNow], dict[str, PathNow], dict[tuple[str, str], str]] | ResultError:
             resolution = await self._resolution(session, who)
             if isinstance(resolution, ResultError):
                 return resolution
-            if resolution.at("list").whole:
-                return await find_rows(session, host, None, entries, paths)
-            view = view_for(resolution, "list", host, who, stamps=False)
-            await view.prepare(session)
-            return await find_rows(session, host, view, entries, paths)
+            view = None
+            if not resolution.at("list").whole:
+                view = view_for(resolution, "list", host, who, stamps=False)
+                await view.prepare(session)
+            stands, at_paths = await find_rows(session, host, view, entries, paths)
+            return stands, at_paths, await set_members(session, host, view, members)
 
         return await self._record_read("find_entries", read)
 

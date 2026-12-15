@@ -40,7 +40,7 @@ from vfs.call_ids import SessionLabel, session_scope
 from vfs.exceptions import exception_for_kind
 from vfs.kernel_store.rewinds import find_cut, rewind_turns
 from vfs.kernel_store.store import KernelStoreUnavailable
-from vfs.models import Change, Entry
+from vfs.models import Change, Entry, EntryRow
 from vfs.mounts import admits_refusal
 from vfs.ops import TwoPathOperation
 from vfs.paths import MAX_SEGMENT_LENGTH, Path, byte_length, rebase_overflows
@@ -97,7 +97,11 @@ _REASONS: Final[Mapping[Reason, tuple[ErrorKind, str]]] = {
         "with files of this session that did not finish, so nothing was put back.",
     ),
     "not_there": (ErrorKind.not_found, "Nothing is where this session left it, so nothing was put back."),
-    "gone": (ErrorKind.not_found, "It was destroyed, so it cannot be brought back and nothing was put back."),
+    "gone": (
+        ErrorKind.not_found,
+        "It was destroyed, or this caller may no longer list it, so it cannot be brought back and nothing was "
+        "put back.",
+    ),
     "path_taken": (
         ErrorKind.exists,
         "Its earlier path holds something this session did not put there, live or in the trash, "
@@ -112,8 +116,8 @@ _REASONS: Final[Mapping[Reason, tuple[ErrorKind, str]]] = {
     ),
     "left": (
         ErrorKind.conflict,
-        "The rewind stopped part way, and this entry could not be returned to where this session left it, "
-        "because another caller changed it or an entry in its way; it stands as the rewind put it.",
+        "The rewind, or an earlier try of it, stopped part way, and this entry is not where this session left "
+        "it; it stands as the rewind put it.",
     ),
 }
 
@@ -171,6 +175,8 @@ async def rewind_files(kernel: Kernel, ref: SessionRef, who: Authority, before_t
     edges = sum(plan.edges for plan in plans)
     blocks = [error for plan in plans for error in plan.blocked()]
     blocks += [error for plan in plans for error in await _unproven(kernel, who, plan)]
+    if blocks:
+        blocks += [error for plan in plans for error in plan.left_earlier()]
     if preview:
         shown = [] if blocks else [(plan, plan.shown_rows(None)) for plan in plans]
         return _rewind_of(before_turn, _report(shown, blocks), edges)
@@ -186,13 +192,13 @@ async def rewind_files(kernel: Kernel, ref: SessionRef, who: Authority, before_t
         if stopped is not None:
             raise _refusal(await _undone(kernel, who, label, life, walks[: position + 1], stopped))
 
-    shown = [(plan, plan.shown_rows(await _found(plan.storage, plan.asking(plan.shown), who))) for plan in plans]
-    put_back = [
-        (_full(plan.mount, row.path), row.vid, before)
-        for plan, rows in shown
-        for row, before in rows
-        if row.kind == "file" and row.status != "deleted" and row.vid is not None
-    ]
+    shown: list[tuple[_Plan, Sequence[tuple[Change, Vid | None]]]] = []
+    put_back: list[tuple[str, Vid | None, Vid | None]] = []
+    for walk in walks:
+        plan = walk.plan
+        after = await _found(plan.storage, plan.asking(plan.shown), who)
+        shown.append((plan, plan.shown_rows(after)))
+        put_back += walk.put_back(after)
     try:
         await store.drain(ref.scope)
         answer = await store.commit(lambda transaction: rewind_turns(store, transaction, ref, before_turn, put_back))
@@ -239,13 +245,19 @@ class _Stand:
 
 
 class _Check(NamedTuple):
-    """A path the plan needs free, or needs held by a directory, read once every step is laid out."""
+    """A path the plan needs free, or needs held by a directory, read once every step is laid out.
+
+    ``path`` is the path as the mount holds it now. With ``root`` it is
+    asked of the trash set that root's restore brings back, and
+    without it of the live namespace.
+    """
 
     entry_id: str
     reason: Reason
     path: str | None
     free: bool
     at: str
+    root: str | None = None
 
 
 @dataclass(slots=True)
@@ -256,6 +268,7 @@ class _Plan:
     storage: SupportsSessionChanges
     groups: dict[str, list[SessionChange]]
     now: Mapping[str, EntryNow]
+    cut: int = 0
     high: int = 0
     edges: int = 0
     stands: dict[str, _Stand] = field(default_factory=dict)
@@ -263,6 +276,7 @@ class _Plan:
     blocks: dict[str, ResultError] = field(default_factory=dict)
     shown: dict[str, int] = field(default_factory=dict)
     sweeps: dict[str, frozenset[str]] = field(default_factory=dict)
+    left: dict[str, int | None] = field(default_factory=dict)
 
     def asking(self, entries: Iterable[str]) -> list[tuple[str, int]]:
         """Each of *entries* with the version it had before the oldest row of its group."""
@@ -275,6 +289,26 @@ class _Plan:
     def blocked(self) -> list[ResultError]:
         """The plan's blocks, each at its full path."""
         return list(Rows[Change](ops=("rewind",), errors=list(self.blocks.values())).with_mount(self.mount.path).errors)
+
+    def left_earlier(self) -> list[ResultError]:
+        """An error for each entry an earlier try of this rewind put back and left so, at the path it stands at.
+
+        Such an entry's newest row is a rewind's, filed under the cut,
+        that undoes a change of the session. A row that undoes a
+        rewind's own row is an undo's, and returned its entry.
+        """
+        named: list[ResultError] = []
+        for entry_id, group in self.groups.items():
+            last = group[-1]
+            if entry_id in self.blocks or last.undoes is None or last.turn_number != self.cut:
+                continue
+            undone = next((row for row in group if row.id == last.undoes), None)
+            if undone is not None and undone.undoes is not None:
+                continue
+            found = self.now.get(entry_id)
+            path = last.path if found is None else found.path
+            named.append(_block("left", path, [row.what for row in group]).with_mount(Path(self.mount.path)))
+        return named
 
     def shown_rows(self, after: Mapping[str, EntryNow] | None) -> list[tuple[Change, Vid | None]]:
         """A row for each entry the plan reports, in the order of the walk, with the vid it had before the cut.
@@ -367,12 +401,14 @@ class _Model:
             self.sets[entry_id] = swept
         return swept
 
-    def bring(self, entry_id: str) -> None:
-        """Lay out a restore of *entry_id* in place, with every entry of its set."""
-        for each in (entry_id, *self.sets.pop(entry_id, ())):
+    def bring(self, entry_id: str) -> list[str]:
+        """Lay out a restore of *entry_id* in place, with every entry of its set; what came back."""
+        brought = [entry_id, *self.sets.pop(entry_id, ())]
+        for each in brought:
             self.stands[each].live = True
             self.stands[each].set_root = None
             self._place(each)
+        return brought
 
     def as_it_stands(self, path: str) -> str | None:
         """Where *path* of the plan reads in the namespace now, or ``None`` where a moved directory left it."""
@@ -415,15 +451,20 @@ class _Layout:
         self.settled: set[str] = set()
         self.checks: list[_Check] = []
         self.restoring: dict[str, list[tuple[int, str]]] = {}
-        self.unburied: set[str] = set()
+        self.raised: set[str] = set()
+        self.came: dict[str, str] = {}
+        self.closed: set[str] = set()
         self.behind: set[str] = set()
         self.members = _members(plan.groups)
+        self.standing: dict[str, str] | None = None
 
     def lay(self) -> None:
         """Lay out every step of the mount, and name the entries the report shows."""
         plan = self.plan
         for entry_id, group in plan.groups.items():
             self._open(entry_id, group)
+        for entry_id in sorted(self.closed):
+            self._finish(entry_id)
         removed = {each for each in self.open if self._made_and_removed(each)}
         for entry_id, rows in self.open.items():
             if entry_id not in removed:
@@ -438,22 +479,34 @@ class _Layout:
                 self._settle(entry_id)
         ordered = sorted((row for rows in self.open.values() for row in rows), key=lambda row: row.id, reverse=True)
         for row in ordered:
-            if row.entry_id not in plan.blocks and row.entry_id not in self.settled | self.behind:
+            entry_id = row.entry_id
+            if entry_id not in plan.blocks and entry_id not in self.settled and entry_id not in self.behind:
                 self._undo(row)
 
-    def settle(self, paths: Mapping[str, PathNow]) -> None:
-        """Judge each path the plan needs free or held, from what stands at it now."""
+    def settle(self, paths: Mapping[str, PathNow], members: Mapping[tuple[str, str], str]) -> None:
+        """Judge each path the plan needs free or held, from what stands at it now, live or in a set."""
         for check in self.checks:
-            found = None if check.path is None else paths.get(check.path)
-            stranger = found is not None and found.entry_id is not None and found.entry_id not in self.plan.groups
+            if check.path is None:
+                holder = None
+            elif check.root is not None:
+                holder = members.get((check.root, check.path))
+            else:
+                holder = paths[check.path].entry_id
+            stranger = holder is not None and holder not in self.plan.groups
             if stranger == check.free:
                 self._block(check.entry_id, check.reason, at=check.at)
 
     def sweep(self, entry_id: str, listed: Sequence[Beneath]) -> None:
-        """Judge what stands beneath a directory the session restored: every entry must be one the plan expects."""
+        """Judge what stands beneath a directory the session restored: every entry must be one the plan expects.
+
+        An entry the plan does not know is passed over where it stands
+        in a directory the plan moves out before the sweep.
+        """
         expected, groups = self.plan.sweeps[entry_id], self.plan.groups
         for each in listed:
             known = groups.get(each.entry_id)
+            if known is None and self._carried_out(entry_id, each.path, expected):
+                continue
             moved_on = known is not None and each.kind == "file" and known[-1].version_after != each.version
             if known is None or (each.entry_id in expected and moved_on):
                 self._block(entry_id, "not_empty")
@@ -462,11 +515,14 @@ class _Layout:
     def _open(self, entry_id: str, group: list[SessionChange]) -> None:
         plan = self.plan
         links = [_Link(row, row.version_before, row.version_after) for row in group] if self.replay else _fold(group)
+        plan.left[entry_id] = links[-1].after
         opened = [link.row for link in links if link.row is not None]
         steppable = [row for row in opened if row.what != "restored_with"]
         if not steppable:
             if not opened:
                 plan.shown[entry_id] = group[-1].id
+                if group[0].what == "made":
+                    self.closed.add(entry_id)
             return
         plan.shown[entry_id] = steppable[-1].id
         found = plan.now.get(entry_id)
@@ -532,14 +588,96 @@ class _Layout:
             self._block(entry_id, "not_there")
             return
         found = self.plan.now[entry_id]
-        if found.deleted and not (found.newest_at_path or row.path in self.unburied):
+        if found.deleted and not self._uncovered(found):
             self._block(entry_id, "path_taken")
             return
         if not self._free(entry_id, row.path):
             return
-        self.unburied.add(row.path)
         self._step(_Step("restore", entry_id, stand.kind, row.path, mark=row.id))
-        self.model.bring(entry_id)
+        self._bring(entry_id)
+
+    def _bring(self, entry_id: str) -> None:
+        for each in self.model.bring(entry_id):
+            self.raised.add(each)
+            self.came[each] = entry_id
+
+    def _uncovered(self, found: EntryNow) -> bool:
+        """Whether a restore would bring *found* back: no deleted row lies in front of it once the plan gets there."""
+        front = found.buried_by
+        return front is None or front in self.raised or self._unbury(front)
+
+    def _unbury(self, entry_id: str) -> bool:
+        """Lay out the lifting of a made entry an earlier rewind deleted: brought back, moved aside, deleted there.
+
+        Such an entry lies in front of an older deleted row at its path,
+        and the record holds nothing more to undo of it. A file is
+        lifted only when it stands at the version that rewind left it.
+        Each step closes the entry's rows again, so a lift that stops
+        part way leaves nothing to undo, and the next plan finishes it.
+        """
+        plan = self.plan
+        found = plan.now.get(entry_id)
+        if found is None or entry_id not in self.closed or entry_id in plan.blocks:
+            return False
+        if not found.deleted or found.set_root != entry_id:
+            return False
+        if found.kind == "file" and plan.left[entry_id] != found.version:
+            return False
+        made = plan.groups[entry_id][0].id
+        holding = self._holding(found.path, made)
+        if holding is None or not self._uncovered(found):
+            return False
+        if not self._free(entry_id, found.path) or not self._free(entry_id, holding):
+            return False
+        self._step(_Step("restore", entry_id, found.kind, found.path, mark=made))
+        self._bring(entry_id)
+        self._step(_Step("move", entry_id, found.kind, found.path, dest=holding, mark=made))
+        self.model.move(entry_id, holding)
+        self._step(_Step("delete", entry_id, found.kind, holding, mark=made))
+        self.model.remove(entry_id)
+        return True
+
+    def _finish(self, entry_id: str) -> None:
+        """Lay out the rest of a lift an earlier try of this rewind began and left: moved aside, deleted there.
+
+        The entry is one the record holds nothing more to undo of,
+        found live after that try's last row. One that try deleted and
+        another caller brought back is left as it stands; one another
+        caller moved, changed or filled since is a block.
+        """
+        plan = self.plan
+        found, last = plan.now.get(entry_id), plan.groups[entry_id][-1]
+        if found is None or found.deleted or last.undoes is None or last.turn_number != plan.cut:
+            return
+        if last.what == "deleted":
+            return
+        if found.path != last.path:
+            self._block(entry_id, "not_there")
+            return
+        if found.kind == "file" and plan.left[entry_id] != found.version:
+            self._block(entry_id, "changed")
+            return
+        if found.live_children:
+            self._block(entry_id, "not_empty")
+            return
+        made, path = plan.groups[entry_id][0].id, found.path
+        if not path.endswith(f"{HOLDING_SUFFIX}{made}"):
+            holding = self._holding(path, made)
+            if holding is None or not self._free(entry_id, holding):
+                return
+            self._step(_Step("move", entry_id, found.kind, path, dest=holding, mark=made))
+            self.model.move(entry_id, holding)
+            path = holding
+        self._step(_Step("delete", entry_id, found.kind, path, mark=made))
+        self.model.remove(entry_id)
+
+    def _holding(self, path: str, mark: int) -> str | None:
+        """The name an entry is moved aside to before its delete, or ``None`` where the mount cannot hold it."""
+        holding = f"{path}{HOLDING_SUFFIX}{mark}"
+        name = holding.rsplit("/", 1)[-1]
+        if byte_length(name) > MAX_SEGMENT_LENGTH or rebase_overflows(self.plan.mount.path, holding):
+            return None
+        return holding
 
     def _unmake(self, row: SessionChange, stand: _Stand) -> None:
         entry_id, path = row.entry_id, stand.path
@@ -550,9 +688,8 @@ class _Layout:
                 self._block(entry_id, "not_empty")
                 return
         if any(row_id < row.id and other != entry_id for row_id, other in self.restoring.get(path, ())):
-            holding = f"{path}{HOLDING_SUFFIX}{row.id}"
-            name = holding.rsplit("/", 1)[-1]
-            if byte_length(name) > MAX_SEGMENT_LENGTH or rebase_overflows(self.plan.mount.path, holding):
+            holding = self._holding(path, row.id)
+            if holding is None:
                 self._block(entry_id, "name_too_long")
                 return
             if not self._move_back(row, stand, holding, mark=None):
@@ -594,7 +731,7 @@ class _Layout:
             self.behind.add(entry_id)
             return False
         at = model.stands[entry_id].path
-        self.checks.append(_Check(entry_id, "path_taken", model.as_it_stands(path), free=True, at=at))
+        self._ask(entry_id, "path_taken", path, free=True, at=at)
         parent = _parent(path)
         if parent == "/":
             return True
@@ -604,8 +741,31 @@ class _Layout:
                 return True
             self._block(entry_id, "no_parent")
             return False
-        self.checks.append(_Check(entry_id, "no_parent", model.as_it_stands(parent), free=False, at=at))
+        self._ask(entry_id, "no_parent", parent, free=False, at=at)
         return True
+
+    def _ask(self, entry_id: str, reason: Reason, path: str, *, free: bool, at: str) -> None:
+        """Note a check of *path*, asked where the mount holds it now.
+
+        Beneath a directory of the plan, the path is that directory's
+        own path now and the rest; where a restore brings the directory
+        back, it is asked of the set that restore brings.
+        """
+        for above in _above(path):
+            holder = self.model.at.get(above)
+            if holder is not None:
+                stored = self.plan.now[holder].path + path[len(above) :]
+                self.checks.append(_Check(entry_id, reason, stored, free, at, self.came.get(holder)))
+                return
+        self.checks.append(_Check(entry_id, reason, self.model.as_it_stands(path), free, at))
+
+    def _carried_out(self, root: str, path: str, expected: frozenset[str]) -> bool:
+        """Whether the entry at *path* now stands in a directory the plan moves out of *root* before its sweep."""
+        if self.standing is None:
+            now = self.plan.now.items()
+            self.standing = {found.path: key for key, found in now if not found.deleted and found.kind == "directory"}
+        holder = next((self.standing[above] for above in _above(path) if above in self.standing), root)
+        return holder != root and holder not in expected and holder not in self.plan.blocks
 
     def _step(self, step: _Step) -> None:
         self.plan.steps.append(step)
@@ -613,13 +773,24 @@ class _Layout:
 
 async def _planned(mount: Mount, storage: SupportsSessionChanges, life: str, number: int, who: Authority) -> _Plan:
     """The plan of one mount: its record from the turn *number*, folded, laid out and checked."""
-    return await _plan(mount, storage, await _record(storage, life, number), who, replay=False)
+    return await _plan(mount, storage, await _record(storage, life, number), who, cut=number)
 
 
 async def _plan(
-    mount: Mount, storage: SupportsSessionChanges, rows: Sequence[SessionChange], who: Authority, *, replay: bool
+    mount: Mount,
+    storage: SupportsSessionChanges,
+    rows: Sequence[SessionChange],
+    who: Authority,
+    *,
+    cut: int = 0,
+    replay: bool = False,
 ) -> _Plan:
-    """Lay out the undo of *rows* on one mount; with *replay*, of a walk's own rows, each taken as still to undo."""
+    """Lay out the undo of *rows* on one mount; with *replay*, of a walk's own rows, each taken as still to undo.
+
+    A replay is sent whatever stands in its way, one step a call where
+    a batch is refused, so its paths and its sweeps are judged by the
+    storage alone and no read is spent on them here.
+    """
     groups: dict[str, list[SessionChange]] = {}
     edges = 0
     for row in sorted(rows, key=lambda each: each.id):
@@ -627,17 +798,19 @@ async def _plan(
             edges += 1
         else:
             groups.setdefault(row.entry_id, []).append(row)
-    plan = _Plan(mount, storage, groups, {}, high=max((row.id for row in rows), default=0), edges=edges)
+    plan = _Plan(mount, storage, groups, {}, cut=cut, high=max((row.id for row in rows), default=0), edges=edges)
     plan.now = await _found(storage, plan.asking(groups), who)
     layout = _Layout(plan, replay=replay)
     layout.lay()
-    asked = sorted({check.path for check in layout.checks if check.path is not None})
-    layout.settle(await _standing(storage, asked, who) if asked else {})
+    if replay:
+        return plan
+    asked = sorted({check.path for check in layout.checks if check.path is not None and check.root is None})
+    members = sorted({(check.root, check.path) for check in layout.checks if check.root and check.path})
+    layout.settle(*(await _standing(storage, asked, members, who) if asked or members else ({}, {})))
     for entry_id in plan.sweeps:
         if entry_id not in plan.blocks:
             layout.sweep(entry_id, await _beneath(storage, entry_id))
-    if not replay:
-        plan.steps = [step for step in plan.steps if step.entry_id not in plan.blocks]
+    plan.steps = [step for step in plan.steps if step.entry_id not in plan.blocks]
     return plan
 
 
@@ -669,13 +842,14 @@ def _continuous(links: Sequence[_Link], version: int) -> bool:
 def _members(groups: Mapping[str, Sequence[SessionChange]]) -> dict[int, set[str]]:
     """For each row of a restored directory, by its id, the entries its restore brought back beneath it."""
     rows = sorted((row for group in groups.values() for row in group), key=lambda row: row.id)
-    roots: list[SessionChange] = []
+    roots: dict[str, SessionChange] = {}
     members: dict[int, set[str]] = {}
     for row in rows:
         if row.what == "restored" and row.kind == "directory":
-            roots.append(row)
+            roots[row.path] = row
         elif row.what == "restored_with":
-            root = next((each for each in reversed(roots) if _within(row.path, each.path)), None)
+            above = [roots[path] for path in _above(row.path) if path in roots]
+            root = max(above, key=lambda each: each.id, default=None)
             if root is not None and root.turn_number == row.turn_number:
                 members.setdefault(root.id, set()).add(row.entry_id)
     return members
@@ -740,6 +914,8 @@ async def _denied(kernel: Kernel, who: Authority, plans: Sequence[_Plan]) -> Row
             if not matched:
                 continue
             async for call in _questions(plan, batch, who):
+                if isinstance(call, ResultError):
+                    return Rows[Change](ops=(verb,), errors=[call]).with_mount(plan.mount.path)
                 step = steps.build(verb, call, authority=who, via=via, mount_of=kernel.mount_of)
                 with decisions.consulting(kernel.fs):
                     verdict = await judging.judge(step, matched)
@@ -748,16 +924,30 @@ async def _denied(kernel: Kernel, who: Authority, plans: Sequence[_Plan]) -> Row
     return None
 
 
-async def _questions(plan: _Plan, batch: Sequence[_Step], who: Authority) -> AsyncIterator[dict[str, object]]:
-    """The call each write of *batch* will be, with its bodies, or the one call of any other batch."""
+async def _questions(
+    plan: _Plan, batch: Sequence[_Step], who: Authority
+) -> AsyncIterator[dict[str, object] | ResultError]:
+    """The call each write of *batch* will be, with its bodies, or the one call of any other batch.
+
+    A file that stands deleted now is read by its entry id, since no
+    live path names it yet. A body that cannot be read is answered as
+    its error in place of a call, so no policy is asked without it.
+    """
     if batch[0].verb != "write":
         yield _call(plan.mount, batch, {})
         return
-    where = {step.entry_id: plan.now[step.entry_id].path for step in batch if not plan.now[step.entry_id].deleted}
-    async for group, bodies in _bodies(plan.storage, batch, where, who):
+    targets = {step.entry_id: _asked_at(plan.now[step.entry_id], step) for step in batch}
+    async for group, bodies in _bodies(plan.storage, batch, targets, who):
         if isinstance(bodies, ResultError):
-            bodies = {}
-        yield {"entries": [_entry(plan.mount, step, bodies.get(step.entry_id)) for step in group]}
+            yield bodies
+        else:
+            yield {"entries": [_entry(plan.mount, step, bodies[step.entry_id]) for step in group]}
+
+
+def _asked_at(found: EntryNow, step: _Step) -> VersionReadTarget:
+    """Where a write step's body is read before the walk: the live path, or the entry itself when deleted."""
+    target = VersionReadTarget(Path(found.path), _before(step))
+    return target._replace(entry_id=step.entry_id) if found.deleted else target
 
 
 # ---------------------------------------------------------------------------
@@ -841,11 +1031,11 @@ class _Walk:
         return held if len(listed) == len(expected) else self._raced(step)
 
     async def _write(self, batch: Sequence[_Step]) -> Rows[Change] | None:
-        where = {step.entry_id: step.path for step in batch}
-        async for group, bodies in _bodies(self.plan.storage, batch, where, self.who):
+        targets = {step.entry_id: VersionReadTarget(Path(step.path), _before(step)) for step in batch}
+        async for group, bodies in _bodies(self.plan.storage, batch, targets, self.who):
             if isinstance(bodies, ResultError):
                 return Rows[Change](ops=("write",), errors=[bodies]).with_mount(self.plan.mount.path)
-            entries = [_entry(self.plan.mount, step, bodies.get(step.entry_id)) for step in group]
+            entries = [_entry(self.plan.mount, step, bodies[step.entry_id]) for step in group]
             refusal = await self._do(group, {"entries": entries, "if_vids": self._held(group)})
             if refusal is not None:
                 return refusal
@@ -882,6 +1072,24 @@ class _Walk:
             if version is not None and row is not None and row.status != "unchanged":
                 self.wrote.add((entry_id, version))
         return None
+
+    def put_back(self, after: Mapping[str, EntryNow]) -> list[tuple[str, Vid | None, Vid | None]]:
+        """Each live file the rewind left as it now stands: its full path, its vid now and its vid before the cut.
+
+        A file whose version is not the one its last step answered, or
+        for a file no step touched the one the record's chain ends at,
+        was changed by another caller since, and is left out: its
+        stamp stays, and the session reads it before it changes it.
+        """
+        plan, files = self.plan, []
+        for entry_id in plan.shown:
+            found = after.get(entry_id)
+            if found is None or found.deleted or found.kind != "file":
+                continue
+            left = self.versions.get(entry_id) if entry_id in self.touched else plan.left.get(entry_id)
+            if left is not None and found.version == left:
+                files.append((_full(plan.mount, found.path), found.vid, found.before_vid))
+        return files
 
     def _raced(self, step: _Step) -> Rows[Change]:
         error = classified(ErrorKind.conflict, Path(step.path), detail=_RACED)
@@ -930,11 +1138,14 @@ def _own_rows(rows: Sequence[SessionChange], walk: _Walk) -> list[SessionChange]
     high, number = walk.plan.high, walk.label.turn_number
     fresh = [row for row in rows if row.id > high and row.turn_number == number]
     own = [row for row in fresh if (row.entry_id, row.version_after) in walk.wrote and row.what != "restored_with"]
-    roots = [row for row in own if row.what == "restored" and row.kind == "directory"]
+    roots: dict[str, int] = {}
+    for row in own:
+        if row.what == "restored" and row.kind == "directory":
+            roots[row.path] = min(row.id, roots.get(row.path, row.id))
     own += [
         row
         for row in fresh
-        if row.what == "restored_with" and any(root.id < row.id and _within(row.path, root.path) for root in roots)
+        if row.what == "restored_with" and any(roots.get(path, row.id) < row.id for path in _above(row.path))
     ]
     return [row._replace(undoes=None) for row in own]
 
@@ -976,12 +1187,14 @@ async def _found(
     return answered[0]
 
 
-async def _standing(storage: SupportsSessionChanges, paths: Sequence[str], who: Authority) -> Mapping[str, PathNow]:
-    """The live entry at each of *paths*, read as *who*."""
-    answered = await storage.find_entries(entries=(), paths=paths, authority=who)
+async def _standing(
+    storage: SupportsSessionChanges, paths: Sequence[str], members: Sequence[tuple[str, str]], who: Authority
+) -> tuple[Mapping[str, PathNow], Mapping[tuple[str, str], str]]:
+    """The live entry at each of *paths*, and the row each set of *members* holds at its path, read as *who*."""
+    answered = await storage.find_entries(entries=(), paths=paths, members=members, authority=who)
     if isinstance(answered, ResultError):
         raise session_error(answered, op="rewind")
-    return answered[1]
+    return answered[1], answered[2]
 
 
 async def _beneath(storage: SupportsSessionChanges, entry_id: str) -> list[Beneath]:
@@ -999,44 +1212,46 @@ async def _beneath(storage: SupportsSessionChanges, entry_id: str) -> list[Benea
 
 
 async def _bodies(
-    storage: SupportsSessionChanges, batch: Sequence[_Step], where: Mapping[str, str], who: Authority
-) -> AsyncIterator[tuple[list[_Step], dict[str, Any] | ResultError]]:
+    storage: SupportsSessionChanges, batch: Sequence[_Step], targets: Mapping[str, VersionReadTarget], who: Authority
+) -> AsyncIterator[tuple[list[_Step], dict[str, EntryRow] | ResultError]]:
     """The bodies a batch of writes puts back, a group at a time, each group within the walk's bytes.
 
-    *where* is the path each entry is read at. The sizes are read
-    first, with no body, so a group is cut before its bodies are held.
-    An entry with no path here is given no body.
+    *targets* is what each entry's body is read as. The sizes are read
+    first and no body of that read is kept, so a group is cut before
+    its bodies are held. A storage checks a body whatever columns are
+    asked, so each body is read twice; a read of sizes alone would
+    halve that. A group one of whose bodies cannot be read answers
+    that read's error, and the caller stops there.
     """
-    targets = {
-        step.entry_id: VersionReadTarget(Path(where[step.entry_id]), _before(step))
-        for step in batch
-        if step.entry_id in where
-    }
     sizes: dict[str, int] = {}
-    if len(targets) > 1:
-        sized = [target._replace(columns=frozenset({"size_bytes"})) for target in targets.values()]
+    if len(batch) > 1:
+        sized = [targets[step.entry_id]._replace(columns=frozenset({"size_bytes"})) for step in batch]
         measured = await storage.read_versions(targets=sized, authority=who)
-        sizes = {str(row.path): row.size_bytes or 0 for row in measured.rows}
+        if len(measured.rows) == len(batch):
+            sizes = {step.entry_id: row.size_bytes or 0 for step, row in zip(batch, measured.rows, strict=True)}
     group: list[_Step] = []
     held = 0
     for step in [*batch, None]:
-        size = 0 if step is None else sizes.get(where.get(step.entry_id, ""), 0)
+        size = 0 if step is None else sizes.get(step.entry_id, 0)
         if group and (step is None or held + size > REWIND_BODY_BYTES):
-            wanted = [targets[each.entry_id] for each in group if each.entry_id in targets]
-            read = await storage.read_versions(targets=wanted, authority=who) if wanted else None
-            if read is not None and not read.success:
-                yield group, read.errors[0]
-                return
-            by_path = {} if read is None else {str(row.path): row for row in read.rows}
-            missing = next((target for target in wanted if str(target.path) not in by_path), None)
-            if missing is not None:
-                yield group, classified(ErrorKind.not_found, missing.path)
-                return
-            yield group, {each.entry_id: by_path.get(where.get(each.entry_id, "")) for each in group}
+            yield group, await _read(storage, group, targets, who)
             group, held = [], 0
         if step is not None:
             group.append(step)
             held += size
+
+
+async def _read(
+    storage: SupportsSessionChanges, group: Sequence[_Step], targets: Mapping[str, VersionReadTarget], who: Authority
+) -> dict[str, EntryRow] | ResultError:
+    """The body each step of *group* puts back, by entry, or the error of the read that could not answer them all."""
+    wanted = [targets[each.entry_id] for each in group]
+    read = await storage.read_versions(targets=wanted, authority=who)
+    if not read.success:
+        return read.errors[0]
+    if len(read.rows) != len(group):
+        return classified(ErrorKind.not_found, wanted[len(read.rows)].path)
+    return {each.entry_id: row for each, row in zip(group, read.rows, strict=True)}
 
 
 def _before(step: _Step) -> int:
@@ -1045,16 +1260,16 @@ def _before(step: _Step) -> int:
     return step.body.version_before or 1
 
 
-def _entry(mount: Mount, step: _Step, body: Any) -> Entry:
+def _entry(mount: Mount, step: _Step, body: EntryRow) -> Entry:
     """The entry one write step sends: the body before, with the type and the bit before."""
     assert step.body is not None
     fields: dict[str, Any] = {"path": Path(_full(mount, step.path)), "executable": step.body.executable_before}
     if step.body.mime_before is not None:
         fields["mime_type"] = step.body.mime_before
-    if body is not None and body.data is not None:
+    if body.data is not None:
         fields["data"] = body.data
     else:
-        fields["content"] = None if body is None else body.content
+        fields["content"] = body.content
     return Entry(**fields)
 
 

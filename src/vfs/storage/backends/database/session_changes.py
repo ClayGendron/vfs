@@ -33,14 +33,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
-from sqlalchemy import and_, delete, func, literal, or_, select, tuple_
+from sqlalchemy import and_, column, delete, func, literal, or_, select, true, tuple_, values
 
 from vfs.call_ids import current_call_id
 from vfs.models.rows import vid_at
 from vfs.results import refused
 from vfs.storage.backends.database.bulk import bulk_insert
 from vfs.storage.backends.database.core import advisory_key
-from vfs.storage.backends.database.descent import descendant_bounds, newest_deleted, tombstone_side
+from vfs.storage.backends.database.descent import descendant_bounds, tombstone_side
 from vfs.storage.backends.database.dialects import chunked
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.session_changes import (
@@ -196,22 +196,20 @@ async def find_rows(
 ) -> tuple[dict[str, EntryNow], dict[str, PathNow]]:
     """Each entry of *entries* as it stands, and the live entry at each of *paths*, as *view* may list them.
 
-    Four statements for each membership chunk, each on an index the
-    table has: the entries by their id; the newest deleted row at each
-    deleted one's path, whoever may list it; the live entry at each
-    path; and one grouped count of the live children of each live
-    directory. An entry or a path *view* may not list is answered as
-    absent. No body is read.
+    Three statements for each membership chunk, each on an index the
+    table has: the entries by their id, each deleted one with the
+    deleted row next in front of it at its path, whoever may list that
+    row; the live entry at each path; and one grouped count of the
+    live children of each live directory. An entry or a path *view*
+    may not list is answered as absent. No body is read.
     """
     entry, profile, budget, mint = host.tables.entry, host.profile, host.membership_budget, host.mint
     asked = dict(entries)
     wanted = [entry.c.entry_id, entry.c.kind, entry.c.version, entry.c.deleted_at, entry.c.trash_root_id]
     stands: dict[str, RowMapping] = {}
     for chunk in chunked(sorted(asked), budget):
-        by_id = select(*wanted, *_judged(entry)).where(membership(entry.c.entry_id, chunk, profile))
+        by_id = select(*wanted, _in_front(entry), *_judged(entry)).where(membership(entry.c.entry_id, chunk, profile))
         stands.update({row["entry_id"]: row for row in (await session.execute(by_id)).mappings() if _shown(view, row)})
-    trashed = {row["path"] for row in stands.values() if row["deleted_at"] is not None}
-    newest = await newest_deleted(session, entry, trashed, [entry.c.path, entry.c.entry_id], profile, budget)
     live = await _live_at(session, host, view, paths)
     directories = sorted(key for key, row in stands.items() if row["kind"] == "directory" and row["deleted_at"] is None)
     children = await _live_children(session, host, directories)
@@ -224,7 +222,7 @@ async def find_rows(
             vid=vid_at(mint, key, row["version"]),
             before_vid=vid_at(mint, key, asked[key]),
             deleted=row["deleted_at"] is not None,
-            newest_at_path=row["deleted_at"] is not None and newest[row["path"]]["entry_id"] == key,
+            buried_by=row["buried_by"],
             set_root=row["trash_root_id"],
             live_children=children.get(key, 0),
         )
@@ -232,6 +230,43 @@ async def find_rows(
     }
     at_paths = {path: _path_now(path, live.get(path), host) for path in paths}
     return found, at_paths
+
+
+async def set_members(
+    session: AsyncSession, host: EngineHost, view: Visibility | None, members: Sequence[tuple[str, str]]
+) -> dict[tuple[str, str], str]:
+    """The id of the row each trash set of *members* holds at the path asked, as *view* may list it.
+
+    One statement a chunk of pairs, each pair one key of the index of a
+    set's rows by their path. A pair whose set holds no row at the path
+    is left out.
+    """
+    pairs = sorted(set(members))
+    found: dict[tuple[str, str], str] = {}
+    for chunk in chunked(pairs, max(1, min(host.membership_budget, host.parameter_budget // 2))):
+        rows = (await session.execute(members_statement(host.tables.entry, host.profile, chunk))).mappings()
+        found.update({(row["trash_root_id"], row["path"]): row["entry_id"] for row in rows if _shown(view, row)})
+    return found
+
+
+def members_statement(entry: Table, profile: DialectProfile, pairs: Sequence[tuple[str, str]]) -> Select[Any]:
+    """The row each set of *pairs* holds at its path: the values drive one seek of the set's index a pair.
+
+    Only a deleted row names a root, so the root alone puts a row on
+    the deleted side, and no other index of the table can serve it.
+    The spelling is the profile's driven seek: a plain join, or a
+    ``LATERAL`` select fenced by ``OFFSET 0`` where the planner would
+    otherwise scan the table.
+    """
+    root, path = entry.c.trash_root_id, entry.c.path
+    shape = (column("root", root.type), column("at", path.type))
+    asked = values(*shape, name="asked").data(list(pairs)).cte("asked")
+    columns = (root, entry.c.entry_id, *_judged(entry))
+    terms = (root == asked.c.root, path == asked.c.at)
+    if profile.target_seek == "lateral":
+        member = select(*columns).where(*terms).offset(0).lateral("member")
+        return select(member).select_from(asked).join(member, true())
+    return select(*columns).select_from(asked.join(entry, and_(*terms)))
 
 
 async def beneath_page(
@@ -315,6 +350,21 @@ def _path_now(path: str, row: RowMapping | None, host: EngineHost) -> PathNow:
     if row is None:
         return PathNow(path, None, None)
     return PathNow(path, row["entry_id"], vid_at(host.mint, row["entry_id"], row["version"]))
+
+
+def _in_front(entry: Table) -> Any:
+    """The id of the deleted row next after a deleted row at its path, a seek of the trashed path index; else null."""
+    front = entry.alias("front")
+    later = or_(front.c.deleted_at > entry.c.deleted_at, front.c.name_generation > entry.c.name_generation)
+    return (
+        select(front.c.entry_id)
+        .where(front.c.path == entry.c.path, tombstone_side(front, trashed=True))
+        .where(front.c.deleted_at >= entry.c.deleted_at, later)
+        .order_by(front.c.deleted_at, front.c.name_generation)
+        .limit(1)
+        .scalar_subquery()
+        .label("buried_by")
+    )
 
 
 def _judged(entry: Table) -> list[Any]:
