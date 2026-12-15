@@ -115,7 +115,14 @@ The part was built as written and a tool was called by someone the host did not 
 
 ## Disposition
 
-Awaits the answers.
+Written on 2026-12-15 with the answers. Every finding is accepted, and the part was revised to each.
+
+- **H1: accepted and fixed.** Decision 12 holds the text the finding gave: a root that keeps no grants has every registered tool named with no `rungs_at` asked, and a root that keeps grants and answers no `rungs_at` names nothing and does not stop the start. Decision 7 is true of a storage that keeps grants and says so; decisions 8 and 11 run the check where `open_mounts` returns any mount. The two tests replace the one.
+- **M1: accepted and fixed.** Decision 2 and the page say that a mount's mask runs nothing beneath it and that a file system lists no `exec` only when every mount that serves `read` masks it; one test has two mounts.
+- **M2: accepted, the first text taken.** Under `allow_open=True` every name is logged, twenty a record; the refusal alone is held to twenty names and a count.
+- **M3: accepted and fixed.** A test is named for each of the six promises, and the command line's test patches `open_kernel`.
+- **M4: accepted, the first text taken.** The catalogue's snapshot is compared after the question, and a change raises `RuntimeError` with or without `allow_open`; the entry under the part's reversals is corrected, since that half of the source's decision 4 now stands.
+- **L1 to L10: accepted and fixed.** The words of the refusal and of the warning; the cost with the resolution and the generic floor; a `rungs_at` that raises or answers `None`; the order after parts 5 and 8, with the plan's line moved and no test marked as waiting; the allowlist, the mask and the policies in decision 14; what `tools=` leaves running and what stdio lists; "at its start"; `callable_by` in the catalogue, in Scope and in the plan's table of what each part owns; what a script holds while it runs; and the reason choice 1 takes the wider side. The docstring's lines are cited as 250 to 310.
 
 ## Verdict
 

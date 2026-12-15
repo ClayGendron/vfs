@@ -124,7 +124,7 @@ Part 2 is first and stands alone. Parts 3 and 8 depend on nothing else in this w
 - Part 4 follows 2 and 3: the directory it serves must exist, and a listing of many tools is one `rungs_at`.
 - Part 5 follows 4, part 6 follows 5, and part 7 follows 5. Parts 6 and 7 do not depend on each other.
 - Part 9 follows 8 for a script and 6 for a tool typed with options.
-- Part 10 follows 5.
+- Part 10 follows 5 and 8.
 - Part 11 follows 4, for the served head and the rule of visibility, and the three studies its source's decision 1 names are run before it is built.
 - Part 12 follows 11 and 6. Part 13 follows 12.
 - Part 14 follows 2 and 3 and nothing else.
@@ -151,7 +151,7 @@ A name is made by one part and read by the others.
 | 7 | `ToolContext`, `AsyncToolContext`, in `src/vfs/tool_context.py`; `ctx.session` as the session's id, with no handle | `hop_budget`, which is now also the ceiling of the depth of `exec`, a count of its own that a nested call adds to and gives back (`src/vfs/base.py` and its docstring); the place of part 5's count, which a nested plain call runs under; the guide's step 8 |
 | 8 | the kernel's arm for a stored file, in `src/vfs/shell/scripts.py`; the keywords `name` and `args` of `run_line`; the context variable of a running line's ceilings | the route of `exec` for a storage that does not declare it; `capabilities()`, which holds `exec` where a mount serves `read`; the depth of `exec`, which a script adds to for as long as it runs and which takes no hop |
 | 9 | the machine's requests `Lookup` and `Execute`; the kernel's `exec_streams` and `exec_takes_input`, which a line's host alone calls, and `LINE_METHODS` in `src/vfs/ops.py` | the shell's default `PATH`, `type`, `command`, `which`, `hash`, and the command words `bash` and `sh`; the host's two tables of refused names, which now answer a miss |
-| 10 | nothing | the description of `exec` at the verbs endpoint (`src/vfs/mcp/schemas.py:122`) and the check at the start of `serve` (`src/vfs/mcp/serve.py:452`), which gains one clause, one warning and one `rungs_at` |
+| 10 | the catalogue's `callable_by(authority)` | the description of `exec` at the verbs endpoint (`src/vfs/mcp/schemas.py:122`) and the check at the start of `serve` (`src/vfs/mcp/serve.py:452`), which gains one clause, a warning for each twenty tools and one `rungs_at` |
 | 11 | `add_mcp`, `remove_mcp`, `MCP_SERVER_LIMIT`, `MCP_LIST_FLOOR_MS`, `MANIFEST_DESCRIPTION_BUDGET` | the router's read path for the head `/.vfs/mcp` |
 | 12 | `MCP_IN_FLIGHT`, the claim's kind in the kernel store | nothing outside the MCP directory |
 | 13 | `Credential`, `CredentialResolver`, the constructor's `credentials=`, `MCP_CALLER_CONNECTIONS` | part 11's one connection a server becomes a pool |
