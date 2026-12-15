@@ -104,7 +104,7 @@ Run on 2026-12-15 by the probe, on a SQLite file system with one policy that rec
 |---|---|---|
 | 1 | This plan. | the ten specs |
 | [2](part-2-the-meta-root-is-a-directory-on-every-storage-and-agents-is-an-ordinary-name.md) | `/.vfs` is a directory on every storage: `stat` answers it, `ls` lists the trash head, and it stays out of every listing that does not name it. `/.agents` is an ordinary name. A WebAssembly module is sniffed as `application/wasm`. | the meta root, decisions 1 to 6, 12, 15 to 17, 19 and 21 |
-| 3 | A storage answers what one caller holds at many paths in one call, as a mapping from path to rung, in one statement for each budget slice. | the rung at many paths; the job spec's decision 18 for `holds_all` itself |
+| [3](part-3-a-storage-answers-the-rung-a-caller-holds-at-each-of-many-paths-in-one-call.md) | A storage answers what one caller holds at many paths in one call, `rungs_at`, as a mapping from path to rung, in one statement for each budget slice. | the rung at many paths; the job spec's decision 18, whose `holds_all` it replaces for a catalogue |
 | 4 | A function marked `@tool` and registered is a name and a manual at `/.vfs/bin/<name>`. `stat`, `ls`, `tree`, scoped `glob` and `grep`, and `read` answer it by the caller's rung, and a name below `list` leaves no trace. Nothing runs. | the host tool, decisions on registration, names, the schema and the manual; the views, decisions 2 to 4 and 6 |
 | 5 | `exec` of a tool's path runs the function for a caller who holds `contribute`, given an object: `arguments={...}`, or the words `--json '{...}'`. `--help` prints the manual at `read` and runs nothing. The return becomes a `Run`, a `ToolError` an exit status, and a deadline or a spent budget its own status. The call is one policy step and one log row. | the umbrella, decisions 2, 3, 5, 6, 7 and 9; the host tool, the run step, the return and the budgets |
 | 6 | The words of a call are bound to the tool's schema by one table: options, positional words, connected input, and `@path`. A word the grammar refuses is exit status 2 and names the option. | the host tool, the binding table, the input binding and the feeding rule |
@@ -121,7 +121,7 @@ Run on 2026-12-15 by the probe, on a SQLite file system with one policy that rec
 
 Part 2 is first and stands alone. Parts 3 and 8 depend on nothing else in this work and may be built beside it.
 
-- Part 4 follows 2 and 3: the directory it serves must exist, and a listing of many tools is one `holds_all`.
+- Part 4 follows 2 and 3: the directory it serves must exist, and a listing of many tools is one `rungs_at`.
 - Part 5 follows 4, part 6 follows 5, and part 7 follows 5. Parts 6 and 7 do not depend on each other.
 - Part 9 follows 8 for a script and 6 for a tool typed with options.
 - Part 10 follows 5.
@@ -144,7 +144,7 @@ A name is made by one part and read by the others.
 | Part | Names it makes | What it changes that exists |
 |---|---|---|
 | 2 | `media.WASM` | the synthesized rows of `/.vfs`; removes `AGENTS_ROOT`, `tool_path`, `skill_path` and the manifest names from `src/vfs/paths.py`; `Skill.to_entries(at=...)` |
-| 3 | `holds_all`, and the protocol a storage declares it by | the chunked rights read of the database storage |
+| 3 | `rungs_at`, `SupportsRungsAt` and the answer `Rungs` | the chunked rights read of the database storage |
 | 4 | `tool`, `Tool`, `add_tool`, `remove_tool`, the constructor's `tools=`, the catalogue, the manual's text, `SCHEMA_BYTES`, `TOOL_CATALOGUE_BYTES` | the router's read path for the head `/.vfs/bin` |
 | 5 | `ToolError`, `TOOL_INPUT_BYTES`, `TOOL_OUTPUT_BYTES`, the executor a plain function runs in | the route of `exec` for a path the kernel serves; the row for `exec` in `VERB_RUNGS` (`src/vfs/ops.py:375`) |
 | 6 | the binding table and its refusals | nothing outside the tools directory |
@@ -160,7 +160,7 @@ A name is made by one part and read by the others.
 ## What each part rules that its source left
 
 - **Part 2** rules whether the head `run` is still reserved beneath `/.vfs`, since ruling 60 retired the path the meta-root spec reserved it for.
-- **Part 3** rules where `holds_all` is made. The source took it from the job spec's decision 18, and the job is not built. The side taken: part 3 makes it, on today's chunked key-list builder, and the array bind replaces the builder later with no change of name.
+- **Part 3** rules where the question for many paths is made, and its name. The source took `holds_all` from the job spec's decision 18, and the job is not built. The side taken: part 3 makes it as `rungs_at`, a method that answers a mapping and nothing else, on today's chunked key-list builder; the array bind replaces the builder later with no change of name, and the job builds its own aggregate on `rungs_at`.
 - **Part 4** rules what a tool's `ls -l` line and its `stat` row show, with no bytes stored and no owner, and what the source's shipped manuals become now that `/.vfs/bin` holds no builtin.
 - **Part 5** rules what the kernel proves before a thing it serves is run, since the kernel asks no permission map for `exec` today; the size of the executor that runs plain functions; and what a reply says when a tool's output is cut and there is no session's folder, which is the umbrella's one choice not taken.
 - **Part 6** rules what connected input does for a tool with no property that takes it.
@@ -175,7 +175,7 @@ A name is made by one part and read by the others.
 The multiplier is the verb call: about 150,000 a day, about 20 a second at peak. No public figure gives the share that are `exec`. Each part states its own cost against these rules, and a part that breaks one is not fit to build.
 
 - **A call of a tool proves one rung at one path.** That is the cost of a `read`'s judgement today: no statement for the system, and one authority resolution and one posture read for a named caller. It is never a scan of the catalogue.
-- **A listing of `/.vfs/bin` or of a server's tools is one `holds_all`** for each budget slice of names, whatever the number of tools, and a listing sends no request to a connected server inside its refresh floor.
+- **A listing of `/.vfs/bin` or of a server's tools is one `rungs_at`** for each budget slice of names, whatever the number of tools, and a listing sends no request to a connected server inside its refresh floor.
 - **A call leaves one row of the call log**, as every verb call does, and one policy step.
 - **No lock and no transaction is held across a tool's body or a server's reply.** A tool call lasts from milliseconds to minutes. The claim before a call to a connected server is written and committed before the call is sent, and the record after it is a second commit. A design that holds a row lock or an open transaction while a function or a remote server runs is rejected here, since every caller shares the one database.
 - **A plain function runs in a thread of a bounded executor**, and a call that finds it full waits within its deadline or is refused; it never blocks the event loop the other 20 calls a second share.
@@ -191,7 +191,7 @@ Each part repeats its own under the template's heading. The umbrella's section "
 - **`/.vfs/bin` holds shipped programs, and `cat /.vfs/bin/grep` reads a manual** (the views, decisions 1 and 3). Ruling 53 leaves only what `exec` runs, and part 4 drops the shipped entries.
 - **Install by ordinary writes into a directory on `PATH`** (the views, decision 11) stands for a script, and is no longer the way a shipped program arrives. Part 9 states it.
 - **Blocks saved at `/.vfs/run/<id>/<i>`** (the MCP directory). Ruling 60 retires the path, and part 12 carries the replacement.
-- **`holds_all` belongs to the job spec.** Part 3 takes it.
+- **`holds_all` belongs to the job spec.** Part 3 makes the question for many paths, as `rungs_at`, and leaves the job its aggregate.
 - **`/.agents/tools/<name>/TOOL.md` as a tool's address.** Part 2 removes the namespace and part 4 gives a tool its path.
 
 ## What is left out, and where it goes
@@ -215,7 +215,7 @@ Each is put once, with the side this plan takes. The first three are the ones [t
 4. **How a block that is no text reaches a `Run`.** The side taken, for part 12 to prove or change: a text block is written to standard output; any other block is saved as a normal file in the session's folder and standard output holds one line naming its path and media type; with no session the line names the block's media type and size and says it was not kept.
 5. **Whether the skills view is in 0.1.0.** The side taken: it is, as part 14, last, and it is the first part to move after the release if time is short.
 6. **Whether ranked search over the tool catalogue is in 0.1.0.** The side taken: it is not.
-7. **`holds_all` is made by part 3 and not by the job.** The side taken: part 3.
+7. **The question for many paths is made by part 3 and not by the job, and is named `rungs_at`.** The side taken: part 3, under that name; part 3's own choice 1 gives the other side.
 8. **The default `PATH` of a line.** The side taken, for part 9: `/.vfs/bin` first, then `/usr/bin:/bin` as today, so a registered tool is found by its bare name and nothing a script written for Linux expects is removed.
 9. **Whether `/.vfs/bin`, `/.vfs/mcp` and `/.vfs/skills` are listed when they are empty.** The side taken: each is a directory of the root on every file system and is empty when nothing is registered, connected or configured, so `ls /.vfs/bin` never answers an error and a `PATH` never names a directory that is missing. The other side lists a head only while it holds something, and `ls /.vfs` then differs from one file system to the next.
 
