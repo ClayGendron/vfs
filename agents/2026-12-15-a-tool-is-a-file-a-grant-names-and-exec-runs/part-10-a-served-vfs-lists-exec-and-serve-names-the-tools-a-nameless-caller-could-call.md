@@ -136,7 +136,7 @@ Out:
 
 - Any change to `open_mounts`, to the rungs it reports, or to `allow_open`.
 - A check after the start, or at `add_tool`.
-- The tools of a connected MCP server: part 11 adds their paths to the same clause and the same warning.
+- The tools of a connected MCP server: part 12 adds their paths to the same clause and the same warning, where it makes them callable. Part 11 lists them and calls none.
 - A notification to a connected client that the list of tools changed.
 - A rung for `exec` in the list: the list is not filtered by caller.
 
