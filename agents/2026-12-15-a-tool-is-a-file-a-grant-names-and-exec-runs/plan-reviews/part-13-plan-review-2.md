@@ -168,7 +168,19 @@ The part was built as written and failed. The four most likely ways, each INFERR
 
 ## Disposition
 
-Awaits the answers.
+Written on 2026-12-15 with the answers. Every finding is accepted, and three are answered with another text than the one given.
+
+- **H1: accepted and fixed**, with the texts given for decisions 15, 28, 30 and 34. The open's negotiation is sent with the variable unset, by M1, and is still the request of the operation that started it, so decision 34 says which requests are an operation's own by name and not by the variable.
+- **H2: accepted, with the first text.** Two credentials `same_as` says are one are held once, and the standing stream is no request of the rule. The second text, a carrier that closes its connection when it can forget none, is not taken. That no reply to an operation is read from the standing stream was read and not run, and "Not checked" says so.
+- **M1: accepted and fixed**, with the text given.
+- **M2: accepted, with the first text.** The filter is attached to the loggers of `httpcore2.http11`, `httpcore2.connection` and `httpx2`.
+- **M3: accepted and fixed**, with the two groups.
+- **M4: accepted, with the first text.** A connection that broke drops its snapshot. The other side, a read of rows answered from the kept snapshot, is the part's new choice 13.
+- **M5: accepted, with one clause changed.** A waiting entry holds no place of the size: decision 19 makes room only after the resolver answered, and an entry counted at step 2 would close a connection for a caller the host holds nothing for.
+- **L2: accepted, with another text.** No message of the SDK is compared. Part 12's decision 20, as answered that day, has the carrier record the status of each posted answer, and a lost session is the recorded 404 on a connection that holds a session; part 11's decision 38 reads the same.
+- **L1 and L3 to L16: accepted and fixed**, each with the text given.
+
+The part has not been reviewed a third time.
 
 ## Verdict
 
