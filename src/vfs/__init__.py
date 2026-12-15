@@ -61,6 +61,7 @@ from vfs.results import (
     RetryClass,
     Rows,
     Run,
+    SavedStream,
     Severity,
     Versions,
 )
@@ -248,6 +249,7 @@ __all__ = [
     "Run",
     "Rung",
     "SQLiteStorage",
+    "SavedStream",
     "ScopeChannel",
     "SearchHit",
     "SearchRegion",

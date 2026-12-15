@@ -28,7 +28,7 @@ from vfs.results.envelope import (
     validation_message,
     wrong_kind,
 )
-from vfs.results.execution import Run
+from vfs.results.execution import Run, SavedStream
 from vfs.results.grants import Grant, Grants, Membership, RelabelReport
 from vfs.results.graph import Graph
 from vfs.results.kinds import (
@@ -65,6 +65,7 @@ __all__ = [
     "RetryClass",
     "Rows",
     "Run",
+    "SavedStream",
     "Severity",
     "Versions",
     "already_exists",

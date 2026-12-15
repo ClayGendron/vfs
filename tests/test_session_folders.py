@@ -15,9 +15,12 @@ from vfs.paths import MAX_PATH_LENGTH, MAX_SEGMENT_LENGTH, Path, normalize_path,
 from vfs.result_errors import ErrorKind, classified
 from vfs.results import Outcome
 from vfs.session_folders import (
+    OUTPUT_DIRECTORY,
     SESSION_FOLDER_SLICE,
     TMP_ROOT,
     beneath_tmp,
+    new_output_stem,
+    output_path,
     owner_segment,
     session_temp_path,
     with_folder_hint,
@@ -140,6 +143,25 @@ def test_the_longest_folder_path_is_516_bytes() -> None:
     assert len(longest.encode()) == 516
     assert len(session_temp_path("/" * 255, "b" * 255).encode()) < 516
     assert len(longest.encode()) < MAX_PATH_LENGTH
+    assert validate_path(longest)[0]
+
+
+def test_a_thousand_output_stems_are_a_thousand_different_and_each_twenty_six_characters() -> None:
+    stems = {new_output_stem() for _ in range(1_000)}
+
+    assert len(stems) == 1_000
+    assert all(len(stem) == 26 and stem.isalnum() and stem == stem.lower() for stem in stems)
+
+
+def test_the_longest_output_path_is_561_bytes_and_lawful() -> None:
+    folder = session_temp_path("中" * 85, "b" * 255)
+    stem = new_output_stem()
+
+    longest = output_path(folder, stem, "stdout")
+
+    assert longest == f"{folder}/output/{stem}.stdout.txt"
+    assert output_path(folder, stem, "stderr") == f"{folder}/{OUTPUT_DIRECTORY}/{stem}.stderr.txt"
+    assert len(longest.encode()) == 561 < MAX_PATH_LENGTH
     assert validate_path(longest)[0]
 
 

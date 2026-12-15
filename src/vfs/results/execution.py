@@ -10,16 +10,18 @@ included, so a caller reads ``exit_code`` without asking what came back:
 
 from __future__ import annotations
 
+import shlex
 import unicodedata
 from collections.abc import Iterable, Mapping
-from typing import TYPE_CHECKING, Any, ClassVar, Final, NamedTuple, NoReturn, Self, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, NamedTuple, NoReturn, Self, cast
 
-from pydantic import Field, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from vfs.result_errors import ErrorKind, Severity, kind_family
+from vfs.results.cut import RENDER_CHARACTER_BUDGET, Body, checked_budget, cut_body
 from vfs.results.envelope import Outcome
 from vfs.results.projection import validate_projection
-from vfs.results.render import fit_output
+from vfs.results.render import output_marker, printed_lines, render_errors
 
 if TYPE_CHECKING:
     from vfs.result_errors import ResultError
@@ -27,8 +29,19 @@ if TYPE_CHECKING:
 NOT_RUN: Final = 126
 """The status of a thing found and not run: refused for rights, unsupported, closed or unavailable."""
 
-LINE_HINT: Final = "narrow the command or redirect it to a file"
-"""The hint of the marker that ends the cut text of a shell line."""
+REPLY_CHARACTERS: Final = RENDER_CHARACTER_BUDGET
+"""The characters of its two streams a ``cli`` or an ``exec`` through a :term:`session` returns, markers included."""
+
+LINE_HINT: Final = "nothing was saved: narrow the command or redirect it to a file"
+"""The hint of the marker that ends a cut stream of a shell line, where no stream of the reply was saved."""
+
+EXEC_HINT: Final = "nothing was saved"
+"""The hint of the marker that ends a cut stream of an ``exec``, where no stream of the reply was saved."""
+_NARROW: Final = "narrow the command or redirect it to a file"
+
+Stream = Literal["stdout", "stderr"]
+"""One of the two streams of a :class:`Run`."""
+_STREAMS: Final[tuple[Stream, ...]] = ("stdout", "stderr")
 
 # What ``Run.merge`` raises with: the envelope's merge would answer a run with empty streams.
 _NO_MERGE: Final = "a Run is not merged: one program ran, and its output is not joined"
@@ -49,6 +62,24 @@ _OWN_FIELDS: Final = frozenset({"stdout", "stderr", "exit_code", "statuses", "fu
 # ---------------------------------------------------------------------------
 # What a program returns
 # ---------------------------------------------------------------------------
+
+
+class SavedStream(BaseModel, frozen=True):
+    """One stream of a ``cli`` or an ``exec`` that the :term:`kernel` cut and saved whole in a :term:`session folder`.
+
+    The reply holds the stream's first whole lines and one marker line.
+    ``tail -n <rows_remaining> <path>`` prints exactly the rows the reply
+    left out.
+    """
+
+    stream: Literal["stdout", "stderr"]
+    """Which stream the file holds: ``stdout`` or ``stderr``."""
+    path: str
+    """The whole path of the file, from ``/``, as a verb takes it and not quoted for a shell."""
+    characters_removed: int
+    """The characters of the stream the reply left out, as its marker counts them."""
+    rows_remaining: int
+    """The printed lines of the stream the reply left out, as its marker counts them."""
 
 
 class Run(Outcome):
@@ -83,9 +114,13 @@ class Run(Outcome):
     _envelope_quarantine_severity: ClassVar[Severity] = Severity.error
 
     stdout: str = ""
-    """What was written to standard output."""
+    """What was written to standard output. Through a :term:`session`, when the stream passed its share of
+    the reply, its first whole lines and one marker line; the whole is the file ``saved`` names."""
     stderr: str = ""
-    """What was written to standard error."""
+    """What was written to standard error, cut through a :term:`session` as ``stdout`` is."""
+    saved: tuple[SavedStream, ...] = ()
+    """The files that hold the streams the :term:`kernel` cut from this reply, standard output first. Empty
+    for every reply but one made through a :term:`session` and cut. Only the kernel sets it."""
     exit_code: int = Field(0, ge=0, le=255)
     """``$?``: the last command's status, or the status of the refusal when nothing ran. For a line, 2 when it
     could not run as written, 124 when its deadline passed, 130 when it was cancelled and 137 when a budget ended it."""
@@ -152,17 +187,25 @@ class Run(Outcome):
         the source line around the place, then a ``^`` under it, as
         :func:`caret_lines` draws them; a budget never cuts them.
 
-        *budget* keeps the printed lines that fit, each whole with its
-        newline, then one marker line,
-        ``[output truncated: N characters removed, R rows remaining; <hint>]``,
-        then every fact. A row of the marker is one printed line, as
-        ``head`` and ``wc -l`` count them, and a last line printed without
-        its newline counts too. The hint of a ``cli`` line says to narrow
-        the command or redirect it to a file, and ``exec`` gives none. The
-        text is never longer than the unbudgeted text, and it is at most
-        *budget* whenever the marker and the facts fit. The facts are never
-        cut, and they grow with the distinct failures. When *max_errors* is
-        given and the errors outnumber it, they print rolled up as
+        *budget* is shared by the two streams. A stream of at most half
+        of it is kept whole and the other takes the rest; when both are
+        longer than half, each takes half. A stream past its share keeps
+        its first printed lines that fit, each whole with its newline,
+        then one marker line,
+        ``[output truncated: N characters removed, R rows remaining; <hint>]``.
+        So a cut text holds one marker for each cut stream, and a short
+        standard error is shown whole beside a long standard output. A
+        row of the marker is one printed line, as ``head`` and ``wc -l``
+        count them, and a last line printed without its newline counts
+        too. The hint names the file that holds the whole stream where
+        ``saved`` names one, and its counts are then of that file, so
+        ``tail -n R`` of it prints the rest. Where nothing was saved the
+        hint says so, and for a ``cli`` line it says to narrow the
+        command or redirect it to a file. The text is never longer than
+        the unbudgeted text, and it is at most *budget* whenever the
+        markers and the facts fit. The facts are never cut, and they
+        grow with the distinct failures. When *max_errors* is given and
+        the errors outnumber it, they print rolled up as
         :meth:`to_payload` rolls them, at most two lines for each kind.
         ``stdout``, ``stderr`` and the errors of the run are unchanged.
         """
@@ -175,42 +218,185 @@ class Run(Outcome):
 # ---------------------------------------------------------------------------
 
 
+class StreamCut(NamedTuple):
+    """The cut of one stream of a reply: the head kept, the marker that ends it, and what the marker counts."""
+
+    stream: Stream
+    """The stream that was cut."""
+    head: str
+    """The first whole lines kept."""
+    characters_removed: int
+    """The marker's N: the characters left out of the whole stream, or of the whole saved stream."""
+    rows_remaining: int
+    """The marker's R: the printed lines left out, counted as ``characters_removed`` is."""
+    marker: str
+    """The marker line, without its newline."""
+
+
 class FittedRun(NamedTuple):
     """What :func:`fit_run` drew of a run: its text, the head of each stream the text shows, and what it left out."""
 
     text: str
     """The text :meth:`Run.to_str` returns for the same budget and error budget."""
     stdout: str
-    """The head of ``stdout`` the text shows: all of it when nothing was cut."""
+    """The head of ``stdout`` the text shows: all of it when it was not cut."""
     stderr: str
-    """The head of ``stderr`` the text shows, empty unless all of ``stdout`` is shown."""
+    """The head of ``stderr`` the text shows: all of it when it was not cut."""
     characters_removed: int
-    """The characters of the joined streams the text leaves out, as its marker counts them: 0 when nothing was cut."""
+    """The characters the text leaves out, the sum of its cuts' counts: 0 when nothing was cut."""
     rows_remaining: int
-    """The printed lines the text leaves out, as its marker counts them: 0 when nothing was cut."""
+    """The printed lines the text leaves out, the sum of its cuts' counts: 0 when nothing was cut."""
     hint: str | None
-    """The hint the marker of a cut text gives: :data:`LINE_HINT` for ``cli``, and ``None`` for ``exec``."""
+    """The one hint that stands for the whole reply, as :func:`run_hint` words it."""
+    cuts: tuple[StreamCut, ...] = ()
+    """The cut of each stream the text cut, standard output first."""
 
 
 def fit_run(run: Run, *, budget: int | None, max_errors: int | None) -> FittedRun:
     """:meth:`Run.to_str`'s text, with the head of each stream it shows and the counts of what it left out.
 
-    The text keeps a head of ``stdout + stderr``, whole printed lines, so
-    the head is split where ``stdout`` ends: a line that joins the last of
-    ``stdout`` to the first of ``stderr`` is shown in both or in neither.
-    The errors are rolled as *max_errors* rolls them in ``to_str``.
+    The facts and the caret block are kept whole, and the two streams
+    share what the budget leaves after them, by :func:`reply_cut`. A
+    stream within its share is never cut. A stream ``run.saved`` names
+    is cut less its last line, the marker the :term:`kernel` drew, and
+    its new marker counts against the whole saved file. The errors are
+    rolled as *max_errors* rolls them in ``to_str``.
     """
-    errors = run._errors_rolled_beyond(max_errors).errors
-    hint = LINE_HINT if run.op == "cli" else None
-    output = run.stdout + run.stderr
+    limit = checked_budget(budget)
+    facts = render_errors(run._errors_rolled_beyond(max_errors).errors)
+    tail = f"\n{facts}" if facts else ""
     block = next((lines for lines in map(caret_lines, run.errors) if lines is not None), None)
-    if block is not None and budget is not None:
-        budget = max(0, budget - len(block) - 1)
-    fitted = fit_output(output, errors, budget=budget, hint=hint)
-    text = fitted.text if block is None else f"{fitted.text}\n{block}"
-    stdout = run.stdout[: fitted.shown]
-    stderr = run.stderr[: max(0, fitted.shown - len(run.stdout))]
-    return FittedRun(text, stdout, stderr, len(output) - fitted.shown, fitted.rows_remaining, hint)
+    after = "" if block is None else f"\n{block}"
+    hint = run_hint(run)
+    whole = f"{run.stdout}{run.stderr}{tail}"
+    if limit is None or len(whole) <= limit - len(after):
+        return FittedRun(f"{whole}{after}", run.stdout, run.stderr, 0, 0, hint)
+    op = run.op or ""
+    paths = {saved.stream: saved.path for saved in run.saved}
+    hints = {stream: stream_hint(stream, op=op, path=paths.get(stream), other_saved=bool(paths)) for stream in _STREAMS}
+    cuts = reply_cut(run, budget=max(0, limit - len(after) - len(tail)), hints=hints)
+    shown = {cut.stream: cut for cut in cuts}
+    out, err = (_drawn(shown[stream]) if stream in shown else getattr(run, stream) for stream in _STREAMS)
+    heads = [shown[stream].head if stream in shown else getattr(run, stream) for stream in _STREAMS]
+    removed = sum(cut.characters_removed for cut in cuts)
+    remaining = sum(cut.rows_remaining for cut in cuts)
+    return FittedRun(f"{out}{err}{tail}{after}", heads[0], heads[1], removed, remaining, hint, cuts)
+
+
+# ---------------------------------------------------------------------------
+# The cut of a reply, stream by stream
+# ---------------------------------------------------------------------------
+
+
+def reply_cut(run: Run, *, budget: int, hints: Mapping[Stream, str]) -> tuple[StreamCut, ...]:
+    """The cut of each stream of *run* that is past its share of *budget* characters, standard output first.
+
+    When the two streams together fit *budget*, nothing is cut. Otherwise
+    a stream of at most half of it is kept whole and the other's share is
+    the budget less it; when both are longer than half, each share is
+    half. A stream past its share keeps the longest run of its first
+    lines that fits the share with one marker line, whose hint is
+    ``hints[stream]``. A first line longer than the share is left out
+    whole. A cut that would not be shorter than the stream is not taken.
+
+    A stream ``run.saved`` names already ends with a marker. It is cut
+    less that last line, and its new marker counts against the whole
+    saved stream, so ``tail -n R`` of the file still prints what the
+    text left out. The function is pure: it reads *run* and writes
+    nothing.
+    """
+    saved = {entry.stream: entry for entry in run.saved}
+    cuts: list[StreamCut] = []
+    for stream, share in _shares(len(run.stdout), len(run.stderr), budget):
+        cut = _stream_cut(stream, getattr(run, stream), share, hints[stream], saved.get(stream))
+        if cut is not None:
+            cuts.append(cut)
+    return tuple(cuts)
+
+
+def with_cut(
+    run: Run, cuts: tuple[StreamCut, ...], *, saved: tuple[SavedStream, ...], refusal: ResultError | None
+) -> Run:
+    """*run* with each cut stream as its head and its marker line, naming *saved*, and warned of *refusal*.
+
+    *saved* names the files that hold the cut streams, and *refusal* is
+    the warning of a save that failed, or ``None``. With no cut, no file
+    and no refusal, *run* is returned as it is.
+    """
+    if not cuts and not saved and refusal is None:
+        return run
+    update: dict[str, Any] = {cut.stream: _drawn(cut) for cut in cuts}
+    update["saved"] = saved
+    if refusal is not None:
+        update["errors"] = [*run.errors, refusal]
+    return run.model_copy(update=update)
+
+
+def marker_floor(run: Run, budget: int) -> int:
+    """The characters the markers of *run* take when its streams share *budget*: one line for each stream cut.
+
+    Each marker is counted at its widest and with its newline, and no
+    wider than its stream, since a cut that is not shorter is not taken.
+    """
+    op = run.op or ""
+    paths = {saved.stream: saved.path for saved in run.saved}
+    floor = 0
+    for stream, _ in _shares(len(run.stdout), len(run.stderr), budget):
+        text = getattr(run, stream)
+        hint = stream_hint(stream, op=op, path=paths.get(stream), other_saved=bool(paths))
+        floor += min(len(text), len(output_marker(len(text), len(printed_lines(text)), hint)) + 1)
+    return floor
+
+
+# ---------------------------------------------------------------------------
+# The words of a marker
+# ---------------------------------------------------------------------------
+
+
+def stream_hint(
+    stream: Stream, *, op: str, path: str | None = None, refusal: ErrorKind | None = None, other_saved: bool = False
+) -> str:
+    """The hint that ends the marker of one cut stream, which says what is true of that stream.
+
+    With *path*, the stream is saved whole there, and the path is written
+    as :func:`shell_word` writes it. With *refusal*, the :term:`kernel`
+    cut the stream and its save was refused with that kind. With
+    *other_saved*, the stream was not saved and the reply's other stream
+    was. Otherwise nothing of the reply was saved. A ``cli`` line that
+    was not saved is also told to narrow the command or redirect it.
+    """
+    if path is not None:
+        return f"{stream} is saved whole in {shell_word(path)}"
+    advice = f": {_NARROW}" if op == "cli" else ""
+    if refusal is not None:
+        return f"{stream} was not saved ({refusal!s}){advice}"
+    if other_saved:
+        return f"{stream} was not saved{advice}"
+    return LINE_HINT if op == "cli" else EXEC_HINT
+
+
+def run_hint(run: Run) -> str:
+    """The one hint that stands for the whole reply of *run*, where one marker is drawn for both streams.
+
+    It names every file ``run.saved`` names. With none, it is
+    :data:`LINE_HINT` for ``cli`` and :data:`EXEC_HINT` for any other.
+    """
+    if not run.saved:
+        return LINE_HINT if run.op == "cli" else EXEC_HINT
+    first, *rest = run.saved
+    told = f"{first.stream} is saved whole in {shell_word(first.path)}"
+    return told + "".join(f", and {entry.stream} in {shell_word(entry.path)}" for entry in rest)
+
+
+def shell_word(path: str) -> str:
+    """*path* as a line of the shell needs it written to read it as one word.
+
+    A path of only ASCII letters, digits and ``_@%+=:,./-`` is returned
+    as it is. Any other is put in single quotes, each ``'`` of it written
+    ``'"'"'``, so a path that holds a space or ``$`` is pasted into a
+    line as it is printed.
+    """
+    return shlex.quote(path)
 
 
 CARET_WINDOW: Final = 80
@@ -300,13 +486,53 @@ def run_of(answer: Outcome) -> Run:
     own = {name: getattr(answer, name) for name in _OWN_FIELDS if name in declared}
     if not answer.success and not own.get("exit_code"):
         own["exit_code"] = _failed_status(answer)
-    extras = {name: value for name, value in (answer.model_extra or {}).items() if name not in _OWN_FIELDS}
+    kept_out = _OWN_FIELDS | {"saved"}
+    extras = {name: value for name, value in (answer.model_extra or {}).items() if name not in kept_out}
     return Run(ops=answer.ops, errors=answer.errors, **own, **extras)
 
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _shares(out: int, err: int, budget: int) -> list[tuple[Stream, int]]:
+    """Each stream past its share of *budget*, with that share, for streams of *out* and *err* characters."""
+    if out + err <= budget:
+        return []
+    half = budget // 2
+    if out <= half:
+        return [("stderr", budget - out)]
+    if err <= half:
+        return [("stdout", budget - err)]
+    return [("stdout", half), ("stderr", budget - half)]
+
+
+def _stream_cut(stream: Stream, text: str, share: int, hint: str, saved: SavedStream | None) -> StreamCut | None:
+    """The cut of *text* to *share* characters with its marker line, or ``None`` when it would not be shorter."""
+    body, removed, rows = text, 0, 0
+    if saved is not None:
+        # The last line of a saved stream is the marker the kernel drew: it is no row of the file.
+        body = text[: text.rstrip("\n").rfind("\n") + 1]
+        removed, rows = saved.characters_removed, saved.rows_remaining
+    lines = printed_lines(body)
+    widest = output_marker(len(body) + removed, len(lines) + rows, hint)
+    # A newline before the marker, the marker drawn at its widest, and the newline after it.
+    cut = cut_body(Body(lines, ""), max(0, share - 1 - len(widest) - 1))
+    kept = StreamCut(
+        stream,
+        cut.text,
+        removed + cut.characters_removed,
+        rows + cut.rows_remaining,
+        output_marker(removed + cut.characters_removed, rows + cut.rows_remaining, hint),
+    )
+    return kept if len(_drawn(kept)) < len(text) else None
+
+
+def _drawn(cut: StreamCut) -> str:
+    """A cut stream as a reply holds it: its head, then its marker on a line of its own, with its newline."""
+    open_line = bool(cut.head) and not cut.head.endswith("\n")
+    return f"{cut.head}\n{cut.marker}\n" if open_line else f"{cut.head}{cut.marker}\n"
 
 
 def _shown(char: str) -> str:

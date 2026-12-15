@@ -14,8 +14,10 @@ beneath_tmp("/.vfs/trash/tmp/ann/s1/out.txt")  # True
 
 from __future__ import annotations
 
+import base64
 import hashlib
-from typing import TYPE_CHECKING, Final, TypeVar
+import secrets
+from typing import TYPE_CHECKING, Final, Literal, TypeVar
 
 from vfs.paths import MAX_SEGMENT_LENGTH, address_of, normalize_path, validate_path
 from vfs.paths import TMP_ROOT as TMP_ROOT
@@ -29,6 +31,10 @@ if TYPE_CHECKING:
 
 SESSION_FOLDER_SLICE: Final = 1_000
 """The most rows one slice of a folder's purge removes, and so the most one hold of the mount's point covers."""
+
+OUTPUT_DIRECTORY: Final = "output"
+"""The directory of a session's folder where the kernel saves the streams it cut from a reply."""
+_STEM_BYTES: Final = 16
 
 TEMP_PATH_KEY: Final = "temp_path"
 """The key of an error's ``data`` that holds the caller's own folder, or ``None`` for a call through no session."""
@@ -91,6 +97,29 @@ def session_temp_path(owner_id: str, id: str) -> str:
     that is not a lawful session id.
     """
     return f"{TMP_ROOT}/{owner_segment(owner_id)}/{check_session_id(id)}"
+
+
+# ---------------------------------------------------------------------------
+# The files of saved output
+# ---------------------------------------------------------------------------
+
+
+def new_output_stem() -> str:
+    """Return a new stem for the files of one call's saved output: 26 lower-case characters from 128 random bits.
+
+    The bits come from the operating system's secure generator, so a stem is made with no read,
+    no counter and no clock, no caller can guess one, and two processes do not make the same one.
+    """
+    return base64.b32encode(secrets.token_bytes(_STEM_BYTES)).decode("ascii").rstrip("=").lower()
+
+
+def output_path(folder: str, stem: str, stream: Literal["stdout", "stderr"]) -> str:
+    """Return the path of the file that holds ``stream`` of the call ``stem`` names, in the folder ``folder``.
+
+    It is ``<folder>/output/<stem>.stdout.txt`` or ``<stem>.stderr.txt``. The two files of one
+    call share a stem, so they pair. The call does no I/O.
+    """
+    return f"{folder}/{OUTPUT_DIRECTORY}/{stem}.{stream}.txt"
 
 
 # ---------------------------------------------------------------------------

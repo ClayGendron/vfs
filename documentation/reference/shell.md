@@ -8,7 +8,7 @@ result = await fs.cli(line, authority=alice)
 print(result.stdout)
 ```
 
-The result carries `stdout` and `stderr` as bash prints them, `exit_code` as bash would exit, and `statuses`, each top-level pipeline's `PIPESTATUS`. `Session.cli` runs a line as the session's authority. `VirtualFileSystem.cli` is the same call without `await`.
+The result carries `stdout` and `stderr` as bash prints them for a call with no session, and cut by their shares through a [session](glossary.md#session), `exit_code` as bash would exit, and `statuses`, each top-level pipeline's `PIPESTATUS`. `Session.cli` runs a line as the session's authority. `VirtualFileSystem.cli` is the same call without `await`.
 
 ## How a Line Runs
 
@@ -70,14 +70,25 @@ The call fails when the line did not run to its end: it did not parse, it holds 
 
 | Field | What it holds |
 |---|---|
-| `stdout`, `stderr` | What the line printed to each stream, as UTF-8 text with invalid bytes replaced. |
+| `stdout`, `stderr` | What the line printed to each stream, as UTF-8 text with invalid bytes replaced. Through a session, a stream past its share is its first whole lines and one marker line. |
+| `saved` | The files that hold the streams cut from this reply, standard output first. Empty unless the line ran through a session and was cut. |
 | `exit_code` | `$?` of the line, as bash would exit; the statuses are listed below. |
 | `statuses` | For each pipeline of the line's top level that set `PIPESTATUS`, in order, the `PIPESTATUS` bash reads right after it. A pipeline inside a loop, a function or a compound command adds no entry of its own, so the list is bounded by the line's text. A function definition, and a compound command that ran no pipeline, set none and add no entry. A job run with `&` adds none, and `wait` reports it. |
 | `errors` | Why the line did not run to its end, and, as warnings, each distinct thing vfs refused inside it, once, with each name the line ran that vfs knows and never runs. Past 100 distinct refusals, the rest are counted in one `truncated` warning. |
 | `fuel_used` | The instructions the line executed. |
 | `ops` | Always `("cli",)`. |
 
-`str(result)` prints the line's standard output, then its standard error, then its facts, then, under a line that did not parse, the place and a caret. `result.to_str(budget=N)` keeps the printed lines that fit, then one marker line, then every fact, then the caret's two lines.
+`str(result)` prints the line's standard output, then its standard error, then its facts, then, under a line that did not parse, the place and a caret. `result.to_str(budget=N)` shares the budget between the two streams, keeps the printed lines of each that fit, ends each cut stream with one marker line, and then prints every fact and the caret's two lines.
+
+A line run through a session returns at most 32,768 characters of its two streams. A stream of at most half of that is kept whole, and the other takes the rest; when both are longer than half, each takes half. So three lines of errors are still there beside two megabytes of output. A stream past its share keeps its first whole lines and ends with one marker line that names the file holding the whole stream:
+
+```text
+[output truncated: 76127 characters removed, 13229 rows remaining; stdout is saved whole in /tmp/ann/thread-7/output/k5v2p7m3q4x4c3d2n6b2r7t5wa.stdout.txt]
+```
+
+The file is in the session folder, under `output/`, and `tail -n 13229` of it prints exactly the rows the reply left out. It is saved before the reply is returned, by one ordinary `write` with the session's own rights, and it never replaces a file. A stream that holds a NUL is saved as bytes, and `cat`, `tail` and `sed -n` read it as it was printed. The file lives as long as the session, and only the session reaches it. When the save is refused, the reply is still cut, its marker says the stream was not saved and names the kind, and one warning is added. `exec` through a session is cut and saved by the same rule.
+
+A line run through no session returns everything it printed and saves nothing. Where its reply is drawn with a budget, by `to_str(budget=N)` or over MCP, each marker ends "nothing was saved: narrow the command or redirect it to a file".
 
 A line that does not parse fails with one `vfs.invalid.syntax` fact, exit status 2 and no statuses, and its standard error is the line bash prints. The fact's `data` says where and what:
 
@@ -337,7 +348,7 @@ A line runs under budgets. A host sets them for every line on its router at cons
 | Nested function calls | 256 |
 | Compound commands and substitutions open inside one another | 1,000 |
 | Bytes the shell holds at once | 64 MiB |
-| Bytes written to standard output and error | 16 MiB |
+| Bytes written to standard output and error, which also bounds a file of saved output | 16 MiB |
 | Verb calls: every request the line sends its host but a clock reading and a builtin's next output, and every verb a builtin the host runs (`find`, `grep -r`, `search`) calls, on one count | 10,000 |
 | Instructions executed (`fuel`) | 20,000,000,000, about five seconds of work |
 | Memory of the module | 256 MiB |

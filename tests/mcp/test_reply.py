@@ -403,13 +403,15 @@ def test_a_long_line_keeps_its_text_within_the_budget() -> None:
 
 
 def test_a_long_line_clips_structured_streams_to_the_shown_head() -> None:
-    """Breaks if the structured streams diverge from what the text displays."""
+    """Breaks if the structured streams diverge from what the text displays, or a short stderr is dropped."""
     answer = _long_line()
     reply = to_call_tool_result(answer, revision=MODERN)
     structured = _structured(reply)
-    assert _text(reply).partition("[output truncated: ")[0] == structured["stdout"]
+    head, _, rest = _text(reply).partition("[output truncated: ")
+    assert head == structured["stdout"]
     assert answer.stdout.startswith(structured["stdout"])
-    assert structured["stderr"] == ""
+    assert structured["stderr"] == answer.stderr
+    assert rest.partition("]\n")[2].startswith(answer.stderr)
 
 
 def test_a_long_line_records_an_elided_warning_matching_the_marker() -> None:
@@ -423,8 +425,36 @@ def test_a_long_line_records_an_elided_warning_matching_the_marker() -> None:
     assert _elided(structured) == [warning]
     assert (warning["kind"], warning["severity"]) == (ErrorKind.truncated, Severity.warning)
     assert warning["data"][_ELIDED] == {"characters": removed, "rows": rows}
-    assert removed == len(answer.stdout) + len(answer.stderr) - len(structured["stdout"])
+    assert removed == len(answer.stdout) - len(structured["stdout"])
     assert LINE_HINT in warning["message"]
+
+
+def test_a_cut_cli_reply_says_nothing_was_saved() -> None:
+    """Guards a model that reads a cut reply over MCP, where no session saves: it must be told nothing was kept."""
+    reply = to_call_tool_result(_long_line(), revision=MODERN)
+    (marker,) = [line for line in _text(reply).splitlines() if line.startswith("[output truncated: ")]
+    assert marker.endswith("; nothing was saved: narrow the command or redirect it to a file]")
+    assert _structured(reply)["saved"] == []
+
+
+def test_a_cut_exec_reply_says_nothing_was_saved() -> None:
+    answer = Run(ops=("exec",), stdout=_numbered(30_000), stderr="tool: 3 rows skipped\n")
+    reply = to_call_tool_result(answer, revision=MODERN)
+    (marker,) = [line for line in _text(reply).splitlines() if line.startswith("[output truncated: ")]
+    assert marker.endswith("rows remaining; nothing was saved]")
+    assert "tool: 3 rows skipped\n" in _text(reply)
+    [warning] = _elided(_structured(reply))
+    assert warning["message"] == "Truncated: nothing was saved"
+
+
+def test_a_run_whose_facts_leave_room_for_one_marker_and_not_two_stays_within_the_text_budget() -> None:
+    """Breaks if the floor counts one joined marker where the shares draw one for each stream."""
+    warnings = [classified(ErrorKind.not_found, Path(f"/nope/{i}"), severity=Severity.warning) for i in range(4)]
+    answer = Run(ops=("cli",), stdout=_numbered(60), stderr=_numbered(60, "err"), errors=warnings)
+    whole = len(_text(to_call_tool_result(answer, revision=MODERN)))
+    for text in range(120, whole + 2):
+        drawn = _text(to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(text=text)))
+        assert len(drawn) <= text, text
 
 
 def test_a_cut_that_reaches_the_error_stream_splits_it_at_the_seam() -> None:
@@ -455,11 +485,11 @@ def test_a_line_that_fits_is_sent_whole_with_no_warning() -> None:
     assert structured["errors"][-1]["data"] == {"vfs.rollup": {"count": 3, "sources": []}}
 
 
-def test_exec_names_no_hint_in_its_warning() -> None:
+def test_exec_says_nothing_was_saved_in_its_warning() -> None:
     answer = Run(ops=("exec",), stdout=_numbered(30_000))
     structured = _structured(to_call_tool_result(answer, revision=MODERN))
     [warning] = _elided(structured)
-    assert warning["message"] == "Truncated"
+    assert warning["message"] == "Truncated: nothing was saved"
 
 
 def test_tiny_text_budget_preserves_exit_status_line() -> None:
@@ -649,7 +679,7 @@ def test_the_newline_before_the_status_line_is_always_reserved() -> None:
     assert len(whole) == 216
     assert _text(to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(text=217))) == whole
     exact = _text(to_call_tool_result(answer, revision=MODERN, budgets=WireBudgets(text=216)))
-    assert len(exact) == 213
+    assert len(exact) == 212
     assert "[output truncated: " in exact
 
 

@@ -4,8 +4,10 @@ A session is vfs's side of one conversation. It is stored under its owner id and
 ``await fs.session(...)`` finds it or makes it. The handle holds the one
 :class:`~vfs.authority.Authority` every call through it is made as, and the people the session is
 for as of that call. Every verb delegates into the kernel's ordinary funnel with ``authority=``
-filled in, so a call through a handle and the direct call with the same authority return the same
-result. There is no second dispatch path.
+filled in, and there is no second dispatch path. The handle's authority carries the session's
+folder, which no authority built elsewhere does. So a ``cli`` or an ``exec`` through a handle is
+cut to its reply and its cut streams are saved in that folder, where the direct call is returned
+whole.
 
 A host asks for a handle at the top of every request, and there is nothing to open or close. Two
 processes that ask for one id for the same people each hold a handle to the same session.

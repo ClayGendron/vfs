@@ -168,15 +168,18 @@ from vfs.results import (
     Versions,
     as_answer,
     classified,
+    kind_family,
     refused,
     validation_message,
 )
-from vfs.results.execution import run_of
+from vfs.results.execution import REPLY_CHARACTERS, SavedStream, Stream, reply_cut, run_of, stream_hint, with_cut
 from vfs.results.kinds import Severity
 from vfs.session import AsyncSession
 from vfs.session_folders import (
     SESSION_FOLDER_SLICE,
     beneath_tmp,
+    new_output_stem,
+    output_path,
     session_temp_path,
     with_folder_hint,
 )
@@ -248,6 +251,10 @@ _KEEPS_NO_BIT: Final = "the storage mounted here keeps no executable bit"
 
 # Refusal detail when a running policy re-enters its own kernel as a non-system authority.
 _CONSULTING_DETAIL: Final = "a policy calls its file system as the system authority; this call named another"
+
+# The detail of the warning a reply gains when its cut streams could not be saved.
+_NOT_SAVED_DETAIL: Final = "the cut output of this call was not saved"
+_STREAMS: Final[tuple[Stream, ...]] = ("stdout", "stderr")
 
 # The verbs of a pair of paths and the verbs of rights. Each group answers with one type, which its name states.
 _PairOp = Literal["move", "copy"]
@@ -2791,11 +2798,55 @@ class AsyncVirtualFileSystem(Kernel):
         A budget spent while the line runs, a program's verb calls counted, ends it with status 137; one spent
         before it starts (``fuel``, ``tokens``, ``depth``, ``source_bytes``, ``memory_bytes``) fails it with status 2.
         A line never runs as the system actor. :mod:`vfs.shell` holds the whole contract.
+
+        A line run through a :term:`session` returns at most 32,768 characters of its two streams.
+        A stream past its share keeps its first whole lines and one marker line, and the whole
+        stream is saved as a file under ``output/`` in the :term:`session folder` before the call
+        returns. The marker names the file, and so does ``saved`` on the result. A line run through
+        no session is returned whole and saves nothing.
         """
         if self in decisions.current_context().consulting:
             return refused_line(classified(ErrorKind.invalid, detail=_CONSULTING_DETAIL))
         who = caller_for(authority, self._default_authority, op="cli")
-        return await run_cli(self, line, who, self._lines, limits=limits, cwd=cwd, stdin=stdin)
+        run = await run_cli(self, line, who, self._lines, limits=limits, cwd=cwd, stdin=stdin)
+        return await self._with_saved_output(run, who)
+
+    async def _with_saved_output(self, run: Run, who: Authority) -> Run:
+        """*run* as its caller is handed it: cut to the reply, each cut stream saved whole in the session's folder.
+
+        Only the outermost call through a :term:`session` is cut. A call with no session, and a call
+        made while a line runs, is returned as it is. The save is one ordinary ``write`` by the
+        caller's own authority that only creates. When it is refused the reply is still cut, its
+        markers say the streams were not saved, and one warning carries the kind.
+        """
+        folder = who.session_folder
+        if folder is None or decisions.current_context().via is not None:
+            return run
+        if len(run.stdout) + len(run.stderr) <= REPLY_CHARACTERS:
+            return run
+        op = run.op or ""
+        stem = new_output_stem()
+        paths: dict[Stream, str] = {stream: output_path(folder, stem, stream) for stream in _STREAMS}
+        hints = {stream: stream_hint(stream, op=op, path=path) for stream, path in paths.items()}
+        cuts = reply_cut(run, budget=REPLY_CHARACTERS, hints=hints)
+        entries = [_output_entry(paths[cut.stream], getattr(run, cut.stream)) for cut in cuts]
+        written = await self.write(entries, if_absent=True, parents=True, authority=who)
+        if written.success:
+            saved = tuple(
+                SavedStream(
+                    stream=cut.stream,
+                    path=paths[cut.stream],
+                    characters_removed=cut.characters_removed,
+                    rows_remaining=cut.rows_remaining,
+                )
+                for cut in cuts
+            )
+            return with_cut(run, cuts, saved=saved, refusal=None)
+        kind = kind_family(written.failures[0].kind) or ErrorKind.internal
+        # The not-saved hint may be wider than the path, so the cut is worked out again with it.
+        cuts = reply_cut(run, budget=REPLY_CHARACTERS, hints={s: stream_hint(s, op=op, refusal=kind) for s in _STREAMS})
+        refusal = classified(kind, Path(entries[0].path), detail=_NOT_SAVED_DETAIL, severity=Severity.warning)
+        return with_cut(run, cuts, saved=(), refusal=refusal)
 
     def shell_deadline_ms(self) -> int:
         """The ceiling in milliseconds on the deadline of one shell line, as this file system was built with.
@@ -2853,6 +2904,11 @@ class AsyncVirtualFileSystem(Kernel):
         | ``budget_exhausted.authority`` | 126 |
         | ``budget_exhausted`` and its other children | 137 |
         | every other kind | 126 |
+
+        An ``exec`` through a :term:`session` is cut and saved as a line is: its reply holds at most
+        32,768 characters of its two streams, and a stream past its share is saved whole in the
+        :term:`session folder` and named by its marker and by ``saved``. A storage's own answer
+        never names a saved file.
         """
         # The words and the environment are read once, so the storage is handed exactly what the gate judged.
         words = tuple(args) if isinstance(args, (tuple, list)) else args
@@ -2867,7 +2923,10 @@ class AsyncVirtualFileSystem(Kernel):
         asked["cwd"] = directory.path
         call["cwd"] = directory.path
         # A storage may answer exec with a type of its own, which is lifted, so the route asks for any answer.
-        return run_of(await self._route_single("exec", Outcome, path, None, call=call, authority=authority, **asked))
+        answer = await self._route_single("exec", Outcome, path, None, call=call, authority=authority, **asked)
+        # Only the kernel names a saved file: what a storage put there is dropped before the save.
+        run = run_of(answer).model_copy(update={"saved": ()})
+        return await self._with_saved_output(run, caller_for(authority, self._default_authority, op="exec"))
 
     # -------------------------------------------------------------------
     # public methods — grants
@@ -4405,6 +4464,13 @@ class AsyncVirtualFileSystem(Kernel):
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _output_entry(path: str, text: str) -> Entry:
+    """The file that holds a cut stream whole: text, or its UTF-8 bytes when it holds U+0000, which text refuses."""
+    if "\x00" in text:
+        return Entry(path=Path(path), data=text.encode())
+    return Entry(path=Path(path), content=text)
 
 
 def _folder_answer(answer: T | ResultError) -> T:

@@ -86,7 +86,7 @@ from vfs.results.envelope import (
     bound_wire_errors,
     sanitize_bytes,
 )
-from vfs.results.execution import LINE_HINT, FittedRun, Run, fit_run
+from vfs.results.execution import LINE_HINT, FittedRun, Run, fit_run, marker_floor, run_hint
 from vfs.results.grants import Grants
 from vfs.results.graph import Graph
 from vfs.results.maintenance import Maintenance
@@ -276,11 +276,13 @@ def _project_run(
     room = max(1, budgets.text - len(status) - 1) if status else budgets.text
     rendered_errors = render_errors(bounded)
     output = answer.stdout + answer.stderr
-    hint = LINE_HINT if answer.op == "cli" else None
+    hint = run_hint(answer)
     rows_rem = _count_printed_lines(output)
     marker_len = len(_run_marker(len(output), rows_rem, hint)) if output else 0
     sep_len = len(_SECTION_SEP)
-    floor_overhead = (min(len(output), marker_len) + sep_len) if output else 0
+    # The floor holds the one joined marker, or one marker for each stream the shares cut beside the facts.
+    markers = marker_floor(answer, max(0, room - sep_len - len(rendered_errors)))
+    floor_overhead = (max(min(len(output), marker_len), markers) + sep_len) if output else 0
     needs_clip = bool(rendered_errors) and (
         len(rendered_errors) > room
         or (

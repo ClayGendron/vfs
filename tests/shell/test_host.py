@@ -1441,14 +1441,15 @@ async def test_a_line_result_under_a_budget_cuts_its_output_by_lines_and_keeps_i
     line = 'for ((i=1;i<=1000;i++)); do echo "line $i"; done; cat /nope'
     result = await AsyncVirtualFileSystem().cli(line, authority=ADA)
     text = result.to_str(budget=500)
-    kept = "".join(f"line {i}\n" for i in range(1, 38))
+    kept = "".join(f"line {i}\n" for i in range(1, 31))
     marker = (
-        "[output truncated: 8644 characters removed, 964 rows remaining; narrow the command or redirect it to a file]"
+        "[output truncated: 8662 characters removed, 970 rows remaining; "
+        "nothing was saved: narrow the command or redirect it to a file]"
     )
     whole = str(result)
     facts = whole.split("\n\n")[-1]
-    assert text == f"{kept}{marker}\n\n{facts}"
-    assert len(text) == 497
+    assert text == f"{kept}{marker}\ncat: /nope: No such file or directory\n\n{facts}"
+    assert len(text) == 498
     assert result.stdout.count("\n") == 1_000
     assert whole == f"{result.stdout}cat: /nope: No such file or directory\n\n{facts}"
     assert facts.startswith("WARNING /nope: Not found") and len(whole) == 9_032
