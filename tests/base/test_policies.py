@@ -1002,7 +1002,7 @@ async def test_a_ten_thousand_entry_write_is_one_step(tmp_path: FsPath) -> None:
         assert res.success is True
         assert policy_calls == 1
         assert admits_calls == 1
-        assert admits_stmts == 4
+        assert admits_stmts == 3
     finally:
         await fs.close()
 
