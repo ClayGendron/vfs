@@ -1,0 +1,8 @@
+--- pytest (no xdist): exit 4
+    the error's message printed: True
+    INTERNALERROR lines: 0
+    last line: ERROR: program jq is absent; fill it with: wasiverse-py download --programs jq
+--- pytest -n 2: exit 3
+    the error's message printed: False
+    INTERNALERROR lines: 39
+    last line:   warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
