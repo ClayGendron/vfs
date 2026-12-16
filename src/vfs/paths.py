@@ -258,7 +258,7 @@ class Path(str):
     @property
     def name(self) -> str:
         """Leaf segment (mirrors ``Entry.name``)."""
-        return split_path(self).name
+        return "" if self == ROOT else self[self.rfind("/") + 1 :]
 
     @property
     def kind(self) -> ObjectKind:
@@ -706,6 +706,11 @@ def skill_manifest_path(name: str) -> Path:
 
 def compute_parent_dir(path: Path) -> Path:
     """Return the literal parent directory used by the projected namespace."""
+    if isinstance(path, Path):
+        if path == ROOT:
+            return ROOT
+        sep = path.rfind("/")
+        return ROOT if sep == 0 else Path._brand(path[:sep])
     return split_path(path).directory
 
 
@@ -723,7 +728,7 @@ def parse_kind(path: Path) -> ObjectKind:
     if path == METADATA_ROOT or is_reserved_directory(path):
         return "directory"
 
-    _, name = split_path(path)
+    name = "" if path == ROOT else path[path.rfind("/") + 1 :]
     if not name:
         return "directory"
 
@@ -763,7 +768,7 @@ def extract_extension(path: Path) -> str | None:
     path. A leading dot is not an extension marker: a pure dotfile name
     (``.txt``) carries no extension.
     """
-    _, name = split_path(path)
+    name = "" if path == ROOT else path[path.rfind("/") + 1 :]
     if not name:
         return None
     dot = name.rfind(".")
@@ -806,8 +811,11 @@ class SplitPath(NamedTuple):
 
 def split_path(path: Path) -> SplitPath:
     """Split a path into ``(directory, name)``, the directory re-minted as ``Path``."""
-    if path == "/":
-        return SplitPath(Path("/"), "")
+    if path == ROOT:
+        return SplitPath(ROOT, "")
+    if isinstance(path, Path):
+        sep = path.rfind("/")
+        return SplitPath(ROOT if sep == 0 else Path._brand(path[:sep]), path[sep + 1 :])
     directory, name = posixpath.split(path)
     return SplitPath(Path(directory), name)
 

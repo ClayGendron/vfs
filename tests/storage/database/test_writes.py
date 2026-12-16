@@ -231,8 +231,8 @@ class TestWriteMechanics:
         assert overwritten.success is True
         # Fetch, guarded update, the version mint (revision read, body read,
         # in-place completion update via body_version, live v2 insert), the
-        # two body deletes + content insert — no entry read-back or version SELECT.
-        assert len(mutations()) == 9, mutations()
+        # content delete + content insert — no blob delete, entry read-back, or version SELECT.
+        assert len(mutations()) == 8, mutations()
         await storage.close()
 
     async def test_a_one_file_keyed_create_adds_three_statements(self, tmp_path) -> None:
@@ -339,10 +339,10 @@ class TestWriteMechanics:
         mutations = [(s, p) for s, p in statements if not s.startswith(control)]
         # Row lock, snapshot with content, guarded update, the version mint
         # (revision read, completion update via body_version, live v2 insert),
-        # two body deletes, content insert. When every target is found no miss
+        # content delete, content insert. When every target is found no miss
         # probe runs, and the mint keeps the snapshot's body and reads no
         # version row: three SELECTs in all.
-        assert len(mutations) == 9, [s for s, _ in mutations]
+        assert len(mutations) == 8, [s for s, _ in mutations]
         assert len([s for s, _ in mutations if s.startswith("SELECT")]) == 3, [s for s, _ in mutations]
         assert not [p for s, p in mutations if s.startswith("SELECT") and p == ("/",)], mutations
         # v1 holds the replaced snapshot measured by the one law; v2 is the live-body row.
@@ -453,8 +453,14 @@ class TestWriteMechanics:
             head = " ".join(statement.split())[:24]
             if not head.startswith(("INSERT INTO vfs_entries", "UPDATE vfs_entries")):
                 return
-            rows = parameters if executemany else [parameters]
-            paths = [v for row in rows for v in row if isinstance(v, str) and v.startswith("/") and v.count("/") > 1]
+            nested = executemany and parameters and isinstance(parameters[0], (tuple, list, dict))
+            rows = parameters if nested else [parameters]
+            paths = [
+                v
+                for row in rows
+                for v in (row.values() if isinstance(row, dict) else row)
+                if isinstance(v, str) and v.startswith("/") and v.count("/") > 1
+            ]
             if paths:
                 addressed.append(paths)
 
@@ -2251,7 +2257,7 @@ class TestRequiredVid:
         )
         assert keyed.success is True, keyed.errors
         assert [statement.split()[0] for statement in _own(statements)] == without
-        assert len(without) == 9
+        assert len(without) == 8
         statements.clear()
         stale = await storage.edit(
             path=Path("/b.txt"), edits=[EditOperation("beta", "gamma")], if_vids={Path("/b.txt"): seen}
@@ -2424,10 +2430,12 @@ class TestAppend:
         grown = await storage.write(entries=[_holding("/log", stored)], append=True)
         assert [(o.status, o.version) for o in grown.rows] == [("updated", 2)]
         # The lock, the snapshot, the guarded update, the revision read,
-        # completing v1 via body_version, inserting live v2, two body deletes
-        # and the new body. The mint reads no pre-image body and no version row.
+        # completing v1 via body_version, inserting live v2, body delete(s)
+        # (content only for text; content + blob for bytes), and the new body.
+        # The mint reads no pre-image body and no version row.
         own = _own(statements)
         verbs = [statement.split()[0] for statement in own]
+        deletes = ["DELETE", "DELETE"] if isinstance(stored, bytes) else ["DELETE"]
         assert verbs == [
             "SELECT",
             "SELECT",
@@ -2435,8 +2443,7 @@ class TestAppend:
             "SELECT",
             "UPDATE",
             "INSERT",
-            "DELETE",
-            "DELETE",
+            *deletes,
             "INSERT",
         ], own
         assert "vfs_versions" in own[4] and "vfs_versions" in own[5], own[4:6]

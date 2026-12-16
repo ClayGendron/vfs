@@ -35,6 +35,7 @@ from __future__ import annotations
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
+from pydantic_core import PydanticUndefined
 from sqlalchemy import LargeBinary, and_, cast, or_, select, type_coerce
 
 from vfs.deadline import WALL_TIME_BUDGET, Deadline, current_row_ceiling
@@ -68,6 +69,7 @@ from vfs.storage.backends.database import dialects
 from vfs.storage.backends.database.addressing import address_channel, literal_prefix
 from vfs.storage.backends.database.descent import (
     LIKE_ESCAPE,
+    body_join_guard,
     classify_unresolved,
     descendant_filter,
     escape_like,
@@ -137,6 +139,12 @@ BODY_PRESENT: Final = "body_present"
 LIST_FIELDS: Final[frozenset[str]] = frozenset({"path", "kind"})
 ROAD_FIELDS: Final = LIST_FIELDS
 
+_BARE_CONTENT_FIELDS: Final[frozenset[str]] = frozenset({"path", "kind", "populated"})
+_BARE_NON_CONTENT_FIELDS: Final[frozenset[str]] = frozenset({"path", "kind", "size_bytes", "executable", "populated"})
+_ENTRY_ROW_DEFAULTS: Final[dict[str, Any]] = {
+    name: field.default for name, field in EntryRow.model_fields.items() if field.default is not PydanticUndefined
+}
+
 
 # ---------------------------------------------------------------------------
 # Projection
@@ -193,6 +201,7 @@ async def mappings_by_path(
     judged: bool = False,
     checked: bool = False,
     span: ByteRange | None = None,
+    view: Visibility | None = None,
 ) -> Fetched:
     """One bounded fetch a side for the batch and its ancestor chain; *judged* rows carry the rights fields.
 
@@ -206,14 +215,19 @@ async def mappings_by_path(
     """
     checks, cut = profile if checked else None, None if span is None else (span, profile.body_slice)
     wanted = fetched | {"deleted_at"}
-    columns, source = _entry_projection(tables, wanted, with_entry_id=with_entry_id, checked=checks, cut=cut)
-    if judged:
-        columns = [*columns, *(tables.entry.c[field] for field in sorted(RIGHTS_FIELDS))]
     addresses = {str(target): address_of(str(target)) for target in targets}
     stored = targets_with_ancestors(Path._brand(address.stored) for address in addresses.values())
-    entry, budget = tables.entry, membership_budget
-    rows = await rows_by_path(session, entry, stored, columns, profile, budget, side="live", source=source)
     trashed = targets_with_ancestors(Path._brand(a.stored) for a in addresses.values() if a.trashed) - {str(ROOT)}
+    guard, guard_binds = _read_body_guard(
+        tables.entry, view, addresses, fetched, profile, membership_budget, max(len(stored), len(trashed))
+    )
+    columns, source = _entry_projection(
+        tables, wanted, with_entry_id=with_entry_id, checked=checks, cut=cut, body_guard=guard
+    )
+    if judged:
+        columns = [*columns, *(tables.entry.c[field] for field in sorted(RIGHTS_FIELDS))]
+    entry, budget = tables.entry, max(1, membership_budget - guard_binds)
+    rows = await rows_by_path(session, entry, stored, columns, profile, budget, side="live", source=source)
     newest = partial(rows_by_path, session, entry, trashed, columns, profile, budget, side="newest_deleted")
     gone = await newest(source=source) if trashed else {}
     by_target = {
@@ -338,12 +352,16 @@ def observe(mapping: RowMapping, fetched: frozenset[str], mint: VidMint) -> Entr
     if mapping.get("deleted_at") is not None:
         fetched = fetched | {"deleted_at"}
     # Stored paths are canonical by invariant: re-brand, never re-gate.
-    values: dict[str, object] = {field: mapping[field] for field in fetched - DERIVED_FIELDS}
+    values: dict[str, Any] = {field: mapping[field] for field in fetched - DERIVED_FIELDS}
     values["path"] = Path._brand(reported_path(mapping))
     if "vid" in fetched:
         values["vid"] = vid_of(mint, mapping)
+    kind = values.get("kind")
+    if kind is not None and kind not in CONTENT_KINDS:
+        values["size_bytes"] = None
+        values["executable"] = None
     values["populated"] = fetched
-    return EntryRow.model_validate(values)
+    return EntryRow.model_construct(_fields_set=set(values), **{**_ENTRY_ROW_DEFAULTS, **values})
 
 
 def vid_of(mint: VidMint, mapping: RowMapping) -> Vid:
@@ -1082,7 +1100,11 @@ def road_observation(path: str) -> EntryRow:
 
 def bare_observation(path: str, kind: str) -> EntryRow:
     """A row the caller holds ``list`` on: its path and kind, nothing else populated."""
-    return EntryRow.model_validate({"path": Path._brand(path), "kind": kind, "populated": LIST_FIELDS})
+    fields = _BARE_CONTENT_FIELDS if kind in CONTENT_KINDS else _BARE_NON_CONTENT_FIELDS
+    return EntryRow.model_construct(
+        _fields_set=set(fields),
+        **{**_ENTRY_ROW_DEFAULTS, "path": Path._brand(path), "kind": kind, "populated": LIST_FIELDS},
+    )
 
 
 def _arms_where(
@@ -1143,6 +1165,45 @@ def _scope_where(
     return where
 
 
+def _read_body_guard(
+    entry: Table,
+    view: Visibility | None,
+    addresses: dict[str, Address],
+    fetched: frozenset[str],
+    profile: DialectProfile,
+    membership_budget: int,
+    path_count: int,
+) -> tuple[ColumnElement[bool] | None, int]:
+    """Conservative body-join predicate so unreadable rows never transfer body bytes."""
+    bodies = fetched & BODY_FIELDS
+    if view is None or not bodies:
+        return None, 0
+    read_rights = view.resolution.at("read")
+    if read_rights.whole:
+        return None, 0
+    stored_targets = sorted({address.stored for address in addresses.values()})
+    covered = [path for path in stored_targets if read_rights.covers(path)]
+    if len(covered) == len(stored_targets):
+        return None, 0
+    owner_ids = sorted(arm.owner for arm in read_rights.owner_arms)
+    binds = len(bodies) * (1 + len(covered) + len(owner_ids))
+    if binds > min(256, membership_budget // 4) or path_count + binds > membership_budget:
+        return None, 0
+    return body_join_guard(entry, read_rights.need, covered, owner_ids, profile), binds
+
+
+def _bodies_source(tables: VFSTables, *, content: bool, data: bool, guard: ColumnElement[bool] | None) -> FromClause:
+    """Entries LEFT-joined to projected body tables, gated by *guard* when supplied."""
+    if guard is None:
+        return tables.bodies_joined(content=content, data=data)
+    source: FromClause = tables.entry
+    if content:
+        source = source.outerjoin(tables.content, and_(tables.content.c.entry_id == tables.entry.c.entry_id, guard))
+    if data:
+        source = source.outerjoin(tables.blobs, and_(tables.blobs.c.entry_id == tables.entry.c.entry_id, guard))
+    return source
+
+
 def _entry_projection(
     tables: VFSTables,
     fetched: frozenset[str],
@@ -1150,6 +1211,7 @@ def _entry_projection(
     with_entry_id: bool,
     checked: DialectProfile | None = None,
     cut: tuple[ByteRange, BodySlice | None] | None = None,
+    body_guard: ColumnElement[bool] | None = None,
 ) -> tuple[list[ColumnElement[Any]], FromClause | None]:
     """The select list serving *fetched*, plus the FROM override when a body joins.
 
@@ -1157,7 +1219,9 @@ def _entry_projection(
     A *cut* selects each body's window under its form instead, its row's source, and the body row's key.
     """
     if cut is not None and cut[1] is not None and fetched & BODY_FIELDS:
-        return _cut_projection(tables, fetched, cut[0], cut[1], with_entry_id=with_entry_id, checked=checked)
+        return _cut_projection(
+            tables, fetched, cut[0], cut[1], with_entry_id=with_entry_id, checked=checked, body_guard=body_guard
+        )
     entry = tables.entry
     columns: list[ColumnElement[Any]] = list(entry_columns(entry, fetched))
     if with_entry_id:
@@ -1172,7 +1236,7 @@ def _entry_projection(
         columns.append(cast(text, LargeBinary).label("content") if checked and checked.content_bytes else text)
     if "data" in bodies:
         columns.append(tables.blobs.c.data)
-    return columns, tables.bodies_joined(content="content" in bodies, data="data" in bodies)
+    return columns, _bodies_source(tables, content="content" in bodies, data="data" in bodies, guard=body_guard)
 
 
 def _cut_projection(
@@ -1183,6 +1247,7 @@ def _cut_projection(
     *,
     with_entry_id: bool,
     checked: DialectProfile | None = None,
+    body_guard: ColumnElement[bool] | None = None,
 ) -> tuple[list[ColumnElement[Any]], FromClause | None]:
     """The select list of a ranged read: the text window or raw slice, body-row key, and optional completeness probe."""
     entry, bodies = tables.entry, fetched & BODY_FIELDS
@@ -1200,4 +1265,4 @@ def _cut_projection(
             body_present_label=BODY_PRESENT,
         )
     )
-    return columns, tables.bodies_joined(content=is_text, data=not is_text)
+    return columns, _bodies_source(tables, content=is_text, data=not is_text, guard=body_guard)

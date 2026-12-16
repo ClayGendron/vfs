@@ -45,14 +45,17 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 
+_ColumnPlan = tuple[str, "Callable[[Any], Any] | None", bool, object]
+
+
 class _BulkStatement(NamedTuple):
     """One dialect's rendering of a table insert over a fixed key set."""
 
     sql: str
     names: tuple[str, ...]
     positional: tuple[str, ...] | None
-    processors: tuple[Callable[[Any], Any] | None, ...]
-    defaults: dict[str, object]
+    copy_plan: tuple[_ColumnPlan, ...]
+    positional_plan: tuple[_ColumnPlan, ...] | None
 
 
 # A statement the adapter must see before a raw COPY (see bulk_insert).
@@ -116,16 +119,18 @@ async def bulk_insert(session: AsyncSession, table: Table, rows: Sequence[Mappin
         return
     keys = frozenset(rows[0])
     statement = _bulk_statement(dialect, table, tuple(rows[0]))
-    processed = [_bulk_values(statement, row, keys) for row in rows]
     page = rows_per_statement(dialect.insertmanyvalues_max_parameters, [dict.fromkeys(statement.names)])
     connection = await session.connection()
     if mode == "copy":
-        # The adapter opens the driver transaction lazily on its first
-        # statement; a raw COPY before that would run in autocommit.
-        await connection.exec_driver_sql(_COPY_PROLOGUE)
+        records = [_bulk_tuple(statement.copy_plan, row, keys) for row in rows]
         driver = (await connection.get_raw_connection()).driver_connection
         assert driver is not None
-        for chunk in chunked([tuple(values[n] for n in statement.names) for values in processed], page):
+        # The adapter opens the driver transaction lazily on its first
+        # statement; a raw COPY before that would run in autocommit.
+        in_txn = getattr(driver, "is_in_transaction", None)
+        if in_txn is None or not in_txn():
+            await connection.exec_driver_sql(_COPY_PROLOGUE)
+        for chunk in chunked(records, page):
             try:
                 await driver.copy_records_to_table(
                     table.name, records=list(chunk), columns=list(statement.names), schema_name=table.schema
@@ -134,10 +139,10 @@ async def bulk_insert(session: AsyncSession, table: Table, rows: Sequence[Mappin
                 raise _wrap_driver_error(table, exc) from exc
         return
     params: list[tuple[Any, ...]] | list[dict[str, Any]]
-    if statement.positional is None:
-        params = processed
+    if statement.positional_plan is None:
+        params = [_bulk_dict(statement.copy_plan, row, keys) for row in rows]
     else:
-        params = [tuple(values[n] for n in statement.positional) for values in processed]
+        params = [_bulk_tuple(statement.positional_plan, row, keys) for row in rows]
     for chunk in chunked(params, page):
         await connection.exec_driver_sql(statement.sql, list(chunk))
 
@@ -165,9 +170,18 @@ def _bulk_statement(dialect: Dialect, table: Table, keys: tuple[str, ...]) -> _B
     # Inline: a bare one-row insert would pick up the dialect's implicit
     # OUTPUT/RETURNING of the identity key, a pending result per array row.
     compiled = insert(table).inline().values({name: bindparam(name) for name in names}).compile(dialect=dialect)
-    processors = tuple(table.c[name].type.dialect_impl(dialect).bind_processor(dialect) for name in names)
+    plan_by_name: dict[str, _ColumnPlan] = {}
+    for name in names:
+        processor = table.c[name].type.dialect_impl(dialect).bind_processor(dialect)
+        if name in defaults:
+            val = defaults[name]
+            plan_by_name[name] = (name, None, True, val if processor is None else processor(val))
+        else:
+            plan_by_name[name] = (name, processor, False, None)
+    copy_plan = tuple(plan_by_name[name] for name in names)
     positional = tuple(compiled.positiontup or ()) if dialect.positional else None
-    statement = _BulkStatement(str(compiled), names, positional, processors, defaults)
+    positional_plan = None if positional is None else tuple(plan_by_name[name] for name in positional)
+    statement = _BulkStatement(str(compiled), names, positional, copy_plan, positional_plan)
     _BULK_STATEMENTS[cache_key] = statement
     return statement
 
@@ -180,11 +194,19 @@ def _wrap_driver_error(table: Table, exc: BaseException) -> DBAPIError:
     return DBAPIError(statement, None, cast("Exception", exc))
 
 
-def _bulk_values(statement: _BulkStatement, row: Mapping[str, object], keys: frozenset[str]) -> dict[str, Any]:
+def _bulk_tuple(plan: tuple[_ColumnPlan, ...], row: Mapping[str, object], keys: frozenset[str]) -> tuple[Any, ...]:
     if row.keys() != keys:
         raise TypeError(f"bulk insert rows must share one key set: {sorted(row)} != {sorted(keys)}")
-    values = {**statement.defaults, **row}
+    return tuple(
+        default if is_default else (row[name] if processor is None else processor(row[name]))
+        for name, processor, is_default, default in plan
+    )
+
+
+def _bulk_dict(plan: tuple[_ColumnPlan, ...], row: Mapping[str, object], keys: frozenset[str]) -> dict[str, Any]:
+    if row.keys() != keys:
+        raise TypeError(f"bulk insert rows must share one key set: {sorted(row)} != {sorted(keys)}")
     return {
-        name: (values[name] if processor is None else processor(values[name]))
-        for name, processor in zip(statement.names, statement.processors, strict=True)
+        name: (default if is_default else (row[name] if processor is None else processor(row[name])))
+        for name, processor, is_default, default in plan
     }

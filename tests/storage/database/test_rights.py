@@ -1428,6 +1428,147 @@ def test_rights_cache_holds_enterprise_user_working_set() -> None:
     assert cache.get(RightsKey(("u2499",), 1, ())) is value
 
 
+async def test_write_overwrite_skips_posture_and_blob_delete_and_create_shares_postures(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Named overwrites skip posture and blob-delete SQL; creates read postures once across gate and labels."""
+    async with _engine_storage("sqlite", tmp_path / "rw_ops") as storage:
+        assert (
+            await storage.write(entries=[Entry(path=Path("/ann/a.txt"), content="v1")], parents=True, authority=SYSTEM)
+        ).success
+        assert (await storage.mkdir(path=Path("/open_rw"), authority=SYSTEM)).success
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+        assert (await storage.set_posture(path=Path("/open_rw"), posture="read_write", authority=SYSTEM)).success
+        assert (await storage.grant(path=Path("/ann"), principal="ann", level="read_write", authority=SYSTEM)).success
+        assert (await storage.stat(path=Path("/ann/a.txt"), authority=_ANN)).success
+
+        # Overwriting an existing text file needs no posture read and no vfs_blobs delete.
+        overwrite_stmts = recorded(storage)
+        res = await storage.write(entries=[Entry(path=Path("/ann/a.txt"), content="v2")], authority=_ANN)
+        assert res.success is True
+        assert not any("vfs_grants" in sql for sql in overwrite_stmts), list(overwrite_stmts)
+        assert not any("vfs_blobs" in sql for sql in overwrite_stmts), list(overwrite_stmts)
+
+        # Creating under a granted prefix skips gate posture reads; labels_for reads once.
+        create_stmts = recorded(storage)
+        res2 = await storage.write(entries=[Entry(path=Path("/ann/b.txt"), content="new")], authority=_ANN)
+        assert res2.success is True
+        grant_reads = [sql for sql in create_stmts if "vfs_grants" in sql]
+        assert len(grant_reads) == 1, grant_reads
+
+        # Creating under an open everyone-writable prefix shares one watched posture read across gate and labels.
+        open_stmts = recorded(storage)
+        res3 = await storage.write(entries=[Entry(path=Path("/open_rw/c.txt"), content="open")], authority=_ANN)
+        assert res3.success is True
+        open_grant_reads = [sql for sql in open_stmts if "vfs_grants" in sql]
+        assert len(open_grant_reads) == 1, open_grant_reads
+
+
+async def test_hidden_point_read_fetches_no_secret_body_bytes(tmp_path: pathlib.Path) -> None:
+    """Point reads guard body LEFT JOINs so hidden files never transfer secret content bytes from storage."""
+    async with _engine_storage("sqlite", tmp_path / "hidden_body") as storage:
+        secret_body = "TOP_SECRET_PAYLOAD_" * 200
+        entries = [
+            Entry(path=Path("/pub/open.txt"), content="public-ok"),
+            Entry(path=Path("/shared/vis.txt"), content="shared-ok"),
+            Entry(path=Path("/priv/secret.txt"), content=secret_body),
+            Entry(path=Path("/priv/owned.txt"), content="owned-ok"),
+        ]
+        assert (await storage.write(entries=entries[:3], parents=True, authority=SYSTEM)).success
+        assert (await storage.write(entries=[entries[3]], parents=True, authority=_ANN)).success
+        assert (await storage.set_posture(path=Path("/"), posture="none", authority=SYSTEM)).success
+        assert (await storage.set_posture(path=Path("/pub"), posture="read", authority=SYSTEM)).success
+        assert (
+            await storage.grant(path=Path("/shared/vis.txt"), principal="ann", level="read", authority=SYSTEM)
+        ).success
+        assert (await storage.stat(path=Path("/shared/vis.txt"), authority=_ANN)).success
+
+        # Inspect SQLite raw cursor rows fetched during a mixed read (shared + public + owned + hidden).
+        fetched_payloads: list[object] = []
+
+        @event.listens_for(storage._host.engine.sync_engine, "after_cursor_execute")
+        def _tap(_conn: Any, cursor: Any, statement: str, *_rest: Any) -> None:
+            if "vfs_content" in statement and hasattr(cursor, "_rows") and cursor._rows:
+                for row in cursor._rows:
+                    fetched_payloads.extend(row)
+
+        res = await storage.read(
+            paths=[
+                Path("/pub/open.txt"),
+                Path("/shared/vis.txt"),
+                Path("/priv/owned.txt"),
+                Path("/priv/secret.txt"),
+            ],
+            authority=_ANN,
+        )
+        assert res.success is False
+        by_path = {str(r.path): r.content for r in res.rows}
+        assert by_path == {
+            "/pub/open.txt": "public-ok",
+            "/shared/vis.txt": "shared-ok",
+            "/priv/owned.txt": "owned-ok",
+        }
+        assert not any(
+            isinstance(cell, (str, bytes))
+            and ("TOP_SECRET_PAYLOAD_" in cell if isinstance(cell, str) else b"TOP_SECRET_PAYLOAD_" in cell)
+            for cell in fetched_payloads
+        ), "hidden file body was transferred from database"
+
+        # Hidden binary blobs are also gated out of LEFT OUTER JOIN vfs_blobs.
+        assert (
+            await storage.write(
+                entries=[Entry(path=Path("/priv/secret.bin"), data=b"SECRET_BLOB_" * 100)],
+                parents=True,
+                authority=SYSTEM,
+            )
+        ).success
+        fetched_payloads.clear()
+        bin_res = await storage.read(paths=[Path("/priv/secret.bin")], columns=frozenset({"data"}), authority=_ANN)
+        assert bin_res.success is False
+        assert not any(isinstance(cell, bytes) and b"SECRET_BLOB_" in cell for cell in fetched_payloads)
+
+        # A named caller holding root read (whole) and a tight membership_budget both skip the guard cleanly.
+        assert (await storage.grant(path=Path("/"), principal="bob", level="read", authority=SYSTEM)).success
+        whole_res = await storage.read(path=Path("/priv/secret.txt"), authority=Authority.of(Principal("bob")))
+        assert whole_res.success is True and whole_res.one().content == secret_body
+        host = storage._host
+        view = rights_module.Visibility(
+            rights_module.Resolution.compile({"ann": frozenset()}, [], owner_floor=True, pending=()),
+            "read",
+            host.tables,
+            host.profile,
+            host.membership_budget,
+            host.parameter_budget,
+        )
+        whole_view = rights_module.Visibility(
+            rights_module.Resolution.everything(),
+            "read",
+            host.tables,
+            host.profile,
+            host.membership_budget,
+            host.parameter_budget,
+        )
+        assert reads_module._read_body_guard(
+            host.tables.entry,
+            whole_view,
+            {"/priv/secret.txt": address_of("/priv/secret.txt")},
+            frozenset({"content"}),
+            host.profile,
+            host.membership_budget,
+            1,
+        ) == (None, 0)
+        guarded = reads_module._read_body_guard(
+            host.tables.entry,
+            view,
+            {"/priv/secret.txt": address_of("/priv/secret.txt")},
+            frozenset({"content"}),
+            host.profile,
+            4,
+            10,
+        )
+        assert guarded == (None, 0)
+
+
 @asynccontextmanager
 async def _engine_storage(engine: str, directory: pathlib.Path) -> AsyncGenerator[DatabaseStorage]:
     if engine == "postgres":

@@ -263,6 +263,40 @@ class TestBulkInsert:
         ]
         await storage.close()
 
+    async def test_copy_mode_skips_prologue_when_already_in_transaction(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An open asyncpg transaction skips the redundant SELECT 1 prologue before COPY."""
+        storage = DatabaseStorage(url=_url(tmp_path))
+        await storage.mkdir(path=Path("/warm"))
+        self._pin_mode(monkeypatch, "copy")
+        self._as_asyncpg(monkeypatch, storage)
+        copies: list[int] = []
+
+        class _Driver:
+            def is_in_transaction(self) -> bool:
+                return True
+
+            async def copy_records_to_table(
+                self, name: str, *, records: list[tuple[object, ...]], columns: list[str], schema_name: str | None
+            ) -> None:
+                del name, columns, schema_name
+                copies.append(len(records))
+
+        class _Raw:
+            driver_connection = _Driver()
+
+        async def raw(_self: AsyncConnection) -> _Raw:
+            return _Raw()
+
+        monkeypatch.setattr(AsyncConnection, "get_raw_connection", raw)
+        statements = self._spy_statements(monkeypatch)
+        async with storage._host.session_factory() as session, session.begin():
+            await bulk_insert(session, storage._host.tables.lex_postings, _block_rows(2))
+        assert statements == []
+        assert copies == [2]
+        await storage.close()
+
     async def test_a_copy_profile_on_another_driver_inserts_through_core(
         self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

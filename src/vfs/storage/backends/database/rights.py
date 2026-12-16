@@ -77,9 +77,11 @@ from collections import OrderedDict
 from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import (
     and_,
+    bindparam,
     collate,
     column,
     delete,
@@ -126,6 +128,8 @@ from vfs.storage.backends.database.labels import (
     open_relabel,
     posture_rows,
     posture_rows_for_chunks,
+    remember_postures,
+    watch_postures,
 )
 from vfs.storage.backends.database.membership import membership
 from vfs.storage.backends.database.ranges import hole_free, in_pieces, point_rows, visible_entries
@@ -206,6 +210,12 @@ _SPAN_ESTIMATE: Final = _SPAN_OVERHEAD + 64
 # The exact piece form of FULL — every path beneath any candidate directory satisfies it.
 _FULL_PIECES: Final = Pieces((ROOT,), ((ROOT, "0"),))
 _MAX_RANK: Final = max(LEVEL_RANK.values())
+
+# Session flag set by authorized.fenced so gate posture reads can be watched and shared with labels_for.
+_FENCED_KEY: Final = "vfs_fenced"
+
+# Cached revalidation statement per principal_revisions Table, released when the table family is collected.
+_REVALIDATE_STMTS: WeakKeyDictionary[Table, Any] = WeakKeyDictionary()
 
 # Why an anonymous scoped call is refused whole when its posture gate reaches the wall.
 POSTURE_WALL_DETAIL: Final = (
@@ -805,10 +815,22 @@ class Visibility:
         """
         live = {path: row for path, row in rows.items() if row["deleted_at"] is None}
         visible = {path: row["kind"] for path, row in live.items() if self.shows(row)}
-        hidden = [path for path, row in live.items() if path not in visible and row["kind"] == "directory"]
-        for path in await self.road(session, hidden):
-            visible[path] = "directory"
         visible[ROOT] = "directory"
+        if self._road:
+            for path in list(visible):
+                cur = path
+                sep = cur.rfind("/")
+                while sep > 0:
+                    cur = cur[:sep]
+                    if cur in visible:
+                        break
+                    if cur in live and live[cur]["kind"] == "directory":
+                        visible[cur] = "directory"
+                    sep = cur.rfind("/")
+        hidden = [path for path, row in live.items() if path not in visible and row["kind"] == "directory"]
+        if hidden:
+            for path in await self.road(session, hidden):
+                visible[path] = "directory"
         return visible
 
     async def _road_from_roots(self, session: AsyncSession, candidates: set[str], *, trashed: bool) -> set[str]:
@@ -960,11 +982,31 @@ class WriteGate:
         for path in await self.view.road(session, hidden, trashed=True) if hidden else ():
             seen[path] = "directory"
         road = {path for path in seen if (path in rows and not self.view.shows(rows[path])) or path in unseen}
-        # A creation has no row to read the level from, and anonymous is
-        # judged at the path it addresses: the posture rows on its chain decide.
-        wants_postures = mode != "read" or self.authority.is_anonymous
-        postures = await posture_rows(session, tables, profile, budget, prefixes) if wants_postures else {}
+        # A creation at an uncovered path has no row to read the level from, and
+        # anonymous is judged at the path it addresses: the posture rows decide.
         batch = {str(target) for target in targets}
+        creating = mode in ("create", "upsert", "replace")
+        minting = self.resolution.at(self._slot(mode)) if creating else None
+        needs_create_postures = False
+        if minting is not None:
+            for target in targets:
+                key = str(target)
+                if (key not in seen and key not in judged and not minting.covers(key)) or any(
+                    (anc := str(ancestor)) not in seen and (parents or anc in batch) and not minting.covers(anc)
+                    for ancestor in ancestor_chain(target)
+                ):
+                    needs_create_postures = True
+                    break
+        wants_postures = self.authority.is_anonymous or needs_create_postures
+        fenced = bool(session.info.get(_FENCED_KEY))
+        if wants_postures:
+            if needs_create_postures and fenced:
+                await watch_postures(session, tables)
+            postures = await posture_rows(session, tables, profile, budget, prefixes)
+            if needs_create_postures and fenced:
+                remember_postures(session, prefixes, postures)
+        else:
+            postures = {}
         errors: list[ResultError] = []
         for target in dict.fromkeys(targets):
             refusal = self._decide(target, rows, seen, judged, road, postures, batch, mode, parents=parents)
@@ -1608,15 +1650,19 @@ async def _revalidate(
         stamp = await principal_revision(session, tables, profile, membership_budget, unique)
         return stamp, await inflight_marks(session, tables)
     revisions = tables.principal_revisions
-    relabels = tables.relabels
-    stamp_leg = select(
-        null().label("path_prefix"),
-        func.max(revisions.c.revision).label("revision"),
-    ).where(membership(revisions.c.principal_id, unique, profile))
-    marks_leg = select(relabels.c.path_prefix, relabels.c.revision)
+    stmt = _REVALIDATE_STMTS.get(revisions)
+    if stmt is None:
+        relabels = tables.relabels
+        stamp_leg = select(
+            null().label("path_prefix"),
+            func.max(revisions.c.revision).label("revision"),
+        ).where(revisions.c.principal_id.in_(bindparam("ids", expanding=True)))
+        marks_leg = select(relabels.c.path_prefix, relabels.c.revision)
+        stmt = union_all(stamp_leg, marks_leg)
+        _REVALIDATE_STMTS[revisions] = stmt
     stamp = 0
     marks: list[Mark] = []
-    for row in await session.execute(union_all(stamp_leg, marks_leg)):
+    for row in await session.execute(stmt, {"ids": unique}):
         if row.path_prefix is None:
             stamp = int(row.revision or 0)
         else:
@@ -1676,6 +1722,18 @@ def _piece_units(column: ColumnElement[Any], found: Pieces) -> list[Clause]:
     return [*points, *opens]
 
 
+_ENTRY_ROAD_ALIASES: WeakKeyDictionary[Table, Any] = WeakKeyDictionary()
+
+
+def _entry_road_alias(entry: Table) -> Any:
+    """Cached ``entry.alias("r")`` per entries Table, avoiding per-call column proxy cloning."""
+    alias = _ENTRY_ROAD_ALIASES.get(entry)
+    if alias is None:
+        alias = entry.alias("r")
+        _ENTRY_ROAD_ALIASES[entry] = alias
+    return alias
+
+
 async def _owned_beneath(
     session: AsyncSession,
     entry: Table,
@@ -1690,7 +1748,7 @@ async def _owned_beneath(
     """The *candidates* holding a row *owner* owns whose path lies within the pieces *found*."""
     if not found.points and not found.opens:
         return set()
-    row = entry.alias("r")
+    row = _entry_road_alias(entry)
     base = and_(row.c.owner_id == owner, tombstone_side(row, trashed=trashed))
     if found == _FULL_PIECES:
         return await _beneath(session, entry, profile, max(1, membership_budget - 3), row, [base], candidates)
@@ -1719,7 +1777,7 @@ async def _open_beneath(
 
     A row inside a hole does not count: its label is not yet the truth.
     """
-    row = entry.alias("r")
+    row = _entry_road_alias(entry)
     unholed = hole_free(row.c.path, rights.hole_pieces(), profile)
     levels = tuple(range(int(rights.need), int(_MAX_RANK) + 1))
     everyone = row.c.everyone_level == levels[0] if len(levels) == 1 else row.c.everyone_level.in_(levels)

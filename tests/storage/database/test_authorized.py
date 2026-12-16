@@ -853,7 +853,7 @@ class TestClosedWindows:
 
 
 async def test_admits_for_a_write_issues_four_reads(tmp_path) -> None:
-    """A cached named caller's one-file write proof issues 4 SELECTs and zero writes on SQLite."""
+    """A cached named caller's one-file write proof issues 2 SELECTs when covered and zero writes on SQLite."""
     storage = DatabaseStorage(url=_url(tmp_path))
     await grant_world(storage)
     # Warm bob's rights cache before measuring the steady-state proof.
@@ -862,7 +862,7 @@ async def test_admits_for_a_write_issues_four_reads(tmp_path) -> None:
     statements = recorded(storage)
     answer = await storage.admits(WriteCall(entries=[Entry(path=Path("/g/new.txt"), content="n")]), authority=BOB)
     assert answer.success is True, answer.errors
-    assert statements.verbs() == ["SELECT"] * 4
+    assert statements.verbs() == ["SELECT"] * 2
     await storage.close()
 
 
