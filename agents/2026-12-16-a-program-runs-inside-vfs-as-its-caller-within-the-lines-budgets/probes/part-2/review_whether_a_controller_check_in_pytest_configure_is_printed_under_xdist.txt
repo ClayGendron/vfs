@@ -1,0 +1,6 @@
+--- pytest (no xdist): exit 4
+    the error's message printed: True
+    INTERNALERROR lines: 0
+--- pytest -n 2: exit 4
+    the error's message printed: True
+    INTERNALERROR lines: 0
