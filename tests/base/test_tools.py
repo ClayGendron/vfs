@@ -14,7 +14,7 @@ import sys
 import threading
 import warnings
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 import mcp.types as types
 import pytest
@@ -81,6 +81,7 @@ if TYPE_CHECKING:
     from vfs.ops import Op
     from vfs.session import AsyncSession
     from vfs.storage.backends.database import DatabaseStorage
+    from vfs.tool_context import VerbHost
 
 SYSTEM = Authority.system()
 ANN = Authority.of(Principal("ann"))
@@ -3712,6 +3713,76 @@ def test_a_context_has_the_routed_verbs_and_cli() -> None:
                 if p.name not in ("self", "authority")
             ]
             assert ctx_params == fs_params, (cls.__name__, name, ctx_params, fs_params)
+
+
+class _Mark:
+    """A distinct argument value a context must hand to the kernel verb unchanged."""
+
+    def __init__(self, label: str) -> None:
+        self.label = label
+
+    def __repr__(self) -> str:
+        return f"<mark {self.label}>"
+
+
+class _KernelSpy:
+    """Stands in for the kernel behind a context and records every verb it is handed."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+        self.answer = _Mark("answer")
+
+    def __getattr__(self, name: str) -> Callable[..., Any]:
+        async def record(*args: Any, **kwargs: Any) -> Any:
+            self.calls.append((name, args, kwargs))
+            return self.answer
+
+        return record
+
+
+@pytest.mark.parametrize("env", [None, {"LANG": "fr"}], ids=["no-env", "env"])
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_a_context_forwards_every_keyword_of_every_verb(is_async: bool, env: dict[str, str] | None) -> None:
+    """Mutant: a context verb drops, renames or swaps a keyword, or the kernel verb gains one it never sends."""
+    spy = _KernelSpy()
+    ctx, lifecycle = build_tool_context(
+        fs=cast("VerbHost", spy),
+        authority=ANN,
+        cwd=Path("/work"),
+        env=env,
+        session=None,
+        is_async=is_async,
+        loop=asyncio.get_running_loop(),
+    )
+    for name in sorted(_SESSION_METHODS):
+        fs_params = [p for p in inspect.signature(getattr(AsyncVirtualFileSystem, name)).parameters if p != "self"]
+        ctx_params = set(inspect.signature(getattr(type(ctx), name)).parameters) - {"self"}
+        # Every kernel parameter is the caller's to pass, except the authority the context fills in itself.
+        forwarded = [p for p in fs_params if p != "authority"]
+        assert set(forwarded) == ctx_params, (name, "context and kernel verb disagree", forwarded, ctx_params)
+        marks = {p: _Mark(f"{name}.{p}") for p in forwarded}
+        method = getattr(ctx, name)
+        spy.calls.clear()
+        if is_async:
+            answer = await method(**marks)
+        else:
+            answer = await asyncio.to_thread(method, **marks)
+        assert answer is spy.answer, name
+        assert len(spy.calls) == 1, (name, spy.calls)
+        called, args, kwargs = spy.calls[0]
+        withheld: dict[str, Any] = {"authority": ANN}
+        if name == "cli" and env:
+            assert called == "_tool_cli", name
+            withheld["env"] = lifecycle._env
+        else:
+            assert called == name, (name, called)
+        bound = inspect.signature(getattr(AsyncVirtualFileSystem, called)).bind(None, *args, **kwargs)
+        received = {p: v for p, v in bound.arguments.items() if p != "self"}
+        assert set(received) == set(marks) | set(withheld), (name, sorted(received), sorted(marks))
+        for p, mark in marks.items():
+            assert received[p] is mark, (name, p, received[p])
+        for p, value in withheld.items():
+            assert received[p] == value, (name, p, received[p])
 
 
 def test_a_context_has_no_way_to_ask_or_to_configure() -> None:
