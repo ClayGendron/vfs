@@ -221,11 +221,9 @@ pub async fn xargs(ctx: &Ctx<'_>, prog: &mut Prog<'_>, parsed: Parsed) -> Result
                 .await?;
                 return Ok(NOT_FOUND);
             }
-            Child::NotACommand => {
-                prog.err(&format!(
-                    "failed to run command ‘{name}’: Permission denied"
-                ))
-                .await?;
+            Child::NotACommand { reason } => {
+                prog.err(&format!("failed to run command ‘{name}’: {reason}"))
+                    .await?;
                 return Ok(NOT_RUNNABLE);
             }
             Child::Ran(0) => {}
@@ -374,12 +372,10 @@ pub async fn timeout(ctx: &Ctx<'_>, prog: &mut Prog<'_>, parsed: Parsed) -> Resu
             .await?;
             Ok(NOT_FOUND)
         }
-        Child::NotACommand => {
+        Child::NotACommand { reason } => {
             let name = command.first().cloned().unwrap_or_default();
-            prog.err(&format!(
-                "failed to run command ‘{name}’: Permission denied"
-            ))
-            .await?;
+            prog.err(&format!("failed to run command ‘{name}’: {reason}"))
+                .await?;
             Ok(NOT_RUNNABLE)
         }
         Child::Ran(_) if reached => {
@@ -513,8 +509,8 @@ pub async fn env(ctx: &Ctx<'_>, prog: &mut Prog<'_>, parsed: Parsed) -> Result<i
                 .await?;
             Ok(ENV_NOT_FOUND)
         }
-        Child::NotACommand => {
-            prog.err(&format!("‘{name}’: Permission denied")).await?;
+        Child::NotACommand { reason } => {
+            prog.err(&format!("‘{name}’: {reason}")).await?;
             Ok(NOT_RUNNABLE)
         }
         Child::Ran(status) => Ok(status),

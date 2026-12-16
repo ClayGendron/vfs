@@ -155,7 +155,7 @@ The search must not become a second way to learn what a caller may not see. A ba
 
 ### Commands that start a command
 
-32. **A command started by `xargs`, `env` or `timeout` is resolved as a command word is.** `children::run` and `run_program` call one function for the lookup and the call, so `env A=1 ./s.sh` runs the file with `A` in its environment. `timeout N CMD` hands the host the bound with the `Execute`, and the host ends the call at it with status 124; the machine is not stepped while the host awaits a reply, so it cannot end the call itself. `find -exec` stays refused, as today.
+32. **A command started by `xargs`, `env` or `timeout` is resolved as a command word is.** `children::run` and `run_program` call one function for the lookup and the call, so `env A=1 ./s.sh` runs the file with `A` in its environment. `timeout N CMD` hands the host the bound with the `Execute`, and the host ends the call at it with status 124; the machine is not stepped while the host awaits a reply, so it cannot end the call itself. `find -exec` stays refused, as today. A command the three cannot start is refused in GNU's words, which report `execve`'s error and quote the word: a directory and a file without the bit give "Permission denied", a path through a file gives "Not a directory", and nothing found gives "No such file or directory", each 126 or 127 as the table of decision 19 has it. `xargs` and `timeout` print "failed to run command ‘WORD’: REASON" and `env` prints "‘WORD’: REASON". The table's "Is a directory" is bash's own word for a line and is not used by the three. A refusal the host answers keeps the host's words after the word.
 
 ## Cost
 
