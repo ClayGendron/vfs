@@ -9,7 +9,6 @@ This module is not public.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
 from vfs import deadline as vfs_deadline
@@ -18,10 +17,13 @@ from vfs.mcp_servers.directory import (
     MCP_HEAD,
     MCP_SEAM_HEAD,
     LeafRef,
+    McpHeadTarget,
+    McpServerTarget,
+    McpSubdirTarget,
     RungsRefusalError,
     ask_mcp_rungs,
+    classify_mcp_target,
     dir_visible,
-    find_leaf,
     is_executable_leaf,
     leaf_ask_seam,
     leaf_row,
@@ -138,95 +140,9 @@ async def answer_mcp_fanout(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
-class _RootHead:
-    """Validated ``/mcp`` fanout root."""
-
-
-@dataclass(frozen=True, slots=True)
-class _RootServer:
-    """Validated ``/mcp/<server>`` fanout root."""
-
-    owner: ServerSource
-    snap: ServerSnapshot
-
-
-@dataclass(frozen=True, slots=True)
-class _RootSubdir:
-    """Validated ``/mcp/<server>/<subdir>`` fanout root."""
-
-    owner: ServerSource
-    snap: ServerSnapshot
-    subdir: str
-
-
-@dataclass(frozen=True, slots=True)
-class _RootLeaf:
-    """Validated leaf fanout root beneath ``/mcp``."""
-
-    owner: ServerSource
-    snap: ServerSnapshot
-    leaf: LeafRef
-    rung: Rung
-
-
 def _record_cursor(cursor: Cursor | None, key: Path | None) -> None:
     if cursor is not None:
         cursor.keys.append(key)
-
-
-def _missing_root_error(root: Path, rung: Rung, who: Authority, op: Op) -> ResultError:
-    need = VERB_RUNGS[op].primary
-    if who.is_anonymous and LEVEL_RANK[rung] < LEVEL_RANK[need]:
-        return classified(ErrorKind.unauthenticated, root)
-    return classified(ErrorKind.not_found, root)
-
-
-def _classify_fanout_root(
-    root: Path,
-    snaps: Mapping[str, tuple[ServerSource, ServerSnapshot]],
-    rungs: Mapping[Path, Rung],
-    who: Authority,
-    op: Op,
-) -> _RootHead | _RootServer | _RootSubdir | _RootLeaf | ResultError:
-    """Validate and classify one fanout root beneath ``/mcp`` against pre-fetched *rungs*."""
-    need = LEVEL_RANK[VERB_RUNGS[op].primary]
-    if root == MCP_HEAD:
-        if who.is_anonymous and LEVEL_RANK[rungs[MCP_SEAM_HEAD]] < need:
-            return classified(ErrorKind.unauthenticated, MCP_HEAD)
-        return _RootHead()
-
-    parsed = parse_mcp_path(root)
-    pair = snaps.get(parsed.server)
-    if pair is None:
-        ask = leaf_ask_seam(parsed) if parsed.level == "leaf" else seam_address(root)
-        return _missing_root_error(root, rungs[ask], who, op)
-    owner, snap = pair
-    if parsed.level == "server":
-        if who.is_anonymous and LEVEL_RANK[rungs[snap.server_seam]] < need:
-            return classified(ErrorKind.unauthenticated, root)
-        if not dir_visible(snap, rungs, who):
-            return classified(ErrorKind.not_found, root)
-        return _RootServer(owner, snap)
-    if parsed.level == "subdir":
-        if parsed.subdir not in SERVER_SUBDIRS:
-            return _missing_root_error(root, rungs[seam_address(root)], who, op)
-        sub_seam = snap.subdir_seam(parsed.subdir)
-        if who.is_anonymous and LEVEL_RANK[rungs[sub_seam]] < need:
-            return classified(ErrorKind.unauthenticated, root)
-        if not subdir_visible(snap, parsed.subdir, rungs, who):
-            return classified(ErrorKind.not_found, root)
-        return _RootSubdir(owner, snap, parsed.subdir)
-
-    leaf = find_leaf(snap, parsed.subdir, parsed.leaf)
-    rung = rungs[leaf_ask_seam(parsed)]
-    if who.is_anonymous and LEVEL_RANK[rung] < need:
-        return classified(ErrorKind.unauthenticated, root)
-    if LEVEL_RANK[rung] < _LIST_RANK or leaf is None:
-        return classified(ErrorKind.not_found, root)
-    if parsed.deeper:
-        return classified(ErrorKind.wrong_kind, leaf.face, detail="file")
-    return _RootLeaf(owner, snap, leaf, rung)
 
 
 async def _collect_fanout_rungs(
@@ -356,11 +272,11 @@ async def _answer_glob(
     seen_children: set[Path] = set()
 
     for root in roots:
-        target = _classify_fanout_root(root, snaps, rungs, who, "glob")
+        target = classify_mcp_target(root, snaps, rungs, who, "glob")
         if isinstance(target, ResultError):
             errors.append(target)
             continue
-        if isinstance(target, _RootHead):
+        if isinstance(target, McpHeadTarget):
             valid_roots.append(MCP_HEAD)
             if MCP_HEAD not in seen_roots:
                 seen_roots.add(MCP_HEAD)
@@ -369,7 +285,7 @@ async def _answer_glob(
                 _append_server_descendants(
                     owner, snap, rungs, who, columns, seen_children, child_rows, include_server=True
                 )
-        elif isinstance(target, _RootServer):
+        elif isinstance(target, McpServerTarget):
             valid_roots.append(target.snap.server_dir)
             if target.snap.server_dir not in seen_roots:
                 seen_roots.add(target.snap.server_dir)
@@ -377,7 +293,7 @@ async def _answer_glob(
             _append_server_descendants(
                 target.owner, target.snap, rungs, who, columns, seen_children, child_rows, include_server=False
             )
-        elif isinstance(target, _RootSubdir):
+        elif isinstance(target, McpSubdirTarget):
             sub_dir = target.snap.subdir_dir(target.subdir)
             valid_roots.append(sub_dir)
             if sub_dir not in seen_roots:
@@ -486,18 +402,18 @@ async def _answer_grep(
     dir_roots: list[Path] = []
 
     for root in roots:
-        target = _classify_fanout_root(root, snaps, rungs, who, "grep")
+        target = classify_mcp_target(root, snaps, rungs, who, "grep")
         if isinstance(target, ResultError):
             errors.append(target)
             continue
-        if isinstance(target, _RootHead):
+        if isinstance(target, McpHeadTarget):
             dir_roots.append(MCP_HEAD)
             for owner, snap in snaps.values():
                 _collect_grep_leaves(owner, snap, rungs, who, candidates)
-        elif isinstance(target, _RootServer):
+        elif isinstance(target, McpServerTarget):
             dir_roots.append(target.snap.server_dir)
             _collect_grep_leaves(target.owner, target.snap, rungs, who, candidates)
-        elif isinstance(target, _RootSubdir):
+        elif isinstance(target, McpSubdirTarget):
             dir_roots.append(target.snap.subdir_dir(target.subdir))
             _collect_grep_leaves(target.owner, target.snap, rungs, who, candidates, only_subdir=target.subdir)
         elif target.leaf.kind != "resource" and LEVEL_RANK[target.rung] >= _READ_RANK:
@@ -580,7 +496,7 @@ async def _validate_search_roots(
     rungs = await _collect_fanout_rungs(snaps, mount, roots, who=who, op="search")
     errors: list[ResultError] = []
     for root in roots:
-        target = _classify_fanout_root(root, snaps, rungs, who, "search")
+        target = classify_mcp_target(root, snaps, rungs, who, "search")
         if isinstance(target, ResultError):
             errors.append(target)
     return errors

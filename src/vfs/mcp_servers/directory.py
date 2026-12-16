@@ -12,6 +12,7 @@ This module is not public.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from vfs import deadline as vfs_deadline
@@ -196,6 +197,102 @@ def subdir_visible(snap: ServerSnapshot, subdir: str, rungs: Mapping[Path, Rung]
     return any(LEVEL_RANK[rungs[leaf]] >= _LIST_RANK for leaf in snap.subdir_leaf_seams(subdir) if leaf in rungs)
 
 
+@dataclass(frozen=True, slots=True)
+class McpHeadTarget:
+    """The ``/mcp`` head, admitted for the verb."""
+
+
+@dataclass(frozen=True, slots=True)
+class McpServerTarget:
+    """A ``/mcp/<server>`` directory the caller may see."""
+
+    owner: ServerSource
+    snap: ServerSnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class McpSubdirTarget:
+    """A ``/mcp/<server>/<subdir>`` directory the caller may see."""
+
+    owner: ServerSource
+    snap: ServerSnapshot
+    subdir: str
+
+
+@dataclass(frozen=True, slots=True)
+class McpLeafTarget:
+    """A leaf beneath ``/mcp`` the caller may see, with the caller's rung on it."""
+
+    owner: ServerSource
+    snap: ServerSnapshot
+    leaf: LeafRef
+    rung: Rung
+
+
+McpTarget = McpHeadTarget | McpServerTarget | McpSubdirTarget | McpLeafTarget
+
+
+def anonymous_refusal(target: Path, rung: Rung, who: Authority, op: Op) -> ResultError | None:
+    """Return ``unauthenticated`` at *target* when an anonymous *who* holds less than *op* needs, else ``None``."""
+    if who.is_anonymous and LEVEL_RANK[rung] < LEVEL_RANK[VERB_RUNGS[op].primary]:
+        return classified(ErrorKind.unauthenticated, target)
+    return None
+
+
+def missing_target_error(target: Path, rung: Rung, who: Authority, op: Op) -> ResultError:
+    """Answer a path naming no server or subdirectory: ``unauthenticated`` below the verb's rung, else ``not_found``."""
+    return anonymous_refusal(target, rung, who, op) or classified(ErrorKind.not_found, target)
+
+
+def classify_mcp_target(
+    target: Path,
+    snaps: Mapping[str, tuple[ServerSource, ServerSnapshot]],
+    rungs: Mapping[Path, Rung],
+    who: Authority,
+    op: Op,
+) -> McpTarget | ResultError:
+    """Decide what *who* sees at *target* for *op* from resolved *rungs*: the target, or the error to answer.
+
+    The one owner of ``/mcp`` visibility for a named path, shared by point, batched and fan-out reads.
+    Checks run in a fixed order: the anonymous rung, then visibility, then a path beneath a leaf.
+    """
+    if target == MCP_HEAD:
+        if who.is_anonymous and (refusal := anonymous_refusal(MCP_HEAD, rungs[MCP_SEAM_HEAD], who, op)) is not None:
+            return refusal
+        return McpHeadTarget()
+
+    parsed = parse_mcp_path(target)
+    pair = snaps.get(parsed.server)
+    if pair is None:
+        ask = leaf_ask_seam(parsed) if parsed.level == "leaf" else seam_address(target)
+        return missing_target_error(target, rungs[ask], who, op)
+    owner, snap = pair
+    if parsed.level == "server":
+        if (refusal := anonymous_refusal(target, rungs[snap.server_seam], who, op)) is not None:
+            return refusal
+        if not dir_visible(snap, rungs, who):
+            return classified(ErrorKind.not_found, target)
+        return McpServerTarget(owner, snap)
+    if parsed.level == "subdir":
+        if parsed.subdir not in SERVER_SUBDIRS:
+            return missing_target_error(target, rungs[seam_address(target)], who, op)
+        if (refusal := anonymous_refusal(target, rungs[snap.subdir_seam(parsed.subdir)], who, op)) is not None:
+            return refusal
+        if not subdir_visible(snap, parsed.subdir, rungs, who):
+            return classified(ErrorKind.not_found, target)
+        return McpSubdirTarget(owner, snap, parsed.subdir)
+
+    leaf = find_leaf(snap, parsed.subdir, parsed.leaf)
+    rung = rungs[leaf_ask_seam(parsed)]
+    if (refusal := anonymous_refusal(target, rung, who, op)) is not None:
+        return refusal
+    if LEVEL_RANK[rung] < _LIST_RANK or leaf is None:
+        return classified(ErrorKind.not_found, target)
+    if parsed.deeper:
+        return classified(ErrorKind.wrong_kind, leaf.face, detail="file")
+    return McpLeafTarget(owner, snap, leaf, rung)
+
+
 def project_fields(
     face: Path,
     available: Mapping[str, Any],
@@ -320,9 +417,8 @@ async def answer_mcp_read(
                     answer,
                 )
             check = await ask_mcp_rungs(mount, (MCP_SEAM_HEAD,) if who.is_anonymous else (), who)
-            need = VERB_RUNGS[op].primary
-            if who.is_anonymous and LEVEL_RANK[check[MCP_SEAM_HEAD]] < LEVEL_RANK[need]:
-                return refused(op, classified(ErrorKind.unauthenticated, MCP_HEAD), answer=answer)
+            if isinstance(head := classify_mcp_target(MCP_HEAD, {}, check, who, op), ResultError):
+                return refused(op, head, answer=answer)
             if op == "stat":
                 return as_answer(Rows[EntryRow](ops=("stat",), rows=(bare_directory(MCP_HEAD),)), answer)
             return refused(op, classified(ErrorKind.wrong_kind, MCP_HEAD, detail="directory"), answer=answer)
@@ -625,10 +721,9 @@ async def _answer_server_dir(
 
     seams1 = (snap.server_seam,) if (who.is_anonymous and op not in ("ls", "tree")) else snap.dir_seams()
     rungs1 = await ask_mcp_rungs(mount, seams1, who)
-    need = VERB_RUNGS[op].primary
-    if who.is_anonymous and LEVEL_RANK[rungs1[snap.server_seam]] < LEVEL_RANK[need]:
+    if (refusal := anonymous_refusal(path, rungs1[snap.server_seam], who, op)) is not None:
         _record_cursor(cursor, None)
-        return refused(op, classified(ErrorKind.unauthenticated, path), answer=answer)
+        return refused(op, refusal, answer=answer)
 
     rungs_all = dict(rungs1)
     seams2: list[Path] = []
@@ -659,9 +754,10 @@ async def _answer_server_dir(
     if seams2:
         rungs_all.update(await ask_mcp_rungs(mount, dedup_seams(seams2), who))
 
-    if not dir_visible(snap, rungs_all, who):
+    seen = classify_mcp_target(path, {parse_mcp_path(path).server: (owner, snap)}, rungs_all, who, op)
+    if isinstance(seen, ResultError):
         _record_cursor(cursor, None)
-        return refused(op, classified(ErrorKind.not_found, path), answer=answer)
+        return refused(op, seen, answer=answer)
 
     if op == "stat":
         owner.maybe_refresh()
@@ -711,16 +807,16 @@ async def _answer_subdir(
     dir_face = snap.subdir_dir(subdir)
     if op in ("stat", "read", "versions"):
         rungs1 = await ask_mcp_rungs(mount, (dir_seam,), who)
-        need = VERB_RUNGS[op].primary
-        if who.is_anonymous and LEVEL_RANK[rungs1[dir_seam]] < LEVEL_RANK[need]:
-            return refused(op, classified(ErrorKind.unauthenticated, path), answer=answer)
+        if (refusal := anonymous_refusal(path, rungs1[dir_seam], who, op)) is not None:
+            return refused(op, refusal, answer=answer)
         rungs_all = dict(rungs1)
         if not who.is_anonymous and LEVEL_RANK[rungs1[dir_seam]] < _LIST_RANK:
             leaf_seams = snap.subdir_leaf_seams(subdir)
             if leaf_seams:
                 rungs_all.update(await ask_mcp_rungs(mount, leaf_seams, who))
-        if not subdir_visible(snap, subdir, rungs_all, who):
-            return refused(op, classified(ErrorKind.not_found, path), answer=answer)
+        seen = classify_mcp_target(path, {parse_mcp_path(path).server: (owner, snap)}, rungs_all, who, op)
+        if isinstance(seen, ResultError):
+            return refused(op, seen, answer=answer)
         if op == "stat":
             owner.maybe_refresh()
             errors = [stale_warning(snap)] if owner.is_stale else []
@@ -741,9 +837,9 @@ async def _answer_subdir(
 
     seams1 = [dir_seam, *(leaf.seam for leaf in slice1)]
     rungs1 = await ask_mcp_rungs(mount, dedup_seams(seams1), who)
-    if who.is_anonymous and LEVEL_RANK[rungs1[dir_seam]] < _LIST_RANK:
+    if (refusal := anonymous_refusal(path, rungs1[dir_seam], who, op)) is not None:
         _record_cursor(cursor, None)
-        return refused(op, classified(ErrorKind.unauthenticated, path), answer=answer)
+        return refused(op, refusal, answer=answer)
 
     visible1 = [(leaf, rung) for leaf in slice1 if LEVEL_RANK[(rung := rungs1[leaf.seam])] >= _LIST_RANK]
     dir_open = LEVEL_RANK[rungs1[dir_seam]] >= _LIST_RANK
@@ -793,21 +889,16 @@ async def _answer_leaf(
     cursor: Cursor | None,
     default_deadline_ms: int,
 ) -> A:
-    leaf = find_leaf(snap, parsed.subdir, parsed.leaf) if snap is not None else None
-    ask_seam = leaf_ask_seam(parsed)
-    rungs = await ask_mcp_rungs(mount, (ask_seam,), who)
-
-    rung = rungs[ask_seam]
-    need = VERB_RUNGS[op].primary
-    if who.is_anonymous and LEVEL_RANK[rung] < LEVEL_RANK[need]:
+    rungs = await ask_mcp_rungs(mount, (leaf_ask_seam(parsed),), who)
+    snaps: dict[str, tuple[ServerSource, ServerSnapshot]] = {}
+    if owner is not None and snap is not None:
+        snaps[parsed.server] = (owner, snap)
+    seen = classify_mcp_target(parsed.requested, snaps, rungs, who, op)
+    if isinstance(seen, ResultError):
         _record_cursor(cursor, None)
-        return refused(op, classified(ErrorKind.unauthenticated, parsed.requested), answer=answer)
-    if LEVEL_RANK[rung] < _LIST_RANK or leaf is None or owner is None or snap is None:
-        _record_cursor(cursor, None)
-        return refused(op, classified(ErrorKind.not_found, parsed.requested), answer=answer)
-    if parsed.deeper:
-        _record_cursor(cursor, None)
-        return refused(op, classified(ErrorKind.wrong_kind, leaf.face, detail="file"), answer=answer)
+        return refused(op, seen, answer=answer)
+    assert isinstance(seen, McpLeafTarget)
+    leaf, rung, owner, snap = seen.leaf, seen.rung, seen.owner, seen.snap
 
     if op == "versions":
         return refused("versions", classified(ErrorKind.not_found, leaf.face), answer=answer)
@@ -849,10 +940,7 @@ async def _missing_path_answer(
     seam = seam_address(path)
     rungs = await ask_mcp_rungs(mount, (seam,), who)
     _record_cursor(cursor, None)
-    need = VERB_RUNGS[op].primary
-    if who.is_anonymous and LEVEL_RANK[rungs[seam]] < LEVEL_RANK[need]:
-        return refused(op, classified(ErrorKind.unauthenticated, path), answer=answer)
-    return refused(op, classified(ErrorKind.not_found, path), answer=answer)
+    return refused(op, missing_target_error(path, rungs[seam], who, op), answer=answer)
 
 
 def _paginate_server_rows(

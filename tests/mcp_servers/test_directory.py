@@ -1358,3 +1358,72 @@ async def test_one_deadline_bounds_a_batched_read_of_resources(monkeypatch: pyte
         assert [e.path for e in timed_out] == faces[3:]
     finally:
         await fs.close()
+
+
+@pytest.mark.slow
+async def test_point_batched_and_fanout_routes_agree_on_what_each_caller_sees() -> None:
+    rid = resource_id_of("maps://legend")
+    callers = {"system": SYSTEM, "anonymous": ANON}
+    callers |= {name: Authority.of(Principal(name)) for name in ("alice", "bob", "carol", "dave", "erin", "nobody")}
+    paths = [
+        "/mcp",
+        "/mcp/maps",
+        "/mcp/maps/tools",
+        "/mcp/maps/resources",
+        "/mcp/maps/templates",
+        "/mcp/maps/prompts",
+        "/mcp/maps/tools/geocode",
+        "/mcp/maps/tools/distance",
+        "/mcp/maps/tools/geocode/x",
+        f"/mcp/maps/resources/{rid}",
+        "/mcp/maps/resources/index",
+        "/mcp/maps/nope",
+        "/mcp/maps/nope/x",
+        "/mcp/maps/tools/missing",
+        "/mcp/ghost/tools/x",
+        "/mcp/ghost",
+    ]
+
+    def errors_at(res: Any, path: str) -> list[tuple[str, str]]:
+        return sorted(
+            (e.kind.value, str(e.path)) for e in res.errors if str(e.path) == path and e.severity is Severity.error
+        )
+
+    def rows_at(res: Any, path: str, op: str) -> list[str]:
+        if op == "ls":
+            return sorted(str(row.path) for row in res.rows if str(row.path).rsplit("/", 1)[0] == path)
+        return sorted(str(row.path) for row in res.rows if str(row.path) == path)
+
+    fs = AsyncVirtualFileSystem()
+    try:
+        _install_fake(fs, FakeOwner(_maps_snapshot("maps")))
+        await fs.set_posture("/mcp", "none", authority=SYSTEM)
+        await fs.grant("/mcp/maps/tools/geocode", "alice", "read", authority=SYSTEM)
+        await fs.grant("/mcp/maps/resources", "bob", "list", authority=SYSTEM)
+        await fs.grant("/mcp/maps", "carol", "list", authority=SYSTEM)
+        await fs.grant("/mcp/maps/tools", "dave", "read", authority=SYSTEM)
+        await fs.grant(f"/mcp/maps/resources/{rid}", "erin", "read", authority=SYSTEM)
+        differences: list[str] = []
+        for label, who in callers.items():
+            for path in paths:
+                for op in ("stat", "read", "ls"):
+                    point = await getattr(fs, op)(path, authority=who)
+                    other = "/mcp/maps/tools" if path == "/mcp/maps/prompts" else "/mcp/maps/prompts"
+                    batch = await getattr(fs, op)(paths=[path, other], authority=who)
+                    seen_point = (rows_at(point, path, op), errors_at(point, path))
+                    if seen_point != (rows_at(batch, path, op), errors_at(batch, path)):
+                        differences.append(f"{label} {op} {path}: point and batch differ")
+                stat = await fs.stat(path, authority=who)
+                glob_root = await fs.glob("x", paths=[path], authority=who)
+                if sorted((e.kind, e.path) for e in stat.errors if e.severity is Severity.error) != sorted(
+                    (e.kind, e.path) for e in glob_root.errors if e.severity is Severity.error
+                ):
+                    differences.append(f"{label} {path}: stat and a glob root differ")
+            for root in ("/mcp", "/mcp/maps", "/mcp/maps/tools", "/mcp/maps/resources"):
+                tree = await fs.tree(root, authority=who)
+                globbed = await fs.glob("**", paths=[root], authority=who)
+                if sorted(tree.paths) != sorted(p for p in globbed.paths if p != root):
+                    differences.append(f"{label} {root}: tree and glob differ")
+        assert differences == []
+    finally:
+        await fs.close()
