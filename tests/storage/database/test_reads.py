@@ -1401,6 +1401,11 @@ class TestVidCost:
             "search": lambda: fs.search(query="alpha", authority=system),
             "traverse": lambda: fs.traverse(method="outbound", path="/d/f0.txt", authority=system),
         }
+        # A kernel's first call also asks once whether the root storage holds a row at a root view's name.
+        statements = _statements_of(storage)
+        assert (await calls["stat"]()).success is True
+        first_stat = len(_own(statements))
+        event.remove(storage._host.engine.sync_engine, "before_cursor_execute", statements.recorder)
         counts: dict[str, int] = {}
         for verb, call in calls.items():
             statements = _statements_of(storage)
@@ -1413,6 +1418,7 @@ class TestVidCost:
         # A root keeps session folders, so its grep reads the files beneath /tmp, which no index holds, in one more.
         expected = {"stat": 1, "read": 1, "ls": 2, "tree": 2, "glob": 1, "grep": 8, "search": 8, "traverse": 3}
         assert counts == expected
+        assert first_stat == expected["stat"] + 1
         await storage.close()
 
     @pytest.mark.slow

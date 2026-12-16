@@ -477,8 +477,8 @@ class TestScopeChannel:
         """Guards: a pair under a meta root judged unmarked, so default
         enumeration's meta rule hides the very rows the root names; and the
         meta root itself, which holds the trash view's head, served on the
-        scope instead of refused there and answered through the router's
-        entry-wide composition."""
+        scope instead of refused there; and a grep through the kernel that
+        reaches the meta root, which no face addresses."""
         storage = await _fresh(tmp_path, {"/.vfs/state/s.txt": "needle", "/.vfs/state/s.md": "needle"})
         fs = AsyncVirtualFileSystem(storage=storage)
         for _ in range(2):
@@ -491,7 +491,7 @@ class TestScopeChannel:
                 "scope root '/.vfs' holds the trash view's head; send its patterns on the entry-wide channel"
             )
             routed = await fs.grep("needle", paths=("/.vfs",), globs=("*.txt",))
-            assert (_paths(routed), routed.errors) == (["/.vfs/state/s.txt"], [])
+            assert (routed.rows, [error.kind for error in routed.errors]) == ((), [ErrorKind.invalid])
             assert (await storage.rebuild()).success is True
         await fs.close()
 
