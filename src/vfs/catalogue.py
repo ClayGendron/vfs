@@ -1662,7 +1662,11 @@ async def _run_async_and_convert(
     left_tasks: LeftToolTasks,
     on_body_done: Callable[[], None] | None = None,
 ) -> ExecStreams:
-    """Await an async tool body (or returned awaitable) under *deadline* and convert its return value."""
+    """Await an async tool body (or returned awaitable) under *deadline* and convert its return value.
+
+    The await happens once. A coroutine that the awaited body itself returns is closed unawaited, and the
+    call answers `tool failed` because a coroutine is not a value conversion can write.
+    """
     remaining = deadline.remaining()
     if remaining is not None and remaining <= 0:
         if inspect.iscoroutine(awaitable):
@@ -1683,6 +1687,8 @@ async def _run_async_and_convert(
             return _BodyOutcome(converted=_tool_error_run(entry.name, face, str(exc)))
         except BaseException:
             return _BodyOutcome(failed_tb=_format_safe_traceback())
+        if inspect.iscoroutine(value):  # awaited once only: closed here, its conversion then answers `tool failed`
+            value.close()
         return _BodyOutcome(value=value)
 
     task = asyncio.create_task(_run_coro())

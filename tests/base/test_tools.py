@@ -9,6 +9,7 @@ import dataclasses
 import datetime
 import decimal
 import enum
+import gc
 import inspect
 import json
 import logging
@@ -3125,6 +3126,28 @@ async def test_exec_review_fixes_hostile_inputs_nan_o1_offload_cross_loop_and_bu
     loop_live.close()
     assert fs_xl.mounts() == ()
     await fs.close()
+
+
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+async def test_an_async_tool_returning_a_coroutine_closes_it_and_fails() -> None:
+    """Mutant: hand an async body's returned coroutine to conversion unclosed, so it is never awaited."""
+
+    async def inner() -> str:
+        return "hi"
+
+    @tool
+    async def returns_coro() -> Any:
+        return inner()
+
+    fs = AsyncVirtualFileSystem()
+    fs.add_tool(returns_coro)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        run = await fs.exec("/bin/returns_coro", authority=SYSTEM)
+        gc.collect()
+    await fs.close()
+    assert run.exit_code == 1 and run.stdout == "" and run.stderr == "returns_coro: tool failed\n"
+    assert not [w for w in caught if "was never awaited" in str(w.message)]
 
 
 # ---------------------------------------------------------------------------
